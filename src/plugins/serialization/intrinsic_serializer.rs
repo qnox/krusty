@@ -13,10 +13,10 @@
 //! as a synthesized call, so lowering realizes the exact declaration; nothing here looks a member up
 //! again.
 
-use crate::ir::{ExprId, IrFile};
+use crate::ir::{ExprId, IrExpr, IrFile};
 use crate::plugins::{
     FrontendExpressionContext, FrontendResolvedSingletonCall, FrontendSelectedCall, PluginContext,
-    PluginExpressionPlan, PluginSynthesizedOperand,
+    PluginExpressionPlan, PluginOperationPlan, PluginSynthesizedOperand,
 };
 use crate::types::{type_name, Ty, TyKind, TypeName};
 
@@ -29,23 +29,24 @@ pub(super) const ACCESSOR_NAME: &str = "serializer";
 const CONSTRUCTED: &str = "constructedSerializer";
 const NULLABLE: &str = "nullableSerializer";
 const GENERAL: &str = "typeSerializer";
+const MODULE_RECEIVER: &str = "moduleSerializer";
+const SERIALIZERS_MODULE_FQ: &str = "kotlinx/serialization/modules/SerializersModule";
 
-/// Plan a standalone `kotlinx.serialization.serializer<T>()` intrinsic call directly into the
-/// synthesized serializer expression it selects, without emitting a placeholder call referencing the
-/// `SerializersKt` file facade.
+/// Plan a `kotlinx.serialization.serializer<T>()` intrinsic call directly into the synthesized
+/// serializer expression it selects, without emitting a placeholder call referencing the
+/// `SerializersKt` file facade. The `SerializersModule.serializer<T>()` form is the same intrinsic:
+/// kotlinc evaluates its receiver, drops it, and builds the serializer the same way.
 pub(super) fn plan_call(
     ctx: &FrontendExpressionContext<'_>,
     call: &FrontendSelectedCall,
 ) -> Option<PluginExpressionPlan> {
     let signature = call.generic_sig.as_ref()?;
     if call.implementation.is_some()
-        || call.explicit_receiver.is_some()
         || call.implicit_receiver.is_some()
         || call.top_level_package != Some(type_name("kotlinx/serialization"))
         || call.name != ACCESSOR_NAME
         || !call.params.is_empty()
         || !call.inline.can_inline()
-        || signature.receiver.is_some()
         || signature.formals.len() != 1
         || !signature.params.is_empty()
         || signature.ret.kotlin_class_internal() != Some(type_name(KSERIALIZER_FQ))
@@ -56,7 +57,26 @@ pub(super) fn plan_call(
         return None;
     };
     let operand = plan(ctx, *serialized)?;
-    general_leaves_supported(ctx, &operand).then_some(PluginExpressionPlan::Synthesized(operand))
+    if !general_leaves_supported(ctx, &operand) {
+        return None;
+    }
+    match (call.explicit_receiver, signature.receiver) {
+        (None, None) => Some(PluginExpressionPlan::Synthesized(operand)),
+        (Some((receiver, receiver_ty)), Some(declared))
+            if declared.kotlin_class_internal() == Some(type_name(SERIALIZERS_MODULE_FQ)) =>
+        {
+            Some(PluginExpressionPlan::Operation(PluginOperationPlan {
+                plugin: "serialization",
+                operation: MODULE_RECEIVER,
+                data: Vec::new(),
+                types: Vec::new(),
+                implicit_receiver: false,
+                operands: vec![(receiver, receiver_ty)],
+                synthesized: vec![operand],
+            }))
+        }
+        _ => None,
+    }
 }
 
 fn general_leaves_supported(
@@ -270,6 +290,15 @@ pub(super) fn specialize(
     types: &[Ty],
 ) -> bool {
     match (kind, exprs, data, types) {
+        (MODULE_RECEIVER, [receiver, serializer], [], []) => {
+            // The receiver is evaluated for its effects and dropped; the serializer is the value.
+            ir.exprs[index] = IrExpr::Block {
+                stmts: vec![*receiver],
+                value: Some(*serializer),
+            };
+            ir.set_physical_type(index as ExprId, super::class_ty(KSERIALIZER_FQ));
+            true
+        }
         (CONSTRUCTED, arguments, [serializer], []) => {
             // The intrinsic constructs the runtime serializer directly over its operands, without
             // narrowing them.
@@ -299,7 +328,7 @@ pub(super) fn specialize(
             }
             true
         }
-        (CONSTRUCTED | NULLABLE | GENERAL, ..) => true,
+        (MODULE_RECEIVER | CONSTRUCTED | NULLABLE | GENERAL, ..) => true,
         _ => false,
     }
 }
