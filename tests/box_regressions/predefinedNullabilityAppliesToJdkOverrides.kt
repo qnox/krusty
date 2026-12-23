@@ -1,3 +1,6 @@
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: the predefined JDK nullability enhances Java classes that only the JVM reference
+// compiler can resolve.
 // WITH_STDLIB
 // kotlinc enhances a Java override with the predefined nullability of the JDK declaration it
 // overrides, so the lambda handed to `ConcurrentHashMap.computeIfAbsent` or `ArrayList.removeIf`
