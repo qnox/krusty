@@ -779,16 +779,22 @@ fn type_parameter_context(
     let mut erasure_bounds;
     let mut passes = 0;
     loop {
-        let source = MetadataTypeSource {
-            type_table,
-            records,
-            d2,
-            tparams: &names,
-            bounds: &bounds,
-        };
         let declared_bounds = resolved
             .iter()
-            .map(|parameter| {
+            .enumerate()
+            .map(|(position, parameter)| {
+                // A parameter's own bound sees every other parameter's bound but not its own: in
+                // `E : Enum<E>` the inner `E` stays the bare parameter, as it is in the declaration,
+                // instead of nesting one more bound per pass.
+                let mut visible = bounds.clone();
+                visible.remove(formals[inherited_count + position].as_str());
+                let source = MetadataTypeSource {
+                    type_table,
+                    records,
+                    d2,
+                    tparams: &names,
+                    bounds: &visible,
+                };
                 let inline = parameter
                     .upper_bound_bodies
                     .iter()
