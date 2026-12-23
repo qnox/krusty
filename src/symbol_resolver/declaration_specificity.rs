@@ -142,10 +142,21 @@ fn declaration_maxima(
         (generic.len(), generic.len()),
         "every declaration-specificity shape must carry its genericity fact"
     );
+    // Declarations over no type parameter compare by their full types. A type variable has no
+    // identity in that comparison (an enclosing declaration's parameter and a candidate's own
+    // read alike), so a set with a generic declaration compares classifiers and leaves the rest
+    // to the generic signature steps that follow.
+    let full_types = generic.iter().all(|generic| !generic);
     let specificity_shapes = receivers
         .iter()
         .zip(parameter_shapes)
-        .map(|(receiver, parameters)| specificity_shape(*receiver, parameters))
+        .map(|(receiver, parameters)| {
+            if full_types {
+                specificity_shape(*receiver, parameters)
+            } else {
+                classifier_shape(*receiver, parameters)
+            }
+        })
         .collect::<Vec<_>>();
     let borrowed = specificity_shapes
         .iter()
@@ -168,6 +179,20 @@ fn specificity_shape(receiver: Option<Ty>, parameters: &[Ty]) -> Vec<Ty> {
         .iter()
         .chain(parameters.iter())
         .map(|&parameter| open_type_parameters(parameter))
+        .collect()
+}
+
+/// A declaration's receiver and value parameters as the classifiers specificity compares.
+fn classifier_shape(receiver: Option<Ty>, parameters: &[Ty]) -> Vec<Ty> {
+    receiver
+        .iter()
+        .chain(parameters.iter())
+        .map(|parameter| {
+            let parameter = parameter.non_null();
+            parameter
+                .kotlin_class_internal()
+                .map_or(parameter, Ty::obj_name)
+        })
         .collect()
 }
 
