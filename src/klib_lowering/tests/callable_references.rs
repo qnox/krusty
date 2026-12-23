@@ -119,6 +119,7 @@ fn reference_declarations(
         }
         pending.extend(
             crate::klib_lowering::emitted_body(libraries.declaration_bodies(), &identity)
+                .unwrap()
                 .callables
                 .iter()
                 .cloned(),

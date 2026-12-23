@@ -6,6 +6,35 @@
 use super::inherited_member_target::InheritedMemberTarget;
 use super::*;
 
+/// The `access$<name>` bridges the callable references to `class`'s private functions call, which
+/// kotlinc appends to the class after its declared members. Each is the function the JVM lowered it
+/// into, emitted as any other method.
+pub(super) fn emit_function_reference_bridges(
+    ir: &IrFile,
+    class: &krusty::ir::IrClass,
+    facade: &str,
+    cw: &mut ClassWriter,
+    env: &EmitEnv,
+) {
+    for &target in &class.methods {
+        let Some(bridge) = env.generated_members.function_reference_bridge(target) else {
+            continue;
+        };
+        emit_method(
+            ir,
+            bridge,
+            MethodSlot {
+                static_owner: StaticOwner::Class(class.fq_name),
+                instance: false,
+            },
+            &class.fq_name(),
+            facade,
+            cw,
+            env,
+        );
+    }
+}
+
 pub(super) fn emit_function_reference_access_bridge(
     ir: &IrFile,
     fid: u32,
