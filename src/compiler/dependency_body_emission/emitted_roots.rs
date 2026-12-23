@@ -308,7 +308,7 @@ pub(super) fn declarations(
                     platform,
                     bodies,
                     capabilities.callees,
-                &identity.module,
+                    &identity.module,
                     &emitted.objects,
                     &mut state,
                 )?;
@@ -371,7 +371,7 @@ pub(super) fn declarations(
                     platform,
                     bodies,
                     capabilities.callees,
-                &identity.module,
+                    &identity.module,
                     &emitted.objects,
                     &mut state,
                 )?;
@@ -399,7 +399,7 @@ pub(super) fn declarations(
                     platform,
                     bodies,
                     capabilities.callees,
-                &identity.module,
+                    &identity.module,
                     &emitted.objects,
                     &mut state,
                 )?;
@@ -446,7 +446,7 @@ pub(super) fn declarations(
                             platform,
                             bodies,
                             capabilities.callees,
-                        &identity.module,
+                            &identity.module,
                             &emitted.objects,
                             &mut state,
                         )?;
@@ -562,14 +562,14 @@ pub(super) fn declarations(
                     let objects = initialization
                         .objects()
                         .map_err(|reason| format!("an invalid class initialization: {reason:?}"))?;
-                read_values(
-                    platform,
-                    bodies,
-                    &facts,
-                    &identity.module,
-                    &objects,
-                    &mut state,
-                )?;
+                    read_values(
+                        platform,
+                        bodies,
+                        &facts,
+                        &identity.module,
+                        &objects,
+                        &mut state,
+                    )?;
                 } else if let Some(callees) = facts
                     .target_class_constructor_callees(&identity, bodies)
                     .map_err(|reason| format!("an invalid target class constructor: {reason:?}"))?
@@ -603,20 +603,20 @@ pub(super) fn declarations(
                     .declaration_evidence()
                     .map_err(|reason| format!("an invalid class declaration: {reason:?}"))?
                 {
-                if !state.declared.insert(declaration.clone()) {
-                    continue;
-                }
-                match platform.external_callable_by_dependency(&declaration) {
-                    Some(provided) => state.declarations.push(provided),
-                    // A member its library's metadata does not publish (private, internal, or of
-                    // an internal class) has no provider record: it is emitted with its class
-                    // when a body of the library reaches it, so it is no evidence to freeze.
-                    None if is_unpublished_declaration(bodies, &declaration) => {}
-                    None => {
-                        return Err(format!(
-                            "a KLIB declaration a class names has no provider: {declaration:?}"
-                        ))
+                    if !state.declared.insert(declaration.clone()) {
+                        continue;
                     }
+                    match platform.external_callable_by_dependency(&declaration) {
+                        Some(provided) => state.declarations.push(provided),
+                        // A member its library's metadata does not publish (private, internal, or of
+                        // an internal class) has no provider record: it is emitted with its class
+                        // when a body of the library reaches it, so it is no evidence to freeze.
+                        None if is_unpublished_declaration(bodies, &declaration) => {}
+                        None => {
+                            return Err(format!(
+                                "a KLIB declaration a class names has no provider: {declaration:?}"
+                            ))
+                        }
                     }
                 }
             }
@@ -775,14 +775,14 @@ pub(super) fn declarations(
                             format!("an invalid superclass delegation: {reason:?}")
                         })?;
                 }
-            read_values(
-                platform,
-                bodies,
-                &facts,
-                &identity.module,
-                &emitted.objects,
-                &mut state,
-            )?;
+                read_values(
+                    platform,
+                    bodies,
+                    &facts,
+                    &identity.module,
+                    &emitted.objects,
+                    &mut state,
+                )?;
                 // A `super` call runs the interface body it names without dispatch, so the unit
                 // emits that body as a callable entry even where no class inherits it.
                 for target in emitted
