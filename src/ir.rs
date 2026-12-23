@@ -1381,14 +1381,10 @@ impl IrClass {
         self.fq_name
     }
 
-    /// A sealed classifier's direct subclasses in kotlinc's order: by simple name, then by path.
+    /// A sealed classifier's direct subclasses in kotlinc's order: lexicographical by Kotlin FQ name.
     pub fn sorted_sealed_subclasses(&self) -> Vec<TypeName> {
         let mut subclasses: Vec<TypeName> = self.sealed_subclasses.iter_ids().collect();
-        subclasses.sort_by(|a, b| {
-            a.nested_segment_ref()
-                .cmp(b.nested_segment_ref())
-                .then_with(|| a.path_cmp(*b))
-        });
+        subclasses.sort_by(|a, b| a.fq_name_cmp(*b));
         subclasses
     }
 

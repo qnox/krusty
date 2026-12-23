@@ -861,8 +861,6 @@ sam/constructors/suspendSamConstructorAdaptation.kt
 sam/kt64116.kt
 sam/samWithNullableUpperBound.kt
 sam/topLevelConversions.kt
-sealed/multipleFiles_enabled.kt
-sealed/sealedInSameFile.kt
 secondaryConstructors/enums.kt
 secondaryConstructors/localClasses.kt
 smartCasts/implicitMemberReceiver.kt
