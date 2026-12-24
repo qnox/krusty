@@ -26,76 +26,46 @@ fn assert_classes_like_kotlinc(sources: &[(&str, &str)], names: &[&str]) {
     }
 }
 
-const MEMBER_PARENT: &str = "\
-sealed class Parent {
-    @JvmField protected var depth: Int = 0
-    @JvmField protected val slots: IntArray = IntArray(4)
-}
-";
+const MEMBER_PARENT: &str =
+    include_str!("box_regressions/aSubclassInAnotherFileAccessesAProtectedJvmField.kt");
 
-const MEMBER_CHILD: &str = "\
-class Child : Parent() {
-    fun push(value: Int): Int {
-        slots[depth] = value
-        depth++
-        return slots[depth - 1]
-    }
-}
-
-fun box(): String = if (Child().push(7) == 7) \"OK\" else \"fail\"
-";
+const MEMBER_CHILD: &str =
+    include_str!("box_regressions/aSubclassInAnotherFileAccessesAProtectedJvmField.kt");
 
 /// The declaring class publishes protected fields and no accessors.
 #[test]
 fn a_protected_jvm_field_is_a_protected_field_without_accessors() {
     assert_classes_like_kotlinc(
-        &[("Parent.kt", MEMBER_PARENT), ("Child.kt", MEMBER_CHILD)],
+        &[
+            (
+                "Parent.kt",
+                &common::program_file(MEMBER_PARENT, "Parent.kt"),
+            ),
+            ("Child.kt", &common::program_file(MEMBER_CHILD, "Child.kt")),
+        ],
         &["Parent"],
     );
 }
 
-/// A subclass in another file reads and writes the inherited fields, so it links and runs.
-#[test]
-fn a_subclass_in_another_file_accesses_a_protected_jvm_field() {
-    common::expect_box_ok_files_with_stdlib(
-        &[("Parent.kt", MEMBER_PARENT), ("Child.kt", MEMBER_CHILD)],
-        "ProtectedJvmFieldMember",
-    );
-}
+const COMPANION_OWNER: &str =
+    include_str!("box_regressions/aSubclassInAnotherFileReadsAProtectedCompanionJvmField.kt");
 
-const COMPANION_OWNER: &str = "\
-open class Owner {
-    companion object {
-        @JvmField protected val base: Int = 1
-        @JvmField protected var label: String = \"a\"
-    }
-}
-";
-
-const COMPANION_USER: &str = "\
-class User : Owner() {
-    fun describe(): String = label + base
-}
-
-fun box(): String = if (User().describe() == \"a1\") \"OK\" else \"fail\"
-";
+const COMPANION_USER: &str =
+    include_str!("box_regressions/aSubclassInAnotherFileReadsAProtectedCompanionJvmField.kt");
 
 /// A companion's protected `@JvmField` is a protected static field of the outer class, which a
 /// subclass in another file reads.
 #[test]
 fn a_protected_companion_jvm_field_is_a_protected_static_of_the_outer_class() {
     assert_classes_like_kotlinc(
-        &[("Owner.kt", COMPANION_OWNER), ("User.kt", COMPANION_USER)],
+        &[
+            (
+                "Owner.kt",
+                &common::program_file(COMPANION_OWNER, "Owner.kt"),
+            ),
+            ("User.kt", &common::program_file(COMPANION_USER, "User.kt")),
+        ],
         &["Owner", "Owner$Companion", "User", "UserKt"],
-    );
-}
-
-/// The subclass's reads of the hoisted protected statics link and run.
-#[test]
-fn a_subclass_in_another_file_reads_a_protected_companion_jvm_field() {
-    common::expect_box_ok_files_with_stdlib(
-        &[("Owner.kt", COMPANION_OWNER), ("User.kt", COMPANION_USER)],
-        "ProtectedJvmFieldCompanion",
     );
 }
 
@@ -103,61 +73,9 @@ fn a_subclass_in_another_file_reads_a_protected_companion_jvm_field() {
 // receiver. The fixtures above share the default package, so they never reach that check; the
 // ones below put the subclass in another package.
 
-const PACKAGED_PARENT: &str = "\
-package a
-
-open class Parent {
-    @JvmField protected var depth: Int = 0
-
-    companion object {
-        @JvmField protected var shared: Int = 7
-    }
-}
-";
-
-const PACKAGED_CHILD: &str = "\
-package b
-
-import a.Parent
-
-class Child : Parent() {
-    fun direct(): Int {
-        depth += 1
-        return depth
-    }
-
-    fun fromObject(): Int {
-        object : Runnable {
-            override fun run() {
-                depth += 1
-            }
-        }.run()
-        return depth
-    }
-
-    fun fromLambda(): Int {
-        val add = { depth += 10 }
-        add()
-        return depth
-    }
-
-    fun companionRead(): Int = shared
-
-    inner class Nested {
-        fun read(): Int = depth
-    }
-}
-
-fun box(): String {
-    val child = Child()
-    if (child.direct() != 1) return \"direct\"
-    if (child.fromObject() != 2) return \"object\"
-    if (child.fromLambda() != 12) return \"lambda\"
-    if (child.companionRead() != 7) return \"companion\"
-    if (child.Nested().read() != 12) return \"nested\"
-    return \"OK\"
-}
-";
+const PACKAGED_PARENT: &str = include_str!(
+    "box_regressions/aCrossPackageSubclassAccessesAProtectedJvmFieldFromNestedCode.kt"
+);
 
 /// Code nested in the subclass only: the subclass's own reads name the field by its receiver's
 /// class in kotlinc's output, which krusty does not yet do for any inherited field.
@@ -186,7 +104,10 @@ class Child : Parent() {
 fn a_cross_package_subclass_bridges_its_nested_protected_jvm_field_accesses() {
     assert_classes_like_kotlinc(
         &[
-            ("a/Parent.kt", PACKAGED_PARENT),
+            (
+                "a/Parent.kt",
+                &common::program_file(PACKAGED_PARENT, "a/Parent.kt"),
+            ),
             ("b/Child.kt", BRIDGED_CHILD),
         ],
         &[
@@ -195,18 +116,5 @@ fn a_cross_package_subclass_bridges_its_nested_protected_jvm_field_accesses() {
             "b/Child$fromObject$1",
             "b/Child$Nested",
         ],
-    );
-}
-
-/// A subclass in another package accesses the field directly, from a lambda, and from nested code,
-/// and reads the hoisted companion field; all of it links and runs.
-#[test]
-fn a_cross_package_subclass_accesses_a_protected_jvm_field_from_nested_code() {
-    common::expect_box_ok_files_with_stdlib(
-        &[
-            ("a/Parent.kt", PACKAGED_PARENT),
-            ("b/Child.kt", PACKAGED_CHILD),
-        ],
-        "ProtectedJvmFieldCrossPackage",
     );
 }

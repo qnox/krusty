@@ -1,14 +1,14 @@
 //! Construction of the runtime serializer factory call for an enum declaration.
 
+use super::runtime_bindings::SerializationRuntime;
 use super::{
-    class_ty, declare_runtime_call, type_name, Callee, ClassId, ExprId, InlineKind, IrConst,
-    IrExpr, IrFile, IrTypeOp, KtString, Ty, SERIALIZABLE_FQ,
+    class_ty, type_name, Callee, ClassId, ExprId, InlineKind, IrConst, IrExpr, IrFile, IrTypeOp,
+    KtString, Ty, SERIALIZABLE_FQ,
 };
 use crate::plugins::PluginContext;
 use crate::types::TypeName;
 
 const SERIAL_NAME_FQ: &str = "kotlinx/serialization/SerialName";
-const ANNOTATED_ENUM_SERIALIZER_DESCRIPTOR: &str = "(Ljava/lang/String;[Ljava/lang/Enum;[Ljava/lang/String;[[Ljava/lang/annotation/Annotation;[Ljava/lang/annotation/Annotation;)Lkotlinx/serialization/KSerializer;";
 
 /// Build the factory call captured by an enum's cached-serializer initializer.
 pub(super) fn factory_call(
@@ -158,27 +158,8 @@ fn factory_call_with_names(
     // the enum's or an entry's, selects `createAnnotatedEnumSerializer`, whose null name elements
     // mean “use that spelling”.
     if !declares_serial_name && entry_serial_names.iter().all(Option::is_none) {
-        let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Static {
-                owner: type_name("kotlinx/serialization/internal/EnumsKt"),
-                name: "createSimpleEnumSerializer".to_string(),
-                descriptor:
-                    "(Ljava/lang/String;[Ljava/lang/Enum;)Lkotlinx/serialization/KSerializer;"
-                        .to_string(),
-                inline: InlineKind::None,
-            }),
-            dispatch_receiver: None,
-            args: vec![name, enums],
-        });
-        declare_runtime_call(
-            ir,
-            call,
-            &[
-                Ty::String,
-                Ty::obj_args("kotlin/Array", &[class_ty("kotlin/Enum")]),
-            ],
-        );
-        return call;
+        let runtime = SerializationRuntime::of(ir);
+        return SerializationRuntime::call(ir, &runtime.enum_simple, None, vec![name, enums]);
     }
 
     let names: Vec<ExprId> = entry_serial_names
@@ -215,49 +196,26 @@ fn factory_call_with_names(
         spreads_read_when_filled: Default::default(),
     });
     let class_annotations = ir.add_expr(IrExpr::Const(IrConst::Null));
-    let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Static {
-            owner: type_name("kotlinx/serialization/internal/EnumsKt"),
-            name: "createAnnotatedEnumSerializer".to_string(),
-            descriptor: ANNOTATED_ENUM_SERIALIZER_DESCRIPTOR.to_string(),
-            inline: InlineKind::None,
-        }),
-        dispatch_receiver: None,
-        args: vec![
+    let runtime = SerializationRuntime::of(ir);
+    SerializationRuntime::call(
+        ir,
+        &runtime.enum_annotated,
+        None,
+        vec![
             name,
             enums,
             names_array,
             entry_annotations_array,
             class_annotations,
         ],
-    });
-    declare_runtime_call(
-        ir,
-        call,
-        &[
-            Ty::String,
-            Ty::obj_args("kotlin/Array", &[class_ty("kotlin/Enum")]),
-            Ty::obj_args("kotlin/Array", &[Ty::nullable(class_ty("kotlin/String"))]),
-            Ty::obj_args(
-                "kotlin/Array",
-                &[Ty::nullable(Ty::obj_args(
-                    "kotlin/Array",
-                    &[class_ty("kotlin/Annotation")],
-                ))],
-            ),
-            Ty::nullable(Ty::obj_args(
-                "kotlin/Array",
-                &[class_ty("kotlin/Annotation")],
-            )),
-        ],
-    );
-    call
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        factory_call, type_name, Callee, IrConst, IrExpr, IrFile, KtString, SERIAL_NAME_FQ,
+        factory_call, type_name, Callee, IrConst, IrExpr, IrFile, KtString, SerializationRuntime,
+        SERIAL_NAME_FQ,
     };
     use crate::plugins::synthetic_class;
 
@@ -315,41 +273,24 @@ mod tests {
         class.field_annotations = vec![retained_serial_name("example/SerialName")];
         let class = ir.add_class(class);
 
+        crate::plugins::serialization::runtime_bindings::record_for_test(&mut ir);
+        let runtime = SerializationRuntime::of(&ir);
         let name_expr = ir.add_expr(IrExpr::Const(IrConst::Null));
         let enums = ir.add_expr(IrExpr::Const(IrConst::Null));
+        let called = |ir: &IrFile, call: crate::ir::ExprId| match ir.expr(call) {
+            IrExpr::Call { callee, args, .. } => match &**callee {
+                Callee::External { target, .. } => (*target, args.clone()),
+                _ => panic!("enum serializer factory must call the bound declaration"),
+            },
+            _ => panic!("enum serializer factory must be a call"),
+        };
         let simple = factory_call(&mut ir, class, name_expr, enums);
-        let IrExpr::Call {
-            callee: call_callee,
-            ..
-        } = ir.expr(simple)
-        else {
-            panic!("enum serializer factory must be a static call")
-        };
-        let Callee::Static {
-            name: callee_name, ..
-        } = &**call_callee
-        else {
-            panic!("enum serializer factory must be a static call")
-        };
-        assert_eq!(callee_name, "createSimpleEnumSerializer");
+        assert_eq!(called(&ir, simple).0, runtime.enum_simple.target);
 
         ir.classes[class as usize].field_annotations = vec![retained_serial_name(SERIAL_NAME_FQ)];
         let annotated = factory_call(&mut ir, class, name_expr, enums);
-        let IrExpr::Call {
-            callee: call_callee,
-            args,
-            ..
-        } = ir.expr(annotated)
-        else {
-            panic!("enum serializer factory must be a static call")
-        };
-        let Callee::Static {
-            name: callee_name, ..
-        } = &**call_callee
-        else {
-            panic!("enum serializer factory must be a static call")
-        };
-        assert_eq!(callee_name, "createAnnotatedEnumSerializer");
+        let (target, args) = called(&ir, annotated);
+        assert_eq!(target, runtime.enum_annotated.target);
         let IrExpr::Vararg { elements, .. } = ir.expr(args[2]) else {
             panic!("annotated enum names must be an array")
         };

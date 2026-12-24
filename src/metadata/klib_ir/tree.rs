@@ -876,6 +876,16 @@ pub struct KlibIrDeclarationBase {
     pub annotations: Vec<KlibIrAnnotation>,
 }
 
+impl KlibIrDeclarationBase {
+    /// The wire spelling of Kotlin's `IrDeclarationOrigin.GeneratedByPlugin`.
+    pub(crate) fn generated_by_plugin(&self) -> bool {
+        self.origin
+            .strip_prefix("GENERATED[")
+            .and_then(|origin| origin.strip_suffix(']'))
+            .is_some_and(|plugin| !plugin.is_empty())
+    }
+}
+
 /// An annotation application: a constructor call of the annotation class.
 #[derive(Clone, Debug, PartialEq)]
 pub struct KlibIrAnnotation {
@@ -978,6 +988,15 @@ pub struct KlibIrFunction {
 }
 
 impl KlibIrFunction {
+    /// Whether a value parameter of this function serializes a default a call may leave it to.
+    pub fn declares_default(&self) -> bool {
+        self.context_parameters
+            .iter()
+            .chain(&self.extension_receiver)
+            .chain(&self.regular_parameters)
+            .any(|parameter| parameter.default_value.is_some())
+    }
+
     /// The synthetic body of an enum's compiler-generated member (`values`, `valueOf` or the
     /// `entries` getter): the producer's own record that the backend provides the implementation.
     pub fn enum_special_member(&self) -> Option<KlibIrSyntheticBody> {

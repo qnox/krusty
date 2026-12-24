@@ -13,62 +13,11 @@
 //! else, so the checked body has to feed it back.
 use super::common;
 
-const STORE: &str = "package repro\n\
-    class Wrapper<T>(val name: String)\n\
-    class Store<ROOT, DOMAIN>(\n\
-        private val wrapper: Wrapper<ROOT>,\n\
-        private val empty: ROOT,\n\
-        private val toDomain: (ROOT) -> DOMAIN,\n\
-        private val toRoot: (DOMAIN) -> ROOT,\n\
-    ) {\n\
-        fun domain(): DOMAIN = toDomain(empty)\n\
-        fun roundTrip(domain: DOMAIN): ROOT = toRoot(domain)\n\
-        fun label(): String = wrapper.name\n\
-    }\n";
+const STORE: &str =
+    include_str!("box_regressions/aConstructorLambdaTakesItsParameterFromTheExpectedResult.kt");
 
-const TYPES: &str = "package repro\n\
-    class Entry(val id: String)\n\
-    class RootDto(val entries: List<Entry>)\n";
-
-#[test]
-fn a_constructor_lambda_takes_its_parameter_from_explicit_type_arguments() {
-    const MAIN: &str = "package repro\n\
-        fun box(): String {\n\
-            val store =\n\
-                Store<RootDto, List<Entry>>(\n\
-                    Wrapper(\"local\"),\n\
-                    RootDto(listOf(Entry(\"a\"))),\n\
-                    { dto -> dto.entries },\n\
-                    { list -> RootDto(list) },\n\
-                )\n\
-            if (store.domain().size != 1) return \"fail size\"\n\
-            if (store.roundTrip(listOf(Entry(\"c\"))).entries.single().id != \"c\") return \"fail trip\"\n\
-            return \"OK\"\n\
-        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Store.kt", STORE), ("Types.kt", TYPES), ("Main.kt", MAIN)],
-        "ctor lambda parameter from explicit type arguments",
-    );
-}
-
-#[test]
-fn a_constructor_lambda_takes_its_parameter_from_the_expected_result() {
-    const MAIN: &str = "package repro\n\
-        fun box(): String {\n\
-            val store: Store<RootDto, List<Entry>> =\n\
-                Store(\n\
-                    Wrapper(\"expected\"),\n\
-                    RootDto(listOf(Entry(\"a\"))),\n\
-                    { dto -> dto.entries },\n\
-                    { list -> RootDto(list) },\n\
-                )\n\
-            return if (store.domain().single().id == \"a\") \"OK\" else \"fail\"\n\
-        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Store.kt", STORE), ("Types.kt", TYPES), ("Main.kt", MAIN)],
-        "ctor lambda parameter from expected result",
-    );
-}
+const TYPES: &str =
+    include_str!("box_regressions/aConstructorLambdaTakesItsParameterFromTheExpectedResult.kt");
 
 #[test]
 fn a_constructor_lambda_takes_its_parameter_from_a_sibling_argument() {
@@ -88,7 +37,11 @@ fn a_constructor_lambda_takes_its_parameter_from_a_sibling_argument() {
             return \"OK\"\n\
         }\n";
     common::expect_box_ok_files_with_stdlib(
-        &[("Store.kt", STORE), ("Types.kt", TYPES), ("Main.kt", MAIN)],
+        &[
+            ("Store.kt", &common::program_file(STORE, "Store.kt")),
+            ("Types.kt", &common::program_file(TYPES, "Types.kt")),
+            ("Main.kt", MAIN),
+        ],
         "ctor lambda parameter from a sibling argument",
     );
 }
@@ -104,7 +57,11 @@ fn a_constructor_type_parameter_binds_from_the_lambda_result() {
             return if (size == 2) \"OK\" else \"fail size\"\n\
         }\n";
     common::expect_box_ok_files_with_stdlib(
-        &[("Store.kt", STORE), ("Types.kt", TYPES), ("Main.kt", MAIN)],
+        &[
+            ("Store.kt", &common::program_file(STORE, "Store.kt")),
+            ("Types.kt", &common::program_file(TYPES, "Types.kt")),
+            ("Main.kt", MAIN),
+        ],
         "ctor type parameter from the lambda result",
     );
 }
@@ -126,7 +83,11 @@ fn contextual_arguments_are_typed_after_what_binds_them() {
             return \"OK\"\n\
         }\n";
     common::expect_box_ok_files_with_stdlib(
-        &[("Store.kt", STORE), ("Types.kt", TYPES), ("Main.kt", MAIN)],
+        &[
+            ("Store.kt", &common::program_file(STORE, "Store.kt")),
+            ("Types.kt", &common::program_file(TYPES, "Types.kt")),
+            ("Main.kt", MAIN),
+        ],
         "contextual arguments typed in dependency order",
     );
 }
@@ -156,21 +117,6 @@ fn a_checked_constructor_keeps_its_own_formals_when_named_arguments_are_reordere
         }\n\
         fun box(): String = render(1)\n";
     common::expect_box_same_as_kotlinc(SOURCE, "checked_constructor_named_arguments");
-}
-
-#[test]
-fn a_value_class_type_argument_remains_a_semantic_lambda_parameter() {
-    const MAIN: &str = "package repro\n\
-        @JvmInline value class Token(val text: String)\n\
-        class Project<T>(val value: T, val render: (T) -> String)\n\
-        fun box(): String {\n\
-            val project = Project(Token(\"OK\")) { token -> token.text }\n\
-            return project.render(project.value)\n\
-        }\n";
-    common::expect_box_ok_files_with_stdlib(
-        &[("Main.kt", MAIN)],
-        "value-class constructor lambda substitution",
-    );
 }
 
 #[test]

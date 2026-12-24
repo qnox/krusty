@@ -654,10 +654,12 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) -> (Ty, Ty) {
         let reference_target = !ir_ty_to_jvm(&stored_value_ty(type_operand)).is_jvm_scalar();
-        if let Some(read) = self.trailing_value_read(arg).filter(|_| reference_target) {
+        if let Some(read) = self.boxed_trailing_read(arg).filter(|_| reference_target) {
             // A boxed inlined value reaches a reference consumer as the box its slot holds.
             self.boxed_scalar_reads.insert(read);
-            let produced = self.emit_implicit_coercion_reference_operand(arg, type_operand, code);
+            let beneath = self.beneath_scalar_coercions(arg);
+            let produced =
+                self.emit_implicit_coercion_reference_operand(beneath, type_operand, code);
             self.boxed_scalar_reads.remove(&read);
             return produced;
         }
@@ -666,6 +668,43 @@ impl Emitter<'_> {
         }
         let arg = self.unboxed_reference_source(arg, type_operand);
         self.emit_type_op_operand(arg, code)
+    }
+
+    /// `arg` without the implicit coercions to a scalar around it.
+    fn beneath_scalar_coercions(&self, mut arg: ExprId) -> ExprId {
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg: inner,
+            type_operand,
+            ..
+        } = self.ir.expr(arg)
+        {
+            if !ir_ty_to_jvm(&stored_value_ty(*type_operand)).is_jvm_scalar() {
+                break;
+            }
+            arg = *inner;
+        }
+        arg
+    }
+
+    /// The read a reference consumer takes the box of: the trailing read of `arg`, also beneath an
+    /// implicit coercion to a scalar, which a boxed slot's reader would otherwise unbox and box again.
+    fn boxed_trailing_read(&self, arg: ExprId) -> Option<ExprId> {
+        let mut value = arg;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg: inner,
+            type_operand,
+            ..
+        } = self.ir.expr(value)
+        {
+            if !ir_ty_to_jvm(&stored_value_ty(*type_operand)).is_jvm_scalar() {
+                break;
+            }
+            value = *inner;
+        }
+        let read = self.trailing_value_read(value)?;
+        (value == arg || self.boxed_scalar_value_read(value).is_some()).then_some(read)
     }
 
     /// An Object consumer takes an ordinary block's checked call result in its declaration slot.
@@ -1133,6 +1172,7 @@ impl Emitter<'_> {
                     | super::operand_representation::ErasedResult::BlockValue { .. }
                     | super::operand_representation::ErasedResult::Coerced { .. }
                     | super::operand_representation::ErasedResult::SharedCell { .. }
+                    | super::operand_representation::ErasedResult::SharedCellAssertion
             )
         ) {
             let physical = self.emit_consumed_operand(operand, code);

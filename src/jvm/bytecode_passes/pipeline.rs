@@ -180,6 +180,7 @@ impl Run {
                     &self.constant_condition_labels,
                     context.post_coroutine,
                     self.dead_code_removed,
+                    context.kept_for_inlining,
                 ) {
                     Some(done) => {
                         self.pinned = done.pinned;
@@ -218,6 +219,16 @@ impl Run {
     }
 }
 
+/// Write `method`'s instruction list, line numbers and labels as they stand, one node per line,
+/// when the `bytecode` trace category is on. The cleanup passes decide on this order alone, so it
+/// is the thing to read when a body keeps a `nop` kotlinc drops.
+fn trace_nodes(method: &MethodNode, when: &str) {
+    crate::trace_compiler!("bytecode", "{}{} {when}:", method.name, method.desc);
+    for node in &method.nodes {
+        crate::trace_compiler!("bytecode", "    {node:?}");
+    }
+}
+
 /// Run [`ORDER`] over `method`: every step when kotlinc's `canBeOptimized` admits the method as
 /// it arrives, and otherwise only the steps kotlinc runs over every method.
 pub(crate) fn optimize(method: &mut MethodNode, context: &PassContext<'_>) -> Outcome {
@@ -250,10 +261,12 @@ pub(crate) fn optimize(method: &mut MethodNode, context: &PassContext<'_>) -> Ou
         if !optimizable && !pass.runs_on_every_method() {
             continue;
         }
+        trace_nodes(method, &format!("before {pass:?}"));
         if run.step(pass, method, context).is_none() {
             return Outcome::Declined;
         }
     }
+    trace_nodes(method, "after the last pass");
     if !run.changed {
         return Outcome::Unchanged;
     }

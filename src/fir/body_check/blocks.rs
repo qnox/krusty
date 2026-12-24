@@ -33,9 +33,10 @@ impl BodyFirChecker<'_> {
     /// A parser-expanded member or index `++`/`--`, built as kotlinc's FIR builds it.
     ///
     /// The resolver has already removed package/classifier/`super` qualifiers from the operand
-    /// list, leaving only runtime operands in source order. Each one that is not trivial is bound
-    /// once before the access and every shared AST occurrence reads that binding. A foldable
-    /// operand ([`Self::is_foldable_operand`]) is read again at each use instead.
+    /// list, leaving only runtime operands in source order. Each one that is not an immutable binding
+    /// read ([`Self::is_immutable_binding_read`]) is bound once before the access and every shared
+    /// AST occurrence reads that binding; constant temporaries are folded during lowering after
+    /// constant evaluation.
     ///
     /// A postfix update keeps the old value in a temporary, writes `temporary.inc()` and yields
     /// the temporary; a prefix update writes `read.inc()` and yields a second read of the access.
@@ -65,11 +66,12 @@ impl BodyFirChecker<'_> {
                 continue;
             }
             let initializer = self.expression(operand)?;
-            if self.is_foldable_operand(initializer) {
+            if self.is_immutable_binding_read(initializer) {
                 continue;
             }
             let ty = self.expression_type(operand)?;
-            let (binding, replacement, _) = self.bind_temporary(origin, ty, initializer);
+            let (binding, replacement, target) = self.bind_temporary(origin, ty, initializer);
+            self.body.record_foldable_temporary(target);
             bindings.push(binding);
             self.expression_substitutions.insert(operand, replacement);
             inserted.push(operand);

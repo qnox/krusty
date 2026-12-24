@@ -2,6 +2,7 @@
 
 mod annotation_application;
 mod annotation_argument_provenance;
+pub mod applier_target;
 mod array_factories;
 pub(crate) mod builtin_declaration;
 pub mod builtin_member_realization;
@@ -46,6 +47,7 @@ mod member_records;
 mod metadata_normalization;
 mod native_memory;
 mod param_flags;
+mod parameter_identities;
 pub mod physical_parameter_plan;
 mod platform_abi;
 mod platform_contract;
@@ -124,6 +126,7 @@ pub use platform_contract::{
 pub use property_accessor_role::{PropertyAccessorCandidate, PropertyAccessorRole};
 pub use property_producer::PropertyProducer;
 pub use provider_override::ProviderOverrideSlot;
+pub(crate) use result_nullability::declared_nonnull_return;
 pub use result_nullability::{ResultEnhancement, ReturnInfo};
 pub use runtime_exception::{
     null_assertion_message_is_absent, RuntimeExceptionKind, RuntimeExceptionLayout,

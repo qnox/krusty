@@ -7,8 +7,11 @@
 //! the frame contributes suspension points to it. The callee's declaration says neither, so the
 //! answer is read from the body the emitter splices, before lowering starts.
 
+mod compiled_callee;
+
 use crate::default_call_operands::DefaultCallOperands;
 use crate::inline_lambda_placement::InlineBody;
+use crate::suspend::cps::call_arguments;
 use krusty::fx_hash::{HashMap, HashSet};
 use krusty::ir::{for_each_child, Callee, ExprId, InlineLambdaPlacement, IrExpr, IrFile};
 use krusty::jvm::classpath::Classpath;
@@ -31,7 +34,7 @@ pub(crate) fn record(
     let suspend_set: HashSet<u32> = ir.suspend_funs.iter().copied().collect();
     let mut recorded = HashMap::default();
     for call in emitted_calls(ir) {
-        let IrExpr::Call { args, .. } = &ir.exprs[call as usize] else {
+        let Some(args) = call_arguments(ir, call) else {
             continue;
         };
         let lambdas: Vec<usize> = (0..args.len())
@@ -59,6 +62,10 @@ pub(crate) fn record(
                     "where {}.{}{} places its suspend lambdas: {reason}",
                     body.owner, body.name, body.descriptor
                 )
+            })?
+        } else if let Some(callee) = ir.compiled_inline_call(call) {
+            compiled_callee::placements(ir, callee, &lambdas).map_err(|reason| {
+                format!("where a same-module callee places its suspend lambdas: {reason}")
             })?
         } else {
             vec![InlineLambdaPlacement::Invoked; lambdas.len()]
@@ -99,16 +106,29 @@ fn spliced_body(
         owner,
         name,
         descriptor,
-        inline: InlineKind::CanInline,
+        inline,
     } = &**callee
     else {
         return None;
     };
-    if !ir.suspend_calls.contains_key(&call) || ir.reified_call_subst.contains_key(&call) {
+    // A reified callee is `MustInline` and compiled without a `$$forInline` copy: the emitter
+    // splices its only body, so that is the body whose placement is read.
+    let reified = ir.reified_call_subst.contains_key(&call);
+    let spliced = match inline {
+        InlineKind::CanInline => true,
+        InlineKind::MustInline => reified,
+        _ => false,
+    };
+    if !spliced || !ir.suspend_calls.contains_key(&call) {
         return None;
     }
     let (name, descriptor) = if default_call_operands.contains(call) {
         (name.clone(), descriptor.clone())
+    } else if reified {
+        (
+            name.clone(),
+            super::call_operand_realization::cps_descriptor(descriptor),
+        )
     } else {
         (
             format!("{name}$$forInline"),
@@ -133,7 +153,10 @@ fn emitted_calls(ir: &IrFile) -> Vec<ExprId> {
         if !seen.insert(expression) {
             continue;
         }
-        if matches!(ir.exprs[expression as usize], IrExpr::Call { .. }) {
+        if matches!(
+            ir.exprs[expression as usize],
+            IrExpr::Call { .. } | IrExpr::MethodCall { .. }
+        ) {
             calls.push(expression);
         }
         for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
@@ -225,6 +248,32 @@ mod tests {
                 &DefaultCallOperands::default()
             ),
             Err("where lib/MissingKt.absent$$forInline\
+                 (Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)\
+                 Ljava/lang/Object; places its suspend lambdas: the body is not on the classpath"
+                .to_string())
+        );
+    }
+
+    /// A reified callee is compiled without a `$$forInline` copy, so its placements are read from
+    /// the only body the emitter splices.
+    #[test]
+    fn a_reified_callee_places_its_lambdas_from_its_only_body() {
+        let (mut ir, call) = file_with_call(true);
+        let IrExpr::Call { callee, .. } = &mut ir.exprs[call as usize] else {
+            unreachable!("the helper builds a call");
+        };
+        let Callee::Static { inline, .. } = &mut **callee else {
+            unreachable!("the helper builds a static callee");
+        };
+        *inline = InlineKind::MustInline;
+        ir.reified_call_subst.insert(call, Vec::new());
+        assert_eq!(
+            record(
+                &mut ir,
+                &Classpath::empty(),
+                &DefaultCallOperands::default()
+            ),
+            Err("where lib/MissingKt.absent\
                  (Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)\
                  Ljava/lang/Object; places its suspend lambdas: the body is not on the classpath"
                 .to_string())
