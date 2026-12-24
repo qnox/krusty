@@ -374,6 +374,7 @@ impl BodyLowering<'_> {
                 variable: local.index,
                 variable_name: Some(name.into()),
                 destructuring_container: false,
+                variable_ty: Ty::Int,
                 counter: Ty::Int,
                 source: IrProgressionSource::Literal {
                     operation,
@@ -490,6 +491,7 @@ impl BodyLowering<'_> {
                 variable: local.index,
                 variable_name: Some(name.into()),
                 destructuring_container: false,
+                variable_ty: counter,
                 counter,
                 source: IrProgressionSource::Literal {
                     operation,
@@ -571,7 +573,15 @@ impl BodyLowering<'_> {
                 .and_then(|body| Ok((self.operand(serialized.condition, Ty::Boolean)?, body)))
         } else {
             self.operand(serialized.condition, Ty::Boolean)
-                .and_then(|cond| Ok((cond, self.loop_body(statements, temporary)?)))
+                .and_then(|cond| {
+                    // The body runs where the condition held: a null test of a `var` no statement
+                    // of the body can store to (before the read it guards) narrows it there.
+                    let proofs = self.region_condition_proofs(serialized.condition, true, &[]);
+                    let entered = self.enter_null_proofs(proofs);
+                    let body = self.loop_body(statements, temporary);
+                    self.leave_null_proofs(entered);
+                    Ok((cond, body?))
+                })
         };
         self.loops.pop();
         let (cond, body) = lowered?;
@@ -606,7 +616,10 @@ impl BodyLowering<'_> {
         Ok(self.ir.add_expr(if resume {
             IrExpr::Continue { label }
         } else {
-            IrExpr::Break { label }
+            IrExpr::Break {
+                label,
+                inline_return: false,
+            }
         }))
     }
 }

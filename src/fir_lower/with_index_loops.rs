@@ -26,6 +26,7 @@ struct ComponentBinding {
     /// The type of the component the entry reads, before its conversion.
     source_ty: Ty,
     conversion: Option<crate::fir::FirConversion>,
+    line: u32,
 }
 
 impl BodyLowering<'_> {
@@ -38,6 +39,7 @@ impl BodyLowering<'_> {
         let binding = LoopBinding::WithIndex(with_index);
         match &with_index.nested {
             FirLoopHeader::Iterable {
+                element_ty,
                 variable_ty,
                 kind,
                 iterable,
@@ -45,6 +47,7 @@ impl BodyLowering<'_> {
             } => self.iterable_loop(IterableLoopContract {
                 target,
                 binding,
+                element_ty: *element_ty,
                 variable_ty: *variable_ty,
                 kind,
                 iterable: *iterable,
@@ -57,6 +60,7 @@ impl BodyLowering<'_> {
                 iterator,
                 has_next,
                 next,
+                receiver_next,
                 ..
             } => self.iterator_loop(IteratorLoopContract {
                 target,
@@ -67,9 +71,11 @@ impl BodyLowering<'_> {
                 iterator,
                 has_next,
                 next,
+                receiver_next: receiver_next.as_deref(),
                 body,
             }),
             FirLoopHeader::Progression {
+                variable_ty,
                 counter,
                 source,
                 unsigned_compare,
@@ -77,6 +83,7 @@ impl BodyLowering<'_> {
             } => self.range_loop(RangeLoopContract {
                 target,
                 binding,
+                variable_ty: *variable_ty,
                 counter: *counter,
                 source: std::borrow::Cow::Borrowed(source),
                 unsigned_compare: unsigned_compare.as_ref(),
@@ -282,6 +289,18 @@ impl BodyLowering<'_> {
         if let Some(name) = self.body.debug_value_name(binding.target) {
             self.ir.value_names.insert(declaration, name.to_owned());
         }
+        if binding.line != 0 {
+            let index = declaration as usize;
+            self.ir.settle_positions(
+                index..index + 1,
+                crate::ir::IrNodePosition {
+                    start_line: Some(binding.line),
+                    source_line: Some(binding.line),
+                    end_line: Some(binding.line),
+                    ..crate::ir::IrNodePosition::default()
+                },
+            );
+        }
         Ok(declaration)
     }
 
@@ -303,7 +322,7 @@ impl BodyLowering<'_> {
             return Err(malformed());
         }
         let mut bindings = Vec::new();
-        for (entry, component) in entries.iter().zip(&with_index.components) {
+        for (index, (entry, component)) in entries.iter().zip(&with_index.components).enumerate() {
             if let FirDestructureEntry::Binding {
                 target,
                 ty,
@@ -324,6 +343,9 @@ impl BodyLowering<'_> {
                     ty,
                     source_ty,
                     conversion,
+                    line: self
+                        .body
+                        .destructure_entry_line(with_index.destructure, index),
                 });
             }
         }

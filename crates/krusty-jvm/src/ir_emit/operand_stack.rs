@@ -90,6 +90,26 @@ impl Emitter<'_> {
         slot
     }
 
+    /// Emit one operand bound for a known physical parameter slot, retaining its erased reference
+    /// representation so the slot adapter emits any required `checkcast` (or omits it for `Object`).
+    pub(super) fn emit_slot_operand(&mut self, o: u32, slot: Ty, code: &mut CodeBuilder) -> Ty {
+        // A reference slot takes an array element or a call that already returned its
+        // wrapper. Unboxing that value and boxing a new one is not what kotlinc emits,
+        // and the producer is not a proof the value is non-null.
+        if !ir_ty_to_jvm(&slot).is_jvm_scalar() {
+            if let Some(wrapper) = self.emit_retained_array_element(o, code) {
+                return wrapper;
+            }
+            if let Some(wrapper) = self.emit_retained_wrapper(o, code) {
+                return wrapper;
+            }
+        }
+        match self.emit_erased_scalar_box(o, slot, code) {
+            Some(erased) => erased,
+            None => self.emit_consumed_operand(o, code),
+        }
+    }
+
     /// Push `ops` onto the stack in order. If a later op cannot carry the ones before it (see
     /// [`Self::spills_operand_prefix`]), evaluate all ops into temps first, then load them.
     pub(super) fn emit_operands(&mut self, ops: &[u32], code: &mut CodeBuilder) {
@@ -98,12 +118,14 @@ impl Emitter<'_> {
 
     /// Whether an operand held on the stack below `e` must be spilled to a temporary.
     ///
-    /// A `try` clears the operand stack on handler entry, a transfer to a loop outside the subtree
-    /// cannot see a value left on the stack, and a suspension cannot carry an unrecorded prefix.
-    /// An ordinary inline branch is not such a boundary. A closure's template is not in this
-    /// subtree either: it runs in the closure method, so a `use` spliced there does not spill the
-    /// receiver of the call that creates the closure. An inline call that splices the template
-    /// does, because the handler is then in this method.
+    /// A transfer to a loop outside the subtree cannot see a value left on the stack, and a
+    /// suspension cannot carry an unrecorded prefix. `try`/`catch` is not pre-spilled here:
+    /// `emit_try` brackets its live entry stack with `saveStackBeforeTry`/`restoreStackInTryCatch`
+    /// so FixStack saves and reloads it into the body and typed handlers. An ordinary inline
+    /// branch is not such a boundary. A closure's template is not in this subtree either: it runs
+    /// in the closure method, so a `use` spliced there does not spill the receiver of the call
+    /// that creates the closure. An inline call that splices the template does, because the handler
+    /// is then in this method.
     pub(super) fn must_spill_across(&self, e: u32) -> bool {
         let mut visited_finalizers = HashSet::default();
         self.must_spill_across_with(e, &mut visited_finalizers)
@@ -114,8 +136,7 @@ impl Emitter<'_> {
             return true;
         }
         match self.ir.expr(e) {
-            IrExpr::Try { .. } => true,
-            IrExpr::Break { label } | IrExpr::Continue { label } => {
+            IrExpr::Break { label, .. } | IrExpr::Continue { label } => {
                 self.loop_transfer_must_spill(label, visited_finalizers)
             }
             IrExpr::Lambda { captures, .. } => captures
@@ -140,7 +161,7 @@ impl Emitter<'_> {
                         self.must_spill_across_with(receiver, visited_finalizers)
                     })
                     || args.iter().any(|&argument| {
-                        self.spills_operand_prefix_with(argument, visited_finalizers)
+                        self.must_spill_across_with(argument, visited_finalizers)
                             || self.spliced_closure_must_spill(argument, visited_finalizers)
                     })
             }
@@ -203,50 +224,12 @@ impl Emitter<'_> {
     /// kotlinc keeps an operand prefix on the stack across ordinary branches in a later operand
     /// (an Elvis, a `when`, a comparison), and final-body dataflow carries it through every edge.
     /// Only a boundary that cannot carry it forces the spill: a handler, a suspension, or a
-    /// transfer to an enclosing loop (see `must_spill_across`). A spliced inline call that takes
-    /// an inlined lambda and branches keeps the reference compiler's temporary layout, which
-    /// spills the prefix.
+    /// transfer to an enclosing loop (see `must_spill_across`). An inline call that loops or
+    /// branches does not spill the prefix here: the prefix stays on the stack while the call's
+    /// arguments are stored, and FixStack saves it above every local at the call's opening marker.
     pub(super) fn spills_operand_prefix(&self, e: u32) -> bool {
         let mut visited_finalizers = HashSet::default();
-        self.spills_operand_prefix_with(e, &mut visited_finalizers)
-    }
-
-    fn spills_operand_prefix_with(&self, e: u32, visited_finalizers: &mut HashSet<u32>) -> bool {
-        self.must_spill_across_with(e, visited_finalizers) || self.splices_branching_inline(e)
-    }
-
-    /// A spliced inline call that takes an inlined lambda and branches. kotlinc's inliner moves the
-    /// stack prefix into locals around such a call; one without a lambda argument (`Any?.hashCode()`)
-    /// keeps the prefix on the stack through its branches. Only a lambda the callee invokes is
-    /// inlined into the caller's frame: one it hands to an object it constructs
-    /// (`Delegates.vetoable`'s `onChange`) runs in the regenerated object's method. A closure's
-    /// template is not such a call either: evaluating the closure is `invokedynamic`, and the
-    /// template runs in the closure method.
-    fn splices_branching_inline(&self, e: u32) -> bool {
-        match self.ir.expr(e) {
-            IrExpr::Lambda { captures, .. } => {
-                return captures
-                    .iter()
-                    .any(|&capture| self.splices_branching_inline(capture));
-            }
-            IrExpr::Call {
-                callee,
-                dispatch_receiver,
-                args,
-            } => {
-                let invoked =
-                    self.lambdas_invoked_in_frame(callee, dispatch_receiver.is_some(), args);
-                if !invoked.is_empty() && self.splice_branches(callee, &invoked) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-        let mut found = false;
-        krusty::ir::for_each_child(&self.ir.exprs, e, &mut |child| {
-            found = found || self.splices_branching_inline(child);
-        });
-        found
+        self.must_spill_across_with(e, &mut visited_finalizers)
     }
 
     /// Whether an inline call's splice branches: its retained body has a jump, or an inlined
@@ -271,51 +254,6 @@ impl Emitter<'_> {
                         ins.iter()
                             .any(|i| !matches!(i, krusty::jvm::inline::Insn::Plain { .. }))
                     }))
-    }
-
-    /// The inlined literal lambdas among `args` that `callee`'s body runs in the caller's frame. A
-    /// body the classpath cannot place them in keeps every literal there.
-    fn lambdas_invoked_in_frame(&self, callee: &Callee, receiver: bool, args: &[u32]) -> Vec<u32> {
-        let positions: Vec<usize> = (0..args.len())
-            .filter(|&at| {
-                matches!(
-                    self.ir.expr(args[at]),
-                    IrExpr::Lambda {
-                        inline_body: Some(_),
-                        ..
-                    }
-                )
-            })
-            .collect();
-        let placements = match callee {
-            Callee::Static {
-                owner,
-                name,
-                descriptor,
-                inline,
-            } if inline.can_inline() && !positions.is_empty() => {
-                let owner = owner.render();
-                crate::inline_lambda_placement::InlineBody {
-                    owner: &owner,
-                    name,
-                    descriptor,
-                    receiver,
-                }
-                .placements(self.bodies, &positions)
-                .ok()
-            }
-            _ => None,
-        };
-        positions
-            .iter()
-            .enumerate()
-            .filter(|&(lambda, _)| {
-                placements.as_ref().is_none_or(|placements| {
-                    placements[lambda] == krusty::ir::InlineLambdaPlacement::Invoked
-                })
-            })
-            .map(|(_, &at)| args[at])
-            .collect()
     }
 
     fn inlined_lambda_branches(&self, args: &[u32]) -> bool {
@@ -472,27 +410,7 @@ impl Emitter<'_> {
     ) -> Ty {
         match operand_use {
             OperandUse::Materialized => self.emit_consumed_operand(o, code),
-            OperandUse::Slots(slots) => {
-                // The entry points refuse a slot count that disagrees with the operands, so every
-                // operand has its slot. Only an operand that is not an erased scalar result bound
-                // for a reference slot takes the ordinary materialization.
-                let slot = slots[operand_index];
-                // A reference slot takes an array element or a call that already returned its
-                // wrapper. Unboxing that value and boxing a new one is not what kotlinc emits,
-                // and the producer is not a proof the value is non-null.
-                if !ir_ty_to_jvm(&slot).is_jvm_scalar() {
-                    if let Some(wrapper) = self.emit_retained_array_element(o, code) {
-                        return wrapper;
-                    }
-                    if let Some(wrapper) = self.emit_retained_wrapper(o, code) {
-                        return wrapper;
-                    }
-                }
-                match self.emit_erased_scalar_box(o, slot, code) {
-                    Some(erased) => erased,
-                    None => self.emit_consumed_operand(o, code),
-                }
-            }
+            OperandUse::Slots(slots) => self.emit_slot_operand(o, slots[operand_index], code),
             OperandUse::ReferenceComparison => match self.erased_scalar_result(o) {
                 Some((source, slot)) => {
                     self.emit_value(source, code);
@@ -536,10 +454,10 @@ impl Emitter<'_> {
         self.emit_reference_comparison_operands(&[lhs, rhs], code);
     }
 
-    /// Preserve a completed left operand across a branchy right operand. This is safe when
-    /// the right side has no exception handler, suspension, or transfer to an enclosing loop.
-    /// Ordinary inline splice branches preserve the prefix through final-body dataflow. This avoids
-    /// artificial locals for JVM integer/long bit operations.
+    /// Preserve a completed left operand across a branchy right operand. This is safe when the
+    /// right side does not suspend or transfer to an enclosing loop (`must_spill_across`).
+    /// Ordinary inline branches and `try`/`catch` stack markers preserve the prefix through
+    /// FixStack and final-body dataflow, avoiding artificial pre-spill locals.
     pub(super) fn emit_binary_operands_with_live_prefix(
         &mut self,
         lhs: u32,

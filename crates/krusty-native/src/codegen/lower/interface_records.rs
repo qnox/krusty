@@ -14,6 +14,7 @@ use krusty::backend::interface_identity::{member_identity, property_member_ident
 use krusty::fir::ResolvedFunctionOverrideTarget;
 
 use super::super::super::laid_out_classes::{BridgeEntry, DependencyImplementation};
+use krusty::ir::function_bridge_parameters::BridgeArgumentCheck;
 
 #[cfg(test)]
 mod property_identity_tests;
@@ -331,10 +332,18 @@ impl FileLowering<'_> {
                         ));
                     };
                     if !members.iter().any(|known| known.identity == identity) {
+                        // A suspend member's carriers end with its continuation, which the
+                        // checked frame's own parameters leave out.
+                        let (parameters, result) =
+                            krusty::backend::class_tables::module_slots::carried(
+                                &frame.parameters,
+                                frame.result,
+                                target.suspend,
+                            );
                         members.push(SamDependencyMember {
                             identity,
-                            parameters: frame.parameters.clone(),
-                            result: frame.result,
+                            parameters: parameters.into_vec(),
+                            result,
                         });
                     }
                 }
@@ -407,7 +416,7 @@ impl FileLowering<'_> {
         target: BridgeEntry,
         declared: &(Vec<Ty>, Ty),
         implemented: &(Vec<Ty>, Ty),
-        checks: &[Option<Ty>],
+        checks: &[BridgeArgumentCheck],
     ) -> Result<FuncId, Unsupported> {
         let mut params = vec![any()];
         params.extend(declared.0.iter().copied());
@@ -432,6 +441,65 @@ impl FileLowering<'_> {
             id,
         )?;
         Ok(id)
+    }
+
+    /// The function that implements the dependency interface default `declaration` for `owner`,
+    /// recorded at `identity`, when its body is exported to this module. A default whose body
+    /// lowering does not model is not supported: a call through the member declines instead of
+    /// reaching nothing.
+    fn inherited_default_function(
+        &mut self,
+        owner: ClassId,
+        identity: &[u8],
+        declaration: krusty::fir::ExternalCallableId,
+        source_modules: &krusty::fx_hash::HashSet<&str>,
+    ) -> Result<Option<DependencyImplementation>, Unsupported> {
+        let Some(member) = self
+            .callables
+            .callable(declaration)
+            .and_then(|fact| fact.dependency_callable.as_ref())
+            .filter(|member| source_modules.contains(member.module.as_str()))
+        else {
+            return Ok(None);
+        };
+        let Some(export) = self.dependency_symbols.get(member) else {
+            self.unimplementable_interface_members.insert(
+                identity.to_vec(),
+                format!(
+                    "a default a dependency's interface declares without a body to call (`{}`)",
+                    self.kotlin_name(owner)
+                ),
+            );
+            return Ok(None);
+        };
+        let (symbol, parameters, result) = (
+            export.symbol.clone(),
+            export.signature.parameters().to_vec(),
+            export.signature.result(),
+        );
+        let function = self.import(&symbol, &parameters, result)?;
+        Ok(Some(DependencyImplementation::Function(
+            self.object_function(function),
+        )))
+    }
+
+    /// Whether `class` or a superclass of it in this file inherits the dependency interface's
+    /// default `declaration`: the class whose supertypes name the interface records it, and the
+    /// classes below it in an abstract chain answer through its record.
+    fn inherits_default_from(
+        &self,
+        class: ClassId,
+        declaration: krusty::fir::ExternalCallableId,
+    ) -> bool {
+        let mut current = Some(class);
+        while let Some(owner) = current {
+            let name = self.ir.classes[owner as usize].fq_name_id();
+            if self.inherits_default(name, declaration) {
+                return true;
+            }
+            current = self.model.layout(owner).superclass;
+        }
+        false
     }
 
     /// Whether the class named `class` inherits the dependency interface default `declaration`
@@ -543,6 +611,24 @@ impl FileLowering<'_> {
                         });
                 let implementation = match edge.implementation {
                     ResolvedFunctionOverrideTarget::Module(callable) => Some(callable),
+                    // A dependency interface's default the class inherits: the member implemented
+                    // by the default stands at the identity of each interface member it
+                    // overrides (`ContinuationInterceptor.get` for `Element.get`), as the
+                    // default's own record does below.
+                    ResolvedFunctionOverrideTarget::External(implementation)
+                        if edge.implementation_function.is_none()
+                            && self.inherits_default_from(owner, implementation) =>
+                    {
+                        if let Some(function) = self.inherited_default_function(
+                            owner,
+                            &identity,
+                            implementation,
+                            &source_modules,
+                        )? {
+                            implemented.push((identity, function));
+                        }
+                        continue;
+                    }
                     // A dependency class's member a class here inherits: the record of the
                     // superclass an earlier file laid out answers it below.
                     ResolvedFunctionOverrideTarget::External(_)
@@ -550,59 +636,65 @@ impl FileLowering<'_> {
                     {
                         continue;
                     }
-                    // A dependency interface's default the class inherits: the defaults below
-                    // implement it.
-                    ResolvedFunctionOverrideTarget::External(implementation)
-                        if edge.implementation_function.is_none()
-                            && self.inherits_default(name, implementation) =>
-                    {
-                        continue;
-                    }
                     ResolvedFunctionOverrideTarget::External(_) => None,
                 };
                 // An interface of this module implementing the member stands at its own number
-                // of the type's interface table; a class's implementation, at its slot.
-                // A bridge dispatches through a slot, so only a class's implementation is bridged.
-                if let Some(number) = implementation
-                    .filter(|_| representation_alike && edge.implementation_function.is_none())
+                // of the type's interface table unless a special collection bridge needs to guard
+                // narrowed parameters before calling it; a class's implementation stands at its slot.
+                let implementation_function = edge.implementation_function.or_else(|| {
+                    implementation.and_then(|callable| {
+                        self.ir.checked_callable_functions.get(&callable).copied()
+                    })
+                });
+                let checks =
+                    self.ir
+                        .override_bridge_checks(self.classifiers, edge, implementation_function);
+                let needs_special_guard =
+                    edge.declared_parameters
+                        .iter()
+                        .zip(&checks)
+                        .any(|(&declared, check)| {
+                            self.carrier(declared) == Carrier::Ref
+                                && matches!(check, BridgeArgumentCheck::SpecialReject { .. })
+                        });
+                let interface_number = implementation
+                    .filter(|_| edge.implementation_function.is_none())
                     .and_then(|callable| {
                         self.slot_plan
                             .interfaces()
                             .number(PlanKey::Callable(callable))
-                    })
-                {
-                    implemented.push((identity, DependencyImplementation::Interface(number)));
-                    continue;
+                    });
+                if representation_alike && !needs_special_guard {
+                    if let Some(number) = interface_number {
+                        implemented.push((identity, DependencyImplementation::Interface(number)));
+                        continue;
+                    }
                 }
-                let function = edge
-                    .implementation_function
-                    .or_else(|| {
-                        implementation.and_then(|callable| {
-                            self.ir.checked_callable_functions.get(&callable).copied()
-                        })
-                    })
-                    .ok_or_else(|| {
-                        declined!(
-                            "an implementation of a dependency's interface member with no body \
-                             here (`{}.{}`)",
-                            self.kotlin_name(owner),
-                            edge.name
-                        )
-                    })?;
+                let function = implementation_function.ok_or_else(|| {
+                    declined!(
+                        "an implementation of a dependency's interface member with no body \
+                         here (`{}.{}`)",
+                        self.kotlin_name(owner),
+                        edge.name
+                    )
+                })?;
                 let key = model::function_key(self.ir, owner, function);
                 // The erased entry checks each argument against the override's own parameter, as
-                // kotlinc's bridge casts it, wherever the two erase differently.
-                let checks = self
-                    .ir
-                    .override_bridge_checks(self.classifiers, edge, function);
-                let carried_alike =
-                    representation_alike && checks.iter().all(|check| check.is_none());
-                // A final member a base class emits from its body holds no slot: its function
-                // stands in the record as it is, the receiver being the instance it is called on.
-                if representation_alike
-                    && edge.implementation_function == Some(function)
-                    && self.model.slot(owner, &key).is_none()
-                {
+                // kotlinc's bridge casts it, wherever the two erase differently (or guards a
+                // collection special bridge's foreign arguments).
+                let carried_alike = representation_alike
+                    && !needs_special_guard
+                    && !checks
+                        .iter()
+                        .any(|check| matches!(check, BridgeArgumentCheck::Cast(_)));
+                // A final member a base class emits from its body, or an interface default needing
+                // a collection special-bridge wrapper, holds no vtable slot and dispatches to the
+                // function outright; binding the default's body directly instead of through its
+                // interface-table number is sound because the owner has no vtable slot for `key`.
+                let direct_target = (representation_alike
+                    && edge.implementation_function == Some(function))
+                    || (edge.implementation_function.is_none() && interface_number.is_some());
+                if direct_target && self.model.slot(owner, &key).is_none() {
                     if carried_alike {
                         if let Some(declared) =
                             self.functions.get(function as usize).copied().flatten()
@@ -684,29 +776,11 @@ impl FileLowering<'_> {
                 if implemented.iter().any(|(known, _)| *known == identity) {
                     continue;
                 }
-                let Some(export) = self.dependency_symbols.get(member) else {
-                    // A library default whose body lowering does not model is not support: a
-                    // call through the member declines instead of reaching nothing.
-                    self.unimplementable_interface_members.insert(
-                        identity,
-                        format!(
-                            "a default a dependency's interface declares without a body to call \
-                             (`{}`)",
-                            self.kotlin_name(owner)
-                        ),
-                    );
-                    continue;
-                };
-                let (symbol, parameters, result) = (
-                    export.symbol.clone(),
-                    export.signature.parameters().to_vec(),
-                    export.signature.result(),
-                );
-                let function = self.import(&symbol, &parameters, result)?;
-                implemented.push((
-                    identity,
-                    DependencyImplementation::Function(self.object_function(function)),
-                ));
+                if let Some(function) =
+                    self.inherited_default_function(owner, &identity, declaration, &source_modules)?
+                {
+                    implemented.push((identity, function));
+                }
             }
             current = self.model.layout(owner).superclass;
             if current.is_none() {
@@ -772,8 +846,8 @@ impl FileLowering<'_> {
                 if implemented.iter().any(|(known, _)| *known == identity) {
                     continue;
                 }
-                let interface_number = match edge.implementation {
-                    krusty::fir::ResolvedPropertyOverrideTarget::Module(property) => {
+                let interface_number = match edge.implementation.checked() {
+                    Some(krusty::fir::ResolvedPropertyOverrideTarget::Module(property)) => {
                         let key = if setter {
                             PlanKey::Setter(property)
                         } else {
@@ -781,7 +855,7 @@ impl FileLowering<'_> {
                         };
                         self.slot_plan.interfaces().number(key)
                     }
-                    krusty::fir::ResolvedPropertyOverrideTarget::External(_) => None,
+                    _ => None,
                 };
                 // An interface's table entry cannot convert between carriers; only a class's
                 // accessor, reached through its slot, is bridged.

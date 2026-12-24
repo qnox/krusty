@@ -102,6 +102,7 @@ fn fixture_with_members(
     constructor.declaration_signature = Some(identity.declaration.clone());
     constructor.dependency_callable = Some(identity.clone());
     constructor.klib_body_class_contract = Some(KlibBodyClassContract {
+        struct_type: None,
         module: "demo".into(),
         signature: KlibPublicIdSignature::classifier(owner),
         classifier: owner,
@@ -116,6 +117,7 @@ fn fixture_with_members(
         is_value: false,
         is_inner: false,
         is_expect: false,
+        is_external: false,
         primary_constructor: Some(signature.clone()),
     });
     let mut arena = KlibIrArena::default();

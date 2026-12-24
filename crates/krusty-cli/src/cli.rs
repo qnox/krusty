@@ -175,6 +175,9 @@ pub struct Options {
     /// `-Xno-receiver-assertions`: omit those assertions where the platform value is the receiver
     /// of an extension call.
     pub no_receiver_assertions: bool,
+    /// `-Xno-new-java-annotation-targets`: omit Java 8 `ElementType.TYPE_USE` and
+    /// `ElementType.TYPE_PARAMETER` from synthesized `@java.lang.annotation.Target` mirrors.
+    pub no_new_java_annotation_targets: bool,
     /// `-jvm-target <v>`: the emitted class-file major version (kotlinc maps `1.8`→52, `9`→53, …,
     /// `25`→69). `None` keeps krusty's default (Java 8 / major 52), which runs on the test JDK.
     pub jvm_target_major: Option<u16>,
@@ -288,6 +291,7 @@ impl Default for Options {
             no_param_assertions: false,
             no_call_assertions: false,
             no_receiver_assertions: false,
+            no_new_java_annotation_targets: false,
             plugins: PluginConfig::default(),
             explicit_api: None,
             explicit_return_types: None,
@@ -642,6 +646,20 @@ impl Options {
 
     /// Resolve the requested compiler plugins ([`krusty::plugins::command_line::resolve`]).
     pub fn resolve_plugins(&self, classpath: &[PathBuf]) -> PluginResolution {
+        self.resolve_plugins_with(classpath, false)
+    }
+
+    /// Resolve the requested compiler plugins with krusty's out-of-process module-IR plugin host
+    /// enabled ([`krusty::plugins::command_line::resolve_with_module_ir_host`]).
+    pub fn resolve_plugins_with_module_ir_host(&self, classpath: &[PathBuf]) -> PluginResolution {
+        self.resolve_plugins_with(classpath, true)
+    }
+
+    fn resolve_plugins_with(
+        &self,
+        classpath: &[PathBuf],
+        module_ir_host: bool,
+    ) -> PluginResolution {
         let classpath = classpath
             .iter()
             .map(|entry| entry.display().to_string())
@@ -651,12 +669,21 @@ impl Options {
             .map(ToString::to_string)
             .collect::<Vec<_>>();
         let reproduced_releases = supported.iter().map(String::as_str).collect::<Vec<_>>();
-        krusty::plugins::command_line::resolve(
-            &self.plugins,
-            &classpath,
-            &self.module_name,
-            &reproduced_releases,
-        )
+        if module_ir_host {
+            krusty::plugins::command_line::resolve_with_module_ir_host(
+                &self.plugins,
+                &classpath,
+                &self.module_name,
+                &reproduced_releases,
+            )
+        } else {
+            krusty::plugins::command_line::resolve(
+                &self.plugins,
+                &classpath,
+                &self.module_name,
+                &reproduced_releases,
+            )
+        }
     }
 }
 
@@ -754,6 +781,7 @@ impl Options {
             .with_when_expressions(self.when_expressions)
             .with_inline_scopes_numbers(self.inline_scopes_numbers)
             .with_param_assertions(!self.no_param_assertions)
+            .with_new_java_annotation_targets(!self.no_new_java_annotation_targets)
             .with_call_assertions(!self.no_call_assertions)
             .with_receiver_assertions(!self.no_receiver_assertions)
             .with_annotations_in_metadata(
@@ -932,11 +960,12 @@ Common options (kotlinc-compatible):
                         (legacy -Xjvm-default=all | all-compatibility)
   -Xno-param-assertions omit JVM entry guards for non-null parameters
   -Xno-call-assertions  omit JVM assertions on platform-typed call results
+  -Xno-new-java-annotation-targets omit Java 8 TYPE_USE/TYPE_PARAMETER target mirrors
   -Xlambdas=indy|class  emit lambdas through LambdaMetafactory, or as kotlin.jvm.internal.Lambda
                         classes
   -Xsam-conversions=indy|class emit SAM conversions through LambdaMetafactory or as classes
-  -Xplugin=<jar>,<jar>  compiler plugins; kotlinx.serialization runs as krusty's native pass,
-                        any other plugin is an error (krusty cannot run FIR/IR plugin jars)
+  -Xplugin=<jar>,<jar>  compiler plugins; built-in plugins run natively and unknown IR
+                        plugins run via the JVM plugin host
   -P plugin:<id>:<key>=<value>
                         pass an option to a plugin
   -Xkotlin-reference-version=<v>
@@ -1151,6 +1180,20 @@ mod tests {
         assert!(!default.no_param_assertions);
         assert!(!default.no_call_assertions);
         assert!(!default.no_receiver_assertions);
+        assert!(!default.no_new_java_annotation_targets);
+
+        let no_java8_targets = parse_args(&["-Xno-new-java-annotation-targets", "x.kt"]);
+        assert!(no_java8_targets.no_new_java_annotation_targets);
+        assert!(
+            no_java8_targets.errors.is_empty(),
+            "{:?}",
+            no_java8_targets.errors
+        );
+        assert!(
+            no_java8_targets.ignored.is_empty(),
+            "{:?}",
+            no_java8_targets.ignored
+        );
     }
 
     /// `-Xconsistent-data-class-copy-visibility` is genuinely modeled (a `LangFeatures` toggle the
@@ -1198,6 +1241,37 @@ mod tests {
             .features
             .has("ExplicitBackingFields"));
         assert_eq!(parsed.sources, vec!["x.kt".to_string()]);
+    }
+
+    /// `-Xcollection-literals`, `-Xcontext-sensitive-resolution`, and
+    /// `-Xexplicit-context-arguments` name modeled features; each defaults off here and enables its
+    /// feature without leaving an ignored or refused flag.
+    #[test]
+    fn modeled_25_language_flags_enable_their_features() {
+        for (flag, feature) in [
+            ("-Xcollection-literals", "CollectionLiterals"),
+            (
+                "-Xcontext-sensitive-resolution",
+                "ContextSensitiveResolutionUsingExpectedType",
+            ),
+            ("-Xexplicit-context-arguments", "ExplicitContextArguments"),
+        ] {
+            assert!(
+                !parse_args(&["x.kt"])
+                    .language_settings
+                    .features
+                    .has(feature),
+                "{feature} must default off"
+            );
+            let parsed = parse_args(&[flag, "x.kt"]);
+            assert!(parsed.ignored.is_empty(), "{flag}: {:?}", parsed.ignored);
+            assert!(parsed.errors.is_empty(), "{flag}: {:?}", parsed.errors);
+            assert!(
+                parsed.language_settings.features.has(feature),
+                "{flag} must enable {feature}"
+            );
+            assert_eq!(parsed.sources, vec!["x.kt".to_string()]);
+        }
     }
 
     #[test]
@@ -2829,5 +2903,70 @@ mod tests {
     #[test]
     fn default_module_name_is_main() {
         assert_eq!(parse_args(&["f.kt"]).module_name, "main");
+    }
+
+    #[test]
+    fn module_ir_host_resolution_forwards_unknown_jars_and_validates_errors() {
+        let dir = scratch("hosted_plugin_cli");
+        let jar = jar_declaring(
+            &dir,
+            "widget-plugin.jar",
+            REGISTRAR_SERVICE,
+            &["org.example.widget.WidgetRegistrar"],
+        );
+        let resolution = parse_args(&[
+            &format!("-Xplugin={jar}"),
+            "-P",
+            "plugin:org.example.widget:mode=strict",
+            "f.kt",
+        ])
+        .resolve_plugins_with_module_ir_host(&[]);
+        assert!(resolution.errors.is_empty(), "{:?}", resolution.errors);
+        assert_eq!(resolution.hosted_jars.len(), 1);
+        assert_eq!(resolution.hosted_jars[0].jar, jar);
+        assert_eq!(
+            resolution.hosted_jars[0].registrars,
+            vec!["org.example.widget.WidgetRegistrar"]
+        );
+        assert_eq!(
+            resolution.hosted_options,
+            vec!["plugin:org.example.widget:mode=strict"]
+        );
+        assert_eq!(
+            resolution.notes,
+            vec![PluginDiagnostic::HostedModuleIr { jar }.message()]
+        );
+
+        let junk = dir.join("not-a-jar.jar");
+        std::fs::write(&junk, b"junk").unwrap();
+        let junk_str = junk.display().to_string();
+        let junk_res = parse_args(&[&format!("-Xplugin={junk_str}"), "f.kt"])
+            .resolve_plugins_with_module_ir_host(&[]);
+        assert!(junk_res.hosted_jars.is_empty());
+        assert_eq!(
+            junk_res.errors,
+            vec![PluginDiagnostic::Unsupported { plugin: junk_str }.message()]
+        );
+
+        let ksp = builtin_plugin_jar(&dir, "ksp.jar", krusty::plugins::cli::KSP_PLUGIN_ID);
+        let ksp_res = parse_args(&[&format!("-Xplugin={ksp}"), "f.kt"])
+            .resolve_plugins_with_module_ir_host(&[]);
+        assert_eq!(
+            ksp_res.errors,
+            vec![PluginDiagnostic::HostUnavailable {
+                plugin_id: krusty::plugins::cli::KSP_PLUGIN_ID.to_string(),
+            }
+            .message()]
+        );
+
+        let orphan_opt = parse_args(&["-P", "plugin:org.example.widget:mode=strict", "f.kt"])
+            .resolve_plugins_with_module_ir_host(&[]);
+        assert_eq!(
+            orphan_opt.errors,
+            vec![PluginDiagnostic::Unsupported {
+                plugin: "plugin id 'org.example.widget'".to_string(),
+            }
+            .message()]
+        );
     }
 }

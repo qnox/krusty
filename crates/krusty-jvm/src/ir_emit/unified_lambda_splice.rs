@@ -939,6 +939,8 @@ mod tests {
                 defining_class: "lib/HostKt".to_string(),
                 dependency_source_map: None,
                 bootstrap_methods: Vec::new(),
+                jumps_after_line: Vec::new(),
+                dead_lines: Vec::new(),
             })
         }
 
@@ -987,7 +989,12 @@ mod tests {
             dispatch_receiver: None,
             param_checks: Vec::new(),
         });
-        let exit = non_local_jump.then(|| ir.add_expr(IrExpr::Break { label: None }));
+        let exit = non_local_jump.then(|| {
+            ir.add_expr(IrExpr::Break {
+                label: None,
+                inline_return: false,
+            })
+        });
         let inline_body = ir.add_expr(IrExpr::Block {
             stmts: exit.into_iter().collect(),
             value: None,

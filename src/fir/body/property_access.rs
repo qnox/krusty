@@ -54,6 +54,10 @@ pub enum FirPropertyTarget {
         /// The language role the provider attached to the selected getter. Constant evaluation
         /// folds a read of an `@IntrinsicConstEvaluation` declaration by it.
         semantic_role: Option<crate::types::SemanticCallRole>,
+        /// The type an inline getter's expansion binds its class parameters from: the receiver
+        /// applied as the property's generic declaring class when it names a proper subclass,
+        /// otherwise the receiver itself.
+        dispatch_type: Option<ResolvedTy>,
         dispatch: FirPropertyDispatch,
     },
 }
@@ -115,6 +119,20 @@ pub enum FirPropertyReferenceTarget {
         /// without a setter.
         setter_substitutions: Box<[FirTypeSubstitution]>,
     },
+    /// A property of a dependency class whose accessors the unit emits as functions of their
+    /// own, as the one a KLIB body lowering reaches in the class it materializes. The property
+    /// is named by the declaration's own spelling, since no provider selected it, read by
+    /// calling the emitted `getter` on the instance the reference binds or is given, and
+    /// written by calling the emitted `setter` when it has one.
+    Emitted {
+        /// The class the property is a member of; `None` for a top-level property, which no
+        /// receiver reads.
+        reflection_owner: Option<ResolvedTy>,
+        name: Box<str>,
+        getter: crate::ir::FunId,
+        setter: Option<crate::ir::FunId>,
+        property_type: ResolvedTy,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -133,13 +151,13 @@ impl FirPropertyReferenceTarget {
         match self {
             Self::Module(target) => Some(*target),
             Self::SpecializedModule { property, .. } => Some(*property),
-            Self::Classifier { .. } | Self::External { .. } => None,
+            Self::Classifier { .. } | Self::External { .. } | Self::Emitted { .. } => None,
         }
     }
 
     pub(super) fn storage_payload_bytes(&self) -> usize {
         match self {
-            Self::Module(_) | Self::Classifier { .. } => 0,
+            Self::Module(_) | Self::Classifier { .. } | Self::Emitted { .. } => 0,
             Self::SpecializedModule {
                 getter_inline_splice,
                 ..

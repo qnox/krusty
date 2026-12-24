@@ -115,7 +115,7 @@ fn adapted_local_function_reference_becomes_default_call_wrapper() {
             ..
         } if matches!(&**call_callee, crate::ir::Callee::LocalWithDefaults {
                 function,
-                defaults,
+                defaults, ..
             } if *function == join
             && defaults.as_ref() == [1]
             && args.len() == 1))));
@@ -305,6 +305,54 @@ fn a_suspend_function_type_reference_template_counts_the_continuation() {
 }
 
 #[test]
+fn spliced_suspend_callable_reference_binds_current_continuation() {
+    let ir = lower_single_source(
+        r#"
+            fun sink(): Unit {}
+            fun tagged(value: String): Unit {}
+            suspend inline fun invokeZero(fn: suspend () -> Unit) { fn() }
+            suspend inline fun invokeOne(fn: suspend (String) -> Unit, value: String) { fn(value) }
+            suspend fun caller() {
+                invokeZero(::sink)
+                invokeOne(::tagged, "OK")
+            }
+        "#,
+        "SplicedSuspendReferenceContinuation",
+    );
+
+    let caller = ir
+        .functions
+        .iter()
+        .find(|function| function.name == "caller")
+        .expect("caller function");
+    let body = caller.body.expect("caller body");
+    let mut continuation_bindings = Vec::new();
+    let mut pending = vec![body];
+    while let Some(expression) = pending.pop() {
+        if let IrExpr::Variable {
+            init: Some(init), ..
+        } = *ir.expr(expression)
+        {
+            if matches!(ir.expr(init), IrExpr::CurrentContinuation)
+                && matches!(
+                    ir.debug_local_provenance(expression),
+                    Some(crate::ir::IrDebugLocalProvenance::InlineLambdaContinuation { depth: 0 })
+                )
+            {
+                assert!(ir.invocation_operand_bindings.contains(&expression));
+                continuation_bindings.push(expression);
+            }
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    assert_eq!(
+        continuation_bindings.len(),
+        2,
+        "each spliced suspend-adapted callable reference must bind CurrentContinuation"
+    );
+}
+
+#[test]
 fn direct_suspend_source_reference_becomes_suspend_wrapper() {
     let ir = lower_source_from_set(
         &[
@@ -430,7 +478,7 @@ fn vararg_adapted_local_reference_packs_wrapper_parameters() {
             callee: call_callee,
             args,
             ..
-        } if matches!(&**call_callee, crate::ir::Callee::Local(function) if *function == sum
+        } if matches!(&**call_callee, crate::ir::Callee::Local { function, .. } if *function == sum
             && matches!(args.as_slice(), [array]
                 if matches!(ir.expr(*array), IrExpr::Vararg { elements, .. } if elements.len() == 2))))));
     assert!(semantic_references(&ir).iter().any(|reference| {
@@ -1128,7 +1176,7 @@ fn block_trailing_expression_keeps_its_checked_statement_line() {
             else {
                 return None;
             };
-            let Callee::Local(function) = &**call_callee else {
+            let Callee::Local { function, .. } = &**call_callee else {
                 return None;
             };
             (ir.functions[*function as usize].name == "act").then_some(expression as u32)
@@ -1208,7 +1256,7 @@ fn companion_associated_function_body_and_call_have_no_runtime_receiver_slot() {
             callee: call_callee,
             args,
             dispatch_receiver: None,
-        } if matches!(&**call_callee, crate::ir::Callee::Local(function) if *function == echo && args.len() == 1))));
+        } if matches!(&**call_callee, crate::ir::Callee::Local { function, .. } if *function == echo && args.len() == 1))));
 }
 
 #[test]
@@ -1835,7 +1883,7 @@ fn expression_contains_enum_value_of(ir: &IrFile, expression: crate::ir::ExprId)
 }
 
 #[test]
-fn function_typed_enum_value_of_reference_stays_a_lambda() {
+fn function_typed_enum_value_of_reference_is_a_classifier_reference() {
     let ir = lower_single_source(
         "enum class E { ENTRY }\n\
          fun apply(f: (String) -> E, name: String): E = f(name)\n\
@@ -1843,21 +1891,32 @@ fn function_typed_enum_value_of_reference_stays_a_lambda() {
         "EnumValueOfFunction",
     );
 
-    assert!(
-        semantic_references(&ir).is_empty(),
-        "a function-typed enum valueOf reference is a lambda, not a reflective carrier"
-    );
-    assert!(ir.exprs.iter().any(|expression| matches!(
-        expression,
-        IrExpr::Lambda { captures, .. } if captures.is_empty()
-    )));
-    assert!(ir.exprs.iter().any(|expression| matches!(
-        expression,
-        IrExpr::EnumValueOf {
-            declaration: crate::ir::EnumValueOfDeclaration::Member,
-            ..
-        }
-    )));
+    let references = semantic_references(&ir);
+    let [reference] = references.as_slice() else {
+        panic!("one semantic classifier callable-reference value")
+    };
+    assert!(matches!(
+        reference.target,
+        crate::ir::IrCallableReferenceTarget::Classifier {
+            classifier,
+            operation: crate::ir::IrClassifierCallable::EnumValueOf,
+        } if classifier == crate::types::type_name("E")
+    ));
+    assert_common_ir_has_no_jvm_reference_carrier(&ir);
+    let value_of_id = ir
+        .exprs
+        .iter()
+        .position(|expression| {
+            matches!(
+                expression,
+                IrExpr::EnumValueOf {
+                    declaration: crate::ir::EnumValueOfDeclaration::Member,
+                    ..
+                }
+            )
+        })
+        .expect("synthesized enum valueOf call") as u32;
+    assert_eq!(ir.checked_type(value_of_id), Some(Ty::obj("E")));
 }
 
 #[test]
@@ -1922,4 +1981,114 @@ fn constructor_reference_stays_semantic_through_common_lowering() {
     ));
     assert!(reference.captures.is_empty());
     assert_common_ir_has_no_jvm_reference_carrier(&ir);
+}
+
+#[test]
+fn suspend_adapted_constructor_reference_registers_adapter_as_suspend() {
+    let ir = lower_single_source(
+        "class Boxed(val value: String)\n\
+         fun take(f: suspend (String) -> Boxed): Any = f\n\
+         fun reference(): Any = take(::Boxed)\n",
+        "SuspendAdaptedConstructorReference",
+    );
+
+    let references = semantic_references(&ir);
+    let [reference] = references.as_slice() else {
+        panic!("one semantic constructor-reference value")
+    };
+    assert!(matches!(
+        reference.target,
+        crate::ir::IrCallableReferenceTarget::Constructor { .. }
+    ));
+    assert!(
+        ir.suspend_funs.contains(&reference.adapter),
+        "suspend-adapted constructor-reference adapter must be registered in suspend_funs"
+    );
+}
+
+#[test]
+fn suspend_adapted_bound_inner_constructor_reference_registers_adapter_as_suspend() {
+    let ir = lower_single_source(
+        "class Outer(val prefix: String) {\n\
+             inner class Inner(val suffix: String)\n\
+         }\n\
+         fun take(f: suspend (String) -> Outer.Inner): Any = f\n\
+         fun reference(outer: Outer): Any = take(outer::Inner)\n",
+        "SuspendAdaptedInnerConstructorReference",
+    );
+
+    let references = semantic_references(&ir);
+    let [reference] = references.as_slice() else {
+        panic!("one semantic inner constructor-reference value")
+    };
+    assert!(matches!(
+        reference.target,
+        crate::ir::IrCallableReferenceTarget::Constructor { .. }
+    ));
+    assert!(reference.bound_receiver.is_some());
+    assert!(
+        ir.suspend_funs.contains(&reference.adapter),
+        "suspend-adapted inner constructor-reference adapter must be registered in suspend_funs"
+    );
+}
+
+#[test]
+fn suspend_adapted_classifier_reference_registers_adapter_as_suspend() {
+    let ir = lower_single_source(
+        "enum class Tag { ENTRY }\n\
+         fun take(f: suspend (String) -> Tag): Any = f\n\
+         fun reference(): Any = take(Tag::valueOf)\n",
+        "SuspendAdaptedClassifierReference",
+    );
+
+    let adapters = ir
+        .exprs
+        .iter()
+        .filter_map(|expression| match expression {
+            crate::ir::IrExpr::Lambda { impl_fn, arity, .. }
+                if ir.functions[*impl_fn as usize]
+                    .name
+                    .starts_with("$fir_classifier_ref_") =>
+            {
+                Some((*impl_fn, *arity))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [(adapter, arity)] = adapters.as_slice() else {
+        panic!("one classifier-reference adapter lambda, got {adapters:?}");
+    };
+    assert_eq!(*arity, 2);
+    assert!(
+        ir.suspend_funs.contains(adapter),
+        "suspend-adapted classifier-reference adapter must be registered in suspend_funs"
+    );
+}
+
+#[test]
+fn suspend_adapted_sam_constructor_reference_registers_adapter_as_suspend() {
+    let ir = lower_single_source(
+        "fun interface MySam {\n\
+             fun run(x: Int): Int\n\
+         }\n\
+         fun take(f: suspend ((Int) -> Int) -> MySam): Any = f\n\
+         fun reference(): Any = take(::MySam)\n",
+        "SuspendAdaptedSamConstructorReference",
+    );
+
+    let references = semantic_references(&ir);
+    let [reference] = references.as_slice() else {
+        panic!("one semantic SAM constructor-reference value")
+    };
+    assert!(matches!(
+        reference.target,
+        crate::ir::IrCallableReferenceTarget::Classifier {
+            operation: crate::ir::IrClassifierCallable::SamConstructor,
+            ..
+        }
+    ));
+    assert!(
+        ir.suspend_funs.contains(&reference.adapter),
+        "suspend-adapted SAM constructor-reference adapter must be registered in suspend_funs"
+    );
 }

@@ -143,7 +143,7 @@ impl KlibBackend {
 
     fn record_file(
         &self,
-        file: &CheckedIrFile<'_>,
+        file: &mut CheckedIrFile<'_>,
         state: &mut KlibModule,
         diags: &mut DiagSink,
     ) -> DependencyExportSignatures {
@@ -357,16 +357,71 @@ impl KlibBackend {
                 return DependencyExportSignatures::default();
             }
         };
-        let Some(package_exports) =
+        let Some(mut package_exports) =
             package_exports(ir, file.module_name, &segments, &fragment, diags)
         else {
             return DependencyExportSignatures::default();
         };
-        let file_name = format!("{simple_stem}.kt");
+        // Metadata describes the declarations as the source wrote them. The IR is what
+        // kotlinc serializes after its compiler plugins ran, so the plugins realize what they
+        // declared before the IR is collected, and the declarations they rewrote are signed from
+        // the physical shape they gave them.
+        let class_names = classes
+            .iter()
+            .map(|class| class.fq_name)
+            .collect::<Vec<_>>();
+        let stem = stem.clone();
+        file.realize_plugins();
+        let ir = &file.ir;
+        let Some(classes) = class_names
+            .iter()
+            .map(|name| {
+                ir.class_id_by_name(*name)
+                    .and_then(|class| ir.classes.get(class as usize))
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            diags.error(
+                crate::diag::Span::new(0, 0),
+                "internal error: a compiler plugin removed a library class",
+            );
+            return DependencyExportSignatures::default();
+        };
         let ir_package: Vec<_> = segments
             .iter()
             .map(|segment| (*segment).to_owned())
             .collect();
+        for source in &ir.package_functions {
+            if !ir.plugin_extended_signatures.contains(&source.function) {
+                continue;
+            }
+            match super::physical_signatures::physical_signature(ir, &ir_package, source.function) {
+                Ok(signature) => package_exports
+                    .declarations
+                    .realize_physical(source.function, signature),
+                Err(error) => {
+                    diags.error(
+                        crate::diag::Span::new(0, 0),
+                        format!(
+                            "{DECLINE_PREFIX}a function rewritten by a compiler plugin: {error}"
+                        ),
+                    );
+                    return DependencyExportSignatures::default();
+                }
+            }
+        }
+        let file_name = format!("{simple_stem}.kt");
+        // What another file of the module names this file's classes by.
+        for (index, class) in ir.classes.iter().enumerate() {
+            if let Some(identity) = package_exports
+                .executables
+                .classifier(index as crate::ir::ClassId)
+            {
+                state
+                    .module_functions
+                    .insert_class(class.fq_name, identity.signature.clone());
+            }
+        }
         // What another file of the module calls this file's functions by. A generic function is
         // left out: a call of it passes type arguments common IR does not record yet.
         for (callable, function) in &ir.checked_callable_functions {
@@ -605,11 +660,11 @@ impl Backend for KlibBackend {
 
     fn lower_ir_file(
         &self,
-        file: CheckedIrFile<'_>,
+        mut file: CheckedIrFile<'_>,
         state: &mut Self::State,
         diags: &mut DiagSink,
     ) -> Vec<Artifact> {
-        let _ = self.record_file(&file, state, diags);
+        let _ = self.record_file(&mut file, state, diags);
         Vec::new()
     }
 
@@ -635,7 +690,7 @@ impl DependencyMetadata for KlibBackend {
 
     fn record_ir_file(
         &self,
-        file: &CheckedIrFile<'_>,
+        file: &mut CheckedIrFile<'_>,
         state: &mut Self::State,
         diags: &mut DiagSink,
     ) -> DependencyExportSignatures {
@@ -671,7 +726,7 @@ fn package_exports(
     let decoded = match parse_package_fragment_checked(fragment) {
         Ok(decoded) => decoded,
         Err(error) => {
-            diags.error(
+            diags.internal_error(
                 crate::diag::Span::new(0, 0),
                 format!("internal error: cannot decode generated KLIB metadata: {error}"),
             );
@@ -681,7 +736,7 @@ fn package_exports(
     if decoded.functions.len() != ir.package_functions.len()
         || decoded.properties.len() != ir.package_properties.len()
     {
-        diags.error(
+        diags.internal_error(
             crate::diag::Span::new(0, 0),
             "internal error: generated KLIB metadata changed package declaration order",
         );
@@ -702,7 +757,7 @@ fn package_exports(
         let signature = match package_function_signature(container, declaration) {
             Ok(signature) => signature,
             Err(error) => {
-                diags.error(
+                diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     format!("internal error: cannot sign generated KLIB function: {error}"),
                 );
@@ -724,7 +779,7 @@ fn package_exports(
             ) {
                 Some(Ok(prepared)) => declarations.record_prepared(source.function, prepared),
                 Some(Err(error)) => {
-                    diags.error(
+                    diags.internal_error(
                         crate::diag::Span::new(0, 0),
                         format!("internal error: cannot sign a prepared inline copy: {error}"),
                     );
@@ -774,7 +829,7 @@ fn package_exports(
                 },
             ),
             Err(error) => {
-                diags.error(
+                diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     format!("internal error: cannot sign generated KLIB property: {error}"),
                 );
@@ -792,7 +847,7 @@ fn package_exports(
                 match package_property_accessor_signature(container, declaration, accessor) {
                     Ok(signature) => signature,
                     Err(error) => {
-                        diags.error(
+                        diags.internal_error(
                             crate::diag::Span::new(0, 0),
                             format!(
                             "internal error: cannot sign generated KLIB property accessor: {error}"
@@ -821,7 +876,7 @@ fn package_exports(
         } = layout
         {
             let Some(storage) = ir.statics.get(*storage as usize) else {
-                diags.error(
+                diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     "internal error: a package property has no checked storage",
                 );
@@ -853,7 +908,7 @@ fn package_exports(
                         ),
                     },
                     Err(error) => {
-                        diags.error(
+                        diags.internal_error(
                             crate::diag::Span::new(0, 0),
                             format!(
                                 "internal error: cannot sign generated KLIB property getter: {error}"
@@ -889,7 +944,7 @@ fn package_exports(
                         ),
                     },
                     Err(error) => {
-                        diags.error(
+                        diags.internal_error(
                             crate::diag::Span::new(0, 0),
                             format!(
                                 "internal error: cannot sign generated KLIB property setter: {error}"
@@ -913,7 +968,7 @@ fn package_exports(
         &mut exports,
         &mut declarations,
     ) {
-        diags.error(
+        diags.internal_error(
             crate::diag::Span::new(0, 0),
             format!("internal error: cannot sign generated KLIB class function: {error}"),
         );
@@ -1012,6 +1067,10 @@ fn record_class_function_exports(
                             declaration.name
                         )
                     })?,
+                // The forwarder common lowering generates for an `interface by` delegate is a
+                // declaration of the class like any other: the metadata publishes it, and its
+                // body is code this module emits for a caller in another module to reach.
+                FunctionOrigin::Delegation(function) => *function,
                 // The `equals`, `hashCode` and `toString` common lowering generates are
                 // declarations of the class like any other: the metadata publishes them.
                 FunctionOrigin::DataMember(role) => ir

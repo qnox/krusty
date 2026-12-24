@@ -46,3 +46,32 @@ fn string_plus_is_a_wasm_dependency_capability() {
             .realizes_dependency_intrinsic(CompilerIntrinsic::StringPlus));
     }
 }
+
+#[test]
+fn a_provider_to_string_is_the_template_conversion_and_checks_its_call_frame() {
+    assert_eq!(
+        member_operation(CompilerIntrinsic::NullableAnyToString),
+        Some(IrIntrinsic::NullableAnyToString {
+            inline_dependency: None
+        })
+    );
+    let operation = IrIntrinsic::NullableAnyToString {
+        inline_dependency: None,
+    };
+    assert_eq!(call_frame(operation, &[], Ty::String, &[], None), Ok(()));
+    assert_eq!(
+        call_frame(operation, &[Ty::Char], Ty::String, &[], Some(0)),
+        Ok(())
+    );
+    for (params, ret, defaults, extension) in [
+        (vec![Ty::Int], Ty::String, Vec::new(), None),
+        (Vec::new(), Ty::Int, Vec::new(), None),
+        (Vec::new(), Ty::String, vec![0], None),
+        (Vec::new(), Ty::String, Vec::new(), Some(0)),
+    ] {
+        assert_eq!(
+            call_frame(operation, &params, ret, &defaults, extension),
+            Err("an authenticated `toString` with a mismatched call frame".into())
+        );
+    }
+}

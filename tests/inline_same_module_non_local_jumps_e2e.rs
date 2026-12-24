@@ -11,59 +11,20 @@ fn assert_like_kotlinc(sources: &[(&str, &str)]) {
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
 
-const DECLARATION: &str = r#"inline fun foo(block: () -> Unit) { block() }
+const DECLARATION: &str =
+    include_str!("box_regressions/aLambdaThatContinuesALoopWithMoreToRunRuns.kt");
 
-inline fun value(block: () -> Int): Int = block()
-
-inline fun run2(block: () -> Unit) = block()
-"#;
-
-const CALLER: &str = r#"class A {
-    val prop: Int
-    constructor(arg: Boolean) {
-        if (arg) {
-            prop = 1
-            run2 { return }
-            throw RuntimeException("fail 0")
-        }
-        prop = 2
-    }
-}
-
-fun first(values: List<Int>): Int {
-    for (v in values) {
-        foo { if (v > 1) return v }
-    }
-    return -1
-}
-
-fun box(): String {
-    while (true) {
-        foo { break }
-        return "FAIL"
-    }
-    var sum = 0
-    for (i in 1..10) {
-        sum += value { if (i == 3) break else i }
-    }
-    if (sum != 3) return "sum $sum"
-    if (first(listOf(1, 2, 3)) != 2) return "first"
-    if (A(true).prop != 1 || A(false).prop != 2) return "prop"
-    return "OK"
-}
-"#;
+const CALLER: &str = include_str!("box_regressions/aLambdaThatLeavesNonLocallyRuns.kt");
 
 #[test]
 fn a_lambda_that_leaves_non_locally_is_inlined_from_the_compiled_body_like_kotlinc() {
-    assert_like_kotlinc(&[("Declaration.kt", DECLARATION), ("Caller.kt", CALLER)]);
-}
-
-#[test]
-fn a_lambda_that_leaves_non_locally_runs() {
-    common::expect_box_ok_files_with_stdlib(
-        &[("Declaration.kt", DECLARATION), ("Caller.kt", CALLER)],
-        "CallerKt",
-    );
+    assert_like_kotlinc(&[
+        (
+            "Declaration.kt",
+            &common::program_file(DECLARATION, "Declaration.kt"),
+        ),
+        ("Caller.kt", &common::program_file(CALLER, "Caller.kt")),
+    ]);
 }
 
 /// A value class's inline member is its static `-impl`, whose first operand is the receiver: the
@@ -91,30 +52,6 @@ fn a_value_class_members_lambda_inlined_from_the_compiled_body_runs() {
     assert_eq!(
         common::expect_box_run_with_stdlib(VALUE_CLASS_MEMBER, "ValueClassMember"),
         "OK"
-    );
-}
-
-/// A `continue` the loop body runs on after. The bytes are not compared: the MethodInliner port
-/// threads the lambda's conditional exit straight to the loop where kotlinc keeps a `goto` behind
-/// it, the same against a library's compiled body.
-const CONTINUE_CALLER: &str = r#"fun box(): String {
-    var odd = 0
-    for (i in 1..5) {
-        foo { if (i % 2 == 0) continue }
-        odd += i
-    }
-    return if (odd == 9) "OK" else "odd $odd"
-}
-"#;
-
-#[test]
-fn a_lambda_that_continues_a_loop_with_more_to_run_runs() {
-    common::expect_box_ok_files_with_stdlib(
-        &[
-            ("Declaration.kt", DECLARATION),
-            ("Caller.kt", CONTINUE_CALLER),
-        ],
-        "CallerKt",
     );
 }
 

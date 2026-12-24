@@ -38,6 +38,99 @@ pub(super) struct TryParts<'a> {
 /// A `try` without a `finally` has a region too, for its typed catches: it lives only while its
 /// body is emitted. An enclosing `try`'s region is unaffected by a nested finalizer copy that does
 /// not leave it: that copy is ordinary code as far as the outer region is concerned.
+#[derive(Default)]
+pub(super) struct FinallyLocalState {
+    enclosing: Vec<u32>,
+    active_gaps: u32,
+    gaps: Vec<std::ops::Range<u16>>,
+}
+
+impl FinallyLocalState {
+    pub(super) fn new(enclosing: &[u32]) -> Self {
+        Self {
+            enclosing: enclosing.to_vec(),
+            active_gaps: 0,
+            gaps: Vec::new(),
+        }
+    }
+
+    pub(super) fn enter(
+        &mut self,
+        finalizer: u32,
+        inline_frame: Option<u64>,
+        first_body_frame: u64,
+    ) {
+        if self.enclosing.contains(&finalizer)
+            && inline_frame.is_none_or(|frame| frame < first_body_frame)
+        {
+            self.active_gaps += 1;
+        }
+    }
+
+    pub(super) fn leave(
+        &mut self,
+        finalizer: u32,
+        inline_frame: Option<u64>,
+        first_body_frame: u64,
+        gap: Option<std::ops::Range<u16>>,
+    ) {
+        if self.enclosing.contains(&finalizer)
+            && inline_frame.is_none_or(|frame| frame < first_body_frame)
+        {
+            self.active_gaps -= 1;
+            if self.active_gaps == 0 {
+                if let Some(gap) = gap {
+                    self.gaps.push(gap);
+                }
+            }
+        }
+    }
+
+    pub(super) fn split(
+        &self,
+        start: u16,
+        length: Option<u16>,
+        code_len: usize,
+    ) -> Vec<(u16, Option<u16>)> {
+        split_local_range(start, length, code_len, &self.gaps)
+    }
+}
+
+/// Split a local variable's `[start, end)` range around inlined `finally` copies, keeping
+/// consecutive non-empty segments and preserving an unsplit zero-length entry when `gaps` is empty.
+pub(super) fn split_local_range(
+    start: u16,
+    length: Option<u16>,
+    code_len: usize,
+    gaps: &[std::ops::Range<u16>],
+) -> Vec<(u16, Option<u16>)> {
+    if gaps.is_empty() {
+        return vec![(start, length)];
+    }
+    let end = length.map_or_else(
+        || code_len.min(u16::MAX as usize) as u16,
+        |len| start.saturating_add(len),
+    );
+    let mut cursor = start;
+    let mut segments = Vec::new();
+    for gap in gaps {
+        if gap.start >= gap.end || gap.end <= cursor {
+            continue;
+        }
+        if gap.start >= end {
+            break;
+        }
+        if cursor < gap.start {
+            segments.push((cursor, Some(gap.start - cursor)));
+        }
+        cursor = cursor.max(gap.end);
+    }
+    if cursor < end {
+        segments.push((cursor, length.map(|_| end - cursor)));
+    }
+    segments
+}
+
 pub(super) struct ProtectedRegion {
     /// The exact finalizer this region belongs to, if the `try` has one; regions are matched by IR
     /// identity, never by nesting depth, so a `return` closes the region of the finalizer it is
@@ -49,6 +142,8 @@ pub(super) struct ProtectedRegion {
     segments: Vec<(Label, Label)>,
     /// Start of the segment currently open, if one is.
     open: Option<Label>,
+    /// Active catch parameters whose bodies are currently being emitted under this region.
+    open_catches: Vec<(Option<u64>, FinallyLocalState)>,
 }
 
 impl Emitter<'_> {
@@ -100,6 +195,52 @@ impl Emitter<'_> {
     pub(super) fn close_finally_segment(&mut self, finalizer: u32, code: &mut CodeBuilder) {
         let index = self.finally_region(finalizer);
         self.close_region_segment(index, code);
+    }
+
+    /// Enter a `finally` local-gap scope (`ExpressionCodegen.localGapScope`): locals and catch
+    /// parameters strictly inside the `try` owning `finalizer` pause gap recording while nested
+    /// outer finalizer copies run inside `finalizer`.
+    pub(super) fn enter_finally_local_gap(&mut self, finalizer: u32, first_body_frame: u64) {
+        for local in &mut self.open_locals {
+            if !local.opens_inline_frame {
+                local
+                    .finally
+                    .enter(finalizer, local.inline_frame, first_body_frame);
+            }
+        }
+        for region in &mut self.protected_regions {
+            for (inline_frame, state) in &mut region.open_catches {
+                state.enter(finalizer, *inline_frame, first_body_frame);
+            }
+        }
+    }
+
+    /// Leave a `finally` local-gap scope (`splitLocalVariableRangesByFinallyBlocks`): record
+    /// `start..end` on every eligible local or catch parameter whose `active_local_gaps` drops to
+    /// zero.
+    pub(super) fn leave_finally_local_gap(
+        &mut self,
+        finalizer: u32,
+        first_body_frame: u64,
+        start: usize,
+        end: usize,
+    ) {
+        let gap = match (u16::try_from(start), u16::try_from(end)) {
+            (Ok(s), Ok(e)) if s < e => Some(s..e),
+            _ => None,
+        };
+        for local in &mut self.open_locals {
+            if !local.opens_inline_frame {
+                local
+                    .finally
+                    .leave(finalizer, local.inline_frame, first_body_frame, gap.clone());
+            }
+        }
+        for region in &mut self.protected_regions {
+            for (inline_frame, state) in &mut region.open_catches {
+                state.leave(finalizer, *inline_frame, first_body_frame, gap.clone());
+            }
+        }
     }
 
     /// Emit one copy of a `finally` body. An `inline` function brackets it with
@@ -261,6 +402,13 @@ impl Emitter<'_> {
         if !diverges && self.emit_try_statement_block(branch, code) {
             return;
         }
+        if diverges && !self.discarding_diverges(branch) {
+            // A branch typed `Nothing` through a generic call is an erased value call; only the
+            // value form closes it with `KotlinNothingValueException`. Emitting it as a
+            // statement falls through into whatever follows the branch.
+            self.emit_value(branch, code);
+            return;
+        }
         self.emit(branch, code);
     }
 
@@ -310,14 +458,23 @@ impl Emitter<'_> {
         let start = code.new_label();
         let end = code.new_label();
         let after = code.new_label();
+        let entry_stack = code.stack_snapshot();
+        let saves_stack = !code.is_dead() && entry_stack.height() != 0;
 
         // kotlinc opens every protected region with a `nop` carrying the `try` keyword's line, so the
         // region starts at an instruction of its own rather than sharing the body's first one. The
-        // exception table's `from` is that `nop`. `visitTry` marks the line before its region's
-        // start label is bound, so that label stands after the line number, right before the `nop`.
-        self.mark_expression_start(expression, code);
+        // exception table's `from` is that `nop`. `visitTry` marks the line before `saveStackBeforeTry`
+        // and its region's start label is bound, so that label stands right before the `nop`, with
+        // the save stores ahead of the protected region and the restores inside `try` and `catch`.
+        self.write_start_site(expression, crate::line_numbers::visit_try, code);
+        if saves_stack {
+            code.save_stack_before_try();
+        }
         self.bind(start, code);
         code.nop();
+        if saves_stack {
+            code.restore_stack_in_try_catch();
+        }
         let body_diverges = if is_stmt {
             self.discarding_diverges(body)
         } else {
@@ -328,6 +485,7 @@ impl Emitter<'_> {
             first_body_frame: self.next_inline_frame_identity,
             segments: Vec::new(),
             open: Some(start),
+            open_catches: Vec::new(),
         });
         if let Some(finalizer) = finally {
             self.return_finalizers.push(finalizer);
@@ -409,7 +567,7 @@ impl Emitter<'_> {
                 .segments
         };
         let mut after_reachable = false;
-        if !body_diverges {
+        if !body_diverges && !code.is_dead() {
             if let Some(f) = finally {
                 // The result has just been stored and is loaded again at `after`, so it is live
                 // across the finalizer inlined here. A finalizer that introduces control flow — a
@@ -433,11 +591,20 @@ impl Emitter<'_> {
                 self.mark_block_exit(f, code);
             }
             if !fin_diverges {
-                code.goto(after);
-                after_reachable = true;
+                if code.is_dead() {
+                    code.record_dead_jump_target(after);
+                } else {
+                    code.goto(after);
+                    after_reachable = true;
+                }
             }
-        } else if let Some(f) = finally {
-            self.emit_dead_finalizer_copy(f, code);
+        } else {
+            if let Some(f) = finally {
+                self.emit_dead_finalizer_copy(f, code);
+            }
+            if !fin_diverges {
+                code.record_dead_jump_target(after);
+            }
         }
 
         // The `finally` catch-all must protect the body and each catch BODY, but NOT the inlined finally
@@ -450,6 +617,7 @@ impl Emitter<'_> {
             // body leaves the stream dead exactly here, so binding must revive on the range it guards
             // rather than on an incoming branch.
             code.bind_handler(handler, &typed_catch_ranges);
+            code.set_stack_widths([1]);
             // kotlinc marks the clause's own line, its `catch` keyword's, at the handler's entry: the
             // store of the caught exception belongs to the clause, not to its body's first line.
             if let Some(line) = c.line {
@@ -494,6 +662,10 @@ impl Emitter<'_> {
                 code.invokestatic(marker, 2, 0);
             }
             store(exc_ty, cslot, code);
+            if saves_stack {
+                code.restore_stack_in_try_catch();
+                code.restore_stack(&entry_stack);
+            }
             let local_start =
                 (code.bytes.len() <= u16::MAX as usize).then_some(code.bytes.len() as u16);
             let cbody_start = code.new_label();
@@ -506,12 +678,28 @@ impl Emitter<'_> {
             if let Some(finalizer) = finally {
                 self.return_finalizers.push(finalizer);
             }
+            let catch_gap_owner = self.return_finalizers.last().copied();
+            if let Some(owner) = catch_gap_owner {
+                let region_index = self.finally_region(owner);
+                let inline_frame = self.active_inline_frame_identity();
+                let state = FinallyLocalState::new(&self.return_finalizers);
+                self.protected_regions[region_index]
+                    .open_catches
+                    .push((inline_frame, state));
+            }
             if is_stmt || cbody_diverges {
                 self.emit_discarded_try_branch(c.body, rt, cbody_diverges, code);
             } else {
                 self.emit_try_result(c.body, rt, code);
                 store(rt, result_slot.unwrap(), code);
             }
+            let catch_state = catch_gap_owner.and_then(|owner| {
+                let region_index = self.finally_region(owner);
+                self.protected_regions[region_index]
+                    .open_catches
+                    .pop()
+                    .map(|(_, state)| state)
+            });
             if finally.is_some() {
                 self.return_finalizers.pop();
             }
@@ -535,21 +723,24 @@ impl Emitter<'_> {
                 });
                 if let (Some(name), Some(start_pc)) = (rendered.as_deref(), local_start) {
                     let end_pc = code.bytes.len().min(u16::MAX as usize) as u16;
-                    let entry = (
-                        start_pc,
-                        Some(end_pc.saturating_sub(start_pc)),
-                        cslot,
-                        name.to_string(),
-                        local_variable_desc(exc_ty),
-                    );
-                    if let Some(frame) = self.active_inline_frame_identity() {
-                        code.add_inline_frame_catch(frame, entry);
-                    } else {
-                        code.add_local_entry(entry.0, entry.1, entry.2, &entry.3, &entry.4);
+                    let desc = local_variable_desc(exc_ty);
+                    let inline_frame = self.active_inline_frame_identity();
+                    let raw_len = Some(end_pc.saturating_sub(start_pc));
+                    let ranges = match catch_state.as_ref() {
+                        Some(state) => state.split(start_pc, raw_len, code.bytes.len()),
+                        None => vec![(start_pc, raw_len)],
+                    };
+                    for (seg_start, seg_len) in ranges {
+                        let entry = (seg_start, seg_len, cslot, name.to_string(), desc.clone());
+                        if let Some(frame) = inline_frame {
+                            code.add_inline_frame_catch(frame, entry);
+                        } else {
+                            code.add_local_entry(entry.0, entry.1, entry.2, &entry.3, &entry.4);
+                        }
                     }
                 }
             }
-            if !cbody_diverges {
+            if !cbody_diverges && !code.is_dead() {
                 if let Some(f) = finally {
                     // Same as the normal path: this catch stored the result, and `after` loads it.
                     let parked = result_slot.map(|slot| self.lease_temporary(slot, rt));
@@ -575,13 +766,25 @@ impl Emitter<'_> {
                     // finalizer, in the way and still needs it.
                     // Falling in leaves the stream live, so `after` is reached without a branch
                     // and its frame is still recorded for the edges that do branch to it.
-                    if finally.is_some() || ordinal + 1 != catches.len() {
-                        code.goto(after);
+                    let needs_jump = finally.is_some() || ordinal + 1 != catches.len();
+                    if code.is_dead() {
+                        if needs_jump {
+                            code.record_dead_jump_target(after);
+                        }
+                    } else {
+                        if needs_jump {
+                            code.goto(after);
+                        }
+                        after_reachable = true;
                     }
-                    after_reachable = true;
                 }
-            } else if let Some(f) = finally {
-                self.emit_dead_finalizer_copy(f, code);
+            } else {
+                if let Some(f) = finally {
+                    self.emit_dead_finalizer_copy(f, code);
+                }
+                if !fin_diverges && (finally.is_some() || ordinal + 1 != catches.len()) {
+                    code.record_dead_jump_target(after);
+                }
             }
             // Preserve catch declaration priority: register every body segment for this catch
             // before moving to the next typed catch.
@@ -599,6 +802,7 @@ impl Emitter<'_> {
             // Exception edge — see the `catch` handler above; this one guards the body and every
             // catch body (`fin_ranges`), which are complete by now.
             code.bind_handler(fin_handler, &fin_ranges);
+            code.set_stack_widths([1]);
             let thr_ty = Ty::obj("java/lang/Throwable");
             // kotlinc enters the caught throwable as a temporary at the handler, above whatever the
             // `try` still holds (its result temporary), and leaves it after the reload that
@@ -644,6 +848,11 @@ impl Emitter<'_> {
             // numeric key into the semantic slot map.
             let result_lease = result_slot.map(|slot| self.lease_temporary(slot, rt));
             self.bind(after, code);
+            if inline_cleanup_result {
+                code.restore_stack_with_result(&entry_stack, slot_words(rt) as u8);
+            } else {
+                code.restore_stack(&entry_stack);
+            }
             if let Some(slot) = result_slot.filter(|_| !inline_cleanup_result && !discarded) {
                 // A declaration's initializer line is marked before its saved value is read.
                 if self.declared_try == Some(expression) {
@@ -686,6 +895,7 @@ impl Emitter<'_> {
         transfer: krusty::ir::ExprId,
         label: &Option<String>,
         brk: bool,
+        inline_return: bool,
         code: &mut CodeBuilder,
     ) {
         // A LABELED transfer names the loop the checker bound it to, and only that loop answers.
@@ -718,9 +928,8 @@ impl Emitter<'_> {
         } else {
             open.cont
         };
-        self.mark_expression_start(transfer, code);
-        let transfer_line = code.current_line();
-        code.nop();
+        self.write_start_site(transfer, crate::line_numbers::visit_break_continue, code);
+        let transfer_line = inline_return.then(|| code.current_line()).flatten();
         let cleanup = self.emit_transfer_finalizers(open.finalizer_depth, code);
         if cleanup.survives {
             self.finish_loop_transfer(
@@ -748,9 +957,6 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         if !code.is_dead() {
-            if let Some(line) = transfer_line {
-                code.mark_line(u32::from(line));
-            }
             code.pop_stack_to(entry_stack_height);
         }
         // Every break to an inline-return frame leaves that result on the stack. A path that
@@ -785,6 +991,14 @@ impl Emitter<'_> {
                 }
             }
         }
+        // Rewritten returns (`return` / `return@label` lowered to an inline-return frame break)
+        // restore their line at the physical jump after finalizers and any result reload,
+        // matching kotlinc's `visitReturn`. Ordinary loop `break` / `continue` pass `None`.
+        if !code.is_dead() {
+            if let Some(line) = transfer_line {
+                code.mark_line(u32::from(line));
+            }
+        }
         code.goto(target);
     }
 }
@@ -797,10 +1011,145 @@ impl Emitter<'_> {
 /// a jump the source never wrote.
 #[cfg(test)]
 mod tests {
+    use super::split_local_range;
     use crate::ir_emit::invariant_tests::emit_for_test;
     use crate::ir_emit::EmitRun;
-    use krusty::ir::{IrConst, IrExpr, IrFile, IrFunction};
+    use krusty::ir::{IrCatch, IrCatchBinding, IrCatchName, IrConst, IrExpr, IrFile, IrFunction};
+    use krusty::jvm::class_node::ClassNode;
     use krusty::types::Ty;
+
+    #[test]
+    fn split_local_range_preserves_empty_or_splits_around_gaps() {
+        assert_eq!(split_local_range(10, Some(0), 50, &[]), vec![(10, Some(0))]);
+        assert_eq!(split_local_range(10, None, 50, &[]), vec![(10, None)]);
+        assert_eq!(
+            split_local_range(10, Some(30), 50, std::slice::from_ref(&(15..25))),
+            vec![(10, Some(5)), (25, Some(15))]
+        );
+        assert_eq!(
+            split_local_range(10, Some(30), 50, &[15..20, 20..25, 28..35]),
+            vec![(10, Some(5)), (25, Some(3)), (35, Some(5))]
+        );
+        assert_eq!(
+            split_local_range(10, Some(30), 50, &[10..20, 30..45]),
+            vec![(20, Some(10))]
+        );
+        assert_eq!(
+            split_local_range(10, None, 50, std::slice::from_ref(&(20..30))),
+            vec![(10, Some(10)), (30, None)]
+        );
+    }
+
+    #[test]
+    fn try_local_and_catch_parameter_split_around_inlined_finally_while_outer_stays_whole() {
+        let mut ir = IrFile::default();
+        let outer_init = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+        let outer_var = ir.add_expr(IrExpr::Variable {
+            index: 0,
+            ty: Ty::Int,
+            init: Some(outer_init),
+            named: true,
+        });
+        ir.value_names.insert(outer_var, "outer".into());
+
+        let inner_init = ir.add_expr(IrExpr::Const(IrConst::Int(2)));
+        let inner_var = ir.add_expr(IrExpr::Variable {
+            index: 1,
+            ty: Ty::Int,
+            init: Some(inner_init),
+            named: true,
+        });
+        ir.value_names.insert(inner_var, "inner".into());
+        let inner_read = ir.add_expr(IrExpr::GetValue(1));
+        let body_return = ir.add_expr(IrExpr::Return(Some(inner_read)));
+        let try_body = ir.add_expr(IrExpr::Block {
+            stmts: vec![inner_var, body_return],
+            value: None,
+        });
+
+        let catch_ret_val = ir.add_expr(IrExpr::Const(IrConst::Int(3)));
+        let catch_return = ir.add_expr(IrExpr::Return(Some(catch_ret_val)));
+        let catch_body = ir.add_expr(IrExpr::Block {
+            stmts: vec![catch_return],
+            value: None,
+        });
+        let catch = IrCatch {
+            var: 2,
+            binding: Some(IrCatchBinding {
+                name: IrCatchName::Source("e".into()),
+                provenance: None,
+            }),
+            ty: Ty::obj("java/lang/RuntimeException"),
+            body: catch_body,
+            line: None,
+        };
+
+        let side_effect = ir.add_expr(IrExpr::Const(IrConst::Int(4)));
+        let sink = ir.add_expr(IrExpr::Variable {
+            index: 3,
+            ty: Ty::Int,
+            init: Some(side_effect),
+            named: false,
+        });
+        let finally = ir.add_expr(IrExpr::Block {
+            stmts: vec![sink],
+            value: None,
+        });
+
+        let try_expr = ir.add_expr(IrExpr::Try {
+            body: try_body,
+            catches: vec![catch],
+            finally: Some(finally),
+            result: Ty::Unit,
+        });
+        let fallthrough = ir.add_expr(IrExpr::GetValue(0));
+        let fn_body = ir.add_expr(IrExpr::Block {
+            stmts: vec![outer_var, try_expr],
+            value: Some(fallthrough),
+        });
+        let fid = ir.add_fun(IrFunction {
+            name: "test".into(),
+            params: vec![],
+            ret: Ty::Int,
+            body: Some(fn_body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![],
+        });
+        ir.facts_mut(fid).debug_locals = true;
+
+        let run = EmitRun::default();
+        let classes = emit_for_test(&ir, "Facade", &run).expect("emit class");
+        let parsed = ClassNode::read(&classes[0].1).expect("read class");
+        let locals: Vec<(&str, usize)> = parsed
+            .methods
+            .iter()
+            .find(|m| m.name == "test")
+            .expect("test")
+            .code
+            .as_ref()
+            .expect("code")
+            .local_variables
+            .iter()
+            .map(|local| (local.name.as_str(), local.slot as usize))
+            .collect();
+        let count = |name: &str| locals.iter().filter(|&&(n, _)| n == name).count();
+        assert_eq!(
+            count("outer"),
+            1,
+            "outer local must not be split: {locals:?}"
+        );
+        assert_eq!(
+            count("inner"),
+            2,
+            "inner local must split around return finally copy: {locals:?}"
+        );
+        assert_eq!(
+            count("e"),
+            2,
+            "catch parameter must split around return finally copy: {locals:?}"
+        );
+    }
 
     #[test]
     fn a_break_naming_a_loop_that_is_not_open_is_refused_not_redirected() {
@@ -808,6 +1157,7 @@ mod tests {
         let condition = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
         let escape = ir.add_expr(IrExpr::Break {
             label: Some("elsewhere".into()),
+            inline_return: false,
         });
         let body = ir.add_expr(IrExpr::Block {
             stmts: vec![escape],
@@ -840,5 +1190,84 @@ mod tests {
             run.emit_error().as_deref(),
             Some("break names a loop that is not open here: elsewhere"),
         );
+    }
+
+    #[test]
+    fn only_rewritten_inline_return_restores_its_line_after_finally() {
+        let lines_for = |inline_return: bool| -> Vec<u16> {
+            let mut ir = IrFile::default();
+            let zero = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
+            let sink = ir.add_expr(IrExpr::Variable {
+                index: 0,
+                ty: Ty::Int,
+                init: Some(zero),
+                named: false,
+            });
+            let jump = ir.add_expr(IrExpr::Break {
+                label: Some("L".into()),
+                inline_return,
+            });
+            ir.set_statement_line(jump, 10);
+            let try_body = ir.add_expr(IrExpr::Block {
+                stmts: vec![jump],
+                value: None,
+            });
+            let fin_val = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+            let fin_set = ir.add_expr(IrExpr::SetValue {
+                var: 0,
+                value: fin_val,
+            });
+            ir.set_statement_line(fin_set, 12);
+            let finally = ir.add_expr(IrExpr::Block {
+                stmts: vec![fin_set],
+                value: None,
+            });
+            let guarded = ir.add_expr(IrExpr::Try {
+                body: try_body,
+                catches: vec![],
+                finally: Some(finally),
+                result: Ty::Unit,
+            });
+            let cond = ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+            let loop_body = ir.add_expr(IrExpr::Block {
+                stmts: vec![guarded],
+                value: None,
+            });
+            let loop_expr = ir.add_expr(IrExpr::While {
+                cond,
+                body: loop_body,
+                update: None,
+                post_test: true,
+                label: Some("L".into()),
+                inline_return_frame: inline_return,
+            });
+            let fn_body = ir.add_expr(IrExpr::Block {
+                stmts: vec![sink, loop_expr],
+                value: None,
+            });
+            ir.add_fun(IrFunction {
+                name: "test".into(),
+                params: vec![],
+                ret: Ty::Unit,
+                body: Some(fn_body),
+                is_static: true,
+                dispatch_receiver: None,
+                param_checks: vec![],
+            });
+            let run = EmitRun::default();
+            let classes = emit_for_test(&ir, "Facade", &run).expect("emit class");
+            krusty::jvm::classreader::read_method_code(&classes[0].1, "test", "()V")
+                .expect("test code")
+                .lines
+                .into_iter()
+                .map(|(_, line)| line)
+                .collect()
+        };
+
+        // Source `break` (line 10) marks once before `finally` (line 12); both the exit `goto`
+        // and the catch handler's `finally` copy stay on line 12.
+        assert_eq!(lines_for(false), vec![10, 12]);
+        // Rewritten `return` (line 10) restores line 10 on the `goto` after `finally` (line 12).
+        assert_eq!(lines_for(true), vec![10, 12, 10, 12]);
     }
 }

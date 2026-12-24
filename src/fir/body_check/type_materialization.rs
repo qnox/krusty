@@ -3,7 +3,7 @@
 use super::*;
 
 impl BodyFirChecker<'_> {
-    fn record_expression_suspension(&mut self, source: ExprId) {
+    pub(super) fn record_expression_suspension(&mut self, source: ExprId) {
         let invoke = match self.info.expr_lowers.get(&source) {
             Some(
                 ExprLowering::Invoke { kind, .. } | ExprLowering::SafePropertyInvoke { kind, .. },
@@ -143,6 +143,24 @@ impl BodyFirChecker<'_> {
         })
     }
 
+    /// The written target of the cast `cast`, with the type arguments the checker inferred from
+    /// the operand when the target spelled none (`list as MutableList`): the cast's own type.
+    pub(super) fn cast_target_with_inferred_arguments(&self, cast: ExprId, written: Ty) -> Ty {
+        let inferred = self.info.semantic_ty(cast).non_null();
+        let classifier = written.non_null();
+        if !classifier.type_args().is_empty()
+            || inferred.type_args().is_empty()
+            || inferred.obj_internal() != classifier.obj_internal()
+        {
+            return written;
+        }
+        if written.is_nullable() {
+            Ty::nullable(inferred)
+        } else {
+            inferred
+        }
+    }
+
     pub(super) fn add_expression(
         &mut self,
         source: ExprId,
@@ -260,6 +278,14 @@ impl BodyFirChecker<'_> {
         self.record_generated_class_provenance(source, expression);
         if let Some(form) = form {
             self.body.record_source_form(expression, form);
+        }
+        if self.info.enhanced_values.contains(&source)
+            && matches!(
+                self.body.expr(expression).map(|e| &e.kind),
+                Some(FirExprKind::Call(_))
+            )
+        {
+            self.body.mark_enhanced_result(expression);
         }
         Ok(expression)
     }
@@ -416,6 +442,26 @@ impl BodyFirChecker<'_> {
         kind: FirExprKind,
         lateinit_name: Option<&str>,
     ) -> Result<FirExprId, BodyCheckFailure> {
+        self.checked_storage_read_with_declared_type(
+            source,
+            storage_ty,
+            storage_ty,
+            kind,
+            lateinit_name,
+        )
+    }
+
+    /// Check a read of `kind` whose backing slot has type `storage_ty` and whose source
+    /// declaration has type `declared_ty` (`componentN()` return type vs. explicit annotation on an
+    /// immutable positional destructuring binding).
+    pub(super) fn checked_storage_read_with_declared_type(
+        &mut self,
+        source: ExprId,
+        storage_ty: ResolvedTy,
+        declared_ty: ResolvedTy,
+        kind: FirExprKind,
+        lateinit_name: Option<&str>,
+    ) -> Result<FirExprId, BodyCheckFailure> {
         let origin = self.expression_origin(source)?;
         let mut value = self.body.add_expr(FirExpr {
             origin,
@@ -443,7 +489,9 @@ impl BodyFirChecker<'_> {
             .get(&source)
             .copied()
             .unwrap_or_else(|| self.info.semantic_ty(source));
-        let result_ty = if semantic.mentions_error() {
+        let result_ty = if semantic.mentions_error()
+            || semantic.without_enhanced_spelling() == declared_ty.get().without_enhanced_spelling()
+        {
             storage_ty
         } else {
             self.resolved_type(
@@ -474,6 +522,9 @@ impl BodyFirChecker<'_> {
         // A read view only ever narrows its storage. Between two nullable references that is a
         // smart cast (`a is String?` on a `CharSequence?`), not the nullability widening an
         // argument boundary would read the same pair as.
+        // Similarly, a primitive/inline storage binding narrowed via a smart cast on its wider
+        // declared type (for example `val (a: Any, _) = pair; if (a is String) a.length`) needs an
+        // explicit cast after boxing, never a bare boxing widening.
         // An enhanced Java type and the platform type it spells are one view, not a cast: the
         // read stays a plain read of the storage.
         let distinct_view = storage_ty.get().without_enhanced_spelling()
@@ -483,13 +534,18 @@ impl BodyFirChecker<'_> {
             && result_ty.get().is_nullable()
             && storage_ty.get().is_reference()
             && result_ty.get().is_reference();
-        let conversion = (!stored_unit_view && !nullable_narrowing)
+        let boxed_smart_cast = distinct_view
+            && !storage_ty.get().is_reference()
+            && result_ty.get().is_reference()
+            && result_ty.get().non_null() != storage_ty.get().non_null()
+            && result_ty.get().non_null().kotlin_class_internal() != Some(crate::types::wk::any());
+        let conversion = (!stored_unit_view && !nullable_narrowing && !boxed_smart_cast)
             .then(|| self.selected_type_conversion(storage_ty, result_ty, origin))
             .flatten()
             .or_else(|| {
                 (!stored_unit_view
                     && distinct_view
-                    && storage_ty.get().is_reference()
+                    && (storage_ty.get().is_reference() || boxed_smart_cast)
                     && result_ty.get().is_reference())
                 .then_some(FirConversion {
                     origin,

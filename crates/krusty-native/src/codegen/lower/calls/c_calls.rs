@@ -143,6 +143,22 @@ fn is_values_ref(ty: Ty) -> bool {
 }
 
 impl BodyLowering<'_, '_, '_> {
+    /// The checked type of `id` when it is a `CPointer` the program declares, which a C call
+    /// passes as its address.
+    fn declared_pointer_type(&self, id: u32) -> Option<Ty> {
+        self.checked_type(id).filter(|ty| {
+            ty.non_null().nominal_classifier().is_some_and(|name| {
+                name == c_pointer()
+                    && krusty::backend::address_carriers::is_declared_address_class(
+                        self.file.classifiers,
+                        name,
+                    )
+            })
+        })
+    }
+}
+
+impl BodyLowering<'_, '_, '_> {
     /// The address an argument of a `CValuesRef<T>?` parameter passes: the address a `CPointer`
     /// holds, or `0` for `null`. Kotlin/Native passes `arg?.getPointer(memScope)`, and a
     /// `CPointer` answers itself. Any other `CValuesRef` needs a memory scope's allocation, which
@@ -154,7 +170,10 @@ impl BodyLowering<'_, '_, '_> {
         argument: u32,
     ) -> Result<Option<Value>, Unsupported> {
         // The checker upcasts the argument to the parameter's type. The upcast keeps the object,
-        // so the pointer is what the operand of the coercion is.
+        // so the pointer is what the operand of the coercion is. The peeling stops at the first
+        // node checked as a `CPointer`: a call of a generic function keeps its declaration's own
+        // result type and the coercion above it carries the substituted `CPointer<T>`, so reading
+        // past that coercion would leave a node with no pointer type at all.
         let mut argument = argument;
         while let IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
@@ -162,20 +181,15 @@ impl BodyLowering<'_, '_, '_> {
             ..
         } = self.file.ir.expr(argument)
         {
+            if self.declared_pointer_type(argument).is_some() {
+                break;
+            }
             argument = *arg;
         }
         if matches!(self.file.ir.expr(argument), IrExpr::Const(IrConst::Null)) {
             return Ok(Some(self.builder.ins().iconst(types::I64, 0)));
         }
-        let Some(pointer) = self.checked_type(argument).filter(|ty| {
-            ty.non_null().nominal_classifier().is_some_and(|name| {
-                name == c_pointer()
-                    && krusty::backend::address_carriers::is_declared_address_class(
-                        self.file.classifiers,
-                        name,
-                    )
-            })
-        }) else {
+        let Some(pointer) = self.declared_pointer_type(argument) else {
             return Err(declined!(
                 "a call of the C function `{symbol}` passing a `{}` that is not a `CPointer` or `null` for `{}`, which needs a memory scope to allocate its pointer",
                 self.checked_type(argument).map_or_else(|| "value of an unknown type".to_owned(), spelling),
@@ -193,6 +207,15 @@ impl BodyLowering<'_, '_, '_> {
 }
 
 impl BodyLowering<'_, '_, '_> {
+    /// Whether this target's C convention for a variadic call passes the number of vector
+    /// registers in use in `%al` (System V on x86-64), which [`FileLowering::vector_count_stub`]
+    /// sets. Floating-point variable arguments need it; no other target's convention does.
+    fn sets_vector_register_count(&self) -> bool {
+        self.file.module.isa().triple().architecture == target_lexicon::Architecture::X86_64
+            && self.file.module.isa().default_call_conv()
+                == cranelift_codegen::isa::CallConv::SystemV
+    }
+
     /// A call of a C function declared `...`: the fixed arguments, then the variable ones the call
     /// lists, each passed as its C default promotion (`Byte`, `Short` and `Boolean` as `int`).
     ///
@@ -200,8 +223,8 @@ impl BodyLowering<'_, '_, '_> {
     /// callee reads no array, so the elements are taken from the packed literal and lowered one by
     /// one at their own types. Each call site has its own signature, so the call goes through the
     /// address of the one symbol the declaration's fixed part imports. A floating-point element
-    /// also needs the number of vector registers in `%al`, which this code generator cannot set, so
-    /// it declines rather than pass a value the callee may not find.
+    /// also needs the number of vector registers in `%al`, which the stub sets on System V x86-64; on
+    /// any other target it declines rather than pass a value the callee may not find.
     fn variadic_c_call(
         &mut self,
         function: &krusty::libraries::DirectCFunction,
@@ -265,9 +288,10 @@ impl BodyLowering<'_, '_, '_> {
             let ty = self.file.ir.checked_type(*element);
             match ty.map(|ty| self.carrier(ty)) {
                 Some(Carrier::Scalar(clif, _)) if clif.is_int() => {}
+                Some(Carrier::Scalar(..)) if self.sets_vector_register_count() => {}
                 Some(Carrier::Scalar(..)) => {
                     return Err(declined!(
-                        "a floating-point variable argument of the C function `{symbol}`"
+                        "a floating-point variable argument of the C function `{symbol}` on this target"
                     ))
                 }
                 _ => {
@@ -298,6 +322,15 @@ impl BodyLowering<'_, '_, '_> {
                 unreachable!("classified above");
             };
             let actual = self.builder.func.dfg.value_type(value);
+            if actual.is_float() {
+                // A float crosses a variable argument list as a double.
+                if actual == types::F32 {
+                    value = self.builder.ins().fpromote(types::F64, value);
+                }
+                carried.push(Ty::Double);
+                arguments.push(value);
+                continue;
+            }
             if actual.bits() < 32 {
                 value = if signed {
                     self.builder.ins().sextend(types::I32, value)
@@ -315,14 +348,29 @@ impl BodyLowering<'_, '_, '_> {
         // The declaration's fixed part names the one imported symbol; each call site's signature
         // lists the variable arguments it passes.
         let id = self.file.import(symbol, fixed, ret)?;
-        let func_ref = self.func_ref(id);
-        let address = self.builder.ins().func_addr(types::I64, func_ref);
         let signature = self.file.signature_of(&carried, ret)?;
-        let signature = self.builder.import_signature(signature);
-        let call = self
-            .builder
-            .ins()
-            .call_indirect(signature, address, &arguments);
+        let floating_arguments = carried
+            .iter()
+            .filter(|ty| matches!(self.carrier(**ty), Carrier::Scalar(clif, _) if clif.is_float()))
+            .count();
+        let vector_registers =
+            vector_register_count(self.sets_vector_register_count(), floating_arguments);
+        let call = if vector_registers == 0 {
+            let func_ref = self.func_ref(id);
+            let address = self.builder.ins().func_addr(types::I64, func_ref);
+            let signature = self.builder.import_signature(signature);
+            self.builder
+                .ins()
+                .call_indirect(signature, address, &arguments)
+        } else {
+            // The callee reads, from `%al`, how many vector registers hold arguments. The stub
+            // sets it and jumps to the symbol, leaving every argument register as the call set it.
+            let stub =
+                self.file
+                    .vector_count_stub(symbol, id, vector_registers, &carried, signature)?;
+            let func_ref = self.func_ref(stub);
+            self.builder.ins().call(func_ref, &arguments)
+        };
         self.check_pending()?;
         Ok(self.builder.inst_results(call).first().copied())
     }
@@ -344,9 +392,34 @@ fn is_c_identifier(symbol: &str) -> bool {
         && characters.all(|rest| rest == '_' || rest.is_ascii_alphanumeric())
 }
 
+/// The number of vector registers a variadic call reports to its callee. Only a convention that
+/// passes the count in a register (System V on x86-64) reports one; every other target makes an
+/// ordinary indirect call, whatever floating-point parameters the declaration fixes.
+fn vector_register_count(sets_count: bool, floating_arguments: usize) -> usize {
+    if sets_count {
+        floating_arguments.min(8)
+    } else {
+        0
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::is_c_identifier;
+    use super::{is_c_identifier, vector_register_count};
+
+    #[test]
+    fn a_target_without_a_vector_count_register_reports_none() {
+        assert_eq!(vector_register_count(false, 0), 0);
+        assert_eq!(vector_register_count(false, 1), 0);
+        assert_eq!(vector_register_count(false, 12), 0);
+    }
+
+    #[test]
+    fn the_system_v_count_is_capped_at_the_eight_vector_registers() {
+        assert_eq!(vector_register_count(true, 0), 0);
+        assert_eq!(vector_register_count(true, 3), 3);
+        assert_eq!(vector_register_count(true, 12), 8);
+    }
 
     #[test]
     fn only_linkable_c_identifiers_are_accepted() {

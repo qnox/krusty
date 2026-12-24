@@ -7,33 +7,13 @@
 
 use super::common;
 
-const SOURCE: &str = r#"annotation class Mark
-
-class Plain internal constructor(val v: Int)
-
-class Annotated @Mark internal constructor(val v: Int)
-
-data class Data internal constructor(val v: Int)
-
-@JvmInline
-value class Wrapped internal constructor(val v: Int)
-
-fun box(): String {
-    val got = "" + Plain(1).v + Annotated(2).v + Data(3).v + Wrapped(4).v
-    return if (got == "1234") "OK" else got
-}
-"#;
+const SOURCE: &str = include_str!("box_regressions/internalConstructorsConstructInTheirModule.kt");
 
 #[test]
 fn the_constructor_record_keeps_its_internal_visibility() {
     common::assert_classes_identical_to_kotlinc(
         "InternalPrimaryConstructor",
-        SOURCE,
+        &common::portable_sources::for_jvm(SOURCE),
         &["Plain", "Annotated", "Data", "Wrapped"],
     );
-}
-
-#[test]
-fn internal_constructors_construct_in_their_module() {
-    common::expect_box_ok_with_stdlib(SOURCE, "InternalPrimaryConstructor");
 }

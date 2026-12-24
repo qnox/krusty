@@ -358,6 +358,30 @@ impl ConstructorDeclaration {
         &self.params
     }
 
+    /// The authenticated `kotlin.Array<T>` constructor taking a size and an element initializer.
+    /// Constructor authentication already checks the selected name and serialized declaration.
+    pub(super) fn is_reference_array_initializer(&self) -> bool {
+        if self.classifier != crate::types::wk::array()
+            || self.enclosing_instance
+            || self.class_parameters.own_count != 1
+            || self.defaults.as_slice() != [false, false]
+        {
+            return false;
+        }
+        let ([element], [Ty::Int, initializer]) = (
+            self.class_parameters.formals.as_ref(),
+            self.params.as_slice(),
+        ) else {
+            return false;
+        };
+        matches!(initializer.kind(), TyKind::Fun(function)
+            if function.params == [Ty::Int]
+                && function.ret == *element
+                && function.context_count == 0
+                && !function.has_receiver
+                && !function.suspend)
+    }
+
     /// A constructor this library materializes for a file-local class, with no provider record.
     pub(super) fn local(
         classifier: TypeName,
@@ -416,6 +440,35 @@ impl ConstructorDeclaration {
                         _ => false,
                     }
             })
+    }
+
+    /// The declared parameters of the constructor, each type parameter of its class read at the
+    /// bound the class declares it with, and the class's type parameters: the site a
+    /// star-projected argument of a call is captured at.
+    pub(super) fn capture_formals(&self) -> (Vec<Ty>, Vec<crate::types::TyParamName>) {
+        let mut names = Vec::new();
+        let mut bindings = HashMap::default();
+        for (formal, bounds) in self
+            .class_parameters
+            .formals
+            .iter()
+            .zip(self.class_parameters.bounds.iter())
+        {
+            let TyKind::TyParam(name, _) = formal.kind() else {
+                continue;
+            };
+            bindings.insert(
+                name,
+                Ty::ty_param(name.as_str(), declared_upper_bound(bounds)),
+            );
+            names.push(name);
+        }
+        let parameters = self
+            .params
+            .iter()
+            .map(|declared| crate::types::ty_subst_formals(*declared, &names, &bindings))
+            .collect();
+        (parameters, names)
     }
 
     pub(super) fn instantiate(
@@ -501,6 +554,16 @@ impl ConstructorDeclaration {
     }
 }
 
+/// The upper bound a class type parameter declares: the one bound, the intersection of several,
+/// or `Any?` when it declares none.
+fn declared_upper_bound(bounds: &[Ty]) -> Ty {
+    match bounds {
+        [] => Ty::nullable(Ty::obj_name(crate::types::wk::any())),
+        [bound] => *bound,
+        bounds => Ty::intersection(bounds),
+    }
+}
+
 /// The type an argument for the parameter `declared` is checked against, where `parameter` is
 /// `declared` at the call's receiver, which binds the class's type parameters to `bindings`. A
 /// class type parameter the receiver reads through an `in` or a star projection (`E` on a
@@ -582,6 +645,53 @@ mod tests {
             class_emits_members: true,
             enclosing_instance: false,
         }
+    }
+
+    #[test]
+    fn array_initialization_requires_the_declared_array_element_and_index_types() {
+        let bound = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+        let element = Ty::ty_param("kotlin.Array.T", bound);
+        let mut array = declaration(vec![element], vec![vec![bound]]);
+        array.classifier = crate::types::wk::array();
+        array.params = vec![Ty::Int, Ty::fun(vec![Ty::Int], element)];
+        array.defaults = ParamFlags::repeat(false, 2);
+        assert!(array.is_reference_array_initializer());
+
+        let mut other_owner = array.clone();
+        other_owner.classifier = type_name("fixture/Array");
+        let mut other_index = array.clone();
+        other_index.params[1] = Ty::fun(vec![Ty::Long], element);
+        let mut other_result = array.clone();
+        other_result.params[1] = Ty::fun(vec![Ty::Int], Ty::ty_param("fixture.Other.T", bound));
+        let mut defaulted = array;
+        defaulted.defaults = ParamFlags::repeat(true, 2);
+        for constructor in [other_owner, other_index, other_result, defaulted] {
+            assert!(!constructor.is_reference_array_initializer());
+        }
+    }
+
+    #[test]
+    fn a_capture_site_reads_a_class_parameter_at_its_whole_declared_bound() {
+        let any = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+        let left = Ty::obj("demo/Left");
+        let right = Ty::obj("demo/Right");
+        let formals = vec![
+            Ty::ty_param("demo.Carrier.A", any),
+            Ty::ty_param("demo.Carrier.B", any),
+            Ty::ty_param("demo.Carrier.C", any),
+        ];
+        let mut carrier = declaration(formals.clone(), vec![vec![left, right], vec![left], vec![]]);
+        carrier.params = formals;
+        let (parameters, _) = carrier.capture_formals();
+        let bounds: Vec<Option<Ty>> = parameters.iter().map(|ty| ty.ty_param_bound()).collect();
+        assert_eq!(
+            bounds,
+            vec![
+                Some(Ty::intersection(&[left, right])),
+                Some(left),
+                Some(any)
+            ]
+        );
     }
 
     #[test]

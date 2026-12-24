@@ -13,7 +13,20 @@ impl Checker<'_> {
         source_member: Option<crate::libraries::SourceMember>,
         stable_declaration: Option<crate::fir::DeclarationId>,
     ) {
-        let public_api_inline = self.enter_public_api_inline(scope, f);
+        self.with_scoped_capture_identities(|checker| {
+            checker.check_method_impl(scope, f, props, source_member, stable_declaration);
+        });
+    }
+
+    fn check_method_impl(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        f: &FunDecl,
+        props: &[ScopedProperty],
+        source_member: Option<crate::libraries::SourceMember>,
+        stable_declaration: Option<crate::fir::DeclarationId>,
+    ) {
+        let inline_frame = self.enter_inline_function(scope, f);
         let selected_default_method = source_member
             .is_some_and(|member| self.selected_signature_default_source_member(member));
         let default_owned_method = self.signature_defaults_only
@@ -27,6 +40,16 @@ impl Checker<'_> {
         let stable_declaration = stable_declaration.or_else(|| {
             source_member.and_then(|source| self.active_source_member_declaration(source))
         });
+        let selected_default_container =
+            self.selected_signature_default_container(stable_declaration);
+        let demanded_local_method = self.signature_defaults_only
+            && stable_declaration.is_some_and(|declaration| {
+                self.checking_local_method_dependencies
+                    .contains(&declaration)
+            });
+        let infer_local_default_method = self.signature_defaults_only
+            && !self.has_finalized_signature(stable_declaration)
+            && (selected_default_method || selected_default_container || demanded_local_method);
         let deferred_local_header = self.has_deferred_local_header(stable_declaration);
         let finalized_local_header =
             stable_declaration
@@ -41,9 +64,14 @@ impl Checker<'_> {
             .enter_function(self.expectation_frames.len(), f);
         self.check_infix_declaration(f, true);
         self.reset_body_mutations(
-            (!self.signature_defaults_only || default_owned_method)
-                .then(|| fun_body_expr(&f.body))
-                .flatten(),
+            (!self.signature_defaults_only
+                || default_owned_method
+                || selected_default_container
+                || (infer_local_default_method
+                    && f.ret.is_none()
+                    && matches!(&f.body, FunBody::Expr(_))))
+            .then(|| fun_body_expr(&f.body))
+            .flatten(),
         );
         // The method's own type parameters (and its `reified` marks) belong to a rung of its own:
         // the caller's scope is the CLASS rung, shared with every sibling member.
@@ -102,6 +130,7 @@ impl Checker<'_> {
             f.reified_type_params.contains(name)
         });
         let owned_type_parameters = self.publish_function_type_parameter_owner(scope, f);
+        self.check_duplicate_param_names(scope, &f.params, f.context_count);
         let suppression_depth = self.check_function_annotation_applications(
             scope,
             f,
@@ -286,7 +315,10 @@ impl Checker<'_> {
                 }
             }
         };
-        if !self.signature_defaults_only && f.ret.is_some() && self.ret_ty != Ty::Error {
+        if (!self.signature_defaults_only || default_owned_method || infer_local_default_method)
+            && f.ret.is_some()
+            && self.ret_ty != Ty::Error
+        {
             if let Some(source_member) = source_member {
                 // A body-local member may explicitly return its enclosing local classifier
                 // (`inner class D { fun outer(): C = ... }`). Its pre-check module signature uses
@@ -304,7 +336,9 @@ impl Checker<'_> {
         let class_storage_captures = body_class_declaration
             .map(|declaration| self.body_class_storage_captures(declaration))
             .unwrap_or_default();
-        let infer_ret = (!self.signature_defaults_only || default_owned_method)
+        let infer_ret = (!self.signature_defaults_only
+            || default_owned_method
+            || infer_local_default_method)
             && f.ret.is_none()
             && matches!(&f.body, FunBody::Expr(_))
             // A source member published by Pass 1 is checked, never reinferred, during Pass 2.
@@ -421,12 +455,14 @@ impl Checker<'_> {
                         let Some(owner) = body_class_declaration
                             .and_then(|declaration| self.body_class_storage_owner(declaration))
                         else {
-                            self.diags
-                                .error(f.span, "class storage has no checked classifier owner");
+                            self.diags.internal_error(
+                                f.span,
+                                "class storage has no checked classifier owner",
+                            );
                             continue;
                         };
                         let Some(identity) = capture.logical_identity(owner) else {
-                            self.diags.error(
+                            self.diags.internal_error(
                                 f.span,
                                 "class storage has no selected logical capture identity",
                             );
@@ -445,13 +481,15 @@ impl Checker<'_> {
                 }
             }
             let defaults_scope = scope.parameter_child();
-            self.check_parameter_defaults(
-                &defaults_scope,
-                f.params.iter().map(DeclaredParameter::from),
-                &parameter_types,
-                stable_declaration,
-                ParameterDefaultFlow::Member(f),
-            );
+            self.with_scoped_capture_identities(|checker| {
+                checker.check_parameter_defaults(
+                    &defaults_scope,
+                    f.params.iter().map(DeclaredParameter::from),
+                    &parameter_types,
+                    stable_declaration,
+                    ParameterDefaultFlow::Member(f),
+                );
+            });
             let params_scope = scope.parameter_child();
             let scope = &params_scope;
             let inherited_equality_bound = (f.name == "equals")
@@ -542,7 +580,7 @@ impl Checker<'_> {
                 // A selected method owns only its retained defaults. An enclosing method whose body
                 // introduces another selected local provider must be walked now to recreate that
                 // lexical scope; its ordinary FIR is still deferred to Pass 2.
-                if default_owned_method || !selected_default_method {
+                if default_owned_method || selected_default_container {
                     self.check_fun_body(scope, f, stable_declaration);
                 }
             } else {
@@ -556,7 +594,9 @@ impl Checker<'_> {
                 );
             }
         }
-        if (!self.signature_defaults_only || default_owned_method) && f.ret.is_none() {
+        if (!self.signature_defaults_only || default_owned_method || infer_local_default_method)
+            && f.ret.is_none()
+        {
             if let (Some(declaration), FunBody::Expr(body)) = (stable_declaration, &f.body) {
                 self.record_inferred_declaration_publication(declaration, *body, self.ret_ty);
             }
@@ -577,7 +617,7 @@ impl Checker<'_> {
             self.this_labels.pop();
         }
         self.this_extension_receiver = dispatch_extension_receiver;
-        self.leave_public_api_inline(public_api_inline);
+        self.leave_inline_body(inline_frame);
         self.lambda_returns.leave_function(enclosing_return_frame);
         self.suspension_points.leave_function();
         self.restore_type_parameter_owners(owned_type_parameters);
@@ -590,7 +630,7 @@ impl Checker<'_> {
         f: &FunDecl,
         source_decl: Option<DeclId>,
     ) {
-        let public_api_inline = self.enter_public_api_inline(scope, f);
+        let inline_frame = self.enter_inline_function(scope, f);
         let enclosing_return_frame = self.lambda_returns.enter_function(f);
         self.suspension_points
             .enter_function(self.expectation_frames.len(), f);
@@ -630,7 +670,7 @@ impl Checker<'_> {
                 self.check_callable_type_parameter_bound(scope, bound);
             }
         }
-        self.check_duplicate_param_names(&f.params, f.context_count, f.span);
+        self.check_duplicate_param_names(scope, &f.params, f.context_count);
         // Duplicate type-parameter names (`fun <T, T> f()`) are illegal (conflicting declaration).
         {
             let mut seen = crate::fx_hash::HashSet::default();
@@ -671,8 +711,10 @@ impl Checker<'_> {
             .selected_body_declarations
             .as_ref()
             .is_none_or(|selected| selected.contains(&f.span));
+        let selected_default_container =
+            self.selected_signature_default_container(stable_declaration);
         self.reset_body_mutations(
-            (!self.signature_defaults_only && check_ordinary_body)
+            ((!self.signature_defaults_only && check_ordinary_body) || selected_default_container)
                 .then(|| fun_body_expr(&f.body))
                 .flatten(),
         );
@@ -1015,14 +1057,15 @@ impl Checker<'_> {
                     &context_receivers,
                 ),
             };
-            let scope = &defaults_scope;
-            self.check_parameter_defaults(
-                scope,
-                f.params.iter().map(DeclaredParameter::from),
-                &parameter_types,
-                stable_declaration,
-                ParameterDefaultFlow::Function(f),
-            );
+            self.with_scoped_capture_identities(|checker| {
+                checker.check_parameter_defaults(
+                    &defaults_scope,
+                    f.params.iter().map(DeclaredParameter::from),
+                    &parameter_types,
+                    stable_declaration,
+                    ParameterDefaultFlow::Function(f),
+                );
+            });
         }
         {
             let params_scope = match companion_classifier {
@@ -1053,10 +1096,9 @@ impl Checker<'_> {
             if self.signature_defaults_only {
                 // A default owned by a local declaration must be entered through the enclosing
                 // body's lexical statement path so preceding locals, classifiers, receivers, and
-                // type parameters exist exactly as written. The selected set contains the nested
-                // declaration rather than this enclosing function. Walk this bounded Pass-1 unit
-                // for that dependency; no ordinary FIR or AST survives the pass.
-                if !self.selected_signature_default_function(f) {
+                // type parameters exist exactly as written. Walk this bounded Pass-1 unit when this
+                // function is itself an ancestor container of a selected default provider.
+                if selected_default_container {
                     self.check_fun_body(scope, f, stable_declaration);
                 }
             } else if infer_ret {
@@ -1106,7 +1148,7 @@ impl Checker<'_> {
         }
         self.this_extension_receiver = prev_extension_receiver;
         self.allow_lambda_mutation = prev_allow;
-        self.leave_public_api_inline(public_api_inline);
+        self.leave_inline_body(inline_frame);
         self.leave_block_body(block);
         self.lambda_returns.leave_function(enclosing_return_frame);
         self.suspension_points.leave_function();
@@ -1194,7 +1236,7 @@ impl Checker<'_> {
         scope.declare_tparams(&f.type_params, &type_parameters, |name| {
             f.reified_type_params.contains(name)
         });
-        self.check_fun(scope, f, Some(d));
+        self.with_scoped_capture_identities(|checker| checker.check_fun(scope, f, Some(d)));
     }
 
     /// Check one top-level property declaration in `scope`.
@@ -1209,77 +1251,5 @@ impl Checker<'_> {
                     .and_then(|root| self.file.expr_span(root))
                     .is_some_and(|span| selected.contains(&span))
             })
-    }
-
-    fn selected_signature_default_function(&self, function: &FunDecl) -> bool {
-        self.signature_defaults_only
-            && self
-                .selected_stable_body_declarations
-                .as_ref()
-                .is_some_and(|selected| {
-                    let Some(active) = self.active_declarations else {
-                        return false;
-                    };
-                    selected.iter().any(|declaration| {
-                        active
-                            .function(self.file, *declaration)
-                            .is_some_and(|candidate| std::ptr::eq(candidate, function))
-                    })
-                })
-    }
-
-    pub(super) fn selected_signature_default_source_member(
-        &self,
-        member: crate::libraries::SourceMember,
-    ) -> bool {
-        self.signature_defaults_only
-            && self
-                .active_declarations
-                .zip(self.resolved_index)
-                .and_then(|(active, index)| {
-                    active.source_member_declaration(self.file, index, member)
-                })
-                .is_some_and(|declaration| {
-                    self.selected_stable_body_declarations
-                        .as_ref()
-                        .is_some_and(|selected| selected.contains(&declaration))
-                })
-    }
-
-    pub(super) fn selected_signature_default_constructor(
-        &self,
-        class: DeclId,
-        secondary: Option<usize>,
-    ) -> bool {
-        self.signature_defaults_only
-            && self
-                .selected_stable_body_declarations
-                .as_ref()
-                .is_some_and(|selected| {
-                    let Some(active) = self.active_declarations else {
-                        return false;
-                    };
-                    let Some(classifier) = active.classifier_declaration(class) else {
-                        return false;
-                    };
-                    selected.iter().any(|declaration| {
-                        let Some(anchor) = self
-                            .resolved_index
-                            .and_then(|index| index.declaration_anchor(*declaration))
-                        else {
-                            return false;
-                        };
-                        anchor.kind == crate::fir::DeclarationKind::Constructor
-                            && anchor.owner.is_some_and(|owner| {
-                                owner == classifier
-                                    || active.same_parser_declaration(owner, classifier)
-                            })
-                            && anchor.sibling
-                                == secondary.map_or(0, |index| {
-                                    u32::try_from(index + 1)
-                                        .expect("too many secondary constructors")
-                                })
-                    })
-                })
     }
 }

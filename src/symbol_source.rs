@@ -316,6 +316,11 @@ pub trait SymbolSource {
         None
     }
 
+    /// Bind the references of the serialized tree declaring `identity`, and of its prepared-inline
+    /// copy, when the checked body graph reaches that body, so that lowering only looks the
+    /// bindings up. A source that serializes no dependency bodies binds nothing.
+    fn bind_klib_body_references(&self, _identity: &crate::libraries::KlibDependencyCallable) {}
+
     /// `+PreciseSimplificationToFlexibleLowerConstraint` for the file this source is checking.
     /// A library or module source has no file, so the constraint keeps its ordinary shape.
     fn precise_flexible_lower_constraint(&self) -> bool {
@@ -459,6 +464,17 @@ pub trait SymbolSource {
         None
     }
 
+    /// The receiver-first holder static `dispatch_interface` republishes the already-selected
+    /// default `identity` as, when that interface is not the one declaring it. The default
+    /// answers nothing, for a source whose interfaces republish nothing.
+    fn republished_default_holder(
+        &self,
+        _dispatch_interface: TypeName,
+        _identity: crate::fir::ExternalCallableId,
+    ) -> Option<crate::libraries::NonvirtualCallRealization> {
+        None
+    }
+
     /// The class contract of `classifier`, when this provider published that class. A singleton
     /// edge's class is the singleton it dispatches to, and this is how the edge learns it.
     fn klib_body_class_contract(
@@ -466,6 +482,13 @@ pub trait SymbolSource {
         _classifier: TypeName,
     ) -> Option<crate::libraries::KlibBodyClassContract> {
         None
+    }
+
+    /// Whether this provider's library metadata declares the class `classifier`. A class only a
+    /// library's serialized IR declares (one a compiler plugin added) is not published by any
+    /// provider, so its serialized declaration is its one contract.
+    fn publishes_klib_class(&self, _classifier: TypeName) -> bool {
+        false
     }
 
     /// Normalize the declaration named by one exact module-qualified KLIB identity.
@@ -481,6 +504,22 @@ pub trait SymbolSource {
         crate::libraries::ExternalCallableRealization,
     )> {
         None
+    }
+
+    /// The serialized functions the target's C runtime calls: those a library exports with
+    /// `@ExportForCppRuntime` under a symbol the runtime references. Nothing in Kotlin calls them,
+    /// so they are roots of the program, as Kotlin/Native keeps every such export.
+    fn runtime_export_roots(&self) -> Vec<crate::libraries::KlibDependencyCallable> {
+        Vec::new()
+    }
+
+    /// The serialized declarations the member `identity` overrides, linked as the program links
+    /// them. A provider without serialized bodies answers none.
+    fn klib_overridden_callables(
+        &self,
+        _identity: &crate::libraries::KlibDependencyCallable,
+    ) -> Vec<crate::libraries::KlibDependencyCallable> {
+        Vec::new()
     }
 
     /// Whether this exact serialized declaration belongs to the compilation-selected platform
@@ -722,6 +761,16 @@ impl SymbolSource for CompositeSource<'_> {
             .find_map(|child| child.external_callable(identity))
     }
 
+    fn republished_default_holder(
+        &self,
+        dispatch_interface: TypeName,
+        identity: crate::fir::ExternalCallableId,
+    ) -> Option<crate::libraries::NonvirtualCallRealization> {
+        self.children
+            .iter()
+            .find_map(|child| child.republished_default_holder(dispatch_interface, identity))
+    }
+
     fn klib_body_class_contract(
         &self,
         classifier: TypeName,
@@ -729,6 +778,12 @@ impl SymbolSource for CompositeSource<'_> {
         self.children
             .iter()
             .find_map(|child| child.klib_body_class_contract(classifier))
+    }
+
+    fn publishes_klib_class(&self, classifier: TypeName) -> bool {
+        self.children
+            .iter()
+            .any(|child| child.publishes_klib_class(classifier))
     }
 
     fn external_callable_by_dependency(
@@ -741,6 +796,23 @@ impl SymbolSource for CompositeSource<'_> {
         self.children
             .iter()
             .find_map(|child| child.external_callable_by_dependency(identity))
+    }
+
+    fn runtime_export_roots(&self) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.children
+            .iter()
+            .flat_map(|child| child.runtime_export_roots())
+            .collect()
+    }
+
+    fn klib_overridden_callables(
+        &self,
+        identity: &crate::libraries::KlibDependencyCallable,
+    ) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.children
+            .iter()
+            .flat_map(|child| child.klib_overridden_callables(identity))
+            .collect()
     }
 
     fn is_platform_stdlib_dependency(
@@ -1019,11 +1091,24 @@ impl SymbolSource for CachedCompositeSource<'_> {
         self.source.external_callable(identity)
     }
 
+    fn republished_default_holder(
+        &self,
+        dispatch_interface: TypeName,
+        identity: crate::fir::ExternalCallableId,
+    ) -> Option<crate::libraries::NonvirtualCallRealization> {
+        self.source
+            .republished_default_holder(dispatch_interface, identity)
+    }
+
     fn klib_body_class_contract(
         &self,
         classifier: TypeName,
     ) -> Option<crate::libraries::KlibBodyClassContract> {
         self.source.klib_body_class_contract(classifier)
+    }
+
+    fn publishes_klib_class(&self, classifier: TypeName) -> bool {
+        self.source.publishes_klib_class(classifier)
     }
 
     fn external_property(
@@ -1337,6 +1422,7 @@ mod tests {
                     annotation_targets: None,
                     mapped_collection: None,
                     mapped_builtin: false,
+                    is_external: false,
                     annotation_element_defaults: Vec::new(),
                     deprecation: None,
                 }))
