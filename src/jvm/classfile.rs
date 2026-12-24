@@ -1986,8 +1986,6 @@ pub struct CodeBuilder {
     exceptions: Vec<(Label, Label, Label, u16)>,
     /// `LineNumberTable` marks recorded during emission: `(start_pc, line)`. See [`Self::mark_line`].
     line_marks: Vec<(u16, u16)>,
-    /// A line whose next mark is skipped once (see `skip_next_mark_of`).
-    skipped_mark: Option<u16>,
     /// Marks copied from an inlined body (including its caller-line restoration). Constructors and
     /// class initializers curate their final table, so they retain this provenance separately from
     /// ordinary nested-expression marks.
@@ -2084,7 +2082,6 @@ impl CodeBuilder {
             dead_jump_targets: Vec::new(),
             exceptions: Vec::new(),
             line_marks: Vec::new(),
-            skipped_mark: None,
             inlined_line_marks: Vec::new(),
             copied_line_starts: Vec::new(),
             dropped_inlined_lines: Vec::new(),
