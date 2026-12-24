@@ -38,6 +38,7 @@ mod ir_incompatibility;
 pub(super) use ambiguous::{report as report_ambiguous_actuals, ModuleNames};
 pub(super) use ir_incompatibility::{
     report_incompatible_classifiers, report_ir_unactualized_members, report_mismatched_callables,
+    report_weak_incompatibilities,
 };
 mod candidates;
 mod expected;
@@ -976,7 +977,7 @@ impl UnmatchedActual {
                 crate::diagnostic_wording::expect_actual_incompatible(
                     &expect,
                     &actual,
-                    "the return types are different",
+                    crate::diagnostic_wording::RETURN_TYPE_REASON,
                 ),
             ),
             Err(unreachable) => diags.internal_error(
