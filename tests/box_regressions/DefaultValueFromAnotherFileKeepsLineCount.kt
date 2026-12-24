@@ -3,53 +3,76 @@
 // continuation's debug metadata (`l`/`nl`). Native and Wasm have neither, and their KLIB lanes
 // decline this program for a different, unrelated reason ("a suspend function that suspends"),
 // so it cannot show the regression there.
-// A default value an interface declares in a long file leaves the line count of the implementing
-// file alone, so the inlined suspension point there resumes on that file's own line.
+// A default value an interface declares over many lines in another file leaves the line count of
+// the implementing file alone: the source map there stays `1#1,<its own lines>`, and the inlined
+// suspension point resumes on that file's own line (`nl`).
 // FILE: api.kt
 interface Api {
-    suspend fun list(type: String = "snapshot"): List<String>
+    suspend fun list(
+        type: List<Int> = listOf(
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31,
+        32,
+        33,
+        34,
+        35,
+        36,
+        37,
+        38,
+        39,
+        40,
+        41,
+        42,
+        43,
+        44,
+        45,
+        46,
+        47,
+        48,
+        49,
+        50,
+        51,
+        52,
+        53,
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        ),
+    ): List<String>
 }
-
-fun filler0(): Int = 0
-fun filler1(): Int = 1
-fun filler2(): Int = 2
-fun filler3(): Int = 3
-fun filler4(): Int = 4
-fun filler5(): Int = 5
-fun filler6(): Int = 6
-fun filler7(): Int = 7
-fun filler8(): Int = 8
-fun filler9(): Int = 9
-fun filler10(): Int = 10
-fun filler11(): Int = 11
-fun filler12(): Int = 12
-fun filler13(): Int = 13
-fun filler14(): Int = 14
-fun filler15(): Int = 15
-fun filler16(): Int = 16
-fun filler17(): Int = 17
-fun filler18(): Int = 18
-fun filler19(): Int = 19
-fun filler20(): Int = 20
-fun filler21(): Int = 21
-fun filler22(): Int = 22
-fun filler23(): Int = 23
-fun filler24(): Int = 24
-fun filler25(): Int = 25
-fun filler26(): Int = 26
-fun filler27(): Int = 27
-fun filler28(): Int = 28
-fun filler29(): Int = 29
-fun filler30(): Int = 30
-fun filler31(): Int = 31
-fun filler32(): Int = 32
-fun filler33(): Int = 33
-fun filler34(): Int = 34
-fun filler35(): Int = 35
-fun filler36(): Int = 36
-fun filler37(): Int = 37
-fun filler38(): Int = 38
-fun filler39(): Int = 39
 
 // FILE: impl.kt
 import kotlin.coroutines.*
@@ -59,15 +82,15 @@ inline fun <T> wrap(block: () -> T): T = block()
 suspend fun leaf(x: Int): Int = x
 
 class Impl : Api {
-    override suspend fun list(type: String): List<String> {
-        val n = wrap { leaf(type.length) }
+    override suspend fun list(type: List<Int>): List<String> {
+        val n = wrap { leaf(type.size) }
         val m = leaf(n)
-        return listOf(type, "$m")
+        return listOf("$m")
     }
 }
 
 fun box(): String {
     var result: List<String>? = null
     suspend { Impl().list() }.startCoroutine(Continuation(EmptyCoroutineContext) { result = it.getOrThrow() })
-    return if (result == listOf("snapshot", "8")) "OK" else "FAIL $result"
+    return if (result == listOf("60")) "OK" else "FAIL $result"
 }
