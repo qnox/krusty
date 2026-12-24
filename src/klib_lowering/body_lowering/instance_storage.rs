@@ -6,6 +6,12 @@ use crate::ir::{ClassId, IrBinOp, IrCheckedOperation};
 use crate::libraries::AtomicOperation;
 use crate::metadata::klib_ir::tree::KlibIrMemberAccess;
 
+/// The receivers a property reference's access binds. A slot the producer left empty binds none:
+/// a `PROPERTY_REFERENCE_FOR_DELEGATE` reference serializes its receiver slot as absent.
+fn bound_receiver_count(access: &KlibIrMemberAccess) -> usize {
+    super::calls::arguments(access).iter().flatten().count()
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -684,7 +690,7 @@ impl<'a> BodyLowering<'a> {
                 access,
                 setter: Some(_),
                 ..
-            } => (&access.symbol, super::calls::arguments(access).len()),
+            } => (&access.symbol, bound_receiver_count(access)),
             _ => return false,
         };
         if bound != 1 {
