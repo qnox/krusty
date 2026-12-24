@@ -437,8 +437,7 @@ impl Emitter<'_> {
                 type_operand,
                 ..
             } => {
-                // `!!` gives its non-null result a coercion of its own over the nullable one, and a
-                // non-null value reaching a nullable slot gets one over the non-null one. Over
+                // `!!` gives its non-null result a coercion of its own over the nullable one. Over
                 // a call-result boundary that keeps one JVM representation, that boundary's erased
                 // result is what reaches the consumer. A coercion that unboxes (`Int?` to `int`)
                 // or changes a value class's carrier is a representation the consumer needs.
@@ -449,8 +448,8 @@ impl Emitter<'_> {
                     ..
                 } = self.ir.expr(*arg)
                 {
-                    if ((nullable.is_nullable() && nullable.non_null() == *type_operand)
-                        || (type_operand.is_nullable() && type_operand.non_null() == *nullable))
+                    if nullable.is_nullable()
+                        && nullable.non_null() == *type_operand
                         && ir_ty_to_jvm(nullable) == ir_ty_to_jvm(type_operand)
                         && self.is_call_result_boundary(*arg, *checked)
                     {
