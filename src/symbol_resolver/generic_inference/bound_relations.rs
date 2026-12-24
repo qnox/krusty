@@ -579,6 +579,43 @@ fn meet_upper_constrained_bindings(
     }
 }
 
+/// Release the bindings of upper-only formals whose declared bound waits on an open formal.
+///
+/// A formal that only appears contravariantly (`C.(M) -> Unit` against `P.(M) -> Unit`) is bound
+/// to the strongest type its upper constraints allow, `P`. That is an upper estimate, not the
+/// solution: the declared bound is one more upper constraint, and the solution is a subtype of
+/// both. While the bound still names a formal no argument has fixed (`C : Base<V, C>` with `V`
+/// open), the estimate cannot contradict it, so the formal stays open for the arguments that
+/// remain postponed. A bound that names no open formal is evaluated as written.
+pub(crate) fn release_upper_bindings_awaiting_open_formals(
+    generic_sig: &GenericSig,
+    bindings: &mut GSigBinds,
+    upper_only: &[String],
+    mut admits: impl FnMut(Ty, Ty) -> bool,
+) {
+    for formal in upper_only {
+        let Some(index) = generic_sig
+            .formals
+            .iter()
+            .position(|declared| declared == formal)
+        else {
+            continue;
+        };
+        let Some(actual) = bindings.get(formal.as_str()).copied() else {
+            continue;
+        };
+        let actual = actual.projection_inner().unwrap_or(actual);
+        let waits = generic_sig.formal_bounds[index].iter().any(|bound| {
+            let applied = ty_subst_keep_unbound(*bound, bindings);
+            !admits(actual, applied)
+                && solution_mentions_open_formal(generic_sig, bindings, applied)
+        });
+        if waits {
+            bindings.remove(formal.as_str());
+        }
+    }
+}
+
 pub(crate) fn generic_bindings_satisfy_bounds(
     generic_sig: &GenericSig,
     bindings: &GSigBinds,
