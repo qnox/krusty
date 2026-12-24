@@ -224,7 +224,8 @@ pub use null_checks::{NullCheck, NullCheckSite};
 pub use operators::{IrBinOp, IrTypeOp};
 pub use overrides::{IrFunctionOverride, IrPropertyOverride};
 pub use package_declarations::{
-    IrEntryPoint, IrPackageFunction, IrPackageProperty, IrPackageTypeParameter, MainEntryParameters,
+    IrEntryPoint, IrExternalDeclaration, IrPackageFunction, IrPackageProperty,
+    IrPackageTypeParameter, MainEntryParameters,
 };
 pub use progression::{IrProgressionSource, IrRuntimeConstruction, IrRuntimeFunction};
 pub use properties::{
@@ -591,12 +592,13 @@ pub enum IrExpr {
         /// suspension unless the value is still needed.
         named: bool,
     },
-    /// A built-in operator over primitive operands, carrying its checked zero-divisor outcome.
+    /// Built-in operator over primitive operands, with checked zero-divisor and operator provenance.
     PrimitiveBinOp {
         op: IrBinOp,
         lhs: ExprId,
         rhs: ExprId,
         zero_divisor: Option<ZeroDivisorCheck>,
+        source_operator: bool,
     },
     /// Source `==`/`!=` whose mode was fixed by checking. Inlining copies `mode` unchanged; a
     /// backend realizes it and does not choose IEEE versus structural equality from the operand
@@ -729,15 +731,14 @@ pub enum IrExpr {
         /// outer receiver or local-class captures. Default ordinals begin after this prefix.
         default_prefix_count: u32,
     },
-    /// A virtual call to a class instance method `methods[index]` of `class` on `receiver`. `args[i] =
-    /// None` means parameter `i` is omitted and takes its default (`p.copy(y=5)`, `f(a)` of `f(a, b=…)`);
-    /// the meaning is backend-agnostic — the JVM realizes omitted args via the `$default` stub + mask,
-    /// another backend may fill them inline. All-`Some` is an ordinary full call.
+    /// A virtual call to a class method `methods[index]` of `class` on `receiver`; `args[i] = None`
+    /// takes parameter `i`'s default, and `type_arguments` records the call's checked arguments.
     MethodCall {
         class: ClassId,
         index: u32,
         receiver: ExprId,
         args: Vec<Option<ExprId>>,
+        type_arguments: Box<[Ty]>,
     },
     /// Read a checked enum entry constant; `self_receiver` preserves a direct enclosing receiver.
     EnumEntry {
@@ -1069,7 +1070,7 @@ pub enum IrEnclosure {
     /// A suspend lambda's body. Whether the lambda is a scope of its own is the backend's: one it
     /// realizes as a class of its own encloses what the body declares, and otherwise the body's
     /// declarations belong to the scope the lambda is written in (see
-    /// [`IrFile::lambda_enclosures`]).
+    /// [`FunctionFacts::written_in`]).
     Lambda(FunId),
     /// A source property accessor. The common IR keeps the property identity and accessor role;
     /// each backend resolves that pair through its finalized property realization.
@@ -1381,14 +1382,10 @@ impl IrClass {
         self.fq_name
     }
 
-    /// A sealed classifier's direct subclasses in kotlinc's order: by simple name, then by path.
+    /// A sealed classifier's direct subclasses in kotlinc's order: lexicographical by Kotlin FQ name.
     pub fn sorted_sealed_subclasses(&self) -> Vec<TypeName> {
         let mut subclasses: Vec<TypeName> = self.sealed_subclasses.iter_ids().collect();
-        subclasses.sort_by(|a, b| {
-            a.nested_segment_ref()
-                .cmp(b.nested_segment_ref())
-                .then_with(|| a.path_cmp(*b))
-        });
+        subclasses.sort_by(|a, b| a.fq_name_cmp(*b));
         subclasses
     }
 
@@ -1487,6 +1484,21 @@ pub enum InlineLambdaPlacement {
     Invoked,
     /// The body hands it to an object it constructs, whose method runs the lambda's body.
     Retained,
+    /// The body does both: the lambda's body runs in the caller's frame at each invoke and again
+    /// in the method of the object, each as its own copy, as kotlinc's inliner splices it.
+    InvokedAndRetained,
+}
+
+impl InlineLambdaPlacement {
+    /// The lambda's body runs in the caller's frame.
+    pub fn runs_in_frame(self) -> bool {
+        matches!(self, Self::Invoked | Self::InvokedAndRetained)
+    }
+
+    /// The lambda's body runs in the method of an object the callee constructs.
+    pub fn runs_in_object(self) -> bool {
+        matches!(self, Self::Retained | Self::InvokedAndRetained)
+    }
 }
 
 /// One lowered source file (`IrFile`) — its arenas. Index-based, bulk-freeable.
@@ -1634,8 +1646,6 @@ pub struct IrFile {
     /// by expression id. A target that realizes one as a class of its own records that class's
     /// enclosure.
     pub callable_reference_enclosures: crate::fx_hash::HashMap<u32, IrEnclosure>,
-    /// The scope each [`IrEnclosure::Lambda`] lambda is written in, by the lambda's function.
-    pub lambda_enclosures: crate::fx_hash::HashMap<FunId, IrEnclosure>,
     /// Every lifting site the file's bodies declare (see [`crate::fir::FirLiftingSite`]), by
     /// sequence and source position: the step's source name, and whether it is lifted at all.
     pub lifting_sequences:
@@ -2046,7 +2056,7 @@ pub struct IrFile {
     pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, FunId>,
     /// Bodyless dependency functions the target imports from its host ([`IrHostImport`]).
     pub host_imports: crate::fx_hash::HashMap<FunId, IrHostImport>,
-    /// JavaScript host implementations of dependency declarations.
+    /// JavaScript host implementations of checked source and dependency declarations.
     pub js_externals: crate::fx_hash::HashMap<FunId, IrJsExternal>,
     /// Compiler-generated functions that guard and run dependency files' top-level initialization.
     pub dependency_file_initializers: crate::fx_hash::HashSet<FunId>,

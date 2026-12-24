@@ -40,8 +40,10 @@ pub struct DeclaredOperandRoles<'a> {
     /// Per context and value parameter, whether the declaration owns a default for it. A
     /// declaration that publishes none admits no omission.
     pub defaults: Option<&'a [bool]>,
-    /// The operands the export declares, inserted receiver included.
+    /// The operands the export declares, inserted receiver and trailing continuation included.
     pub declared: usize,
+    /// Whether the export wears a trailing continuation operand outside `defaults`.
+    pub coroutine: bool,
 }
 
 impl DependencyExportCall {
@@ -69,6 +71,7 @@ impl DependencyExportCall {
             context_count,
             defaults,
             declared,
+            coroutine,
         } = roles;
         // How the call ordinals map onto the export operands: a dispatch receiver leads them, a
         // source extension receiver is inserted after the contexts, and a serialized extension
@@ -100,6 +103,7 @@ impl DependencyExportCall {
             + leading
             + usize::from(inserted.is_some())
             + usize::from(serialized.is_some())
+            + usize::from(coroutine)
             != declared
         {
             return Err(
@@ -302,6 +306,20 @@ mod tests {
             context_count,
             defaults: Some(defaults),
             declared,
+            coroutine: false,
+        }
+    }
+
+    fn coroutine_roles(
+        context_count: usize,
+        defaults: &[bool],
+        declared: usize,
+    ) -> DeclaredOperandRoles<'_> {
+        DeclaredOperandRoles {
+            context_count,
+            defaults: Some(defaults),
+            declared,
+            coroutine: true,
         }
     }
 
@@ -364,6 +382,29 @@ mod tests {
         assert_eq!(
             DependencyExportCall::TopLevel.omitted_operands(&[], roles(0, &[], 0)),
             Ok(Vec::new())
+        );
+        // A suspend export adds one trailing continuation outside `defaults`.
+        assert_eq!(
+            DependencyExportCall::TopLevel.omitted_operands(&[0], coroutine_roles(0, &[true], 2)),
+            Ok(vec![0])
+        );
+        assert_eq!(
+            DependencyExportCall::Member.omitted_operands(&[0], coroutine_roles(0, &[true], 3)),
+            Ok(vec![1])
+        );
+        assert_eq!(
+            extension.omitted_operands(&[0], coroutine_roles(0, &[true], 3)),
+            Ok(vec![1])
+        );
+        assert_eq!(
+            DependencyExportCall::SerializedExtension
+                .omitted_operands(&[2], coroutine_roles(1, &[false, true], 4)),
+            Ok(vec![2])
+        );
+        assert_eq!(
+            DependencyExportCall::MemberExtension
+                .omitted_operands(&[0], coroutine_roles(0, &[true], 4)),
+            Ok(vec![2])
         );
     }
 
@@ -464,6 +505,12 @@ mod tests {
                 roles(1, &[true, true], 3),
                 "a dependency call omitting a context operand",
             ),
+            (
+                top,
+                &[1][..],
+                coroutine_roles(0, &[true], 2),
+                "a dependency call omitting an operand its export does not declare",
+            ),
         ] {
             assert_eq!(
                 call.omitted_operands(omitted, roles),
@@ -478,6 +525,7 @@ mod tests {
                     context_count: 0,
                     defaults: None,
                     declared: 1,
+                    coroutine: false,
                 },
             ),
             Err("a dependency call omitting a parameter of a declaration without published defaults")

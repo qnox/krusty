@@ -14,6 +14,18 @@ use rejection_plan::{
     MappedRejectionCandidate, MappedRejectionPlan, RejectedArgumentInput, RejectedArgumentSite,
 };
 
+/// A receiver-less call whose every candidate rejected the source arguments.
+pub(super) struct InapplicableTopLevelCall<'a> {
+    pub(super) scope: &'a CheckerScope<'a>,
+    pub(super) call: ExprId,
+    pub(super) name: &'a str,
+    pub(super) args: &'a [ExprId],
+    pub(super) argument_names: Option<&'a [Option<String>]>,
+    pub(super) trailing_lambda: bool,
+    pub(super) mapping_error_reported: bool,
+    pub(super) explicit_type_args: Vec<Ty>,
+}
+
 /// The generic declaration and the formal whose contextual result constraints disagree.
 pub(super) struct ContextualFormal<'a> {
     pub(super) signature: &'a crate::libraries::GenericSig,

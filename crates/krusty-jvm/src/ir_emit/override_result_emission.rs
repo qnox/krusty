@@ -242,14 +242,66 @@ impl Emitter<'_> {
             // is the identity pair; a primitive consumer of the same value still unboxes.
             if self.emit_retained_wrapper(value, code).is_some()
                 || self.emit_retained_array_element(value, code).is_some()
+                || self.emit_erased_invocation_wrapper(value, returned, ret, code)
             {
                 return;
             }
             self.emit_value(value, code);
             box_prim_free(self.cw, code, returned);
+        } else if let Some(primitive) = ret
+            .non_null()
+            .unboxed_primitive()
+            .filter(|_| ret == returned)
+        {
+            if !self.emit_erased_invocation_wrapper(value, primitive, ret, code) {
+                self.emit_value_as(value, ret, code);
+            }
         } else {
             self.emit_value_as(value, ret, code);
         }
+    }
+
+    /// Return a function value's invocation as the wrapper this return declares. `invoke` already
+    /// produces an erased reference of that wrapper's value; kotlinc narrows it to the wrapper
+    /// instead of unboxing it to box it again.
+    fn emit_erased_invocation_wrapper(
+        &mut self,
+        value: ExprId,
+        primitive: Ty,
+        wrapper: Ty,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        let mut value = value;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = self.ir.expr(value)
+        {
+            if type_operand.non_null() != primitive.non_null() {
+                return false;
+            }
+            value = *arg;
+        }
+        let IrExpr::InvokeFunction { ret, .. } = self.ir.expr(value) else {
+            return false;
+        };
+        if ret.non_null() != primitive
+            || self.transformed_result(value).is_some()
+            || self.machine_suspensions.contains_key(&value)
+            || self.erased_results.contains(&value)
+        {
+            return false;
+        }
+        self.erased_results.insert(value);
+        self.emit_value(value, code);
+        self.erased_results.remove(&value);
+        let class = self
+            .cw
+            .class_ref(&krusty::jvm::names::instanceof_internal_name(wrapper));
+        code.checkcast(class);
+        true
     }
 
     /// Return the reference slot under a checked declaration-result coercion directly from a
