@@ -828,7 +828,6 @@ regressions/rangeEqualityThroughProgression.kt
 regressions/rigid.kt
 regressions/sourceKCallableNameAcrossFiles.kt
 regressions/sourceKPropertyName.kt
-regressions/suspendInlineTemplateObjectKeepsTemplateTypeParameter.kt
 regressions/suspendLambdaInlinedObjectCrossinline.kt
 regressions/suspendLambdaLabeledReturn.kt
 regressions/suspendReferenceResumesSharedLocals.kt
