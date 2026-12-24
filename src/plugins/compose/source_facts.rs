@@ -34,8 +34,8 @@ use branches::{Branched, GroupPlacement};
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
 use callback_parameters::reject_result_callback_arguments;
 use composable_types::{
-    composable_arity, composable_return_arity, declared_composable_callback,
-    reject_composable_types,
+    composable_arity, composable_property_arity, composable_return_arity,
+    declared_composable_callback, reject_composable_types,
 };
 use declarations::{
     composable_declarations, signature_string, simple_type_name, unsupported_defaults,
@@ -860,6 +860,7 @@ refusal: true,
                 .member
                 .as_ref()
                 .map(|member| member.simple.as_str()),
+            property: None,
         };
         scope.register_lambdas(
             ir,
@@ -1056,6 +1057,7 @@ refusal: true,
             file_name: source.file_name,
             within: None,
             class: None,
+            property: None,
         };
         scope.register_lambdas(
             ir,
@@ -1066,6 +1068,66 @@ refusal: true,
                 caller_parameters: ir.functions[declaration.function as usize].params.len() as u32,
                 direct: &direct,
                 arguments: &lambda_arguments,
+                composable: false,
+            },
+            &mut direct_calls,
+            rejections,
+            &mut composable_lambdas,
+        );
+    }
+    // A getter that is not composable returns a composable lambda as a function does.
+    for property in &ir.package_properties {
+        let Some(crate::ir::IrLocalPropertyLayout::TopLevelAccessor {
+            getter,
+            setter: None,
+            receiver: None,
+            ..
+        }) = ir.local_property_layouts.get(&property.property)
+        else {
+            continue;
+        };
+        let Some(arity) = composable_property_arity(property, composable) else {
+            continue;
+        };
+        let Some(lambda) = returned_lambda_of(ir, *getter) else {
+            continue;
+        };
+        answered_lambdas.insert(lambda.lambda);
+        lambda_takers.push(LambdaTaker {
+            function: *getter,
+            parameters: Vec::new(),
+            returns_lambda: true,
+            inferred_target: None,
+        });
+        let name = format!("<get-{}>", property.name);
+        let signature = signature_string(
+            &format!("$get-{}$", property.name),
+            None,
+            std::iter::empty(),
+            (ir.functions[*getter as usize].ret, Some(arity)),
+        );
+        let path = KeyPath {
+            signature: &signature,
+            package: &package,
+            file_name: source.file_name,
+            within: None,
+            class: None,
+            property: Some(&property.name),
+        };
+        let qualified = if package.is_empty() {
+            name
+        } else {
+            format!("{package}.{name}")
+        };
+        scope.register_lambdas(
+            ir,
+            LambdaOwner {
+                path: &path,
+                qualified: &qualified,
+                caller: *getter,
+                caller_parameters: 0,
+                direct: &[],
+                arguments: &[lambda],
                 composable: false,
             },
             &mut direct_calls,
@@ -1131,6 +1193,7 @@ refusal: true,
                 file_name: source.file_name,
                 within: None,
                 class: Some(simple),
+                property: None,
             };
             scope.register_lambdas(
                 ir,
@@ -1652,6 +1715,11 @@ fn lambda_arguments(
 /// function returns it.
 fn returned_lambda(ir: &IrFile, function: FunId, composable: TypeName) -> Option<LambdaArgument> {
     composable_return_arity(ir, function, composable)?;
+    returned_lambda_of(ir, function)
+}
+
+/// The lambda `function`, whose result is a composable function type, returns.
+fn returned_lambda_of(ir: &IrFile, function: FunId) -> Option<LambdaArgument> {
     let body = function_body(ir, function).or_else(|| expression_body(ir, function))?;
     let returned = *body.statements.last()?;
     let IrExpr::Return(Some(result)) = ir.exprs[returned as usize] else {
@@ -2445,6 +2513,7 @@ impl BodyScope<'_> {
             file_name: "",
             within: Some(&path),
             class: None,
+            property: None,
         };
         self.register_lambdas(
             ir,
