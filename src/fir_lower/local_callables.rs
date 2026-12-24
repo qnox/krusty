@@ -1277,6 +1277,10 @@ impl BodyLowering<'_> {
         if let Some(line) = local_function_debug_line(body) {
             self.ir.function_position_mut(function).decl_line = Some(line);
         }
+        // A default stub maps to the declaration's own line, not to an expression body's.
+        if body.header_line() != 0 {
+            self.ir.function_position_mut(function).signature_line = Some(body.header_line());
+        }
         // A block-bodied local function falls off its closing brace, where kotlinc marks the
         // implicit `return` as it does for a declared one.
         if !body.has_implicit_return() && body.close_line() != 0 {

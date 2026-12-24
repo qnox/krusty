@@ -270,7 +270,6 @@ coroutines/kt56407.kt
 coroutines/kt82803.kt
 coroutines/kt86095.kt
 coroutines/localDelegate.kt
-coroutines/localFunctions/named/defaultArgument.kt
 coroutines/localFunctions/named/stateMachine.kt
 coroutines/multiModule/inlineCrossModule.kt
 coroutines/multiModule/inlineMultiModule.kt
