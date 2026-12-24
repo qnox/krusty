@@ -938,7 +938,6 @@ versionOverloads/companions.kt
 versionOverloads/crossinlineNoinlineDefaults.kt
 versionOverloads/genericReturnCombinations.kt
 versionOverloads/generics.kt
-versionOverloads/memberTrailingLambdas.kt
 versionOverloads/valueClassSecondaryConstructor.kt
 wasmStringSwitch/typeOperatorSafeCast.kt
 when/enumOptimization/nestedWhenInCondition.kt
