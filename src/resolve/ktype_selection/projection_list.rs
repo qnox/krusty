@@ -6,7 +6,7 @@
 //! `KTypeProjection` from those two arrays. The constructor is found by its exact signature, once
 //! per compilation, and both the checker and the dependency prewalk read this one selection.
 
-use super::for_loop_iteration::RuntimeConstruction;
+use crate::resolve::for_loop_iteration::RuntimeConstruction;
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{type_name, Ty};
 
