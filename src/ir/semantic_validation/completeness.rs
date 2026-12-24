@@ -47,7 +47,7 @@ impl IrFile {
         let declared_here = self
             .referenced_module_properties
             .iter()
-            .filter(|(_, property)| property.source.source == source)
+            .filter(|(_, property)| property.source.source == source && !property.actualized_expect)
             .map(|(property, _)| *property);
         for property in self.checked_properties.keys().copied().chain(declared_here) {
             if !self.local_property_layouts.contains_key(&property) {
@@ -71,7 +71,8 @@ impl IrFile {
                             *property
                         }
                         FirPropertyReferenceTarget::Classifier { .. }
-                        | FirPropertyReferenceTarget::External { .. } => continue,
+                        | FirPropertyReferenceTarget::External { .. }
+                        | FirPropertyReferenceTarget::Emitted { .. } => continue,
                     }
                 }
                 _ => continue,
@@ -81,7 +82,9 @@ impl IrFile {
             let elsewhere = self
                 .referenced_module_properties
                 .get(&referenced)
-                .is_some_and(|property| property.source.source != source);
+                .is_some_and(|property| {
+                    property.source.source != source || property.actualized_expect
+                });
             if !elsewhere && !self.local_property_layouts.contains_key(&referenced) {
                 return Err(IncompleteIrFact::PropertyLayout(referenced));
             }
@@ -237,7 +240,7 @@ impl IrFile {
 /// Omitted defaults are absent from the list and are not parameters the call forwards.
 fn capture_parameter_ordinals(callee: &Callee, supplied: usize) -> Option<Vec<u32>> {
     let defaults: &[u32] = match callee {
-        Callee::Local(_) | Callee::ClassStatic { .. } => &[],
+        Callee::Local { .. } | Callee::ClassStatic { .. } => &[],
         Callee::LocalWithDefaults { defaults, .. }
         | Callee::ClassStaticWithDefaults { defaults, .. } => defaults,
         _ => return None,

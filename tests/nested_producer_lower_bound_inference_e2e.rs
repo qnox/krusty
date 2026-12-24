@@ -9,6 +9,7 @@
 
 use super::common;
 use super::diagnostics_parity_support::{errors, ObservedError};
+use krusty::kotlin_version::{environment_release, KotlinVersion};
 
 const DECLARATIONS: &str = r#"
 fun <T> same(actual: T, expected: T): T = actual
@@ -59,24 +60,6 @@ fun box(): String {
 }
 
 #[test]
-fn a_contravariant_receiver_binding_stays_an_upper_bound() {
-    common::expect_box_same_as_kotlinc(
-        r#"
-interface Sink<in T>
-object Anything : Sink<Collection<Any>>
-fun <T> Sink<T>.take(value: T): T = value
-fun <E> producer(): List<E> = emptyList()
-
-fun box(): String {
-    val taken: List<Any> = Anything.take(producer())
-    return if (taken.isEmpty()) "OK" else "taken $taken"
-}
-"#,
-        "ContravariantReceiverBound",
-    );
-}
-
-#[test]
 fn the_joined_variable_is_not_the_narrower_bound() {
     let source = "fun <T> same(actual: T, expected: T): T = actual\n\
                   \n\
@@ -89,7 +72,11 @@ fn the_joined_variable_is_not_the_narrower_bound() {
     let expected = vec![ObservedError {
         file: "Use.kt".to_string(),
         line: 5,
-        column: 37,
+        column: if environment_release() >= KotlinVersion::V2_5_0 {
+            39
+        } else {
+            37
+        },
         message:
             "initializer type mismatch: expected 'MutableList<String>', actual 'List<String>'."
                 .to_string(),

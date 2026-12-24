@@ -57,6 +57,14 @@ impl InlineParameterModifier {
     pub const fn boxes_captures(self) -> bool {
         !matches!(self, InlineParameterModifier::None)
     }
+
+    /// [`Self::boxes_captures`] of `parameter` among `modifiers`, or `None` for a parameter they do
+    /// not cover, which has no published fact.
+    pub fn parameter_boxes_captures(modifiers: &[Self], parameter: usize) -> Option<bool> {
+        modifiers
+            .get(parameter)
+            .map(|modifier| modifier.boxes_captures())
+    }
 }
 
 /// How an inline expansion treats one physical parameter.

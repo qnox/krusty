@@ -60,6 +60,9 @@ static long kt_processors(void) {
     return count > 0 ? count : 1;
 }
 
+/* `kotlin.native.Platform.availableProcessors` reads this: the processors the process may run on. */
+kt_int kt_platform_available_processors(void) { return (kt_int)kt_processors(); }
+
 int getpagesize(void) { return (int)kt_auxiliary_value(KT_AT_PAGESZ, 4096); }
 
 long sysconf(int name) {
@@ -242,6 +245,15 @@ int raise(int number) {
 
 int clock_gettime(int clock, void *time) {
     return (int)kt_posix_result(kt_syscall(KT_SYS_CLOCK_GETTIME, clock, (long)time, 0, 0, 0, 0));
+}
+
+/* `kotlin.system.getTimeNanos`, which the Native standard library declares `external` with
+   `@GCUnsafeCall("Kotlin_system_getSteadyTimeNanos")`: Kotlin/Native reads the steady clock,
+   which on Linux is `CLOCK_MONOTONIC`. */
+kt_long Kotlin_system_getSteadyTimeNanos(void) {
+    long now[2] = {0, 0};
+    kt_syscall(KT_SYS_CLOCK_GETTIME, 1 /* CLOCK_MONOTONIC */, (long)now, 0, 0, 0, 0);
+    return (kt_long)now[0] * 1000000000 + now[1];
 }
 
 long time(long *into) {

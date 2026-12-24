@@ -74,17 +74,32 @@ impl super::Checker<'_> {
             .expect("too many lexical bindings in one bounded checker");
         identity
     }
+
+    /// Isolate lexical and implicit-receiver capture identity allocation inside an independent
+    /// executable region so sibling declarations or bodies skipped in one pass cannot shift the
+    /// capture identities assigned in another pass.
+    pub(super) fn with_scoped_capture_identities<R>(
+        &mut self,
+        check: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let saved_lexical = self.next_lexical_capture_identity;
+        let saved_receivers = self.receiver_capture_ids.clone();
+        let result = check(self);
+        self.next_lexical_capture_identity = saved_lexical;
+        self.receiver_capture_ids = saved_receivers;
+        result
+    }
 }
 
 /// A source declaration role, not a parser-arena or checker binding id. Source spans are retained
 /// by inline syntax, just as for receiver declaration roles; slots distinguish declared siblings.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(crate) struct LexicalValueDeclaration {
     file: u32,
     role: LexicalValueRole,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub(super) enum LexicalValueRole {
     Parameter(Span),
     Statement { declaration: Span, slot: u32 },
@@ -143,6 +158,8 @@ impl Checker<'_> {
                 };
                 assert!(local.lexical_capture_identity.is_some());
                 local.lexical_declaration = Some(declaration);
+                self.receiver_captures
+                    .note_declaration(local.flow_identity, declaration);
                 ScopeBinding::Value(local)
             }),
             Some(0)
@@ -220,14 +237,14 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         name: &str,
         ty: Ty,
-    ) {
+    ) -> u32 {
         self.declare_with_origin(
             scope,
             name,
             ty,
             false,
             ValueBindingDeclaration::context_parameter(),
-        );
+        )
     }
 
     pub(super) fn declare_inferred(
@@ -387,20 +404,24 @@ impl Checker<'_> {
         parameter: &Param,
         ty: Ty,
         inherited_equality_bound: Option<Ty>,
+        equality_bound_owner: Option<Ty>,
         is_context_parameter: bool,
     ) {
-        if is_context_parameter {
-            self.declare_context_parameter(scope, &parameter.name, ty);
+        let identity = if is_context_parameter {
+            self.declare_context_parameter(scope, &parameter.name, ty)
         } else {
-            self.declare(scope, &parameter.name, ty, false);
-        }
+            self.declare(scope, &parameter.name, ty, false)
+        };
         self.record_lexical_declaration(
             scope,
             &parameter.name,
             LexicalValueRole::Parameter(parameter.span),
         );
-        if let Some(bound) = self
-            .equality_bound_parameter_ty(scope, parameter)
+        self.record_parameter_abbreviation(identity, parameter, ty);
+        let explicit = self.with_parameter_policies(scope, parameter.into(), |checker| {
+            checker.check_explicit_equality_bound(scope, parameter, equality_bound_owner)
+        });
+        if let Some(bound) = explicit
             .or(inherited_equality_bound)
             .filter(|bound| self.receiver_is_assignable(*bound, ty))
         {
@@ -408,7 +429,8 @@ impl Checker<'_> {
             // value so the refined read type survives child blocks and short-circuit RHS scopes;
             // `declare_narrowing_shadow` retains the original declared/storage type for writes and
             // checked-FIR smart-cast materialization.
-            self.declare_narrowing_shadow(scope, &parameter.name, bound);
+            let read_type = self.equality_bound_type(bound);
+            self.declare_narrowing_shadow(scope, &parameter.name, read_type);
             self.equality_bound_parameters
                 .insert((parameter.ty.span.lo, parameter.ty.span.hi), bound);
         }

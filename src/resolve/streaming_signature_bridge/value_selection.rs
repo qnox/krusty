@@ -56,6 +56,32 @@ impl SelectedValue {
 }
 
 impl ProductionSignatureSemantics<'_> {
+    /// Capture storage visible from a compact inferred member signature. Pass-1 capture discovery
+    /// has already selected the lexical value and its semantic type; evaluating the dependency
+    /// must consume that fact directly instead of pretending the generated field is a Kotlin
+    /// property and reopening member lookup.
+    pub(super) fn enclosing_capture_type(
+        &self,
+        scope: crate::fir::SignatureScope,
+        spelling: &str,
+    ) -> Option<Ty> {
+        let mut current = Some(scope.owner);
+        while let Some(declaration) = current {
+            let anchor = self.headers.declarations.anchor(declaration)?;
+            if anchor.kind == crate::fir::DeclarationKind::Classifier {
+                if let Some(capture) = self
+                    .classifier_signature(declaration)
+                    .and_then(|classifier| classifier.declared_props.get(spelling))
+                    .filter(|property| !property.source_visible)
+                {
+                    return Some(capture.ty);
+                }
+            }
+            current = anchor.owner;
+        }
+        None
+    }
+
     /// A value read through the member selection that recorded its declared alias at `origin`.
     fn selected_value(
         &self,
@@ -174,7 +200,7 @@ impl ProductionSignatureSemantics<'_> {
                 let module =
                     crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
                 let property = crate::symbol_resolver::SymbolResolver::new_scoped_with_module(
-                    self.table.libraries.as_ref(),
+                    self.table.libraries_for_source(scope.source),
                     &module,
                     std::slice::from_ref(&package),
                 )
@@ -184,9 +210,10 @@ impl ProductionSignatureSemantics<'_> {
                 .and_then(crate::symbol_resolver::Symbol::value)
                 .filter(|property| property.kind == crate::libraries::PropKind::TopLevel);
                 if let Some(property) = property {
-                    if let Some(signature) = self.demanded_source_signature(
-                        Some(scope),
+                    if let Some(signature) = self.demanded_eager_source_signature(
+                        scope,
                         property.stable_declaration,
+                        origin,
                         demand,
                     )? {
                         return Ok(SelectedValue::declared(signature));
@@ -328,9 +355,13 @@ impl ProductionSignatureSemantics<'_> {
                 }
                 crate::resolve::implicit_rungs::ImplicitRung::Receiver(receiver) => receiver,
             };
-            if let Some(result) =
-                self.selected_member_property_type(scope, receiver, spelling, Some(origin), demand)?
-            {
+            if let Some(result) = self.selected_member_property_type(
+                scope,
+                receiver,
+                spelling,
+                super::member_property_selection::MemberPropertyOrigin::Read(origin),
+                demand,
+            )? {
                 return Ok(self.selected_value(origin, result));
             }
             // Compile-time constants are declaration facts on the receiver classifier, not
@@ -374,7 +405,7 @@ impl ProductionSignatureSemantics<'_> {
                         let result_alias =
                             signature.result_alias().filter(|alias| alias.is_closed());
                         return self
-                            .apply_demanded_member(receiver, member, &signature, &[], &[])
+                            .apply_demanded_member(scope, receiver, member, &signature, &[], &[])
                             .map(|result| SelectedValue {
                                 result_alias,
                                 ..SelectedValue::plain(result)
@@ -383,7 +414,7 @@ impl ProductionSignatureSemantics<'_> {
                 }
                 if let Some(extension) = extension {
                     if let Some(signature) =
-                        self.demanded_source_signature(None, extension.stable_declaration, demand)?
+                        self.demanded_source_signature(extension.stable_declaration, demand)?
                     {
                         return Ok(SelectedValue::declared(signature));
                     }
@@ -554,10 +585,10 @@ impl ProductionSignatureSemantics<'_> {
                     .map_err(|_| Self::failure());
             }
         };
-        if let Some(signature) = self.demanded_source_signature_at(
-            Some(scope),
+        if let Some(signature) = self.demanded_eager_source_signature(
+            scope,
             property.stable_declaration,
-            Some(origin),
+            origin,
             demand,
         )? {
             return Ok(SelectedValue::declared(signature));

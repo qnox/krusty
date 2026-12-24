@@ -27,8 +27,16 @@
 //! the same offset included.
 
 mod intrinsic_calls;
+mod sites;
 
-pub(crate) use intrinsic_calls::{inversion_mask_line, states_line_before_operands};
+pub(crate) use sites::{
+    visit_break_continue, visit_const, visit_discarded_const, visit_try, visit_when, NodeLines,
+    SiteMark,
+};
+
+pub(crate) use intrinsic_calls::{
+    inversion_mask_line, is_elvis_operand, states_line_before_operands,
+};
 
 use crate::default_call_operands::DefaultCallOperands;
 use krusty::fir::SyntheticOriginKind;
@@ -68,10 +76,13 @@ pub(crate) fn marks_line_at_start(ir: &IrFile, expression: ExprId) -> bool {
         IrExpr::PrimitiveBinOp { .. } => !has_unsigned_result(ir, expression),
         // A block of no statements realizing an invocation in place around such a block marks
         // the invocation's line there.
-        IrExpr::Block { stmts, value } => match stmts.first() {
-            Some(&first) => matches!(ir.expr(first), IrExpr::InlineFrameMarker),
-            None => value.is_some_and(|value| opens_inline_frame(ir, value)),
-        },
+        IrExpr::Block { stmts, value } => {
+            (is_direct_invoke_block(ir, expression) && ir.is_unit_only_scaffolding(expression))
+                || match stmts.first() {
+                    Some(&first) => matches!(ir.expr(first), IrExpr::InlineFrameMarker),
+                    None => value.is_some_and(|value| opens_inline_frame(ir, value)),
+                }
+        }
         // A property read or write is realized as a call of its accessor, which marks at its
         // invoke; one realized as a field access marks where its realization is chosen, as
         // kotlinc's `visitFieldAccess` does before the receiver.
@@ -101,6 +112,13 @@ pub(crate) fn marks_line_at_start(ir: &IrFile, expression: ExprId) -> bool {
         IrExpr::Vararg { elements, .. } => {
             !elements.is_empty()
                 || (ir.source_line(expression).is_some() && ir.factory_line(expression).is_none())
+        }
+        // A branchless non-exhaustive `when {}` emits no instructions (kotlinc's fir2ir emits no
+        // `IrWhen` for it), so it carries no start line either.
+        IrExpr::When { branches, .. }
+            if branches.is_empty() && !ir.whens.exhaustive.contains_key(&expression) =>
+        {
+            false
         }
         _ => true,
     }
@@ -177,7 +195,7 @@ pub(crate) fn is_copied_inline_line(ir: &IrFile, expression: ExprId) -> bool {
 /// starts. A block that stores operands first leaves the line to those operands and to the copied
 /// body: the frame marker carries the callee's line, and a positionless operand load must not
 /// take the caller's.
-fn inlined_call_marks_where_it_starts(ir: &IrFile, expression: ExprId) -> bool {
+pub(crate) fn inlined_call_marks_where_it_starts(ir: &IrFile, expression: ExprId) -> bool {
     match ir.expr(expression) {
         IrExpr::Block { stmts, value } => match stmts.first() {
             Some(&first) => matches!(ir.expr(first), IrExpr::InlineFrameMarker),
@@ -187,9 +205,33 @@ fn inlined_call_marks_where_it_starts(ir: &IrFile, expression: ExprId) -> bool {
     }
 }
 
+/// Whether `expression` realizes an inlined call whose body runs in place around operands
+/// evaluated ahead of it rather than as an inline block (`UInt.rangeTo`, `UInt.compareTo`,
+/// `UInt.toInt`/`ULong.toLong`, `Char.code`).
+///
+/// kotlinc generates such a call's operands before it marks its line, so the call's mark follows
+/// the operands' own via [`CodeBuilder::mark_in_place_call_line`] and is skipped at the node's
+/// start and at any invoke inside its expanded body.
+pub(crate) fn is_in_place_expansion(ir: &IrFile, expression: ExprId) -> bool {
+    realizes_inlined_call(ir, expression) && !matches!(ir.expr(expression), IrExpr::Block { .. })
+}
+
 /// Whether `expression` realizes an inlined call in place (`SyntheticOriginKind::InlinedCall`) or
 /// is an external-inline expansion lowered from its declaration plan.
+///
+/// Calls left as bytecode-inlined `Callee::Static` handles are spliced directly during emission
+/// rather than expanded in place in IR, so they mark their own call site and inline frames there.
 pub(crate) fn realizes_inlined_call(ir: &IrFile, expression: ExprId) -> bool {
+    if matches!(ir.expr(expression), IrExpr::Const(_))
+        && ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::FoldedInlineCallDropsLineBoundary)
+    {
+        return false;
+    }
+    if is_bytecode_inlined_call(ir, expression) {
+        return false;
+    }
     ir.external_inline_expansions.contains(&expression)
         || matches!(
             ir.fir_origins.get(&expression),
@@ -198,6 +240,17 @@ pub(crate) fn realizes_inlined_call(ir: &IrFile, expression: ExprId) -> bool {
                 ..
             })
         )
+}
+
+fn is_bytecode_inlined_call(ir: &IrFile, expression: ExprId) -> bool {
+    matches!(
+        ir.expr(expression),
+        IrExpr::Call { callee, .. }
+            if matches!(
+                callee.as_ref(),
+                krusty::ir::Callee::Static { inline, .. } if inline.can_inline()
+            )
+    )
 }
 
 /// Whether `expression` is a block whose first statement opens an inline frame.
@@ -210,4 +263,81 @@ fn opens_inline_frame(ir: &IrFile, expression: ExprId) -> bool {
 fn has_unsigned_result(ir: &IrFile, expression: ExprId) -> bool {
     ir.logical_type(expression)
         .is_some_and(|ty| ty.canonical_semantic().non_null().is_unsigned())
+}
+
+/// Whether `expression` was built by splicing an immediately invoked lambda or reference.
+pub(crate) fn is_direct_invoke_block(ir: &IrFile, expression: ExprId) -> bool {
+    matches!(
+        ir.fir_origins.get(&expression),
+        Some(IrNodeOrigin::Synthetic {
+            kind: SyntheticOriginKind::DirectInvokeBlock,
+            ..
+        })
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_in_place_expansion, realizes_inlined_call};
+    use krusty::fir::{OriginId, SyntheticOriginKind};
+    use krusty::ir::{Callee, IrExpr, IrFile, IrIntrinsic, IrNodeOrigin, IrTypeOp};
+    use krusty::libraries::InlineKind;
+    use krusty::types::{type_name, Ty};
+
+    #[test]
+    fn non_block_inlined_calls_are_in_place_expansions() {
+        let mut ir = IrFile::default();
+        let arg = ir.add_expr(IrExpr::GetValue(0));
+        let inlined_origin = || IrNodeOrigin::Synthetic {
+            cause: OriginId::from_raw(0),
+            kind: SyntheticOriginKind::InlinedCall,
+        };
+        let inlined_coercion =
+            ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, arg, Ty::ULong));
+        ir.fir_origins.insert(inlined_coercion, inlined_origin());
+        let plain_coercion =
+            ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, arg, Ty::ULong));
+
+        let make_call = |ir: &mut IrFile| {
+            ir.add_expr(IrExpr::Call {
+                callee: Box::new(Callee::Intrinsic {
+                    operation: IrIntrinsic::UnsignedCompare { operand: Ty::UInt },
+                    ret: Ty::Int,
+                }),
+                dispatch_receiver: None,
+                args: vec![arg, arg],
+            })
+        };
+        let inlined_call = make_call(&mut ir);
+        ir.fir_origins.insert(inlined_call, inlined_origin());
+        let plain_call = make_call(&mut ir);
+
+        let bytecode_inlined_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Static {
+                owner: type_name("kotlin/ranges/URangesKt"),
+                name: "rangeUntil".to_string(),
+                descriptor: "(II)Lkotlin/ranges/UIntRange;".to_string(),
+                inline: InlineKind::MustInline,
+            }),
+            dispatch_receiver: None,
+            args: vec![arg, arg],
+        });
+        ir.fir_origins
+            .insert(bytecode_inlined_call, inlined_origin());
+
+        let inlined_block = ir.add_expr(IrExpr::Block {
+            stmts: Vec::new(),
+            value: Some(arg),
+        });
+        ir.fir_origins.insert(inlined_block, inlined_origin());
+        ir.external_inline_expansions.insert(inlined_block);
+
+        assert!(is_in_place_expansion(&ir, inlined_coercion));
+        assert!(is_in_place_expansion(&ir, inlined_call));
+        assert!(!realizes_inlined_call(&ir, bytecode_inlined_call));
+        assert!(!is_in_place_expansion(&ir, bytecode_inlined_call));
+        assert!(!is_in_place_expansion(&ir, plain_coercion));
+        assert!(!is_in_place_expansion(&ir, plain_call));
+        assert!(!is_in_place_expansion(&ir, inlined_block));
+    }
 }

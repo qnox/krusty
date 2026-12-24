@@ -88,6 +88,34 @@ impl Parser<'_> {
         }
     }
 
+    /// The buffered context clause of a class-like declaration. Neither supported kotlinc binds a
+    /// context clause on a class at any language version, so the classifier keeps no parameters and
+    /// its body checks as if the clause were never written, as in kotlinc. Once `ContextParameters`
+    /// is on kotlinc also reports the clause itself, so its spans survive for the checker to report.
+    pub(super) fn take_class_context_params(
+        &mut self,
+    ) -> (Vec<Param>, Option<crate::ast::RejectedContextClause>) {
+        let clause = self.pending_context_span.take();
+        let params = std::mem::take(&mut self.pending_context_params);
+        let Some(span) = clause.filter(|_| !params.is_empty()) else {
+            return (params, None);
+        };
+        if !self.syntax.context_parameters {
+            return (Vec::new(), None);
+        }
+        let unnamed = params
+            .iter()
+            .filter(|parameter| {
+                parameter.context_kind == crate::types::ContextParameterKind::LegacyReceiver
+            })
+            .map(|parameter| parameter.span)
+            .collect();
+        (
+            Vec::new(),
+            Some(crate::ast::RejectedContextClause { span, unnamed }),
+        )
+    }
+
     /// Parse legacy `context(A, B)` receivers into unnamed leading semantic parameters. Their
     /// declaration context count retains receiver behavior; `_` prevents a value binding for a
     /// receiver that has no source parameter name.
@@ -99,6 +127,7 @@ impl Parser<'_> {
             let ty = self.parse_type();
             receivers.push(Param {
                 name: "_".to_owned(),
+                name_span: None,
                 span: ty.span,
                 ty,
                 context_kind: crate::types::ContextParameterKind::LegacyReceiver,

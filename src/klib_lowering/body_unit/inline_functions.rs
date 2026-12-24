@@ -11,8 +11,9 @@ use crate::fir::ExternalCallableId;
 use crate::fx_hash::{HashMap, HashSet};
 
 use crate::inline_expansion::{InlineBodySplice, InlineOperand, SplicedResult};
-use crate::ir::{Callee, ExprId, FunId, IrExpr, IrFile};
+use crate::ir::{Callee, ExprId, FunId, IrExpr, IrFile, IrTypeOp};
 use crate::libraries::{KlibBodyCallable, KlibDependencyCallable};
+use crate::metadata::id_signature::KlibDeclarationSignature;
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrFunction};
 use crate::types::{stored_value_ty, InlineExpansionMode, Ty, TyKind, TypeName};
 
@@ -21,31 +22,16 @@ use super::super::function_lowering::{function_header, prepared_inline_header, F
 use super::super::inline_templates::{expansion_modes, modifiers_with_receiver};
 
 /// Whether the serialized `function` is inline: every call of it is expanded, never made.
-fn declares_inline(function: &KlibIrFunction) -> bool {
+pub(super) fn declares_inline(function: &KlibIrFunction) -> bool {
     function.base.flags & crate::metadata::function_flags::IS_INLINE != 0
-}
-
-/// Decline a call of a suspend inline `function` that has no prepared copy to expand from.
-///
-/// Its serialized body still holds the unlowered suspension intrinsics, which only the library's
-/// prepared copy replaces with the continuation operations, so expanding it would emit a
-/// suspension the unit cannot lower.
-fn require_prepared_copy(function: &KlibIrFunction) -> Result<(), KlibBodyDeclineReason> {
-    if declares_inline(function)
-        && function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0
-    {
-        return Err(KlibBodyDeclineReason::UnsupportedOperation(
-            "a call of a suspend inline function without a prepared copy",
-        ));
-    }
-    Ok(())
 }
 
 impl<'s> super::Linker<'_, 's> {
     /// The function a call of the top-level `declaration` links to, declared when this unit has not
-    /// yet. A call of a suspend inline function expands from the copy its library prepared, whose
-    /// header is the selected declaration's; without one the call is declined, since the serialized
-    /// body still holds the unlowered suspension intrinsics.
+    /// yet. A call of an inline function expands from the copy its library prepared, whose header
+    /// is the selected declaration's, and otherwise from its serialized body: a suspend one's
+    /// `suspendCoroutineUninterceptedOrReturn` is then the suspension point of each body it is
+    /// expanded into.
     pub(super) fn top_level_callee(
         &mut self,
         ir: &mut IrFile,
@@ -90,22 +76,8 @@ impl<'s> super::Linker<'_, 's> {
                 )?;
                 self.declare_with_header(ir, identity, Some(selected), arena, copy, header)
             }
-            (None, None) => self.declare_callee(ir, identity, selected, arena, declaration),
+            (None, None) => self.declare(ir, identity, selected, arena, declaration),
         }
-    }
-
-    /// Declare a callee from its serialized body, which a call of a suspend inline function cannot
-    /// expand without the copy its library prepared.
-    pub(super) fn declare_callee(
-        &mut self,
-        ir: &mut IrFile,
-        identity: &KlibDependencyCallable,
-        selected: Option<KlibBodyCallable<'s>>,
-        arena: &'s KlibIrArena,
-        function: &'s KlibIrFunction,
-    ) -> Result<FunId, KlibBodyDeclineReason> {
-        require_prepared_copy(function)?;
-        self.declare(ir, identity, selected, arena, function)
     }
 
     /// Whether a call this unit links to a function realized outside it (another unit's export)
@@ -115,6 +87,41 @@ impl<'s> super::Linker<'_, 's> {
             .declarations
             .external_callable(target)
             .is_some_and(|realization| realization.callable.suspend)
+    }
+}
+
+impl super::super::body_lowering::termination::InlineCompletion for super::Linker<'_, '_> {
+    /// Whether `callee` is an inline function the unit expands whose serialized body never
+    /// reaches its end, so that no expansion of it does.
+    fn inline_never_completes(&self, callee: &crate::metadata::klib_ir::KlibIrSymbol) -> bool {
+        let identity = match &callee.signature {
+            crate::metadata::klib_ir::KlibIrSignature::Public(signature) => {
+                let Ok(identity) = self.callee_identity(signature) else {
+                    return false;
+                };
+                identity
+            }
+            // A top-level function private to its file is the declaration of its own tree, as
+            // atomicfu's generated `loop` helper of a top-level `inline` function is.
+            &crate::metadata::klib_ir::KlibIrSignature::FileLocal { file, slot } => {
+                match self.file_local_origin(file, slot) {
+                    super::KlibCalleeOrigin::Exact(
+                        identity @ super::KlibDependencyCallable {
+                            declaration: KlibDeclarationSignature::FileLocal { .. },
+                            ..
+                        },
+                    ) => identity,
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        };
+        let Some((arena, function)) = self.sources.bodies.function(&identity) else {
+            return false;
+        };
+        !function.constructor
+            && declares_inline(function)
+            && super::super::body_lowering::termination::never_completes(arena, function, self)
     }
 }
 
@@ -142,17 +149,6 @@ impl<'a, 's> Candidate<'a, 's> {
         }
     }
 
-    /// A suspend body is a suspend function of the unit, as a source one is of its file: the common
-    /// coroutine preparation gives it its continuation and state machine. An inline-only prepared
-    /// copy is registered too, because membership is what makes a call of it a suspension point of
-    /// its caller; coroutine preparation skips the template itself (it is never emitted, so it gets
-    /// no state machine) and its call sites are expanded from its body.
-    pub(super) fn register_suspension(&self, ir: &mut IrFile) {
-        if self.function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0 {
-            ir.suspend_funs.push(self.declared);
-        }
-    }
-
     /// Declare it, which is `identity`, as one the unit expands at each call, unless it is the
     /// selected `root`: the root is lowered as the declaration it is, and a call of an inline
     /// callee is expanded.
@@ -164,6 +160,19 @@ impl<'a, 's> Candidate<'a, 's> {
         is_interface: &mut dyn FnMut(TypeName) -> Result<bool, KlibBodyDeclineReason>,
     ) -> Result<(), KlibBodyDeclineReason> {
         let root = root.is_some_and(|root| root.identity() == identity);
+        // A reified type parameter has no value outside an expansion: the header admits it only
+        // for a body every call expands.
+        if root
+            && self
+                .function
+                .type_parameters
+                .iter()
+                .any(|parameter| parameter.is_reified())
+        {
+            return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
+                "reified type parameters",
+            ));
+        }
         if root || !declares_inline(self.function) {
             return Ok(());
         }
@@ -203,13 +212,21 @@ pub(super) fn declare(
     };
     let modes = expansion_modes(header.params(), receiver, &modifiers)?;
     let info = ir
-        .fn_params
-        .get_mut(&function)
+        .facts_mut(function)
+        .params
+        .as_mut()
         .expect("a declared function publishes its parameters");
     info.inline_modifiers = modifiers_with_receiver(&modifiers, receiver);
     info.expansion_modes = modes;
     if !declaration.type_parameters.is_empty() {
-        sign_type_parameters(ir, function, declaration, header, selected, is_interface)?;
+        sign_type_parameters(
+            ir,
+            function,
+            declaration,
+            header.type_parameters(),
+            selected,
+            is_interface,
+        )?;
     }
     ir.inline_fns.insert(function);
     ir.inline_only_fns.insert(function);
@@ -218,11 +235,11 @@ pub(super) fn declare(
 
 /// Record the type parameters of the generic inline `function`, as checked FIR records a source
 /// declaration's: the identities a call binds and the reified ones a target patches.
-fn sign_type_parameters(
+pub(super) fn sign_type_parameters(
     ir: &mut IrFile,
     function: FunId,
     declaration: &KlibIrFunction,
-    header: &FunctionHeader,
+    types: &super::super::klib_types::KlibTypeParameters,
     selected: Option<KlibBodyCallable<'_>>,
     is_interface: &mut dyn FnMut(TypeName) -> Result<bool, KlibBodyDeclineReason>,
 ) -> Result<(), KlibBodyDeclineReason> {
@@ -236,17 +253,12 @@ fn sign_type_parameters(
         None => {
             let mut formals = Vec::with_capacity(declaration.type_parameters.len());
             for serialized in &declaration.type_parameters {
-                formals.push(
-                    header
-                        .type_parameters()
-                        .bound(&serialized.base.symbol)
-                        .ok_or_else(|| {
-                            KlibBodyDeclineReason::SignatureMismatch(
-                                "the inline function's header binds no formal for a type parameter"
-                                    .to_owned(),
-                            )
-                        })?,
-                );
+                formals.push(types.bound(&serialized.base.symbol).ok_or_else(|| {
+                    KlibBodyDeclineReason::SignatureMismatch(
+                        "the inline function's header binds no formal for a type parameter"
+                            .to_owned(),
+                    )
+                })?);
             }
             let reified = (0..)
                 .zip(&declaration.type_parameters)
@@ -277,11 +289,7 @@ fn sign_type_parameters(
             )));
         };
         let mut bounds = Vec::new();
-        for &bound in header
-            .type_parameters()
-            .declared_bounds(semantic.as_str())
-            .unwrap_or_default()
-        {
+        for &bound in types.declared_bounds(semantic.as_str()).unwrap_or_default() {
             // The implicit `Any?` bound is no declared constraint.
             if bound == Ty::nullable(Ty::obj("kotlin/Any")) {
                 continue;
@@ -316,11 +324,15 @@ fn sign_type_parameters(
     Ok(())
 }
 
-/// Expand every call of an inline function of the unit in `ir`, including the calls a copied body
-/// itself makes.
-pub(super) fn expand_calls(ir: &mut IrFile) -> Result<(), KlibBodyDeclineReason> {
+/// Expand every call of an inline function of the unit among the expressions from `first` on,
+/// including the calls a copied body itself makes, without rewriting expressions from earlier
+/// lowerings.
+pub(in super::super) fn expand_calls_from(
+    ir: &mut IrFile,
+    first: usize,
+) -> Result<(), KlibBodyDeclineReason> {
     let mut sites = Vec::new();
-    for site in 0..ir.exprs.len() as ExprId {
+    for site in first as ExprId..ir.exprs.len() as ExprId {
         if inline_callee(ir, site)?.is_some() {
             sites.push(site);
         }
@@ -332,31 +344,46 @@ pub(super) fn expand_calls(ir: &mut IrFile) -> Result<(), KlibBodyDeclineReason>
         next_temporary: crate::inline_expansion::fresh_value_base(ir),
         stack: HashSet::default(),
         lambdas: HashMap::default(),
+        blocks: HashSet::default(),
+        prepared: HashSet::default(),
+        passed_on: HashSet::default(),
     };
+    // An inline function's own calls are expanded in its body before any call of it is.
+    let mut functions = sites
+        .iter()
+        .filter_map(|site| inline_callee(ir, *site).ok().flatten())
+        .collect::<Vec<_>>();
+    functions.sort_unstable();
+    functions.dedup();
+    for function in functions {
+        expansion.prepare(ir, function)?;
+    }
     for site in sites {
         expansion.call(ir, site)?;
     }
     // Every lambda passed for an inlined parameter now runs only as the copies of its body. Its
     // expression stays in the arena, orphaned, with the implementation consumed, as checked FIR
     // lowering leaves a lambda it spliced into an inline caller: no target creates it.
-    for lambda in expansion.lambdas.into_values() {
-        ir.functions[lambda.function as usize].body = None;
+    for function in expansion
+        .lambdas
+        .into_values()
+        .map(|lambda| lambda.function)
+        .chain(expansion.blocks)
+    {
+        ir.functions[function as usize].body = None;
     }
     Ok(())
 }
 
 /// The inline function of the unit `site` calls, when it is such a call. A call that leaves
-/// arguments to an inline function's defaults is not expanded, so it declines.
+/// arguments to the function's defaults is one too: the expansion runs each default in place.
 fn inline_callee(ir: &IrFile, site: ExprId) -> Result<Option<FunId>, KlibBodyDeclineReason> {
     let IrExpr::Call { callee, .. } = ir.expr(site) else {
         return Ok(None);
     };
     match **callee {
-        Callee::Local(function) => Ok(ir.inline_only_fns.contains(&function).then_some(function)),
-        Callee::LocalWithDefaults { function, .. } if ir.inline_only_fns.contains(&function) => {
-            Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a call of an inline function that leaves arguments to its defaults",
-            ))
+        Callee::Local { function, .. } | Callee::LocalWithDefaults { function, .. } => {
+            Ok(ir.inline_only_fns.contains(&function).then_some(function))
         }
         _ => Ok(None),
     }
@@ -370,6 +397,12 @@ struct InlinedLambda {
     captures: Vec<u32>,
 }
 
+/// The type arguments an expanded body reads, by the type parameter they bind.
+struct TypeBindings {
+    arguments: HashMap<String, Ty>,
+    reified: HashMap<String, Ty>,
+}
+
 /// The state of the expansions of one unit.
 struct Expansion {
     next_temporary: u32,
@@ -377,6 +410,14 @@ struct Expansion {
     stack: HashSet<FunId>,
     /// The local each inlined parameter's lambda stands in, by the slot the copied bodies read.
     lambdas: HashMap<u32, InlinedLambda>,
+    /// The unintercepted suspension blocks expanded into the bodies that suspend through them.
+    blocks: HashSet<FunId>,
+    /// The inline functions whose own calls are expanded in their bodies.
+    prepared: HashSet<FunId>,
+    /// While an inline function's body is prepared, its parameters that a call passes a lambda
+    /// for. One passed on to another inline call keeps standing in for that lambda, and each
+    /// invocation of it is expanded once the function is.
+    passed_on: HashSet<u32>,
 }
 
 impl Expansion {
@@ -387,12 +428,17 @@ impl Expansion {
             return Ok(());
         };
         let IrExpr::Call {
+            callee,
             dispatch_receiver,
             args,
             ..
         } = ir.expr(site).clone()
         else {
             unreachable!("the site was proved to be a call")
+        };
+        let omitted = match &*callee {
+            Callee::LocalWithDefaults { defaults, .. } => defaults.to_vec(),
+            _ => Vec::new(),
         };
         let modes = ir
             .inline_expansion_modes(function)
@@ -402,35 +448,122 @@ impl Expansion {
                     "an inline function publishes no expansion mode for each parameter".to_owned(),
                 )
             })?;
-        if modes.len() != args.len() {
+        if modes.len() != args.len() + omitted.len() {
             return Err(KlibBodyDeclineReason::SignatureMismatch(
                 "an inline call's arguments disagree with its function's parameters".to_owned(),
             ));
         }
         let mut statements = Vec::new();
         let mut lambdas = Vec::new();
-        let mut operands = dispatch_receiver
-            .into_iter()
-            .map(InlineOperand::Value)
-            .collect::<Vec<_>>();
-        for (argument, mode) in args.into_iter().zip(modes) {
-            let lambda = match mode {
-                InlineExpansionMode::Splice => self.lambda(ir, argument, &mut statements)?,
-                InlineExpansionMode::Receiver | InlineExpansionMode::Materialize => None,
-            };
-            operands.push(match lambda {
-                Some(slot) => {
-                    lambdas.push(slot);
-                    InlineOperand::Slot(slot)
-                }
-                None => InlineOperand::Value(argument),
-            });
-        }
+        let mut operands = Vec::new();
+        let ordinal_base = usize::from(dispatch_receiver.is_some());
         let body = Self::body(ir, function)?;
-        let expanded = self.splice(ir, site, function, body, operands, statements)?;
+        let modifiers = ir
+            .facts(function)
+            .params
+            .as_ref()
+            .map(|info| info.inline_modifiers.clone())
+            .unwrap_or_default();
+        // A default reads the parameters before it, so a call that omits one binds every value it
+        // supplies to a local the default is rehomed onto. These are the locals, in parameter
+        // order, with the dispatch receiver first.
+        let mut frame = Vec::new();
+        let omits = !omitted.is_empty();
+        if let Some(receiver) = dispatch_receiver {
+            if omits {
+                let ty = ir.functions[function as usize]
+                    .dispatch_receiver
+                    .map(Ty::obj_name)
+                    .ok_or_else(|| {
+                        KlibBodyDeclineReason::SignatureMismatch(
+                            "an inline call has a receiver its function lacks".to_owned(),
+                        )
+                    })?;
+                let slot = self.declare(ir, &mut statements, ty, receiver)?;
+                frame.push(slot);
+                operands.push(InlineOperand::Slot(slot));
+            } else {
+                operands.push(InlineOperand::Value(receiver));
+            }
+        }
+        let bindings = Self::bindings(ir, site);
+        let defaults = if omits {
+            if ir.param_defaults_stub_only(function) {
+                return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                    "a call leaving arguments to the defaults of an inline function that declares none",
+                ));
+            }
+            ir.param_defaults(function).cloned().unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut supplied = args.into_iter();
+        for (ordinal, mode) in modes.into_iter().enumerate() {
+            let parameter = ir.functions[function as usize].params.get(ordinal).copied();
+            let ordinal_id = u32::try_from(ordinal).expect("a parameter list fits u32");
+            // A `crossinline` parameter the body hands on as a value, as an object literal
+            // captures it, is created: only a parameter the body invokes is expanded in place.
+            let crossinline =
+                modifiers.get(ordinal) == Some(&crate::types::InlineParameterModifier::Crossinline);
+            let spliced = mode == InlineExpansionMode::Splice
+                && !(crossinline && used_as_value(ir, body, (ordinal_base + ordinal) as u32));
+            let slot = if omitted.contains(&ordinal_id) {
+                let default = defaults.get(ordinal).copied().flatten().ok_or_else(|| {
+                    KlibBodyDeclineReason::SignatureMismatch(
+                        "an inline call omits an argument its function gives no default".to_owned(),
+                    )
+                })?;
+                let copy = self.default_copy(ir, default, &frame, &bindings)?;
+                if spliced && matches!(ir.expr(copy), IrExpr::Lambda { sam: None, .. }) {
+                    self.lambda(ir, copy, &mut statements)?
+                } else {
+                    let ty = parameter.ok_or_else(|| {
+                        KlibBodyDeclineReason::SignatureMismatch(
+                            "an inline call omits a parameter its function lacks".to_owned(),
+                        )
+                    })?;
+                    Some(self.declare(ir, &mut statements, ty, copy)?)
+                }
+            } else {
+                let argument = supplied.next().ok_or_else(|| {
+                    KlibBodyDeclineReason::SignatureMismatch(
+                        "an inline call's arguments disagree with its function's parameters"
+                            .to_owned(),
+                    )
+                })?;
+                let lambda = if spliced {
+                    self.lambda(ir, argument, &mut statements)?
+                } else {
+                    None
+                };
+                match (lambda, omits, parameter) {
+                    (Some(slot), ..) => Some(slot),
+                    (None, true, Some(ty)) => {
+                        Some(self.declare(ir, &mut statements, ty, argument)?)
+                    }
+                    (None, ..) => {
+                        operands.push(InlineOperand::Value(argument));
+                        continue;
+                    }
+                }
+            };
+            let slot = slot.ok_or(KlibBodyDeclineReason::UnsupportedOperation(
+                "an omitted inline parameter whose default is not a value",
+            ))?;
+            if self.lambdas.contains_key(&slot) {
+                lambdas.push(slot);
+            }
+            frame.push(slot);
+            operands.push(InlineOperand::Slot(slot));
+        }
+        let expanded = self.splice(ir, site, function, operands, statements)?;
         // Only an invocation of an inlined parameter is expanded; any other use would need the
         // lambda as an object, which the call never creates.
-        if lambdas.iter().any(|slot| reads(ir, expanded, *slot)) {
+        if lambdas
+            .iter()
+            .filter(|slot| !self.passed_on.contains(slot))
+            .any(|slot| reads(ir, expanded, *slot))
+        {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "an inline function's lambda parameter used other than by invoking it",
             ));
@@ -446,9 +579,28 @@ impl Expansion {
         argument: ExprId,
         statements: &mut Vec<ExprId>,
     ) -> Result<Option<u32>, KlibBodyDeclineReason> {
+        // A lambda coerced to another function type, as binding a generic callee's type arguments
+        // coerces it, is the same lambda: function types share one representation.
+        let mut argument = argument;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = ir.expr(argument)
+        {
+            if !matches!(type_operand.kind(), TyKind::Fun(_)) {
+                break;
+            }
+            argument = *arg;
+        }
         let lambda = match ir.expr(argument).clone() {
             // A parameter of an enclosing expansion passed on keeps standing in its lambda.
-            IrExpr::GetValue(slot) if self.lambdas.contains_key(&slot) => return Ok(Some(slot)),
+            IrExpr::GetValue(slot)
+                if self.lambdas.contains_key(&slot) || self.passed_on.contains(&slot) =>
+            {
+                return Ok(Some(slot))
+            }
             IrExpr::Lambda {
                 impl_fn,
                 captures,
@@ -458,6 +610,16 @@ impl Expansion {
                 let types = ir.functions[impl_fn as usize].params.clone();
                 let mut slots = Vec::with_capacity(captures.len());
                 for (capture, ty) in captures.into_iter().zip(types) {
+                    // A captured parameter that stands in for a lambda keeps standing in for it,
+                    // so that the lambda's invocations of it are expanded too.
+                    if let IrExpr::GetValue(captured) = *ir.expr(capture) {
+                        if self.lambdas.contains_key(&captured)
+                            || self.passed_on.contains(&captured)
+                        {
+                            slots.push(captured);
+                            continue;
+                        }
+                    }
                     let slot = self.temporary()?;
                     statements.push(ir.add_expr(IrExpr::Variable {
                         index: slot,
@@ -481,6 +643,80 @@ impl Expansion {
         Ok(Some(slot))
     }
 
+    /// The type arguments the call `site` binds.
+    fn bindings(ir: &IrFile, site: ExprId) -> TypeBindings {
+        TypeBindings {
+            arguments: ir
+                .inline_call_type_arguments
+                .get(&site)
+                .map(|arguments| arguments.iter().cloned().collect())
+                .unwrap_or_default(),
+            reified: ir
+                .reified_call_subst
+                .get(&site)
+                .map(|arguments| arguments.iter().cloned().collect())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// Declare a fresh local of type `ty` initialized by `init`, and return its slot.
+    fn declare(
+        &mut self,
+        ir: &mut IrFile,
+        statements: &mut Vec<ExprId>,
+        ty: Ty,
+        init: ExprId,
+    ) -> Result<u32, KlibBodyDeclineReason> {
+        let slot = self.temporary()?;
+        statements.push(ir.add_expr(IrExpr::Variable {
+            index: slot,
+            ty: stored_value_ty(ty),
+            init: Some(init),
+            named: false,
+        }));
+        Ok(slot)
+    }
+
+    /// A copy of the checked `default` of an omitted parameter, moved into the caller's numbering:
+    /// the parameters before it are the locals `frame`, and its own locals sit above the caller's.
+    fn default_copy(
+        &mut self,
+        ir: &mut IrFile,
+        default: ExprId,
+        frame: &[u32],
+        bindings: &TypeBindings,
+    ) -> Result<ExprId, KlibBodyDeclineReason> {
+        let declined = || {
+            KlibBodyDeclineReason::SignatureMismatch(
+                "a default of an inline function cannot be expanded at its call".to_owned(),
+            )
+        };
+        let (copy, cloned) = crate::ir::clone_expression_dag(ir, default);
+        let mut copies = cloned.values().copied().collect::<Vec<_>>();
+        copies.sort_unstable();
+        for copied in copies {
+            crate::inline_expansion::specialize_inline_copy(
+                ir,
+                copied,
+                &bindings.arguments,
+                &bindings.reified,
+            )
+            .ok_or_else(declined)?;
+        }
+        let locals = crate::inline_expansion::rehome_inline_body_values(
+            ir,
+            copy,
+            frame,
+            self.next_temporary,
+        )
+        .ok_or_else(declined)?;
+        self.next_temporary = self
+            .next_temporary
+            .checked_add(locals)
+            .ok_or_else(declined)?;
+        Ok(copy)
+    }
+
     /// Expand the invocation `site` of the lambda `lambda` from the lambda's body.
     fn invocation(
         &mut self,
@@ -495,45 +731,51 @@ impl Expansion {
             .map(|slot| InlineOperand::Slot(*slot))
             .chain(args.into_iter().map(InlineOperand::Value))
             .collect();
-        let body = Self::body(ir, lambda.function)?;
-        self.splice(ir, site, lambda.function, body, operands, Vec::new())?;
+        self.splice(ir, site, lambda.function, operands, Vec::new())?;
         Ok(())
     }
 
-    /// Replace `site` with the expansion of `function`'s `body` for `operands` after `statements`,
+    /// Replace `site` with the expansion of `function`'s body for `operands` after `statements`,
     /// then expand the calls and invocations the copy makes. Returns the expansion.
     fn splice(
         &mut self,
         ir: &mut IrFile,
         site: ExprId,
         function: FunId,
-        body: ExprId,
+        operands: Vec<InlineOperand>,
+        statements: Vec<ExprId>,
+    ) -> Result<ExprId, KlibBodyDeclineReason> {
+        let bindings = Self::bindings(ir, site);
+        self.splice_bound(ir, site, function, operands, statements, &bindings)
+    }
+
+    /// [`Self::splice`] with the type arguments `bindings` the copied body reads.
+    fn splice_bound(
+        &mut self,
+        ir: &mut IrFile,
+        site: ExprId,
+        function: FunId,
         operands: Vec<InlineOperand>,
         mut statements: Vec<ExprId>,
+        bindings: &TypeBindings,
     ) -> Result<ExprId, KlibBodyDeclineReason> {
         if !self.stack.insert(function) {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "a recursive inline function",
             ));
         }
-        let bindings = ir
-            .inline_call_type_arguments
-            .get(&site)
-            .map(|arguments| arguments.iter().cloned().collect::<HashMap<_, _>>())
-            .unwrap_or_default();
-        let reified_bindings = ir
-            .reified_call_subst
-            .get(&site)
-            .map(|arguments| arguments.iter().cloned().collect::<HashMap<_, _>>())
-            .unwrap_or_default();
+        if ir.inline_expansion_modes(function).is_some() {
+            self.prepare(ir, function)?;
+        }
+        let body = Self::body(ir, function)?;
         let spliced = crate::inline_expansion::splice_inline_body(
             ir,
             InlineBodySplice {
                 function,
                 body,
                 operands,
-                bindings: &bindings,
-                reified_bindings: &reified_bindings,
+                bindings: &bindings.arguments,
+                reified_bindings: &bindings.reified,
                 statement: false,
                 label_prefix: "$klib_inline$",
             },
@@ -541,7 +783,8 @@ impl Expansion {
         )
         .map_err(|failure| {
             KlibBodyDeclineReason::SignatureMismatch(format!(
-                "an inline function body cannot be expanded at its call: {failure:?}"
+                "an inline function body cannot be expanded at its call: {failure:?} {}",
+                ir.functions[function as usize].name
             ))
         })?;
         statements.extend(spliced.statements);
@@ -564,10 +807,99 @@ impl Expansion {
                 self.call(ir, copy)?;
             } else if let Some((lambda, args)) = self.invoked(ir, copy) {
                 self.invocation(ir, copy, lambda, args)?;
+            } else if ir.is_unintercepted_suspension(copy) {
+                self.suspension_block(ir, copy, bindings)?;
             }
         }
         self.stack.remove(&function);
         Ok(site)
+    }
+
+    /// Expand the calls the inline `function` makes in its own body, once, so that a call of it
+    /// copies a body whose inline calls are already expanded. A lambda the body passes to one of
+    /// them is then expanded inside the function, and a `return` from the function in that lambda
+    /// is the function's own return, which leaves each expansion of the function. kotlinc inlines
+    /// an inline function's body before it inlines the function into its callers likewise.
+    fn prepare(&mut self, ir: &mut IrFile, function: FunId) -> Result<(), KlibBodyDeclineReason> {
+        if !self.prepared.insert(function) {
+            return Ok(());
+        }
+        let modes = ir
+            .inline_expansion_modes(function)
+            .map(<[_]>::to_vec)
+            .unwrap_or_default();
+        let receiver = u32::from(ir.functions[function as usize].dispatch_receiver.is_some());
+        let parameters = (receiver..)
+            .zip(modes)
+            .filter(|(_, mode)| *mode == InlineExpansionMode::Splice)
+            .map(|(slot, _)| slot)
+            .collect::<HashSet<_>>();
+        let mut sites = Vec::new();
+        let mut pending = vec![Self::body(ir, function)?];
+        let mut seen = HashSet::default();
+        while let Some(expression) = pending.pop() {
+            if !seen.insert(expression) {
+                continue;
+            }
+            if inline_callee(ir, expression)?.is_some() {
+                sites.push(expression);
+            }
+            crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+        }
+        if sites.is_empty() {
+            return Ok(());
+        }
+        sites.sort_unstable();
+        let enclosing = std::mem::replace(&mut self.passed_on, parameters);
+        // A call of the function in its own body is recursive whether or not one of its
+        // expansions is in progress.
+        let entered = self.stack.insert(function);
+        let prepared = sites.into_iter().try_for_each(|site| self.call(ir, site));
+        if entered {
+            self.stack.remove(&function);
+        }
+        self.passed_on = enclosing;
+        prepared
+    }
+
+    /// Expand the copied `suspendCoroutineUninterceptedOrReturn` block invocation `site` from the
+    /// block's body, as kotlinc inlines the primitive and its block into each body that expands a
+    /// call of it: the block then runs in the expanded body, and invokes the inlined lambdas it
+    /// captures as that body does. `site` stays the suspension point, now holding the block's
+    /// expansion. The block is the expanded function's own, so it reads that expansion's type
+    /// arguments, `bindings`.
+    fn suspension_block(
+        &mut self,
+        ir: &mut IrFile,
+        site: ExprId,
+        bindings: &TypeBindings,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        // A prepared copy already holds the primitive expanded: its suspension point is the
+        // operand of `returnIfSuspended`, which has no block left to expand.
+        let IrExpr::InvokeFunction { func, args, .. } = ir.expr(site).clone() else {
+            return Ok(());
+        };
+        let IrExpr::Lambda {
+            impl_fn, captures, ..
+        } = ir.expr(func).clone()
+        else {
+            return Ok(());
+        };
+        let operands = captures
+            .into_iter()
+            .map(|capture| match ir.expr(capture) {
+                IrExpr::GetValue(slot) if self.lambdas.contains_key(slot) => {
+                    InlineOperand::Slot(*slot)
+                }
+                _ => InlineOperand::Value(capture),
+            })
+            .chain(args.into_iter().map(InlineOperand::Value))
+            .collect();
+        self.splice_bound(ir, site, impl_fn, operands, Vec::new(), bindings)?;
+        // The block runs only as its expansions, never created.
+        ir.inline_only_fns.insert(impl_fn);
+        self.blocks.insert(impl_fn);
+        Ok(())
     }
 
     /// The inlined lambda `site` invokes, with the invocation's arguments.
@@ -599,6 +931,57 @@ impl Expansion {
     }
 }
 
+/// Whether `body` reads the parameter `slot` as a value: anywhere but the callee of an invocation
+/// and the capture list of a lambda, which an expansion binds to the same lambda.
+fn used_as_value(ir: &IrFile, body: ExprId, slot: u32) -> bool {
+    let mut pending = vec![body];
+    let mut seen = HashSet::default();
+    while let Some(expression) = pending.pop() {
+        if !seen.insert(expression) {
+            continue;
+        }
+        let expected =
+            |child: ExprId| matches!(ir.expr(child), IrExpr::GetValue(read) if *read == slot);
+        match ir.expr(expression) {
+            IrExpr::InvokeFunction { func, args, .. } if expected(*func) => {
+                pending.extend(args.iter().copied());
+                continue;
+            }
+            // A parameter passed on to another inline function's inlined parameter stays in
+            // place: that call expands it, and declines when the callee needs it as a value.
+            IrExpr::Call {
+                dispatch_receiver,
+                args,
+                ..
+            } if matches!(inline_callee(ir, expression), Ok(Some(_))) => {
+                let Ok(Some(callee)) = inline_callee(ir, expression) else {
+                    unreachable!("the callee was just proved inline")
+                };
+                let modes = ir.inline_expansion_modes(callee).unwrap_or_default();
+                pending.extend(dispatch_receiver.iter().copied());
+                for (position, argument) in args.iter().enumerate() {
+                    let passed_on = modes.get(position) == Some(&InlineExpansionMode::Splice)
+                        && expected(*argument);
+                    if !passed_on {
+                        pending.push(*argument);
+                    }
+                }
+                continue;
+            }
+            IrExpr::Lambda { captures, .. } => {
+                pending.extend(captures.iter().copied().filter(|c| !expected(*c)));
+                continue;
+            }
+            _ => {}
+        }
+        if expected(expression) {
+            return true;
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    false
+}
+
 /// Whether the tree under `root` reads the local `slot`.
 fn reads(ir: &IrFile, root: ExprId, slot: u32) -> bool {
     let mut pending = vec![root];
@@ -621,8 +1004,13 @@ pub(super) fn is_interface(
     linker: &super::Linker<'_, '_>,
     name: TypeName,
 ) -> Result<bool, KlibBodyDeclineReason> {
-    let record = linker.sources.declarations.classifier(name);
-    record.map(|record| record.is_interface()).ok_or_else(|| {
+    let declared = super::super::same_library_class::classifier_is_interface(
+        linker.sources.declarations,
+        linker.sources.bodies,
+        &linker.active_module,
+        name,
+    );
+    declared.ok_or_else(|| {
         KlibBodyDeclineReason::SignatureMismatch(format!(
             "an object literal's supertype {name:?} is not a selected classifier"
         ))

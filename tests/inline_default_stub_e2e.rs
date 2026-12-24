@@ -155,6 +155,15 @@ fn every_member_inline_default_stub_copies_the_body() {
     );
 }
 
+#[test]
+fn parameter_defaults_use_the_call_result_without_synthesizing_a_nothing_exception() {
+    common::assert_classes_identical_to_kotlinc(
+        "DefaultCallsReturningNothing",
+        include_str!("box_regressions/defaultCallsReturningNothing.kt"),
+        &["DefaultCallsReturningNothingKt", "DefaultConstructor"],
+    );
+}
+
 /// The whole runtime program: every portable top-level and member shape above, with the catch,
 /// finally and loop bodies, shared with every box lane. The JVM-only `@JvmStatic` and `@JvmInline`
 /// members run in [`JVM_STATIC`].

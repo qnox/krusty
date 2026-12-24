@@ -42,6 +42,17 @@ impl<'a> CommonSupertypeSolver<'a> {
         let result = self
             .common_at(bounds)
             .unwrap_or_else(|| Ty::obj_name(crate::types::wk::any()));
+        // A flexible bound makes the join flexible, as kotlinc's does: the lower bound is the
+        // common supertype of the lower faces and the upper bound that of the upper faces, which
+        // is nullable unless a bound is itself nullable. `StringBuilder!` and `Unit` join at
+        // `Any!`, so nothing committed to it is checked for `null` where it is produced.
+        let result = if matches!(result.kind(), TyKind::Obj(..))
+            && bounds.iter().any(|bound| bound.is_platform_nullable())
+        {
+            Ty::platform_nullable(result)
+        } else {
+            result
+        };
         if self.invalid_classifier_shape {
             Ty::Error
         } else {
@@ -595,7 +606,6 @@ mod tests {
     use crate::libraries::{Callables, ClassifierDeclaration, LibraryType, ResolvedSymbols};
     use crate::symbol_source::{SymbolNamespace, SymbolSource};
     use crate::types::{type_name, Ty, TypeParameters, TypeVariance};
-    use std::rc::Rc;
     use std::sync::Arc;
 
     /// The two-bound join the solver answers for a pair of lower bounds.
@@ -612,7 +622,11 @@ mod tests {
     }
 
     impl SymbolSource for GenericSource {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let identity = namespace.existing_classifier(name);
             let classifier = identity.and_then(|identity| {
                 let mut classifier = LibraryType::declaration_header();
@@ -635,7 +649,8 @@ mod tests {
                 }
                 Some(Arc::new(classifier))
             });
-            Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
+                companion_extensions: crate::libraries::Callables::None,
                 builtin_classifier: false,
                 classifier_name: classifier.as_ref().and(identity),
                 classifier_declaration: classifier
@@ -804,6 +819,23 @@ mod tests {
         let t = Ty::ty_param("T", Ty::nullable(left));
         assert_eq!(common_super_type(&EmptySource, t, left), Ty::nullable(left));
         assert_eq!(common_super_type(&EmptySource, left, t), Ty::nullable(left));
+    }
+
+    #[test]
+    fn a_flexible_bound_makes_the_join_flexible_unless_another_is_nullable() {
+        let left = Ty::platform_nullable(Ty::obj("demo/Left"));
+        let any = Ty::obj("kotlin/Any");
+        let joins = [
+            ([left, Ty::Unit], Ty::platform_nullable(any)),
+            ([Ty::Unit, left], Ty::platform_nullable(any)),
+            ([left, Ty::nullable(Ty::Unit)], Ty::nullable(any)),
+        ];
+        for (bounds, joined) in joins {
+            assert_eq!(
+                super::CommonSupertypeSolver::new(&EmptySource).common(&bounds),
+                joined
+            );
+        }
     }
 
     #[test]

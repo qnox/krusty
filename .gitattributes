@@ -12,3 +12,6 @@ tests/bytecode_listing_expected_failures/** merge=sorted-set
 tests/bytecode_text_expected_failures/** merge=sorted-set
 tests/cli_expected_failures/** merge=sorted-set
 tests/klib_uncovered_implementations/** merge=sorted-set
+tests/diagnostics_false_accepts/** merge=sorted-set
+tests/diagnostics_ledger_mismatches/** merge=sorted-set
+tests/diagnostics_not_scored/** merge=sorted-set

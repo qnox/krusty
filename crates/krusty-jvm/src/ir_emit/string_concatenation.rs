@@ -18,6 +18,23 @@ impl Emitter<'_> {
         parts: &[u32],
         code: &mut CodeBuilder,
     ) {
+        // A boxed inlined value is appended as the box its slot holds: kotlinc's inlined body
+        // renders the parameter's erased slot as an `Object`.
+        let reads = parts
+            .iter()
+            .filter_map(|&part| self.boxed_scalar_value_read(part))
+            .collect::<Vec<_>>();
+        let boxed_reads = reads
+            .into_iter()
+            .filter(|&read| self.boxed_scalar_reads.insert(read))
+            .collect::<Vec<_>>();
+        self.emit_string_concat_parts(concat, parts, code);
+        for read in boxed_reads {
+            self.boxed_scalar_reads.remove(&read);
+        }
+    }
+
+    fn emit_string_concat_parts(&mut self, concat: u32, parts: &[u32], code: &mut CodeBuilder) {
         if parts.len() == 1 {
             let part = parts[0];
             if matches!(self.ir.expr(part), IrExpr::Const(IrConst::String(_))) {
@@ -34,14 +51,22 @@ impl Emitter<'_> {
                 let method = self
                     .cw
                     .methodref("kotlin/Unit", "toString", "()Ljava/lang/String;");
+                // The conversion is a call at the template's offsets, so it marks them before its
+                // invoke, after an inlined operand made the mapper forget the line.
+                self.mark_expression_start(concat, code);
                 code.invokevirtual(method, 0, 1);
             } else {
                 // A reference is passed to `valueOf(Object)`, which a smart cast reaches uncast.
                 self.emit_template_part(part, code);
-                let method = self
-                    .cw
-                    .methodref("java/lang/String", "valueOf", valueof_desc(ty));
-                code.invokestatic(method, slot_words(ty) as i32, 1);
+                // A value class is rendered by its `toString-impl`, which already answers the
+                // `String` the template is.
+                if !self.rendered_by_value_class_to_string(part) {
+                    let method = self
+                        .cw
+                        .methodref("java/lang/String", "valueOf", valueof_desc(ty));
+                    self.mark_expression_start(concat, code);
+                    code.invokestatic(method, slot_words(ty) as i32, 1);
+                }
             }
             return;
         }
@@ -54,8 +79,8 @@ impl Emitter<'_> {
         let constructor = self
             .cw
             .methodref("java/lang/StringBuilder", "<init>", "()V");
-        // A part that cannot carry the operand stack (`"${try {…} finally {}}"`) is spilled with
-        // every other part to a temp first, then the builder is built.
+        // A part that cannot carry the operand stack (e.g. a suspension or branching inline call)
+        // is spilled with every other part to a temp first, then the builder is built.
         if parts.iter().any(|&part| self.spills_operand_prefix(part)) {
             let temps = parts
                 .iter()
@@ -129,9 +154,39 @@ impl Emitter<'_> {
         self.spill_operand(part, ty, code)
     }
 
+    /// Whether template `part` is a non-null value class whose rendering through its
+    /// `toString-impl` leaves a `String` on the stack.
+    fn rendered_by_value_class_to_string(&self, part: u32) -> bool {
+        let ty = self.value_ty(part);
+        let semantic = self.ir.logical_type(part).unwrap_or(ty);
+        !semantic.is_nullable()
+            && (self.is_value_class_ty(&semantic)
+                || matches!(
+                    self.ir.expr(part),
+                    IrExpr::Call { callee, .. } if matches!(&**callee, Callee::Intrinsic {
+                        operation: krusty::ir::IrIntrinsic::UnsignedToString { .. },
+                        ..
+                    })
+                ))
+    }
+
     fn append(&mut self, concat: u32, expression: u32, code: &mut CodeBuilder) {
         let ty = self.value_ty(expression);
         let semantic = self.ir.logical_type(expression).unwrap_or(ty);
+        // A variable read keeps its declared type where it is appended: a lambda parameter whose
+        // implementation takes the erased `Object` is cast back to the declared `String` and
+        // appended as one (kotlinc's `checkcast String; append(String)`), unlike a generic call's
+        // result, which is appended as the erased value it is.
+        let ty = if matches!(self.ir.expr(expression), IrExpr::GetValue(_))
+            && jvm_is_erased_top(ir_ty_to_jvm(&ty))
+            && !jvm_is_erased_top(ir_ty_to_jvm(&semantic))
+            && !self.is_value_class_ty(&semantic)
+            && ir_ty_to_jvm(&semantic).is_reference()
+        {
+            semantic
+        } else {
+            ty
+        };
         if ty == Ty::Unit {
             let unit = Ty::obj("kotlin/Unit");
             self.emit_value_as(expression, unit, code);
@@ -238,6 +293,12 @@ impl Emitter<'_> {
         let ty = self.value_ty(part);
         let object = Ty::obj("java/lang/Object");
         if !ty.is_reference() {
+            // A generic declaration's result read as a primitive reaches the bootstrap as the box
+            // the declaration returns, as kotlinc passes it, with no cast or unboxing.
+            if let Some((result, slot)) = self.erased_scalar_result(part) {
+                self.emit_value(result, code);
+                return slot;
+            }
             self.emit_value(part, code);
             return ty;
         }
@@ -261,18 +322,19 @@ impl Emitter<'_> {
     fn try_emit_indy_concat(&mut self, parts: &[u32], code: &mut CodeBuilder) -> bool {
         const TAG_ARG: char = '\u{1}';
         const TAG_CONST: char = '\u{2}';
-        // The bootstrap takes at most 200 argument slots (`long` and `double` take two).
-        const MAX_ARGUMENT_SLOTS: i32 = 200;
+        // The reference generator closes a chunk after it reaches 199 slots. Its last operand
+        // can take two slots, so a call can use the bootstrap's full 200-slot limit.
+        const CHUNK_FLUSH_SLOTS: i32 = 199;
         // JVM 9 = major 53; kotlinc's `-Xstring-concat` default flips to `indy-with-constants` there,
         // unless the invocation selects `inline`.
-        let mode = self.string_concat;
+        let mode = self.expression_modes.string_concat;
         if self.cw.major() < 53 || mode == StringConcatMode::Inline {
             return false;
         }
         let with_constants = mode == StringConcatMode::IndyWithConstants;
-        // A branchy part (`v == null ? "null" : …`) merges with the earlier arguments on the
-        // stack, as kotlinc's does. One that cannot carry the stack at all (a `try`, a branching
-        // spliced inline) is spilled first, which only the `StringBuilder` form models.
+        // A branchy part (`v == null ? "null" : …`) and `try`/`catch` expressions merge with the
+        // earlier arguments on the stack. One that cannot carry the stack at all (e.g. a suspension
+        // or branching spliced inline) is spilled first, which only the `StringBuilder` form models.
         if parts.iter().any(|&part| self.spills_operand_prefix(part)) {
             return false;
         }
@@ -319,27 +381,35 @@ impl Emitter<'_> {
         let mut recipe = KtStringBuf::new();
         let mut arg_descs = String::new();
         let mut arg_words = 0i32;
+        let mut just_flushed = false;
         for &part in parts {
-            if with_constants {
-                if let IrExpr::Const(IrConst::String(string)) = self.ir.expr(part) {
+            just_flushed = false;
+            let ty = if let IrExpr::Const(IrConst::String(string)) = self.ir.expr(part) {
+                if with_constants {
                     recipe.push_kt(string);
                     continue;
                 }
-            }
-            let words = slot_words(self.value_ty(part)) as i32;
-            if arg_words > 0 && arg_words + words > MAX_ARGUMENT_SLOTS {
+                // Constants enter the generator directly, without visiting their expression line.
+                krusty::jvm::string_constant::push_string(string, code, self.cw);
+                Ty::String
+            } else {
+                self.emit_indy_concat_operand(part, code)
+            };
+            recipe.push(TAG_ARG);
+            arg_descs.push_str(&type_descriptor(ty));
+            arg_words += slot_words(ty) as i32;
+            if arg_words >= CHUNK_FLUSH_SLOTS {
                 self.emit_indy_concat_call(mode, &recipe.finish(), &arg_descs, arg_words, code);
                 recipe = KtStringBuf::new();
                 recipe.push(TAG_ARG);
                 arg_descs = "Ljava/lang/String;".to_string();
                 arg_words = 1;
+                just_flushed = true;
             }
-            let ty = self.emit_indy_concat_operand(part, code);
-            recipe.push(TAG_ARG);
-            arg_descs.push_str(&type_descriptor(ty));
-            arg_words += slot_words(ty) as i32;
         }
-        self.emit_indy_concat_call(mode, &recipe.finish(), &arg_descs, arg_words, code);
+        if !just_flushed {
+            self.emit_indy_concat_call(mode, &recipe.finish(), &arg_descs, arg_words, code);
+        }
         true
     }
 

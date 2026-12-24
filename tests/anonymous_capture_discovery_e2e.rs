@@ -2,7 +2,7 @@
 //! that then types its body with them. These cases reach one construction more than once, or
 //! before the object's type arguments are inferred, and each must keep every capture the object's
 //! body uses, with its final type.
-use super::common::{self, compare_with_kotlinc_plugin};
+use super::common::{self, compare_with_kotlinc_plugin, method_instructions};
 
 /// The type of every field of `class`, in classfile order: its descriptor and, when it has one,
 /// its generic signature. Capture fields are named differently by kotlinc; their types are not.
@@ -142,4 +142,32 @@ fn an_object_in_a_builder_lambda_captures_the_inferred_receiver() {
         BUILDER_OBJECTS,
         "BuilderLambdaObjectIntsKt$ints$1$1",
     );
+}
+
+const RECEIVER_INITIALIZERS: &str = include_str!("box_regressions/ReceiverInitializers.kt");
+
+/// An extension receiver the object reads only while it is constructed is a constructor parameter
+/// in kotlinc: it has no field and is not stored before the superclass constructor runs.
+#[test]
+fn an_extension_receiver_read_only_in_initializers_is_not_stored() {
+    common::expect_box_ok_with_stdlib(RECEIVER_INITIALIZERS, "ReceiverInitializers");
+    let built = compare_with_kotlinc_plugin(
+        "ReceiverInitializers",
+        RECEIVER_INITIALIZERS,
+        "ReceiverInitializersKt$inverted$1",
+        &[common::stdlib_jar()],
+        "25",
+        &[],
+    )
+    .expect("reference kotlinc is provisioned");
+    assert_eq!(field_types(&built.krusty), field_types(&built.reference));
+    let constructor = |disassembly: &str| {
+        method_instructions(
+            disassembly,
+            "ReceiverInitializersKt$inverted$1(float, float)",
+        )
+    };
+    let reference = constructor(&built.reference);
+    assert!(!reference.is_empty(), "the object constructor is listed");
+    assert_eq!(constructor(&built.krusty), reference);
 }

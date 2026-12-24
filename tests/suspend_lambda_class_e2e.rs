@@ -172,3 +172,61 @@ fun box(): String {\n\
 }\n";
     common::expect_box_ok_with_stdlib(src, "SlRun");
 }
+
+#[test]
+fn restricted_suspend_lambda_superclasses_match_kotlinc() {
+    let source = r#"
+import kotlin.coroutines.RestrictsSuspension
+
+@RestrictsSuspension
+open class Marked
+
+class Subclass : Marked()
+
+@RestrictsSuspension
+interface MarkedInterface
+
+class Implementor : MarkedInterface
+
+val direct: suspend Marked.() -> Unit = {}
+val inherited: suspend Subclass.() -> Unit = {}
+val interfaceDirect: suspend MarkedInterface.() -> Unit = {}
+val interfaceInherited: suspend Implementor.() -> Unit = {}
+val value: suspend (Marked) -> Unit = {}
+val nullable: suspend Marked?.() -> Unit = {}
+fun <T : Marked> constrained(): suspend T.() -> Unit = {}
+
+typealias MarkedAlias = Marked
+val alias: suspend MarkedAlias.() -> Unit = {}
+
+fun local(): Any {
+    @RestrictsSuspension class Local
+    val operation: suspend Local.() -> Unit = {}
+    return operation
+}
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("SuspensionReceivers.kt", source)]);
+    for member in [
+        "direct",
+        "inherited",
+        "interfaceDirect",
+        "interfaceInherited",
+        "value",
+        "nullable",
+        "constrained",
+        "alias",
+        "local$operation",
+    ] {
+        let class = format!("SuspensionReceiversKt${member}$1");
+        let superclass = |bytes: &[u8]| {
+            krusty::jvm::classreader::parse_class(bytes)
+                .expect("readable suspend lambda class")
+                .super_class
+        };
+        assert_eq!(
+            superclass(&classes.krusty[&class]),
+            superclass(&classes.reference[&class]),
+            "{class}: superclass",
+        );
+    }
+}

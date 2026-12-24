@@ -8,8 +8,48 @@
 //! realization (a compatibility forwarder, a holder republication, a value-class static); it never
 //! walks the interface hierarchy or compares members again.
 
+use super::layered_tables::LayeredMap;
 use super::{DeclarationId, ExternalCallableId, ResolvedModuleIndex, ResolvedParameterIdentity};
 use crate::types::{Ty, TypeName};
+
+/// The members each source classifier inherits rather than declares, published by Pass 1: the
+/// interface defaults it inherits without overriding and the dependency superclass members that
+/// implement an interface member it does not override.
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct InheritedMembers {
+    pub(super) defaults: LayeredMap<DeclarationId, Box<[ResolvedInheritedDefault]>>,
+    pub(super) superclass_members:
+        LayeredMap<DeclarationId, Box<[super::ResolvedInheritedSuperclassMember]>>,
+}
+
+impl InheritedMembers {
+    pub(super) fn freeze(&mut self) {
+        self.defaults.freeze();
+        self.superclass_members.freeze();
+    }
+
+    pub(super) fn fork(&self) -> Self {
+        Self {
+            defaults: self.defaults.fork(),
+            superclass_members: self.superclass_members.fork(),
+        }
+    }
+
+    pub(super) fn storage_bytes(&self) -> usize {
+        let entry = std::mem::size_of::<DeclarationId>();
+        self.defaults
+            .values()
+            .map(|defaults| {
+                entry + defaults.len() * std::mem::size_of::<ResolvedInheritedDefault>()
+            })
+            .chain(self.superclass_members.values().map(|members| {
+                entry
+                    + members.len()
+                        * std::mem::size_of::<super::ResolvedInheritedSuperclassMember>()
+            }))
+            .sum()
+    }
+}
 
 /// The semantic name of an inherited member: a function's declared name, or the property an
 /// accessor belongs to.
@@ -98,7 +138,7 @@ impl ResolvedModuleIndex {
         &self,
         classifier: DeclarationId,
     ) -> Option<&[ResolvedInheritedDefault]> {
-        self.inherited_defaults.get(&classifier).map(Box::as_ref)
+        self.inherited.defaults.get(&classifier).map(Box::as_ref)
     }
 
     pub(crate) fn publish_inherited_defaults(
@@ -162,7 +202,8 @@ impl ResolvedModuleIndex {
             );
         }
         assert!(
-            self.inherited_defaults
+            self.inherited
+                .defaults
                 .insert(classifier, defaults.into_boxed_slice())
                 .is_none(),
             "a source classifier may publish inherited defaults only once"

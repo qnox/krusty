@@ -1,4 +1,4 @@
-//! Official serialized range-literal memberships this fold does not model.
+//! Official serialized range-literal memberships: ordinary `rangeTo` and `contains` calls.
 
 use super::*;
 use crate::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
@@ -6,10 +6,10 @@ use crate::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
 const LIBRARY: &str = include_str!("../../../tests/fixtures/klib_range_membership/Library.kt");
 
 /// `value in 0L..10L` over an `Int` value calls the stdlib's `LongRange.contains(Int)`
-/// extension: a valid declaration outside the same-element fold, so the body declines as
-/// unsupported rather than reporting inconsistent serialized evidence.
+/// extension. The body is its ordinary calls, frozen by the checked dependency graph like any
+/// other, so the body declines only where this unit has no class to construct the range with.
 #[test]
-fn official_mixed_element_membership_declines_as_unsupported() {
+fn official_mixed_element_membership_lowers_as_its_calls() {
     let Some(root) = distribution_root() else {
         return;
     };
@@ -56,22 +56,39 @@ fn official_mixed_element_membership_declines_as_unsupported() {
         .external_callable(function.callable.external_identity.unwrap())
         .unwrap();
     let callable = selected.klib_body_callable().unwrap();
+    let checked = crate::resolve::for_checked_klib_bodies(
+        &libraries,
+        libraries.declaration_bodies(),
+        [callable],
+        &[],
+    )
+    .expect("the membership has checked call edges");
+    let members = super::sam_conversions::checked_member_declarations(&libraries, &checked);
+    let facts = KlibCalleeFacts::with_reference_declarations(
+        [callable],
+        members.iter().filter_map(|(target, declaration)| {
+            declaration
+                .klib_body_callable()
+                .map(|callable| (*target, callable))
+        }),
+    )
+    .with_checked_dependency_facts(&checked);
     let mut unit = DependencyBodyUnit::default();
-    let decline = unit
-        .lower_function_with_intrinsics(
+    assert_eq!(
+        unit.lower_function_with_intrinsics(
             callable,
             libraries.declaration_bodies(),
-            &KlibCalleeFacts::new([callable]),
+            &facts,
             libraries.intrinsic_facts(),
         )
-        .expect_err("a mixed-element membership is outside the fold");
-    assert_eq!(
-        decline.reason(),
-        &KlibBodyDeclineReason::UnsupportedOperation(
-            "a membership through a `contains` that is not a member of the range"
+        .map(|_| ())
+        .map_err(|decline| decline.to_string()),
+        Err(
+            "the KLIB body of `fixture.mixed` (it reaches the KLIB body of `kotlin.Long.rangeTo` \
+             (it calls `kotlin.ranges.LongRange.<init>`))"
+                .to_owned()
         )
     );
-    assert!(!decline.is_internal_inconsistency());
     super::demo_package::assert_unit_is_empty(&unit);
     std::fs::remove_dir_all(work).unwrap();
 }

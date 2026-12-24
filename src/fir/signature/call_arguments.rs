@@ -24,6 +24,9 @@ pub struct SigCallArgument {
     /// Whether this argument is a lambda literal. Overload resolution applies lambda-specific rules
     /// to one, most visibly coercion of its result to an expected `Unit`.
     pub lambda: bool,
+    /// Whether this argument was written as a trailing lambda outside the call's parentheses. It
+    /// fills the last value parameter, past any defaulted parameters before it.
+    pub trailing_lambda: bool,
 }
 
 /// A call argument after its compact expression has been evaluated. Names borrow the temporary
@@ -36,6 +39,7 @@ pub struct ResolvedSigCallArgument<'a> {
     pub spread: bool,
     pub integer_literal: Option<crate::integer_constant::IntegerConstant>,
     pub lambda: bool,
+    pub trailing_lambda: bool,
     /// This provisional argument is itself a call whose generic result can be rebound by the
     /// enclosing callable's selected parameter. It is set only while probing the compact graph;
     /// materialization immediately re-evaluates the call with that expectation.
@@ -45,14 +49,15 @@ pub struct ResolvedSigCallArgument<'a> {
     pub wrapped_contextual_call: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SigCallArgumentProbe<'a> {
     Typed(ResolvedSigCallArgument<'a>),
     PostponedLambda {
-        parameter_count: u32,
+        parameter_types: Box<[Option<ResolvedTy>]>,
         implicit_it: bool,
         name: Option<&'a str>,
         spread: bool,
+        trailing_lambda: bool,
     },
     PostponedCallableReference {
         name: Option<&'a str>,
@@ -70,8 +75,87 @@ impl<'a> SigCallArgumentProbe<'a> {
         }
     }
 
+    /// Whether this argument was written as a trailing lambda.
+    pub fn trailing_lambda(&self) -> bool {
+        match self {
+            SigCallArgumentProbe::Typed(argument) => argument.trailing_lambda,
+            SigCallArgumentProbe::PostponedLambda {
+                trailing_lambda, ..
+            } => *trailing_lambda,
+            SigCallArgumentProbe::PostponedCallableReference { .. } => false,
+        }
+    }
+
     /// Whether this argument is already typed rather than a postponed literal or reference.
     pub fn is_typed(&self) -> bool {
         matches!(self, SigCallArgumentProbe::Typed(_))
+    }
+
+    /// The postponed lambda's explicit value-parameter types (with unannotated parameters as
+    /// `Ty::Error`), or `None` when the lambda uses an implicit `it` parameter or this probe is
+    /// not a postponed lambda.
+    pub fn postponed_lambda_parameter_types(&self) -> Option<Vec<crate::types::Ty>> {
+        let Self::PostponedLambda {
+            parameter_types,
+            implicit_it,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        (!*implicit_it).then(|| {
+            parameter_types
+                .iter()
+                .map(|ty| ty.map_or(crate::types::Ty::Error, ResolvedTy::get))
+                .collect()
+        })
+    }
+
+    /// A callable reference has a natural type, so a call whose candidates disagree on its
+    /// function type leaves it unshaped and selection picks the overload accepting it, and the
+    /// arguments beside it (`flatMapTo(LinkedHashSet(), Bar::list)`) stay as typed as the call left
+    /// them. A lambda has no natural type and still needs a shape: `failure` reports its call.
+    pub fn unshaped<E>(
+        arguments: &[Self],
+        failure: impl FnOnce() -> E,
+    ) -> Result<Box<[SigCallArgumentExpectation]>, E> {
+        let lambda = |argument: &Self| matches!(argument, Self::PostponedLambda { .. });
+        match arguments.iter().any(lambda) {
+            true => Err(failure()),
+            false => Ok(SigCallArgumentExpectation::empty(arguments.len())),
+        }
+    }
+}
+
+/// Contextual shape and execution framing supplied to a postponed or nested call argument.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SigCallArgumentExpectation {
+    pub ty: Option<ResolvedTy>,
+    /// Whether the selected parameter executes the argument eagerly in the caller's frame
+    /// (an `inline` callable parameter that is neither `crossinline` nor `noinline`).
+    pub inline_eager: bool,
+}
+
+impl SigCallArgumentExpectation {
+    pub const fn new(ty: Option<ResolvedTy>, inline_eager: bool) -> Self {
+        Self { ty, inline_eager }
+    }
+
+    pub const fn deferred(ty: Option<ResolvedTy>) -> Self {
+        Self {
+            ty,
+            inline_eager: false,
+        }
+    }
+
+    pub const fn inlined(ty: Option<ResolvedTy>) -> Self {
+        Self {
+            ty,
+            inline_eager: true,
+        }
+    }
+
+    pub fn empty(len: usize) -> Box<[Self]> {
+        vec![Self::default(); len].into_boxed_slice()
     }
 }

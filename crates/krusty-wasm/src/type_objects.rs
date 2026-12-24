@@ -16,7 +16,7 @@
 
 use krusty::backend::class_names::{member_class_names, ReflectionNames};
 use krusty::fx_hash::HashMap;
-use krusty::types::TypeName;
+use krusty::types::{type_parameter_source_name, TyParamName, TypeName};
 
 use super::encode::{BlockType, Code, CompositeType, Function, HeapType, Module, SubType, ValType};
 use super::objects::{immutable, ObjectRoot};
@@ -34,14 +34,15 @@ pub(super) struct TypeDescription {
     pub(super) nullable: bool,
 }
 
-/// The classifier a [`TypeDescription`] names, by identity. Only classifiers with a Kotlin
-/// qualified name are described, so each names exactly one classifier of the program.
+/// The classifier a [`TypeDescription`] names, by declaration identity.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Classifier {
     /// A declared classifier other than a `FunctionN`.
     Declared(TypeName),
     /// The `FunctionN` of this arity, whether the type is spelled `(A) -> B` or `Function1<A, B>`.
     Function(u8),
+    /// A declaration-scoped type parameter, distinct from same-named parameters of other owners.
+    Parameter(TyParamName),
 }
 
 impl Classifier {
@@ -50,6 +51,9 @@ impl Classifier {
         match self {
             Self::Declared(name) => name.kotlin_qualified_name(),
             Self::Function(arity) => format!("kotlin.Function{arity}"),
+            Self::Parameter(parameter) => {
+                type_parameter_source_name(parameter.as_str()).to_string()
+            }
         }
     }
 }

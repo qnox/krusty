@@ -203,7 +203,10 @@ impl Scope {
         match declaration {
             EmittedDeclaration::Function(function) => {
                 let (root, public) = enclosing(ir, Some(IrEnclosure::Function(function)));
-                Self::ordered(ir.fn_source_order.get(&root.unwrap_or(function)), public)
+                Self::ordered(
+                    ir.facts(root.unwrap_or(function)).source_order.as_ref(),
+                    public,
+                )
             }
             EmittedDeclaration::Static(index) => Self {
                 order: ir.statics[index].source_order,
@@ -217,6 +220,22 @@ impl Scope {
                 class,
                 Some(ir.classes[class as usize].secondary_ctors[ordinal].source_order),
             ),
+            EmittedDeclaration::LocalDelegateAccessor { plan, setter } => {
+                let plan = &ir.local_delegate_plans[plan];
+                let accessor = if setter {
+                    plan.setter
+                        .as_ref()
+                        .expect("local delegate setter accessor")
+                } else {
+                    &plan.getter
+                };
+                Self {
+                    order: accessor.source_order,
+                    public: plan
+                        .inline_declaration
+                        .is_some_and(|inline| !inline.visibility.is_private()),
+                }
+            }
         }
     }
 
@@ -225,7 +244,7 @@ impl Scope {
     fn of_class_code(ir: &IrFile, class: krusty::ir::ClassId, own: Option<u32>) -> Self {
         let (root, public) = enclosing(ir, ir.classes[class as usize].enclosure);
         match root {
-            Some(root) => Self::ordered(ir.fn_source_order.get(&root), public),
+            Some(root) => Self::ordered(ir.facts(root).source_order.as_ref(), public),
             None => Self::ordered(own.as_ref(), public),
         }
     }
@@ -327,6 +346,7 @@ fn annotation_implementation(
         type_params: Vec::new(),
         captured_type_params: Vec::new(),
         supertypes: Vec::new(),
+        interfaces_before_superclass: 0,
         properties: Vec::new(),
         fields: members
             .iter()
@@ -369,6 +389,7 @@ fn annotation_implementation(
         is_sealed: false,
         sealed_subclasses: Default::default(),
         is_abstract: false,
+        has_unimplemented_abstract_members: false,
         is_open: false,
         superclass: type_name("kotlin/Any"),
         super_arg_prelude: Vec::new(),
@@ -429,6 +450,7 @@ mod tests {
                 members: vec![("value".into(), Ty::String)],
                 defaults: vec![None],
                 scopes: vec![None],
+                external: true,
             },
         );
 

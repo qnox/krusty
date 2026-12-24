@@ -20,7 +20,7 @@ impl Checker<'_> {
         let actual =
             self.recorded_expression_type_for_expected(scope, expression, returned, expected);
         self.narrow_platform_value(expected, expression, PlatformNarrowing::Declaration);
-        self.expect_assignable(expected, actual, self.span(expression), "return");
+        self.expect_lambda_value(lambda, expression, expected, actual);
         if returned == Ty::Error {
             Ty::Error
         } else {

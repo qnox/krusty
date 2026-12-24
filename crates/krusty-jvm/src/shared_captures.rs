@@ -21,6 +21,13 @@ type CellAccess = (ExprId, ExprId, Ty);
 
 const OBJECT_REF: &str = "kotlin/jvm/internal/Ref$ObjectRef";
 
+/// Whether `name` is the generic object cell. kotlinc builds the `Ref` classes itself, so the
+/// cell's shape (one invariant type parameter, no enclosing class, final) is the backend's own
+/// knowledge and no classpath has to carry the class.
+pub(super) fn is_object_cell(name: TypeName) -> bool {
+    name.matches(OBJECT_REF)
+}
+
 /// The JVM holder class and its `element` field descriptor for one captured element type.
 pub(crate) fn holder_class(elem: &Ty) -> (&'static str, &'static str) {
     if elem.is_nullable() {
@@ -76,31 +83,33 @@ pub(super) fn holder_ty(elem: &Ty) -> Ty {
 /// Replace only backend declaration slots. The marker map remains logical so metadata, diagnostics,
 /// and non-JVM backends never observe `Ref$*Ref` as the captured source value's type.
 pub(super) fn lower_class_capture_slots(ir: &mut IrFile) {
-    // Each cell is a field and the constructor-prefix parameter that fills it. A local class can
-    // keep a capture in its parameter alone, so the two positions can differ.
-    let mut physical = HashMap::<ClassId, Vec<(usize, usize, Ty)>>::default();
-    for &(class, field) in ir.shared_class_capture_fields.keys() {
-        let declaration = &ir.classes[class as usize];
-        let parameter = declaration
-            .ctor_args
-            .iter()
-            .position(|argument| argument.field_index == Some(field))
-            .expect("a shared capture field is filled by a constructor-prefix parameter");
-        let field = field as usize;
-        let element = declaration.fields[field].ty;
-        physical
-            .entry(class)
-            .or_default()
-            .push((field, parameter, holder_ty(&element)));
+    // Each cell is an optional field and the constructor-prefix parameter that fills or carries it.
+    // A local class can keep a capture in its parameter alone, so `field` may be `None`.
+    let mut physical = HashMap::<ClassId, Vec<(Option<usize>, usize, Ty)>>::default();
+    for (class_index, declaration) in ir.classes.iter().enumerate() {
+        let class = class_index as ClassId;
+        for (parameter, argument) in declaration.ctor_args.iter().enumerate() {
+            let shared_element = ir
+                .constructor_shared_cell_element(class, parameter)
+                .map(|element| (argument.field_index.map(|field| field as usize), element));
+            if let Some((field, element)) = shared_element {
+                physical
+                    .entry(class)
+                    .or_default()
+                    .push((field, parameter, holder_ty(&element)));
+            }
+        }
     }
     for slots in physical.values_mut() {
-        slots.sort_unstable_by_key(|(field, _, _)| *field);
+        slots.sort_unstable_by_key(|&(field, parameter, _)| (field, parameter));
     }
 
     for (&class, slots) in &physical {
         let declaration = &mut ir.classes[class as usize];
         for &(field, parameter, holder) in slots {
-            declaration.fields[field].ty = holder;
+            if let Some(field) = field {
+                declaration.fields[field].ty = holder;
+            }
             let argument = &mut declaration.ctor_args[parameter];
             argument.ty = holder;
             argument.check = None;
@@ -1065,6 +1074,57 @@ mod tests {
                 op: IrTypeOp::ImplicitCoercion,
                 arg,
                 type_operand, .. } if *arg == written && *type_operand == erased
+        ));
+    }
+
+    #[test]
+    fn fieldless_shared_cell_prefix_parameter_uses_holder_type() {
+        let mut ir = IrFile::default();
+        let name = krusty::types::type_name("sample/Anonymous");
+        let mut class = krusty::ir::IrClass::synthetic(name);
+        class.constructor_prefix_count = 1;
+        class.ctor_args.push(krusty::ir::IrCtorArg {
+            name: None,
+            context_kind: krusty::types::ContextParameterKind::None,
+            ty: Ty::Int,
+            declared_ty: None,
+            is_field: false,
+            field_index: None,
+            has_default: false,
+            is_vararg: false,
+            type_param: None,
+            check: None,
+            anonymous_super_forward: None,
+            capture: Some(krusty::ir::IrConstructorCapture {
+                source_name: "count".into(),
+                receiver: None,
+                crossinline_parameter: None,
+                inlined: false,
+                shared_cell: true,
+            }),
+            provenance: krusty::ir::IrCtorParameterProvenance::Capture,
+            capture_identity: None,
+        });
+        let class_id = ir.add_class(class);
+        let site = ir.add_expr(IrExpr::New {
+            internal: name,
+            args: vec![0],
+            ctor_params: Some(vec![Ty::Int]),
+            declared_params: None,
+            ctor_desc: None,
+            external_target: None,
+            defaults: Box::new([]),
+            default_prefix_count: 0,
+        });
+
+        lower_class_capture_slots(&mut ir);
+
+        let expected = Ty::obj("kotlin/jvm/internal/Ref$IntRef");
+        assert!(ir.classes[class_id as usize].fields.is_empty());
+        assert_eq!(ir.classes[class_id as usize].ctor_args[0].ty, expected);
+        assert!(matches!(
+            ir.expr(site),
+            IrExpr::New { ctor_params: Some(params), .. } if params.as_slice() == [expected]
         ));
     }
 }

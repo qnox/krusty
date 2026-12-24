@@ -239,6 +239,85 @@ fn equality_bound_refines_parameter_and_equal_stable_operand_in_checked_fir() {
     ));
 }
 
+/// The checked FIR of `read` in a data class program under `StrictEquals`, with the generated
+/// `equals` bound to its class from the release that has strict equality for structural classes.
+fn generated_bound_read(release: crate::kotlin_version::KotlinVersion) -> Option<Ty> {
+    generated_bound_read_of(
+        release,
+        "data class Point(val x: Int)\n\
+         fun read(a: Any): Int {\n\
+             if (Point(1) != a) return 0\n\
+             return a.x\n\
+         }\n",
+        Ty::Int,
+    )
+}
+
+/// The type the property read of `read` in `declarations` (under `StrictEquals`) has as its
+/// receiver, where the read itself has type `read_type`.
+fn generated_bound_read_of(
+    release: crate::kotlin_version::KotlinVersion,
+    declarations: &str,
+    read_type: Ty,
+) -> Option<Ty> {
+    let features = crate::features::LangFeatures::for_release(
+        release,
+        crate::language_version::LanguageVersion::V2_5,
+        crate::language_version::LanguageVersion::V2_5,
+    );
+    let source = format!("// LANGUAGE: +StrictEquals\n{declarations}");
+    let (body, _) = super::test_support::try_checked_function_body_rewriting(
+        &source,
+        "read",
+        jvm_semantics(),
+        &features,
+        |_, _| {},
+    )
+    .ok()?;
+    (0..body.expression_count()).find_map(|raw| {
+        let expression = body.expr(FirExprId::from_raw(raw as u32))?;
+        let FirExprKind::PropertyRead {
+            dispatch_receiver: Some(receiver),
+            ..
+        } = &expression.kind
+        else {
+            return None;
+        };
+        (expression.ty.get() == read_type).then(|| body.expr(receiver.value).map(|r| r.ty.get()))?
+    })
+}
+
+#[test]
+fn a_generated_equals_bound_narrows_the_other_operand_from_the_release_that_binds_it() {
+    use crate::kotlin_version::KotlinVersion;
+    assert_eq!(
+        generated_bound_read(KotlinVersion::V2_5_0),
+        Some(Ty::obj("Point")),
+    );
+}
+
+#[test]
+fn a_generic_generated_equals_bound_reads_as_the_class_with_star_projected_arguments() {
+    use crate::kotlin_version::KotlinVersion;
+    // kotlinc 2.5 reads the argument-less bound of `Box<T>`'s generated `equals` as `Box<*>`, so
+    // the property of the type parameter's type reads as its upper bound, `Any?`.
+    assert_eq!(
+        generated_bound_read_of(
+            KotlinVersion::V2_5_0,
+            "data class Box<T>(val t: T)\n\
+             fun read(a: Any): Any? {\n\
+                 if (Box(1) != a) return null\n\
+                 return a.t\n\
+             }\n",
+            Ty::nullable(Ty::obj("kotlin/Any")),
+        ),
+        Some(Ty::obj_args(
+            "Box",
+            &[Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")))]
+        )),
+    );
+}
+
 #[test]
 fn stable_top_level_val_flow_intersection_publishes_primitive_read() {
     let (body, _) = checked_function_body_with_platform(
@@ -891,4 +970,75 @@ fn conditional_numeric_lub_is_not_arithmetic_promotion() {
         })
         .expect("assertEquals must remain an applicable checked call");
     assert_eq!(call.substitutions[0].value.get(), number_and_comparable());
+}
+
+#[test]
+fn when_subject_variable_keeps_captured_nullability_and_accepts_narrowed_subject() {
+    let source = r#"
+sealed interface Value<T> {
+    val unwrappedValue: T
+}
+
+fun Value<*>.asString(): String =
+    when (val value = unwrappedValue) {
+        is Value<*> -> value.asString()
+        else -> value.toString()
+    }
+
+fun inspectNarrowed(s: String): String =
+    when (val x: CharSequence? = s) {
+        is String -> x
+        else -> x.toString()
+    }
+"#;
+    let (as_string_body, _) =
+        checked_function_body_with_platform(source, "asString", jvm_stdlib_semantics());
+    let as_string_when = (0..as_string_body.expression_count())
+        .filter_map(|raw| as_string_body.expr(FirExprId::from_raw(raw as u32)))
+        .find_map(|expr| match &expr.kind {
+            FirExprKind::When {
+                subject,
+                subject_variable,
+                ..
+            } => Some((*subject, *subject_variable)),
+            _ => None,
+        })
+        .expect("checked when in asString");
+    let subject_id = as_string_when.0.expect("when subject");
+    assert!(as_string_when.1.is_some(), "expected when subject variable");
+    assert_eq!(
+        as_string_body
+            .expr(subject_id)
+            .expect("subject expr")
+            .ty
+            .get(),
+        Ty::nullable(Ty::obj("kotlin/Any"))
+    );
+
+    let (narrowed_body, _) =
+        checked_function_body_with_platform(source, "inspectNarrowed", jvm_stdlib_semantics());
+    let narrowed_when = (0..narrowed_body.expression_count())
+        .filter_map(|raw| narrowed_body.expr(FirExprId::from_raw(raw as u32)))
+        .find_map(|expr| match &expr.kind {
+            FirExprKind::When {
+                subject,
+                subject_variable,
+                ..
+            } => Some((*subject, *subject_variable)),
+            _ => None,
+        })
+        .expect("checked when in inspectNarrowed");
+    let narrowed_subject = narrowed_when.0.expect("narrowed when subject");
+    assert!(
+        narrowed_when.1.is_some(),
+        "expected narrowed when subject variable"
+    );
+    assert_eq!(
+        narrowed_body
+            .expr(narrowed_subject)
+            .expect("narrowed subject expr")
+            .ty
+            .get(),
+        Ty::obj("kotlin/CharSequence")
+    );
 }

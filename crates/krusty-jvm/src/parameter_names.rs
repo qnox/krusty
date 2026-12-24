@@ -159,6 +159,38 @@ pub(super) fn value_class_equals_operand(ordinal: u8) -> &'static str {
     }
 }
 
+/// The realized SAM-converted lambda class and target for `function` when its SAM method takes an
+/// extension receiver.
+fn sam_extension_lambda(
+    ir: &IrFile,
+    function: u32,
+) -> Option<(&krusty::ir::IrLambdaClass, &krusty::ir::IrSamTarget)> {
+    ir.classes.iter().find_map(|class| {
+        let lambda = class.lambda.as_ref()?;
+        (lambda.invoke == function)
+            .then_some((lambda, lambda.sam.as_deref()?))
+            .filter(|(_, target)| target.has_receiver)
+    })
+}
+
+/// kotlinc's spelling of a SAM interface method's extension receiver: `$this$<method>`, with any
+/// value-class mangle suffix escaped when rendering the written local-variable table and stripped
+/// when quoting the declared method name (`sam_names::rename` mangles `target.method` in place).
+fn sam_extension_receiver_spelling(
+    ir: &IrFile,
+    function: u32,
+    target: &krusty::ir::IrSamTarget,
+    spelling: ReceiverSpelling,
+) -> String {
+    let method = match (spelling, ir.value_class_mangle_suffixes.get(&function)) {
+        (ReceiverSpelling::Declared, Some(suffix)) => {
+            target.method.strip_suffix(suffix).unwrap_or(&target.method)
+        }
+        _ => &target.method,
+    };
+    format!("$this${}", super::debug_local_names::escaped(method))
+}
+
 /// Local-variable spellings for one complete physical parameter identity list. An entry may be
 /// unnamed; that absence is preserved for class-file surfaces that support `name_index = 0` and
 /// omitted LVT rows.
@@ -168,19 +200,34 @@ pub(super) fn function_locals(
     types: &[krusty::types::Ty],
 ) -> Option<Vec<Option<String>>> {
     let identities = ir.function_parameter_identities(function)?;
-    let anonymous = if anonymous_context_locals(ir, function) {
-        let semantic_types = function_semantic_parameter_types(ir, function, identities, types);
-        disambiguated_anonymous_context_labels(identities, &semantic_types)
-    } else {
-        vec![None; identities.len()]
-    };
+    let anonymous = anonymous_context_local_names(ir, function, types)
+        .unwrap_or_else(|| vec![None; identities.len()]);
+    let sam_extension = sam_extension_lambda(ir, function).map(|(_, target)| target);
     Some(
         identities
             .iter()
             .zip(anonymous)
-            .map(|(identity, anonymous)| {
+            .enumerate()
+            .map(|(index, (identity, anonymous))| {
                 anonymous.or_else(|| {
-                    function_local_variable(ir, function, identity, ReceiverSpelling::Written)
+                    sam_extension
+                        .filter(|target| index == target.context_count as usize)
+                        .map(|target| {
+                            sam_extension_receiver_spelling(
+                                ir,
+                                function,
+                                target,
+                                ReceiverSpelling::Written,
+                            )
+                        })
+                        .or_else(|| {
+                            function_local_variable(
+                                ir,
+                                function,
+                                identity,
+                                ReceiverSpelling::Written,
+                            )
+                        })
                 })
             })
             .collect(),
@@ -239,14 +286,36 @@ pub(super) fn property_annotation_marker_locals(
     )
 }
 
-/// kotlinc names an anonymous context parameter by its generated label in the IR itself, so the
-/// label is also its local-variable name. A lambda literal's own context-function parameter
-/// stays unnamed in the method's `LocalVariableTable` at every version: the label is only the
-/// null-check message.
-fn anonymous_context_locals(ir: &IrFile, function: u32) -> bool {
-    ir.lambda_origins
-        .get(&function)
-        .is_none_or(|origin| origin.form != IrLambdaForm::Literal)
+/// Context parameter labels are declaration-derived and shared by emitted and inlined methods.
+pub(super) fn anonymous_context_local_names(
+    ir: &IrFile,
+    function: u32,
+    types: &[krusty::types::Ty],
+) -> Option<Vec<Option<String>>> {
+    if ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::LambdaContextParametersOmittedFromLocals)
+        && ir
+            .lambda_origins
+            .get(&function)
+            .is_some_and(|origin| origin.form == IrLambdaForm::Literal)
+    {
+        return None;
+    }
+    let identities = ir.function_parameter_identities(function)?;
+    if !identities.iter().any(|identity| {
+        matches!(
+            identity.role,
+            IrParameterRole::AnonymousContextParameter { .. }
+        )
+    }) {
+        return None;
+    }
+    let semantic_types = function_semantic_parameter_types(ir, function, identities, types);
+    Some(disambiguated_anonymous_context_labels(
+        identities,
+        &semantic_types,
+    ))
 }
 
 /// kotlinc's spelling of the extension receiver of a value class's interface entry. The entry is a
@@ -353,8 +422,9 @@ fn function_local_variable(
 }
 
 fn extension_source_name(ir: &IrFile, function: u32) -> &str {
-    ir.fn_source_names
-        .get(&function)
+    ir.facts(function)
+        .source_name
+        .as_ref()
         .expect("an extension receiver retains its declaration source name")
 }
 
@@ -435,7 +505,7 @@ fn function_semantic_parameter_types(
     identities: &[IrParameterIdentity],
     physical_types: &[krusty::types::Ty],
 ) -> Vec<krusty::types::Ty> {
-    let declared = ir
+    let before_lowering = ir
         .vc_declared_sigs
         .get(&function)
         .map(|(_, params, _)| params.as_slice())
@@ -443,24 +513,37 @@ fn function_semantic_parameter_types(
             ir.suspend_declared_sigs
                 .get(&function)
                 .map(|(params, _)| params.as_slice())
-        })
-        .or_else(|| {
-            ir.signatures
-                .get(&function)
-                .map(|signature| signature.params.as_slice())
-        })
+        });
+    let source = ir
+        .signatures
+        .get(&function)
+        .map(|signature| signature.params.as_slice())
         .or_else(|| {
             ir.member_semantic_sigs
                 .get(&function)
                 .map(|(params, _)| params.as_slice())
         });
+    // A lifted callable's saved pre-lowering signature includes its leading captures. The
+    // context ordinal is relative to the declaration's own inputs, as in a source signature.
+    let capture_prefix = identities
+        .iter()
+        .take_while(|identity| {
+            matches!(
+                identity.role,
+                IrParameterRole::CapturedValue { .. } | IrParameterRole::CapturedReceiver { .. }
+            )
+        })
+        .count();
+    let declared = before_lowering
+        .map(|params| (params, capture_prefix))
+        .or_else(|| source.map(|params| (params, 0)));
     identities
         .iter()
         .enumerate()
         .map(|(index, identity)| match identity.role {
             IrParameterRole::AnonymousContextParameter { ordinal } => match declared {
-                Some(params) => *params
-                    .get(ordinal as usize)
+                Some((params, prefix)) => *params
+                    .get(prefix + ordinal as usize)
                     .expect("an anonymous context parameter retains its declared semantic type"),
                 // These maps are installed only when a representation pass changes a declaration
                 // parameter. Without one, the function's physical list is still the checked common-
@@ -633,13 +716,34 @@ pub(super) fn function_method_parameters(
     let identities = ir.function_parameter_identities(function)?;
     let semantic_types = function_semantic_parameter_types(ir, function, identities, types);
     let anonymous = disambiguated_anonymous_context_labels(identities, &semantic_types);
+    let sam_reference_extension = sam_extension_lambda(ir, function)
+        .filter(|(lambda, _)| lambda.sam_reference)
+        .map(|(_, target)| target);
     Some(
         identities
             .iter()
             .enumerate()
             .map(|(index, identity)| {
                 anonymous[index].clone().or_else(|| {
-                    function_local_variable(ir, function, identity, ReceiverSpelling::Declared)
+                    if let Some(target) = sam_reference_extension
+                        .filter(|target| index == target.context_count as usize)
+                    {
+                        return Some(sam_extension_receiver_spelling(
+                            ir,
+                            function,
+                            target,
+                            ReceiverSpelling::Declared,
+                        ));
+                    }
+                    match identity.role {
+                        IrParameterRole::UnusedValue => metadata(identity).map(str::to_owned),
+                        _ => function_local_variable(
+                            ir,
+                            function,
+                            identity,
+                            ReceiverSpelling::Declared,
+                        ),
+                    }
                 })
             })
             .collect(),
@@ -658,29 +762,50 @@ pub(super) fn function_assertions(
     // `-impl`) with a copy whose extension receiver is an ordinary parameter, named as the
     // receiver's local variable. Its guard then quotes that name rather than `<this>`. A lambda's
     // implementation takes its receiver as such a parameter too (`$this$<label>`).
+    let mangled = ir
+        .vc_declared_sigs
+        .get(&function)
+        .zip(ir.functions.get(function as usize))
+        .is_some_and(|((declared, ..), physical)| *declared != physical.name);
+    let sam_mangled_extension = sam_extension_lambda(ir, function)
+        .filter(|(lambda, _)| {
+            lambda.sam_reference && ir.value_class_mangle_suffixes.contains_key(&function)
+        })
+        .map(|(_, target)| target);
     let replaced = ir.lambda_own_params_from.contains_key(&function)
         || is_lambda_class_invoke(ir, function)
-        || ir
-            .vc_declared_sigs
-            .get(&function)
-            .zip(ir.functions.get(function as usize))
-            .is_some_and(|((declared, ..), physical)| *declared != physical.name);
+        || mangled;
     Some(
         identities
             .iter()
             .enumerate()
             .map(|(index, identity)| {
-                anonymous[index].clone().or_else(|| match identity.role {
-                    IrParameterRole::ExtensionReceiver if replaced => {
-                        function_local_variable(ir, function, identity, ReceiverSpelling::Declared)
+                anonymous[index].clone().or_else(|| {
+                    if let Some(target) = sam_mangled_extension
+                        .filter(|target| index == target.context_count as usize)
+                    {
+                        return Some(sam_extension_receiver_spelling(
+                            ir,
+                            function,
+                            target,
+                            ReceiverSpelling::Declared,
+                        ));
                     }
-                    // A lambda's guard quotes its receiver's local name, `$this$<label>`.
-                    IrParameterRole::ExtensionReceiver => ir
-                        .lambda_origins
-                        .get(&function)
-                        .map(lambda_receiver)
-                        .or_else(|| assertion(identity)),
-                    _ => assertion(identity),
+                    match identity.role {
+                        IrParameterRole::ExtensionReceiver if replaced => function_local_variable(
+                            ir,
+                            function,
+                            identity,
+                            ReceiverSpelling::Declared,
+                        ),
+                        // A lambda's guard quotes its receiver's local name, `$this$<label>`.
+                        IrParameterRole::ExtensionReceiver => ir
+                            .lambda_origins
+                            .get(&function)
+                            .map(lambda_receiver)
+                            .or_else(|| assertion(identity)),
+                        _ => assertion(identity),
+                    }
                 })
             })
             .collect(),
@@ -1019,7 +1144,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lambda_literal_quotes_its_context_parameter_without_a_local_row() {
+    fn a_lambda_literal_quotes_its_context_parameter_and_names_its_local_from_2_5() {
         let receiver = krusty::types::Ty::obj("Receiver");
         let mut ir = IrFile::default();
         let function = ir.add_fun(IrFunction {
@@ -1031,10 +1156,9 @@ mod tests {
             dispatch_receiver: None,
             param_checks: vec![None],
         });
-        ir.fn_params.insert(
-            function,
-            FnParamInfo::identities(vec![IrParameterIdentity::anonymous_context_parameter(0)]),
-        );
+        ir.facts_mut(function).params = Some(FnParamInfo::identities(vec![
+            IrParameterIdentity::anonymous_context_parameter(0),
+        ]));
         ir.lambda_origins.insert(
             function,
             krusty::ir::IrLambdaOrigin {
@@ -1049,17 +1173,26 @@ mod tests {
                 label: None,
                 form: IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );
-        assert_eq!(
-            function_locals(&ir, function, &[receiver]),
-            Some(vec![None])
-        );
-        assert_eq!(
-            function_assertions(&ir, function, &[receiver]),
-            Some(vec![Some("$context-Receiver".to_string())])
-        );
+        use krusty::kotlin_version::{KotlinVersion, ReferenceProfile};
+        let label = Some("$context-Receiver".to_string());
+        for (release, local) in [
+            (KotlinVersion::V2_4_21, None),
+            (KotlinVersion::V2_5_0, label.clone()),
+        ] {
+            ir.reference = ReferenceProfile::of_release(release);
+            assert_eq!(
+                function_locals(&ir, function, &[receiver]),
+                Some(vec![local])
+            );
+            assert_eq!(
+                function_assertions(&ir, function, &[receiver]),
+                Some(vec![label.clone()])
+            );
+        }
 
         let mut declared = IrFile::default();
         let declared_function = declared.add_fun(IrFunction {
@@ -1071,10 +1204,9 @@ mod tests {
             dispatch_receiver: None,
             param_checks: vec![None],
         });
-        declared.fn_params.insert(
-            declared_function,
-            FnParamInfo::identities(vec![IrParameterIdentity::anonymous_context_parameter(0)]),
-        );
+        declared.facts_mut(declared_function).params = Some(FnParamInfo::identities(vec![
+            IrParameterIdentity::anonymous_context_parameter(0),
+        ]));
         let declared_local = Some("$context-Receiver".to_string());
         assert_eq!(
             function_locals(&declared, declared_function, &[receiver]),
@@ -1146,10 +1278,9 @@ mod tests {
             dispatch_receiver: None,
             param_checks: vec![None],
         });
-        ir.fn_params.insert(
-            function,
-            FnParamInfo::identities(vec![IrParameterIdentity::extension_receiver()]),
-        );
+        ir.facts_mut(function).params = Some(FnParamInfo::identities(vec![
+            IrParameterIdentity::extension_receiver(),
+        ]));
         ir.lambda_own_params_from.insert(function, 0);
         let origin = |label: Option<&str>| krusty::ir::IrLambdaOrigin {
             identity: 0,
@@ -1163,6 +1294,7 @@ mod tests {
             label: label.map(str::to_owned),
             form: krusty::ir::IrLambdaForm::Literal,
             explicit_suspend: false,
+            restricted_receiver: false,
             class_provenance: None,
         };
 
@@ -1191,10 +1323,9 @@ mod tests {
             dispatch_receiver: None,
             param_checks: vec![None],
         });
-        ir.fn_params.insert(
-            function,
-            FnParamInfo::identities(vec![IrParameterIdentity::extension_receiver()]),
-        );
+        ir.facts_mut(function).params = Some(FnParamInfo::identities(vec![
+            IrParameterIdentity::extension_receiver(),
+        ]));
         ir.lambda_own_params_from.insert(function, 0);
 
         let _ = function_locals(&ir, function, &[krusty::types::Ty::String]);
@@ -1212,11 +1343,10 @@ mod tests {
             dispatch_receiver: None,
             param_checks: vec![None],
         });
-        ir.fn_params.insert(
-            function,
-            FnParamInfo::identities(vec![IrParameterIdentity::extension_receiver()]),
-        );
-        ir.fn_source_names.insert(function, "transform".to_string());
+        ir.facts_mut(function).params = Some(FnParamInfo::identities(vec![
+            IrParameterIdentity::extension_receiver(),
+        ]));
+        ir.facts_mut(function).source_name = Some("transform".to_string());
 
         assert_eq!(
             function_locals(&ir, function, &[krusty::types::Ty::String]),
@@ -1237,10 +1367,9 @@ mod tests {
             dispatch_receiver: None,
             param_checks: vec![None],
         });
-        ir.fn_params.insert(
-            function,
-            FnParamInfo::identities(vec![IrParameterIdentity::extension_receiver()]),
-        );
+        ir.facts_mut(function).params = Some(FnParamInfo::identities(vec![
+            IrParameterIdentity::extension_receiver(),
+        ]));
 
         let _ = function_locals(&ir, function, &[krusty::types::Ty::String]);
     }
@@ -1257,13 +1386,10 @@ mod tests {
             dispatch_receiver: None,
             param_checks: vec![None::<IrParameterCheck>; 2],
         });
-        ir.fn_params.insert(
-            function,
-            FnParamInfo::identities(vec![
-                IrParameterIdentity::anonymous_context_parameter(0),
-                IrParameterIdentity::source("value"),
-            ]),
-        );
+        ir.facts_mut(function).params = Some(FnParamInfo::identities(vec![
+            IrParameterIdentity::anonymous_context_parameter(0),
+            IrParameterIdentity::source("value"),
+        ]));
         ir.vc_declared_sigs.insert(
             function,
             (
@@ -1297,6 +1423,45 @@ mod tests {
                 Some("$context-Wrapped".to_string()),
                 Some("value".to_string()),
             ])
+        );
+    }
+
+    #[test]
+    fn lifted_context_labels_skip_captures_in_saved_signatures() {
+        use krusty::types::Ty;
+
+        let mut ir = IrFile::default();
+        let function = ir.add_fun(IrFunction {
+            name: "lifted".into(),
+            params: vec![Ty::String, Ty::Int],
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![None; 2],
+        });
+        let identities = [
+            IrParameterIdentity::captured_receiver(0),
+            IrParameterIdentity::anonymous_context_parameter(0),
+        ];
+        let physical = [Ty::String, Ty::Int];
+        let capture = Ty::obj("demo/Capture");
+        let context = Ty::obj("demo/Context");
+        let declared = vec![capture, context];
+
+        ir.vc_declared_sigs
+            .insert(function, ("lifted".into(), declared.clone(), Ty::Unit));
+        assert_eq!(
+            function_semantic_parameter_types(&ir, function, &identities, &physical),
+            vec![Ty::String, context]
+        );
+
+        ir.vc_declared_sigs.remove(&function);
+        ir.suspend_declared_sigs
+            .insert(function, (declared, Ty::Unit));
+        assert_eq!(
+            function_semantic_parameter_types(&ir, function, &identities, &physical),
+            vec![Ty::String, context]
         );
     }
 
@@ -1369,6 +1534,259 @@ mod tests {
             )],
             &[],
             "inspect",
+        );
+    }
+
+    fn sam_extension_ir(
+        context_count: u32,
+        sam_reference: bool,
+        receiver_label: Option<&str>,
+        mangle_suffix: Option<&str>,
+    ) -> (IrFile, u32, Vec<krusty::types::Ty>) {
+        use krusty::ir::{
+            IrClass, IrGeneratedParameterRole, IrInvokeBridge, IrLambdaClass, IrLambdaForm,
+            IrLambdaOrigin, IrSamMethod, IrSamPlacement, IrSamTarget,
+        };
+        use krusty::types::{type_name, Ty};
+
+        let mut params = vec![Ty::Int; context_count as usize];
+        let receiver_ordinal = context_count;
+        params.push(Ty::String);
+        params.push(Ty::String);
+
+        let mut ir = IrFile::default();
+        let function = ir.add_fun(IrFunction {
+            name: "accept".to_string(),
+            params: params.clone(),
+            ret: Ty::String,
+            body: None,
+            is_static: false,
+            dispatch_receiver: Some(type_name("demo/Sam$1")),
+            param_checks: vec![None; params.len()],
+        });
+
+        let mut identities: Vec<_> = (0..context_count)
+            .map(|ordinal| {
+                IrParameterIdentity::generated(
+                    IrGeneratedParameterRole::SamAdapterValue { ordinal },
+                    None,
+                )
+            })
+            .collect();
+        identities.push(if sam_reference {
+            IrParameterIdentity::generated(
+                IrGeneratedParameterRole::SamAdapterValue {
+                    ordinal: receiver_ordinal,
+                },
+                None,
+            )
+        } else {
+            IrParameterIdentity::extension_receiver()
+        });
+        identities.push(if sam_reference {
+            IrParameterIdentity::generated(
+                IrGeneratedParameterRole::SamAdapterValue {
+                    ordinal: receiver_ordinal + 1,
+                },
+                None,
+            )
+        } else {
+            IrParameterIdentity::source("s")
+        });
+        ir.facts_mut(function).params = Some(FnParamInfo::identities(identities));
+        if let Some(suffix) = mangle_suffix {
+            ir.value_class_mangle_suffixes
+                .insert(function, suffix.to_string());
+        }
+
+        let mut class = IrClass::synthetic(type_name("demo/Sam$1"));
+        class.lambda = Some(IrLambdaClass {
+            public_inline: false,
+            public_inline_abi: false,
+            inline_origin: false,
+            requires_reification: false,
+            extension_receiver_label: receiver_label.map(str::to_owned),
+            invoke: function,
+            function_type: Ty::obj("demo/ExtSam"),
+            raw_supertype: false,
+            captures: Vec::new(),
+            shared_capture_holders: Vec::new(),
+            captured_receivers: Vec::new(),
+            lifting_root: None,
+            lifting_scope: None,
+            bridge: IrInvokeBridge::logical(params.clone(), Ty::String),
+            lambda_origin: (!sam_reference).then(|| IrLambdaOrigin {
+                identity: 0,
+                lexical_owner: None,
+                enclosing_name: "sam".into(),
+                binding_name: None,
+                ordinal: 0,
+                implementation_name: "sam".into(),
+                implementation_ordinal: 0,
+                receiver_parameter: Some(receiver_ordinal),
+                label: receiver_label.map(str::to_owned),
+                form: IrLambdaForm::Literal,
+                explicit_suspend: false,
+                restricted_receiver: false,
+                class_provenance: None,
+            }),
+            sam: Some(Box::new(IrSamTarget {
+                classifier: type_name("demo/ExtSam"),
+                method: match mangle_suffix {
+                    Some(suffix) => format!("accept{suffix}"),
+                    None => "accept".to_string(),
+                },
+                method_target: IrSamMethod::FunctionTypeInvoke,
+                parameters: params.clone(),
+                contravariant_parameters: vec![false; params.len()],
+                result: Ty::String,
+                declared_parameters: params.clone(),
+                declared_result: Ty::String,
+                interface_parameters: params.clone(),
+                interface_result: Ty::String,
+                context_count,
+                has_receiver: true,
+                suspend: false,
+                source_suspend: false,
+                requires_object_dispatch: false,
+                class_realization: false,
+                overridden_results: Vec::new(),
+                dispatch_methods: Vec::new(),
+                default_methods: Vec::new(),
+                function_adapter: sam_reference,
+                wraps_function_value: false,
+                nullable: false,
+                kotlin_interface: true,
+                parameter_identities: Vec::new(),
+                type_parameters: Vec::new(),
+                placement: IrSamPlacement::ThisFile,
+            })),
+            sam_reference,
+            function_delegate: None,
+        });
+        ir.add_generated_class(class);
+        (ir, function, params)
+    }
+
+    #[test]
+    fn fused_sam_reference_names_extension_receiver_across_surfaces() {
+        let (ir, function, params) = sam_extension_ir(0, true, None, None);
+        assert_eq!(
+            function_locals(&ir, function, &params),
+            Some(vec![
+                Some("$this$accept".to_string()),
+                Some("p1".to_string())
+            ])
+        );
+        assert_eq!(
+            function_method_parameters(&ir, function, &params),
+            Some(vec![
+                Some("$this$accept".to_string()),
+                Some("p1".to_string())
+            ])
+        );
+        assert_eq!(
+            function_assertions(&ir, function, &params),
+            Some(vec![Some("p0".to_string()), Some("p1".to_string())])
+        );
+
+        let (ctx_ir, ctx_fn, ctx_params) = sam_extension_ir(1, true, None, None);
+        assert_eq!(
+            function_locals(&ctx_ir, ctx_fn, &ctx_params),
+            Some(vec![
+                Some("p0".to_string()),
+                Some("$this$accept".to_string()),
+                Some("p2".to_string()),
+            ])
+        );
+        assert_eq!(
+            function_method_parameters(&ctx_ir, ctx_fn, &ctx_params),
+            Some(vec![
+                Some("p0".to_string()),
+                Some("$this$accept".to_string()),
+                Some("p2".to_string()),
+            ])
+        );
+        assert_eq!(
+            function_assertions(&ctx_ir, ctx_fn, &ctx_params),
+            Some(vec![
+                Some("p0".to_string()),
+                Some("p1".to_string()),
+                Some("p2".to_string()),
+            ])
+        );
+
+        let (vc_ir, vc_fn, vc_params) = sam_extension_ir(0, true, None, Some("-u7TFFeA"));
+        assert_eq!(
+            function_locals(&vc_ir, vc_fn, &vc_params),
+            Some(vec![
+                Some("$this$accept_u2du7TFFeA".to_string()),
+                Some("p1".to_string()),
+            ])
+        );
+        assert_eq!(
+            function_method_parameters(&vc_ir, vc_fn, &vc_params),
+            Some(vec![
+                Some("$this$accept".to_string()),
+                Some("p1".to_string())
+            ])
+        );
+        assert_eq!(
+            function_assertions(&vc_ir, vc_fn, &vc_params),
+            Some(vec![
+                Some("$this$accept".to_string()),
+                Some("p1".to_string())
+            ])
+        );
+    }
+
+    #[test]
+    fn class_mode_sam_lambda_names_extension_receiver_across_surfaces() {
+        let (ir, function, params) = sam_extension_ir(0, false, Some("ExtSam"), None);
+        assert_eq!(
+            function_locals(&ir, function, &params),
+            Some(vec![
+                Some("$this$accept".to_string()),
+                Some("s".to_string())
+            ])
+        );
+        assert_eq!(
+            function_method_parameters(&ir, function, &params),
+            Some(vec![
+                Some("$this$ExtSam".to_string()),
+                Some("s".to_string())
+            ])
+        );
+        assert_eq!(
+            function_assertions(&ir, function, &params),
+            Some(vec![
+                Some("$this$ExtSam".to_string()),
+                Some("s".to_string())
+            ])
+        );
+
+        let (vc_ir, vc_fn, vc_params) =
+            sam_extension_ir(0, false, Some("ExtSam"), Some("-u7TFFeA"));
+        assert_eq!(
+            function_locals(&vc_ir, vc_fn, &vc_params),
+            Some(vec![
+                Some("$this$accept_u2du7TFFeA".to_string()),
+                Some("s".to_string()),
+            ])
+        );
+        assert_eq!(
+            function_method_parameters(&vc_ir, vc_fn, &vc_params),
+            Some(vec![
+                Some("$this$ExtSam".to_string()),
+                Some("s".to_string())
+            ])
+        );
+        assert_eq!(
+            function_assertions(&vc_ir, vc_fn, &vc_params),
+            Some(vec![
+                Some("$this$ExtSam".to_string()),
+                Some("s".to_string())
+            ])
         );
     }
 }

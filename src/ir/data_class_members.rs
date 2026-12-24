@@ -40,7 +40,7 @@ impl IrFile {
         );
         // kotlinc gives a synthesized data-class member a `LocalVariableTable` (its receiver and
         // parameters) but no line, and writes that table with the method.
-        self.fn_debug_locals.insert(function);
+        self.facts_mut(function).debug_locals = true;
     }
 
     pub fn data_class_member(&self, owner: TypeName, role: IrDataClassMemberRole) -> Option<FunId> {

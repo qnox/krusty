@@ -14,7 +14,7 @@ const LSTORE: u8 = 0x37;
 const DSTORE: u8 = 0x39;
 
 /// The sorter's state: the first slot it renumbers and the next slot it hands out.
-pub(super) struct Sorter {
+pub(crate) struct Sorter {
     first_local: u16,
     next_local: u16,
     /// `2 * slot + size - 1` → the new slot plus one (zero while unassigned).
@@ -23,7 +23,7 @@ pub(super) struct Sorter {
 
 impl Sorter {
     /// A sorter that leaves the slots below `first_local` (the parameters' words) where they are.
-    pub(super) fn new(first_local: u16) -> Sorter {
+    pub(crate) fn new(first_local: u16) -> Sorter {
         Sorter {
             first_local,
             next_local: first_local,
@@ -31,50 +31,63 @@ impl Sorter {
         }
     }
 
-    fn remap(&mut self, slot: u16, size: u16) -> u16 {
-        if slot + size <= self.first_local {
-            return slot;
+    pub(crate) fn remap(&mut self, slot: u16, size: u16) -> Option<u16> {
+        if slot.checked_add(size)? <= self.first_local {
+            return Some(slot);
         }
-        let key = (2 * slot + size - 1) as usize;
+        let key = 2 * usize::from(slot) + usize::from(size) - 1;
         if key >= self.remapped.len() {
             self.remapped.resize(key + 1, 0);
         }
         if self.remapped[key] == 0 {
             let local = self.next_local;
-            self.next_local += size;
+            self.next_local = self.next_local.checked_add(size)?;
             self.remapped[key] = local + 1;
         }
-        self.remapped[key] - 1
+        Some(self.remapped[key] - 1)
     }
 
     /// Renumber the local an instruction accesses, if it accesses one.
     pub(super) fn visit(&mut self, insn: &mut Insn) {
-        match insn {
-            Insn::Var { op, slot } => {
-                let size = if matches!(*op, LLOAD | DLOAD | LSTORE | DSTORE) {
-                    2
-                } else {
-                    1
-                };
-                *slot = self.remap(*slot, size);
-            }
-            Insn::Iinc { slot, .. } => *slot = self.remap(*slot, 1),
-            _ => {}
+        if let Some((slot, size)) = instruction_slot(insn) {
+            *slot = self
+                .remap(*slot, size)
+                .expect("inline local fits in the JVM frame");
         }
     }
 
     /// Renumber a local-variable entry's slot.
     pub(super) fn visit_local(&mut self, local: &mut LocalVariable) {
-        let size = if matches!(local.desc.as_str(), "J" | "D") {
-            2
-        } else {
-            1
-        };
-        local.slot = self.remap(local.slot, size);
+        local.slot = self
+            .remap(local.slot, local_width(local))
+            .expect("inline debug local fits in the JVM frame");
     }
 
     /// The method's `max_locals` once every access was visited.
-    pub(super) fn max_locals(&self) -> u16 {
+    pub(crate) fn max_locals(&self) -> u16 {
         self.next_local
+    }
+}
+
+pub(crate) fn instruction_slot(insn: &mut Insn) -> Option<(&mut u16, u16)> {
+    match insn {
+        Insn::Var { op, slot } => Some((
+            slot,
+            if matches!(*op, LLOAD | DLOAD | LSTORE | DSTORE) {
+                2
+            } else {
+                1
+            },
+        )),
+        Insn::Iinc { slot, .. } => Some((slot, 1)),
+        _ => None,
+    }
+}
+
+pub(crate) fn local_width(local: &LocalVariable) -> u16 {
+    if matches!(local.desc.as_str(), "J" | "D") {
+        2
+    } else {
+        1
     }
 }

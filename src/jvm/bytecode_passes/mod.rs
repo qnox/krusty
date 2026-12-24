@@ -32,5 +32,6 @@ pub(crate) mod redundant_checkcasts;
 pub(crate) mod redundant_gotos;
 pub(crate) mod redundant_nops;
 pub(crate) mod redundant_null_checks;
+pub(crate) mod spliced_locals;
 pub(crate) mod stack_peephole;
 pub(crate) mod temporaries;

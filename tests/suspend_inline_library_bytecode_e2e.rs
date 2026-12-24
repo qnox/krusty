@@ -72,3 +72,31 @@ fn library_suspend_inline_calls_match_kotlinc() {
         &[common::coroutines_jar()],
     );
 }
+
+#[test]
+fn erased_suspend_return_does_not_narrow_the_inline_result() {
+    common::assert_classes_identical_to_kotlinc_against_jdk(
+        "Find",
+        r#"interface Item { val code: Int }
+data class Entry(override val code: Int) : Item
+fun findInterface(items: Iterable<Item>, code: Int): Item? = items.find { it.code == code }
+fun findClass(items: Iterable<Entry>, code: Int): Entry? = items.find { it.code == code }
+suspend fun findSuspendedInterface(items: Iterable<Item>, code: Int): Item? = items.find { it.code == code }
+suspend fun findSuspendedClass(items: Iterable<Entry>, code: Int): Entry? = items.find { it.code == code }
+suspend fun findAfterCall(source: suspend () -> List<Entry>, code: Int): Entry? = source().find { it.code == code }
+suspend fun checkedCastAfterCall(source: suspend () -> Any?): Entry? = source() as Entry?
+suspend fun checkedCastAfterResume(source: suspend () -> Any?, value: Any?): Entry? {
+    source()
+    return value as Entry?
+}
+"#,
+        &[
+            "FindKt",
+            "FindKt$findAfterCall$1",
+            "FindKt$checkedCastAfterResume$1",
+            "Item",
+            "Entry",
+        ],
+        &[],
+    );
+}

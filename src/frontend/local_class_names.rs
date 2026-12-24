@@ -23,7 +23,7 @@
 //! - Temporaries (`for` iterators, destructuring containers, a local delegate's storage) contribute
 //!   nothing.
 
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 
 use crate::ast::{
     AnonymousEnclosingFunction, ClassDecl, ClassInit, CtorDelegation, Decl, DeclId, Expr, ExprId,
@@ -75,8 +75,8 @@ pub(crate) struct SettledGeneratedClassNames {
     /// with the file's declarations under the naming walk's names; these replace them when the
     /// classes are realized. Empty when the naming walk's names are final.
     pub classes: HashMap<DeclId, LocalClassNameProvenance>,
-    /// Each `KCallable.name` read of a reference that binds no value, by the name it reads.
-    pub name_reads: HashMap<ExprId, Box<str>>,
+    /// Each `KCallable.name` read kotlinc replaces by the name it reads.
+    pub name_reads: HashMap<ExprId, ReferenceNameRead>,
 }
 
 impl SettledGeneratedClassNames {
@@ -121,19 +121,29 @@ pub(crate) struct ResolvedNamingFacts {
     pub converted: crate::fx_hash::HashSet<ExprId>,
     /// The calls that selected the contract intrinsic `kotlin.contracts.contract`.
     pub contract_descriptions: crate::fx_hash::HashSet<ExprId>,
-    /// The `KCallable.name` reads kotlinc replaces by the name they read.
-    pub name_reads: ReferenceNameReads,
+    /// Each `KCallable.name` read that replaces its reference receiver without creating a class.
+    pub name_reads: HashMap<ExprId, (ExprId, ReferenceNameRead)>,
+    /// Whether the checked fragment released other declarations' syntax. Such a file still walks
+    /// its retained declarations when conversions or contracts renumber them, skipping compacted
+    /// siblings whose bodies were dropped.
+    pub released_syntax: bool,
 }
 
-/// The `KCallable.name` reads kotlinc replaces by the name they read.
-#[derive(Default)]
-pub(crate) struct ReferenceNameReads {
-    /// Each read, with the reference it reads the name of and that name. The reference is never
-    /// created, so it takes no position.
-    pub reads: HashMap<ExprId, (ExprId, Box<str>)>,
-    /// Whether the checked fragment released other declarations' syntax. Such a file cannot be
-    /// walked again, so its reads are folded without renumbering the classes around them.
-    pub released_syntax: bool,
+/// What replaces a `KCallable.name` read of a reference literal: the selected declaration's name,
+/// after the value the reference binds, which kotlinc still evaluates for its effects.
+#[derive(Clone, Debug)]
+pub(crate) struct ReferenceNameRead {
+    pub name: Box<str>,
+    pub receiver: Option<NameReadReceiver>,
+}
+
+/// The value a folded name read evaluates and discards.
+#[derive(Clone, Debug)]
+pub(crate) enum NameReadReceiver {
+    /// The receiver expression written before `::`.
+    Expression(ExprId),
+    /// The singleton object the reference binds (`Object::member`).
+    Singleton(crate::types::TypeName),
 }
 
 /// Replay the naming walk of `file` knowing what resolution decided, from the sequence positions
@@ -145,13 +155,12 @@ pub(crate) fn settle_generated_class_names(
 ) -> SettledGeneratedClassNames {
     let name_reads = resolved
         .name_reads
-        .reads
         .iter()
-        .map(|(read, (_, name))| (*read, name.clone()))
+        .map(|(read, (_, replacement))| (*read, replacement.clone()))
         .collect();
     if resolved.converted.is_empty()
         && resolved.contract_descriptions.is_empty()
-        && (resolved.name_reads.reads.is_empty() || resolved.name_reads.released_syntax)
+        && (resolved.name_reads.is_empty() || resolved.released_syntax)
     {
         return SettledGeneratedClassNames {
             name_reads,
@@ -253,6 +262,7 @@ struct Inventor<'a> {
     counters: &'a mut HashMap<Vec<String>, u32>,
     names: InventedLocalNames,
     expression_depth: u32,
+    visited_exprs: HashSet<ExprId>,
     /// What resolution decided, once it has run.
     resolved: Option<&'a ResolvedNamingFacts>,
     /// Conversions numbered so far in each enclosing callable, innermost last.
@@ -275,11 +285,17 @@ fn walk<'a>(
         counters,
         names: InventedLocalNames::default(),
         expression_depth: 0,
+        visited_exprs: HashSet::default(),
         resolved,
         // A script's top-level statements convert in the file's own scope.
         conversion_scopes: vec![0],
     };
     let file_chain = Chain::classifier(None, "file".to_string());
+    for (_, arguments) in &file.file_annotations {
+        for &argument in arguments {
+            inventor.expr(argument, &file_chain);
+        }
+    }
     let anonymous = file
         .anonymous_object_classes
         .values()
@@ -303,7 +319,14 @@ fn walk<'a>(
         }
     }
     for &declaration in &file.decls {
-        if anonymous.contains(&declaration) || file.is_local_declaration(declaration) {
+        // Compaction prunes stripped anonymous objects from `anonymous_object_classes` while keeping
+        // their `DeclId`s in `file.decls` and `local_class_name_provenance`; skip them when
+        // re-walking a compacted fragment.
+        if anonymous.contains(&declaration)
+            || file.is_local_declaration(declaration)
+            || (resolved.is_some_and(|resolved| resolved.released_syntax)
+                && file.local_class_name_provenance.contains_key(&declaration))
+        {
             continue;
         }
         let chain = block_chains.get(&declaration).unwrap_or(&file_chain);
@@ -381,14 +404,26 @@ impl Inventor<'_> {
                 self.names.continuations.insert(identity, ordinal);
             }
         }
-        for default in function
-            .params
-            .iter()
-            .filter_map(|parameter| parameter.default)
-        {
-            self.expr(default, &chain);
-        }
+        self.annotation_arguments(&function.annotation_args, &chain);
+        self.parameters(&function.params, &chain);
         self.body(&function.body, &chain);
+    }
+
+    /// Annotation arguments are checked expressions and can contain classifiers even when they
+    /// fail constness checking. Record their lexical ownership before signature publication.
+    fn annotation_arguments(&mut self, annotations: &[Vec<ExprId>], chain: &Chain) {
+        for &argument in annotations.iter().flatten() {
+            self.expr(argument, chain);
+        }
+    }
+
+    fn parameters(&mut self, parameters: &[crate::ast::Param], chain: &Chain) {
+        for parameter in parameters {
+            self.annotation_arguments(&parameter.annotation_args, chain);
+            if let Some(default) = parameter.default {
+                self.expr(default, chain);
+            }
+        }
     }
 
     fn body(&mut self, body: &FunBody, chain: &Chain) {
@@ -408,6 +443,8 @@ impl Inventor<'_> {
         }
         let initializer_chain = chain.clone().inside(initializer);
         self.in_callable(|inventor| {
+            inventor.annotation_arguments(&property.annotation_args, &initializer_chain);
+            inventor.parameters(&property.context_params, &initializer_chain);
             for initializer in property.init.iter().chain(property.delegate.iter()) {
                 inventor.expr(*initializer, &initializer_chain);
             }
@@ -419,17 +456,36 @@ impl Inventor<'_> {
                 self.next(&chain);
             }
         }
-        if let Some(getter) = &property.getter {
+        if property.getter.is_some() || !property.getter_annotations.is_empty() {
             let getter_chain = chain.clone().inside(Getter(property.name.clone()));
-            self.in_callable(|inventor| inventor.body(getter, &getter_chain));
+            self.in_callable(|inventor| {
+                for argument in property
+                    .getter_annotations
+                    .iter()
+                    .flat_map(|it| &it.arguments)
+                {
+                    inventor.expr(*argument, &getter_chain);
+                }
+                if let Some(getter) = &property.getter {
+                    inventor.body(getter, &getter_chain);
+                }
+            });
         }
-        if let Some(body) = property
-            .setter
-            .as_ref()
-            .and_then(|setter| setter.body.as_ref())
-        {
+        if let Some(setter) = &property.setter {
             let setter_chain = chain.clone().inside(Setter(property.name.clone()));
-            self.in_callable(|inventor| inventor.body(body, &setter_chain));
+            self.in_callable(|inventor| {
+                for argument in setter
+                    .annotations
+                    .iter()
+                    .chain(&setter.param_annotations)
+                    .flat_map(|it| &it.arguments)
+                {
+                    inventor.expr(*argument, &setter_chain);
+                }
+                if let Some(body) = &setter.body {
+                    inventor.body(body, &setter_chain);
+                }
+            });
         }
     }
 
@@ -458,9 +514,15 @@ impl Inventor<'_> {
     ) {
         // The constructor contributes no name: its parameters' defaults, the superclass arguments
         // and every `init` block are numbered in the class's own chain.
+        self.annotation_arguments(&class.annotation_args, chain);
         let constructor = chain.clone().inside(InstanceInitializer);
-        for default in class.props.iter().filter_map(|parameter| parameter.default) {
-            self.expr(default, &constructor);
+        self.annotation_arguments(&class.primary_ctor_annotation_args, &constructor);
+        self.parameters(&class.context_params, &constructor);
+        for parameter in &class.props {
+            self.annotation_arguments(&parameter.annotation_args, &constructor);
+            if let Some(default) = parameter.default {
+                self.expr(default, &constructor);
+            }
         }
         if !anonymous {
             for argument in &class.base_args {
@@ -492,6 +554,7 @@ impl Inventor<'_> {
             };
             // The enum's static initializer constructs every entry.
             let arguments = entry_chain.clone().inside(StaticInitializer);
+            self.annotation_arguments(&entry.annotation_args, &arguments);
             for argument in &entry.args {
                 self.expr(*argument, &arguments);
             }
@@ -510,6 +573,13 @@ impl Inventor<'_> {
         for step in &class.init_order {
             match step {
                 ClassInit::Block(block) => {
+                    if super::retained_syntax::is_missing_expr(*block)
+                        && self
+                            .resolved
+                            .is_some_and(|resolved| resolved.released_syntax)
+                    {
+                        continue;
+                    }
                     let start = self.file.expr_spans[block.0 as usize].lo;
                     while let Some(constructor) =
                         constructors.next_if(|constructor| constructor.span.lo < start)
@@ -526,16 +596,12 @@ impl Inventor<'_> {
         for constructor in constructors {
             self.secondary_constructor(constructor, chain);
         }
-        // An interface member property initializes nothing, so it takes no place in the
-        // initialization order, but its accessor bodies still declare what they declare.
-        for (index, property) in class.body_props.iter().enumerate() {
-            let initialized = class.init_order.iter().any(
-                |step| matches!(step, ClassInit::PropInit(initialized) if *initialized == index),
-            );
-            if !initialized {
-                self.property(property, chain, initializer.clone());
-            }
-        }
+        self.uninitialized_properties(
+            &class.init_order,
+            &class.body_props,
+            chain,
+            initializer.clone(),
+        );
         for (index, method) in class.methods.iter().enumerate() {
             let identity = AnonymousEnclosingFunction::Member {
                 class: declaration,
@@ -556,6 +622,26 @@ impl Inventor<'_> {
                 }
             }
         }
+        self.uninitialized_properties(order, properties, chain, InstanceInitializer);
+    }
+
+    /// An interface or computed member property initializes nothing in `order`, yet its accessor
+    /// bodies still declare local classifiers and callable references.
+    fn uninitialized_properties(
+        &mut self,
+        order: &[ClassInit],
+        properties: &[PropDecl],
+        chain: &Chain,
+        initializer: EnclosingDeclaration,
+    ) {
+        for (index, property) in properties.iter().enumerate() {
+            let initialized = order.iter().any(
+                |step| matches!(step, ClassInit::PropInit(initialized) if *initialized == index),
+            );
+            if !initialized {
+                self.property(property, chain, initializer.clone());
+            }
+        }
     }
 
     fn secondary_constructor(&mut self, constructor: &crate::ast::SecondaryCtor, outer: &Chain) {
@@ -568,13 +654,7 @@ impl Inventor<'_> {
         outer: &Chain,
     ) {
         let chain = &outer.clone().inside(InstanceInitializer);
-        for default in constructor
-            .params
-            .iter()
-            .filter_map(|parameter| parameter.default)
-        {
-            self.expr(default, chain);
-        }
+        self.parameters(&constructor.params, chain);
         match &constructor.delegation {
             CtorDelegation::This(call) | CtorDelegation::Super(call) => {
                 for argument in &call.args {
@@ -589,6 +669,16 @@ impl Inventor<'_> {
     }
 
     fn expr(&mut self, expression: ExprId, chain: &Chain) {
+        if !self.visited_exprs.insert(expression) {
+            return;
+        }
+        if super::retained_syntax::is_missing_expr(expression)
+            && self
+                .resolved
+                .is_some_and(|resolved| resolved.released_syntax)
+        {
+            return;
+        }
         if self
             .resolved
             .is_some_and(|resolved| resolved.contract_descriptions.contains(&expression))
@@ -643,7 +733,6 @@ impl Inventor<'_> {
         self.resolved.is_some_and(|resolved| {
             resolved
                 .name_reads
-                .reads
                 .values()
                 .any(|(reference, _)| *reference == expression)
         })
@@ -715,7 +804,7 @@ impl Inventor<'_> {
                 }
                 let own = Chain {
                     enclosing_function: chain.enclosing_function,
-                    ..Chain::classifier(Some(declaration), format!("anonymous:{}", declaration.0))
+                    ..Chain::classifier(Some(declaration), format!("anonymous:{}", class.span.lo))
                 };
                 self.class_body(declaration, class, &own, true);
             }
@@ -791,5 +880,65 @@ impl Inventor<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::LangFeatures;
+    use crate::frontend::parse_source;
+
+    #[test]
+    fn anonymous_object_counter_keys_do_not_collide_across_unit_parses() {
+        let first_unit = "fun first(): Any = object { fun nested(): Any = object {} }";
+        let second_unit =
+            "                                                             fun second(): Any = object { fun nested(): Any = object {} }";
+        let combined = format!("{first_unit}\n{second_unit}");
+
+        let parse = |source| {
+            let mut diags = crate::diag::DiagSink::new();
+            let file = parse_source(source, &LangFeatures::new(), &mut diags);
+            assert!(!diags.has_errors(), "{:#?}", diags.diags);
+            file
+        };
+
+        let unit_a = parse(first_unit);
+        let unit_b = parse(second_unit);
+        let full = parse(&combined);
+
+        let mut shared_counters = HashMap::default();
+        let invented_a = invent(&unit_a, &mut shared_counters);
+        let invented_b = invent(&unit_b, &mut shared_counters);
+
+        let mut full_counters = HashMap::default();
+        let invented_full = invent(&full, &mut full_counters);
+
+        let nested_ordinals = |file: &File, invented: &InventedLocalNames| {
+            let mut entries = file
+                .anonymous_object_classes
+                .iter()
+                .map(|(expr, decl)| {
+                    (
+                        file.expr_spans[expr.0 as usize].lo,
+                        invented.classes[decl].segments.clone(),
+                        invented.classes[decl].ordinal,
+                    )
+                })
+                .collect::<Vec<_>>();
+            entries.sort_unstable_by_key(|(lo, _, _)| *lo);
+            entries
+                .into_iter()
+                .filter(|(_, segments, _)| segments.as_slice() == ["nested"])
+                .map(|(_, _, ordinal)| ordinal)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(nested_ordinals(&unit_a, &invented_a), vec![Some(1)]);
+        assert_eq!(nested_ordinals(&unit_b, &invented_b), vec![Some(1)]);
+        assert_eq!(
+            nested_ordinals(&full, &invented_full),
+            vec![Some(1), Some(1)]
+        );
     }
 }

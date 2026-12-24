@@ -24,7 +24,7 @@ fun box(): String {
 /// `(function, receiver type, result type)`.
 struct IndicesProbe {
     native: krusty_native::CraneliftBackend,
-    reads: std::cell::RefCell<Vec<(String, String, String)>>,
+    reads: std::sync::Mutex<Vec<(String, String, String)>>,
 }
 
 impl Backend for IndicesProbe {
@@ -98,7 +98,7 @@ impl Backend for IndicesProbe {
                             ..
                         } = &**checked
                         {
-                            self.reads.borrow_mut().push((
+                            self.reads.lock().unwrap().push((
                                 function.name.clone(),
                                 format!("{source_receiver:?}"),
                                 format!("{result:?}"),
@@ -139,20 +139,14 @@ fn lowered(consumer: &str) -> Option<IndicesProbe> {
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::Session::default(),
+        &krusty::features::Session::new(krusty::features::LangFeatures::new(), "consumer"),
         &mut diags,
     );
     let probe = IndicesProbe {
         native: krusty_native::CraneliftBackend::new(target).with_entry(krusty_native::Entry::Box),
-        reads: std::cell::RefCell::default(),
+        reads: std::sync::Mutex::default(),
     };
-    krusty::compiler::emit_analyzed(
-        analysis,
-        &["Consumer".to_owned()],
-        &probe,
-        "consumer",
-        &mut diags,
-    );
+    krusty::compiler::emit_analyzed(analysis, &["Consumer".to_owned()], &probe, &mut diags);
     assert_eq!(
         diags
             .diags
@@ -171,7 +165,7 @@ fn trim_end_lowers_its_indices_loop_with_the_receivers_length_read() {
     };
     // The loop's one bound: `CharSequence.length`, read inside `trimEnd`'s body.
     assert_eq!(
-        probe.reads.into_inner(),
+        probe.reads.into_inner().unwrap(),
         [(
             "trimEnd".to_owned(),
             "Some(Obj(TypeName(\"kotlin/CharSequence\"), []))".to_owned(),

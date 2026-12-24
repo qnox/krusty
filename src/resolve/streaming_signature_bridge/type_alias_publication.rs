@@ -96,20 +96,13 @@ fn publish_type_alias(
         owner: stub.id,
         source: stub.source,
     };
-    let expansion = semantics
-        .resolve_explicit_header_type(scope, syntax)
-        .map_err(|_| ())?;
-    let target = crate::libraries::type_alias_target_classifier(expansion).ok_or(())?;
-    index
-        .publish_type_alias_header(
-            stub.id,
-            identity,
-            Some(declaration_name),
-            target,
-            expansion,
-            crate::spelling::Spelled::default(),
-        )
-        .map_err(|_| ())
+    crate::resolve::signature_collection::publish_alias_header(
+        index,
+        stub.id,
+        identity,
+        declaration_name,
+        semantics.resolve_explicit_header_type(scope, syntax),
+    )
 }
 
 #[cfg(test)]

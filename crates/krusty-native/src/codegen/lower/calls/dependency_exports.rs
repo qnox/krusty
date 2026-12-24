@@ -1,9 +1,20 @@
 //! Calls into a previously emitted dependency use its declaration-owned ABI, never the
 //! specialized types of the current call. Checked instantiation validates operand roles first.
 
+use super::super::implementor_dispatch::DependencyInterfaceMember;
 use super::*;
 
 impl BodyLowering<'_, '_, '_> {
+    /// Whether the callable's declaring classifier is an annotation class. Its members are reached
+    /// through the declaring module's exported accessors: an annotation has no implementor in
+    /// source, so there is no interface table to look an override up in.
+    fn owner_is_annotation(&self, realization: &krusty::backend::BackendCallableFact) -> bool {
+        self.file
+            .classifiers
+            .classifier(realization.physical_owner)
+            .is_some_and(|fact| fact.is_annotation())
+    }
+
     /// An interface property without a concrete accessor export still dispatches through the
     /// exact property identity its declaring module and every implementor published. Runtime
     /// property operations have already had priority when this fallback is reached.
@@ -15,6 +26,7 @@ impl BodyLowering<'_, '_, '_> {
         let realization = access.callable;
         if !access.dispatches()
             || !realization.owner_is_interface
+            || self.owner_is_annotation(realization)
             || !realization.is_member_function()
         {
             return None;
@@ -32,17 +44,14 @@ impl BodyLowering<'_, '_, '_> {
             let Callee::External { params, ret, .. } = &callee else {
                 unreachable!("a frozen dependency accessor is an external call")
             };
-            // Until an accessor bridge carries distinct declaration and applied shapes, preserve
-            // the exact declared frame. The accessor adapter also rejects unchecked generic
-            // substitutions, rather than treating an erased reference as a scalar result.
+            // The stub takes the declaration's own frame whatever types the access applies: an
+            // applied primitive or value class crosses into the declared (erased) operand and
+            // the declared result back into the applied one, as it does for a member function.
             let declared_params = realization
                 .declared_params
                 .as_deref()
                 .unwrap_or(&realization.params);
             let declared_ret = realization.declared_ret.unwrap_or(realization.ret);
-            if params.as_slice() != declared_params || *ret != declared_ret {
-                return Err("a dependency interface property requiring an accessor bridge".into());
-            }
             if access.arguments.len() != params.len() {
                 return Err("an interface property with an invalid accessor operand count".into());
             }
@@ -56,18 +65,28 @@ impl BodyLowering<'_, '_, '_> {
                 access.writes(),
             )
             .ok_or("a dependency interface property without an accessor identity")?;
+            let name: &str = if access.writes() {
+                &realization.name
+            } else {
+                &access.property.name
+            };
             let signature = super::super::super::super::intrinsics::FunctionSignature::new(
                 super::super::super::super::intrinsics::DeclarationOwner::callable(
                     realization.physical_owner,
                     realization.declaration_owner,
                 ),
-                &realization.name,
-                &realization.params,
-                realization.ret,
+                name,
+                declared_params,
+                declared_ret,
             );
+            let accessor = if access.writes() {
+                DependencyInterfaceMember::Function(signature)
+            } else {
+                DependencyInterfaceMember::Getter(signature)
+            };
             self.dependency_interface_stub(
                 member,
-                signature,
+                accessor,
                 receiver,
                 access.arguments,
                 params,
@@ -102,6 +121,7 @@ impl BodyLowering<'_, '_, '_> {
             };
             if let Some(result) = self.published_dependency_member_call(
                 super::super::dispatch::PublishedDependencyCall {
+                    site,
                     target: access.target,
                     key,
                     slot_identity: property.getter,
@@ -113,6 +133,17 @@ impl BodyLowering<'_, '_, '_> {
             ) {
                 return Some(result);
             }
+        }
+        // A call through a dependency interface's property accessor is virtual: the receiver's
+        // class may override it, even when the receiver is typed by a subinterface or lives in
+        // another unit. The exported default body is what a class that inherits the default
+        // reaches from its dispatch record, so a virtual access never enters it directly.
+        if access.dispatches()
+            && access.receiver.is_some()
+            && super::is_virtual_interface_member(realization)
+            && !self.owner_is_annotation(realization)
+        {
+            return None;
         }
         let identity = realization.dependency_callable.as_ref()?;
         let export = self.file.dependency_symbols.get(identity)?;
@@ -189,6 +220,15 @@ impl BodyLowering<'_, '_, '_> {
                 &export.signature,
             )
             .map_err(Unsupported::from)?;
+            if !defaults.is_empty() {
+                krusty::backend::authenticate_dependency_coroutine_call(
+                    source,
+                    callee,
+                    logical_result,
+                    &provider.export.signature,
+                )
+                .map_err(Unsupported::from)?;
+            }
         }
         if args.len() + defaults.len() != params.len() {
             return Err(
@@ -235,7 +275,11 @@ impl BodyLowering<'_, '_, '_> {
             extension_receiver_parameter: *semantic_extension_receiver_parameter,
             has_dispatch_receiver: dispatch_receiver.is_some(),
             unread_receiver,
-            companion_receiver_position: realization.klib_body_companion_receiver_position(),
+            companion_receiver_position: realization.exported_companion_receiver_position(
+                unread_receiver.is_some(),
+                export.signature.parameters().len(),
+                params.len(),
+            ),
             member_receiver: export
                 .member_receiver
                 .map(|receiver| receiver.semantic_type()),
@@ -252,6 +296,7 @@ impl BodyLowering<'_, '_, '_> {
         } else {
             provider.export
         };
+        let coroutine = abi_export.signature.has_coroutine_abi();
         if abi_export.signature.parameters().len() != export.signature.parameters().len() {
             return Err(
                 "an inherited default provider whose operands disagree with its override".into(),
@@ -283,6 +328,7 @@ impl BodyLowering<'_, '_, '_> {
                         .klib_body_parameter_defaults
                         .map(|defaults| defaults.as_slice()),
                     declared: declared.len(),
+                    coroutine,
                 },
             )
             .map_err(Unsupported::from)?;
@@ -418,7 +464,6 @@ impl BodyLowering<'_, '_, '_> {
                 // A member's receiver leads the operands and a suspend declaration's continuation
                 // ends them; the masks number the parameters between.
                 let receiver_operands = call.unmasked_receiver_operands();
-                let coroutine = abi_export.signature.has_coroutine_abi();
                 let parameters = declared.len() - receiver_operands - usize::from(coroutine);
                 let masks = krusty::backend::default_arguments::omission_masks(
                     parameters,
@@ -487,7 +532,7 @@ impl BodyLowering<'_, '_, '_> {
         defaults: &[u32],
         default_prefix_count: u32,
     ) -> Option<Result<Option<Value>, Unsupported>> {
-        if self.file.ir.class_id_by_name(internal).is_some() {
+        if self.file.lays_out_class(internal) {
             return None;
         }
         let identity = self

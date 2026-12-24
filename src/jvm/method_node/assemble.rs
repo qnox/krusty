@@ -134,6 +134,8 @@ pub struct AssembledCode {
     /// `(start_pc, line)` in node order.
     pub line_numbers: Vec<(u16, u16)>,
     pub local_variables: Vec<AssembledLocal>,
+    /// The offset of each instruction, in node order.
+    pub insn_offsets: Vec<u16>,
     /// The offset each label stands at, by label id; `None` for a label no node places.
     pub(super) label_offsets: Vec<Option<u16>>,
 }
@@ -560,14 +562,17 @@ impl MethodNode {
                 ))
             })
             .collect::<Result<_, AssembleError>>()?;
+        // A line number whose label no longer stands in the method is written at offset 0, as
+        // ASM writes an unresolved label's: kotlinc's dead-code pass leaves such line numbers (see
+        // `CodeBuilder::mark_line`).
         let line_numbers = self
             .nodes
             .iter()
             .filter_map(|node| match node {
-                Node::Line { line, start } => Some(offset_of(*start).map(|pc| (pc as u16, *line))),
+                Node::Line { line, start } => Some((offset_of(*start).unwrap_or(0) as u16, *line)),
                 _ => None,
             })
-            .collect::<Result<_, _>>()?;
+            .collect();
         let local_variables = self
             .local_variables
             .iter()
@@ -593,6 +598,12 @@ impl MethodNode {
             exception_table,
             line_numbers,
             local_variables,
+            insn_offsets: items
+                .iter()
+                .enumerate()
+                .filter(|(_, item)| matches!(item, Item::Code(_)))
+                .map(|(index, _)| offsets[index] as u16)
+                .collect(),
             label_offsets: label_offsets
                 .into_iter()
                 .map(|offset| offset.map(|offset| offset as u16))

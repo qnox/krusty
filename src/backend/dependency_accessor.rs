@@ -140,6 +140,7 @@ impl DependencyAccessor<'_> {
             None
         };
         Ok(Callee::External {
+            delegated_forwarder: None,
             target: self.target,
             default_provider: None,
             params: self.parameters.to_vec(),
@@ -147,7 +148,7 @@ impl DependencyAccessor<'_> {
             substitutions: self.substitutions.to_vec(),
             defaults: Vec::new(),
             extension_receiver_parameter,
-            relational_operator: false,
+            operator: None,
         })
     }
 }

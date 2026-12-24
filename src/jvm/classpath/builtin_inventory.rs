@@ -38,6 +38,7 @@ impl super::Classpath {
                 is_infix: function.is_infix,
                 context_count: function.context_count,
                 annotations: function.annotations.clone(),
+                return_value_status: function.return_value_status,
             })
             .collect()
     }

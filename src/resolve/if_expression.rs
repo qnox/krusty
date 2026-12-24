@@ -44,8 +44,7 @@ impl Checker<'_> {
             // conditional's context asks for another. `v: T` in the false branch of `v !is A`
             // reads as `A`, but the same value is still `T`; project it while this branch's lexical
             // flow frame is alive so the enclosing join does not widen `T & A` to `Any?`.
-            let projected =
-                c.recorded_expression_type_for_expected(scope, branch, actual, expected);
+            let projected = c.recorded_branch_type_for_expected(scope, branch, actual, expected);
             if projected != actual {
                 // The numeric conversion already records the adaptation. The arithmetic
                 // expression keeps its operand width, so `2147483647 + 1` wraps as `Int`

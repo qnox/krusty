@@ -44,14 +44,34 @@ impl InheritedMemberTarget<'_> {
             } else if parameter.is_jvm_scalar() && target.is_reference() {
                 box_prim_free(cw, code, *parameter);
                 // kotlinc coerces the box to the erased slot it fills: `Number` for `U : Number`.
-                let slot_class = krusty::jvm::names::instanceof_internal_name(*target);
-                let boxed = parameter
+                let source_class = parameter
                     .jvm_boxed_ref()
                     .map(krusty::jvm::names::instanceof_internal_name);
-                if slot_class != "java/lang/Object" && boxed.as_deref() != Some(slot_class.as_str())
+                let slot_class = krusty::jvm::names::instanceof_internal_name(*target);
+                if slot_class != "java/lang/Object"
+                    && source_class.as_deref() != Some(slot_class.as_str())
                 {
                     let slot_class = cw.class_ref(&slot_class);
                     code.checkcast(slot_class);
+                }
+            } else if parameter.is_reference() && target.is_reference() {
+                let source_class = krusty::jvm::names::instanceof_internal_name(*parameter);
+                let slot_class = krusty::jvm::names::instanceof_internal_name(*target);
+                if slot_class != "java/lang/Object" && source_class != slot_class {
+                    let slot_class = cw.class_ref(&slot_class);
+                    code.checkcast(slot_class);
+                }
+            } else if parameter.is_reference() && target.is_jvm_scalar() {
+                if target
+                    .jvm_boxed_ref()
+                    .is_some_and(|boxed| boxed == parameter.non_null())
+                {
+                    unbox_prim_from(cw, code, *parameter, *target);
+                } else if let Some(owner) = parameter
+                    .obj_internal()
+                    .or_else(|| parameter.non_null().boxed_ref().and_then(Ty::obj_internal))
+                {
+                    emit_value_class_unbox_adapter(cw, code, owner, *target, false);
                 }
             }
             slot += slot_words(*parameter);

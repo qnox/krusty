@@ -10,7 +10,7 @@ use crate::diag::{DiagSink, Span};
 /// invokes common lowering or a backend.
 pub(super) fn recover_pass_two_diagnostics(
     reparse_sources: &crate::frontend::ReparseSources,
-    symbols: &mut crate::resolve::PassTwoSymbols,
+    symbols: &crate::resolve::PassTwoSymbols,
     module: crate::fir::FrontendModule,
     diags: &mut DiagSink,
 ) {
@@ -36,7 +36,6 @@ pub(super) fn recover_pass_two_diagnostics(
             };
             check_active_diagnostic_unit(
                 &active_file,
-                raw_source,
                 source_id,
                 &active,
                 symbols,
@@ -66,13 +65,11 @@ pub(super) fn recover_pass_two_diagnostics(
 /// Check one invalid module's complete live declaration unit without publishing FIR or mutating
 /// stable signatures. Header-only errors and ordinary-body errors are equally observable here; all
 /// selection/binding state refers only to the parser arena owned by this callback.
-#[allow(clippy::too_many_arguments)]
 fn check_active_diagnostic_unit(
     active_file: &File,
-    raw_source: usize,
     source_id: crate::fir::SourceFileId,
     active: &crate::fir::ActiveSourceDeclarations,
-    symbols: &mut crate::resolve::PassTwoSymbols,
+    symbols: &crate::resolve::PassTwoSymbols,
     index: &crate::fir::ResolvedModuleIndex,
     streamed_cache: &crate::fir::StreamedModuleProjectionCache,
     diags: &mut DiagSink,
@@ -113,12 +110,13 @@ fn check_active_diagnostic_unit(
     drop(crate::resolve::check_selected_declarations_in_pass_two(
         crate::resolve::SourceFileUnit {
             file: active_file,
-            file_index: raw_source as u32,
+            file_index: source_id.raw(),
         },
         crate::resolve::SpanBodySelection {
             declarations: &selected_roots,
             bodies: &selected_bodies,
             stable_bodies: &selected_stable_bodies,
+            metadata_classifiers: &[],
         },
         active,
         symbols,

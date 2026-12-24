@@ -1,4 +1,4 @@
-// FIX_KOTLINC_DEFECTS: LinkBindsASignatureToTheLastLibraryDeclaringIt
+// FIX_KOTLINC_DEFECTS: LinkBindsASignatureToTheLastLibraryDeclaringIt, NativeLinkBindsANonInlineSignatureToTheFirstLibraryDeclaringIt
 // MODULE: friend
 package shared
 internal fun answer() = "OK"

@@ -716,26 +716,24 @@ fn continuation_uses_synthetic_kotlin_metadata() {
     // kotlinc's `xi` for the same continuation: 2.4.20 packs the
     // synthetic class's visibility into bits 8..10 (PROTECTED for a named suspend function's
     // continuation), where earlier releases carry the flags alone.
-    let xi_of = |metadata: &str| {
-        let start = metadata.find("xi=").expect("xi in metadata");
-        let digits = metadata[start + 3..]
-            .find(|c: char| !c.is_ascii_digit())
-            .expect("xi terminator");
-        metadata[start..start + 3 + digits].to_string()
-    };
-    let xi = {
-        let reference = kotlinc_class("Synthetic", source, "demo/Service$work$1");
-        let text = disassemble(&reference, "Service$work$1.class", "reference");
-        let metadata = text
-            .rsplit_once("kotlin.Metadata(")
-            .map(|(_, metadata)| metadata)
-            .expect("kotlinc's Kotlin metadata");
-        xi_of(metadata)
-    };
-    for expected in ["mv=[2,4,0]", "k=3"] {
-        assert!(metadata.contains(expected), "missing {expected:?}:\n{text}");
+    let reference = kotlinc_class("Synthetic", source, "demo/Service$work$1");
+    let reference_text = disassemble(&reference, "Service$work$1.class", "reference");
+    let reference_metadata = reference_text
+        .rsplit_once("kotlin.Metadata(")
+        .map(|(_, metadata)| metadata)
+        .expect("kotlinc's Kotlin metadata");
+    for field in ["mv=", "xi="] {
+        let expected = reference_metadata
+            .lines()
+            .map(str::trim)
+            .find(|line| line.starts_with(field))
+            .unwrap_or_else(|| panic!("missing {field} in kotlinc metadata:\n{reference_text}"));
+        assert!(
+            metadata.lines().map(str::trim).any(|line| line == expected),
+            "missing {expected:?}:\n{text}"
+        );
     }
-    assert_eq!(xi_of(metadata), xi, "{text}");
+    assert!(metadata.lines().map(str::trim).any(|line| line == "k=3"));
     for forbidden in [
         "d1=[",
         "d2=[",

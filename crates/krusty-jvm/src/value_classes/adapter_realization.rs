@@ -7,6 +7,16 @@
 
 use super::*;
 
+/// The static adapter for a value class whose JVM carrier is already known.
+pub(crate) fn box_callee(owner: TypeName, carrier: Ty) -> Callee {
+    Callee::Static {
+        owner,
+        name: "box-impl".to_string(),
+        descriptor: format!("({})L{};", desc(&carrier), owner.render()),
+        inline: InlineKind::None,
+    }
+}
+
 /// Replace every `Callee::ValueClassAdapter` with the JVM call that performs it.
 pub(super) fn realize(ir: &mut IrFile, under: &Under) {
     for expression in &mut ir.exprs {
@@ -16,23 +26,16 @@ pub(super) fn realize(ir: &mut IrFile, under: &Under) {
         let Callee::ValueClassAdapter { adapter, owner } = **callee else {
             continue;
         };
-        let carrier = desc(
-            &under
-                .get(&owner)
-                .map(|ty| erase(ty, under))
-                .unwrap_or(Ty::Error),
-        );
+        let carrier = under
+            .get(&owner)
+            .map(|ty| erase(ty, under))
+            .unwrap_or(Ty::Error);
         **callee = match adapter {
-            ValueClassAdapter::Box => Callee::Static {
-                owner,
-                name: "box-impl".to_string(),
-                descriptor: format!("({carrier})L{};", owner.render()),
-                inline: InlineKind::None,
-            },
+            ValueClassAdapter::Box => box_callee(owner, carrier),
             ValueClassAdapter::Unbox => Callee::realized_virtual(
                 owner,
                 "unbox-impl".to_string(),
-                format!("(){carrier}"),
+                format!("(){}", desc(&carrier)),
                 None,
                 false,
             ),

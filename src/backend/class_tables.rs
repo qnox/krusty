@@ -65,7 +65,7 @@ use crate::ir::{ClassId, FunId, IrFile};
 use crate::types::{Ty, TypeName};
 
 pub use member_access::{
-    dispatched_accessor, member_property_access, AccessorRole, MemberPropertyAccess,
+    member_property_access, receiver_property_dispatches, AccessorRole, MemberPropertyAccess,
 };
 pub use members::{function_key, local_property_target};
 
@@ -80,28 +80,102 @@ pub trait Representation {
     /// Whether a class may extend `superclass` although no class of the file declares it: a base
     /// whose storage and `kotlin.Any` members the target's runtime owns.
     fn owns_base(&self, superclass: TypeName) -> bool;
+    /// Whether `superclass`, a base [`Self::owns_base`] says the runtime owns, is a runtime
+    /// exception class: one whose tables begin with `kotlin.Any`'s slots followed by
+    /// [`ThrowableMember`]'s, so a program class can override `message` and `cause` and a read
+    /// through a `Throwable` dispatches to the override.
+    fn runtime_exception_base(&self, _superclass: TypeName) -> bool {
+        false
+    }
+    /// The frozen declaration fact of the dependency callable `callable`, which is what the tables
+    /// recognize a runtime exception's `message` and `cause` accessors by.
+    fn dependency_callable(
+        &self,
+        _callable: crate::fir::ExternalCallableId,
+    ) -> Option<&super::BackendCallableFact> {
+        None
+    }
 }
 
-/// Which of `kotlin.Any`'s three members a slot answers.
+/// The two open members of `kotlin.Throwable` a runtime exception class's table holds after
+/// `kotlin.Any`'s three, at slots every such table shares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum AnyMember {
-    Equals,
-    HashCode,
-    ToString,
+pub enum ThrowableMember {
+    /// The getter of `message`.
+    Message,
+    /// The getter of `cause`.
+    Cause,
 }
 
-impl AnyMember {
-    /// The three, in slot order.
-    pub const ALL: [Self; ANY_SLOTS as usize] = [Self::Equals, Self::HashCode, Self::ToString];
-
-    /// The slot every table holds this member in.
-    pub fn slot(self) -> u32 {
-        match self {
-            Self::Equals => 0,
-            Self::HashCode => 1,
-            Self::ToString => 2,
+impl ThrowableMember {
+    /// Which of these the dependency declaration `fact` is: the getter `kotlin.Throwable` itself
+    /// declares for `message` (`String?`) or `cause` (`Throwable?`), by its exact declared
+    /// signature rather than by a role a target tagged it with.
+    pub fn of_declaration(fact: &super::BackendCallableFact) -> Option<Self> {
+        let throwable = crate::types::wk::kotlin_throwable();
+        if fact.declaration_owner
+            != Some(crate::types::SemanticCallableOwner::Classifier(throwable))
+            || fact.source_receiver.is_some()
+            || fact.context_count != 0
+            || !fact
+                .declared_params
+                .as_deref()
+                .unwrap_or(&fact.params)
+                .is_empty()
+        {
+            return None;
+        }
+        let ret = fact.declared_ret.unwrap_or(fact.ret);
+        let name = fact.reflection_name.as_deref().unwrap_or(&fact.name);
+        // The property a getter reads: a Kotlin library spells its getter `<get-message>`, a
+        // classfile one by the property's own name.
+        let property = name
+            .strip_prefix("<get-")
+            .and_then(|rest| rest.strip_suffix('>'))
+            .unwrap_or(name);
+        match property {
+            "message" if ret == Ty::String || ret == Ty::nullable(Ty::String) => {
+                Some(Self::Message)
+            }
+            "cause"
+                if ret == Ty::obj_name(throwable)
+                    || ret == Ty::nullable(Ty::obj_name(throwable)) =>
+            {
+                Some(Self::Cause)
+            }
+            _ => None,
         }
     }
+
+    /// The two, in slot order.
+    pub const ALL: [Self; 2] = [Self::Message, Self::Cause];
+
+    /// The slot every runtime exception table holds this member in.
+    pub fn slot(self) -> u32 {
+        ANY_SLOTS
+            + match self {
+                Self::Message => 0,
+                Self::Cause => 1,
+            }
+    }
+}
+
+pub use crate::types::any_member::{AnyMember, ANY_SLOTS};
+
+/// Which of `kotlin.Any`'s three members the dependency declaration `fact` is: one `kotlin.Any`
+/// declares, or one that overrides one, by the exact declared signatures the member hierarchy
+/// froze rather than by the selected declaration's spelling.
+pub fn any_member_of_declaration(fact: &super::BackendCallableFact) -> Option<AnyMember> {
+    let any = crate::types::wk::any();
+    AnyMember::of_signature(
+        fact.declaration_owner == Some(crate::types::SemanticCallableOwner::Classifier(any)),
+        fact.reflection_name.as_deref().unwrap_or(&fact.name),
+        fact.source_receiver,
+        fact.declared_params.as_deref().unwrap_or(&fact.params),
+        fact.declared_ret.unwrap_or(fact.ret),
+        &fact.overridden_declarations,
+        |owner| owner == any,
+    )
 }
 
 /// The operands an accessor takes between its dispatch receiver and its value, as the declaration
@@ -131,6 +205,9 @@ pub enum Slot {
     /// `kotlin.Any`'s own member, which no class of the hierarchy overrides. The target decides
     /// what realizes it: the base the root class extends may own a rendering of its own.
     AnyMember(AnyMember),
+    /// `kotlin.Throwable`'s own member, which no class of the hierarchy overrides. The runtime
+    /// realizes it by reading the storage it owns.
+    ThrowableMember(ThrowableMember),
     /// A method of the file.
     Function(FunId),
     /// An abstract member: a loud failure if reached, never a jump through nothing.
@@ -165,13 +242,15 @@ pub enum Slot {
     },
     /// The same stand-in as [`Slot::Bridge`] for a base method no file of the module declares, a
     /// dependency class's (`Base<T>.value(input: T)` overridden by `value(input: Int)` in a
-    /// `Derived : Base<Int>`): there is no `FunId` to read the base's signature off, so the entry
-    /// carries the carriers the base declares itself. It forwards by DISPATCH for the same reason.
+    /// `Derived : Base<Int>`) or a module-numbered property default reached through a bridge: there
+    /// is no `FunId` to read the base's signature off, so the entry carries the carriers the base
+    /// declares itself. It forwards by DISPATCH when `target_slot` is `Some`, and calls `target`
+    /// directly when `target_slot` is `None` (the interface default case).
     DeclaredBridge {
         /// The operands, not counting the receiver, and the result as the BASE declares them.
         parameters: Box<[Ty]>,
         result: Ty,
-        target_slot: u32,
+        target_slot: Option<u32>,
         target: FunId,
     },
     /// The stand-in for a function type's `invoke`: `invoke` overriding `kotlin.Function{N}.invoke`,
@@ -218,6 +297,21 @@ pub enum Slot {
         setter: bool,
         target_slot: u32,
     },
+    /// The stand-in for an interface member that a member of the superclass another file laid out
+    /// implements with other carriers: `class Child : Counter(), Source<Int>` where
+    /// `Source<T>.next(): T` erases its result to a reference and `Counter.next(): Int` answers a
+    /// machine integer. That member has no function in this file to name, so the entry carries
+    /// the carriers of both sides, converts each operand and the result, and forwards by DISPATCH
+    /// through `target_slot`, the slot the superclass's table holds the member at.
+    LaidOutBridge {
+        /// The operands, not counting the receiver, and the result as the interface declares them.
+        declared: Box<[Ty]>,
+        declared_result: Ty,
+        /// The same as the superclass's member takes and answers them.
+        implemented: Box<[Ty]>,
+        implemented_result: Ty,
+        target_slot: u32,
+    },
     /// What the class's nearest superclass laid out by another file of the module holds at
     /// `slot` ([`ClassTable::laid_out_superclass`]): a member this file neither declares nor
     /// overrides, so it has no function to name. The target reads it off the table that file built.
@@ -237,6 +331,15 @@ pub enum SlotKey {
     /// part of the key because a mutable property owns two independently dispatched members.
     Getter(ResolvedPropertyOverrideTarget),
     Setter(ResolvedPropertyOverrideTarget),
+    /// An accessor of a lexical property declared in common IR.
+    LexicalGetter {
+        owner: TypeName,
+        property: u32,
+    },
+    LexicalSetter {
+        owner: TypeName,
+        property: u32,
+    },
 }
 
 /// A superclass another file of the module laid out, as a file extending it sees it: what its table
@@ -297,8 +400,17 @@ pub struct FunctionInvoke {
     pub slot: u32,
 }
 
-/// How many slots `kotlin.Any` occupies at the front of every table.
-pub const ANY_SLOTS: u32 = 3;
+/// How many slots a runtime exception class's table has before any member of the program's own:
+/// `kotlin.Any`'s, then [`ThrowableMember`]'s.
+pub const THROWABLE_SLOTS: u32 = ANY_SLOTS + 2;
+
+/// The table of a runtime exception class, the prefix of every class extending one: `kotlin.Any`'s
+/// slots, then `message` and `cause`.
+fn throwable_vtable() -> (Vec<Slot>, HashMap<SlotKey, u32>) {
+    let (mut vtable, slots) = any_vtable();
+    vtable.extend(ThrowableMember::ALL.map(Slot::ThrowableMember));
+    (vtable, slots)
+}
 
 /// `kotlin.Any`'s table, the prefix of every class's.
 fn any_vtable() -> (Vec<Slot>, HashMap<SlotKey, u32>) {
@@ -382,7 +494,11 @@ fn member_identities(
         .collect();
     for (key, &slot) in &table.slots {
         let identity = match *key {
-            SlotKey::Any(_) => continue,
+            // Lexical slots are named only within this IR. Their checked aliases are exported
+            // under the overridden declarations' keys below.
+            SlotKey::Any(_) | SlotKey::LexicalGetter { .. } | SlotKey::LexicalSetter { .. } => {
+                continue;
+            }
             SlotKey::Function(function) => match callables.get(&function) {
                 Some(&callable) => PlanKey::Callable(callable),
                 // A support unit emits a dependency member, accessors included, as a method.

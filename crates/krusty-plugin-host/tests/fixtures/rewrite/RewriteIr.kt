@@ -26,12 +26,14 @@ import org.jetbrains.kotlin.ir.expressions.IrConst
 import org.jetbrains.kotlin.ir.expressions.IrConstKind
 import org.jetbrains.kotlin.ir.expressions.IrExpression
 import org.jetbrains.kotlin.ir.expressions.IrReturn
+import org.jetbrains.kotlin.ir.expressions.IrStatementOrigin
 import org.jetbrains.kotlin.ir.expressions.impl.IrBranchImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrAnnotationImpl
 import org.jetbrains.kotlin.ir.expressions.impl.fromSymbolOwner
 import org.jetbrains.kotlin.ir.expressions.impl.IrCallImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrConstImpl
 import org.jetbrains.kotlin.ir.expressions.impl.IrWhenImpl
+import org.jetbrains.kotlin.ir.expressions.impl.IrWhileLoopImpl
 import org.jetbrains.kotlin.ir.types.addAnnotations
 import org.jetbrains.kotlin.ir.types.defaultType
 import org.jetbrains.kotlin.ir.types.isNullableAny
@@ -46,7 +48,7 @@ val MODE: CompilerConfigurationKey<String> = CompilerConfigurationKey.create("re
 
 class RewriteOptions : CommandLineProcessor {
     override val pluginId = "fixture.rewrite"
-    override val pluginOptions = listOf(CliOption("mode", "plain|branch|default|accessor|inline|annotated|typeannotation|surrogate", "what to rewrite", required = false))
+    override val pluginOptions = listOf(CliOption("mode", "plain|branch|loop|default|accessor|inline|annotated|typeannotation|surrogate", "what to rewrite", required = false))
 
     override fun processOption(option: AbstractCliOption, value: String, configuration: CompilerConfiguration) {
         configuration.put(MODE, value)
@@ -72,8 +74,8 @@ private class Rewrite(private val mode: String) : IrGenerationExtension {
                 function.transformChildren(object : IrTransformer<Nothing?>() {
                     override fun visitConst(expression: IrConst, data: Nothing?): IrExpression {
                         if (expression.kind != IrConstKind.Int) return expression
-                        return IrConstImpl(
-                            expression.startOffset, expression.endOffset, expression.type, IrConstKind.Int,
+                        return IrConstImpl.int(
+                            expression.startOffset, expression.endOffset, expression.type,
                             (expression.value as Int) + 1,
                         )
                     }
@@ -84,7 +86,7 @@ private class Rewrite(private val mode: String) : IrGenerationExtension {
                             val value = expression.value
                             expression.value = IrWhenImpl(value.startOffset, value.endOffset, value.type).apply {
                                 branches += IrBranchImpl(
-                                    IrConstImpl(UNDEFINED_OFFSET, UNDEFINED_OFFSET, builtIns.booleanType, IrConstKind.Boolean, true),
+                                    IrConstImpl.boolean(UNDEFINED_OFFSET, UNDEFINED_OFFSET, builtIns.booleanType, true),
                                     value,
                                 )
                             }
@@ -93,15 +95,21 @@ private class Rewrite(private val mode: String) : IrGenerationExtension {
                     }
                 }, null)
                 val call = IrCallImpl(UNDEFINED_OFFSET, UNDEFINED_OFFSET, builtIns.unitType, println, 0, null, null)
-                call.arguments[0] = IrConstImpl(
-                    UNDEFINED_OFFSET, UNDEFINED_OFFSET, builtIns.stringType, IrConstKind.String, if (mode == "surrogate") "\uD800" else function.name.asString(),
+                call.arguments[0] = IrConstImpl.string(
+                    UNDEFINED_OFFSET, UNDEFINED_OFFSET, builtIns.stringType, if (mode == "surrogate") "\uD800" else function.name.asString(),
                 )
                 (function.body as IrBlockBody).statements.add(0, call)
                 when (mode) {
+                    "loop" -> {
+                        val loop = IrWhileLoopImpl(UNDEFINED_OFFSET, UNDEFINED_OFFSET, builtIns.unitType, IrStatementOrigin.WHILE_LOOP).apply {
+                            condition = IrConstImpl.boolean(UNDEFINED_OFFSET, UNDEFINED_OFFSET, builtIns.booleanType, false)
+                        }
+                        (function.body as IrBlockBody).statements.add(0, loop)
+                    }
                     "default" -> function.parameters.firstOrNull()?.let { parameter ->
                         parameter.defaultValue = pluginContext.irFactory.createExpressionBody(
                             UNDEFINED_OFFSET, UNDEFINED_OFFSET,
-                            IrConstImpl(UNDEFINED_OFFSET, UNDEFINED_OFFSET, parameter.type, IrConstKind.Int, 0),
+                            IrConstImpl.int(UNDEFINED_OFFSET, UNDEFINED_OFFSET, parameter.type, 0),
                         )
                     }
                     "accessor" -> {
@@ -109,8 +117,8 @@ private class Rewrite(private val mode: String) : IrGenerationExtension {
                             CallableId(FqName("kotlin"), FqName("String"), Name.identifier("length")),
                         ).single().owner.getter!!.symbol
                         val read = IrCallImpl(UNDEFINED_OFFSET, UNDEFINED_OFFSET, builtIns.intType, length, 0, null, null)
-                        read.arguments[0] = IrConstImpl(
-                            UNDEFINED_OFFSET, UNDEFINED_OFFSET, builtIns.stringType, IrConstKind.String, "",
+                        read.arguments[0] = IrConstImpl.string(
+                            UNDEFINED_OFFSET, UNDEFINED_OFFSET, builtIns.stringType, "",
                         )
                         (function.body as IrBlockBody).statements.add(0, read)
                     }
@@ -121,8 +129,8 @@ private class Rewrite(private val mode: String) : IrGenerationExtension {
                             UNDEFINED_OFFSET, UNDEFINED_OFFSET, suppress.defaultType,
                             suppress.constructors.single(), null,
                         )
-                        annotation.arguments[0] = IrConstImpl(
-                            UNDEFINED_OFFSET, UNDEFINED_OFFSET, builtIns.booleanType, IrConstKind.Boolean, false,
+                        annotation.arguments[0] = IrConstImpl.boolean(
+                            UNDEFINED_OFFSET, UNDEFINED_OFFSET, builtIns.booleanType, false,
                         )
                         function.returnType = function.returnType.addAnnotations(listOf(annotation))
                     }

@@ -18,7 +18,8 @@ cat >src/lib.rs <<'EOF'
 fn unify_ty() {}
 fn unify_ty_from_symbols() { unify_ty(); }
 fn select_call() {}
-fn select_property() {}
+pub fn select_property() {}
+// not_fn select_decoy is not a declaration
 fn reselect() {}
 EOF
 printf 'a\nb\n' >src/bridge.rs
@@ -72,6 +73,27 @@ expected_baseline=$'# legacy surface\n1\tuses\tunify_ty\n2\tfns\tselect_\n5\tlin
 printf 'fn unify_ty() { unify_ty(); unify_ty(); }\nfn select_call() {}\nfn select_property() {}\n' >src/lib.rs
 "$script" tighten baseline.tsv >/dev/null
 [ "$(cat baseline.tsv)" = "$expected_baseline" ] || fail "tighten raised a row: '$(cat baseline.tsv)'"
+
+# `matches`, `files` and `fields` rows count only non-test files, one regex, one struct.
+mkdir -p src/tests
+printf 'struct Ir {\n    pub a: u32,\n    pub(crate) b: u32,\n    c: u32,\n    /// doc: not a field\n}\nstruct Other {\n    z: u32,\n}\n' >src/ir.rs
+printf 'fn f() { sink.error(1); sink.error(2); }\n' >src/diag.rs
+printf 'fn t() { sink.error(1); }\n' >src/tests.rs
+printf 'fn t() { sink.error(1); }\n' >src/tests/case.rs
+printf 'fn t() { sink.error(1); }\n' >src/diag_tests.rs
+git add src/ir.rs src/diag.rs src/tests.rs src/tests/case.rs src/diag_tests.rs
+T=$'\t'
+printf '2%smatches%s\\.error\\(%ssrc\n1%sfiles%s\\.error\\(%ssrc\n3%sfields%ssrc/ir.rs%sIr\n' \
+    "$T" "$T" "$T" "$T" "$T" "$T" "$T" "$T" "$T" >shapes.tsv
+expected_shapes=$'2\tmatches\t\\.error\\(\tsrc\n1\tfiles\t\\.error\\(\tsrc\n3\tfields\tsrc/ir.rs\tIr'
+actual=$("$script" measure shapes.tsv)
+[ "$actual" = "$expected_shapes" ] || fail "shapes: expected '$expected_shapes', got '$actual'"
+"$script" check shapes.tsv >/dev/null || fail "check rejected shape rows at their baseline"
+printf 'fn g() { sink.error(3); }\n' >>src/diag.rs
+"$script" check shapes.tsv >/dev/null 2>&1 && fail "check accepted a new matched call"
+git checkout -q -- src/diag.rs 2>/dev/null || printf 'fn f() { sink.error(1); sink.error(2); }\n' >src/diag.rs
+printf 'struct Ir {\n    pub a: u32,\n    pub(crate) b: u32,\n    c: u32,\n    d: u32,\n}\n' >src/ir.rs
+"$script" check shapes.tsv >/dev/null 2>&1 && fail "check accepted a new struct field"
 
 if [ "$failures" -ne 0 ]; then
     echo "$failures legacy-ratchet test(s) failed" >&2

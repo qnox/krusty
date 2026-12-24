@@ -101,6 +101,10 @@ pub struct FirInlineBodySource {
     pub close_line: u16,
     /// Source name of the body's iteration element local, when it declares one.
     pub element: Option<Box<str>>,
+    /// That element local's type where it is narrower than the traversal's erased result.
+    pub element_ty: Option<ResolvedTy>,
+    /// Resolved line the body opens again at the store of its prepared iterator.
+    pub iterator_store_line: Option<u16>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -127,6 +131,9 @@ pub enum FirInlineBodyPlan {
         /// parameter as its erased bound; an unconstrained parameter is absent because its bound
         /// erases to `Object` and the specialized reference stays.
         declared_receiver: Option<ResolvedTy>,
+        /// Declared value-parameter types, in plan parameter order, before call-site
+        /// substitution. Empty when the provider records no generic signature.
+        declared_parameters: Box<[ResolvedTy]>,
     },
     /// Declaration-scoped iterator expansion for the exact selected inline `forEach` declaration.
     /// All three convention calls were selected by the checker at the call site; lowering only
@@ -196,6 +203,11 @@ impl From<&crate::libraries::InlineBodyFrame> for FirInlineBodyFrame {
                 invoke_line: source.invoke_line,
                 close_line: source.close_line,
                 element: source.element.clone(),
+                element_ty: source.element_ty.map(|ty| {
+                    ResolvedTy::new(ty)
+                        .expect("an element narrowing read from a body is publishable")
+                }),
+                iterator_store_line: source.iterator_store_line,
             }),
         }
     }

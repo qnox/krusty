@@ -260,22 +260,49 @@ fn stdlib_extension_and_extension_property_bind_silently_on_error_receiver() {
 
 #[test]
 fn arguments_of_error_receiver_call_are_checked_but_never_matched() {
-    // `missingArg` is diagnosed on its own; the arity mismatch of `u.toString(1)` and the missing
-    // argument of `u.equals()` add nothing (kotlinc binds the candidate regardless).
-    let diags = diagnostics(
-        "fun a(u: Unresolved) {\n\
-                             \u{20}   u.toString(missingArg)\n\
-                             \u{20}   u.toString(1)\n\
-                             \u{20}   val b: Boolean = u.equals()\n\
-                             }\n",
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    // A typed argument or an omitted argument allows receiver recovery. An unresolved
+    // argument leaves the call's result unavailable to its own initializer and usage checker.
+    let source = "\
+fun a(u: Unresolved) {
+    u.toString(missingArg)
+    u.toString(1)
+    val noFallback: Int = u.toString(u)
+    val b: Boolean = u.equals()
+}
+";
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Cascade.kt", source)],
+        &[common::stdlib_jar()],
+        &["-Xreport-all-warnings".to_owned()],
     );
+    common::expect_identical_rejection(&result, "call through an unresolved receiver");
+    let errors = common::compiler_errors(&result.reference_stderr);
+    let diagnostics = |line, column, message: &str| common::CompilerError {
+        file: "Cascade.kt".to_string(),
+        line,
+        column,
+        message: message.to_string(),
+    };
     assert_eq!(
-        diags,
-        vec![
-            "unresolved reference 'Unresolved'.".to_string(),
-            "unresolved reference 'missingArg'.".to_string(),
+        errors,
+        [
+            diagnostics(1, 10, "unresolved reference 'Unresolved'."),
+            diagnostics(2, 16, "unresolved reference 'missingArg'."),
         ],
     );
+    let warnings = if environment_release() >= KotlinVersion::V2_5_0 {
+        vec![diagnostics(3, 7, "unused return value of 'toString'.")]
+    } else {
+        Vec::new()
+    };
+    assert_eq!(common::compiler_warnings(&result.krusty_stderr), warnings);
+    assert_eq!(
+        common::compiler_warnings(&result.reference_stderr),
+        warnings
+    );
+    assert_eq!(result.krusty_stdout, "");
 }
 
 #[test]

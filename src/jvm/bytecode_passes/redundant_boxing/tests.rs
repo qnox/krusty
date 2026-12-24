@@ -514,3 +514,206 @@ fn a_null_safe_unsigned_array_box_returned_as_any_stays() {
     );
     assert_eq!(method.instructions().cloned().collect::<Vec<_>>(), before);
 }
+
+#[test]
+fn an_unbox_immediately_reboxed_leaves_the_generic_unbox() {
+    // A non-null Integer is unboxed and boxed again before the inlined lambda unboxes through
+    // Number. The fall-through reloads the slot `ifnull` just tested, so the pair is the
+    // identity and the Number unbox is the one that stays.
+    let mut method = MethodNode::new(0x0009, "getNext", "(Ljava/lang/Integer;)I");
+    method.max_locals = 1;
+    let is_null = method.new_label();
+    let at_reload = method.new_label();
+    method.nodes = vec![
+        Node::Insn(var(ALOAD, 0)),
+        Node::Insn(Insn::Jump {
+            op: IFNULL,
+            target: is_null,
+        }),
+        Node::Label(at_reload),
+        Node::Line {
+            line: 12,
+            start: at_reload,
+        },
+        Node::Insn(var(ALOAD, 0)),
+        Node::Insn(call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I")),
+        Node::Insn(int_value_of()),
+        Node::Insn(checkcast("java/lang/Number")),
+        Node::Insn(number_int_value()),
+        Node::Insn(op(IRETURN)),
+        Node::Label(is_null),
+        Node::Insn(op(ICONST_0)),
+        Node::Insn(op(IRETURN)),
+    ];
+    assert!(eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes"));
+    assert_eq!(
+        method.instructions().cloned().collect::<Vec<_>>(),
+        vec![
+            var(ALOAD, 0),
+            Insn::Jump {
+                op: IFNULL,
+                target: is_null,
+            },
+            var(ALOAD, 0),
+            op(NOP),
+            op(NOP),
+            checkcast("java/lang/Number"),
+            number_int_value(),
+            op(IRETURN),
+            op(ICONST_0),
+            op(IRETURN),
+        ]
+    );
+}
+
+#[test]
+fn a_fresh_box_unboxed_and_reboxed_is_the_same_reference() {
+    let mut method = MethodNode::new(0x0009, "m", "()Ljava/lang/Integer;");
+    method.nodes = vec![
+        Node::Insn(op(ICONST_1)),
+        Node::Insn(int_value_of()),
+        Node::Insn(call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I")),
+        Node::Insn(int_value_of()),
+        Node::Insn(op(ARETURN)),
+    ];
+    assert!(eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes"));
+    assert_eq!(
+        method.instructions().cloned().collect::<Vec<_>>(),
+        vec![op(ICONST_1), int_value_of(), op(NOP), op(NOP), op(ARETURN)]
+    );
+}
+
+#[test]
+fn an_array_element_unboxed_and_reboxed_keeps_the_throw() {
+    let mut method = MethodNode::new(0x0009, "m", "([Ljava/lang/Integer;)Ljava/lang/Integer;");
+    method.max_locals = 1;
+    method.nodes = vec![
+        Node::Insn(var(ALOAD, 0)),
+        Node::Insn(op(ICONST_0)),
+        Node::Insn(op(AALOAD)),
+        Node::Insn(call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I")),
+        Node::Insn(int_value_of()),
+        Node::Insn(op(ARETURN)),
+    ];
+    let before = method.instructions().cloned().collect::<Vec<_>>();
+    assert!(!eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes"));
+    assert_eq!(method.instructions().cloned().collect::<Vec<_>>(), before);
+}
+
+#[test]
+fn a_null_array_element_unboxed_and_reboxed_as_a_primitive_keeps_the_throw() {
+    // The element is unboxed, boxed again, and unboxed for the primitive return. The rebox feeds
+    // only that second unbox, so it goes. The load is not a non-null proof, so the first unbox
+    // stays and a null element still throws.
+    let mut method = MethodNode::new(0x0009, "m", "([Ljava/lang/Integer;)I");
+    method.max_locals = 1;
+    method.nodes = vec![
+        Node::Insn(var(ALOAD, 0)),
+        Node::Insn(op(ICONST_0)),
+        Node::Insn(op(AALOAD)),
+        Node::Insn(call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I")),
+        Node::Insn(int_value_of()),
+        Node::Insn(call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I")),
+        Node::Insn(op(IRETURN)),
+    ];
+    assert!(eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes"));
+    assert_eq!(
+        method.instructions().cloned().collect::<Vec<_>>(),
+        vec![
+            var(ALOAD, 0),
+            op(ICONST_0),
+            op(AALOAD),
+            call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I"),
+            op(IRETURN),
+        ]
+    );
+}
+
+#[test]
+fn a_checked_cast_unboxed_and_reboxed_is_that_reference() {
+    let mut method = MethodNode::new(0x0009, "m", "(Ljava/lang/Integer;)Ljava/lang/Integer;");
+    method.max_locals = 1;
+    method.nodes = vec![
+        Node::Insn(var(ALOAD, 0)),
+        Node::Insn(op(DUP)),
+        Node::Insn(call(
+            INVOKESTATIC,
+            "kotlin/jvm/internal/Intrinsics",
+            "checkNotNull",
+            "(Ljava/lang/Object;)V",
+        )),
+        Node::Insn(checkcast("java/lang/Integer")),
+        Node::Insn(call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I")),
+        Node::Insn(int_value_of()),
+        Node::Insn(op(ARETURN)),
+    ];
+    assert!(eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes"));
+    assert_eq!(
+        method.instructions().cloned().collect::<Vec<_>>(),
+        vec![
+            var(ALOAD, 0),
+            op(DUP),
+            call(
+                INVOKESTATIC,
+                "kotlin/jvm/internal/Intrinsics",
+                "checkNotNull",
+                "(Ljava/lang/Object;)V",
+            ),
+            checkcast("java/lang/Integer"),
+            op(NOP),
+            op(NOP),
+            op(ARETURN),
+        ]
+    );
+}
+
+#[test]
+fn a_null_unbox_rebox_keeps_the_throw() {
+    let mut method = MethodNode::new(0x0009, "m", "()Ljava/lang/Integer;");
+    method.nodes = vec![
+        Node::Insn(op(ACONST_NULL)),
+        Node::Insn(call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I")),
+        Node::Insn(int_value_of()),
+        Node::Insn(op(ARETURN)),
+    ];
+    let before = method.instructions().cloned().collect::<Vec<_>>();
+    assert!(!eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes"));
+    assert_eq!(method.instructions().cloned().collect::<Vec<_>>(), before);
+}
+
+#[test]
+fn a_nullable_unbox_rebox_without_a_null_check_keeps_both() {
+    let mut method = MethodNode::new(0x0009, "m", "(Ljava/lang/Integer;)Ljava/lang/Integer;");
+    method.max_locals = 1;
+    method.nodes = vec![
+        Node::Insn(var(ALOAD, 0)),
+        Node::Insn(call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I")),
+        Node::Insn(int_value_of()),
+        Node::Insn(op(ARETURN)),
+    ];
+    let before = method.instructions().cloned().collect::<Vec<_>>();
+    assert!(!eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes"));
+    assert_eq!(method.instructions().cloned().collect::<Vec<_>>(), before);
+}
+
+#[test]
+fn a_branch_target_between_an_unbox_and_its_rebox_keeps_both() {
+    let mut method = MethodNode::new(0x0009, "m", "(Ljava/lang/Integer;)Ljava/lang/Integer;");
+    method.max_locals = 1;
+    let land = method.new_label();
+    method.nodes = vec![
+        Node::Insn(op(ICONST_0)),
+        Node::Insn(Insn::Jump {
+            op: GOTO,
+            target: land,
+        }),
+        Node::Insn(var(ALOAD, 0)),
+        Node::Insn(call(INVOKEVIRTUAL, "java/lang/Integer", "intValue", "()I")),
+        Node::Label(land),
+        Node::Insn(int_value_of()),
+        Node::Insn(op(ARETURN)),
+    ];
+    let before = method.instructions().cloned().collect::<Vec<_>>();
+    assert!(!eliminate(&mut method, "A", &NoValueClasses).expect("the analysis completes"));
+    assert_eq!(method.instructions().cloned().collect::<Vec<_>>(), before);
+}

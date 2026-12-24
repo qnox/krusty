@@ -42,6 +42,7 @@ fn captured_class() -> IrFile {
             }),
             crossinline_parameter: None,
             inlined: false,
+            shared_cell: false,
         }),
         provenance: IrCtorParameterProvenance::Capture,
         capture_identity: Some(ClassCaptureIdentity::EnclosingClass("p/Outer".into())),
@@ -185,6 +186,7 @@ fn physical_compaction_preserves_other_fields_and_their_side_effects() {
         owner,
         vec![crate::ir::MemberExtProp {
             name: "extension".into(),
+            declaration_span: None,
             diagnostic_span: None,
             getter_diagnostic_span: None,
             setter_diagnostic_span: None,
@@ -491,6 +493,7 @@ fn specialized_copy_and_source_snapshots_keep_their_storage() {
             caller_source_name: "caller".into(),
             inline_callee: crate::ir::IrInlineCallee::Module(crate::fir::CallableId::from_raw(0)),
             inline_callee_source_name: "callee".into(),
+            inline_callee_default_entry: false,
             crossinline_operands: Vec::new(),
             parent: None,
             method_clones: Default::default(),
@@ -512,7 +515,7 @@ fn specialized_copy_and_source_snapshots_keep_their_storage() {
 }
 
 #[derive(Default)]
-struct RecordedSource(std::cell::RefCell<Vec<IrFile>>);
+struct RecordedSource(std::sync::Mutex<Vec<IrFile>>);
 
 impl crate::backend::Backend for RecordedSource {
     type State = ();
@@ -528,7 +531,7 @@ impl crate::backend::Backend for RecordedSource {
         _: &mut crate::diag::DiagSink,
     ) -> Vec<crate::backend::Artifact> {
         if matches!(file.kind, crate::backend::CheckedIrUnitKind::Source) {
-            self.0.borrow_mut().push(file.ir);
+            self.0.lock().unwrap().push(file.ir);
         }
         Vec::new()
     }
@@ -539,28 +542,38 @@ impl crate::backend::Backend for RecordedSource {
 }
 
 fn completed_source(source: &str) -> IrFile {
+    completed_source_with_features(source, &[])
+}
+
+fn completed_source_with_features(source: &str, extra_features: &[&str]) -> IrFile {
     let mut paths = crate::toolchain::classpath_jars_for("// WITH_STDLIB");
     if let Some(jdk) = crate::toolchain::jdk_modules() {
         paths.push(jdk);
     }
-    let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+    let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
         crate::jvm::classpath::Classpath::new(paths),
     ))
     .expect("JVM declaration provider");
     let inputs = [crate::source::SourceInput::kotlin(source).with_file_stem("CaptureStorage")];
     let stems = ["CaptureStorage".to_owned()];
+    let mut features = crate::features::LangFeatures::default();
+    for feature in extra_features {
+        features.enable(feature);
+    }
+    let session =
+        crate::features::Session::new(features, crate::features::Session::DEFAULT_MODULE_NAME);
     let mut diagnostics = crate::diag::DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(libraries)),
-        &crate::features::Session::default(),
+        &session,
         |files, symbols| crate::jvm::prepare_module_symbols(files, &stems, symbols),
         &mut diagnostics,
     );
     let backend = RecordedSource::default();
-    crate::compiler::emit_analyzed(analysis, &stems, &backend, "main", &mut diagnostics);
+    crate::compiler::emit_analyzed(analysis, &stems, &backend, &mut diagnostics);
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
-    let mut files = backend.0.into_inner();
+    let mut files = backend.0.into_inner().unwrap();
     assert_eq!(files.len(), 1);
     files.remove(0)
 }
@@ -681,4 +694,374 @@ fn whole_later_member_and_inner_class_reads_keep_their_storage() {
     assert_eq!(inners.len(), 1);
     assert_eq!(inners[0].fields.len(), 1);
     assert_eq!(inners[0].ctor_args[0].field_index, Some(0));
+}
+
+#[test]
+fn direct_init_write_and_super_delegation_use_fieldless_shared_cell_prefix_parameters() {
+    let direct_init = completed_source(
+        "fun run(): Int {\n\
+             var count = 0\n\
+             object {\n\
+                 init {\n\
+                     count = 1\n\
+                     count++\n\
+                 }\n\
+             }\n\
+             return count\n\
+         }\n",
+    );
+    let anon = direct_init
+        .classes
+        .iter()
+        .find(|class| class.is_anonymous_object)
+        .expect("anonymous object");
+    assert!(anon.fields.is_empty());
+    assert_eq!(anon.constructor_prefix_count, 1);
+    assert_eq!(anon.ctor_args[0].field_index, None);
+    assert!(anon.ctor_args[0]
+        .capture
+        .as_ref()
+        .is_some_and(|capture| capture.shared_cell));
+
+    let super_forward = completed_source(
+        "fun run(): Int {\n\
+             var count = 0\n\
+             open class Base {\n\
+                 val start = count++\n\
+             }\n\
+             class Derived : Base()\n\
+             return Derived().start + count\n\
+         }\n",
+    );
+    let base = super_forward
+        .classes
+        .iter()
+        .find(|class| class.is_local_class && !class.has_non_top_superclass())
+        .expect("Base local class");
+    assert_eq!(base.constructor_prefix_count, 1);
+    assert_eq!(base.ctor_args[0].field_index, None);
+    assert!(base.ctor_args[0]
+        .capture
+        .as_ref()
+        .is_some_and(|capture| capture.shared_cell));
+    let derived_id = super_forward
+        .classes
+        .iter()
+        .position(|class| class.is_local_class && class.superclass == base.fq_name)
+        .expect("Derived local class") as u32;
+    assert_eq!(
+        super_forward
+            .shared_super_capture_parameters
+            .get(&(derived_id, 0)),
+        Some(&Ty::Int)
+    );
+}
+
+#[test]
+fn constructor_prefix_lambda_forwarding_shared_capture_retains_shared_parameter_contract() {
+    let ir = completed_source(
+        "class Box(val fn: () -> Int)\n\
+         fun run(): Int {\n\
+             var count = 0\n\
+             class Inner {\n\
+                 fun bump(): Int {\n\
+                     count++\n\
+                     return count\n\
+                 }\n\
+             }\n\
+             val outer = object {\n\
+                 val box: Box\n\
+                 init {\n\
+                     box = Box {\n\
+                         Inner().bump()\n\
+                     }\n\
+                 }\n\
+                 fun outerBump() {\n\
+                     count++\n\
+                 }\n\
+             }\n\
+             outer.outerBump()\n\
+             return outer.box.fn()\n\
+         }\n",
+    );
+    let outer = ir
+        .classes
+        .iter()
+        .find(|class| class.is_anonymous_object)
+        .expect("outer anonymous object");
+    let init_body = outer.init_body.expect("outer init_body");
+    let mut pending = vec![init_body];
+    let mut seen = HashSet::default();
+    let mut prefix_lambdas = Vec::new();
+    while let Some(expression) = pending.pop() {
+        if !seen.insert(expression) {
+            continue;
+        }
+        if let IrExpr::Lambda {
+            impl_fn, captures, ..
+        } = ir.expr(expression)
+        {
+            prefix_lambdas.push((*impl_fn, captures.clone()));
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    let [(impl_fn, captures)] = prefix_lambdas.as_slice() else {
+        panic!("expected one constructor-prefix lambda, found {prefix_lambdas:?}");
+    };
+    assert_eq!(captures.len(), 1);
+    assert!(matches!(ir.expr(captures[0]), IrExpr::GetValue(_)));
+    assert_eq!(
+        ir.shared_capture_parameters.get(&(*impl_fn, 0)),
+        Some(&Ty::Int),
+        "forwarding a shared-cell prefix capture through class_storage_holder_read_kind must keep FirCapture.shared_cell"
+    );
+    let inner = ir
+        .classes
+        .iter()
+        .find(|class| class.is_local_class && !class.is_anonymous_object)
+        .expect("Inner local class");
+    let inner_fq = inner.fq_name_id();
+    let lambda_body = ir.functions[*impl_fn as usize]
+        .body
+        .expect("lifted prefix lambda body");
+    let mut inner_constructions = Vec::new();
+    let mut lambda_pending = vec![lambda_body];
+    let mut lambda_seen = HashSet::default();
+    while let Some(expression) = lambda_pending.pop() {
+        if !lambda_seen.insert(expression) {
+            continue;
+        }
+        if let IrExpr::New { internal, args, .. } = ir.expr(expression) {
+            if *internal == inner_fq {
+                inner_constructions.push(args.clone());
+            }
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+            lambda_pending.push(child)
+        });
+    }
+    let [inner_args] = inner_constructions.as_slice() else {
+        panic!("expected one Inner construction inside prefix lambda");
+    };
+    assert!(
+        inner_args
+            .iter()
+            .any(|&arg| matches!(ir.expr(arg), IrExpr::GetValue(_))),
+        "Inner must receive the undereferenced shared-cell holder parameter: {inner_args:?}"
+    );
+}
+
+#[test]
+fn anonymous_object_and_local_subclass_retire_unread_capture_storage_while_inner_keeps_this0() {
+    let anon = completed_source(
+        "interface T { fun result(): String }\n\
+         class A(val x: String) {\n\
+             fun getx() = x\n\
+             fun foo() = object : T {\n\
+                 val bar = getx()\n\
+                 override fun result() = bar\n\
+             }\n\
+         }\n",
+    );
+    let obj = anon
+        .classes
+        .iter()
+        .find(|c| c.is_anonymous_object)
+        .expect("anonymous object");
+    assert_eq!(
+        obj.fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+        ["bar"]
+    );
+    assert_eq!(obj.constructor_prefix_count, 1);
+    assert!(!obj.ctor_args[0].is_field);
+    assert_eq!(obj.ctor_args[0].field_index, None);
+
+    let local_val_and_var = completed_source(
+        "open class Base(val s: String)\n\
+         class Outer {\n\
+             inner class Inner\n\
+             fun foo(): String {\n\
+                 val z = \"O\"\n\
+                 var w = \"K\"\n\
+                 class SubVal : Base(z)\n\
+                 class SubVar : Base(w)\n\
+                 val inner = Inner()\n\
+                 return SubVal().s + SubVar().s + inner.toString()\n\
+             }\n\
+         }\n",
+    );
+    fn local_named<'a>(ir: &'a IrFile, name: &str) -> &'a crate::ir::IrClass {
+        ir.classes
+            .iter()
+            .enumerate()
+            .find(|(id, _)| {
+                ir.local_class_name_provenance
+                    .get(&(*id as ClassId))
+                    .and_then(|p| p.segments.last())
+                    .map(String::as_str)
+                    == Some(name)
+            })
+            .map(|(_, c)| c)
+            .unwrap_or_else(|| panic!("missing local class {name}"))
+    }
+    let sub_val = local_named(&local_val_and_var, "SubVal");
+    assert!(sub_val.fields.is_empty());
+    assert_eq!(sub_val.ctor_param_count, 0);
+    assert_eq!(sub_val.constructor_prefix_count, 1);
+    assert!(!sub_val.ctor_args[0].is_field);
+    let sub_var = local_named(&local_val_and_var, "SubVar");
+    // kotlinc keeps a shared `var` that only the super constructor call reads in the constructor's
+    // `Ref$ObjectRef` parameter alone: `SubVar(Ref$ObjectRef<String>)` declares no field.
+    assert!(sub_var.fields.is_empty());
+    assert_eq!(sub_var.constructor_prefix_count, 1);
+    assert_eq!(sub_var.ctor_args[0].field_index, None);
+    assert!(sub_var.ctor_args[0]
+        .capture
+        .as_ref()
+        .is_some_and(|capture| capture.shared_cell));
+    let inner = local_val_and_var
+        .classes
+        .iter()
+        .find(|c| c.is_inner_class)
+        .expect("Inner");
+    assert_eq!(inner.fields.len(), 1);
+    assert_eq!(inner.ctor_args[0].field_index, Some(0));
+
+    let nested_anon = completed_source(
+        "interface T { fun result(): String }\n\
+         class A(val x: String) {\n\
+             fun getx() = x\n\
+             fun foo() = object : T {\n\
+                 val bar = object : T {\n\
+                     val y = getx()\n\
+                     override fun result() = y\n\
+                 }\n\
+                 override fun result() = bar.result()\n\
+             }\n\
+         }\n",
+    );
+    let nested_objs = nested_anon
+        .classes
+        .iter()
+        .filter(|c| c.is_anonymous_object)
+        .collect::<Vec<_>>();
+    assert_eq!(nested_objs.len(), 2);
+    for obj in nested_objs {
+        assert!(
+            !obj.fields.iter().any(|f| f.name == "this$0"),
+            "{} unexpectedly kept this$0: {:?}",
+            obj.fq_name(),
+            obj.fields.iter().map(|f| &f.name).collect::<Vec<_>>()
+        );
+    }
+
+    let write_in_init = completed_source(
+        "class Outer {\n\
+             fun foo(): String {\n\
+                 var w = \"NO\"\n\
+                 class WriteInit {\n\
+                     init { w = \"OK\" }\n\
+                 }\n\
+                 WriteInit()\n\
+                 return w\n\
+             }\n\
+         }\n",
+    );
+    let write_init_cls = local_named(&write_in_init, "WriteInit");
+    // kotlinc writes the shared cell from `<init>` through its constructor parameter alone:
+    // `WriteInit(Ref$ObjectRef<String>)` declares no field.
+    assert!(write_init_cls.fields.is_empty());
+    assert_eq!(write_init_cls.ctor_args[0].field_index, None);
+}
+
+#[test]
+fn property_reference_delegate_keeps_capture_storage_while_ordinary_delegate_retires_it() {
+    let member_ref = completed_source(
+        "// WITH_STDLIB\n\
+         interface I { var z: String }\n\
+         class X { var p: String = \"Fail\" }\n\
+         class A {\n\
+             val x = X()\n\
+             val y = object : I {\n\
+                 override var z: String by x::p\n\
+             }\n\
+         }\n",
+    );
+    let obj = member_ref
+        .classes
+        .iter()
+        .find(|c| c.is_anonymous_object)
+        .expect("anonymous object");
+    assert!(obj.fields.iter().any(|f| f.name == "this$0"));
+
+    let local_ref = completed_source(
+        "// WITH_STDLIB\n\
+         interface I { var z: String }\n\
+         class X { var p: String = \"Fail\" }\n\
+         fun foo(): I {\n\
+             val x = X()\n\
+             return object : I {\n\
+                 override var z: String by x::p\n\
+             }\n\
+         }\n",
+    );
+    let local_obj = local_ref
+        .classes
+        .iter()
+        .find(|c| c.is_anonymous_object)
+        .expect("anonymous object");
+    assert!(local_obj.fields.iter().any(|f| f.name == "x"));
+
+    let ordinary_del = completed_source(
+        "import kotlin.reflect.KProperty\n\
+         interface I { val z: String }\n\
+         class D(val v: String) { operator fun getValue(t: Any?, p: KProperty<*>) = v }\n\
+         class A {\n\
+             val x = \"OK\"\n\
+             fun make(s: String) = D(s)\n\
+             val y = object : I { override val z: String by make(x) }\n\
+         }\n",
+    );
+    let ord_obj = ordinary_del
+        .classes
+        .iter()
+        .find(|c| c.is_anonymous_object)
+        .expect("anonymous object");
+    assert!(!ord_obj.fields.iter().any(|f| f.name == "this$0"));
+}
+
+#[test]
+fn contextual_property_reference_delegate_retires_capture_storage() {
+    let contextual_del = completed_source_with_features(
+        "// WITH_STDLIB\n\
+         context(s: String)\n\
+         val pair: String\n\
+             get() = s\n\
+         fun foo(): String = context(\"OK\") {\n\
+             class Local {\n\
+                 val delegated by ::pair\n\
+             }\n\
+             Local().delegated\n\
+         }\n",
+        &["ContextParameters", "CallableReferencesToContextual"],
+    );
+    let local_cls = contextual_del
+        .classes
+        .iter()
+        .find(|c| c.is_local_class)
+        .expect("local class");
+    assert_eq!(
+        local_cls
+            .fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect::<Vec<_>>(),
+        ["delegated$delegate"]
+    );
+    assert_eq!(local_cls.constructor_prefix_count, 1);
+    assert!(!local_cls.ctor_args[0].is_field);
+    assert_eq!(local_cls.ctor_args[0].field_index, None);
 }

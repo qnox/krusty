@@ -31,6 +31,7 @@ fn a_nullable_receiver_addition_is_the_string_extension() {
             IrConcatStep::Plus {
                 operator: true,
                 nullable_receiver: true,
+                inline_dependency: None,
             },
         ]),
     );
@@ -49,11 +50,13 @@ fn folded_constants_keep_the_operands_the_source_wrote() {
             IrConcatStep::Plus {
                 operator: true,
                 nullable_receiver: false,
+                inline_dependency: None,
             },
             IrConcatStep::Part(1),
             IrConcatStep::Plus {
                 operator: true,
                 nullable_receiver: false,
+                inline_dependency: None,
             },
         ]),
     );
@@ -69,10 +72,13 @@ fn an_absorbed_to_string_call_stays_a_step() {
         IrConcatForm::Source(vec![
             IrConcatStep::Constant(IrConst::String("v=".into())),
             IrConcatStep::Part(1),
-            IrConcatStep::NullableToString,
+            IrConcatStep::NullableToString {
+                inline_dependency: None
+            },
             IrConcatStep::Plus {
                 operator: true,
                 nullable_receiver: false,
+                inline_dependency: None,
             },
         ]),
     );
@@ -88,6 +94,7 @@ fn a_long_addition_chain_is_recorded_whole() {
         steps.push(IrConcatStep::Plus {
             operator: true,
             nullable_receiver: false,
+            inline_dependency: None,
         });
     }
     assert_eq!(

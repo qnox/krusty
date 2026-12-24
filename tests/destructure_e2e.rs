@@ -130,13 +130,16 @@ fun box(): String {
 
 #[test]
 fn destructuring_non_component_type_is_rejected() {
-    // `String` has no `component1`/`component2` operators → must be rejected, never miscompiled.
+    // kotlinc 2.4.21 reports one missing component operator for each entry, on `String`.
     let msgs = check(
         "fun box(): String {\n    val s = \"ab\"\n    val (a, b) = s\n    return \"OK\"\n}\n",
     );
-    assert!(
-        msgs.iter().any(|m| m.contains("cannot destructure")),
-        "msgs: {msgs:?}"
+    assert_eq!(
+        msgs,
+        [
+            "Destructuring of type 'String' requires operator function 'component1()'.",
+            "Destructuring of type 'String' requires operator function 'component2()'.",
+        ]
     );
 }
 

@@ -28,6 +28,7 @@ pub fn blank_class(fq: &str) -> IrClass {
         type_params: Vec::new(),
         captured_type_params: Vec::new(),
         supertypes: Vec::new(),
+        interfaces_before_superclass: 0,
         properties: Vec::new(),
         fields: Vec::new(),
         field_annotations: Vec::new(),
@@ -48,6 +49,7 @@ pub fn blank_class(fq: &str) -> IrClass {
         is_sealed: false,
         sealed_subclasses: Default::default(),
         is_abstract: false,
+        has_unimplemented_abstract_members: false,
         is_open: false,
         superclass: "kotlin/Any".into(),
         super_arg_prelude: Vec::new(),
@@ -82,6 +84,7 @@ pub fn blank_class(fq: &str) -> IrClass {
 pub(crate) fn blank_secondary_ctor() -> super::IrSecondaryCtor {
     super::IrSecondaryCtor {
         annotations: DeclarationAnnotations::default(),
+        parameter_annotations: Vec::new(),
         source_order: u32::MAX,
         lines: super::IrSecondaryCtorLines::default(),
         prefix_params: Vec::new(),

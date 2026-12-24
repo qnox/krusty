@@ -202,7 +202,7 @@ const NAME_CHUNK: usize = 1 << NAME_CHUNK_BITS;
 const NAME_CHUNKS: usize = 1 << 12;
 /// Distinct type-parameter names the table can hold. Every id below it fits in a `u32`.
 const NAME_CAPACITY: usize = NAME_CHUNK * NAME_CHUNKS;
-const _: () = assert!(NAME_CAPACITY <= u32::MAX as usize + 1);
+const _: () = assert!(NAME_CAPACITY - 1 <= u32::MAX as usize);
 
 /// One lazily allocated block of name slots.
 type NameChunk = Box<[OnceLock<&'static str>]>;
@@ -394,6 +394,33 @@ impl AsRef<str> for TyParamName {
 impl std::borrow::Borrow<str> for TyParamName {
     fn borrow(&self) -> &str {
         self.as_str()
+    }
+}
+
+/// The interned bounds of one capture. A capture carries three types beside its id, which would
+/// widen every [`super::TyKind`]; the handle keeps it one word. Equality and hashing follow the
+/// contents.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CaptureBoundsRef(&'static super::CaptureBounds);
+
+impl CaptureBoundsRef {
+    pub fn new(bounds: super::CaptureBounds) -> CaptureBoundsRef {
+        static I: OnceLock<ShardedInterner<super::CaptureBounds>> = OnceLock::new();
+        CaptureBoundsRef(I.get_or_init(ShardedInterner::default).intern_owned(bounds))
+    }
+}
+
+impl Deref for CaptureBoundsRef {
+    type Target = super::CaptureBounds;
+
+    fn deref(&self) -> &super::CaptureBounds {
+        self.0
+    }
+}
+
+impl fmt::Debug for CaptureBoundsRef {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(formatter)
     }
 }
 

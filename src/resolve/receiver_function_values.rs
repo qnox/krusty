@@ -384,7 +384,7 @@ impl Checker<'_> {
             ) {
                 Some(callee) => Some(callee),
                 None => {
-                    self.diags.error(
+                    self.diags.internal_error(
                         self.call_callee_name_span(call),
                         "selected enum-entry property has no declaring receiver",
                     );
@@ -431,7 +431,7 @@ impl Checker<'_> {
             ) {
                 Some(callee) => Some(callee),
                 None => {
-                    self.diags.error(
+                    self.diags.internal_error(
                         self.call_callee_name_span(call),
                         "selected enum-entry property has no declaring receiver",
                     );
@@ -440,6 +440,7 @@ impl Checker<'_> {
             },
             ReceiverFnValueOrigin::Local | ReceiverFnValueOrigin::ClassStorage(_) => None,
         };
+        self.clear_retained_member_extension_rejection(call);
         self.expect_call_args(scope, params, false, args, arg_tys);
         if let Some(context_args) = context_args {
             self.context_args.insert(call, context_args);

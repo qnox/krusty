@@ -21,7 +21,7 @@
 //!   a position after the delegate expression, like a lambda.
 //! - A local class or an anonymous object starts sequences of its own.
 
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 
 use crate::ast::{
     ClassDecl, ClassInit, CtorDelegation, Decl, Expr, ExprId, File, FunBody, FunDecl, LiftingSite,
@@ -75,6 +75,7 @@ struct Walker<'a> {
     file: &'a File,
     counters: &'a mut LiftingCounters,
     sites: LiftingSites,
+    visited_exprs: HashSet<ExprId>,
     /// Each local delegated property walked, with its lexical owner.
     local_delegate_owners: Vec<(StmtId, String)>,
 }
@@ -85,6 +86,7 @@ pub(super) fn record(file: &File, counters: &mut LiftingCounters) -> LiftingSite
         file,
         counters,
         sites: LiftingSites::default(),
+        visited_exprs: HashSet::default(),
         local_delegate_owners: Vec::new(),
     };
     let anonymous = file
@@ -268,6 +270,7 @@ impl Walker<'_> {
         for constructor in constructors {
             self.secondary_constructor(constructor, &initializer);
         }
+        self.uninitialized_properties(&class.init_order, &class.body_props, owner);
         for method in &class.methods {
             self.function(method, owner);
         }
@@ -279,6 +282,25 @@ impl Walker<'_> {
             match step {
                 ClassInit::Block(block) => self.expr(*block, &initializer),
                 ClassInit::PropInit(index) => self.property(&properties[*index], owner),
+            }
+        }
+        self.uninitialized_properties(order, properties, owner);
+    }
+
+    /// An interface or computed member property initializes nothing in `order`, yet its getter and
+    /// setter bodies still declare local callables that need lifting sites.
+    fn uninitialized_properties(
+        &mut self,
+        order: &[ClassInit],
+        properties: &[PropDecl],
+        owner: &str,
+    ) {
+        for (index, property) in properties.iter().enumerate() {
+            let initialized = order.iter().any(
+                |step| matches!(step, ClassInit::PropInit(initialized) if *initialized == index),
+            );
+            if !initialized {
+                self.property(property, owner);
             }
         }
     }
@@ -305,6 +327,9 @@ impl Walker<'_> {
     }
 
     fn expr(&mut self, expression: ExprId, scope: &Scope) {
+        if !self.visited_exprs.insert(expression) {
+            return;
+        }
         let file = self.file;
         match file.expr(expression) {
             Expr::Lambda { body, .. } => {
@@ -411,5 +436,97 @@ impl Walker<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn records_lifting_sites_in_interface_property_accessors() {
+        let source = r#"
+interface Api {
+    val action: suspend () -> String
+        get() = { "OK" }
+    var sink: String
+        get() = ""
+        set(value) {
+            fun format() = value
+            val build = { format() }
+            build()
+        }
+}
+"#;
+        let mut diags = crate::diag::DiagSink::new();
+        let tokens = crate::lexer::lex(source, &mut diags);
+        let file = crate::parser::parse(source, &tokens, &mut diags);
+        assert!(diags.diags.is_empty(), "{:?}", diags.diags);
+
+        let sites = record(&file, &mut LiftingCounters::default());
+        let getter_lambda = sites
+            .lambdas
+            .values()
+            .find(|site| site.owner == "class:Api" && site.container == "<get-action>")
+            .expect("interface property getter lambda must receive a lifting site");
+        assert_eq!(getter_lambda.path.len(), 1);
+
+        let setter_local = sites
+            .local_functions
+            .values()
+            .find(|site| site.owner == "class:Api" && site.container == "<set-sink>")
+            .expect("interface property setter local function must receive a lifting site");
+        assert_eq!(setter_local.path[0].name.as_deref(), Some("format"));
+
+        let setter_lambda = sites
+            .lambdas
+            .values()
+            .find(|site| site.owner == "class:Api" && site.container == "<set-sink>")
+            .expect("interface property setter lambda must receive a lifting site");
+        assert_eq!(setter_lambda.path.len(), 1);
+    }
+
+    #[test]
+    fn shared_when_subject_and_compound_index_lambdas_lift_once() {
+        let source = r#"
+inline fun pick(block: () -> Int): Int = block()
+fun matchSubject(xs: List<Int>): Int {
+    return when (pick { 1 }) {
+        in xs -> 10
+        is Int -> pick { 2 }
+        else -> 3
+    }
+}
+fun compoundIndex(arr: IntArray) {
+    arr[pick { 0 }] += pick { 1 }
+}
+"#;
+        let mut diags = crate::diag::DiagSink::new();
+        let tokens = crate::lexer::lex(source, &mut diags);
+        let file = crate::parser::parse(source, &tokens, &mut diags);
+        assert!(diags.diags.is_empty(), "{:?}", diags.diags);
+
+        let sites = record(&file, &mut LiftingCounters::default());
+        let mut match_lambdas: Vec<_> = sites
+            .lambdas
+            .iter()
+            .filter(|(_, site)| site.container == "matchSubject")
+            .map(|(expr, site)| (file.expr_spans[*expr as usize].lo, site.path[0].position))
+            .collect();
+        match_lambdas.sort_unstable();
+        assert_eq!(match_lambdas.len(), 2);
+        assert_eq!(match_lambdas[0].1, 0);
+        assert_eq!(match_lambdas[1].1, 1);
+
+        let mut compound_lambdas: Vec<_> = sites
+            .lambdas
+            .iter()
+            .filter(|(_, site)| site.container == "compoundIndex")
+            .map(|(expr, site)| (file.expr_spans[*expr as usize].lo, site.path[0].position))
+            .collect();
+        compound_lambdas.sort_unstable();
+        assert_eq!(compound_lambdas.len(), 2);
+        assert_eq!(compound_lambdas[0].1, 0);
+        assert_eq!(compound_lambdas[1].1, 1);
     }
 }

@@ -81,6 +81,12 @@ pub struct FirPropertyDelegatePlan {
     /// classifier is, instead of the checker deciding applicability against one spelling and
     /// lowering inventing another for the value it builds.
     pub property_reference_type: ResolvedTy,
+    /// The function type the property's metadata is a value of, `(receivers) -> V`, with the
+    /// receivers in `KPropertyN` order: the reference a source `::p` makes, unbound.
+    pub metadata_function_type: ResolvedTy,
+    /// The exact `KPropertyN`/`KMutablePropertyN` the metadata is, which the value passed as
+    /// [`Self::property_reference_type`] narrows to.
+    pub metadata_type: ResolvedTy,
     pub provide_delegate: Option<FirDelegateCall>,
     pub get_value: FirDelegateCall,
     pub set_value: Option<FirDelegateCall>,

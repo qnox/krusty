@@ -33,13 +33,12 @@ pub struct ResolvedPropertyRef {
 }
 
 impl ResolvedPropertyRef {
-    /// The declared types of the leading context parameters. An extension property's accessors
-    /// list their receiver first in the semantic model, the contexts after it.
+    /// The declared types of the leading context parameters. Accessors list those parameters
+    /// first and the extension receiver after them, at index `context_count`.
     pub fn context_types(&self) -> &[Ty] {
-        let start = usize::from(self.extension_facade.is_some());
         self.getter
             .params
-            .get(start..start + self.context_count)
+            .get(..self.context_count)
             .unwrap_or_default()
     }
 }
@@ -69,7 +68,7 @@ pub(super) fn select_extension_property_ref(property: PropertyInfo) -> Option<Re
         setter.params.len() == context_count + 2 && setter.physical_ret == Ty::Unit
     });
     let prop_ty = getter.ret;
-    let reflection_owner = *getter.params.first()?;
+    let reflection_owner = *getter.params.get(context_count)?;
     let facade = (!getter.owner.matches("")).then_some(getter.owner);
     Some(ResolvedPropertyRef {
         name,
@@ -139,11 +138,12 @@ pub(super) fn build_property_reference_from_declaration(
 
 /// Whether a getter-derived property is a Java bean property of its own. A Java getter that
 /// overrides the accessor of a Kotlin property declared in a supertype is that property's override,
-/// as in kotlinc's Java use-site scope, so a reference to it is an ordinary property reference.
+/// as in kotlinc's Java use-site scope, so a reference to it is an ordinary property reference. A
+/// Java field of the same name, such as a record component's, is no Kotlin declaration to override.
 fn is_java_synthetic(property: &PropertyInfo, family: &[PropertyInfo]) -> bool {
     property.accessor_derived()
         && !family.iter().any(|declared| {
-            !declared.accessor_derived()
+            declared.is_kotlin_declared()
                 && declared.kind == PropKind::Member
                 && declared.name == property.name
                 && declared.getter.name == property.getter.name

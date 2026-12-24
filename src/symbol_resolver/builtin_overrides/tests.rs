@@ -2,6 +2,7 @@ use super::*;
 use crate::compilation_target::CompilationTarget;
 use crate::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 use crate::libraries::{CompilerIntrinsic, LibraryCallable};
+use crate::symbol_source::BuiltinImplementationMemo;
 use crate::types::{type_name, SemanticCallableOwner};
 
 fn wasm_stdlibs() -> Vec<KlibLibraries> {
@@ -331,6 +332,47 @@ fn a_generic_laid_out_class_overrides_the_members_above_it_at_its_own_formals() 
                 .as_ref()
                 .expect("`ArrayList` overrides the member itself");
             assert_eq!(declaration.params.as_ref(), params);
+        }
+    }
+}
+
+#[test]
+fn memo_computes_each_member_once_and_keeps_members_apart() {
+    let stdlib = wasm_stdlibs().remove(0);
+    let char_sequence = type_name("kotlin/CharSequence");
+    let length = getter(&stdlib, "kotlin/CharSequence", "length");
+    let get = member(&stdlib, "kotlin/CharSequence", "get");
+    let memo = BuiltinImplementationMemo::default();
+    let computed = std::cell::Cell::new(0);
+    let facts = |identity, name: &str| {
+        memo.get_or_compute(identity, || {
+            computed.set(computed.get() + 1);
+            builtin_implementation_facts(&stdlib, char_sequence, name, identity)
+        })
+    };
+    let first = facts(length, "length");
+    assert_eq!(facts(length, "length"), first);
+    assert_eq!(computed.get(), 1);
+    let other = facts(get, "get");
+    assert_eq!(computed.get(), 2);
+    assert_ne!(other, first);
+    assert_eq!(facts(get, "get"), other);
+    assert_eq!(computed.get(), 2);
+}
+
+#[test]
+fn provider_publishes_one_memo_that_answers_like_a_fresh_query() {
+    for stdlib in wasm_stdlibs() {
+        let char_sequence = type_name("kotlin/CharSequence");
+        let length = getter(&stdlib, "kotlin/CharSequence", "length");
+        let fresh =
+            implementation_facts(builtin_overrides(&stdlib, char_sequence, "length", length));
+        assert!(stdlib.builtin_implementation_memo().is_some());
+        for _ in 0..2 {
+            assert_eq!(
+                builtin_implementation_facts(&stdlib, char_sequence, "length", length),
+                fresh
+            );
         }
     }
 }

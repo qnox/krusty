@@ -10,16 +10,6 @@ pub enum FirRangeOperation {
     DownTo,
 }
 
-/// Provider-owned semantic reason a selected range declaration may be realized as comparisons.
-/// This is distinct from [`FirRangeOperation`], which records only the source syntax: a custom
-/// declaration can use the same syntax but must execute its returned range's `contains` operator.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FirRangeComparisonProvenance {
-    RangeConstruction { open_end: bool },
-    FloatingRangeMembership,
-    RangeUntil,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FirRangeCounterKind {
     Int,
@@ -66,8 +56,9 @@ pub struct FirProgressionClass {
     pub step: Option<super::FirPropertyTarget>,
 }
 
-/// A stdlib function a counted loop calls on its own (`getProgressionLastElement`), as resolution
-/// selected it from the provider's declarations.
+/// A stdlib function kotlinc's lowering calls on its own (a counted loop's
+/// `getProgressionLastElement`, an exhaustive `when`'s `throwNoWhenBranchMatchedException`), as
+/// resolution selected it from the provider's declarations.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FirRuntimeFunction {
     pub function: super::ExternalCallableId,

@@ -24,6 +24,7 @@ mod schema;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use carrier::AnnotationSite;
 pub use declarations::*;
 pub use jvm::{
     build_class, JvmClassSignatures, JvmConstructorSignature, JvmFieldSignature,

@@ -129,3 +129,34 @@ fn a_nested_java_collection_parameter_accepts_the_read_only_face() {
         "OK"
     );
 }
+
+#[test]
+fn java_map_parameters_supply_generic_result_expectations() {
+    const JAVA: &str = r#"
+import java.util.Map;
+
+public final class Nodes {
+    public static boolean empty(Map<String, Nodes> values) { return values.isEmpty(); }
+    public boolean instanceEmpty(Map<String, Nodes> values) { return values.isEmpty(); }
+}
+"#;
+    const SOURCE: &str = r#"
+fun box(): String {
+    check(Nodes.empty(emptyMap()))
+    check(Nodes().instanceEmpty(emptyMap()))
+    check(Nodes.empty(emptyMap<String, Nodes>()))
+    return "OK"
+}
+"#;
+    let (library, _) = common::javac_compile(&[("Nodes.java".to_owned(), JAVA.to_owned())], &[])
+        .expect("javac compiles the map fixture");
+    let reference =
+        common::kotlinc_box_result_with_classpath(SOURCE, std::slice::from_ref(&library));
+    assert_eq!(reference, "OK");
+    let jdk = common::jdk_modules();
+    let classpath = [common::stdlib_jar(), library];
+    assert_eq!(
+        common::expect_box_run(SOURCE, "JavaMapExpectation", &classpath, Some(&jdk)),
+        reference,
+    );
+}

@@ -49,6 +49,7 @@ pub(super) fn clone_below_representation_wrapper(ir: &mut IrFile, source: ExprId
     move_fact!(call_declared_ret);
     move_fact!(call_declared_params);
     move_fact!(physical_call_parameters);
+    move_fact!(continuation_parameter_types);
     move_fact!(module_member_accesses);
     move_fact!(jvm_protected_dependency_calls);
     move_fact!(static_extension_receivers);
@@ -58,12 +59,16 @@ pub(super) fn clone_below_representation_wrapper(ir: &mut IrFile, source: ExprId
     // The static a value-class member or constructor call was realized as: a private one reached
     // from another class goes through its accessor, which only the call itself names.
     move_fact!(jvm_member_targets);
-    // The source line is the call's: kotlinc marks it where the call starts and again at its
-    // dispatch, and writes the representation adaptation after it with no line of its own. The
-    // wrapper starts where the call does, so its start keeps the same mark.
+    // The source and dispatch lines are the call's: kotlinc marks the source line where the call
+    // starts and enters its dispatch line at the invocation itself, while the representation
+    // adaptation executes afterwards with no line of its own.
     if let Some(line) = ir.take_source_line(source) {
         ir.set_source_line(target, line);
     }
+    ir.move_dispatch_line(source, target);
+    // An empty factory's vararg (`uintArrayOf()` boxed as a `Collection<UInt>`) marks no line of
+    // its own, which its factory line says; a store of the wrapper still takes the call's line.
+    ir.share_factory_line(source, target);
     ir.move_compiled_inline_call(source, target);
 
     target
@@ -103,7 +108,7 @@ mod tests {
     fn selected_call_facts_move_exclusively_to_the_cloned_operation() {
         let mut ir = IrFile::default();
         let source = ir.add_expr(IrExpr::Call {
-            callee: Box::new(krusty::ir::Callee::Local(7)),
+            callee: Box::new(krusty::ir::Callee::local(7)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -162,7 +167,7 @@ mod tests {
     fn a_realized_member_target_moves_to_the_cloned_call() {
         let mut ir = IrFile::default();
         let source = ir.add_expr(IrExpr::Call {
-            callee: Box::new(krusty::ir::Callee::Local(3)),
+            callee: Box::new(krusty::ir::Callee::local(3)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -172,5 +177,21 @@ mod tests {
 
         assert_eq!(ir.jvm_member_targets.get(&source), None);
         assert_eq!(ir.jvm_member_targets.get(&target), Some(&3));
+    }
+
+    #[test]
+    fn dispatch_line_moves_exclusively_to_the_cloned_call() {
+        let mut ir = IrFile::default();
+        let source = ir.add_expr(IrExpr::Call {
+            callee: Box::new(krusty::ir::Callee::local(5)),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        ir.mark_dispatch_line(source, 22);
+
+        let target = clone_below_representation_wrapper(&mut ir, source);
+
+        assert_eq!(ir.dispatch_line(source), None);
+        assert_eq!(ir.dispatch_line(target), Some(22));
     }
 }

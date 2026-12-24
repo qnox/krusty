@@ -54,12 +54,35 @@ pub(super) fn store_order_key(code: &mut Code, hashing: &Hashing, ty: Ty, local:
     code.local_set(local);
 }
 
+/// The carrier of an unsigned order, after narrow values have been zero-extended.
+pub(super) fn unsigned_carrier(operand: Ty) -> Option<ValType> {
+    match operand.unsigned_op_type()? {
+        Ty::UInt => Some(ValType::I32),
+        Ty::ULong => Some(ValType::I64),
+        _ => None,
+    }
+}
+
+/// Push the order of the unsigned values in `left` and `right`.
+pub(super) fn emit_unsigned_order(code: &mut Code, key: ValType, left: u32, right: u32) {
+    let (greater, less) = match key {
+        ValType::I32 => (0x4b, 0x49), // i32.gt_u, i32.lt_u
+        ValType::I64 => (0x56, 0x54), // i64.gt_u, i64.lt_u
+        _ => unreachable!("unsigned comparison needs an integer carrier"),
+    };
+    emit_order(code, left, right, greater, less);
+}
+
 /// Push the order of the keys in `left` and `right`, locals of type `key`.
 pub(super) fn emit_key_order(code: &mut Code, key: ValType, left: u32, right: u32) {
     let (greater, less) = match key {
         ValType::I32 => (GT_S32, LT_S32),
         _ => (GT_S64, LT_S64),
     };
+    emit_order(code, left, right, greater, less);
+}
+
+fn emit_order(code: &mut Code, left: u32, right: u32, greater: u8, less: u8) {
     code.local_get(left)
         .local_get(right)
         .op(greater)

@@ -91,7 +91,7 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         literal: ExprId,
         receiver: ExprId,
-    ) -> Option<Ty> {
+    ) -> Option<(Ty, bool)> {
         let written = match self.file.expr(receiver).clone() {
             Expr::Name(name) => {
                 self.class_literal_written_arguments(scope, literal, receiver, &name)
@@ -99,15 +99,23 @@ impl Checker<'_> {
             _ => None,
         };
         if written.is_some() {
-            return written;
+            return written.map(|ty| (ty, false));
         }
 
         // The checker-visible representation of a reified `T::class` is its declaration-owned
         // semantic parameter. The lowering marker must not leak into generic inference.
         let (unbound, type_arguments_checked) =
             if let Expr::Name(name) = self.file.expr(receiver).clone() {
-                if scope.tparam_contains(&name) {
-                    (scope.reified_tparam(&name), false)
+                if scope.tparam_contains(&name) && !self.qualifier_root_is_value(scope, &name) {
+                    let Some(parameter) = scope.reified_tparam(&name) else {
+                        self.diags.error_named(
+                            self.span(literal),
+                            crate::diag::names::TYPE_PARAMETER_AS_REIFIED,
+                            super::reified_type_arguments::type_parameter_as_reified(&name),
+                        );
+                        return Some((Ty::Error, false));
+                    };
+                    (Some((parameter, false)), false)
                 } else {
                     (self.class_literal_unbound_ty(scope, receiver, &name), false)
                 }
@@ -116,26 +124,36 @@ impl Checker<'_> {
                 self.callable_ref_lhs_classifier_type(scope, receiver, literal)
                     .ok()
                     .flatten()
-                    .map_or((None, false), |(_, ty, checked)| (Some(ty), checked))
+                    .map_or((None, false), |(_, ty, checked)| {
+                        (Some((ty, false)), checked)
+                    })
             };
-        unbound.map(|ty| {
+        unbound.map(|(ty, bare_array)| {
             let ty = if type_arguments_checked {
                 ty
             } else {
                 self.validate_class_literal_type_arguments(literal, receiver, ty)
             };
             let Some((internal, [])) = ty.obj_parts() else {
-                return ty;
+                return (ty, bare_array);
             };
             // A header that did not finalize is not published, so this classifier is absent and
             // the declaration's published type parameters are the count. A published classifier
             // carries those parameters itself.
             let Some(classifier) = self.fed_source().classifier(internal) else {
-                return self
-                    .unindexed_class_literal_receiver(internal)
-                    .unwrap_or(ty);
+                return (
+                    self.unindexed_class_literal_receiver(internal)
+                        .unwrap_or(ty),
+                    bare_array,
+                );
             };
-            super::class_literal_receiver::star_projected_class_literal_receiver(ty, &classifier)
+            (
+                super::class_literal_receiver::star_projected_class_literal_receiver(
+                    ty,
+                    &classifier,
+                ),
+                bare_array,
+            )
         })
     }
 

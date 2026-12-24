@@ -10,7 +10,6 @@ use crate::fx_hash::HashSet;
 #[derive(Clone, Copy)]
 pub(crate) struct EmittedCallForms {
     pub(crate) closure: fn(&KlibIrArena, &KlibIrExpr) -> Option<KlibIrFunctionId>,
-    pub(crate) folded_call: fn(&KlibIrArena, &KlibIrExpr) -> bool,
     /// The calls inside an expression that the form the expression is realizes without their
     /// declarations, such as an array `for` loop's iterator protocol.
     pub(crate) folded_calls: fn(&KlibIrArena, &KlibIrExpr) -> Vec<KlibIrExprId>,
@@ -21,6 +20,10 @@ pub(crate) struct EmittedCallForms {
     /// of the interface's type rather than a `SAM_CONVERSION` of a function value.
     pub(crate) converted_closure:
         for<'a> fn(&'a KlibIrArena, &KlibIrExpr) -> Option<&'a KlibIrSymbol>,
+    /// The accessors a property reference reads and writes its property through, which it
+    /// reaches without calling them in the body that takes it.
+    pub(crate) reflected_accessors:
+        for<'a> fn(&'a KlibIrArena, &'a KlibIrExpr) -> Vec<&'a KlibIrSymbol>,
 }
 
 /// What the bodies reached from a set of roots emit: their calls, and the objects and enum
@@ -32,12 +35,31 @@ struct EmittedWalk<'a> {
     enum_entries: Vec<&'a KlibIrSymbol>,
     /// The declarations called with a `super` qualifier, which run without dispatch.
     supers: Vec<&'a KlibIrSymbol>,
+    /// The calls that name type arguments, with the callee and what each argument is.
+    typed_calls: Vec<&'a KlibIrMemberAccess>,
+}
+
+/// What a type argument of a call in an emitted body is.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum KlibTypeArgument<'a> {
+    /// A class, whatever its own type arguments.
+    Class(&'a KlibIrSymbol),
+    /// The `index`th type parameter of the function holding the call.
+    Parameter(usize),
+}
+
+/// A call in an emitted body that names type arguments.
+pub(crate) struct KlibTypedCall<'a> {
+    pub(crate) callee: &'a KlibIrSymbol,
+    /// `None` is an argument that is neither a class nor a type parameter of the holding function.
+    pub(crate) arguments: Vec<Option<KlibTypeArgument<'a>>>,
 }
 
 impl KlibIrArena {
     /// Closure selection belongs to common lowering; this arena supplies only the structural walk.
     /// The function's own parameter defaults are roots, since its default-argument entry runs
-    /// them; unreferenced local declarations never are. The direct-only inventories remain
+    /// them, and so is every local function it declares, which is lowered with it; an
+    /// unreferenced local class never is. The direct-only inventories remain
     /// separate, particularly the one that authenticates intrinsic support.
     pub(crate) fn emitted_callable_symbols<'a>(
         &'a self,
@@ -55,7 +77,7 @@ impl KlibIrArena {
     fn function_expression_roots(&self, function: &KlibIrFunction) -> Vec<KlibIrExprId> {
         let mut roots = Vec::new();
         if let Some(KlibIrBody::Block(statements)) = &function.body {
-            push_statement_expressions(self, statements, &mut roots);
+            push_executable_statements(self, statements, &mut roots);
         }
         roots.extend(
             function
@@ -73,7 +95,7 @@ impl KlibIrArena {
         statements: &[KlibIrStatement],
     ) -> Vec<KlibIrExprId> {
         let mut roots = Vec::new();
-        push_statement_expressions(self, statements, &mut roots);
+        push_executable_statements(self, statements, &mut roots);
         roots
     }
 
@@ -154,6 +176,67 @@ impl KlibIrArena {
         self.emitted_walk(roots, forms, HashSet::default()).supers
     }
 
+    /// The calls of `function`'s emitted body that name type arguments, each argument read
+    /// against the type parameters of `function`: what a body binds a callee's type parameters to.
+    pub(crate) fn emitted_typed_calls<'a>(
+        &'a self,
+        function: &'a KlibIrFunction,
+        forms: EmittedCallForms,
+    ) -> Vec<KlibTypedCall<'a>> {
+        let parameter = |symbol: &KlibIrSymbol| {
+            function
+                .type_parameters
+                .iter()
+                .position(|candidate| &candidate.base.symbol == symbol)
+        };
+        self.emitted_function_walk(function, forms)
+            .typed_calls
+            .into_iter()
+            .map(|access| KlibTypedCall {
+                callee: &access.symbol,
+                arguments: access
+                    .type_arguments
+                    .iter()
+                    .map(|argument| {
+                        let KlibIrType::Simple { classifier, .. } = self.ty((*argument)?) else {
+                            return None;
+                        };
+                        Some(match parameter(classifier) {
+                            Some(index) => KlibTypeArgument::Parameter(index),
+                            None => KlibTypeArgument::Class(classifier),
+                        })
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// [`Self::emitted_typed_calls`] of the bodies reached from `roots`, as a class or file
+    /// initializer is, which has no type parameters of its own to bind.
+    pub(crate) fn emitted_typed_calls_from<'a>(
+        &'a self,
+        roots: Vec<KlibIrExprId>,
+        forms: EmittedCallForms,
+    ) -> Vec<KlibTypedCall<'a>> {
+        self.emitted_walk(roots, forms, HashSet::default())
+            .typed_calls
+            .into_iter()
+            .map(|access| KlibTypedCall {
+                callee: &access.symbol,
+                arguments: access
+                    .type_arguments
+                    .iter()
+                    .map(|argument| match self.ty((*argument)?) {
+                        KlibIrType::Simple { classifier, .. } => {
+                            Some(KlibTypeArgument::Class(classifier))
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
     fn emitted_function_walk<'a>(
         &'a self,
         function: &'a KlibIrFunction,
@@ -163,7 +246,7 @@ impl KlibIrArena {
         let mut functions = HashSet::default();
         functions.insert(function.base.symbol.clone());
         if let Some(KlibIrBody::Block(statements)) = &function.body {
-            push_statement_expressions(self, statements, &mut roots);
+            push_executable_statements(self, statements, &mut roots);
         }
         roots.extend(
             function
@@ -206,11 +289,17 @@ impl KlibIrArena {
         let mut sams = Vec::new();
         let mut enum_entries = Vec::new();
         let mut supers = Vec::new();
+        let mut typed_calls = Vec::new();
         while let Some(id) = pending.pop() {
             if !expressions.insert(id) {
                 continue;
             }
             let expression = self.expr(id);
+            if let KlibIrExprKind::Call { access, .. } = &expression.kind {
+                if !access.type_arguments.is_empty() {
+                    typed_calls.push(access);
+                }
+            }
             if let KlibIrExprKind::Call {
                 access,
                 super_qualifier: Some(_),
@@ -235,12 +324,23 @@ impl KlibIrArena {
             }
             sams.extend((forms.converted_closure)(self, expression));
             push_child_expressions(self, &expression.kind, &mut pending);
+            // The local functions a block declares are lowered with the body holding it.
+            if let KlibIrExprKind::Block { statements, .. }
+            | KlibIrExprKind::Composite { statements, .. }
+            | KlibIrExprKind::ReturnableBlock { statements, .. }
+            | KlibIrExprKind::InlinedFunctionBlock { statements, .. } = &expression.kind
+            {
+                let mut roots = Vec::new();
+                push_local_function_roots(self, statements, &mut roots);
+                calls.extend(self.unfolded_call_symbols(roots.clone(), forms));
+                pending.extend(roots);
+            }
             if let Some(nested) = (forms.closure)(self, expression) {
                 let nested = self.function(nested);
                 if functions.insert(nested.base.symbol.clone()) {
                     if let Some(KlibIrBody::Block(statements)) = &nested.body {
                         let mut roots = Vec::new();
-                        push_statement_expressions(self, statements, &mut roots);
+                        push_executable_statements(self, statements, &mut roots);
                         calls.extend(self.unfolded_call_symbols(roots.clone(), forms));
                         pending.extend(roots);
                     }
@@ -253,6 +353,7 @@ impl KlibIrArena {
             sams,
             enum_entries,
             supers,
+            typed_calls,
         }
     }
 
@@ -271,10 +372,9 @@ impl KlibIrArena {
             push_child_expressions(self, &expression.kind, &mut pending);
             folded_calls.extend((forms.folded_calls)(self, expression));
             calls.extend((forms.implied_callee)(self, expression));
+            calls.extend((forms.reflected_accessors)(self, expression));
             match &expression.kind {
-                KlibIrExprKind::Call { access, .. }
-                    if !folded_calls.contains(&id) && !(forms.folded_call)(self, expression) =>
-                {
+                KlibIrExprKind::Call { access, .. } if !folded_calls.contains(&id) => {
                     calls.push(&access.symbol)
                 }
                 KlibIrExprKind::ConstructorCall { access, .. }

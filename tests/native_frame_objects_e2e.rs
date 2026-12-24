@@ -23,7 +23,7 @@ fn native_object(source: &str, stem: &str) -> Option<Vec<u8>> {
     krusty::toolchain::stdlib_jar().expect("the native tests require the stdlib jar");
     krusty::toolchain::jdk_modules()?;
     // The JVM front end resolves against the classpath kotlinc would: the stdlib and the JDK.
-    let classpath = std::rc::Rc::new(krusty::toolchain::stdlib_and_jdk_classpath());
+    let classpath = std::sync::Arc::new(krusty::toolchain::stdlib_and_jdk_classpath());
     let platform = Box::new(
         krusty::jvm::jvm_libraries::JvmLibraries::new(classpath)
             .expect("JVM provider initialization"),
@@ -36,11 +36,11 @@ fn native_object(source: &str, stem: &str) -> Option<Vec<u8>> {
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         platform,
-        &krusty::features::Session::from(features.clone()),
+        &krusty::features::Session::new(features.clone(), stem),
         &mut diags,
     );
     let artifacts =
-        krusty::compiler::emit_analyzed(analysis, &[stem.to_string()], &backend, stem, &mut diags);
+        krusty::compiler::emit_analyzed(analysis, &[stem.to_string()], &backend, &mut diags);
     let messages = diags
         .diags
         .into_iter()

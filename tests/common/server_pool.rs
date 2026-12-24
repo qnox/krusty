@@ -33,7 +33,7 @@ struct SlotState<S> {
 
 struct Claim<'a, S> {
     pool: &'a Shared<S>,
-    server: Arc<Mutex<S>>,
+    server: Option<Arc<Mutex<S>>>,
 }
 
 impl<S> Pool<S> {
@@ -73,7 +73,12 @@ impl<S> Pool<S> {
         body: impl FnOnce(&mut S) -> R,
     ) -> Option<R> {
         let claim = self.shared.admit(cap, create)?;
-        let mut server = lock(&claim.server);
+        let mut server = lock(
+            claim
+                .server
+                .as_ref()
+                .expect("an admitted claim owns its server"),
+        );
         Some(body(&mut server))
     }
 }
@@ -96,7 +101,7 @@ impl<S> Shared<S> {
                     state.cursor = index + 1;
                     return Some(Claim {
                         pool: self,
-                        server: Arc::clone(&state.slots[index].server),
+                        server: Some(Arc::clone(&state.slots[index].server)),
                     });
                 }
             }
@@ -128,7 +133,10 @@ impl<S> Shared<S> {
                             idle_since: Instant::now(),
                         });
                         state.cursor = state.slots.len();
-                        return Some(Claim { pool: self, server });
+                        return Some(Claim {
+                            pool: self,
+                            server: Some(server),
+                        });
                     }
                     self.give_back_reservation();
                     if len == 0 {
@@ -162,12 +170,17 @@ impl<S> Shared<S> {
 impl<S> Drop for Claim<'_, S> {
     fn drop(&mut self) {
         let mut state = lock(&self.pool.state);
+        let server = self.server.take().expect("server claim released twice");
         let slot = state
             .slots
             .iter_mut()
-            .find(|slot| Arc::ptr_eq(&slot.server, &self.server))
+            .find(|slot| Arc::ptr_eq(&slot.server, &server))
             .expect("claimed server belongs to its pool");
         assert!(slot.claimed, "server claim released twice");
+        // Release the claim's reference before eviction can see the slot. The pool's reference
+        // keeps the server alive here, and dropping the evicted slot then stops it before the
+        // budget credits its memory to another pool.
+        drop(server);
         slot.claimed = false;
         slot.idle_since = Instant::now();
         self.pool.available.notify_one();

@@ -204,6 +204,7 @@ fn official_sam_dispatch_families_preserve_headers_frames_and_copy_without_body_
                     references: libraries.reference_bindings(),
                     source: &libraries,
                     dependency_facts: &checked,
+                    compiler_implemented: &|_| false,
                 },
             )
             .unwrap()
@@ -214,6 +215,7 @@ fn official_sam_dispatch_families_preserve_headers_frames_and_copy_without_body_
             // Only an actual call introduces this default body's ordinary dependency obligation.
             let call = ir.add_expr(IrExpr::Call {
                 callee: Box::new(crate::ir::Callee::External {
+                    delegated_forwarder: None,
                     target: default,
                     default_provider: None,
                     params: vec![],
@@ -221,7 +223,7 @@ fn official_sam_dispatch_families_preserve_headers_frames_and_copy_without_body_
                     substitutions: vec![],
                     defaults: vec![],
                     extension_receiver_parameter: None,
-                    relational_operator: false,
+                    operator: None,
                 }),
                 dispatch_receiver: Some(expression),
                 args: vec![],

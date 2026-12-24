@@ -11,21 +11,40 @@ use crate::types::TyKind;
 /// The function shape a lambda takes from a projected function classifier (`Function1<*, *>`):
 /// each parameter is what the projection admits as input and the result is what it reads back,
 /// so a star parameter is `Nothing` and a star result is its upper bound, as kotlinc types them.
-fn projected_function_shape(function: Ty) -> Ty {
+pub(super) fn projected_function_shape(function: Ty) -> Ty {
     let TyKind::Fun(signature) = function.kind() else {
         return function;
     };
-    Ty::fun_with_shape(
+    signature.with_components(
         signature
             .params
             .iter()
             .map(|parameter| parameter.projection_write_ty())
             .collect(),
         signature.ret.projection_read_ty(),
-        signature.context_count,
-        signature.has_receiver,
-        signature.suspend,
     )
+}
+
+/// The signature a lambda is checked against: it reads its inputs and result through the function
+/// type's projection, so a star input is `Nothing` and a star result its bound, however the
+/// expected type reached the lambda.
+pub(super) fn projected_lambda_signature(
+    signature: &'static crate::types::FnSig,
+) -> &'static crate::types::FnSig {
+    let function = signature.with_components(signature.params.clone(), signature.ret);
+    match projected_function_shape(function).kind() {
+        TyKind::Fun(projected) => projected,
+        _ => signature,
+    }
+}
+
+/// A star expected for a value is a function type's star result: a value is assignable to what
+/// that star reads as, its bound.
+pub(super) fn star_expectation_as_bound(expected: Ty) -> Ty {
+    match expected.kind() {
+        TyKind::StarProjection(bound) => bound,
+        _ => expected,
+    }
 }
 
 /// A call whose lambda arguments are not typed yet, as a lambda's shape is derived from it.
@@ -47,7 +66,20 @@ impl Checker<'_> {
     /// only classifiers whose declaration says they represent a function type are normalized.
     /// A nullable classifier (`FunctionN<P..., R>?`) projects onto the nullable function type.
     pub(super) fn declared_function_semantic_type(&self, ty: Ty) -> Ty {
+        // A function or SAM value is written through a capture by what its lower bound admits
+        // (`Container<in Element>.add({})` takes an `Element`).
+        if let TyKind::Captured(_, bounds) = ty.non_null().kind() {
+            let written = bounds.lower;
+            if written.non_null().is_fun() || self.semantic_sam_signature(written).is_some() {
+                return self.declared_function_semantic_type(ty.rewrap_nullability(written));
+            }
+        }
         let nominal = ty.non_null();
+        if matches!(nominal.kind(), TyKind::Fun(_)) {
+            // A provider that decoded `Function1<*, *>` (a classfile or klib signature, or a
+            // typealias expansion) already published the function shape with its projections.
+            return ty.rewrap_nullability(projected_function_shape(nominal));
+        }
         let Some(internal) = nominal.kotlin_class_internal() else {
             return ty;
         };
@@ -119,6 +151,57 @@ impl Checker<'_> {
             && self.semantic_sam_signature(target.non_null()).is_none()
     }
 
+    /// Whether a lambda literal's own syntax fixes its function shape: it writes every parameter
+    /// type, so its natural function type is evidence for the callee's variables before
+    /// selection. Not so for an anonymous function, which kotlinc checks against the expected
+    /// function type, nor when the parameter's shape carries a receiver or context parameters that
+    /// written value-parameter types do not supply; the lambda then stays postponed for the
+    /// selected parameter. `expected` is the parameter's function shape, when it has one.
+    pub(super) fn lambda_syntax_fixes_function_shape(
+        &self,
+        argument: ExprId,
+        expected: Option<Ty>,
+    ) -> bool {
+        matches!(self.file.expr(argument), Expr::Lambda { .. })
+            && !self.file.anon_fun_lambdas.contains(&argument.0)
+            && !self.lambda_parameters_are_contextual(argument)
+            && !expected.is_some_and(|shape| {
+                matches!(shape.kind(), TyKind::Fun(function)
+                    if function.has_receiver || function.context_count > 0)
+            })
+    }
+
+    /// Whether a lambda argument of `call` is inlined by an inline-only overload of its
+    /// top-level family: the shared argument mapper admits the call's arguments against that
+    /// overload's parameters, and one of them is function-shaped. An unrelated inline-only overload
+    /// of the same name (`listOf()`) is no evidence for `listOf({ x: Int -> x })`.
+    pub(super) fn family_inlines_lambda_arguments(
+        &self,
+        family: &crate::libraries::FunctionSet,
+        call: ExprId,
+        args: &[ExprId],
+    ) -> bool {
+        let names = self.file.call_arg_names.get(&call.0).map(Vec::as_slice);
+        let trailing_lambda = self.file.call_has_trailing_lambda.contains(&call.0);
+        args.iter()
+            .any(|&argument| matches!(self.file.expr(argument), Expr::Lambda { .. }))
+            && family.top_level().any(|overload| {
+                let parameters = overload.value_params();
+                overload.flags.inline.must_inline()
+                    && map_call_sig_args_with_trailing(
+                        args,
+                        names,
+                        parameters.len(),
+                        &overload.call_sig,
+                        trailing_lambda,
+                    )
+                    .is_ok()
+                    && parameters
+                        .iter()
+                        .any(|&parameter| self.functional_parameter_shape(parameter).is_some())
+            })
+    }
+
     /// Collect an argument's symbolic result before overload selection without finalizing whether
     /// a result-only type variable is uninferrable. The selected parameter immediately rechecks the
     /// argument and exclusively owns that diagnostic decision.
@@ -132,7 +215,33 @@ impl Checker<'_> {
         if let Some(probe) = self.lambda_probe_ty(expression) {
             return probe;
         }
+        if self.postponed_context_sensitive_name(expression).is_some() {
+            return Ty::Error;
+        }
         self.check_unshaped_argument(scope, expression, None)
+    }
+
+    /// Whether `expression` is written as an argument of a call. Such a call's result may still be
+    /// completed by the enclosing call's parameter, so a lambda that waits for its own call's
+    /// variable is left to that completion instead of fixing the variable here.
+    pub(super) fn is_call_argument(&self, expression: ExprId) -> bool {
+        self.call_argument_expressions
+            .get_or_init(|| {
+                let mut arguments = crate::fx_hash::HashSet::default();
+                for expression in &self.file.expr_arena {
+                    match expression {
+                        Expr::Call { args, .. } => {
+                            arguments.extend(args.iter().map(|argument| argument.0));
+                        }
+                        Expr::SafeCall { args, .. } => {
+                            arguments.extend(args.iter().flatten().map(|argument| argument.0));
+                        }
+                        _ => {}
+                    }
+                }
+                arguments
+            })
+            .contains(&expression.0)
     }
 
     /// A lambda whose selected member parameter gives it no function or SAM shape (a bare callee
@@ -141,13 +250,51 @@ impl Checker<'_> {
     pub(super) fn unshaped_member_argument(
         &mut self,
         scope: &CheckerScope<'_>,
-        member: Option<&MemberLambdaShape>,
+        call: ExprId,
+        selected_parameters: Option<&[Option<Ty>]>,
         (index, argument): (usize, ExprId),
         implicit_label: Option<&str>,
     ) -> Option<Ty> {
-        let expected = member?.expected_types.get(index).copied().flatten()?;
+        // A call that is itself an argument may still be completed by the enclosing parameter.
+        if self.is_call_argument(call) {
+            return None;
+        }
+        let expected = selected_parameters?.get(index).copied().flatten()?;
         self.lambda_awaits_unshaped_analysis(argument, expected)
             .then(|| self.check_unshaped_argument(scope, argument, implicit_label))
+    }
+
+    /// An extension call's lambda whose selected parameter is a bare type variable that nothing
+    /// has fixed: neither an explicit type argument, the receiver, nor an instantiated callable
+    /// expectation. The parameters are the declared ones, so the shape's fixed bindings apply first.
+    pub(super) fn unshaped_extension_argument(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        shape: Option<&crate::symbol_resolver::LambdaCallShape>,
+        (index, argument): (usize, ExprId),
+        implicit_label: Option<&str>,
+    ) -> Option<Ty> {
+        let shape = shape?;
+        if shape
+            .expected_types
+            .as_ref()
+            .is_some_and(|types| types.get(index).is_some_and(Option::is_some))
+        {
+            return None;
+        }
+        let selected = shape
+            .argument_parameters
+            .iter()
+            .map(|&parameter| unfixed_parameter(parameter, &shape.fixed_input_bindings))
+            .collect::<Vec<_>>();
+        self.unshaped_member_argument(
+            scope,
+            call,
+            Some(&selected),
+            (index, argument),
+            implicit_label,
+        )
     }
 
     /// An argument checked once its selected parameter is known to give it no function shape: a
@@ -273,6 +420,10 @@ impl Checker<'_> {
         let selected = match mapped.as_slice() {
             [] => return None,
             [_] => 0,
+            // `+EagerLambdaAnalysis` analyzes a lambda before the candidates are compared, so
+            // several applicable candidates leave it unshaped here; eager analysis narrows the
+            // family from the lambda's own result.
+            _ if self.file.language.eager_lambda_analysis => return None,
             _ => {
                 let arg_tys = partial
                     .iter()
@@ -306,13 +457,14 @@ impl Checker<'_> {
         };
         let (candidate, argument_parameters) = mapped.get(selected)?;
         crate::trace_compiler!(
-                "provider_lambda",
-                "call={call:?} name={name} candidate={} params={:?} map={argument_parameters:?} marks={:?}",
-                candidate.callable.name,
-                candidate.semantic_params(),
-                candidate.call_sig.lambda_receiver_params,
-            );
+            "provider_lambda",
+            "call={call:?} name={name} candidate={} params={:?} map={argument_parameters:?} marks={:?}",
+            candidate.callable.name,
+            candidate.semantic_params(),
+            candidate.call_sig.lambda_receiver_params,
+        );
         let semantic = candidate.semantic_signature();
+        let mut bounded_formals = Vec::new();
         let mut binds = self.mapped_generic_call_bindings(
             candidate,
             None,
@@ -330,10 +482,28 @@ impl Checker<'_> {
                 .ok()?;
             // Result context completes open variables; explicit, receiver and ordinary-argument
             // bindings remain authoritative and final applicability checks their compatibility.
-            for (formal, actual) in inferred {
-                binds.entry(formal).or_insert(actual);
-            }
+            // A variable only this bound solved stays open to the lambdas that produce it: the
+            // expected type is an upper constraint on it, not its value.
+            bounded_formals =
+                super::lambda_returns::merge_expected_result_bindings(&mut binds, None, inferred);
         }
+        let is_packed = |index: usize, parameter| {
+            is_packed_vararg_argument(
+                candidate.call_sig.vararg_index,
+                parameter,
+                arg_names,
+                index,
+                self.file.is_spread_arg(args[index]),
+            )
+        };
+        let references = super::lambda_expectation::MemberReferenceShape::from_member(
+            &semantic,
+            &binds,
+            argument_parameters,
+            is_packed,
+            self.file,
+            args,
+        );
         let expectations: Vec<_> = argument_parameters
             .iter()
             .copied()
@@ -345,11 +515,33 @@ impl Checker<'_> {
                 ) {
                     return None;
                 }
-                let param =
-                    semantic.params.get(parameter_index).copied().map(|param| {
-                        crate::symbol_resolver::ty_subst_keep_unbound(param, &binds)
-                    })?;
-                functional_argument_expectation(
+                let parameter = *semantic.params.get(parameter_index)?;
+                let declared = candidate
+                    .source_inputs
+                    .as_ref()
+                    .and_then(|inputs| inputs.signature.params.get(parameter_index))
+                    .copied()
+                    .unwrap_or(parameter);
+                let packed = is_packed_vararg_argument(
+                    candidate.call_sig.vararg_index,
+                    parameter_index,
+                    arg_names,
+                    source_index,
+                    self.file.is_spread_arg(args[source_index]),
+                );
+                let specialized = crate::symbol_resolver::ty_subst_keep_unbound(parameter, &binds);
+                let param = packed_vararg_element(specialized, packed);
+                let param = if matches!(self.file.expr(args[source_index]), Expr::Lambda { .. })
+                    && !param.non_null().is_fun()
+                {
+                    crate::symbol_resolver::callback_parameter_type(
+                        packed_vararg_element(declared, packed),
+                        param,
+                    )
+                } else {
+                    param
+                };
+                let mut expectation = functional_argument_expectation(
                     self.libraries,
                     &self.fed_source(),
                     &candidate.call_sig,
@@ -357,7 +549,23 @@ impl Checker<'_> {
                     parameter_index,
                     param,
                     Some(&semantic),
-                )
+                )?;
+                expectation.result_bounded = matches!(
+                    packed_vararg_element(declared, packed).non_null().kind(),
+                    TyKind::Fun(function) if crate::types::ty_mentions_param(function.ret, &bounded_formals)
+                );
+                Some(expectation)
+            })
+            .collect();
+        let selected_parameters = argument_parameters
+            .iter()
+            .copied()
+            .enumerate()
+            .map(|(source_index, parameter_index)| {
+                matches!(self.file.expr(args[source_index]), Expr::Lambda { .. })
+                    .then(|| semantic.params.get(parameter_index).copied())
+                    .flatten()
+                    .and_then(|param| unfixed_parameter(param, &binds))
             })
             .collect();
         crate::trace_compiler!(
@@ -371,6 +579,8 @@ impl Checker<'_> {
         self.member_expectations_fit_written_lambdas(args, &expectations)
             .then_some(ProviderLambdaShape {
                 expectations,
+                selected_parameters,
+                references,
                 accepted,
             })
     }
@@ -565,9 +775,7 @@ impl Checker<'_> {
                                 scope,
                                 argument_expr,
                                 expected,
-                                declared.is_some_and(|declared| {
-                                    ty_mentions_param(declared, &unbound_formals)
-                                }),
+                                declared.map(|declared| (declared, unbound_formals.as_slice())),
                             );
                         };
                         let Some(expected) = expected else {
@@ -593,21 +801,12 @@ impl Checker<'_> {
                         // two-parameter function/SAM shape, while a lambda with no declared
                         // parameters still fits arity 0/1 (implicit `it`). Context and receiver
                         // slots are not value parameters a lambda arrow declares.
-                        let expected_arity = {
-                            let shape = expected.non_null();
-                            match shape.kind() {
-                                TyKind::Fun(signature) => Some(
-                                    signature.params.len()
-                                        - signature.context_count.min(signature.params.len())
-                                        - usize::from(signature.has_receiver),
-                                ),
-                                _ => self.semantic_sam_signature(shape).map(|sam| {
-                                    sam.params.len()
-                                        - sam.context_count.min(sam.params.len())
-                                        - usize::from(sam.has_receiver)
-                                }),
-                            }
-                        };
+                        let expected_arity =
+                            crate::symbol_resolver::function_shape(&self.fed_source(), expected)
+                                .and_then(|shape| match shape.kind() {
+                                    TyKind::Fun(signature) => Some(signature.value_arity()),
+                                    _ => None,
+                                });
                         match expected_arity {
                             Some(arity) => {
                                 if params.is_empty() {
@@ -646,8 +845,20 @@ impl Checker<'_> {
                                 self,
                                 actual,
                                 expected,
-                            ) || (!expected.is_reference()
-                                && arg_assignable_simple(expected, actual))
+                            ) || args.get(argument).is_some_and(|&argument| {
+                                super::call_applicability::integer_argument_adapts(
+                                    self,
+                                    argument,
+                                    expected,
+                                    actual,
+                                    overload
+                                        .call_sig
+                                        .implicit_integer_coercion
+                                        .get(parameter)
+                                        .copied()
+                                        .unwrap_or(false),
+                                )
+                            })
                         })
                     }
                 }
@@ -667,14 +878,11 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         argument: ExprId,
         expected: Option<Ty>,
-        declared_has_unbound_formal: bool,
+        declared_with_unbound_formals: Option<(Ty, &[crate::types::TyParamName])>,
     ) -> bool {
         let Expr::CallableRef { receiver, name } = self.file.expr(argument) else {
             return true;
         };
-        if declared_has_unbound_formal {
-            return true;
-        }
         let Some(expected) =
             expected.map(|expected| self.declared_function_semantic_type(expected))
         else {
@@ -683,11 +891,40 @@ impl Checker<'_> {
         let TyKind::Fun(expected_function) = expected.non_null().kind() else {
             return true;
         };
+        // A shape that still mentions an unbound callee formal fixes no parameter or result type
+        // yet. A reference to a class constructor still decides how many values it accepts, so it
+        // is probed against the declared shape, whose open formals the shared reference mapper
+        // reads as inputs constrained only by their bounds (`::ClassA` cannot fit `(T1) -> R`).
+        // The expectation may already have erased a formal to its bound, hence the declared shape.
+        // Any other reference stays postponed until the call supplies its types.
+        let unbound = declared_with_unbound_formals.filter(|(declared, formals)| {
+            !formals.is_empty() && ty_mentions_param(*declared, formals)
+        });
+        if let Some((declared, _)) = unbound {
+            if receiver.is_some() {
+                return true;
+            }
+            let TyKind::Fun(declared_function) = self
+                .declared_function_semantic_type(declared)
+                .non_null()
+                .kind()
+            else {
+                return true;
+            };
+            return self
+                .constructor_reference_adapts_to(scope, name, declared_function)
+                .unwrap_or(true);
+        }
         if expected.mentions_ty_param() {
             return true;
         }
         receiver.map_or_else(
-            || self.callable_reference_adapts_to(scope, argument, expected),
+            || {
+                self.callable_reference_adapts_to(scope, argument, expected)
+                    || self
+                        .constructor_reference_adapts_to(scope, name, expected_function)
+                        .unwrap_or(false)
+            },
             |receiver| {
                 self.receiver_qualified_callable_reference_adapts_to(
                     scope,
@@ -719,20 +956,40 @@ impl Checker<'_> {
             .enumerate()
             .map(|(argument, &parameter)| {
                 let declared = semantic.params.get(parameter).copied()?;
-                let packed_element = overload.call_sig.vararg_index == Some(parameter)
-                    && !whole_array_varargs.get(argument).copied().unwrap_or(false)
-                    && !args
+                let whole_array = whole_array_varargs.get(argument).copied().unwrap_or(false)
+                    || args
                         .get(argument)
                         .is_some_and(|argument| self.file.is_spread_arg(*argument));
-                Some(if packed_element {
-                    declared.array_read_elem().unwrap_or(declared)
-                } else {
-                    declared
-                })
+                let packed = is_packed_vararg_argument(
+                    overload.call_sig.vararg_index,
+                    parameter,
+                    None,
+                    argument,
+                    whole_array,
+                );
+                Some(packed_vararg_element(declared, packed))
             })
             .collect::<Option<Vec<_>>>()?;
         shape.generic_formals = semantic.formals.clone();
         shape.argument_parameters = argument_parameters.clone();
+        // A lambda written for a functional-interface parameter is shaped by that interface's single
+        // abstract method, exactly as one written for the equivalent function type: its inputs,
+        // its result and, for a method with an extension receiver, the receiver the lambda's body
+        // sees as `this`.
+        let argument_parameters = argument_parameters
+            .into_iter()
+            .enumerate()
+            .map(|(argument, parameter)| {
+                let written_lambda = args
+                    .get(argument)
+                    .is_some_and(|&written| matches!(self.file.expr(written), Expr::Lambda { .. }));
+                if !written_lambda || parameter.non_null().is_fun() {
+                    return parameter;
+                }
+                self.functional_parameter_shape(parameter)
+                    .unwrap_or(parameter)
+            })
+            .collect::<Vec<_>>();
         let mut binds = crate::symbol_resolver::seeded_gsig_binds(&semantic, type_args);
         let mut fixed_expectation_formals = semantic
             .formals
@@ -829,10 +1086,23 @@ impl Checker<'_> {
                 || fixed_expectation_formals.contains(formal)
         });
         if let Some(expected) = result_constraint.expected() {
-            for (formal, actual) in self
+            let contextual = self
                 .contextual_lambda_result_bindings(&result_semantic, expected)
-                .ok()?
-            {
+                .ok()?;
+            let evidence = self.mapped_generic_call_bindings(
+                overload,
+                receiver,
+                (args, arg_tys),
+                argument_map,
+                whole_array_varargs,
+                type_args,
+            );
+            for (formal, actual) in self.expected_result_bindings(
+                &result_semantic,
+                evidence,
+                (Some(argument_map), args),
+                contextual,
+            ) {
                 if !fixed_expectation_formals.contains(&formal) {
                     binds.insert(formal, actual);
                     expectation_binds.insert(formal, actual);
@@ -892,7 +1162,7 @@ impl Checker<'_> {
             .map(|(&argument_parameter, &parameter)| {
                 Some(argument_parameter)
                     .map(|parameter| {
-                        crate::symbol_resolver::function_input_types(
+                        crate::symbol_resolver::lambda_input_types(
                             &self.fed_source(),
                             parameter,
                             &binds,
@@ -946,7 +1216,7 @@ impl Checker<'_> {
                         // `Int`, not the declaration's still-symbolic `T`). A covariant receiver may
                         // leave the callable RESULT widenable, so substitute that position only from
                         // the bindings proven fixed above (`(() -> Nothing).recover { "OK" }`).
-                        let callable = Ty::fun_with_shape(
+                        let callable = function.with_components(
                             function
                                 .params
                                 .iter()
@@ -960,9 +1230,6 @@ impl Checker<'_> {
                                 function.ret,
                                 &expectation_binds,
                             ),
-                            function.context_count,
-                            function.has_receiver,
-                            function.suspend,
                         );
                         wrapper.map_or(callable, |wrap| wrap(callable))
                     })
@@ -1123,11 +1390,10 @@ impl Checker<'_> {
             argument_map
                 .iter()
                 .map(|&parameter| {
-                    overload
-                        .call_sig
-                        .inline_modifiers
-                        .get(parameter)
-                        .map(|inlining| inlining.boxes_captures())
+                    crate::types::InlineParameterModifier::parameter_boxes_captures(
+                        &overload.call_sig.inline_modifiers,
+                        parameter,
+                    )
                 })
                 .collect(),
         );
@@ -1160,6 +1426,196 @@ impl Checker<'_> {
         .then_some(shape)
     }
 
+    /// The type a postponed generic producer argument takes under the expected result of the call
+    /// it feeds, for a parameter that is a bare formal: `mutableMapOf()` against an upper bound
+    /// `Map<K, V>` is a `MutableMap<K, V>`, the producer's own classifier at the bound's arguments.
+    pub(super) fn postponed_producer_evidence(
+        &self,
+        signature: &crate::libraries::GenericSig,
+        parameter_indices: &[usize],
+        args: &[ExprId],
+        contextual: &crate::symbol_resolver::GSigBinds,
+    ) -> crate::symbol_resolver::GSigBinds {
+        let mut evidence = crate::symbol_resolver::GSigBinds::default();
+        for (&parameter, &argument) in parameter_indices.iter().zip(args) {
+            let Some(TyKind::TyParam(formal, _)) = signature
+                .params
+                .get(parameter)
+                .map(|declared| declared.non_null().kind())
+            else {
+                continue;
+            };
+            let Some(&upper) = contextual.get(formal.as_str()) else {
+                continue;
+            };
+            let Some(producer) = self.unbound_contextual_result_signature(argument) else {
+                continue;
+            };
+            let Some(producer_bindings) =
+                crate::symbol_resolver::infer_generic_return_bindings_from_symbols(
+                    &self.fed_source(),
+                    &producer,
+                    upper,
+                    |actual, bound| self.receiver_is_assignable(actual, bound),
+                )
+            else {
+                continue;
+            };
+            let produced = crate::types::ty_subst(producer.ret, &producer_bindings);
+            if !produced.mentions_ty_param() {
+                evidence.entry(formal).or_insert(produced);
+            }
+        }
+        evidence
+    }
+
+    /// The formals the already-typed value arguments bind in a known signature; an argument spread
+    /// or passed as a whole array to the vararg parameter binds the array type.
+    pub(super) fn known_signature_argument_bindings(
+        &self,
+        signature: &crate::libraries::GenericSig,
+        partial: &[Option<Ty>],
+        vararg_index: Option<usize>,
+        (parameter_indices, args): (Option<&[usize]>, &[ExprId]),
+    ) -> crate::symbol_resolver::GSigBinds {
+        crate::symbol_resolver::infer_generic_call_bindings(
+            signature,
+            partial.iter().enumerate().filter_map(|(argument, actual)| {
+                let actual = (*actual)?;
+                let parameter = parameter_indices
+                    .and_then(|parameters| parameters.get(argument))
+                    .copied()
+                    .unwrap_or(argument);
+                let whole_array = vararg_index == Some(parameter)
+                    && args.get(argument).is_some_and(|expression| {
+                        self.file.is_spread_arg(*expression)
+                            || self.resolved_whole_array_vararg_args.contains(expression)
+                    });
+                Some((parameter, actual, whole_array))
+            }),
+            vararg_index,
+        )
+    }
+
+    /// The formals bound by the value arguments typed so far (`partial`, at `indices` into the
+    /// signature's parameters) in a signature the symbol source declares.
+    pub(super) fn partial_argument_evidence(
+        &self,
+        signature: &crate::libraries::GenericSig,
+        (indices, partial): (&[usize], &[Option<Ty>]),
+        vararg_index: Option<usize>,
+    ) -> crate::symbol_resolver::GSigBinds {
+        crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+            &self.fed_source(),
+            signature,
+            indices
+                .iter()
+                .zip(partial)
+                .filter_map(|(&parameter, actual)| Some((parameter, (*actual)?, false))),
+            vararg_index,
+        )
+    }
+
+    /// The bindings the expected result gives the formals of a call, each kept at the type its
+    /// value argument already proves (`evidence`, plus postponed producers) when that satisfies the
+    /// expected upper bound.
+    pub(super) fn expected_result_bindings(
+        &self,
+        signature: &crate::libraries::GenericSig,
+        mut evidence: crate::symbol_resolver::GSigBinds,
+        (parameter_indices, args): (Option<&[usize]>, &[ExprId]),
+        contextual: crate::symbol_resolver::GSigBinds,
+    ) -> crate::symbol_resolver::GSigBinds {
+        let identity: Vec<usize> = (0..args.len()).collect();
+        let parameter_indices = parameter_indices.unwrap_or(&identity);
+        for (formal, proven) in
+            self.postponed_producer_evidence(signature, parameter_indices, args, &contextual)
+        {
+            evidence.entry(formal).or_insert(proven);
+        }
+        let proven =
+            self.result_upper_bounds_proven_by_arguments(signature, &evidence, &contextual);
+        contextual
+            .into_iter()
+            .map(|(formal, actual)| {
+                let actual = proven.get(formal.as_str()).copied().unwrap_or(actual);
+                (formal, actual)
+            })
+            .collect()
+    }
+
+    /// A producer's own result shape (`MutableMap<K, V>` with `K` and `V` still open) specialized
+    /// by the upper bound it must satisfy (`Map<String, Int>`): its arguments are those the bound
+    /// forces through the producer's applied supertype.
+    fn specialized_under_upper_bound(&self, produced: Ty, upper: Ty) -> Option<Ty> {
+        let applied =
+            crate::assignable::applied_supertype(self, produced.non_null(), upper.non_null())?;
+        let mut bindings = crate::symbol_resolver::GSigBinds::default();
+        for (&open, &fixed) in applied
+            .non_null()
+            .type_args()
+            .iter()
+            .zip(upper.non_null().type_args())
+        {
+            if let TyKind::TyParam(name, _) | TyKind::Var(name, _) = open.kind() {
+                bindings.entry(name).or_insert(fixed);
+            }
+        }
+        let specialized = crate::types::ty_subst(produced, &bindings);
+        (!specialized.mentions_ty_param()).then_some(specialized)
+    }
+
+    /// The formals whose value arguments already prove a type under the expected result.
+    ///
+    /// A result occurrence that only produces the formal bounds it from above, so a proper
+    /// argument type that satisfies the bound fixes the formal at its own type:
+    /// `run(mutableMapOf<K, V>()) { it[k] = v }` expected as `Map<K, V>` still gives the lambda a
+    /// `MutableMap`. An argument the bound does not admit, such as an integer literal that adapts
+    /// to the expected type, leaves the expectation to decide.
+    pub(super) fn result_upper_bounds_proven_by_arguments(
+        &self,
+        signature: &crate::libraries::GenericSig,
+        evidence: &crate::symbol_resolver::GSigBinds,
+        contextual: &crate::symbol_resolver::GSigBinds,
+    ) -> crate::symbol_resolver::GSigBinds {
+        let mut proven_bindings = crate::symbol_resolver::GSigBinds::default();
+        for (formal, &upper) in contextual {
+            // Only a value argument passed for the bare formal proves it; a binding the formal
+            // gets through another formal's bound (`C : R`) leaves later lambda results free
+            // to widen it.
+            if !signature.params.iter().any(|declared| {
+                matches!(declared.non_null().kind(), TyKind::TyParam(name, _) if name == *formal)
+            }) {
+                continue;
+            }
+            let Some(proven) = evidence.get(formal.as_str()).copied() else {
+                continue;
+            };
+            let proven = if proven.mentions_ty_param() {
+                self.specialized_under_upper_bound(proven, upper)
+            } else {
+                Some(proven)
+            };
+            let Some(proven) = proven else {
+                continue;
+            };
+            // The bottom types (`Nothing`, `Nothing?`, the `null` literal) carry no classifier to keep.
+            if proven.non_null() != Ty::Nothing
+                && proven != Ty::Null
+                && !proven.mentions_ty_param()
+                && crate::symbol_resolver::formal_variance_in_type(
+                    &self.fed_source(),
+                    signature.ret,
+                    formal.as_str(),
+                ) == Some(crate::types::TypeVariance::Out)
+                && self.receiver_is_assignable(proven, upper)
+            {
+                proven_bindings.insert(*formal, proven);
+            }
+        }
+        proven_bindings
+    }
+
     pub(super) fn contextual_lambda_result_bindings(
         &self,
         signature: &crate::libraries::GenericSig,
@@ -1171,6 +1627,7 @@ impl Checker<'_> {
             signature.ret,
         );
         let symbolic = crate::symbol_resolver::infer_generic_symbolic_return_constraints(
+            &self.fed_source(),
             signature.ret,
             expected,
             &signature.formals,
@@ -1240,8 +1697,9 @@ impl Checker<'_> {
     /// inputs for it, kotlinc cannot analyze the lambda before choosing, and the call is ambiguous
     /// between those candidates (`Err`).
     pub(super) fn receiverless_lambda_shape(
-        &self,
+        &mut self,
         lexical_scope: &CheckerScope<'_>,
+        call_expr: ExprId,
         overloads: &[crate::libraries::FunctionInfo],
         name: &str,
         call: UntypedLambdaCall<'_>,
@@ -1293,6 +1751,67 @@ impl Checker<'_> {
                 .into_iter()
                 .map(|(overload, _)| overload.clone())
                 .collect());
+        }
+        // A tie the lambda's result refines (`@OverloadResolutionByLambdaReturnType`) is decided as
+        // an extension call's is: the call's own selection leaves the tied candidates, and the
+        // shared tie choice refines them by what the lambda produces.
+        if shaped.len() > 1
+            && shaped.iter().any(|(overload, _)| {
+                crate::symbol_resolver::postponed_lambda_selection::refines_by_lambda_result(
+                    overload,
+                )
+            })
+        {
+            let arg_tys = call
+                .partial
+                .iter()
+                .zip(call.args)
+                .map(|(ty, &argument)| match (ty, self.file.expr(argument)) {
+                    (Some(ty), _) => *ty,
+                    (None, Expr::Lambda { .. }) => Ty::Error,
+                    (None, _) => Ty::Pending,
+                })
+                .collect::<Vec<_>>();
+            let selection = self.select_callable_candidate(
+                lexical_scope,
+                CallArgs {
+                    call: call_expr,
+                    args: call.args,
+                    arg_tys: &arg_tys,
+                },
+                call.type_args,
+                None,
+                CallResultConstraint::direct(call.expected),
+                shaped
+                    .iter()
+                    .map(|(overload, _)| (*overload).clone())
+                    .collect(),
+            );
+            let positions = match selection {
+                Some(
+                    CallableCandidateSelection::Selected(selected)
+                    | CallableCandidateSelection::MissingContext(selected),
+                ) => selected.candidate_index.into_iter().collect::<Vec<_>>(),
+                Some(CallableCandidateSelection::Ambiguous(_, positions)) => positions,
+                None => Vec::new(),
+            };
+            let tied = positions
+                .iter()
+                .filter_map(|&position| shaped.get(position))
+                .map(|(overload, shape)| (shape.clone(), *overload))
+                .collect::<Vec<_>>();
+            if let LambdaTieChoice::Refine { lambda, tied } =
+                self.lambda_tie_choice(call.args, tied)
+            {
+                return Ok(self
+                    .refined_lambda_tie_shape(
+                        lexical_scope,
+                        name,
+                        (lambda, call.args[lambda]),
+                        tied,
+                    )
+                    .selected());
+            }
         }
         Ok(shaped.into_iter().next().map(|(_, shape)| shape))
     }
@@ -1556,14 +2075,11 @@ impl Checker<'_> {
             .iter()
             .map(|&position| (shaped[position].1.clone(), &shaped[position].0))
             .collect::<Vec<_>>();
-        match self.extension_tie_choice(untyped.args, tied) {
-            ExtensionShapeChoice::Decided(shape) => shape,
-            ExtensionShapeChoice::Refine { lambda, tied } => self.refined_extension_lambda_shape(
-                scope,
-                name,
-                (lambda, untyped.args[lambda]),
-                tied,
-            ),
+        match self.lambda_tie_choice(untyped.args, tied) {
+            LambdaTieChoice::Decided(shape) => shape,
+            LambdaTieChoice::Refine { lambda, tied } => {
+                self.refined_lambda_tie_shape(scope, name, (lambda, untyped.args[lambda]), tied)
+            }
         }
     }
 
@@ -1664,11 +2180,10 @@ impl Checker<'_> {
     }
 
     /// The shape of a tie that the lambda's result refines. The lambda is probed against the first
-    /// tied candidate's fixed expectation, and the first candidate whose result accepts the
-    /// probed results shapes the lambda with its own fixed expectation. Without fixed
-    /// expectations, or when none accepts the results, the lambda is checked with an open result
-    /// and call resolution refines the tie.
-    fn refined_extension_lambda_shape(
+    /// tied candidate's expectation, and the first candidate whose result accepts the probed
+    /// results shapes the lambda. Without expectations, or when none accepts the results, the
+    /// lambda is checked with an open result and call resolution refines the tie.
+    fn refined_lambda_tie_shape(
         &mut self,
         scope: &CheckerScope<'_>,
         name: &str,
@@ -1678,12 +2193,8 @@ impl Checker<'_> {
         let expectations = tied
             .iter()
             .map(|shape| {
-                let fixed = shape
-                    .fixed_expected_types
-                    .as_ref()?
-                    .get(position)
-                    .copied()??;
-                match fixed.non_null().kind() {
+                let expected = shape.expected_types.as_ref()?.get(position).copied()??;
+                match expected.non_null().kind() {
                     TyKind::Fun(signature) => Some(signature),
                     _ => None,
                 }
@@ -1719,29 +2230,24 @@ impl Checker<'_> {
     /// (`@OverloadResolutionByLambdaReturnType` on a tied candidate, exactly one lambda argument,
     /// and tied function types with the same inputs). Any other tie is an ambiguity that claims
     /// the call without shaping its lambdas.
-    fn extension_tie_choice(
+    fn lambda_tie_choice(
         &self,
         args: &[ExprId],
         tied: Vec<(
             crate::symbol_resolver::LambdaCallShape,
             &crate::libraries::FunctionInfo,
         )>,
-    ) -> ExtensionShapeChoice {
+    ) -> LambdaTieChoice {
         let Some(((first, _), others)) = tied.split_first() else {
-            return ExtensionShapeChoice::Decided(MemberExtensionLambdaShape::Absent);
+            return LambdaTieChoice::Decided(MemberExtensionLambdaShape::Absent);
         };
         if others.iter().all(|(shape, _)| shape == first) {
-            return ExtensionShapeChoice::Decided(MemberExtensionLambdaShape::Selected(Box::new(
+            return LambdaTieChoice::Decided(MemberExtensionLambdaShape::Selected(Box::new(
                 first.clone(),
             )));
         }
         let refinable = tied.iter().any(|(_, overload)| {
-            overload
-                .callable
-                .annotations
-                .contains(&crate::types::type_name(
-                    "kotlin/OverloadResolutionByLambdaReturnType",
-                ))
+            crate::symbol_resolver::postponed_lambda_selection::refines_by_lambda_result(overload)
         });
         let mut lambdas = args
             .iter()
@@ -1749,38 +2255,26 @@ impl Checker<'_> {
             .filter(|(_, &argument)| matches!(self.file.expr(argument), Expr::Lambda { .. }))
             .map(|(position, _)| position);
         let (Some(lambda), None) = (lambdas.next(), lambdas.next()) else {
-            return ExtensionShapeChoice::Decided(MemberExtensionLambdaShape::Ambiguous);
+            return LambdaTieChoice::Decided(MemberExtensionLambdaShape::Ambiguous);
         };
-        let inputs = |shape: &crate::symbol_resolver::LambdaCallShape| {
-            let parameter = shape
-                .expected_types
-                .as_ref()?
-                .get(lambda)
-                .copied()
-                .flatten()?;
-            match parameter.non_null().kind() {
-                TyKind::Fun(signature) => Some((
-                    signature.params.clone(),
-                    signature.context_count,
-                    signature.has_receiver,
-                    signature.suspend,
-                )),
-                _ => None,
-            }
-        };
-        let same_inputs = inputs(first).is_some_and(|first_inputs| {
-            others
-                .iter()
-                .all(|(shape, _)| inputs(shape).as_ref() == Some(&first_inputs))
-        });
+        let inputs = tied
+            .iter()
+            .map(|(shape, _)| {
+                crate::symbol_resolver::postponed_lambda_selection::lambda_inputs(
+                    shape.expected_types.as_ref()?.get(lambda).copied()??,
+                )
+            })
+            .collect::<Vec<_>>();
+        let same_inputs =
+            crate::symbol_resolver::postponed_lambda_selection::same_lambda_inputs(&inputs);
         crate::trace_compiler!(
             "lambda_shape",
             "extension tie refinable={refinable} same_inputs={same_inputs}"
         );
         if !refinable || !same_inputs {
-            return ExtensionShapeChoice::Decided(MemberExtensionLambdaShape::Ambiguous);
+            return LambdaTieChoice::Decided(MemberExtensionLambdaShape::Ambiguous);
         }
-        ExtensionShapeChoice::Refine {
+        LambdaTieChoice::Refine {
             lambda,
             tied: tied.into_iter().map(|(shape, _)| shape).collect(),
         }
@@ -1788,7 +2282,7 @@ impl Checker<'_> {
 }
 
 /// What an extension call's pre-lambda selection decides for its lambdas.
-enum ExtensionShapeChoice {
+enum LambdaTieChoice {
     Decided(MemberExtensionLambdaShape),
     /// A tie that the result of the lambda argument at `lambda` refines.
     Refine {
@@ -1861,6 +2355,27 @@ impl SelectedLambdaInputs {
     }
 }
 
+/// An empty slot without a function expectation carries no callable shape. In particular,
+/// shaping a neighboring function argument must leave nominal SAM arguments deferred, while an
+/// uncontextualized type-parameter slot (`x: T` beside `f: (T) -> T`) still runs through
+/// postponed lambda checking so its checked function type binds `T`.
+pub(super) fn postponed_lambda_inputs<'a>(
+    parameters: Option<&'a [Vec<Ty>]>,
+    expected: Option<&[Option<Ty>]>,
+    declared: Option<Ty>,
+    argument: usize,
+) -> Option<&'a [Ty]> {
+    let inputs = parameters?.get(argument)?;
+    let has_function_expectation = expected
+        .and_then(|types| types.get(argument))
+        .is_some_and(Option::is_some);
+    let is_uncontextualized_formal = matches!(
+        declared.map(|ty| ty.non_null().kind()),
+        Some(TyKind::TyParam(_, _) | TyKind::Var(_, _))
+    );
+    (!inputs.is_empty() || has_function_expectation || is_uncontextualized_formal).then_some(inputs)
+}
+
 /// Seed a call's known bindings with the formals the selected shape's explicit type arguments and
 /// receiver fixed before any argument was analyzed. An implicit receiver's extension (`runningFold`
 /// inside an extension of `List<E>`) proves `T = E` only through its shape, so its lambdas'
@@ -1871,5 +2386,261 @@ pub(super) fn seed_fixed_input_bindings(
 ) {
     for (formal, actual) in shape.iter().flat_map(|shape| &shape.fixed_input_bindings) {
         known.entry(*formal).or_insert(*actual);
+    }
+}
+
+/// `parameter` when it is not a type variable the call's bindings already fix; such a variable has
+/// a type, so a lambda passed for it takes its shape from that type, not from analysis alone.
+pub(super) fn unfixed_parameter(
+    parameter: Ty,
+    bindings: &crate::symbol_resolver::GSigBinds,
+) -> Option<Ty> {
+    let fixed = parameter
+        .non_null()
+        .ty_param_name()
+        .is_some_and(|formal| bindings.get(formal).is_some());
+    (!fixed).then_some(parameter)
+}
+
+/// The shape a provider member family gives a call's functional arguments.
+pub(super) struct ProviderLambdaShape {
+    pub(super) references: Option<super::lambda_expectation::MemberReferenceShape>,
+    pub(super) expectations: Vec<Option<FunctionalArgumentExpectation>>,
+    /// Per source argument, the selected candidate's parameter for a lambda literal, with the
+    /// bindings already known applied. A lambda whose parameter is a bare type variable has no
+    /// expectation above: it is analysed as a standalone literal.
+    pub(super) selected_parameters: Vec<Option<Ty>>,
+    /// Whether a candidate accepts the arguments. Otherwise this is the shape of the one candidate
+    /// an inapplicable call is reported against, which counts only once every other source of the
+    /// call has declined.
+    pub(super) accepted: bool,
+}
+
+/// Every source of a lambda argument's shape for one member call, decided in ONE place.
+///
+/// These used to be consulted as separate channels at each call site, in a priority order written
+/// out again at every site: a member's expectation, a member extension's parameter types, an
+/// extension's shape, a module member's shape, and a provider member's expectations, first to
+/// answer winning. Writing the order repeatedly is how the orders came to disagree — the member
+/// channel answering first meant `{ entry -> … }` against `Map.forEach` was shaped by the
+/// two-parameter Java `BiConsumer` and the Kotlin extension never got its turn.
+///
+/// Precedence is a WHOLE-CALL decision: once a source member or an extension supplies a shape, an
+/// empty slot is never filled from a different provider's candidate, because two candidates that
+/// cannot both be selected must not contribute expectations to one call.
+pub(super) struct CallLambdaShaping {
+    pub(super) references: Option<super::lambda_expectation::MemberReferenceShape>,
+    /// The selected module member's shape, when a member was selected at all.
+    pub(super) module: Option<MemberLambdaShape>,
+    /// A member extension's, else an extension's.
+    pub(super) extension: Option<crate::symbol_resolver::LambdaCallShape>,
+    /// A semantic provider's, consulted only when nothing above answered.
+    pub(super) provider: Option<Vec<Option<FunctionalArgumentExpectation>>>,
+    /// The parameters the provider's applicable candidate selects for the call's lambda literals,
+    /// when no member or extension shaped the call. A lambda whose parameter is a bare type
+    /// variable has no expectation above and is analysed as a standalone literal.
+    pub(super) provider_parameters: Option<Vec<Option<Ty>>>,
+}
+
+/// Whether receiver member shaping includes standalone inner-classifier constructors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ValueMemberFamilyScope {
+    MemberLevel,
+    ExplicitReceiver,
+}
+
+impl Checker<'_> {
+    /// The member family `receiver.name(...)` selects from: the receiver's member overloads, joined
+    /// by the inner-classifier constructors `family_scope` exposes beside them.
+    pub(super) fn value_member_family(
+        &self,
+        receiver: Ty,
+        name: &str,
+        family_scope: ValueMemberFamilyScope,
+    ) -> ProviderMemberFamily {
+        let mut members = self.resolver().member_overloads(receiver, name);
+        if family_scope == ValueMemberFamilyScope::ExplicitReceiver || !members.is_empty() {
+            members.splice(
+                0..0,
+                self.member_level_constructor_candidates(receiver, name),
+            );
+        }
+        ProviderMemberFamily {
+            result_constraint: CallResultConstraint::None,
+            receiver,
+            members,
+        }
+    }
+
+    /// Decide, ONCE, where each lambda argument of a member call gets its shape — including the
+    /// safe-call arguments typed from the selected receiver callable.
+    ///
+    /// Every source is asked here in one order, rather than each call site repeating the order for
+    /// itself. See [`CallLambdaShaping`] for why the repetition mattered.
+    ///
+    /// `module_member` is the source member the call already selected, with its generic plan.
+    pub(super) fn call_lambda_shaping(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        call: ExprId,
+        (receiver, name, family_scope): (Ty, &str, ValueMemberFamilyScope),
+        untyped: UntypedLambdaCall<'_>,
+        result_constraint: CallResultConstraint,
+        module_member: Option<(&crate::libraries::LibraryMember, Option<&GenericMemberPlan>)>,
+    ) -> CallLambdaShaping {
+        let UntypedLambdaCall {
+            args,
+            partial,
+            arg_names,
+            trailing_lambda,
+            type_args: explicit_type_args,
+            expected: _,
+        } = untyped;
+        let method_sig = module_member.map(|(member, _)| member);
+        let generic_member = module_member.and_then(|(_, plan)| plan);
+        let mut module = method_sig.and_then(|member| {
+            let contextual = self.contextual_call_shape(
+                scope,
+                &member.params,
+                &member.call_sig,
+                member.context_count,
+                arg_names,
+            )?;
+            module_member_lambda_shape(
+                &self.fed_source(),
+                member,
+                generic_member,
+                &contextual,
+                self.written_call_arguments(args, arg_names, trailing_lambda),
+            )
+        });
+        // A member normally supplies the call's lambda shape. A member that needs lambda-to-SAM
+        // conversion does not suppress a conversion-free extension, because the overload selector
+        // applies that same preference before member precedence.
+        let mut provider_candidate = method_sig
+            .is_none()
+            .then(|| {
+                self.provider_member_lambda_expectations(
+                    scope,
+                    call,
+                    ProviderMemberFamily {
+                        result_constraint,
+                        ..self.value_member_family(receiver, name, family_scope)
+                    },
+                    name,
+                    (args, partial),
+                    explicit_type_args,
+                )
+            })
+            .flatten();
+        let provider_parameters = provider_candidate
+            .as_ref()
+            .filter(|shape| shape.accepted)
+            .map(|shape| shape.selected_parameters.clone());
+        let provider_references = provider_candidate
+            .as_mut()
+            .and_then(|shape| shape.references.take());
+        let provider_shape =
+            provider_candidate.filter(|shape| shape.expectations.iter().any(Option::is_some));
+        let (provider, reported_against) = match provider_shape {
+            Some(shape) if shape.accepted => (Some(shape.expectations), None),
+            Some(shape) => (None, Some(shape.expectations)),
+            None => (None, None),
+        };
+        let provider_needs_sam = provider
+            .as_ref()
+            .is_some_and(|expectations| expectations.iter().flatten().any(|it| it.sam_conversion));
+        // An extension is worth looking up only for a call that HAS a lambda or callable-reference
+        // argument to shape, on a receiver that typed at all — the member-call path has always
+        // guarded its extension lookups this way, and the lookup is the expensive part.
+        let shapeable = receiver != Ty::Error
+            && args.iter().any(|&argument| {
+                matches!(
+                    self.file.expr(argument),
+                    Expr::Lambda { .. } | Expr::CallableRef { .. }
+                )
+            });
+        let consider_extension =
+            shapeable && method_sig.is_none() && (provider.is_none() || provider_needs_sam);
+        let member_extension = if consider_extension {
+            self.member_extension_lambda_shape(
+                scope,
+                result_constraint,
+                MemberExtensionCall {
+                    extension_receiver: receiver,
+                    name,
+                    args,
+                    partial_arg_tys: partial,
+                    arg_names,
+                    explicit_type_args,
+                    trailing_lambda,
+                },
+            )
+        } else {
+            member_extension_selection::MemberExtensionLambdaShape::Absent
+        };
+        let member_extension_claimed = !matches!(
+            &member_extension,
+            member_extension_selection::MemberExtensionLambdaShape::Absent
+        );
+        // An ambiguous extension rung claims the call just as an ambiguous member-extension rung
+        // does: no later source may shape its lambdas.
+        let mut extension_claimed = member_extension_claimed;
+        let extension = member_extension.selected().or_else(|| {
+            if !consider_extension || extension_claimed {
+                return None;
+            }
+            let shape = self.extension_lambda_shape(scope, call, receiver, name, untyped);
+            extension_claimed = matches!(
+                shape,
+                member_extension_selection::MemberExtensionLambdaShape::Ambiguous
+            );
+            shape.selected()
+        });
+        // A call selected by the lambda's RETURN type (`recv.sumOf { … }`) has no JVM method under
+        // its source name, so every signature-driven source above misses it. It is the last source
+        // asked, and it is asked HERE rather than at the call site so that the decision stays one
+        // decision: the selector's `it` comes from the receiver's element type, at the lambda's own
+        // argument position.
+        let extension = extension.or_else(|| {
+            if !consider_extension || extension_claimed {
+                return None;
+            }
+            self.lambda_return_overload_shape(receiver, name, args)
+        });
+        // The same fitness rule, applied to the other carrier. See
+        // [`Self::shape_fits_written_lambdas`] for why the two count parameters differently.
+        let extension = extension.filter(|shape| self.shape_fits_written_lambdas(args, shape));
+        let provider = (!member_extension_claimed && (extension.is_none() || !provider_needs_sam))
+            .then_some(provider)
+            .flatten();
+        // No source accepts the call: kotlinc analyzes its functional arguments against the one
+        // member the call is then reported against. An inapplicable member must not block an
+        // extension that does accept them, so that shape counts only after every source declined.
+        let provider = provider.or_else(|| {
+            (extension.is_none() && !extension_claimed)
+                .then_some(reported_against)
+                .flatten()
+        });
+        let provider_parameters = (module.is_none() && extension.is_none() && !extension_claimed)
+            .then_some(provider_parameters)
+            .flatten();
+        let references = module
+            .as_mut()
+            .and_then(|module| module.references.take())
+            .or_else(|| {
+                if provider.is_some() && extension.is_none() {
+                    provider_references
+                } else {
+                    None
+                }
+            });
+        CallLambdaShaping {
+            references,
+            module,
+            extension,
+            provider,
+            provider_parameters,
+        }
     }
 }

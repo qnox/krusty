@@ -178,6 +178,8 @@ fn assert_bound_lowering(libraries: &KlibLibraries) {
             "makeComputedBoundReference",
             "inlineMakeComputedBoundReference",
             "boundReferenceThenLocalClass",
+            "boundReferenceThenLocalFunction",
+            "boundReferenceThenGenericLocalFunction",
         ],
     );
     let externals = reference_externals(libraries, &declarations);
@@ -189,6 +191,8 @@ fn assert_bound_lowering(libraries: &KlibLibraries) {
         ("makeOtherBoundReference", other, false),
         ("makeComputedBoundReference", target, false),
         ("inlineMakeComputedBoundReference", target, true),
+        ("boundReferenceThenLocalClass", target, false),
+        ("boundReferenceThenLocalFunction", target, false),
     ] {
         let (_, declaration) = selected(libraries, name);
         let callable = declaration.klib_body_callable().unwrap();
@@ -215,6 +219,7 @@ fn assert_bound_lowering(libraries: &KlibLibraries) {
                     references: libraries.reference_bindings(),
                     source: libraries,
                     dependency_facts: &hierarchy,
+                    compiler_implemented: &|_| false,
                 },
             )
             .unwrap()
@@ -222,7 +227,7 @@ fn assert_bound_lowering(libraries: &KlibLibraries) {
             assert_bound_reference(&prepared, expected);
         }
     }
-    let (_, declaration) = selected(libraries, "boundReferenceThenLocalClass");
+    let (_, declaration) = selected(libraries, "boundReferenceThenGenericLocalFunction");
     let callable = declaration.klib_body_callable().unwrap();
     let mut unit = DependencyBodyUnit::default();
     let decline = unit
@@ -236,7 +241,7 @@ fn assert_bound_lowering(libraries: &KlibLibraries) {
         .unwrap_err();
     assert_eq!(
         decline.reason(),
-        &KlibBodyDeclineReason::UnsupportedOperation("a local class")
+        &KlibBodyDeclineReason::UnsupportedOperation("a generic local function")
     );
     crate::klib_lowering::tests::demo_package::assert_unit_is_empty(&unit);
     assert!(unit.ir().callable_reference_adapter_results.is_empty());
@@ -305,7 +310,11 @@ fn assert_bound_reference(ir: &IrFile, expected: ExternalCallableId) {
     assert_eq!(adapter.ret, Ty::String);
     assert_eq!(ir.lambda_own_params_from[&reference.adapter], 1);
     assert_eq!(
-        ir.fn_params[&reference.adapter].identities,
+        ir.facts(reference.adapter)
+            .params
+            .as_ref()
+            .unwrap()
+            .identities,
         vec![
             crate::ir::IrParameterIdentity::generated(
                 crate::ir::IrGeneratedParameterRole::ReferenceBoundReceiver,
@@ -317,7 +326,11 @@ fn assert_bound_reference(ir: &IrFile, expected: ExternalCallableId) {
             ),
         ]
     );
-    assert!(ir.fn_params[&reference.adapter]
+    assert!(ir
+        .facts(reference.adapter)
+        .params
+        .as_ref()
+        .unwrap()
         .captured_receivers
         .is_empty());
     let body = adapter.body.unwrap();

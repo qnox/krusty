@@ -784,6 +784,7 @@ fn secondary_ctor_metadata_byte_matches_kotlinc() {
                 params: &[],
                 param_spellings: &[],
                 param_defaults: &[],
+                parameter_annotations: &[],
                 vararg_index: None,
                 flags: 22,
                 annotations: &crate::metadata::NO_ANNOTATIONS,
@@ -929,5 +930,296 @@ fn class_metadata_has_expected_strings() {
     assert_eq!(
         members.class_properties[1].setter_parameter_name.as_deref(),
         Some("replacement")
+    );
+}
+
+#[test]
+fn member_extension_interns_context_parameters_before_receiver_and_masks_anonymous() {
+    let ctx = Ty::obj("demo/Ctx");
+    let recv = Ty::obj("demo/Recv");
+    let named_fn = vec![FnMeta {
+        has_source: true,
+        contract: None,
+        context_count: 1,
+        context_parameter_kinds: vec![crate::types::ContextParameterKind::Named],
+        spellings: crate::spelling::DeclaredSpellings::default(),
+        name: "named".into(),
+        params: vec![("c".into(), ctx), ("obj".into(), Ty::String)],
+        ret: Ty::String,
+        type_params: Vec::new(),
+        semantic_type_params: Vec::new(),
+        type_param_bounds: Vec::new(),
+        flags: 6,
+        has_function_typed_parameter: false,
+        params_have_defaults: false,
+        receiver: Some(recv),
+        param_modifiers: Vec::new(),
+        vararg_index: None,
+        equality_bound: None,
+        annotations: Default::default(),
+        param_annotations: Vec::new(),
+        no_infer_params: Vec::new(),
+    }];
+    let anon_fn = vec![FnMeta {
+        has_source: true,
+        contract: None,
+        context_count: 1,
+        context_parameter_kinds: vec![crate::types::ContextParameterKind::Anonymous],
+        spellings: crate::spelling::DeclaredSpellings::default(),
+        name: "anon".into(),
+        params: vec![("_c".into(), ctx)],
+        ret: Ty::String,
+        type_params: Vec::new(),
+        semantic_type_params: Vec::new(),
+        type_param_bounds: Vec::new(),
+        flags: 6,
+        has_function_typed_parameter: false,
+        params_have_defaults: false,
+        receiver: Some(recv),
+        param_modifiers: Vec::new(),
+        vararg_index: None,
+        equality_bound: None,
+        annotations: Default::default(),
+        param_annotations: Vec::new(),
+        no_infer_params: Vec::new(),
+    }];
+    let props = vec![PropMeta {
+        return_value_status: Default::default(),
+        spellings: crate::spelling::DeclaredSpellings::default(),
+        name: "namedProp".into(),
+        ty: Ty::String,
+        context_params: vec![(
+            "cProp".into(),
+            crate::types::ContextParameterKind::Named,
+            ctx,
+        )],
+        is_var: false,
+        visibility: Visibility::Public,
+        has_constant: false,
+        is_const: false,
+        modifiers: Default::default(),
+        setter_visibility: Visibility::Public,
+        tparam: None,
+        receiver: Some(recv),
+        type_params: Vec::new(),
+        setter_parameter_name: None,
+        annotations: Default::default(),
+        field_annotations: Default::default(),
+        accessor_annotations: Default::default(),
+        companion: false,
+    }];
+    let sigs = JvmClassSignatures {
+        primary_constructor: Some(JvmConstructorSignature::init("()V")),
+        ..Default::default()
+    };
+
+    let (_, named_d2) = build_class(
+        &crate::metadata::class_id::ResolvedClassId::declared(
+            crate::types::type_name("demo/NamedHost"),
+            crate::types::type_name("demo"),
+            &["NamedHost"],
+        ),
+        &[],
+        &[],
+        &named_fn,
+        &[],
+        &ClassTail::default(),
+        &sigs,
+    )
+    .expect("valid metadata class name");
+    let pos = |d2: &[String], needle: &str| {
+        d2.iter()
+            .position(|s| s == needle)
+            .unwrap_or_else(|| panic!("missing {needle} in {d2:?}"))
+    };
+    assert!(
+        pos(&named_d2, "Ldemo/Ctx;") < pos(&named_d2, "c"),
+        "d2: {named_d2:?}"
+    );
+    assert!(
+        pos(&named_d2, "c") < pos(&named_d2, "Ldemo/Recv;"),
+        "d2: {named_d2:?}"
+    );
+    assert!(
+        pos(&named_d2, "Ldemo/Recv;") < pos(&named_d2, "obj"),
+        "d2: {named_d2:?}"
+    );
+
+    let (_, anon_d2) = build_class(
+        &crate::metadata::class_id::ResolvedClassId::declared(
+            crate::types::type_name("demo/AnonHost"),
+            crate::types::type_name("demo"),
+            &["AnonHost"],
+        ),
+        &[],
+        &[],
+        &anon_fn,
+        &[],
+        &ClassTail::default(),
+        &sigs,
+    )
+    .expect("valid metadata class name");
+    assert!(
+        pos(&anon_d2, "Ldemo/Ctx;") < pos(&anon_d2, "<unused var>"),
+        "d2: {anon_d2:?}"
+    );
+    assert!(
+        pos(&anon_d2, "<unused var>") < pos(&anon_d2, "Ldemo/Recv;"),
+        "d2: {anon_d2:?}"
+    );
+    assert!(
+        !anon_d2.iter().any(|s| s == "_c"),
+        "anonymous name leaked into d2: {anon_d2:?}"
+    );
+
+    let (_, prop_d2) = build_class(
+        &crate::metadata::class_id::ResolvedClassId::declared(
+            crate::types::type_name("demo/PropHost"),
+            crate::types::type_name("demo"),
+            &["PropHost"],
+        ),
+        &[],
+        &props,
+        &[],
+        &[],
+        &ClassTail::default(),
+        &sigs,
+    )
+    .expect("valid metadata class name");
+    assert!(
+        pos(&prop_d2, "Ldemo/Ctx;") < pos(&prop_d2, "cProp"),
+        "d2: {prop_d2:?}"
+    );
+    assert!(
+        pos(&prop_d2, "cProp") < pos(&prop_d2, "Ldemo/Recv;"),
+        "d2: {prop_d2:?}"
+    );
+}
+
+#[test]
+fn delegated_member_unbounded_type_parameters_emit_explicit_nullable_any_bound() {
+    let mk_fn = |name: &str, flags| FnMeta {
+        has_source: true,
+        contract: None,
+        context_count: 0,
+        context_parameter_kinds: Vec::new(),
+        spellings: crate::spelling::DeclaredSpellings::default(),
+        name: name.into(),
+        params: vec![(
+            "x".into(),
+            Ty::ty_param("X", Ty::nullable(Ty::obj("kotlin/Any"))),
+        )],
+        ret: Ty::String,
+        type_params: vec![("X".into(), false), ("Y".into(), false)],
+        semantic_type_params: vec!["X".into(), "Y".into()],
+        type_param_bounds: vec![vec![], vec![Ty::obj("kotlin/CharSequence")]],
+        flags,
+        has_function_typed_parameter: false,
+        params_have_defaults: false,
+        receiver: None,
+        param_modifiers: Vec::new(),
+        vararg_index: None,
+        equality_bound: None,
+        annotations: Default::default(),
+        param_annotations: Vec::new(),
+        no_infer_params: Vec::new(),
+    };
+    let deleg_fn = mk_fn(
+        "deleg",
+        6 | crate::metadata::function_flags::MEMBER_KIND_DELEGATION,
+    );
+    let source_fn = mk_fn("direct", 6);
+    let deleg_prop = PropMeta {
+        return_value_status: Default::default(),
+        spellings: crate::spelling::DeclaredSpellings::default(),
+        name: "prop".into(),
+        ty: Ty::String,
+        context_params: Vec::new(),
+        is_var: false,
+        visibility: Visibility::Public,
+        has_constant: false,
+        is_const: false,
+        modifiers: crate::ir::IrPropertyModifiers {
+            member_kind: crate::ir::IrMemberKind::Delegation,
+            ..Default::default()
+        },
+        setter_visibility: Visibility::Public,
+        tparam: None,
+        receiver: Some(Ty::ty_param("Z", Ty::nullable(Ty::obj("kotlin/Any")))),
+        type_params: vec![crate::ir::IrTypeParameter {
+            name: "Z".into(),
+            semantic_name: "Z".into(),
+            bounds: Vec::new(),
+            erased_upper_bound: Some(Ty::nullable(Ty::obj("kotlin/Any"))),
+            variance: crate::types::TypeVariance::Invariant,
+            reified: false,
+            captured_from_enclosing: false,
+        }],
+        setter_parameter_name: None,
+        annotations: Default::default(),
+        field_annotations: Default::default(),
+        accessor_annotations: Default::default(),
+        companion: false,
+    };
+    let sigs = JvmClassSignatures {
+        primary_constructor: Some(JvmConstructorSignature::init("()V")),
+        ..Default::default()
+    };
+
+    let (d1, d2) = build_class(
+        &crate::metadata::class_id::ResolvedClassId::declared(
+            crate::types::type_name("demo/DelegatedHost"),
+            crate::types::type_name("demo"),
+            &["DelegatedHost"],
+        ),
+        &[],
+        &[deleg_prop],
+        &[deleg_fn, source_fn],
+        &[],
+        &ClassTail::default(),
+        &sigs,
+    )
+    .expect("valid metadata class name");
+
+    let d1 = String::from_iter(d1.into_iter().map(char::from));
+    let metadata =
+        crate::jvm::metadata::decode_metadata(&[d1], &d2, Some(1), "demo/DelegatedHost", None)
+            .expect("generated class metadata decodes");
+    let members = metadata
+        .members
+        .decode(&[], &metadata.type_parameter_scope)
+        .expect("decode generated members");
+
+    assert_eq!(members.class_functions[0].kotlin_name, "deleg");
+    assert_eq!(
+        members.class_functions[0]
+            .generic_sig
+            .as_ref()
+            .expect("deleg generic_sig")
+            .formal_bounds,
+        vec![
+            vec![Ty::nullable(Ty::obj("kotlin/Any"))],
+            vec![Ty::obj("kotlin/CharSequence")],
+        ]
+    );
+
+    assert_eq!(members.class_functions[1].kotlin_name, "direct");
+    assert_eq!(
+        members.class_functions[1]
+            .generic_sig
+            .as_ref()
+            .expect("direct generic_sig")
+            .formal_bounds,
+        vec![vec![], vec![Ty::obj("kotlin/CharSequence")]]
+    );
+
+    assert_eq!(members.class_properties[0].name, "prop");
+    assert_eq!(
+        members.class_properties[0]
+            .generic_sig
+            .as_ref()
+            .expect("prop generic_sig")
+            .formal_bounds,
+        vec![vec![Ty::nullable(Ty::obj("kotlin/Any"))]]
     );
 }

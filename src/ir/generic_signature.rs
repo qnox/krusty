@@ -23,7 +23,7 @@ pub struct IrGenericSig {
     pub supers: Vec<Ty>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct IrTypeParameter {
     pub name: String,
     pub semantic_name: String,
@@ -63,6 +63,23 @@ impl IrGenericSig {
         self.type_params
             .iter()
             .filter(|parameter| !parameter.captured_from_enclosing)
+    }
+
+    /// Each declared type parameter as its formal type argument (`T`, `U`, ...) in declaration order.
+    pub fn declared_type_arguments(&self) -> Box<[Ty]> {
+        self.declared_type_parameters()
+            .map(|parameter| parameter.ty())
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+    }
+}
+
+impl super::IrFile {
+    /// The declared type arguments of `function` as its own formal parameters in declaration order.
+    pub fn declared_type_arguments(&self, function: super::FunId) -> Box<[Ty]> {
+        self.signatures
+            .get(&function)
+            .map_or_else(Box::default, IrGenericSig::declared_type_arguments)
     }
 }
 

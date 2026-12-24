@@ -24,6 +24,7 @@ pub fn field(name: &str, ty: Ty) -> IrField {
         // A debug coordinate for a primary-constructor store, which a synthesized fixture has
         // no source line for; zero is what "none retained" is spelled as.
         constructor_store_line: 0,
+        source_order: None,
         type_param: None,
         default: None,
         flags: IrfFlags::default(),
@@ -93,6 +94,47 @@ pub fn record_override(ir: &mut IrFile, class: ClassId, implementation: FunId, o
             name,
             declared_parameters: Vec::new(),
             declared_result: Ty::Unit,
+            applied_parameters: Vec::new(),
+            applied_result: Ty::Unit,
+            implementation_parameters: Vec::new(),
+            implementation_parameter_identities: Vec::new(),
+            overridden_parameter_identities: Vec::new(),
+            implementation_result: Ty::Unit,
+            suspend: false,
+            has_kotlin_superclass_override: false,
+            depth: 1,
+        });
+}
+
+/// An override of a `kotlin.Any` member a dependency published without a semantic role: the edge
+/// names the exact external declaration and its declared signature, nothing more.
+pub fn record_any_override(
+    ir: &mut IrFile,
+    class: ClassId,
+    implementation: FunId,
+    parameters: Vec<Ty>,
+    result: Ty,
+) {
+    use crate::fir::{CallableId, ExternalCallableId};
+    let owner = ir.classes[class as usize].fq_name_id();
+    let name = ir.functions[implementation as usize].name.clone();
+    ir.function_overrides
+        .entry(owner)
+        .or_default()
+        .push(crate::ir::IrFunctionOverride {
+            implementation: ResolvedFunctionOverrideTarget::Module(CallableId::from_raw(
+                3000 + implementation,
+            )),
+            implementation_function: Some(implementation),
+            implementation_owner: owner,
+            overridden: ResolvedFunctionOverrideTarget::External(ExternalCallableId::from_raw(2)),
+            overridden_owner: crate::types::wk::any(),
+            overridden_semantic_role: None,
+            collection_barrier: None,
+            overridden_is_interface: false,
+            name,
+            declared_parameters: parameters,
+            declared_result: result,
             applied_parameters: Vec::new(),
             applied_result: Ty::Unit,
             implementation_parameters: Vec::new(),

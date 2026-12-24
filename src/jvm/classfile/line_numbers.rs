@@ -147,7 +147,8 @@ impl ClassWriter {
     }
 
     /// Replace a method's `LineNumberTable` with exact `(start_pc, line)` entries. Lookup-only:
-    /// describing a missing method does not perturb the constant pool.
+    /// describing a missing method does not perturb the constant pool. An offset beyond the final
+    /// instructions may mark code dropped as unreachable and has no line-table entry.
     pub fn set_method_lines(&mut self, name: &str, desc: &str, entries: &[(u16, u32)]) {
         let (Some(n), Some(d)) = (self.cp.lookup_utf8(name), self.cp.lookup_utf8(desc)) else {
             return;
@@ -161,8 +162,10 @@ impl ClassWriter {
             .iter_mut()
             .find(|method| method.name == n && method.desc == d && method.code.is_some())
         {
+            let code_length = method.code.as_ref().map_or(0, Vec::len);
             method.lnt = entries
                 .iter()
+                .filter(|&&(pc, _)| usize::from(pc) < code_length)
                 .map(|&(pc, line)| (pc, line as u16))
                 .collect();
         }
@@ -184,18 +187,30 @@ impl CodeBuilder {
     /// dead-code pass removes the entry.
     pub fn mark_line(&mut self, line: u32) {
         let line = line.min(u32::from(u16::MAX)) as u16;
+        if self.lines.take_skipped_mark(line) {
+            return;
+        }
         let forgotten = self.lines.last_line().is_none();
         let previous = self.line_marks.last().map(|&(_, previous)| previous);
-        if self.lines.mark(line)
-            && self.push_line_entry(line)
-            && forgotten
-            && previous == Some(line)
-        {
+        if !self.lines.mark(line) {
+            return;
+        }
+        if self.dead {
+            self.dead_line.marked(line);
+        } else if self.push_line_entry(line) && forgotten && previous == Some(line) {
             // The caller's line written again after an inlined body is that body's restoration,
             // which a constructor's debug-table curation keeps beside an equal entry.
             let pc = self.bytes.len() as u16;
             self.inlined_line_marks.push((pc, line));
         }
+    }
+
+    /// Skip the next mark when it asks for `line`: kotlinc's check block carries one line, so the
+    /// cast of its checked value repeats the line in effect and writes nothing, while the mapper
+    /// keeps the line it last marked. Any other mark first clears the request.
+    pub fn skip_next_mark_of(&mut self, line: u32) {
+        self.lines
+            .skip_next_mark_of(line.min(u32::from(u16::MAX)) as u16);
     }
 
     /// An entry for `line` at the current offset without consulting the mapper: a line the
@@ -206,12 +221,40 @@ impl CodeBuilder {
     /// A line of dead code is not written, but kotlinc's source-map copier reads the inlined body
     /// before its dead code is removed, so the line is kept for [`Self::copier_lines`].
     pub fn inlined_line(&mut self, line: u16) {
+        self.record_inlined_line(line, None);
+    }
+
+    /// Resume the surrounding expression's line after a copied inline body. The caller's
+    /// next ordinary mark now sees that line in effect, while the copied table keeps the
+    /// explicit return-to-caller entry even when the previous line already matched.
+    pub fn restore_inlined_caller_line(&mut self, line: u16) {
+        self.lines.mark(line);
+        self.inlined_line(line);
+    }
+
+    /// Keep a copied line's earlier start while visiting it at the current instruction boundary.
+    pub fn copy_inlined_line(&mut self, line: u16, start: super::Label) {
+        let start = self
+            .labels
+            .get(start.index as usize)
+            .copied()
+            .filter(|&offset| start.builder == self.id && offset < self.bytes.len())
+            .and_then(|offset| u16::try_from(offset).ok());
+        self.record_inlined_line(line, start);
+    }
+
+    fn record_inlined_line(&mut self, line: u16, start: Option<u16>) {
         if self.push_line_entry(line) {
             let pc = self.bytes.len() as u16;
             self.inlined_line_marks.push((pc, line));
+            if let Some(start) = start {
+                self.copied_line_starts
+                    .push((self.line_marks.len() - 1, start));
+            }
         } else if self.dead {
             self.dropped_inlined_lines
                 .push((self.line_marks.len(), line));
+            self.dead_line.marked(line);
         }
     }
 
@@ -226,17 +269,86 @@ impl CodeBuilder {
             return false;
         }
         let pc = self.bytes.len() as u16;
+        self.settle_dead_line(pc);
         self.line_marks.push((pc, line));
         self.line_binds.entry(pc).or_insert(self.next_bind);
         true
     }
 
+    fn settle_dead_line(&mut self, pc: u16) {
+        if let Some(removed) = self.dead_line.settle(&mut self.line_marks, pc) {
+            self.remove_copied_line(removed);
+        }
+    }
+
+    fn remove_copied_line(&mut self, removed: usize) {
+        self.copied_line_starts.retain_mut(|(index, _)| {
+            if *index > removed {
+                *index -= 1;
+                true
+            } else {
+                *index != removed
+            }
+        });
+    }
+
+    /// Reachable code resumes here after dead code: the line that code last marked becomes an
+    /// entry of its own (see [`DeadLine`]).
+    pub(super) fn revive_dead_line(&mut self) {
+        if self.bytes.len() <= u16::MAX as usize {
+            let pc = self.bytes.len() as u16;
+            self.dead_line.revive(&mut self.line_marks, pc);
+            self.dead_line.joined_at = Some(self.bytes.len());
+            self.dead_line.joined_after_never_returning =
+                std::mem::take(&mut self.dead_line.never_returning_run);
+        }
+    }
+
+    /// The code being written ends on a call that never returns: the dead run that follows it
+    /// started right after that call.
+    pub fn note_never_returning_call(&mut self) {
+        self.dead_line.never_returning_run = true;
+    }
+
+    /// Whether reachable code resumes right here, nothing was emitted since, and the dead run it
+    /// resumes after started right after a call that never returns.
+    pub fn just_joined_after_never_returning_call(&self) -> bool {
+        self.dead_line.joined_at == Some(self.bytes.len())
+            && self.dead_line.joined_after_never_returning
+    }
+
     /// Whether label `index`, bound at `pc`, was bound after that offset's first line entry, so
     /// that it stands after the line number rather than in the run of labels ahead of it.
+    pub(crate) fn bound_after_its_line(&self, index: usize) -> Option<u16> {
+        let pc = u16::try_from(*self.labels.get(index)?).ok()?;
+        self.bound_after_line(index, pc).then_some(pc)
+    }
+
+    /// [`Self::bound_after_its_line`] for a label known to stand at `pc`.
     pub(crate) fn bound_after_line(&self, index: usize, pc: u16) -> bool {
         self.line_binds
             .get(&pc)
             .is_some_and(|&binds| self.bind_sequence(index) > binds)
+    }
+
+    /// Each jump or switch case the builder linked to a label bound after its offset's line
+    /// entry, as `(an offset inside the jump instruction, the target offset)`, in ascending order.
+    pub(crate) fn jumps_after_line(&self) -> Vec<(u16, u16)> {
+        let linked = self.fixups.iter().map(|&(pos, label)| (pos, label)).chain(
+            self.switch_fixups
+                .iter()
+                .map(|&(pos, _, label)| (pos, label)),
+        );
+        let mut jumps: Vec<(u16, u16)> = linked
+            .filter(|(_, label)| label.builder == self.id)
+            .filter_map(|(pos, label)| {
+                let target = self.bound_after_its_line(label.index as usize)?;
+                Some((u16::try_from(pos).ok()?, target))
+            })
+            .collect();
+        jumps.sort_unstable();
+        jumps.dedup();
+        jumps
     }
 
     /// The method's line mapper, for the node-kind line rule the JVM backend states.
@@ -258,8 +370,15 @@ impl CodeBuilder {
         if !self.lines.mark(line) || self.dead || self.bytes.len() > u16::MAX as usize {
             return;
         }
+        self.settle_dead_line(pc);
         let index = index.min(self.line_marks.len());
         self.line_marks.insert(index, (pc, line));
+        self.dead_line.shifted_after_insert(index);
+        for (start, _) in &mut self.copied_line_starts {
+            if *start >= index {
+                *start += 1;
+            }
+        }
     }
 
     /// kotlinc's `markLineNumberAfterInlineIfNeeded` once an inlined body ends: inside a
@@ -267,8 +386,18 @@ impl CodeBuilder {
     /// next mark of any line is written.
     pub fn line_after_inline(&mut self, register: bool) {
         if let Some(line) = self.lines.after_inline(register) {
-            self.inlined_line(line);
+            self.restore_inlined_caller_line(line);
         }
+    }
+
+    /// Keep the caller's dead line after an inlined bottom-valued call. A short-circuit condition
+    /// registers its line inside `line_after_inline`, before the ordinary mapper can deduplicate it.
+    pub fn line_after_inlined_bottom(&mut self, register: bool, line: u32) {
+        debug_assert!(self.dead);
+        let previous = std::mem::replace(&mut self.dead_line.kept, true);
+        self.line_after_inline(register);
+        self.mark_line(line);
+        self.dead_line.kept = previous;
     }
 
     /// Record `line` at an offset BEHIND the current one — a spliced body's own line marks, whose
@@ -283,12 +412,14 @@ impl CodeBuilder {
         if self.bytes.len() > u16::MAX as usize || pc as usize >= self.bytes.len() {
             return;
         }
+        self.settle_dead_line(pc);
         match self.line_marks.last() {
             Some((last_pc, _)) if *last_pc > pc => {}
             Some((last_pc, last_line)) if *last_pc == pc => {
                 if *last_line != line {
-                    let entry = self.line_marks.last_mut().expect("just observed");
-                    entry.1 = line;
+                    let index = self.line_marks.len() - 1;
+                    self.line_marks[index].1 = line;
+                    self.copied_line_starts.retain(|&(entry, _)| entry != index);
                 }
             }
             // The line already in effect needs no entry of its own.
@@ -323,6 +454,26 @@ impl CodeBuilder {
         self.lines.last_line()
     }
 
+    /// Write the dead code that follows as a copy kotlinc's dead-code pass removes, whose last
+    /// line can survive it (see [`DeadLine`]), until [`Self::end_kept_dead_lines`].
+    pub fn begin_kept_dead_lines(&mut self) {
+        self.dead_line.kept = true;
+    }
+
+    /// End [`Self::begin_kept_dead_lines`].
+    pub fn end_kept_dead_lines(&mut self) {
+        self.dead_line.kept = false;
+    }
+
+    /// Set whether dead code keeps its last line and jump targets, returning the previous state.
+    pub fn set_kept_dead_lines(&mut self, kept: bool) -> bool {
+        std::mem::replace(&mut self.dead_line.kept, kept)
+    }
+
+    pub(crate) fn keeps_dead_lines(&self) -> bool {
+        self.dead_line.kept
+    }
+
     /// Whether the last entry numbers `line` on a `nop` written just behind the cursor, the
     /// provisional anchor that closes a spliced lambda's frame.
     pub fn line_anchored_by_trailing_nop(&self, line: u16) -> bool {
@@ -333,9 +484,157 @@ impl CodeBuilder {
         })
     }
 
+    /// Whether the code ends on a `Unit` load that is popped again right behind a line's `nop`
+    /// anchor: an inlined expansion's closing `nop` and its discarded result. The pair is dropped
+    /// when the method is finished, which leaves the `nop` as the line's only instruction.
+    pub fn ends_on_discarded_unit_after_anchor_nop(&self) -> bool {
+        const GETSTATIC: u8 = 0xb2;
+        const POP: u8 = 0x57;
+        let len = self.bytes.len();
+        len >= 5
+            && self.bytes[len - 1] == POP
+            && self.bytes[len - 4] == GETSTATIC
+            && self.line_marks.last().is_some_and(|&(pc, _)| {
+                usize::from(pc) + 5 == len && self.bytes[usize::from(pc)] == 0x00
+            })
+    }
+
+    /// Place the inlined call's resumption line on the next instruction, leaving its preceding
+    /// `nop` anchored. Move the repeated caller entry when both entries sit on the anchor.
+    pub fn resume_inlined_line_after_trailing_nop(&mut self, line: u16) {
+        if self.dead || !self.line_anchored_by_trailing_nop(line) {
+            return;
+        }
+        let Ok(next) = u16::try_from(self.bytes.len()) else {
+            return;
+        };
+        let anchor = (next - 1, line);
+        if self.line_marks.ends_with(&[anchor, anchor]) {
+            self.line_marks.pop();
+            self.dead_line.removed_at(self.line_marks.len());
+            self.remove_copied_line(self.line_marks.len());
+            if let Some(position) = self
+                .inlined_line_marks
+                .iter()
+                .rposition(|mark| *mark == anchor)
+            {
+                self.inlined_line_marks.remove(position);
+            }
+        }
+        self.restore_inlined_caller_line(line);
+    }
+
     /// The recorded `LineNumberTable` marks (empty for a body emitted without line info).
     pub fn line_marks(&self) -> &[(u16, u16)] {
         &self.line_marks
+    }
+
+    /// Resumption bytecode offset of a revived dead line at `index` in [`Self::line_marks`], if
+    /// known.
+    pub(crate) fn revived_dead_line_pc(&self, index: usize) -> Option<u16> {
+        self.dead_line.revived_pc(index)
+    }
+}
+
+/// The last line dead code marked, as kotlinc's dead-code pass treats its `LineNumberNode`.
+///
+/// kotlinc's codegen writes unreachable code (the fall-through copy of a `finally` after a `try`
+/// body that returns, for one) with its line numbers, and `DeadCodeEliminationMethodTransformer`
+/// removes the code afterwards. A line number survives when its forward scan, past labels and
+/// line numbers of the same line, reaches a live instruction before a different line; the dead
+/// label it started at is removed all the same, so ASM writes the entry at offset 0, in the place
+/// the line number held in the method. Only the last line dead code put in effect can survive:
+/// every earlier one meets it first.
+///
+/// Only codegen's own dead copies reach that pass with their lines: other dead code krusty drops
+/// as it emits (an `else` its constant condition rules out, for one) is gone from kotlinc's method
+/// before then, or goes with the constant-condition pass that removes line numbers without a
+/// scan. A line such code marks still ends the scan of a kept line before it.
+#[derive(Clone, Default)]
+pub(super) struct DeadLine {
+    /// Whether the dead code being written is a copy kotlinc's dead-code pass removes.
+    kept: bool,
+    /// The line dead code last put in effect, while the code is still unreachable.
+    pending: Option<u16>,
+    /// The entry written for the pending line where reachable code resumed: its index in the
+    /// table and the offset code resumed at. It is removed again when another line is entered
+    /// there before any instruction.
+    revived: Option<(usize, u16)>,
+    /// Resumption offset `(line_marks_index, resume_pc)` for every revived dead line still in
+    /// `line_marks`.
+    revived_pcs: Vec<(usize, u16)>,
+    /// The offset reachable code last resumed at after dead code, until an instruction follows.
+    joined_at: Option<usize>,
+    /// The code being written ended on a call that never returns, and no dead code has been
+    /// resumed since.
+    never_returning_run: bool,
+    /// The dead run that ended at `joined_at` started right after a call that never returns.
+    joined_after_never_returning: bool,
+}
+
+impl DeadLine {
+    /// Dead code marked `line`, which the mapper now holds.
+    fn marked(&mut self, line: u16) {
+        if self.kept {
+            self.pending = Some(line);
+        } else if self.pending != Some(line) {
+            self.pending = None;
+        }
+    }
+
+    /// Reachable code resumes at `pc`: the pending line is written at offset 0 in this place.
+    fn revive(&mut self, marks: &mut Vec<(u16, u16)>, pc: u16) {
+        self.revived = None;
+        if let Some(line) = self.pending.take() {
+            let index = marks.len();
+            self.revived = Some((index, pc));
+            self.revived_pcs.push((index, pc));
+            marks.push((0, line));
+        }
+    }
+
+    /// An entry is about to be recorded at `pc`. Reached before any instruction, a different line
+    /// removes the revived one.
+    fn settle(&mut self, marks: &mut Vec<(u16, u16)>, pc: u16) -> Option<usize> {
+        let (index, revived_at) = self.revived.take()?;
+        if revived_at == pc && index < marks.len() {
+            marks.remove(index);
+            self.removed_at(index);
+            Some(index)
+        } else {
+            None
+        }
+    }
+
+    fn shifted_after_insert(&mut self, inserted: usize) {
+        for (entry, _) in &mut self.revived_pcs {
+            if *entry >= inserted {
+                *entry += 1;
+            }
+        }
+        if let Some((entry, _)) = &mut self.revived {
+            if *entry >= inserted {
+                *entry += 1;
+            }
+        }
+    }
+
+    fn removed_at(&mut self, removed: usize) {
+        self.revived_pcs.retain_mut(|(entry, _)| {
+            if *entry > removed {
+                *entry -= 1;
+                true
+            } else {
+                *entry != removed
+            }
+        });
+    }
+
+    fn revived_pc(&self, index: usize) -> Option<u16> {
+        self.revived_pcs
+            .iter()
+            .rev()
+            .find_map(|&(entry, pc)| (entry == index).then_some(pc))
     }
 }
 
@@ -356,6 +655,49 @@ pub(super) fn interleave_dropped_lines(marks: &[(u16, u16)], dropped: &[(usize, 
 #[cfg(test)]
 mod tests {
     use super::super::{ClassWriter, CodeBuilder, ACC_PUBLIC, ACC_STATIC};
+
+    #[test]
+    fn a_line_for_a_dead_initializer_return_is_not_written() {
+        let mut code = CodeBuilder::new(0);
+        code.aconst_null();
+        code.athrow();
+        let dead_return = code.bytes.len() as u16;
+        code.ret_void();
+        code.link();
+
+        let mut writer = ClassWriter::new("DeadReturn", "java/lang/Object");
+        writer.add_method(ACC_STATIC, "<clinit>", "()V", &code);
+        writer.set_method_lines("<clinit>", "()V", &[(0, 3), (dead_return, 4)]);
+        let initializer =
+            crate::jvm::classreader::read_method_code(&writer.finish(), "<clinit>", "()V")
+                .expect("class initializer");
+        assert_eq!(initializer.lines, vec![(0, 3)]);
+    }
+
+    #[test]
+    fn a_repeated_inline_line_moves_to_the_instruction_after_its_anchor() {
+        let mut code = CodeBuilder::new(0);
+        code.inlined_line(4);
+        code.inlined_line(4);
+        code.nop();
+        code.resume_inlined_line_after_trailing_nop(4);
+        assert_eq!(code.line_marks(), &[(0, 4), (1, 4)]);
+        assert_eq!(
+            code.inlined_line_marks().collect::<Vec<_>>(),
+            [(0, 4), (1, 4)]
+        );
+    }
+
+    #[test]
+    fn resuming_an_inlined_line_after_its_anchor_puts_that_line_in_effect() {
+        let mut code = CodeBuilder::new(0);
+        code.mark_line(4);
+        code.nop();
+        code.forget_line();
+        code.resume_inlined_line_after_trailing_nop(4);
+        code.mark_line(4);
+        assert_eq!(code.line_marks(), &[(0, 4), (1, 4)]);
+    }
 
     #[test]
     fn a_line_mark_can_identify_its_trailing_nop_anchor() {
@@ -379,6 +721,82 @@ mod tests {
         code.inlined_line(45);
         assert_eq!(code.line_marks(), &[(0, 3), (0, 44)]);
         assert_eq!(code.copier_lines(), vec![3, 44, 45]);
+    }
+
+    /// The line unreachable code put in effect last survives kotlinc's dead-code pass when
+    /// reachable code resumes with an instruction, at offset 0 where it stood.
+    #[test]
+    fn the_last_line_of_dead_code_stays_at_offset_zero_before_the_code_that_resumes() {
+        let mut code = CodeBuilder::new(0);
+        let resumed = code.new_label();
+        code.mark_line(3);
+        code.goto(resumed);
+        code.begin_kept_dead_lines();
+        code.mark_line(6);
+        code.mark_line(7);
+        code.aconst_null();
+        code.end_kept_dead_lines();
+        code.bind(resumed);
+        code.mark_line(7);
+        code.nop();
+        code.mark_line(8);
+        code.ret_void();
+        assert_eq!(code.line_marks(), &[(0, 3), (0, 7), (4, 8)]);
+    }
+
+    /// Dead code krusty drops that is not a copy kotlinc's dead-code pass removes (an `else` its
+    /// constant condition rules out) leaves no line where reachable code resumes.
+    #[test]
+    fn dead_code_outside_a_kept_copy_leaves_no_line() {
+        let mut code = CodeBuilder::new(0);
+        let resumed = code.new_label();
+        code.mark_line(3);
+        code.goto(resumed);
+        code.mark_line(7);
+        code.aconst_null();
+        code.bind(resumed);
+        code.nop();
+        code.mark_line(8);
+        code.ret_void();
+        assert_eq!(code.line_marks(), &[(0, 3), (4, 8)]);
+    }
+
+    /// A different line dead code marks after a kept copy ends the scan of the copy's last line,
+    /// as the line number it stands for does in kotlinc's method.
+    #[test]
+    fn a_later_dead_line_ends_the_kept_copy_line() {
+        let mut code = CodeBuilder::new(0);
+        let resumed = code.new_label();
+        code.mark_line(3);
+        code.goto(resumed);
+        code.begin_kept_dead_lines();
+        code.mark_line(7);
+        code.end_kept_dead_lines();
+        code.mark_line(9);
+        code.aconst_null();
+        code.bind(resumed);
+        code.nop();
+        code.mark_line(8);
+        code.ret_void();
+        assert_eq!(code.line_marks(), &[(0, 3), (4, 8)]);
+    }
+
+    /// A different line entered where reachable code resumes, before any instruction, removes
+    /// the line dead code left in effect.
+    #[test]
+    fn a_line_marked_where_code_resumes_removes_the_dead_code_line() {
+        let mut code = CodeBuilder::new(0);
+        let resumed = code.new_label();
+        code.mark_line(3);
+        code.goto(resumed);
+        code.begin_kept_dead_lines();
+        code.mark_line(7);
+        code.aconst_null();
+        code.end_kept_dead_lines();
+        code.bind(resumed);
+        code.mark_line(8);
+        code.ret_void();
+        assert_eq!(code.line_marks(), &[(0, 3), (3, 8)]);
     }
 
     #[test]
@@ -411,6 +829,34 @@ mod tests {
         code.aconst_null();
         code.mark_in_place_call_line(index, 0, 6);
         assert_eq!(code.line_marks(), &[(0, 6), (0, 5)]);
+    }
+
+    /// `set_kept_dead_lines` preserves outer state across nested regions, and an inlined line inside
+    /// dead code survives at offset 0 once control revives at a handler or join.
+    #[test]
+    fn nested_kept_dead_lines_revive_inlined_line_at_zero() {
+        let mut code = CodeBuilder::new(0);
+        let target = code.new_label();
+        let handler = code.new_label();
+        code.mark_line(3);
+        code.athrow();
+        assert!(!code.keeps_dead_lines());
+        let outer = code.set_kept_dead_lines(true);
+        assert!(!outer);
+        let inner = code.set_kept_dead_lines(true);
+        assert!(inner);
+        code.copy_inlined_line(6, handler);
+        code.goto(target);
+        assert_eq!(code.dead_jump_targets, vec![target]);
+        assert!(code.set_kept_dead_lines(inner));
+        assert!(code.keeps_dead_lines());
+        assert!(code.set_kept_dead_lines(outer));
+        assert!(!code.keeps_dead_lines());
+
+        code.bind_external_target(handler);
+        code.bind(target);
+        code.ret_void();
+        assert_eq!(code.line_marks(), &[(0, 3), (0, 6)]);
     }
 
     #[test]

@@ -136,3 +136,51 @@ fn a_return_as_an_implicit_expression_body_is_rejected() {
     assert_eq!(common::compiler_errors(&result.reference_stderr).len(), 3);
     common::expect_identical_rejection(&result, "return in an implicit expression body");
 }
+
+#[test]
+fn names_in_function_expressions_report_the_reference_diagnostics() {
+    let source = include_str!("fixtures/NamedFunctionExpressions.kt");
+    common::assert_error_blocks_match_kotlinc(
+        &[("NamedFunctionExpressions.kt", source)],
+        &["-Xrender-internal-diagnostic-names".into()],
+    );
+}
+
+#[test]
+fn returns_from_inferred_expression_bodies_match_kotlinc() {
+    let direct = r#"
+fun direct(b: Boolean) = if (b) return 1 else 2
+fun directLabel(b: Boolean) = if (b) return@directLabel 1 else 2
+"#;
+    // Kotlin 2.4 suppresses the non-local return warnings in a compilation with errors.
+    let inline = r#"
+fun nonLocal(b: Boolean) = run {
+    if (b) return 1
+    2
+}
+fun namedTarget(b: Boolean) = run {
+    if (b) return@namedTarget 1
+    2
+}
+fun lambdaTarget(b: Boolean) = run {
+    if (b) return@run 1
+    2
+}
+fun declared(b: Boolean): Int = run {
+    if (b) return 1
+    2
+}
+"#;
+    for (name, source) in [("DirectReturns.kt", direct), ("InlineReturns.kt", inline)] {
+        let result = common::compiler_diagnostics_with_shared_args(
+            &[(name, source)],
+            &[common::stdlib_jar()],
+            &["-Xrender-internal-diagnostic-names".into()],
+        );
+        let errors = common::compiler_errors(&result.reference_stderr);
+        let warnings = common::compiler_warnings(&result.reference_stderr);
+        assert_eq!(errors.len() + warnings.len(), 2, "{name}");
+        assert_eq!(result.krusty_code, result.reference_code, "{name}");
+        result.assert_identical_stderr(name);
+    }
+}

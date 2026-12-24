@@ -21,6 +21,7 @@ use krusty::compilation_target::CompilationTarget;
 mod dependency_intrinsics;
 #[cfg(feature = "test-support")]
 mod driver_entries;
+mod interop_type_of;
 #[cfg(feature = "test-support")]
 pub use driver_entries::DriverEntry;
 mod lower;
@@ -62,9 +63,15 @@ struct DependencyExportDefinition {
     member_receiver: Option<krusty::backend::DependencyMemberReceiver>,
     default_entry: Option<String>,
     dispatch_entry: Option<String>,
+    /// Whether the declaration has a body to export. A bodyless member publishes only its
+    /// default-argument entry.
+    defines_body: bool,
     /// Further symbols the same body is exported under: the instance link of an entry that is
     /// also a KLIB-published callable (a constructor's entry serves both).
     aliases: Vec<String>,
+    /// Whether calling the export initializes the declaring file: a top-level function or
+    /// accessor does, a class member, a constructor or an object or enum entry does not.
+    initializes_file: bool,
 }
 
 /// The symbol every program object must define for the runtime's `_start` to call.
@@ -76,6 +83,8 @@ pub struct CraneliftBackend {
     target: NativeTarget,
     entry: krusty::backend::ProgramEntry,
     verify: bool,
+    /// Set for one session per fragment: the redeclarations kotlinc-native cannot actualize.
+    separate_actualization: Option<krusty::backend::fragment_actualization::SeparateActualization>,
     #[cfg(feature = "test-support")]
     driver_exports: Option<driver_entries::DriverExports>,
 }
@@ -86,9 +95,20 @@ impl CraneliftBackend {
             target,
             entry: krusty::backend::ProgramEntry::new(Entry::Main),
             verify: false,
+            separate_actualization: None,
             #[cfg(feature = "test-support")]
             driver_exports: None,
         }
+    }
+
+    /// Decline a platform fragment's class that redeclares one of a library a common fragment
+    /// names, as kotlinc-native's actualization of a separately compiled unit fails on it.
+    pub fn with_separate_actualization(
+        mut self,
+        actualization: krusty::backend::fragment_actualization::SeparateActualization,
+    ) -> Self {
+        self.separate_actualization = Some(actualization);
+        self
     }
 
     /// Run Cranelift's verifier over every lowered function. It costs about a sixth of code
@@ -146,12 +166,20 @@ pub struct CodegenModule {
     /// distinguishes legal same-signature internals in unrelated dependencies.
     dependency_symbols:
         krusty::fx_hash::HashMap<krusty::backend::KlibDependencyCallable, DependencyExport>,
+    /// The default-argument entry of each bodyless member a source module declares, such as an
+    /// abstract interface function with defaults, by the same identity. Such a member has no
+    /// export of its own: only a call leaving its arguments out reaches the entry, which
+    /// evaluates the defaults and dispatches on the receiver.
+    dependency_default_entries:
+        krusty::fx_hash::HashMap<krusty::backend::KlibDependencyCallable, DependencyExport>,
     /// Stable imported-interface member numbers, shared by every file in each source module.
     dependency_interface_numbers: krusty::fx_hash::HashMap<String, lower::ModuleInterfaceNumbers>,
     /// The dependency interface members, by cross-module identity, that a class implements with a
     /// library default whose body lowering does not model: a call through one declines with the
     /// reason, rather than reaching an instance nothing implements it on.
     unimplementable_interface_members: krusty::fx_hash::HashMap<Vec<u8>, String>,
+    /// What the files lowered so far declare; see [`lower::ProgramDeclarations`].
+    program_declarations: lower::ProgramDeclarations,
     /// The exported entry answering each object instance and enum constant another file reads,
     /// linked by the instance (see `krusty::backend::instance_links`).
     instances: krusty::backend::module_links::ModuleLinks<
@@ -225,11 +253,23 @@ impl Backend for CraneliftBackend {
         format!("krusty: the native backend does not support {construct} yet")
     }
 
+    fn observe_program_sources(&self, state: &mut Self::State, sources: &[&CheckedIrFile<'_>]) {
+        for file in sources {
+            state
+                .program_declarations
+                .absorb_comparable(&file.ir, &file.classifiers);
+        }
+    }
+
     fn common_ir_preparation(&self) -> Option<krusty::backend::CommonIrPreparation> {
         Some(krusty::backend::CommonIrPreparation {
             counted_loops: COUNTED_LOOPS,
             enums: krusty::backend::enums::Contract::KotlinNative,
             property_reference_values: false,
+            target_calls: Some(krusty::backend::target_calls::TargetCalls {
+                realize: interop_type_of::realize,
+                bound_objects: interop_type_of::companions,
+            }),
         })
     }
 
@@ -238,6 +278,10 @@ impl Backend for CraneliftBackend {
     }
 
     fn realizes_bodyless_dependency_support(&self) -> bool {
+        true
+    }
+
+    fn adds_members_to_realized_classes(&self) -> bool {
         true
     }
 
@@ -250,6 +294,20 @@ impl Backend for CraneliftBackend {
         operation: krusty::backend::BackendCompilerIntrinsic,
     ) -> bool {
         dependency_intrinsics::operation_plan(operation).is_some()
+    }
+
+    fn realizes_dependency_callable(
+        &self,
+        declaration: krusty::backend::DependencyCallableSignature<'_>,
+    ) -> bool {
+        krusty::backend::throwable_storage::SuppressionAccessor::from_declaration(declaration)
+            .is_some()
+            || declaration.native_c_integer_conversion().is_some()
+            || declaration.native_memory_access().is_some()
+            || declaration.is_native_pointer_size()
+            // The common preparation replaces each bound call by its companion; the stdlib body
+            // only throws, so no unit emits it.
+            || declaration.is_cvariable_type_of()
     }
 
     fn realizes_dependency_getter(
@@ -268,8 +326,8 @@ impl Backend for CraneliftBackend {
 
     fn dependency_classifier_representation(
         &self,
-    ) -> std::rc::Rc<dyn Fn(krusty::backend::DependencyClassifier) -> bool> {
-        std::rc::Rc::new(lower::represents_dependency_classifier)
+    ) -> std::sync::Arc<dyn Fn(krusty::backend::DependencyClassifier) -> bool + Send + Sync> {
+        std::sync::Arc::new(lower::represents_dependency_classifier)
     }
 
     fn lower_ir_file(
@@ -287,6 +345,27 @@ impl Backend for CraneliftBackend {
                 state.dependency_support_stem(file.stems)
             }
         };
+        if let (Some(actualization), krusty::backend::CheckedIrUnitKind::Source) =
+            (&self.separate_actualization, file.kind)
+        {
+            if let Err(redeclared) =
+                actualization.check_file(file.source.raw(), &file.ir, &file.classifiers)
+            {
+                diags.error_kind(
+                    redeclared.span,
+                    krusty::diag::DiagnosticKind::Actualization,
+                    redeclared.message(file.module_name),
+                );
+                return Vec::new();
+            }
+        }
+        if let Some(message) = krusty::backend::kotlinc_crashes::failed_lowering(
+            &file.ir,
+            krusty::backend::kotlinc_crashes::KlibCompiler::Native,
+        ) {
+            diags.error(krusty::diag::Span::new(0, 0), message.to_string());
+            return Vec::new();
+        }
         krusty::backend::construction_entries::publish_constructors(
             &mut file.ir,
             (file.module_name, file.classifiers.module()),
@@ -300,6 +379,17 @@ impl Backend for CraneliftBackend {
             return Vec::new();
         }
         krusty::backend::dispatch_entries::realize(&mut file.ir, &file.dependency_exports);
+        if let Err(target) = krusty::backend::local_properties::realize_with(
+            &mut file.ir,
+            krusty::backend::local_properties::MemberAccess::Resolved,
+        ) {
+            report_decline(
+                &lower::Unsupported::from(format!("a malformed property access of {target:?}")),
+                &file,
+                diags,
+            );
+            return Vec::new();
+        }
         // The common realizations above add type operations; record what each KLIB platform
         // checks on them.
         file.ir.record_klib_checks();
@@ -337,25 +427,36 @@ impl Backend for CraneliftBackend {
         let runtime_symbols = state.runtime_symbols.as_ref().expect("read just above");
         // Which classifiers are value classes, read from the checked declarations: a file's own
         // and its dependencies' alike. See `krusty::backend::value_classes`.
-        let value_classes = match krusty::backend::value_classes::ValueClassInventory::inventory(
-            &file.ir,
-            &file.classifiers,
-        ) {
-            Ok(inventory) => inventory.declared_in_module(
-                file.classifiers
-                    .module()
-                    .source_value_classes()
-                    .keys()
-                    .copied(),
-            ),
-            Err(unsupported) => {
-                diags.error(
-                    krusty::diag::Span::new(0, 0),
-                    format!("krusty: the native backend does not support {unsupported} yet"),
-                );
-                return Vec::new();
-            }
-        };
+        let value_classes =
+            match krusty::backend::value_classes::ValueClassInventory::inventory_carrying(
+                &file.ir,
+                &file.classifiers,
+                &|classifier| {
+                    krusty::backend::address_carriers::native_pointed_class(
+                        &file.classifiers,
+                        classifier,
+                    )
+                },
+            ) {
+                Ok(inventory) => inventory
+                    .carrying(krusty::backend::address_carriers::declarations(
+                        &file.classifiers,
+                    ))
+                    .declared_in_module(
+                        file.classifiers
+                            .module()
+                            .source_value_classes()
+                            .keys()
+                            .copied(),
+                    ),
+                Err(unsupported) => {
+                    diags.error(
+                        krusty::diag::Span::new(0, 0),
+                        format!("krusty: the native backend does not support {unsupported} yet"),
+                    );
+                    return Vec::new();
+                }
+            };
         if state
             .slot_plan
             .as_ref()
@@ -366,10 +467,18 @@ impl Backend for CraneliftBackend {
                 classes.iter().map(|(name, _)| name),
                 classes.carried_types(),
                 &file.classifiers,
+                &|classifier| {
+                    krusty::backend::address_carriers::native_pointed_class(
+                        &file.classifiers,
+                        classifier,
+                    )
+                },
             ) {
                 Ok(values) => super::classes::module_plan(
                     classes,
-                    &values,
+                    &values.carrying(krusty::backend::address_carriers::declarations(
+                        &file.classifiers,
+                    )),
                     &file.callables,
                     &file.classifiers,
                     &state.laid_out,
@@ -401,8 +510,10 @@ impl Backend for CraneliftBackend {
             &file.dependency_exports,
             &file.callables,
         );
-        let mut dependency_exports: krusty::fx_hash::HashMap<_, DependencyExportDefinition> =
-            krusty::fx_hash::HashMap::default();
+        // Ordered by function: the object defines the exports in this order, and a hashed
+        // collection's order differs from one compilation to the next.
+        let mut dependency_exports: std::collections::BTreeMap<_, DependencyExportDefinition> =
+            std::collections::BTreeMap::new();
         let mut exports = file.dependency_exports.callables().collect::<Vec<_>>();
         // `DependencyExportSignatures` is a lookup map; target symbol allocation must not inherit
         // its randomized iteration order or identical inputs would produce different objects.
@@ -488,7 +599,61 @@ impl Backend for CraneliftBackend {
                     member_receiver: file.dependency_exports.member_receiver(callable),
                     default_entry,
                     dispatch_entry,
+                    defines_body: true,
                     aliases: Vec::new(),
+                    initializes_file: !file.dependency_exports.is_class_member(callable),
+                },
+            );
+        }
+        // A bodyless member exports no code, but a later module's call leaving an argument out
+        // needs its default entry: the entry-only fact the klib backend recorded names it.
+        let mut entry_only = file
+            .dependency_exports
+            .entry_only_callables()
+            .collect::<Vec<_>>();
+        entry_only.sort_unstable_by_key(|(callable, _)| *callable);
+        for (callable, identity) in entry_only {
+            let signature = match krusty::backend::DependencyFunctionSignature::from_ir(
+                &file.ir,
+                callable,
+                file.dependency_exports.member_receiver(callable),
+            ) {
+                Ok(signature) => signature,
+                Err(error) => {
+                    diags.error(
+                        krusty::diag::Span::new(0, 0),
+                        format!("internal error: {error}"),
+                    );
+                    return Vec::new();
+                }
+            };
+            let symbol = format!("kt_klib_export_{}", state.next_dependency_symbol);
+            state.next_dependency_symbol += 1;
+            let default_entry = format!("{symbol}__defaults");
+            state.dependency_default_entries.insert(
+                identity.clone(),
+                DependencyExport {
+                    symbol: symbol.clone(),
+                    reference_declaration: None,
+                    signature: signature.clone(),
+                    member_receiver: file.dependency_exports.member_receiver(callable),
+                    singleton_member_receiver: None,
+                    singleton_extension_receiver: None,
+                    default_entry: Some(default_entry.clone()),
+                    dispatch_entry: None,
+                },
+            );
+            dependency_exports.insert(
+                callable,
+                DependencyExportDefinition {
+                    symbol,
+                    signature,
+                    member_receiver: file.dependency_exports.member_receiver(callable),
+                    default_entry: Some(default_entry),
+                    dispatch_entry: None,
+                    defines_body: false,
+                    aliases: Vec::new(),
+                    initializes_file: !file.dependency_exports.is_class_member(callable),
                 },
             );
         }
@@ -524,17 +689,21 @@ impl Backend for CraneliftBackend {
                 }
             };
             match dependency_exports.entry(entry) {
-                std::collections::hash_map::Entry::Occupied(mut exported) => {
-                    exported.get_mut().aliases.push(symbol);
+                std::collections::btree_map::Entry::Occupied(mut exported) => {
+                    let exported = exported.get_mut();
+                    exported.aliases.push(symbol);
+                    exported.initializes_file = false;
                 }
-                std::collections::hash_map::Entry::Vacant(vacant) => {
+                std::collections::btree_map::Entry::Vacant(vacant) => {
                     vacant.insert(DependencyExportDefinition {
                         symbol,
                         signature,
                         member_receiver: None,
                         default_entry: None,
                         dispatch_entry: None,
+                        defines_body: true,
                         aliases: Vec::new(),
+                        initializes_file: false,
                     });
                 }
             }
@@ -551,7 +720,7 @@ impl Backend for CraneliftBackend {
         );
         instance_reads.extend(krusty::backend::instance_links::link_constructor_reads(
             &file.ir,
-            file.module_name,
+            file.program_module_name,
             file.classifiers.module(),
             &mut state.instances,
             || {
@@ -580,13 +749,16 @@ impl Backend for CraneliftBackend {
                 module_facts: file.classifiers.module(),
                 source: file.source,
                 module_name: file.module_name,
+                program_module_name: file.program_module_name,
                 unit_kind: file.kind,
                 dependency_exports: &dependency_exports,
                 dependency_signatures: &file.dependency_exports,
                 dependency_symbols: &state.dependency_symbols,
+                dependency_default_entries: &state.dependency_default_entries,
                 dependency_instances: &instance_reads,
                 dependency_interface_numbers: &mut dependency_interface_numbers,
                 unimplementable_interface_members: &mut state.unimplementable_interface_members,
+                program_declarations: &mut state.program_declarations,
                 laid_out: &state.laid_out,
                 #[cfg(feature = "test-support")]
                 driver_entries: self
@@ -624,6 +796,20 @@ impl Backend for CraneliftBackend {
             state.entry_file = Some(source_stem);
         }
         for (identity, symbol) in lowered.class_descriptors {
+            match state.laid_out.published_descriptor(&identity) {
+                Ok(Some(previous)) if previous != symbol => {
+                    diags.error(
+                        krusty::diag::Span::new(0, 0),
+                        "krusty: conflicting physical descriptors for one selected KLIB classifier",
+                    );
+                    return Vec::new();
+                }
+                Err(error) => {
+                    diags.error(krusty::diag::Span::new(0, 0), error);
+                    return Vec::new();
+                }
+                _ => {}
+            }
             state.laid_out.publish_descriptor(identity, symbol);
         }
         for (identity, entries) in lowered.value_boxes {
@@ -726,6 +912,9 @@ impl Backend for CraneliftBackend {
                         constant.name
                     )
                 }
+                krusty::backend::instance_links::InstanceEntry::DependencySupport(_) => {
+                    "a dependency support entry".to_owned()
+                }
             };
             diags.error(
                 krusty::diag::Span::new(0, 0),
@@ -805,5 +994,253 @@ mod tests {
             ),
             "__krusty_source_object_0"
         );
+    }
+
+    #[test]
+    fn dependency_support_entries_link_across_native_support_units() {
+        use krusty::backend::{
+            instance_links::InstanceEntry, Backend, BackendModuleFacts, CheckedBackendClassifiers,
+            CheckedIrFile, CheckedIrUnitKind, TestSupportUnit,
+        };
+        use krusty::diag::DiagSink;
+        use krusty::fir::OriginStore;
+        use krusty::ir::{
+            Callee, DependencySupportEntry, IrConst, IrExpr, IrFile, IrFunction, IrStatic,
+            IrStaticAccessor, IrStaticAccessors, IrStaticPhases,
+        };
+        use krusty::libraries::EmptySymbolSource;
+        use krusty::plugins::registry::NativePlugins;
+        use krusty::types::{Ty, Visibility};
+
+        let module_facts =
+            BackendModuleFacts::from_classifiers(std::iter::empty(), std::iter::empty())
+                .expect("empty facts");
+        let symbols = EmptySymbolSource;
+        let plugins = NativePlugins::default();
+        let origins = OriginStore::default();
+        let stems = vec!["Support".to_owned()];
+
+        let mut unit1_ir = IrFile::default();
+        let init_val = unit1_ir.add_expr(IrExpr::Const(IrConst::Int(10)));
+        unit1_ir.set_logical_type(init_val, Ty::Int);
+        unit1_ir.statics.push(IrStatic {
+            name: "counter".to_owned(),
+            ty: Ty::Int,
+            init: Some(init_val),
+            is_var: true,
+            is_const: false,
+            is_lateinit: false,
+            owner: None,
+            visibility: Visibility::Public,
+            erased_declared_ty: None,
+            accessors: IrStaticAccessors {
+                getter: IrStaticAccessor::Absent,
+                setter: IrStaticAccessor::Absent,
+            },
+            line: 0,
+            accessor_lines: Default::default(),
+            source_order: u32::MAX,
+            property_delegate: false,
+            deferred: false,
+            phase: IrStaticPhases::default(),
+        });
+
+        let init_seed = unit1_ir.add_expr(IrExpr::Const(IrConst::Int(11)));
+        unit1_ir.set_logical_type(init_seed, Ty::Int);
+        let init_store = unit1_ir.add_expr(IrExpr::SetStatic {
+            index: 0,
+            value: init_seed,
+        });
+        unit1_ir.set_logical_type(init_store, Ty::Unit);
+        let init_body = unit1_ir.add_expr(IrExpr::Block {
+            stmts: vec![init_store],
+            value: None,
+        });
+        unit1_ir.callable_scopes.insert(init_body);
+        unit1_ir.set_logical_type(init_body, Ty::Unit);
+        let init_fn = unit1_ir.functions.len() as u32;
+        unit1_ir.functions.push(IrFunction {
+            name: "initializeFile".to_owned(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: Some(init_body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        unit1_ir.dependency_file_initializers.insert(init_fn);
+
+        let read_expr = unit1_ir.add_expr(IrExpr::GetStatic(0));
+        unit1_ir.set_logical_type(read_expr, Ty::Int);
+        let read_ret = unit1_ir.add_expr(IrExpr::Return(Some(read_expr)));
+        unit1_ir.checked_return_depths.insert(read_ret, 0);
+        unit1_ir.set_logical_type(read_ret, Ty::Nothing);
+        let read_body = unit1_ir.add_expr(IrExpr::Block {
+            stmts: vec![read_ret],
+            value: None,
+        });
+        unit1_ir.callable_scopes.insert(read_body);
+        unit1_ir.set_logical_type(read_body, Ty::Unit);
+        let read_fn = unit1_ir.functions.len() as u32;
+        unit1_ir.functions.push(IrFunction {
+            name: "readStaticcounter".to_owned(),
+            params: Vec::new(),
+            ret: Ty::Int,
+            body: Some(read_body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+
+        let arg = unit1_ir.add_expr(IrExpr::GetValue(0));
+        unit1_ir.set_logical_type(arg, Ty::Int);
+        let set_expr = unit1_ir.add_expr(IrExpr::SetStatic {
+            index: 0,
+            value: arg,
+        });
+        unit1_ir.set_logical_type(set_expr, Ty::Unit);
+        let write_body = unit1_ir.add_expr(IrExpr::Block {
+            stmts: vec![set_expr],
+            value: None,
+        });
+        unit1_ir.callable_scopes.insert(write_body);
+        unit1_ir.set_logical_type(write_body, Ty::Unit);
+        let write_fn = unit1_ir.functions.len() as u32;
+        unit1_ir.functions.push(IrFunction {
+            name: "writeStaticcounter".to_owned(),
+            params: vec![Ty::Int],
+            ret: Ty::Unit,
+            body: Some(write_body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![None],
+        });
+
+        let exports = vec![
+            (
+                InstanceEntry::DependencySupport(DependencySupportEntry::FileInitializer {
+                    module: "demo".into(),
+                    file: 0,
+                }),
+                init_fn,
+            ),
+            (
+                InstanceEntry::DependencySupport(DependencySupportEntry::StaticRead {
+                    module: "demo".into(),
+                    file: 0,
+                    slot: 1,
+                }),
+                read_fn,
+            ),
+            (
+                InstanceEntry::DependencySupport(DependencySupportEntry::StaticWrite {
+                    module: "demo".into(),
+                    file: 0,
+                    slot: 1,
+                }),
+                write_fn,
+            ),
+        ];
+
+        let mut unit2_ir = IrFile::default();
+        let call_init = unit2_ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::DependencySupportEntry {
+                entry: DependencySupportEntry::FileInitializer {
+                    module: "demo".into(),
+                    file: 0,
+                },
+                params: Vec::new(),
+                ret: Ty::Unit,
+            }),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        unit2_ir.set_logical_type(call_init, Ty::Unit);
+        let val = unit2_ir.add_expr(IrExpr::Const(IrConst::Int(42)));
+        unit2_ir.set_logical_type(val, Ty::Int);
+        let call_write = unit2_ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::DependencySupportEntry {
+                entry: DependencySupportEntry::StaticWrite {
+                    module: "demo".into(),
+                    file: 0,
+                    slot: 1,
+                },
+                params: vec![Ty::Int],
+                ret: Ty::Unit,
+            }),
+            dispatch_receiver: None,
+            args: vec![val],
+        });
+        unit2_ir.set_logical_type(call_write, Ty::Unit);
+        let call_read = unit2_ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::DependencySupportEntry {
+                entry: DependencySupportEntry::StaticRead {
+                    module: "demo".into(),
+                    file: 0,
+                    slot: 1,
+                },
+                params: Vec::new(),
+                ret: Ty::Int,
+            }),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        unit2_ir.set_logical_type(call_read, Ty::Int);
+        let consumer_ret = unit2_ir.add_expr(IrExpr::Return(Some(call_read)));
+        unit2_ir.checked_return_depths.insert(consumer_ret, 0);
+        unit2_ir.set_logical_type(consumer_ret, Ty::Nothing);
+        let consumer_body = unit2_ir.add_expr(IrExpr::Block {
+            stmts: vec![call_init, call_write, consumer_ret],
+            value: None,
+        });
+        unit2_ir.callable_scopes.insert(consumer_body);
+        unit2_ir.set_logical_type(consumer_body, Ty::Unit);
+        unit2_ir.functions.push(IrFunction {
+            name: "consume".to_owned(),
+            params: Vec::new(),
+            ret: Ty::Int,
+            body: Some(consumer_body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+
+        let unit1 = CheckedIrFile::dependency_support_for_test(
+            unit1_ir,
+            CheckedIrUnitKind::DependencySupport,
+            CheckedBackendClassifiers::new(&module_facts, &symbols),
+            exports,
+            TestSupportUnit {
+                native_plugins: &plugins,
+                module_name: "demo$klib_body$0$0",
+                stems: &stems,
+                origins: &origins,
+            },
+        );
+        let unit2 = CheckedIrFile::dependency_support_for_test(
+            unit2_ir,
+            CheckedIrUnitKind::DependencySupport,
+            CheckedBackendClassifiers::new(&module_facts, &symbols),
+            Vec::new(),
+            TestSupportUnit {
+                native_plugins: &plugins,
+                module_name: "demo$klib_body$0$1",
+                stems: &stems,
+                origins: &origins,
+            },
+        );
+
+        let target = crate::NativeTarget::new(crate::Arch::Aarch64, crate::Os::Linux);
+        let backend = super::CraneliftBackend::new(target).verified();
+        let mut state = Default::default();
+        let mut diags = DiagSink::new();
+        let unit1_artifacts = backend.lower_ir_file(unit1, &mut state, &mut diags);
+        assert!(diags.diags.is_empty(), "{:?}", diags.diags);
+        assert!(unit1_artifacts.iter().any(|(name, _)| name.ends_with(".o")));
+        let unit2_artifacts = backend.lower_ir_file(unit2, &mut state, &mut diags);
+        assert!(diags.diags.is_empty(), "{:?}", diags.diags);
+        assert!(unit2_artifacts.iter().any(|(name, _)| name.ends_with(".o")));
+        backend.check_module(&state, &mut diags);
+        assert!(diags.diags.is_empty(), "{:?}", diags.diags);
     }
 }

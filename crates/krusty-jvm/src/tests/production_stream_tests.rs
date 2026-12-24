@@ -39,7 +39,7 @@ fn jvm_production_stream_attributes_each_artifact_to_its_input() {
     if let Some(jdk) = krusty::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -56,7 +56,6 @@ fn jvm_production_stream_attributes_each_artifact_to_its_input() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
         &mut |origin, (path, _)| {
             assert_eq!(origins.insert(path, origin), None);
@@ -91,7 +90,7 @@ fn jvm_production_stream_attributes_each_artifact_to_its_input() {
 }
 
 fn initialized_jvm_libraries(
-    classpath: std::rc::Rc<krusty::jvm::classpath::Classpath>,
+    classpath: std::sync::Arc<krusty::jvm::classpath::Classpath>,
 ) -> krusty::jvm::jvm_libraries::JvmLibraries {
     krusty::jvm::jvm_libraries::JvmLibraries::new(classpath).expect("JVM provider initialization")
 }
@@ -117,7 +116,7 @@ fn jvm_production_stream_realizes_cross_file_module_calls_after_fir() {
         SourceInput::kotlin("fun helper(): Int = 42").with_file_stem("Helper"),
     ];
     let stems = ["Caller".to_string(), "Helper".to_string()];
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -133,7 +132,6 @@ fn jvm_production_stream_realizes_cross_file_module_calls_after_fir() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -167,7 +165,7 @@ fn jvm_production_stream_realizes_external_calls_by_provider_identity() {
     if let Some(jdk) = krusty::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -183,7 +181,6 @@ fn jvm_production_stream_realizes_external_calls_by_provider_identity() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -206,7 +203,7 @@ fn jvm_production_stream_materializes_source_property_storage() {
     )
     .with_file_stem("SourceProperties")];
     let stems = ["SourceProperties".to_string()];
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -222,7 +219,6 @@ fn jvm_production_stream_materializes_source_property_storage() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -244,7 +240,7 @@ fn jvm_production_stream_realizes_cross_file_properties_and_constructors() {
             .with_file_stem("Declarations"),
     ];
     let stems = ["Use".to_string(), "Declarations".to_string()];
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -260,7 +256,6 @@ fn jvm_production_stream_realizes_cross_file_properties_and_constructors() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -284,7 +279,7 @@ fn jvm_production_stream_realizes_checked_sam_lambda() {
     )
     .with_file_stem("SamLambda")];
     let stems = ["SamLambda".to_string()];
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -300,7 +295,6 @@ fn jvm_production_stream_realizes_checked_sam_lambda() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -320,7 +314,7 @@ fn jvm_production_stream_realizes_source_object_receiver() {
     )
     .with_file_stem("ObjectReceiver")];
     let stems = ["ObjectReceiver".to_string()];
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -336,7 +330,6 @@ fn jvm_production_stream_realizes_source_object_receiver() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -356,7 +349,7 @@ fn jvm_production_stream_realizes_cross_file_object_receiver() {
             .with_file_stem("ObjectDeclaration"),
     ];
     let stems = ["UseObject".to_string(), "ObjectDeclaration".to_string()];
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -372,7 +365,6 @@ fn jvm_production_stream_realizes_cross_file_object_receiver() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -409,7 +401,7 @@ fn jvm_production_stream_realizes_checked_class_literals() {
     if let Some(jdk) = krusty::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -438,7 +430,6 @@ fn jvm_production_stream_realizes_checked_class_literals() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -467,7 +458,7 @@ fn jvm_production_stream_realizes_source_iterator_loop() {
     if let Some(jdk) = krusty::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -483,7 +474,6 @@ fn jvm_production_stream_realizes_source_iterator_loop() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -511,7 +501,7 @@ fn jvm_production_stream_realizes_dependency_iterator_loop() {
     if let Some(jdk) = krusty::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -527,7 +517,6 @@ fn jvm_production_stream_realizes_dependency_iterator_loop() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -569,7 +558,7 @@ fn jvm_production_stream_realizes_source_callable_references() {
     if let Some(jdk) = krusty::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -585,7 +574,6 @@ fn jvm_production_stream_realizes_source_callable_references() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -606,7 +594,7 @@ fn jvm_production_stream_realizes_cross_file_callable_reference() {
         .with_file_stem("ReferenceCaller"),
     ];
     let stems = ["ReferenceTarget".to_string(), "ReferenceCaller".to_string()];
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(Vec::new()));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -622,7 +610,6 @@ fn jvm_production_stream_realizes_cross_file_callable_reference() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -655,7 +642,7 @@ fn jvm_production_stream_realizes_capturing_local_function_reference() {
     if let Some(jdk) = krusty::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -671,7 +658,6 @@ fn jvm_production_stream_realizes_capturing_local_function_reference() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -738,7 +724,7 @@ fn jvm_production_stream_realizes_local_defaults_and_adapted_reference() {
     if let Some(jdk) = krusty::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -754,7 +740,6 @@ fn jvm_production_stream_realizes_local_defaults_and_adapted_reference() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -787,7 +772,7 @@ fn jvm_production_stream_realizes_local_delegated_property() {
     if let Some(jdk) = krusty::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -803,7 +788,6 @@ fn jvm_production_stream_realizes_local_delegated_property() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -832,7 +816,7 @@ fn jvm_production_stream_realizes_non_capturing_local_class() {
     if let Some(jdk) = krusty::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -848,7 +832,6 @@ fn jvm_production_stream_realizes_non_capturing_local_class() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -906,7 +889,7 @@ fn jvm_production_stream_realizes_capturing_local_class() {
     if let Some(jdk) = krusty::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -922,7 +905,6 @@ fn jvm_production_stream_realizes_capturing_local_class() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -964,7 +946,7 @@ fn jvm_production_stream_publishes_inherited_local_class_members() {
     if let Some(jdk) = krusty::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -980,7 +962,6 @@ fn jvm_production_stream_publishes_inherited_local_class_members() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -1031,7 +1012,7 @@ fn jvm_production_stream_resolves_self_instantiation_from_inner_local_class() {
     if let Some(jdk) = krusty::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -1047,7 +1028,6 @@ fn jvm_production_stream_resolves_self_instantiation_from_inner_local_class() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -1086,7 +1066,7 @@ fn jvm_production_stream_captures_anonymous_receiver_in_accessor_lambda() {
     if let Some(jdk) = krusty::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -1102,7 +1082,6 @@ fn jvm_production_stream_captures_anonymous_receiver_in_accessor_lambda() {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "main",
         &mut diagnostics,
     );
 
@@ -1118,4 +1097,76 @@ fn jvm_production_stream_captures_anonymous_receiver_in_accessor_lambda() {
             "META-INF/main.kotlin_module",
         ])
     );
+}
+
+#[test]
+fn jvm_production_stream_emits_inline_default_stubs_and_interface_companion_init_with_scoped_locals(
+) {
+    let inputs = [SourceInput::kotlin(
+        r#"class Box<T>(var value: T)
+
+inline fun <T> makeBox(default: T, crossinline apply: T.() -> Unit = {}): Box<T> {
+    return Box(default).also { it.value.apply() }
+}
+
+inline fun <reified T> makeReifiedBox(default: T, crossinline apply: T.() -> Unit = {}): Box<T> {
+    return Box(default).also { it.value.apply() }
+}
+
+class Holder {
+    inline fun <T> wrap(default: T, flag: Boolean = false): Box<T> {
+        return Box(default).also { if (flag) println(it.value) }
+    }
+}
+
+interface Config {
+    companion object {
+        val label: String
+        init {
+            label = Box("ok").also { }.value
+        }
+    }
+}
+
+fun box(): String {
+    val a = makeBox("O").value
+    val b = makeReifiedBox("K").value
+    val c = Holder().wrap(Config.label).value
+    return a + b + if (c == "ok") "" else c
+}"#,
+    )
+    .with_file_stem("InlineDefaultStubScopedLocals")];
+    let stems = ["InlineDefaultStubScopedLocals".to_string()];
+    let mut paths = Vec::new();
+    if let Some(stdlib) = krusty::jvm::kotlin_stdlib_jar() {
+        paths.push(stdlib);
+    }
+    if let Some(jdk) = krusty::jvm::classpath::platform_jdk_modules(None) {
+        paths.push(jdk);
+    }
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(paths));
+    let mut diagnostics = DiagSink::new();
+    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        krusty::frontend::PlatformProvider::jvm(Box::new(initialized_jvm_libraries(
+            classpath.clone(),
+        ))),
+        &Session::default(),
+        |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
+        &mut diagnostics,
+    );
+
+    let outputs = emit_analyzed(
+        analysis,
+        &stems,
+        &crate::JvmBackend::new(classpath),
+        &mut diagnostics,
+    );
+
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+    assert!(outputs
+        .iter()
+        .any(|(path, _)| path == "InlineDefaultStubScopedLocalsKt.class"));
+    assert!(outputs.iter().any(|(path, _)| path == "Holder.class"));
+    assert!(outputs.iter().any(|(path, _)| path == "Config.class"));
 }

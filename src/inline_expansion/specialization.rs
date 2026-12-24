@@ -34,33 +34,44 @@ pub(crate) fn specialize_inline_copy(
     bindings: &HashMap<String, Ty>,
     runtime: &HashMap<String, Ty>,
 ) -> Option<()> {
-    // Keep the declaration type of an unnamed, non-reified generic temporary as provenance. The
-    // copied expression itself is still specialized semantically; a backend can use the retained
-    // declaration type when choosing the temporary's physical representation.
-    let declared_temporary = match ir.expr(expression) {
+    // Keep the declaration type of a local of a non-reified type parameter as provenance. The
+    // copied expression itself is still specialized semantically; a backend uses the retained
+    // declaration type to keep the local erased as kotlinc does, so a boxed value it holds stays
+    // the same reference. A captured `var` holds its shared cell, not the value: the cell's
+    // element keeps its own holder contract.
+    //
+    // A read of a property whose type is such a parameter answers the erased value the same way:
+    // a compiler plugin that replaces the read keeps it at that erasure.
+    let erased = |ty: Ty| match ty.non_null().kind() {
+        TyKind::TyParam(name, _) if !runtime.contains_key(name.as_str()) => Some(ty),
+        TyKind::DefinitelyNotNull(inner)
+            if inner
+                .ty_param_name()
+                .is_some_and(|name| !runtime.contains_key(name)) =>
+        {
+            Some(ty)
+        }
+        _ => None,
+    };
+    let declared_local = match ir.expr(expression) {
         IrExpr::Variable {
-            ty, named: false, ..
-        } => match ty.non_null().kind() {
-            TyKind::TyParam(name, _) if !runtime.contains_key(name.as_str()) => Some(*ty),
-            TyKind::DefinitelyNotNull(inner)
-                if inner
-                    .ty_param_name()
-                    .is_some_and(|name| !runtime.contains_key(name)) =>
-            {
-                Some(*ty)
-            }
+            init: Some(init), ..
+        } if matches!(ir.expr(*init), IrExpr::RefNew { .. }) => None,
+        IrExpr::Variable { ty, .. } => erased(*ty),
+        IrExpr::Checked(operation) => match &**operation {
+            crate::ir::IrCheckedOperation::ExternalPropertyRead { result, .. } => erased(*result),
             _ => None,
         },
         _ => None,
     };
-    if let Some(declared) = declared_temporary {
+    if let Some(declared) = declared_local {
         ir.record_inline_declared_type(expression, declared);
     }
     specialize_recorded_facts(ir, expression, bindings, runtime);
     {
         let expression = ir.exprs.get_mut(expression as usize)?;
         specialize_typed_expression(expression, bindings, runtime);
-        specialize_dependency_substitutions(expression, runtime);
+        specialize_dependency_substitutions(expression, bindings, runtime);
     }
     Some(())
 }
@@ -85,6 +96,7 @@ fn specialize_typed_expression(
             }
             specialize_ty(&mut reference.function_type, bindings);
             specialize_tys(&mut reference.declaration_parameters, bindings);
+            specialize_tys(&mut reference.adapter_input_types, bindings);
             specialize_ty(&mut reference.declaration_result, bindings);
             specialize_reference_adaptation(&mut reference.adaptation, bindings);
         }
@@ -163,6 +175,7 @@ fn specialize_typed_expression(
         }
         IrExpr::PluginPlaceholder { types, .. } => specialize_tys(types, bindings),
         IrExpr::Lambda { sam: Some(sam), .. } => specialize_sam_target(sam, bindings),
+        IrExpr::MethodCall { type_arguments, .. } => specialize_tys(type_arguments, bindings),
         IrExpr::Const(_)
         | IrExpr::ClassConst { .. }
         | IrExpr::SingletonValue { .. }
@@ -189,7 +202,6 @@ fn specialize_typed_expression(
         | IrExpr::New {
             ctor_params: None, ..
         }
-        | IrExpr::MethodCall { .. }
         | IrExpr::EnumEntry { .. }
         | IrExpr::StaticInstance { .. }
         | IrExpr::ExternalStaticField { .. }
@@ -206,11 +218,13 @@ fn specialize_typed_expression(
         | IrExpr::ReifiedTypeOp { .. }
         | IrExpr::Lambda { sam: None, .. }
         | IrExpr::UnitInstance
+        | IrExpr::NoResult
         | IrExpr::CurrentContinuation
         | IrExpr::InlineFrameMarker
         | IrExpr::NotNullAssert { .. }
         | IrExpr::LateinitCheck { .. }
         | IrExpr::ExternalStaticInstance { .. }
+        | IrExpr::RunClassActivation(_)
         | IrExpr::Throw { .. } => {}
     }
 }
@@ -221,11 +235,19 @@ fn specialize_recorded_facts(
     bindings: &HashMap<String, Ty>,
     runtime: &HashMap<String, Ty>,
 ) {
+    // A value typed by an ordinary type parameter stays erased in the copy, as in kotlinc's
+    // inlined bytecode: only a reified parameter is fixed at run time. A scalar, `Unit` or `Nothing`
+    // argument changes how a value is held, so only a reference argument keeps the erasure.
+    let specialize_value_ty = |ty: &mut Ty| {
+        if !keeps_erased_type_parameter(*ty, bindings, runtime) {
+            specialize_ty(ty, bindings);
+        }
+    };
     if let Some(ty) = ir.logical_type_mut(expression) {
-        specialize_ty(ty, bindings);
+        specialize_value_ty(ty);
     }
     if let Some(ty) = ir.physical_type_mut(expression) {
-        specialize_ty(ty, bindings);
+        specialize_value_ty(ty);
     }
     for ty in [
         ir.whens.exhaustive.get_mut(&expression),
@@ -288,6 +310,10 @@ fn specialize_recorded_facts(
     }
     if let Some(point) = ir.intrinsic_suspension_points.get_mut(&expression) {
         specialize_ty(&mut point.result, bindings);
+        if let Some(kept) = point.kept_call.as_deref_mut() {
+            specialize_ty(&mut kept.ret, bindings);
+            specialize_external_substitutions(&mut kept.substitutions, bindings, runtime);
+        }
     }
 }
 
@@ -375,7 +401,7 @@ fn intrinsic_type_operand_mut(operation: &mut IrIntrinsic) -> Option<&mut Ty> {
         | IrIntrinsic::StringLength
         | IrIntrinsic::EnumOrdinal
         | IrIntrinsic::EnumName
-        | IrIntrinsic::NullableAnyToString
+        | IrIntrinsic::NullableAnyToString { .. }
         | IrIntrinsic::CoroutineContext => None,
     }
 }
@@ -392,7 +418,8 @@ fn specialize_callee(
         }
         Callee::CrossFile { params, ret, .. }
         | Callee::Module { params, ret, .. }
-        | Callee::Super { params, ret, .. } => {
+        | Callee::Super { params, ret, .. }
+        | Callee::DependencySupportEntry { params, ret, .. } => {
             specialize_tys(params, bindings);
             specialize_ty(ret, bindings);
         }
@@ -436,9 +463,10 @@ fn specialize_callee(
             specialize_tys(params, bindings);
             specialize_ty(ret, bindings);
         }
-        Callee::Local(_)
-        | Callee::LocalWithDefaults { .. }
-        | Callee::ClassStatic { .. }
+        Callee::Local { type_arguments, .. } | Callee::LocalWithDefaults { type_arguments, .. } => {
+            specialize_tys(type_arguments, bindings);
+        }
+        Callee::ClassStatic { .. }
         | Callee::ClassStaticWithDefaults { .. }
         | Callee::ClassStaticDefault { .. }
         | Callee::LocalDefault(_)
@@ -449,11 +477,13 @@ fn specialize_callee(
     }
 }
 
-/// Specialize the type arguments a dependency call selected. Only these reach a dependency's
-/// reified operations, which see the reified arguments of the expanded declaration and nothing
-/// else.
+/// Specialize the type arguments a dependency call selected. An ordinary argument and its bounds
+/// follow every binding of the call, as the call's own parameter and result types do. A reified
+/// argument, and `reified_runtime`, reach a dependency's reified operations, which see the
+/// reified arguments of the expanded declaration and nothing else.
 fn specialize_dependency_substitutions(
     expression: &mut IrExpr,
+    bindings: &HashMap<String, Ty>,
     reified_bindings: &HashMap<String, Ty>,
 ) {
     if let IrExpr::Call {
@@ -462,10 +492,27 @@ fn specialize_dependency_substitutions(
     } = expression
     {
         if let Callee::External { substitutions, .. } = &mut **call_callee {
-            for substitution in substitutions {
-                specialize_checked_substitution(substitution, reified_bindings);
-            }
+            specialize_external_substitutions(substitutions, bindings, reified_bindings);
         }
+    }
+}
+
+fn specialize_external_substitutions(
+    substitutions: &mut [IrCheckedSubstitution],
+    bindings: &HashMap<String, Ty>,
+    reified_bindings: &HashMap<String, Ty>,
+) {
+    for substitution in substitutions {
+        // A reified argument is the type the declaration reifies at run time; an
+        // ordinary one is the static argument the call's own signature applies.
+        let statics = if substitution.reified {
+            reified_bindings
+        } else {
+            bindings
+        };
+        specialize_ty(&mut substitution.value, statics);
+        specialize_tys(&mut substitution.additional_bounds, statics);
+        specialize_ty(&mut substitution.reified_runtime, reified_bindings);
     }
 }
 
@@ -536,11 +583,22 @@ fn specialize_property_reference_target(
         FirPropertyReferenceTarget::Classifier { property_type, .. } => {
             specialize_resolved_ty(property_type, bindings)
         }
+        FirPropertyReferenceTarget::Emitted {
+            reflection_owner,
+            property_type,
+            ..
+        } => {
+            if let Some(owner) = reflection_owner {
+                specialize_resolved_ty(owner, bindings);
+            }
+            specialize_resolved_ty(property_type, bindings);
+        }
         FirPropertyReferenceTarget::External {
             reflection_owner,
             getter,
             setter,
             property_type,
+            setter_substitutions,
             ..
         } => {
             if let Some(owner) = reflection_owner {
@@ -551,6 +609,13 @@ fn specialize_property_reference_target(
                 specialize_property_target(setter, bindings);
             }
             specialize_resolved_ty(property_type, bindings);
+            for substitution in setter_substitutions.iter_mut() {
+                specialize_resolved_ty(&mut substitution.value, bindings);
+                specialize_resolved_ty(&mut substitution.reified_runtime, bindings);
+                for bound in substitution.additional_bounds.iter_mut() {
+                    specialize_resolved_ty(bound, bindings);
+                }
+            }
         }
     }
 }
@@ -633,14 +698,19 @@ fn specialize_checked_operation(
             specialize_ty(end_type, bindings);
             specialize_ty(result, bindings);
         }
-        IrCheckedOperation::RangeContains { counter, .. }
-        | IrCheckedOperation::RangeLoop { counter, .. } => specialize_ty(counter, bindings),
+        IrCheckedOperation::RangeLoop {
+            variable_ty,
+            counter,
+            ..
+        } => {
+            specialize_ty(variable_ty, bindings);
+            specialize_ty(counter, bindings);
+        }
         IrCheckedOperation::AtomicField { .. }
         // A designated field's storage type is its class's, which no inline binding names.
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }
-        | IrCheckedOperation::AtomicArrayElement { .. }
-        | IrCheckedOperation::ComparableRangeContains { .. } => {}
+        | IrCheckedOperation::AtomicArrayElement { .. } => {}
         IrCheckedOperation::PropertyReference {
             target,
             substitutions,
@@ -660,5 +730,146 @@ fn specialize_checked_operation(
         IrCheckedOperation::LateinitFieldRead { .. }
         | IrCheckedOperation::BackingFieldRead { .. }
         | IrCheckedOperation::BackingFieldWrite { .. } => {}
+    }
+}
+
+/// Whether `ty` is itself an ordinary type parameter bound to a reference type narrower than its
+/// own bound: substituting that type would give the value a representation its erasure lacks.
+fn keeps_erased_type_parameter(
+    ty: Ty,
+    bindings: &HashMap<String, Ty>,
+    runtime: &HashMap<String, Ty>,
+) -> bool {
+    let TyKind::TyParam(name, upper) = ty.non_null().kind() else {
+        return false;
+    };
+    !runtime.contains_key(name.as_str())
+        && bindings.get(name.as_str()).is_some_and(|bound| {
+            bound.is_reference()
+                && !matches!(bound.non_null(), Ty::Unit | Ty::Nothing)
+                && bound.non_null() != upper.non_null()
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::specialize_inline_copy;
+    use crate::fir::{ExternalCallableId, FirTypeParameterRef};
+    use crate::fx_hash::HashMap;
+    use crate::ir::{
+        clone_expression_dag, IrCheckedSubstitution, IrConst, IrExpr, IrFile,
+        IrIntrinsicSuspensionPoint, IrKeptSuspensionCall,
+    };
+    use crate::types::Ty;
+
+    #[test]
+    fn copied_kept_suspension_call_specializes_without_aliasing_original() {
+        let formal = Ty::ty_param("yieldValue::T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let mut ir = IrFile::default();
+        let original = ir.add_expr(IrExpr::Const(IrConst::Null));
+        ir.intrinsic_suspension_points.insert(
+            original,
+            IrIntrinsicSuspensionPoint {
+                result: formal,
+                kept_call: Some(Box::new(IrKeptSuspensionCall {
+                    target: ExternalCallableId::from_raw(1),
+                    ret: formal,
+                    substitutions: vec![IrCheckedSubstitution {
+                        parameter: FirTypeParameterRef::External {
+                            callable: ExternalCallableId::from_raw(1),
+                            ordinal: 0,
+                        },
+                        value: formal,
+                        reified_runtime: formal,
+                        reified: false,
+                        additional_bounds: Vec::new(),
+                    }],
+                })),
+            },
+        );
+
+        let (copy, _) = clone_expression_dag(&mut ir, original);
+        let mut bindings = HashMap::default();
+        bindings.insert("yieldValue::T".to_owned(), Ty::String);
+        let runtime = HashMap::default();
+        specialize_inline_copy(&mut ir, copy, &bindings, &runtime)
+            .expect("copied expression specializes cleanly");
+
+        let original_point = &ir.intrinsic_suspension_points[&original];
+        assert_eq!(original_point.result, formal);
+        assert_eq!(
+            original_point
+                .kept_call
+                .as_deref()
+                .expect("original kept call")
+                .ret,
+            formal
+        );
+
+        let copy_point = &ir.intrinsic_suspension_points[&copy];
+        assert_eq!(copy_point.result, Ty::String);
+        let copy_kept = copy_point.kept_call.as_deref().expect("copied kept call");
+        assert_eq!(copy_kept.ret, Ty::String);
+        assert_eq!(copy_kept.substitutions[0].value, Ty::String);
+    }
+
+    #[test]
+    fn specializes_local_and_method_call_type_arguments() {
+        let formal = Ty::ty_param("wrap::T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let receiver_val = Ty::obj("fixture/Holder");
+        let mut ir = IrFile::default();
+        let recv = ir.add_expr(IrExpr::Const(IrConst::Null));
+        ir.set_logical_type(recv, receiver_val);
+        let local_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(crate::ir::Callee::Local {
+                function: 0,
+                type_arguments: Box::new([formal]),
+            }),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        let local_defaults_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(crate::ir::Callee::LocalWithDefaults {
+                function: 1,
+                defaults: Box::new([0]),
+                type_arguments: Box::new([formal]),
+            }),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        let method_call = ir.add_expr(IrExpr::MethodCall {
+            class: 0,
+            index: 0,
+            receiver: recv,
+            args: Vec::new(),
+            type_arguments: Box::new([formal]),
+        });
+        let mut bindings = HashMap::default();
+        bindings.insert("wrap::T".to_owned(), Ty::String);
+        let runtime = HashMap::default();
+        for expr in [local_call, local_defaults_call, method_call] {
+            specialize_inline_copy(&mut ir, expr, &bindings, &runtime)
+                .expect("generic local and method calls specialize cleanly");
+        }
+
+        let IrExpr::Call { callee, .. } = ir.expr(local_call) else {
+            panic!("local call stays Call");
+        };
+        assert!(matches!(
+            &**callee,
+            crate::ir::Callee::Local { type_arguments, .. } if type_arguments.as_ref() == [Ty::String]
+        ));
+        let IrExpr::Call { callee, .. } = ir.expr(local_defaults_call) else {
+            panic!("local defaults call stays Call");
+        };
+        assert!(matches!(
+            &**callee,
+            crate::ir::Callee::LocalWithDefaults { type_arguments, .. }
+                if type_arguments.as_ref() == [Ty::String]
+        ));
+        let IrExpr::MethodCall { type_arguments, .. } = ir.expr(method_call) else {
+            panic!("method call stays MethodCall");
+        };
+        assert_eq!(type_arguments.as_ref(), [Ty::String]);
     }
 }

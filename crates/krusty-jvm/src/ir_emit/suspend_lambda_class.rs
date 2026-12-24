@@ -12,7 +12,6 @@ use crate::suspend::cps::SuspendLambdaMember;
 use crate::suspend::SuspendLambdaClass;
 use krusty::types::TyKind;
 
-const SUSPEND_LAMBDA: &str = "kotlin/coroutines/jvm/internal/SuspendLambda";
 const CONTINUATION: &str = "kotlin/coroutines/Continuation";
 const CONTINUATION_DESC: &str = "Lkotlin/coroutines/Continuation;";
 const OBJECT_DESC: &str = "Ljava/lang/Object;";
@@ -130,6 +129,7 @@ struct Capture {
 /// The facts every member of the class is written from.
 struct Shape {
     class: String,
+    superclass: String,
     captures: Vec<Capture>,
     parameters: Vec<Parameter>,
     /// The lambda's result, as its continuation's type argument.
@@ -185,6 +185,7 @@ impl Shape {
             crate::value_classes::suspend_lambda_invoke_name(ir, &semantic_parameters);
         Shape {
             class: c.fq_name(),
+            superclass: c.superclass.render(),
             captures: lambda
                 .captures
                 .iter()
@@ -347,19 +348,22 @@ pub(super) fn emit_suspend_lambda_class(
         .continuation(shape.result, Wildcards::Declared)
         .expect("a suspend lambda's result has a JVM signature");
     let class_signature = class_signature(&formatter, &shape, &supertype_continuation);
-    let mut cw = new_writer_generic(&shape.class, Some(&class_signature), SUSPEND_LAMBDA, opts);
+    let mut cw = new_registered_writer_generic(
+        env,
+        &shape.class,
+        Some(&class_signature),
+        &shape.superclass,
+        opts,
+    );
     cw.set_signature(&class_signature);
-    // An inline or specialized suspend lambda is public: its body is copied into other packages.
-    // A lambda outside an inline declaration stays package-private.
-    let public = crate::inner_classes::suspend_lambda_is_public(ir, c);
-    let visibility = if public { 0x0001 } else { 0 };
+    let public_constructor = crate::inner_classes::suspend_lambda_has_public_constructor(ir, c);
+    let visibility = u16::from(super::inline_class_is_public(
+        ir,
+        c.enclosure,
+        public_constructor,
+    ));
     cw.set_access(visibility | 0x0010 | 0x0020); // [PUBLIC |] FINAL | SUPER
-    if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
-        match method {
-            Some((name, descriptor)) => cw.set_enclosing_method(&owner, &name, &descriptor),
-            None => cw.set_enclosing_class(&owner),
-        }
-    }
+    super::enclosure::enclose_class(env, c, &mut cw);
     let origin = super::enclosure::start_inline_body_source_map(
         ir,
         env.override_results,
@@ -367,7 +371,6 @@ pub(super) fn emit_suspend_lambda_class(
         facade,
         &mut cw,
     );
-    env.inner_classes.register(&mut cw);
     cw.add_interface(&jvm_function_interface(shape.arity));
     if let Some((owner, Some((name, descriptor)))) =
         origin.and_then(|origin| origin.declaration_enclosure)
@@ -403,8 +406,8 @@ pub(super) fn emit_suspend_lambda_class(
         &formatter,
         &shape,
         lambda,
-        public,
-        env.java_parameters,
+        public_constructor,
+        env,
     );
     emit_method(
         ir,
@@ -449,17 +452,9 @@ pub(super) fn emit_suspend_lambda_class(
         );
     }
     if shape.has_create() {
-        emit_create(ir, &mut cw, &shape, lambda, env.java_parameters);
+        emit_create(ir, &mut cw, &shape, lambda, env);
     }
-    emit_invoke(
-        ir,
-        &mut cw,
-        &formatter,
-        &shape,
-        lambda,
-        &continuation,
-        env.java_parameters,
-    );
+    emit_invoke(ir, &mut cw, &formatter, &shape, lambda, &continuation, env);
     // The local functions and lambdas the body declares are lifted out of `invokeSuspend` into
     // this class, after the members the class was declared with and before the bridge a later
     // lowering adds: private statics, in kotlinc's lifting order. A lambda's metafactory handle
@@ -486,7 +481,7 @@ pub(super) fn emit_suspend_lambda_class(
             env,
         );
     }
-    emit_bridge(ir, &mut cw, &shape, lambda);
+    emit_bridge(ir, env.run, &mut cw, &shape, lambda);
     // A continuation may have been built before JVM lambda placement attached its private static
     // helper to this class. Its exact function identity now resolves through the physical-owner
     // table, and the cross-class re-entry therefore needs the same synthetic accessor ordinary
@@ -579,7 +574,8 @@ fn lambda_metadata(
 /// `Object`.
 fn class_signature(formatter: &JvmSignatureFormatter, shape: &Shape, continuation: &str) -> String {
     let mut signature = format!(
-        "L{SUSPEND_LAMBDA};L{}<",
+        "L{};L{}<",
+        shape.superclass,
         jvm_function_interface(shape.arity)
     );
     if is_high_arity_function(shape.arity) {
@@ -608,7 +604,7 @@ fn emit_constructor(
     shape: &Shape,
     lambda: &SuspendLambdaClass,
     public: bool,
-    java_parameters: bool,
+    env: &EmitEnv,
 ) {
     let descriptor = shape.constructor_desc();
     let mut signature = String::from("(");
@@ -620,7 +616,7 @@ fn emit_constructor(
         );
     }
     signature.push_str(&format!("L{CONTINUATION}<-{}>;)V", shape.self_desc()));
-    let reflected = if java_parameters {
+    let reflected = if env.java_parameters {
         shape.method_parameters(ir, lambda, SuspendLambdaMember::Constructor)
     } else {
         Vec::new()
@@ -640,7 +636,7 @@ fn emit_constructor(
     code.push_int(i32::from(shape.arity), cw);
     code.aload(completion);
     let super_constructor = cw.methodref(
-        SUSPEND_LAMBDA,
+        &shape.superclass,
         "<init>",
         "(ILkotlin/coroutines/Continuation;)V",
     );
@@ -649,7 +645,7 @@ fn emit_constructor(
     let locals = shape.parameter_locals(ir, lambda, SuspendLambdaMember::Constructor);
     cw.reserve_method_lvt(&locals);
     if public {
-        finish_code_sig::<0x0001>(
+        env.run.finish_code_sig::<0x0001>(
             cw,
             "<init>",
             &descriptor,
@@ -658,7 +654,7 @@ fn emit_constructor(
             Some(&signature),
         );
     } else {
-        finish_code_sig::<0x0000>(
+        env.run.finish_code_sig::<0x0000>(
             cw,
             "<init>",
             &descriptor,
@@ -729,7 +725,7 @@ fn emit_create(
     cw: &mut ClassWriter,
     shape: &Shape,
     lambda: &SuspendLambdaClass,
-    java_parameters: bool,
+    env: &EmitEnv,
 ) {
     let descriptor = shape.create_desc();
     let parameter = shape.parameters.first();
@@ -737,7 +733,7 @@ fn emit_create(
         "({}L{CONTINUATION}<*>;)L{CONTINUATION}<Lkotlin/Unit;>;",
         if parameter.is_some() { OBJECT_DESC } else { "" }
     );
-    let reflected = if java_parameters {
+    let reflected = if env.java_parameters {
         shape.method_parameters(ir, lambda, SuspendLambdaMember::Create)
     } else {
         Vec::new()
@@ -768,7 +764,7 @@ fn emit_create(
     } else {
         copy
     };
-    finish_code_sig::<0x0011>(
+    env.run.finish_code_sig::<0x0011>(
         cw,
         "create",
         &descriptor,
@@ -789,7 +785,7 @@ fn emit_invoke(
     shape: &Shape,
     lambda: &SuspendLambdaClass,
     continuation: &str,
-    java_parameters: bool,
+    env: &EmitEnv,
 ) {
     let descriptor = shape.invoke_desc();
     let mut signature = String::from("(");
@@ -804,7 +800,7 @@ fn emit_invoke(
     // A raw continuation (a `Nothing?` result) over raw parameters spells the descriptor back, and
     // such a `Signature` is omitted.
     let signature = (signature != descriptor).then_some(signature);
-    let reflected = if java_parameters {
+    let reflected = if env.java_parameters {
         shape.method_parameters(ir, lambda, SuspendLambdaMember::Invoke)
     } else {
         Vec::new()
@@ -856,7 +852,7 @@ fn emit_invoke(
     code.areturn();
     let locals = shape.parameter_locals(ir, lambda, SuspendLambdaMember::Invoke);
     cw.reserve_method_lvt(&locals);
-    finish_code_sig::<0x0011>(
+    env.run.finish_code_sig::<0x0011>(
         cw,
         &shape.invoke_name,
         &descriptor,
@@ -870,7 +866,13 @@ fn emit_invoke(
 
 /// The erased `FunctionN.invoke(Object…)` bridge to the typed `invoke`. Its parameters are the
 /// typed `invoke`'s recorded `FunctionN` values, erased.
-fn emit_bridge(ir: &IrFile, cw: &mut ClassWriter, shape: &Shape, lambda: &SuspendLambdaClass) {
+fn emit_bridge(
+    ir: &IrFile,
+    run: &EmitRun,
+    cw: &mut ClassWriter,
+    shape: &Shape,
+    lambda: &SuspendLambdaClass,
+) {
     let descriptor = jvm_function_invoke_descriptor(shape.arity);
     let high_arity = is_high_arity_function(shape.arity);
     cw.seed_utf8("invoke");
@@ -921,9 +923,9 @@ fn emit_bridge(ir: &IrFile, cw: &mut ClassWriter, shape: &Shape, lambda: &Suspen
     code.invokevirtual(invoke, argument_words as i32, 1);
     code.areturn();
     if high_arity {
-        finish_code::<0x1051>(cw, "invoke", &descriptor, &mut code, locals_count);
+        run.finish_code::<0x1051>(cw, "invoke", &descriptor, &mut code, locals_count);
     } else {
-        finish_code::<0x1041>(cw, "invoke", &descriptor, &mut code, locals_count);
+        run.finish_code::<0x1041>(cw, "invoke", &descriptor, &mut code, locals_count);
     }
     let locals = if high_arity {
         vec![

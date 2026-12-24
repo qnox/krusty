@@ -51,8 +51,17 @@ pub enum TypeArgument {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallableKind {
-    Function { name: String },
-    Property { name: String },
+    Function {
+        name: String,
+    },
+    /// A property's getter.
+    Property {
+        name: String,
+    },
+    /// A `var` property's setter, whose one value parameter is the property's type.
+    PropertySetter {
+        name: String,
+    },
     Constructor,
 }
 

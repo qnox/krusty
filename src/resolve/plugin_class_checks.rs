@@ -93,12 +93,13 @@ impl Checker<'_> {
         let context = FrontendClassCheckContext {
             kind,
             annotations: &annotations,
+            name_span: cl.name_span,
             annotation_class_arguments: &annotation_class_arguments,
             properties: &properties,
         };
         for diagnostic in self
             .native_plugins
-            .host("main")
+            .host(self.session.module_name())
             .check_frontend_class(&context)
         {
             self.diags.frontend_plugin_diagnostic(diagnostic);

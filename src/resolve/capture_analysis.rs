@@ -3,7 +3,7 @@
 use crate::fx_hash::HashSet;
 
 use super::capture_storage::ConstructorArgumentUses;
-use super::scope::{NarrowPath, PathRoot};
+use super::scope::{DeclinedFlowNarrowing, NarrowPath, PathRoot};
 use super::{Checker, CheckerScope, ExprLowering, LambdaCapture, ReceiverFnValueOrigin, Ty};
 use crate::ast::{
     ClassDecl, ClassInit, CtorDelegation, Decl, DeclId, Expr, ExprId, File, FunBody, Stmt, StmtId,
@@ -263,7 +263,7 @@ impl<'a> Checker<'a> {
         scope: &CheckerScope<'_>,
         path: &NarrowPath,
         target: Ty,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
         site: Span,
     ) -> bool {
         if self.stable_path_ty(scope, path, site).is_some() {
@@ -273,7 +273,7 @@ impl<'a> Checker<'a> {
             if self.closure_writes_conform(&name, site, target) {
                 return true;
             }
-            declined.push((name, target));
+            declined.push(DeclinedFlowNarrowing::CapturedLocal { name, target });
         }
         false
     }
@@ -289,7 +289,7 @@ impl<'a> Checker<'a> {
         scope: &CheckerScope<'_>,
         operand: ExprId,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) {
         if matches!(self.file.expr(operand), Expr::SafeCall { .. }) {
             return;

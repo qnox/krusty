@@ -1,7 +1,8 @@
 //! `Char.code` is an inline property getter that kotlinc inlines, so its value ends an inlined call
 //! (`markLineNumberAfterInlineIfNeeded`): the caller's line is forgotten after it and written again
 //! at the next instruction that marks one, such as the `iadd` that consumes it. A constant
-//! receiver folds and a non-inline conversion (`toInt()`) does not end an inlined call. A discarded
+//! receiver folds, and Kotlin 2.5 still ends its inline call at the folded value. A non-inline
+//! conversion (`toInt()`) has no inline line boundary. A discarded
 //! `d.code;` statement ends one too, so a call after it on the same line marks that line again.
 //! The end comes from the getter's metadata `inline` flag. `arrayOf` and `emptyArray` are inline
 //! too, but kotlinc realizes them as its own intrinsics rather than inlining them, so they end no

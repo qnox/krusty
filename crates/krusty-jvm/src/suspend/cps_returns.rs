@@ -12,12 +12,25 @@ use krusty::types::Ty;
 ///
 /// Returns every synthesized `Unit.INSTANCE` so the caller can give each physical return the
 /// function's closing source line.
+/// Synthesize a trailing return when `body` falls through, and mark any synthesized
+/// `Unit.INSTANCE` returns with `fid`'s closing line as fallthrough returns.
+pub(super) fn ensure_fallthrough_return(ir: &mut IrFile, fid: u32, body: ExprId, unit_ret: bool) {
+    let returns = ensure_tail_return(ir, body, unit_ret);
+    if let Some(close) = ir.function_position(fid).close_line {
+        for returned in returns {
+            ir.mark_fallthrough_return_line(returned, close);
+        }
+    }
+}
+
+/// Returns the `ExprId`s of any synthesized `Unit.INSTANCE` returns so callers can mark their
+/// fallthrough closing line.
 pub(super) fn ensure_tail_return(ir: &mut IrFile, body: ExprId, unit_ret: bool) -> Vec<ExprId> {
     let IrExpr::Block { stmts, value } = ir.exprs[body as usize].clone() else {
         return Vec::new();
     };
     let mut stmts = stmts;
-    let mut added_units = Vec::new();
+    let mut added_returns = Vec::new();
     match value {
         Some(v) if !unit_ret => {
             let boxed = ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, v, object_ty()));
@@ -27,42 +40,44 @@ pub(super) fn ensure_tail_return(ir: &mut IrFile, body: ExprId, unit_ret: bool) 
             // A terminal safe call keeps its selected arm through the physical return. kotlinc
             // writes one `Unit.INSTANCE; areturn` after the selector and another after the null
             // arm instead of joining them ahead of a shared return.
-            if let Some(units) = return_unit_from_safe_call_arms(ir, v) {
+            if let Some(returns) = return_unit_from_safe_call_arms(ir, v) {
                 stmts.push(v);
-                added_units.extend(units);
+                added_returns.extend(returns);
                 ir.exprs[body as usize] = IrExpr::Block { stmts, value: None };
-                return added_units;
+                return added_returns;
             }
             // Every other `Unit` tail runs for effect, then returns the singleton once.
             stmts.push(v);
             let unit = ir.add_expr(IrExpr::UnitInstance);
-            stmts.push(ir.add_expr(IrExpr::Return(Some(unit))));
-            added_units.push(unit);
+            let returned = ir.add_expr(IrExpr::Return(Some(unit)));
+            stmts.push(returned);
+            added_returns.push(returned);
         }
         None => {
             // A block-bodied `Unit` function records its final safe call as the last statement,
             // rather than as the block value handled above. It has the same terminal-arm layout.
-            if let Some(units) = stmts
+            if let Some(returns) = stmts
                 .last()
                 .copied()
                 .and_then(|tail| return_unit_from_safe_call_arms(ir, tail))
             {
-                added_units.extend(units);
+                added_returns.extend(returns);
                 ir.exprs[body as usize] = IrExpr::Block { stmts, value: None };
-                return added_units;
+                return added_returns;
             }
             // Statement body. If it doesn't already terminate, return `Unit.INSTANCE` (a leaf suspend fn
             // with a `Unit`/no-value body).
             let terminates = stmts.last().is_some_and(|&s| stmt_diverges(ir, s));
             if !terminates {
                 let unit = ir.add_expr(IrExpr::UnitInstance);
-                stmts.push(ir.add_expr(IrExpr::Return(Some(unit))));
-                added_units.push(unit);
+                let returned = ir.add_expr(IrExpr::Return(Some(unit)));
+                stmts.push(returned);
+                added_returns.push(returned);
             }
         }
     }
     ir.exprs[body as usize] = IrExpr::Block { stmts, value: None };
-    added_units
+    added_returns
 }
 
 /// Put a `Unit` return into each live arm of a terminal safe call.
@@ -79,13 +94,13 @@ fn return_unit_from_safe_call_arms(ir: &mut IrFile, mut expression: ExprId) -> O
             _ => break,
         }
     }
-    if !ir.null_guards.contains(&expression) {
+    if !ir.null_guards.contains(&expression) || ir.elvis_safe_call_guards.contains(&expression) {
         return None;
     }
     let IrExpr::When { branches, origin } = ir.exprs[expression as usize].clone() else {
         return None;
     };
-    let mut units = Vec::with_capacity(branches.len());
+    let mut returns = Vec::with_capacity(branches.len());
     let branches = branches
         .into_iter()
         .map(|(condition, branch)| {
@@ -93,8 +108,8 @@ fn return_unit_from_safe_call_arms(ir: &mut IrFile, mut expression: ExprId) -> O
                 return (condition, branch);
             }
             let unit = ir.add_expr(IrExpr::UnitInstance);
-            units.push(unit);
             let returned = ir.add_expr(IrExpr::Return(Some(unit)));
+            returns.push(returned);
             let branch = match ir.exprs[branch as usize].clone() {
                 IrExpr::Block { mut stmts, value } => {
                     stmts.extend(value);
@@ -110,7 +125,7 @@ fn return_unit_from_safe_call_arms(ir: &mut IrFile, mut expression: ExprId) -> O
         })
         .collect();
     ir.exprs[expression as usize] = IrExpr::When { branches, origin };
-    Some(units)
+    Some(returns)
 }
 
 /// Wrap the value of every `Return` reachable from `e` in an `ImplicitCoercion` to `Object`.
@@ -183,7 +198,7 @@ pub(super) fn return_tail_calls(
     body: ExprId,
     tail_calls: &[ExprId],
     unit_ret: bool,
-    close_line: u32,
+    close_line: Option<u32>,
 ) {
     let mut found = Vec::new();
     collect_tail_calls(ir, body, None, false, tail_calls, unit_ret, &mut found);
@@ -198,7 +213,9 @@ pub(super) fn return_tail_calls(
             node
         };
         let returned = ir.add_expr(IrExpr::Return(Some(value)));
-        ir.set_source_line(returned, close_line);
+        if let Some(line) = close_line {
+            ir.set_source_line(returned, line);
+        }
         match slot {
             TailSlot::Statement(block, index) => {
                 if let IrExpr::Block { stmts, .. } = &mut ir.exprs[block as usize] {
@@ -246,8 +263,13 @@ fn collect_tail_calls(
             }
         }
         IrExpr::Block { stmts, value } => {
+            // A `Unit` coercion block wraps its effect in `Block { stmts, value: Some(Unit) }`.
+            // In a `Unit` function, the coercion's `Unit` (recorded as such by lowering) is not
+            // a source expression after the tail statement; a source `Unit` stays one.
+            let trailing_value =
+                value.filter(|&v| !(unit_ret && !stmts.is_empty() && ir.is_unit_coercion_value(v)));
             // kotlinc's block ends in its value as its last statement.
-            let statements: Vec<ExprId> = stmts.iter().copied().chain(*value).collect();
+            let statements: Vec<ExprId> = stmts.iter().copied().chain(trailing_value).collect();
             if let Some(index) = tail_statement(ir, &statements, unit_ret) {
                 let slot = if index == stmts.len() {
                     TailSlot::Value(expression)
@@ -307,5 +329,147 @@ fn tail_statement(ir: &IrFile, stmts: &[ExprId], unit_ret: bool) -> Option<usize
         tail_statement(ir, &stmts[..index], unit_ret)
     } else {
         Some(index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use krusty::ir::{Callee, IrConst, IrWhenOrigin};
+
+    fn dummy_call(ir: &mut IrFile, ret: Ty) -> ExprId {
+        ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Static {
+                owner: krusty::types::type_name("demo/Host"),
+                name: "await".to_owned(),
+                descriptor: "()Ljava/lang/Object;".to_owned(),
+                inline: krusty::libraries::InlineKind::None,
+            }),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        })
+        .tap(|&expr| ir.set_logical_type(expr, ret))
+    }
+
+    trait ExprTap: Sized {
+        fn tap(self, f: impl FnOnce(&Self)) -> Self {
+            f(&self);
+            self
+        }
+    }
+    impl ExprTap for ExprId {}
+
+    #[test]
+    fn return_unit_from_safe_call_arms_skips_elvis_guards() {
+        let mut ir = IrFile::with_package(None);
+        let cond_plain = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        let arm_plain = ir.add_expr(IrExpr::UnitInstance);
+        let fallback_plain = ir.add_expr(IrExpr::UnitInstance);
+        let plain_when = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(cond_plain), arm_plain), (None, fallback_plain)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        ir.null_guards.insert(plain_when);
+
+        let cond_elvis = ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+        let arm_elvis = ir.add_expr(IrExpr::UnitInstance);
+        let fallback_elvis = ir.add_expr(IrExpr::UnitInstance);
+        let elvis_when = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(cond_elvis), arm_elvis), (None, fallback_elvis)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        ir.null_guards.insert(elvis_when);
+        ir.elvis_safe_call_guards.insert(elvis_when);
+
+        assert!(return_unit_from_safe_call_arms(&mut ir, elvis_when).is_none());
+        let plain_returns = return_unit_from_safe_call_arms(&mut ir, plain_when)
+            .expect("plain safe call guard adds terminal returns");
+        assert_eq!(plain_returns.len(), 2);
+    }
+
+    #[test]
+    fn return_tail_calls_descends_into_coerced_unit_blocks_and_preserves_explicit_unit() {
+        let mut ir = IrFile::with_package(None);
+        let cond = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        let call = dummy_call(&mut ir, Ty::Unit);
+        let synth_unit = ir.add_expr(IrExpr::UnitInstance);
+        ir.fir_origins.insert(
+            synth_unit,
+            krusty::ir::IrNodeOrigin::Synthetic {
+                cause: krusty::fir::OriginId::from_raw(0),
+                kind: krusty::fir::SyntheticOriginKind::UnitCoercion,
+            },
+        );
+        let coerced_branch = ir.add_expr(IrExpr::Block {
+            stmts: vec![call],
+            value: Some(synth_unit),
+        });
+        let else_empty = ir.add_expr(IrExpr::Block {
+            stmts: Vec::new(),
+            value: None,
+        });
+        let when_expr = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(cond), coerced_branch), (None, else_empty)],
+            origin: IrWhenOrigin::If,
+        });
+        let body = ir.add_expr(IrExpr::Block {
+            stmts: vec![when_expr],
+            value: None,
+        });
+
+        return_tail_calls(&mut ir, body, &[call], true, Some(42));
+        let IrExpr::Block { stmts, .. } = ir.expr(coerced_branch) else {
+            panic!("expected block");
+        };
+        assert_eq!(ir.source_line(stmts[0]), Some(42));
+        assert!(matches!(ir.expr(stmts[0]), IrExpr::Return(Some(_))));
+
+        // A source `Unit` after the suspension, which no coercion recorded, prevents tail-call
+        // return: it is the block's value, not a coercion's.
+        let mut explicit_ir = IrFile::with_package(None);
+        let cond2 = explicit_ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        let call2 = dummy_call(&mut explicit_ir, Ty::Unit);
+        let explicit_unit = explicit_ir.add_expr(IrExpr::UnitInstance);
+        let explicit_branch = explicit_ir.add_expr(IrExpr::Block {
+            stmts: vec![call2],
+            value: Some(explicit_unit),
+        });
+        let when2 = explicit_ir.add_expr(IrExpr::When {
+            branches: vec![(Some(cond2), explicit_branch)],
+            origin: IrWhenOrigin::If,
+        });
+        let body2 = explicit_ir.add_expr(IrExpr::Block {
+            stmts: vec![when2],
+            value: None,
+        });
+        return_tail_calls(&mut explicit_ir, body2, &[call2], true, None);
+        let IrExpr::When { branches, .. } = explicit_ir.expr(when2) else {
+            panic!("expected when");
+        };
+        assert_eq!(branches[0].1, explicit_branch);
+    }
+
+    #[test]
+    fn return_tail_calls_handles_optional_close_line_in_expression_bodies() {
+        let mut ir = IrFile::with_package(None);
+        let cond = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        let call = dummy_call(&mut ir, Ty::Int);
+        let fallback = ir.add_expr(IrExpr::Const(IrConst::Int(2)));
+        let when_expr = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(cond), call), (None, fallback)],
+            origin: IrWhenOrigin::If,
+        });
+        let ret = ir.add_expr(IrExpr::Return(Some(when_expr)));
+        let body = ir.add_expr(IrExpr::Block {
+            stmts: vec![ret],
+            value: None,
+        });
+
+        return_tail_calls(&mut ir, body, &[call], false, None);
+        let IrExpr::When { branches, .. } = ir.expr(when_expr) else {
+            panic!("expected when");
+        };
+        assert!(matches!(ir.expr(branches[0].1), IrExpr::Return(Some(c)) if *c == call));
+        assert_eq!(ir.source_line(branches[0].1), None);
     }
 }

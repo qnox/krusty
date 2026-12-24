@@ -45,6 +45,15 @@ pub fn checked_box(src: &str, stem: &str) -> Result<ReferenceClasses, String> {
     checked_prepared_box(&prepared, stem)
 }
 
+/// Check the JVM oracle for a focused platform test when its fixture applies to the pinned release.
+pub(super) fn check_box_if_applicable(src: &str, stem: &str) -> Result<(), String> {
+    let release = krusty::kotlin_version::environment_release();
+    if krusty::conformance::kotlinc_release_applicable(src, release)? {
+        checked_box(src, stem)?;
+    }
+    Ok(())
+}
+
 /// Establish the JVM result of source already prepared by the JVM corpus runner. Preparation
 /// cannot run twice: directives such as CHECK_TYPE_WITH_EXACT inject support declarations.
 pub fn checked_prepared_box(src: &str, stem: &str) -> Result<ReferenceClasses, String> {
@@ -131,7 +140,8 @@ pub fn reference_classes_with(
 /// property rides `jvm_properties`, so a change of either re-keys itself. `v7` keys on the planned
 /// units' files and topology as well as the case text, so a partition change (such as leading code
 /// moving onto the first declared FILE) never replays an entry compiled from another partition.
-/// A rejection is recorded under its own marker with kotlinc's complete diagnostics; a `FAILED`
+/// A failure of the case itself is recorded under its own marker, whole (see
+/// `reference_verdict::store_failure`); a `FAILED`
 /// entry an older layout wrote is never read, so it recompiles without a salt bump.
 const REF_CACHE_SALT: &str = "ref-classes-v7-planned-units";
 
@@ -191,7 +201,8 @@ impl ReferenceClasses {
 /// the production harness injects for `// WITH_COROUTINES` cases; `cp_jars` and `jdk` are the exact
 /// directive-selected classpath and JDK krusty used.
 ///
-/// Successful compilations and deterministic, source-anchored rejections are cached on disk
+/// Successful compilations and the failures that are the case's own (a source-anchored rejection,
+/// a refused command line, javac refusing the case's Java) are cached on disk
 /// keyed by every input (source, stem, helpers, classpath/JDK arguments, each unit's code-generation
 /// modes, the exact compiler identity, and the producing JDK's identity), so a re-run pays only for
 /// cases whose inputs changed and never replays one exact version's or one JDK's bytes for another.
@@ -1027,16 +1038,15 @@ impl Drop for ScratchDir {
 }
 
 /// Read a cached result. `None` = no cached entry (compile it); `Some(Ok|Err)` = a published
-/// success or a cached rejection with its complete diagnostics.
+/// success or a cached failure of the case itself, whole (see `reference_verdict::store_failure`).
 ///
 /// A read refreshes the entry's marker modification time. `scripts/prune-reference-cache.sh`
 /// drops entries whose marker has gone unread for a while, so the saved cache holds the current
 /// suite's inventories rather than every case and input any earlier run ever compiled.
 fn load_cache(cache: &Path) -> Option<Result<ReferenceClasses, ReferenceFailure>> {
-    let rejected = cache.join("REJECTED");
-    if let Some(rejection) = reference_verdict::load_rejection(cache) {
-        mark_used(&rejected);
-        return Some(Err(rejection));
+    if let Some((marker, failure)) = reference_verdict::load_failure(cache) {
+        mark_used(&cache.join(marker));
+        return Some(Err(failure));
     }
     let ok = cache.join("OK");
     if ok.is_file() {
@@ -1061,7 +1071,7 @@ fn read_cached_classes(cache: &Path) -> Result<ReferenceClasses, String> {
         let entry = entry.map_err(|error| format!("read ref cache entry: {error}"))?;
         let path = entry.path();
         if !path.is_dir() {
-            continue; // the OK / REJECTED markers
+            continue; // the entry's marker
         }
         let module = entry.file_name().to_string_lossy().into_owned();
         for (name, bytes) in read_class_tree(&path)? {
@@ -1071,8 +1081,9 @@ fn read_cached_classes(cache: &Path) -> Result<ReferenceClasses, String> {
     Ok(classes)
 }
 
-/// Publish a result to the cache. Success and a source rejection are stored; any other failure is
-/// left uncached so the next run observes it again instead of being poisoned.
+/// Publish a result to the cache. Success and a failure that is the case's own (a rejection, a
+/// refused command line, javac refusing its Java) are stored; an internal error of kotlinc and a
+/// harness failure are left uncached so the next run observes them again instead of being poisoned.
 fn store_cache(
     cache: &Path,
     fingerprint: u128,
@@ -1100,7 +1111,7 @@ fn store_cache(
                 let _ = std::fs::remove_dir_all(&staging);
             }
         }
-        Err(failure) => reference_verdict::store_rejection(cache, failure),
+        Err(failure) => reference_verdict::store_failure(cache, failure),
     }
 }
 
@@ -1162,6 +1173,8 @@ mod tests {
         for (marker, contents) in [
             ("OK", ""),
             ("REJECTED", "main\na.kt:1:1: error: unresolved\n"),
+            ("REFUSED", "main\n1\nerror: unknown argument\n"),
+            ("JAVAC_REFUSED", "main\nERROR:javac:A.java:1: error: x\n"),
         ] {
             let cache = scratch.path().join(marker);
             std::fs::create_dir_all(&cache).expect("entry dir");

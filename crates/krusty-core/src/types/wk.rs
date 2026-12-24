@@ -44,6 +44,8 @@ names! {
     jvm_name => "kotlin/jvm/JvmName",
     jvm_record => "kotlin/jvm/JvmRecord",
     thread_local => "kotlin/native/concurrent/ThreadLocal",
+    eager_initialization => "kotlin/EagerInitialization",
+    native_eager_initialization => "kotlin/native/EagerInitialization",
     continuation => "kotlin/coroutines/Continuation",
     function_root => "kotlin/Function",
     any => "kotlin/Any",
@@ -58,6 +60,12 @@ names! {
     iterable => "kotlin/collections/Iterable",
     iterator => "kotlin/collections/Iterator",
     collection => "kotlin/collections/Collection",
+    list => "kotlin/collections/List",
+    mutable_list => "kotlin/collections/MutableList",
+    set => "kotlin/collections/Set",
+    mutable_set => "kotlin/collections/MutableSet",
+    map => "kotlin/collections/Map",
+    mutable_map => "kotlin/collections/MutableMap",
     sequence => "kotlin/sequences/Sequence",
     indexed_value => "kotlin/collections/IndexedValue",
     unit => "kotlin/Unit",
@@ -203,6 +211,11 @@ pub fn progression_builder(package: TypeName, name: &str) -> Option<ProgressionB
 /// element a stepped progression reaches (`getProgressionLastElementByReturnType`). Its overloads
 /// come from the provider's declarations.
 pub const PROGRESSION_LAST_ELEMENT: &str = "getProgressionLastElement";
+
+/// `kotlin.internal.throwNoWhenBranchMatchedException`, the function an exhaustive subject `when`
+/// without an `else` fails through under `+NoWhenBranchMatchedExceptionWithMessage`. It takes the
+/// subject and returns `Nothing`.
+pub const THROW_NO_WHEN_BRANCH_MATCHED: &str = "throwNoWhenBranchMatchedException";
 
 /// The `withIndex()` extension of `kotlin.collections`, `kotlin.text` and `kotlin.sequences` that
 /// kotlinc's `ForLoopsLowering` (`WithIndexHandler`) iterates through instead of calling, when a

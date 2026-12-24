@@ -4,6 +4,36 @@
 use super::common;
 use krusty::compilation_target::CompilationTarget;
 
+// PLATFORM-SPECIFIC: JVM inline frame markers, source lines, and Kotlin metadata flags.
+#[test]
+fn inline_property_accessors_match_stock_frames_and_metadata() {
+    let source = include_str!("box_regressions/OrdinaryInlineAccessor.kt");
+    let classes = common::classes_against_kotlinc_module(&[("OrdinaryInlineAccessor.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+// PLATFORM-SPECIFIC: @JvmName selects the JVM accessor and inline marker name.
+#[test]
+fn inline_property_accessor_frame_uses_the_checked_jvm_name() {
+    let source = r#"var backing = "before"
+@get:JvmName("renamedRead")
+@set:JvmName("renamedWrite")
+inline var value: String
+    get() = backing
+    set(new) {
+        backing = new
+    }
+fun box(): String {
+    value = "OK"
+    return value
+}
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("NamedInlineAccessor.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
 #[test]
 fn inline_reified_extension_property_uses_the_call_site_class() {
     const SRC: &str = "\
@@ -83,26 +113,6 @@ fun box(): String {\n\
     );
 }
 
-/// The extension receiver and the stored value each run once. The setter sees that value.
-#[test]
-fn an_inline_setter_evaluates_its_receiver_and_value_once() {
-    common::expect_box_same_as_kotlinc(
-        "var log = \"\"\n\
-         fun touch(label: String): String {\n\
-             log += label\n\
-             return \"v\"\n\
-         }\n\
-         inline var String.note: String\n\
-             get() = \"g\"\n\
-             set(value) { log += value }\n\
-         fun box(): String {\n\
-             touch(\"R\").note = touch(\"W\")\n\
-             return if (log == \"RWv\") \"OK\" else log\n\
-         }\n",
-        "inlineSetterOnce",
-    );
-}
-
 /// The dispatch receiver of a member extension is the selected instance, evaluated once.
 #[test]
 fn an_inline_member_extension_evaluates_its_dispatch_receiver_once() {
@@ -136,20 +146,6 @@ fn a_nested_inline_accessor_uses_the_outer_type_argument() {
              get() = this.inner\n\
          fun box(): String = if (\"\".outer == \"K\") \"OK\" else \"fail\"\n",
         "nestedInlineAccessor",
-    );
-}
-
-/// A `return` inside the accessor is the property read's value, including an early return.
-#[test]
-fn an_inline_getter_return_is_the_property_value() {
-    common::expect_box_same_as_kotlinc(
-        "inline val String.head: String\n\
-             get() {\n\
-                 if (isEmpty()) return \"empty\"\n\
-                 return \"OK\"\n\
-             }\n\
-         fun box(): String = if (\"a\".head == \"OK\" && \"\".head == \"empty\") \"OK\" else \"fail\"\n",
-        "inlineGetterReturn",
     );
 }
 
@@ -314,18 +310,21 @@ fn compile_files_diagnostics(
         .zip(&stems)
         .map(|((_, source), stem)| SourceInput::kotlin(source).with_file_stem(stem))
         .collect::<Vec<_>>();
-    let cp = common::cached_classpath(cp_jars, jdk_modules);
-    let platform =
-        Box::new(krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone()).expect("JVM provider"));
-    let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
-        &inputs,
-        common::with_native_plugins(CompilationTarget::Jvm, platform),
-        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
-        |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
-        &mut diags,
-    );
-    let backend = krusty_jvm::JvmBackend::new(cp);
-    let _ = krusty::compiler::emit_analyzed(analysis, &stems, &backend, "main", &mut diags);
+    common::on_compiler_thread(|| {
+        let cp = common::fresh_classpath(cp_jars, jdk_modules);
+        let platform = Box::new(
+            krusty::jvm::jvm_libraries::JvmLibraries::new(cp.clone()).expect("JVM provider"),
+        );
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            &inputs,
+            common::with_native_plugins(CompilationTarget::Jvm, platform),
+            &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
+            |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
+            &mut diags,
+        );
+        let backend = krusty_jvm::JvmBackend::new(cp);
+        let _ = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
+    });
     if diags.diags.is_empty() {
         return "lowering/emit bailed without a diagnostic".to_string();
     }

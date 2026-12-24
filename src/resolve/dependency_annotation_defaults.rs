@@ -46,7 +46,7 @@ mod tests;
 
 /// The default of each of `members`, parallel to it. An element without an evaluated default of
 /// its declared type has none.
-fn dependency_annotation_defaults(
+pub(crate) fn dependency_annotation_defaults(
     libraries: &dyn SymbolSource,
     classifier: &LibraryType,
     members: &[(String, Ty)],
@@ -187,18 +187,20 @@ fn element_default(
             let declared_defaults = dependency_annotation_defaults(libraries, &nested, &members);
             let values = members
                 .iter()
-                .zip(declared_defaults)
+                .zip(&declared_defaults)
                 .map(|((member, ty), declared)| {
                     match values.iter().find(|(name, _)| name == member) {
                         Some((_, value)) => element_default(libraries, value, *ty),
-                        None => declared,
+                        None => declared.clone(),
                     }
                 })
                 .collect::<Option<Vec<_>>>()?;
             Some(DefaultValue::Annotation {
+                constructor: None,
                 classifier: *internal,
                 members,
                 values,
+                defaults: declared_defaults,
                 arguments,
             })
         }

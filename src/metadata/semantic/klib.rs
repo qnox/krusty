@@ -5,6 +5,7 @@ use crate::metadata::decode::{
     ParsedTypeArgument, ParsedTypeNode, ParsedTypeParam, ParsedValueParam, ParsedVariance, QName,
 };
 use crate::metadata::semantic as metadata;
+use crate::types::{type_name, wk};
 
 fn semantic_error(detail: impl Into<String>) -> PackageFragmentDecodeError {
     PackageFragmentDecodeError {
@@ -247,101 +248,110 @@ fn annotation_application(
     strings: &[String],
     qnames: &[QName],
 ) -> Result<metadata::AnnotationApplication, PackageFragmentDecodeError> {
-    let identity = annotation_identity(body, strings, qnames)?;
-    let mut cursor = Cursor::new(body, 0);
-    let mut arguments = Vec::new();
-    while !cursor.at_end() {
-        let (number, wire) = field(&mut cursor, "annotation")?;
-        if (number, wire) != (2, 2) {
-            cursor.skip(wire, "annotation")?;
-            continue;
-        }
-        let argument = cursor.length_delimited("annotation argument")?.0;
-        let mut argument = Cursor::new(argument, 0);
-        let mut name = None;
-        let mut value = metadata::AnnotationArgument::Other;
-        while !argument.at_end() {
-            let (number, wire) = field(&mut argument, "annotation argument")?;
-            match (number, wire) {
-                (1, 0) => name = Some(argument.varint("annotation argument name")?),
-                (2, 2) => {
-                    let body = argument.length_delimited("annotation argument value")?.0;
-                    value = annotation_argument(body, strings, qnames)?;
-                }
-                (_, wire) => argument.skip(wire, "annotation argument")?,
-            }
-        }
-        let name = semantic_string(
-            strings,
-            name.ok_or_else(|| semantic_error("annotation argument has no name"))?,
-            "annotation argument",
-        )?;
-        arguments.push((name, value));
-    }
+    // The identity pass validates the whole message shape before the typed bind reads it.
+    annotation_identity(body, strings, qnames)?;
+    let annotation = crate::metadata::decode::parse_annotation(body)
+        .ok_or_else(|| semantic_error("annotation is malformed"))?;
+    bind_application(&annotation, strings, qnames)
+}
+
+fn bind_application(
+    annotation: &crate::metadata::decode::TypeAnnotation,
+    strings: &[String],
+    qnames: &[QName],
+) -> Result<metadata::AnnotationApplication, PackageFragmentDecodeError> {
+    let class = annotation
+        .class_id()
+        .ok_or_else(|| semantic_error("annotation has no class identity"))?;
+    let identity =
+        crate::types::type_name(&semantic_qname(strings, qnames, class, "annotation class")?);
+    let arguments = annotation
+        .arguments()
+        .iter()
+        .map(|argument| {
+            let name = semantic_string(
+                strings,
+                argument
+                    .name_id
+                    .ok_or_else(|| semantic_error("annotation argument has no name"))?,
+                "annotation argument",
+            )?;
+            Ok((name, bind_argument(&argument.value, strings, qnames)?))
+        })
+        .collect::<Result<Vec<_>, PackageFragmentDecodeError>>()?;
     Ok(metadata::AnnotationApplication {
         identity,
         arguments,
     })
 }
 
-/// `Annotation.Argument.Value`: `type` (1) STRING = 8 names `string_value` (5), ENUM = 10 names
-/// `class_id` (6) and `enum_value_id` (7), and ARRAY = 12 repeats `array_element` (9).
-/// [`validate_annotation_value`] has already checked the rest of the shape.
-fn annotation_argument(
-    body: &[u8],
+/// `Annotation.Argument.Value`: strings, enum entries and arrays keep their dedicated shapes; every
+/// other kind is the common typed value a source application of it folds to.
+fn bind_argument(
+    value: &crate::metadata::decode::AnnotationArgumentValue,
     strings: &[String],
     qnames: &[QName],
 ) -> Result<metadata::AnnotationArgument, PackageFragmentDecodeError> {
-    let mut cursor = Cursor::new(body, 0);
-    let mut kind = None;
-    let mut string = None;
-    let mut class = None;
-    let mut entry = None;
-    let mut elements = Vec::new();
-    while !cursor.at_end() {
-        let (number, wire) = field(&mut cursor, "annotation value")?;
-        match (number, wire) {
-            (1, 0) => kind = Some(cursor.varint("annotation value kind")?),
-            (5, 0) => {
-                let id = cursor.varint("annotation string value")?;
-                string = Some(semantic_string(strings, id, "annotation string value")?);
+    use crate::types::AnnotationValue;
+    let missing = |what: &str| semantic_error(format!("annotation value has no {what}"));
+    Ok(match value.kind {
+        8 => metadata::AnnotationArgument::String(semantic_string(
+            strings,
+            value.string_id.ok_or_else(|| missing("string"))?,
+            "annotation string value",
+        )?),
+        9 => {
+            let class = semantic_qname(
+                strings,
+                qnames,
+                value.class_id.ok_or_else(|| missing("class"))?,
+                "annotation class value",
+            )?;
+            let mut represented = crate::types::Ty::obj_name(crate::types::type_name(&class));
+            for _ in 0..value.array_dimensions {
+                represented =
+                    crate::types::Ty::obj_args_name(crate::types::wk::array(), &[represented]);
             }
-            (6, 0) => {
-                let id = cursor.varint("annotation class value")?;
-                class = Some(semantic_qname(
-                    strings,
-                    qnames,
-                    id,
-                    "annotation class value",
-                )?);
-            }
-            (7, 0) => {
-                let id = cursor.varint("annotation enum value")?;
-                entry = Some(semantic_string(strings, id, "annotation enum value")?);
-            }
-            (9, 2) => {
-                let element = cursor.length_delimited("annotation array element")?.0;
-                elements.push(annotation_argument(element, strings, qnames)?);
-            }
-            (_, wire) => cursor.skip(wire, "annotation value")?,
+            metadata::AnnotationArgument::Value(AnnotationValue::Class(represented))
         }
-    }
-    Ok(match (kind, string, class, entry) {
-        (Some(8), Some(value), _, _) => metadata::AnnotationArgument::String(value),
-        (Some(8), None, _, _) => {
-            return Err(semantic_error("string annotation value has no value"))
-        }
-        (Some(10), _, Some(class), Some(entry)) => metadata::AnnotationArgument::Enum {
-            class: crate::types::type_name(&class),
-            entry,
+        10 => metadata::AnnotationArgument::Enum {
+            class: crate::types::type_name(&semantic_qname(
+                strings,
+                qnames,
+                value.class_id.ok_or_else(|| missing("enum class"))?,
+                "annotation enum class",
+            )?),
+            entry: semantic_string(
+                strings,
+                value.enum_value_id.ok_or_else(|| missing("enum entry"))?,
+                "annotation enum entry",
+            )?,
         },
-        (Some(10), _, _, _) => {
-            return Err(semantic_error(
-                "enum annotation value has no class or entry",
-            ))
-        }
-        (Some(12), _, _, _) => metadata::AnnotationArgument::Array(elements),
-        _ => metadata::AnnotationArgument::Other,
+        11 => metadata::AnnotationArgument::Annotation(Box::new(bind_application(
+            value
+                .annotation
+                .as_deref()
+                .ok_or_else(|| missing("annotation"))?,
+            strings,
+            qnames,
+        )?)),
+        12 => metadata::AnnotationArgument::Array(
+            value
+                .elements
+                .iter()
+                .map(|element| bind_argument(element, strings, qnames))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+        _ => metadata::AnnotationArgument::Value(
+            crate::metadata::annotation_value::primitive_annotation_value(value).ok_or_else(
+                || {
+                    semantic_error(format!(
+                        "annotation value kind {} with flags {} is not representable",
+                        value.kind, value.flags
+                    ))
+                },
+            )?,
+        ),
     })
 }
 
@@ -567,6 +577,20 @@ impl SemanticTables<'_> {
         let node = parse_type_node(body)
             .ok_or_else(|| semantic_error(format!("invalid semantic type in {context}")))?;
         let edges = self.validate_type_edges(body, type_parameters, depth, context)?;
+        let classifier_count = usize::from(node.class_id.is_some())
+            + usize::from(node.type_alias_id.is_some())
+            + usize::from(node.type_parameter_id.is_some())
+            + usize::from(node.type_parameter_name_id.is_some());
+        if classifier_count != 1 {
+            return Err(semantic_error(format!(
+                "{context} type has {classifier_count} classifier identities"
+            )));
+        }
+        if let Some(id) = node.flexible_type_capabilities_id {
+            if semantic_string(self.strings, id, context)? == "kotlin.DynamicType" {
+                return self.dynamic_type(&node, &edges, context);
+            }
+        }
         let shape = self.function_type_shape(&node, context)?;
         let mut arguments = Vec::with_capacity(node.arguments.len());
         for argument in node.arguments {
@@ -582,15 +606,6 @@ impl SemanticTables<'_> {
                 ParsedTypeArgument::Star => metadata::KotlinType::Star,
             };
             arguments.push(argument);
-        }
-        let classifier_count = usize::from(node.class_id.is_some())
-            + usize::from(node.type_alias_id.is_some())
-            + usize::from(node.type_parameter_id.is_some())
-            + usize::from(node.type_parameter_name_id.is_some());
-        if classifier_count != 1 {
-            return Err(semantic_error(format!(
-                "{context} type has {classifier_count} classifier identities"
-            )));
         }
         let nullable = node.nullable
             || edges
@@ -646,7 +661,37 @@ impl SemanticTables<'_> {
             name,
             id: metadata::KotlinTypeParameterId(id),
             nullable,
+            type_annotations: shape.type_annotations,
         })
+    }
+
+    fn dynamic_type(
+        &self,
+        lower: &ParsedTypeNode<'_>,
+        edges: &DecodedTypeEdges,
+        context: &str,
+    ) -> Result<metadata::KotlinType, PackageFragmentDecodeError> {
+        let lower_name = lower
+            .class_id
+            .map(|id| semantic_qname(self.strings, self.qnames, id, context))
+            .transpose()?;
+        let valid_lower = lower_name.as_deref().map(type_name) == Some(wk::nothing())
+            && !lower.nullable
+            && !lower.definitely_non_null
+            && !lower.suspend
+            && lower.arguments.is_empty()
+            && edges.outer.is_none();
+        let valid_upper = matches!(
+            &edges.flexible_upper,
+            Some(metadata::KotlinType::Class { internal, args, nullable: true, shape })
+                if type_name(internal) == wk::any() && args.is_empty() && !shape.suspend
+        );
+        if !valid_lower || !valid_upper {
+            return Err(semantic_error(format!(
+                "dynamic type in {context} requires kotlin.Nothing and kotlin.Any? bounds"
+            )));
+        }
+        Ok(metadata::KotlinType::Dynamic)
     }
 
     fn function_type_shape(
@@ -658,34 +703,44 @@ impl SemanticTables<'_> {
             suspend: node.suspend,
             ..Default::default()
         };
+        if node.annotations.is_empty() {
+            return Ok(shape);
+        }
+        let mut type_annotations = Vec::new();
+        let extension = crate::types::type_name("kotlin/ExtensionFunctionType");
+        let context_count = crate::types::type_name("kotlin/ContextFunctionTypeParams");
+        let parameter_name = crate::types::type_name("kotlin/ParameterName");
         for annotation in &node.annotations {
             let Some(id) = annotation.class_id() else {
                 continue;
             };
-            match semantic_qname(self.strings, self.qnames, id, context)?.as_str() {
-                "kotlin/ExtensionFunctionType" => shape.receiver = true,
-                "kotlin/ContextFunctionTypeParams" => {
-                    let count = annotation
-                        .int_arguments()
-                        .find_map(|(name, value)| {
-                            (semantic_string(self.strings, name, context).ok().as_deref()
-                                == Some("count"))
-                            .then_some(value)
-                        })
-                        .ok_or_else(|| {
-                            semantic_error(format!(
-                                "a context function type in {context} declares no count"
-                            ))
-                        })?;
-                    shape.context_count = usize::try_from(count).map_err(|_| {
+            let class =
+                crate::types::type_name(&semantic_qname(self.strings, self.qnames, id, context)?);
+            if class == extension {
+                shape.receiver = true;
+            } else if class == context_count {
+                let count = annotation
+                    .int_arguments()
+                    .find_map(|(name, value)| {
+                        (semantic_string(self.strings, name, context).ok().as_deref()
+                            == Some("count"))
+                        .then_some(value)
+                    })
+                    .ok_or_else(|| {
                         semantic_error(format!(
-                            "a context function type in {context} declares {count} parameters"
+                            "a context function type in {context} declares no count"
                         ))
                     })?;
-                }
-                _ => {}
+                shape.context_count = usize::try_from(count).map_err(|_| {
+                    semantic_error(format!(
+                        "a context function type in {context} declares {count} parameters"
+                    ))
+                })?;
+            } else if class != parameter_name {
+                type_annotations.push(class);
             }
         }
+        shape.type_annotations = type_annotations.into_boxed_slice();
         Ok(shape)
     }
 
@@ -722,10 +777,16 @@ impl SemanticTables<'_> {
                     nullable: true,
                     shape,
                 },
-                metadata::KotlinType::Param { name, id, .. } => metadata::KotlinType::Param {
+                metadata::KotlinType::Param {
+                    name,
+                    id,
+                    type_annotations,
+                    ..
+                } => metadata::KotlinType::Param {
                     name,
                     id,
                     nullable: true,
+                    type_annotations,
                 },
                 metadata::KotlinType::InProjection(inner) => {
                     metadata::KotlinType::InProjection(inner)
@@ -733,7 +794,7 @@ impl SemanticTables<'_> {
                 metadata::KotlinType::OutProjection(inner) => {
                     metadata::KotlinType::OutProjection(inner)
                 }
-                metadata::KotlinType::Star => metadata::KotlinType::Star,
+                metadata::KotlinType::Dynamic | metadata::KotlinType::Star => ty,
             })
         } else {
             Ok(ty)
@@ -976,6 +1037,8 @@ struct SemanticValueParameter {
     has_default: bool,
     inline_modifier: crate::types::InlineParameterModifier,
     is_vararg: bool,
+    /// `@EqualityBound`: the type an `equals` proves its argument has when it returns `true`.
+    equality_bound: Option<metadata::KotlinType>,
 }
 
 fn semantic_value_parameter(
@@ -1006,14 +1069,17 @@ fn semantic_value_parameter(
             "vararg element type",
         )?;
     }
-    if parameter.equality_bound_body.is_some() || parameter.equality_bound_id.is_some() {
+    let equality_bound = (parameter.equality_bound_body.is_some()
+        || parameter.equality_bound_id.is_some())
+    .then(|| {
         tables.type_ref(
             parameter.equality_bound_body.as_deref(),
             parameter.equality_bound_id,
             type_parameters,
             "value-parameter equality bound",
-        )?;
-    }
+        )
+    })
+    .transpose()?;
     let declared = crate::metadata::DeclaredValueParameter::of_flags(parameter.flags);
     Ok(SemanticValueParameter {
         ty,
@@ -1021,6 +1087,7 @@ fn semantic_value_parameter(
         has_default: declared.declares_default,
         inline_modifier: declared.inline_modifier,
         is_vararg: parameter.vararg_elem_body.is_some() || parameter.vararg_elem_id.is_some(),
+        equality_bound,
     })
 }
 
@@ -1364,9 +1431,11 @@ fn semantic_function(
             "function contains a value parameter that did not decode completely",
         ));
     }
+    let mut equality_bound = None;
     for value in value_bodies {
         let parameter =
             semantic_value_parameter(value, tables, &type_parameters, "function parameter")?;
+        equality_bound = equality_bound.or(parameter.equality_bound);
         let top_index = top_params.len();
         if parameter.is_vararg {
             vararg = Some(top_index);
@@ -1463,6 +1532,7 @@ fn semantic_function(
         annotation_applications,
         return_value_status: function.return_value_status,
         contract,
+        equality_bound,
     };
     Ok((member, declaration))
 }
@@ -1470,7 +1540,7 @@ fn semantic_function(
 fn semantic_accessor_modifiers(
     flags: Option<u64>,
     property_flags: u64,
-    annotations: Vec<crate::types::TypeName>,
+    annotation_applications: Vec<metadata::AnnotationApplication>,
     context: &str,
 ) -> Result<metadata::KotlinAccessorModifiers, PackageFragmentDecodeError> {
     use crate::metadata::property_flags;
@@ -1481,7 +1551,11 @@ fn semantic_accessor_modifiers(
         is_default: flags & property_flags::ACCESSOR_IS_NOT_DEFAULT == 0,
         is_inline: flags & property_flags::ACCESSOR_IS_INLINE != 0,
         is_external: flags & property_flags::ACCESSOR_IS_EXTERNAL != 0,
-        annotations,
+        annotations: annotation_applications
+            .iter()
+            .map(|annotation| annotation.identity)
+            .collect(),
+        annotation_applications,
     };
     if modifiers.is_default && (modifiers.is_inline || modifiers.is_external) {
         return Err(semantic_error(format!(
@@ -1489,6 +1563,29 @@ fn semantic_accessor_modifiers(
         )));
     }
     Ok(modifiers)
+}
+
+/// The string `parameter` of `annotation`, when the declaration records that annotation.
+fn declaration_version(
+    annotations: &[metadata::AnnotationApplication],
+    annotation: &str,
+    parameter: &str,
+) -> Option<crate::language_version::LanguageVersion> {
+    let identity = crate::types::type_name(annotation);
+    annotations.iter().find_map(|application| {
+        if application.identity != identity {
+            return None;
+        }
+        match application.argument(parameter)? {
+            metadata::AnnotationArgument::String(text) => {
+                crate::language_version::LanguageVersion::from_major_minor_text(text)
+            }
+            metadata::AnnotationArgument::Enum { .. }
+            | metadata::AnnotationArgument::Array(_)
+            | metadata::AnnotationArgument::Value(_)
+            | metadata::AnnotationArgument::Annotation(_) => None,
+        }
+    })
 }
 
 fn semantic_property(
@@ -1505,13 +1602,12 @@ fn semantic_property(
         tables.qnames,
         "property declaration",
     )?;
-    // The property declaration's own annotations: `.kotlin_builtins` writes them to
-    // `BuiltInsProtoBuf.propertyAnnotation` (field 150), the same extension number a function uses,
-    // and a KLIB to `KlibMetadataProtoBuf.propertyAnnotation` (170). The other annotation fields
-    // above are accessor, backing-field and delegate annotations.
+    // Kotlin 2.5 uses the common property annotation field. Built-ins and older KLIBs
+    // use their respective extensions. Accessor, backing-field and delegate annotations
+    // are decoded at their own sites.
     let annotation_applications = annotation_applications(
         body,
-        &[150, 170],
+        &[14, 150, 170],
         tables.strings,
         tables.qnames,
         "property declaration",
@@ -1736,12 +1832,6 @@ fn semantic_property(
             tables.qnames,
             "property accessor",
         )
-        .map(|annotations| {
-            annotations
-                .into_iter()
-                .map(|annotation| annotation.identity)
-                .collect()
-        })
     };
     let getter_modifiers = semantic_accessor_modifiers(
         getter_flags,
@@ -1755,6 +1845,13 @@ fn semantic_property(
         accessor_annotations(&[16, 153, 178])?,
         "property setter",
     )?;
+    let since_kotlin =
+        declaration_version(&annotation_applications, "kotlin/SinceKotlin", "version");
+    let hidden_since = declaration_version(
+        &annotation_applications,
+        "kotlin/DeprecatedSinceKotlin",
+        "hiddenSince",
+    );
     let member = metadata::KotlinMember {
         name: name.clone(),
         receiver: receiver.clone(),
@@ -1808,6 +1905,8 @@ fn semantic_property(
         context_kinds,
         constant,
         annotations,
+        since_kotlin,
+        hidden_since,
         return_value_status: member.return_value_status,
         read_stability: crate::metadata::property_read_stability::declared_read_stability(
             modern_flags,

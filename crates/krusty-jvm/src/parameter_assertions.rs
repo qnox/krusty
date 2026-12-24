@@ -7,16 +7,64 @@
 
 use krusty::fx_hash::HashSet;
 use krusty::ir::{FunId, IrFile, IrLambdaForm, IrParameterProvenance, IrParameterRole};
-use krusty::types::Ty;
+use krusty::types::{Ty, TyKind};
 
 /// kotlinc guards a parameter whose type is non-null and whose JVM type is not primitive, which
-/// includes `Unit` (`kotlin.Unit`) and `Nothing` (`java.lang.Void`).
+/// includes `Unit` (`kotlin.Unit`), `Nothing` (`java.lang.Void`), and type parameters whose
+/// ultimate bound erases to a reference type (including `Unit` and `Nothing`, but not `Int`/`Char`).
 pub(super) fn requires_reference_guard(ty: Ty) -> bool {
-    (ty.is_reference() || ty == Ty::Unit || ty == Ty::Nothing) && !ty.upper_bound_admits_null()
+    if ty.upper_bound_admits_null() {
+        return false;
+    }
+    let mut current = ty;
+    let mut seen = HashSet::default();
+    while let TyKind::TyParam(_, bound) | TyKind::Var(_, bound) = current.kind() {
+        if !seen.insert(current) {
+            return true;
+        }
+        current = bound;
+    }
+    current.is_reference() || current == Ty::Unit || current == Ty::Nothing
+}
+
+/// kotlinc's `generateNonNullAssertions` skips a private function's guards, except that a private
+/// `operator` extension still guards its extension receiver (`<this>`); its value parameters stay
+/// unguarded.
+fn realize_private_operator_receiver(ir: &mut IrFile, function: FunId) {
+    let receivers = ir
+        .function_parameter_identities(function)
+        .map(|identities| {
+            identities
+                .iter()
+                .map(|identity| identity.role == IrParameterRole::ExtensionReceiver)
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    let declared_nullable = ir.declared_parameters(function).nullable.clone();
+    let Some(function) = ir.functions.get_mut(function as usize) else {
+        return;
+    };
+    function.param_checks.resize(function.params.len(), None);
+    for (ordinal, (check, ty)) in function
+        .param_checks
+        .iter_mut()
+        .zip(&function.params)
+        .enumerate()
+    {
+        if receivers.get(ordinal).copied().unwrap_or(false)
+            && !declared_nullable.get(ordinal).copied().unwrap_or(false)
+            && requires_reference_guard(*ty)
+        {
+            *check = Some(krusty::ir::IrParameterCheck::NonNull);
+        }
+    }
 }
 
 fn realize_function(ir: &mut IrFile, function: FunId) {
     if ir.method_visibility(function).is_private() {
+        if ir.operator_fns.contains(&function) {
+            realize_private_operator_receiver(ir, function);
+        }
         return;
     }
     let Some(parameters) = ir
@@ -57,11 +105,10 @@ fn realize_function(ir: &mut IrFile, function: FunId) {
 
 /// kotlinc's `generateNonNullAssertions` skips a private function unless it is the local function
 /// of a lambda literal (`LOCAL_FUNCTION_FOR_LAMBDA`): that one guards its own receiver, the
-/// anonymous context parameters of the function type it is checked against, and its value
-/// parameters, a bare `_` or destructuring pattern included, but not the values it captures or the
-/// ones a compiler plugin adds (Compose's `$composer`). An anonymous function (`fun(…) {}`) lowers
-/// to an ordinary private local function and guards nothing, and a suspend lambda becomes a class
-/// whose resumption arguments are null.
+/// context receivers, context parameters (named or anonymous), and value parameters — a bare `_`
+/// or destructuring pattern included — but not the values it captures or the ones a compiler
+/// plugin adds (Compose's `$composer`). Kotlin 2.5 applies the same contract to lifted anonymous
+/// functions used by invokedynamic. A suspend lambda's class handles its own resumption arguments.
 fn realize_lambda(ir: &mut IrFile, function: FunId) {
     if ir.suspend_funs.contains(&function) {
         return;
@@ -73,14 +120,15 @@ fn realize_lambda(ir: &mut IrFile, function: FunId) {
         .iter()
         .map(|identity| match identity.role {
             IrParameterRole::ExtensionReceiver
+            | IrParameterRole::ContextReceiver { .. }
             | IrParameterRole::AnonymousContextParameter { .. }
             | IrParameterRole::UnusedValue
             | IrParameterRole::DestructuredValue => true,
             // The role decides the guard; the source name is only the message it quotes.
-            IrParameterRole::Value => {
+            IrParameterRole::Value | IrParameterRole::ContextValue => {
                 assert!(
                     identity.source_name.is_some(),
-                    "a lambda's value parameter carries its source identity"
+                    "a lambda's declared value or context parameter carries its source identity"
                 );
                 identity.provenance == IrParameterProvenance::SourceDeclared
             }
@@ -102,11 +150,27 @@ fn realize_lambda(ir: &mut IrFile, function: FunId) {
 }
 
 pub(super) fn realize(ir: &mut IrFile) {
+    let guards_anonymous_indy = !ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::JvmAnonymousIndyFunctionSkipsParameterChecks);
+    let class_invokes = if guards_anonymous_indy {
+        ir.classes
+            .iter()
+            .filter_map(|class| class.lambda.as_ref().map(|lambda| lambda.invoke))
+            .collect::<HashSet<_>>()
+    } else {
+        HashSet::default()
+    };
     let mut lambdas = ir
         .lambda_origins
         .iter()
-        .filter(|(_, origin)| origin.form == IrLambdaForm::Literal)
-        .map(|(function, _)| *function)
+        .filter_map(|(&function, origin)| {
+            (origin.form == IrLambdaForm::Literal
+                || guards_anonymous_indy
+                    && !class_invokes.contains(&function)
+                    && !ir.inline_only_fns.contains(&function))
+            .then_some(function)
+        })
         .collect::<Vec<_>>();
     lambdas.sort_unstable();
     for function in lambdas {
@@ -117,6 +181,12 @@ pub(super) fn realize(ir: &mut IrFile) {
         .values()
         .copied()
         .collect::<HashSet<_>>();
+    functions.extend(
+        ir.operator_fns
+            .iter()
+            .copied()
+            .filter(|function| ir.lifted_functions.contains_key(function)),
+    );
     // Property accessors are source declarations materialized after ordinary callable lowering.
     // Consume their exact common-IR identity edges rather than recovering accessor shape from a
     // JVM method name. This also covers context and extension-receiver parameters.
@@ -255,6 +325,127 @@ pub(super) fn strip(ir: &mut IrFile) {
         }
         for constructor in &mut class.secondary_ctors {
             constructor.param_checks.clear();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{realize, requires_reference_guard};
+    use krusty::ir::{
+        FnParamInfo, IrCapturedDeclaration, IrCapturingCallable, IrExpr, IrFile, IrFunction,
+        IrLambdaForm, IrLambdaOrigin, IrParameterCheck, IrParameterIdentity, IrValueCapture,
+    };
+    use krusty::kotlin_version::{KotlinVersion, ReferenceProfile};
+    use krusty::types::Ty;
+
+    fn add_lambda(
+        ir: &mut IrFile,
+        form: IrLambdaForm,
+        params: Vec<Ty>,
+        identities: Vec<IrParameterIdentity>,
+    ) -> u32 {
+        let body = ir.add_expr(IrExpr::UnitInstance);
+        let fid = ir.add_fun(IrFunction {
+            name: "box$lambda$0".to_string(),
+            params,
+            ret: Ty::Unit,
+            body: Some(body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        ir.facts_mut(fid).params = Some(FnParamInfo::identities(identities));
+        ir.lambda_origins.insert(
+            fid,
+            IrLambdaOrigin {
+                identity: 0,
+                lexical_owner: None,
+                enclosing_name: "box".to_string(),
+                binding_name: None,
+                ordinal: 0,
+                implementation_name: "box".to_string(),
+                implementation_ordinal: 0,
+                receiver_parameter: None,
+                label: None,
+                form,
+                explicit_suspend: false,
+                restricted_receiver: false,
+                class_provenance: None,
+            },
+        );
+        fid
+    }
+
+    #[test]
+    fn type_parameter_guards_non_null_reference_and_unit_bounds_but_not_primitives() {
+        assert!(requires_reference_guard(Ty::ty_param("R", Ty::Unit)));
+        assert!(requires_reference_guard(Ty::ty_param("R", Ty::Nothing)));
+        assert!(requires_reference_guard(Ty::ty_param(
+            "R",
+            Ty::obj("kotlin/Any")
+        )));
+        assert!(!requires_reference_guard(Ty::ty_param("T", Ty::Char)));
+        assert!(!requires_reference_guard(Ty::ty_param("T", Ty::Int)));
+        assert!(!requires_reference_guard(Ty::ty_param(
+            "R",
+            Ty::nullable(Ty::obj("kotlin/Any"))
+        )));
+    }
+
+    #[test]
+    fn lambda_and_anonymous_function_guard_context_parameters_and_receivers() {
+        let params = vec![
+            Ty::String,
+            Ty::String,
+            Ty::nullable(Ty::String),
+            Ty::Int,
+            Ty::String,
+            Ty::String,
+        ];
+        let identities = vec![
+            IrParameterIdentity::captured_value(
+                Some("cap".to_string()),
+                0,
+                IrValueCapture {
+                    declaration: IrCapturedDeclaration::Variable,
+                    capturer: IrCapturingCallable::AnonymousFunction,
+                    crossinline_parameter: None,
+                },
+            ),
+            IrParameterIdentity::context_value("x"),
+            IrParameterIdentity::context_value("opt"),
+            IrParameterIdentity::context_value("n"),
+            IrParameterIdentity::context_receiver(0),
+            IrParameterIdentity::source("v"),
+        ];
+
+        for (version, form, expect_guards) in [
+            (KotlinVersion::V2_5_0, IrLambdaForm::AnonymousFunction, true),
+            (
+                KotlinVersion::V2_4_21,
+                IrLambdaForm::AnonymousFunction,
+                false,
+            ),
+            (KotlinVersion::V2_4_21, IrLambdaForm::Literal, true),
+        ] {
+            let mut ir = IrFile::default();
+            ir.reference = ReferenceProfile::of_release(version);
+            let fid = add_lambda(&mut ir, form, params.clone(), identities.clone());
+            realize(&mut ir);
+            let expected = if expect_guards {
+                vec![
+                    None,
+                    Some(IrParameterCheck::NonNull),
+                    None,
+                    None,
+                    Some(IrParameterCheck::NonNull),
+                    Some(IrParameterCheck::NonNull),
+                ]
+            } else {
+                vec![]
+            };
+            assert_eq!(ir.functions[fid as usize].param_checks, expected);
         }
     }
 }

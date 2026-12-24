@@ -372,6 +372,7 @@ pub(super) fn discover_anonymous_object_captures_at(
     syms: &mut SymbolTable,
     selected_declarations: Option<&crate::fx_hash::HashSet<Span>>,
     selected_body_declarations: Option<&crate::fx_hash::HashSet<Span>>,
+    fragment: SourceFragmentMode,
 ) -> HashMap<DeclId, Vec<AnonymousObjectCapture>> {
     let declarations = file
         .anonymous_object_classes
@@ -409,7 +410,7 @@ pub(super) fn discover_anonymous_object_captures_at(
         file_index,
         source_files: None,
         syms,
-        resolved_index: None,
+        declarations: CheckerDeclarationIndex::None,
         diags: &mut scratch,
         captures: CaptureDiscovery::Scratch,
         selected_declarations,
@@ -417,7 +418,9 @@ pub(super) fn discover_anonymous_object_captures_at(
         active_declarations: None,
         selected_stable_roots: None,
         selected_stable_bodies: None,
-        fragment: SourceFragmentMode::Complete,
+        selected_stable_default_containers: None,
+        metadata_classifiers: &[],
+        fragment,
         streamed_cache: None,
     });
     let mut discovered = info.anonymous_object_captures_by_class;
@@ -430,4 +433,92 @@ pub(super) fn discover_anonymous_object_captures_at(
         install_anonymous_object_captures(symbols, file_index, discovered.clone());
     }
     discovered
+}
+
+impl<'a> Checker<'a> {
+    /// Enter a child block scope seeded with captured type parameters, outermost-first enclosing
+    /// owner type parameters, and lexical class context for an inline-owned or unselected
+    /// body-local classifier.
+    pub(super) fn enter_inline_local_classifier_scope<'s>(
+        &mut self,
+        root_scope: &'s CheckerScope<'s>,
+        declaration: DeclId,
+        index: &crate::fir::ResolvedModuleIndex,
+        enclosing_owners: &[crate::fir::DeclarationId],
+    ) -> CheckerScope<'s> {
+        let direct_scope = root_scope.child(ScopeKind::Block);
+        let mut parameters = TParams::default();
+        let mut names = Vec::new();
+        let mut reified = crate::fx_hash::HashSet::default();
+        if let Some(captured) = self.active_classifier_captured_type_parameters(declaration) {
+            for (source, semantic, bound) in captured {
+                parameters.insert_binding(&source, Ty::ty_param(&semantic, bound), Vec::new());
+                if !names.contains(&source) {
+                    names.push(source);
+                }
+            }
+        }
+        for &owner in enclosing_owners {
+            for ordinal in 0u32.. {
+                let Some(parameter) = index.type_parameter(owner, ordinal) else {
+                    break;
+                };
+                let Some(header) = index.type_parameter_header(parameter) else {
+                    break;
+                };
+                let Some(source_name) = index.type_parameter_name(parameter) else {
+                    break;
+                };
+                let Some(semantic_name) = index.type_parameter_semantic_name(parameter) else {
+                    break;
+                };
+                let bound = header
+                    .bounds
+                    .first()
+                    .map(|bound| bound.ty.get())
+                    .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
+                let extra_bounds = header
+                    .bounds
+                    .iter()
+                    .skip(1)
+                    .map(|bound| bound.ty.get())
+                    .collect();
+                parameters.insert_binding(
+                    source_name,
+                    Ty::ty_param(semantic_name, bound),
+                    extra_bounds,
+                );
+                names.retain(|name| name != source_name);
+                names.push(source_name.to_string());
+                if header.flags.is_reified() {
+                    reified.insert(source_name.to_string());
+                }
+            }
+        }
+        direct_scope.declare_tparams(&names, &parameters, |name| reified.contains(name));
+        self.set_anonymous_lexical_class_context(declaration);
+        // `enclosing_owners` runs outermost-first; install classifier context innermost-first so
+        // static lookup matches lexical nesting.
+        for &owner in enclosing_owners.iter().rev() {
+            let Some(header) = index.declaration_header(owner) else {
+                continue;
+            };
+            if header.kind != crate::fir::DeclarationKind::Classifier {
+                continue;
+            }
+            if let Some(classifier_header) = index.classifier_header(owner) {
+                let classifier = classifier_header.classifier;
+                if !self.lexical_class_context.contains(&classifier) {
+                    self.lexical_class_context.push(classifier);
+                }
+                if header
+                    .flags
+                    .has(crate::fir::DeclarationFlags::ANONYMOUS_OBJECT)
+                {
+                    self.exact_anonymous_class_roots.insert(classifier);
+                }
+            }
+        }
+        direct_scope
+    }
 }

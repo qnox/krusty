@@ -10,7 +10,7 @@ use crate::source::SourceInput;
 use crate::types::Ty;
 
 fn initialized_jvm_libraries(
-    classpath: std::rc::Rc<crate::jvm::classpath::Classpath>,
+    classpath: std::sync::Arc<crate::jvm::classpath::Classpath>,
 ) -> crate::jvm::jvm_libraries::JvmLibraries {
     crate::jvm::jvm_libraries::JvmLibraries::new(classpath).expect("JVM provider initialization")
 }
@@ -32,6 +32,8 @@ struct FileAnnotationRecordingBackend;
 struct MemberAnnotationRecordingBackend;
 
 struct BodylessClassAnnotationRecordingBackend;
+
+struct InlineLocalAnnotationRecordingBackend;
 
 struct EnumEntryCallRecordingBackend;
 
@@ -199,6 +201,112 @@ impl Backend for BodylessClassAnnotationRecordingBackend {
     }
 }
 
+#[derive(Default)]
+struct InlineLocalAnnotationSummary {
+    tagged_ser_functions: usize,
+    tagged_param_functions: usize,
+    tagged_prop_classes: usize,
+    member_tagged_functions: usize,
+    val_getter_tagged_functions: usize,
+}
+
+impl Backend for InlineLocalAnnotationRecordingBackend {
+    type State = InlineLocalAnnotationSummary;
+
+    fn compilation_target(&self) -> crate::compilation_target::CompilationTarget {
+        CompilationTarget::Jvm
+    }
+
+    fn same_module_inlining(&self) -> crate::ir::SameModuleInlining {
+        crate::ir::SameModuleInlining::CompiledBodies
+    }
+
+    fn lower_ir_file(
+        &self,
+        file: crate::backend::CheckedIrFile<'_>,
+        state: &mut Self::State,
+        _diags: &mut DiagSink,
+    ) -> Vec<Artifact> {
+        for (function_id, annotations) in &file.ir.function_annotations {
+            let name = file
+                .ir
+                .functions
+                .get(*function_id as usize)
+                .map(|function| function.name.as_str());
+            if matches!(name, Some("ser" | "value")) {
+                for application in annotations.applications() {
+                    if application.internal.matches("Tag") {
+                        if let Some(crate::ir::AnnoValue::Const(crate::ir::IrConst::String(tag))) =
+                            application.values.first().map(|(_, value)| value)
+                        {
+                            if tag.as_str() == Some("ser-method") {
+                                state.tagged_ser_functions += 1;
+                            } else if tag.as_str() == Some("val-getter") {
+                                state.val_getter_tagged_functions += 1;
+                            } else if tag.as_str() == Some("standalone-member") {
+                                state.member_tagged_functions += 1;
+                            }
+                        }
+                    } else if application.internal.matches("Host$MemberTag") {
+                        if let Some(crate::ir::AnnoValue::Const(crate::ir::IrConst::String(
+                            label,
+                        ))) = application.values.first().map(|(_, value)| value)
+                        {
+                            if label.as_str() == Some("host") {
+                                state.member_tagged_functions += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for function in 0..file.ir.functions.len() {
+            let function_id = crate::ir::FunId::try_from(function).expect("a function id fits u32");
+            if file.ir.functions[function].name == "ser"
+                && file
+                    .ir
+                    .declared_parameters(function_id)
+                    .annotations
+                    .iter()
+                    .any(|annotations| {
+                        annotations
+                            .applications()
+                            .any(|application| application.internal.matches("ParamTag"))
+                    })
+            {
+                state.tagged_param_functions += 1;
+            }
+        }
+        for class in &file.ir.classes {
+            if class.property_annotations.iter().any(|property| {
+                property.property == "label"
+                    && property
+                        .annotations
+                        .applications()
+                        .any(|application| application.internal.matches("PropTag"))
+            }) {
+                state.tagged_prop_classes += 1;
+            }
+        }
+        Vec::new()
+    }
+
+    fn finalize(&self, state: Self::State, _module_name: &str) -> Vec<Artifact> {
+        vec![(
+            "inline-local-annotations.out".to_string(),
+            format!(
+                "{},{},{},{},{}",
+                state.tagged_ser_functions,
+                state.tagged_param_functions,
+                state.tagged_prop_classes,
+                state.member_tagged_functions,
+                state.val_getter_tagged_functions
+            )
+            .into_bytes(),
+        )]
+    }
+}
+
 impl Backend for EnumEntryCallRecordingBackend {
     type State = usize;
 
@@ -269,7 +377,6 @@ fn a_backend_refuses_a_source_set_analyzed_for_another_target() {
         analysis,
         &["V".to_string()],
         &RecordingBackend,
-        "module",
         &mut diagnostics,
     );
 
@@ -396,7 +503,7 @@ fn production_frontend_selects_applied_concrete_super_property_over_abstract_bui
     if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = analyze_source_set_in(
         &inputs,
@@ -717,13 +824,7 @@ fn production_stream_keeps_explicit_backing_field_storage_distinct() {
         &mut diagnostics,
     );
 
-    let outputs = emit_analyzed(
-        analysis,
-        &stems,
-        &RecordingBackend,
-        "main",
-        &mut diagnostics,
-    );
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
     assert!(!outputs.is_empty());
@@ -828,13 +929,7 @@ fn production_emission_requires_and_consumes_finalized_pass_one() {
         &mut diagnostics,
     );
 
-    let outputs = emit_analyzed(
-        analysis,
-        &stems,
-        &RecordingBackend,
-        "main",
-        &mut diagnostics,
-    );
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
     assert_eq!(outputs[0].0, "Main.out");
@@ -862,7 +957,6 @@ fn production_stream_checks_file_annotations_before_common_lowering() {
         analysis,
         &stems,
         &FileAnnotationRecordingBackend,
-        "main",
         &mut diagnostics,
     );
 
@@ -897,7 +991,6 @@ fn production_stream_attaches_checked_member_and_parameter_annotations_by_stable
         analysis,
         &stems,
         &MemberAnnotationRecordingBackend,
-        "main",
         &mut diagnostics,
     );
 
@@ -928,7 +1021,6 @@ fn production_stream_checks_metadata_for_a_classifier_without_a_body() {
         analysis,
         &stems,
         &BodylessClassAnnotationRecordingBackend,
-        "main",
         &mut diagnostics,
     );
 
@@ -965,7 +1057,7 @@ fn production_stream_materializes_enum_entry_private_member_calls() {
     if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -979,7 +1071,6 @@ fn production_stream_materializes_enum_entry_private_member_calls() {
         analysis,
         &stems,
         &EnumEntryCallRecordingBackend,
-        "main",
         &mut diagnostics,
     );
 
@@ -1023,7 +1114,7 @@ fn production_stream_lowers_anonymous_member_capture_of_extension_receiver() {
     if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -1033,13 +1124,7 @@ fn production_stream_lowers_anonymous_member_capture_of_extension_receiver() {
         &mut diagnostics,
     );
 
-    let outputs = emit_analyzed(
-        analysis,
-        &stems,
-        &RecordingBackend,
-        "main",
-        &mut diagnostics,
-    );
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
     assert!(!outputs.is_empty());
@@ -1064,7 +1149,7 @@ fn production_stream_lowers_nested_local_extension_receiver_captures() {
     if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -1074,13 +1159,7 @@ fn production_stream_lowers_nested_local_extension_receiver_captures() {
         &mut diagnostics,
     );
 
-    let outputs = emit_analyzed(
-        analysis,
-        &stems,
-        &RecordingBackend,
-        "main",
-        &mut diagnostics,
-    );
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
     assert!(!outputs.is_empty());
@@ -1129,7 +1208,7 @@ fn production_stream_lowers_structural_receiver_captures_through_class_storage()
     if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -1139,13 +1218,7 @@ fn production_stream_lowers_structural_receiver_captures_through_class_storage()
         &mut diagnostics,
     );
 
-    let outputs = emit_analyzed(
-        analysis,
-        &stems,
-        &RecordingBackend,
-        "main",
-        &mut diagnostics,
-    );
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
     assert!(!outputs.is_empty());
@@ -1169,7 +1242,7 @@ fn production_stream_lowers_extension_property_receiver_in_context_function() {
     if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
@@ -1179,13 +1252,7 @@ fn production_stream_lowers_extension_property_receiver_in_context_function() {
         &mut diagnostics,
     );
 
-    let outputs = emit_analyzed(
-        analysis,
-        &stems,
-        &RecordingBackend,
-        "main",
-        &mut diagnostics,
-    );
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
     assert!(!outputs.is_empty());
@@ -1203,13 +1270,7 @@ fn production_emission_never_lowers_without_finalized_signatures() {
         &mut diagnostics,
     );
 
-    let outputs = emit_analyzed(
-        analysis,
-        &stems,
-        &RecordingBackend,
-        "main",
-        &mut diagnostics,
-    );
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diagnostics);
 
     assert!(outputs.is_empty());
     assert_eq!(
@@ -1252,12 +1313,112 @@ fn production_stream_preserves_cross_file_calls_by_stable_module_identity() {
         analysis,
         &stems,
         &ModuleCallRecordingBackend,
-        "main",
         &mut diagnostics,
     );
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
     assert_eq!(outputs, [("module-calls.out".to_string(), b"1".to_vec())]);
+}
+
+/// Lowers each file against a state of its own and records what that state held on arrival.
+struct IndependentFilesBackend;
+
+impl Backend for IndependentFilesBackend {
+    type State = Vec<String>;
+
+    fn compilation_target(&self) -> crate::compilation_target::CompilationTarget {
+        CompilationTarget::Jvm
+    }
+
+    fn lower_ir_file(
+        &self,
+        file: crate::backend::CheckedIrFile<'_>,
+        state: &mut Self::State,
+        _diags: &mut DiagSink,
+    ) -> Vec<Artifact> {
+        let stem = &file.stems[file.source.raw() as usize];
+        let seen = state.join(",");
+        state.push(stem.clone());
+        vec![(format!("{stem}.seen"), seen.into_bytes())]
+    }
+
+    fn file_state(&self, _module: &Self::State) -> Option<Self::State> {
+        Some(Vec::new())
+    }
+
+    fn join_file_state(&self, module: &mut Self::State, file: Self::State) {
+        module.extend(file);
+    }
+
+    fn finalize(&self, state: Self::State, _module_name: &str) -> Vec<Artifact> {
+        vec![("module.out".to_string(), state.join(",").into_bytes())]
+    }
+}
+
+#[test]
+fn an_independent_file_lowers_against_its_own_state_joined_in_source_order() {
+    let inputs = [
+        SourceInput::kotlin("fun answer(): Int = helper()").with_file_stem("Caller"),
+        SourceInput::kotlin("fun helper(): Int = 42").with_file_stem("Helper"),
+    ];
+    let stems = ["Caller".to_string(), "Helper".to_string()];
+    let mut diagnostics = DiagSink::new();
+    let analysis = analyze_source_set_in(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &Session::default(),
+        &mut diagnostics,
+    );
+
+    let outputs = emit_analyzed(analysis, &stems, &IndependentFilesBackend, &mut diagnostics);
+
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+    assert_eq!(
+        outputs,
+        [
+            ("Caller.seen".to_string(), Vec::new()),
+            ("Helper.seen".to_string(), Vec::new()),
+            ("module.out".to_string(), b"Caller,Helper".to_vec()),
+        ]
+    );
+}
+
+#[test]
+fn checked_defaults_divide_among_the_sources_that_declare_them() {
+    let inputs = [
+        SourceInput::kotlin("fun first(a: Int = 1, b: Int = 2): Int = a + b")
+            .with_file_stem("First"),
+        SourceInput::kotlin("fun plain(): Int = first()").with_file_stem("Plain"),
+        SourceInput::kotlin("fun third(c: Int = 3): Int = c").with_file_stem("Third"),
+    ];
+    let mut diagnostics = DiagSink::new();
+    let analysis = analyze_source_set_in(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &Session::default(),
+        &mut diagnostics,
+    );
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+    let (index, _, defaults, _) = analysis.streamed.unwrap().module.into_parts();
+    let total = defaults.len();
+
+    let parts = defaults.split_by_source(&index, inputs.len());
+
+    let sizes = parts
+        .iter()
+        .map(crate::fir::DefaultArgumentStore::len)
+        .collect::<Vec<_>>();
+    assert_eq!(sizes.iter().sum::<usize>(), total);
+    assert!(sizes[0] > 0 && sizes[2] > 0, "{sizes:?}");
+    assert_eq!(sizes[1], 0);
+    for (source, part) in parts.iter().enumerate() {
+        let source = crate::fir::SourceFileId::from_raw(source as u32);
+        assert_eq!(
+            part.retained_bodies_for_source(&index, source).count(),
+            part.len(),
+            "a part holds only the defaults of its own source"
+        );
+    }
 }
 
 #[test]
@@ -1297,7 +1458,7 @@ fn compiler_orchestrates_frontend_then_backend() {
         &Session::default(),
         &mut diags,
     );
-    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, "main", &mut diags);
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diags);
 
     assert!(!diags.has_errors(), "{:?}", diags.diags);
     assert_eq!(outputs.len(), 2);
@@ -1316,7 +1477,7 @@ fn compiler_does_not_lower_after_frontend_error() {
         &Session::default(),
         &mut diags,
     );
-    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, "main", &mut diags);
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diags);
 
     assert_eq!(
         emitted_diagnostics(&diags),
@@ -1341,7 +1502,7 @@ fn oversized_conflicting_overload_signature_still_blocks_lowering() {
         &Session::default(),
         &mut diags,
     );
-    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, "main", &mut diags);
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diags);
 
     assert_eq!(
         emitted_diagnostics(&diags),
@@ -1363,7 +1524,7 @@ fn same_file_private_and_public_signature_conflict_blocks_lowering() {
         &Session::default(),
         &mut diags,
     );
-    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, "main", &mut diags);
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diags);
 
     assert_eq!(
         emitted_diagnostics(&diags),
@@ -1395,7 +1556,7 @@ fn cross_file_private_context_function_cannot_reach_lowering() {
         &Session::default(),
         &mut diags,
     );
-    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, "main", &mut diags);
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diags);
 
     assert_eq!(
         emitted_diagnostics(&diags),
@@ -1416,7 +1577,7 @@ fn compiler_lowers_a_kotlin_script_as_its_class() {
         &Session::default(),
         &mut diags,
     );
-    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, "main", &mut diags);
+    let outputs = emit_analyzed(analysis, &stems, &RecordingBackend, &mut diags);
 
     assert_eq!(emitted_diagnostics(&diags), []);
     assert_eq!(
@@ -1438,7 +1599,7 @@ fn streamed_emission_rejects_misaligned_source_metadata() {
         &Session::default(),
         &mut diags,
     );
-    let outputs = emit_analyzed(analysis, &[], &RecordingBackend, "main", &mut diags);
+    let outputs = emit_analyzed(analysis, &[], &RecordingBackend, &mut diags);
 
     assert!(outputs.is_empty());
     assert_eq!(
@@ -1447,5 +1608,186 @@ fn streamed_emission_rejects_misaligned_source_metadata() {
             0,
             "internal error: source files, stems, and checked types have different lengths"
         )]
+    );
+}
+
+#[test]
+fn production_stream_attaches_annotations_on_inline_local_classifiers_and_specialized_copies() {
+    let inputs = [SourceInput::kotlin(
+        r#"@Retention(AnnotationRetention.RUNTIME)
+               annotation class Tag(val name: String)
+               @Retention(AnnotationRetention.RUNTIME)
+               annotation class PropTag(val name: String)
+               @Retention(AnnotationRetention.RUNTIME)
+               annotation class ParamTag(val name: String)
+               interface S<E> {
+                   fun ser(value: E): String
+               }
+               fun callBefore(): String {
+                   val base = object : S<String> {
+                       override fun ser(value: String): String = value
+                   }
+                   return base.bind { "before" }.ser("x")
+               }
+               inline fun <E> S<E>.bind(crossinline getter: () -> E): S<E> {
+                   return object : S<E> {
+                       @PropTag("tag")
+                       val label: String = "B"
+
+                       @Tag("ser-method")
+                       @Suppress("UNCHECKED_CAST")
+                       override fun ser(@ParamTag("p") value: E): String = label + this@bind.ser(getter())
+                   }
+               }
+               class Host {
+                   annotation class MemberTag(val label: String)
+                   companion object {
+                       const val LABEL = "host"
+                   }
+                   fun other(): Int = 1
+                   inline fun <E> bindMember(crossinline getter: () -> E): S<E> {
+                       return object : S<E> {
+                           @MemberTag(LABEL)
+                           @Suppress("UNCHECKED_CAST")
+                           override fun ser(value: E): String = getter().toString()
+                       }
+                   }
+               }
+               class HostNoOther {
+                   inline fun <E> bindStandalone(crossinline getter: () -> E): S<E> {
+                       return object : S<E> {
+                           @Tag("standalone-member")
+                           @Suppress("UNCHECKED_CAST")
+                           override fun ser(value: E): String = getter().toString()
+                       }
+                   }
+               }
+               inline val S<String>.wrapped: S<String>
+                   get() = object : S<String> {
+                       @Tag("val-getter")
+                       @Suppress("UNCHECKED_CAST")
+                       override fun ser(value: String): String = this@wrapped.ser(value)
+                   }"#,
+    )
+    .with_file_stem("InlineLocalClassifierAnnotations")];
+    let stems = ["InlineLocalClassifierAnnotations".to_string()];
+    let mut paths = Vec::new();
+    if let Some(stdlib) = crate::jvm::kotlin_stdlib_jar() {
+        paths.push(stdlib);
+    }
+    if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
+        paths.push(jdk);
+    }
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
+    let mut diagnostics = DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_in_and_prepare(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(initialized_jvm_libraries(classpath))),
+        &Session::default(),
+        |files, symbols| crate::jvm::prepare_module_symbols(files, &stems, symbols),
+        &mut diagnostics,
+    );
+
+    let outputs = emit_analyzed(
+        analysis,
+        &stems,
+        &InlineLocalAnnotationRecordingBackend,
+        &mut diagnostics,
+    );
+
+    assert_eq!(emitted_diagnostics(&diagnostics), []);
+    let summary = std::str::from_utf8(&outputs[0].1).expect("utf-8 summary");
+    let counts = summary
+        .split(',')
+        .map(|part| part.parse::<usize>().expect("integer count"))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        counts,
+        vec![1, 1, 1, 2, 1],
+        "expected ser/param/prop, Host$MemberTag+local-method, and val-getter annotations: {summary}"
+    );
+}
+
+#[test]
+fn attach_specialized_copy_annotations_shifts_ctor_param_annotations_by_prefix_difference() {
+    use crate::ir::{
+        AnnoRetention, DeclarationAnnotations, IrClass, IrFile, IrInlineCallee,
+        IrSpecializedAnonymousClass,
+    };
+
+    let param_tag = crate::types::ResolvedAnnotation {
+        annotation: "ParamTag".into(),
+        arguments: Vec::new(),
+        facts: crate::types::AnnotationSemanticFacts::default(),
+        written: None,
+    };
+    let tagged = DeclarationAnnotations::from_resolved(std::iter::once((
+        &param_tag,
+        AnnoRetention::Runtime,
+    )));
+
+    let mut ir = IrFile::default();
+    let mut source = IrClass::synthetic("pkg/Inline$anon".into());
+    source.is_anonymous_object = true;
+    source.constructor_prefix_count = 1;
+    source.ctor_param_annotations = vec![
+        DeclarationAnnotations::default(),
+        tagged.clone(),
+        DeclarationAnnotations::default(),
+    ];
+    let source_id = ir.add_class(source);
+
+    let mut expanded_copy = IrClass::synthetic("pkg/Caller$copyExpanded".into());
+    expanded_copy.is_anonymous_object = true;
+    expanded_copy.constructor_prefix_count = 3;
+    let expanded_id = ir.add_class(expanded_copy);
+
+    let mut shrunk_copy = IrClass::synthetic("pkg/Caller$copyShrunk".into());
+    shrunk_copy.is_anonymous_object = true;
+    shrunk_copy.constructor_prefix_count = 0;
+    let shrunk_id = ir.add_class(shrunk_copy);
+
+    let record = |source: u32| IrSpecializedAnonymousClass {
+        source,
+        order: 0,
+        caller_declaration: crate::fir::DeclarationId::from_raw(1),
+        caller: None,
+        caller_is_default: false,
+        caller_source_name: "caller".into(),
+        inline_callee: IrInlineCallee::Module(crate::fir::CallableId::from_raw(0)),
+        inline_callee_source_name: "callee".into(),
+        inline_callee_default_entry: false,
+        crossinline_operands: Vec::new(),
+        parent: None,
+        method_clones: Default::default(),
+        bindings: Default::default(),
+        reified_bindings: Default::default(),
+        field_count: 0,
+        property_count: 0,
+        omitted_capture_fields: 0,
+        constructor_parameters: Vec::new(),
+        caller_property_uses: Vec::new(),
+        pending_property_roots: Vec::new(),
+    };
+    ir.specialized_anonymous_classes
+        .insert(expanded_id, record(source_id));
+    ir.specialized_anonymous_classes
+        .insert(shrunk_id, record(expanded_id));
+
+    super::metadata_handoff::attach_specialized_copy_annotations(&mut ir);
+
+    assert_eq!(
+        ir.classes[expanded_id as usize].ctor_param_annotations,
+        vec![
+            DeclarationAnnotations::default(),
+            DeclarationAnnotations::default(),
+            DeclarationAnnotations::default(),
+            tagged.clone(),
+            DeclarationAnnotations::default(),
+        ]
+    );
+    assert_eq!(
+        ir.classes[shrunk_id as usize].ctor_param_annotations,
+        vec![tagged, DeclarationAnnotations::default()]
     );
 }

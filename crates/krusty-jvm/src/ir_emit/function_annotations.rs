@@ -65,7 +65,7 @@ pub(super) fn emit_constructor_declared(
     annotations: &krusty::ir::DeclarationAnnotations,
     descriptor: &str,
 ) {
-    if !annotations.retains_none() {
+    if !annotations.retains_none() || annotations.thrown_classes().next().is_some() {
         emit_declared(cw, annotations, "<init>", descriptor);
     }
 }

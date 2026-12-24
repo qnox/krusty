@@ -16,7 +16,8 @@ fi
 ver="$1"
 cache="$2"
 case "$(uname -s)-$(uname -m)" in
-  Linux-x86_64) host=linux-x86_64 ;;
+  # No riscv64 distribution exists; the common stdlib KLIB is host independent.
+  Linux-x86_64|Linux-riscv64) host=linux-x86_64 ;;
   Linux-aarch64|Linux-arm64) host=linux-aarch64 ;;
   Darwin-x86_64) host=macos-x86_64 ;;
   Darwin-arm64|Darwin-aarch64) host=macos-aarch64 ;;

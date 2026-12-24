@@ -35,8 +35,8 @@ fn both_compilers_reject_unstable_path(main: &str, line: usize, reference_messag
         [common::CompilerError {
             file: "Main.kt".to_string(),
             line,
-            column: 31,
-            message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'.".to_string(),
+            column: 20,
+            message: reference_message.to_string(),
         }]
     );
     assert_eq!(

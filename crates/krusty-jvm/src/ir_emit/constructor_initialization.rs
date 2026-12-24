@@ -63,6 +63,23 @@ fn partition_interface_delegation(
     }
 }
 
+/// The initializer statements a named object runs in `<clinit>`. Its interface-delegation stores
+/// run in the constructor instead, because the delegate is a per-instance field.
+pub(super) fn object_static_initializers(
+    ir: &IrFile,
+    class: krusty::ir::ClassId,
+    init_body: krusty::ir::ExprId,
+) -> Vec<krusty::ir::ExprId> {
+    let fields = interface_delegation_storage(ir, class);
+    if fields.is_empty() {
+        return vec![init_body];
+    }
+    let mut delegation = Vec::new();
+    let mut rest = Vec::new();
+    partition_interface_delegation(ir, class, &fields, init_body, &mut delegation, &mut rest);
+    rest
+}
+
 impl Emitter<'_> {
     /// Store the constructor fields marked pre-super: an inner class's enclosing instance and a
     /// local class's captured values, which a superclass argument may read. Keeping this as
@@ -73,19 +90,53 @@ impl Emitter<'_> {
     /// position emission actually reached: reconstructing it later from constructor parameters,
     /// constant-pool widths, or assertion policy makes a semantic description masquerade as
     /// bytecode layout and can point inside an opcode.
+    /// Store the constructor fields marked pre-super (`this$0` for inner classes, captured
+    /// values for local classes) and emit the `super(…)` delegation, returning `(debug_start,
+    /// ctor_lines)`. Keeping prologue emission together preserves exact bytecode offsets without
+    /// growing `ir_emit`.
+    pub(super) fn ctor_prologue(
+        &mut self,
+        class: &krusty::ir::IrClass,
+        superclass: &str,
+        param_tys: &[Ty],
+        code: &mut CodeBuilder,
+        ctor_lines: &mut Vec<(u16, u32)>,
+    ) -> u16 {
+        let owner = self.owner.to_string();
+        let (debug_start, pre_super_lines) =
+            self.emit_pre_super_field_stores(class, &owner, param_tys, code);
+        ctor_lines.extend(pre_super_lines);
+        ctor_lines.extend(self.emit_primary_super_call(class, superclass, code));
+        u16::try_from(debug_start).expect("a JVM method body fits in u16")
+    }
+
     pub(super) fn emit_pre_super_field_stores(
         &mut self,
         class: &krusty::ir::IrClass,
         owner: &str,
         param_tys: &[Ty],
         code: &mut CodeBuilder,
-    ) -> usize {
+    ) -> (usize, Vec<(u16, u32)>) {
         let mut debug_start = code.bytes.len();
+        let marks_before = code.line_marks().len();
         // Stored in the order the constructor takes them, a local class's captures physically.
         let mut stores = class.pre_super_param_fields.clone();
         stores.sort_by_key(|&(param_i, _)| super::capture_order::position(self.ir, class, param_i));
         for (param_i, field_i) in stores {
             let param_i = param_i as usize;
+            let provenance = class
+                .ctor_args
+                .get(param_i)
+                .map(|argument| argument.provenance);
+            // An inner class's enclosing-instance store carries the primary constructor's own
+            // line ahead of `super(…)` (which sits on the declaration's start line, annotations
+            // included); a local class's captured values are stored without a line.
+            if provenance == Some(krusty::ir::IrCtorParameterProvenance::EnclosingInstance) {
+                let store_line = super::primary_constructor_line(self.ir, class);
+                if store_line != 0 {
+                    code.mark_line(store_line);
+                }
+            }
             let field = &class.fields[field_i as usize];
             // The parameter's slot is where the constructor entered it, in its physical position.
             let param_slot = self.slots[&(param_i as u32 + 1)].0;
@@ -98,19 +149,17 @@ impl Emitter<'_> {
                 &type_descriptor(jvm_value_ty(&field.ty)),
             );
             code.putfield(field_ref, slot_words(field.ty) as i32);
-            // A local class's captured values are stored without a line; its first line is what
-            // follows them: an inner class's enclosing-instance store, else the delegation.
-            let provenance = class
-                .ctor_args
-                .get(param_i)
-                .map(|argument| argument.provenance);
             if class.is_local_class
                 && provenance != Some(krusty::ir::IrCtorParameterProvenance::EnclosingInstance)
             {
                 debug_start = code.bytes.len();
             }
         }
-        debug_start
+        let lines = code.line_marks()[marks_before..]
+            .iter()
+            .map(|&(pc, line)| (pc, u32::from(line)))
+            .collect();
+        (debug_start, lines)
     }
 
     /// Emit interface-delegation stores and return the initializer statements that still run after
@@ -118,12 +167,21 @@ impl Emitter<'_> {
     pub(super) fn emit_interface_delegation_initializers(
         &mut self,
         class: krusty::ir::ClassId,
-        init_body: krusty::ir::ExprId,
         code: &mut CodeBuilder,
+        lines: &mut Vec<(u16, u32)>,
     ) -> Vec<krusty::ir::ExprId> {
+        let ir_class = &self.ir.classes[class as usize];
+        let Some(init_body) = ir_class.init_body else {
+            return Vec::new();
+        };
+        let is_static_storage = static_storage(self.ir, ir_class);
         let fields = interface_delegation_storage(self.ir, class);
         if fields.is_empty() {
-            return vec![init_body];
+            return if is_static_storage {
+                Vec::new()
+            } else {
+                vec![init_body]
+            };
         }
         let mut delegation = Vec::new();
         let mut rest = Vec::new();
@@ -135,8 +193,17 @@ impl Emitter<'_> {
             &mut delegation,
             &mut rest,
         );
+        let marks_before = code.line_marks().len();
         for statement in delegation {
             self.emit(statement, code);
+        }
+        lines.extend(
+            code.line_marks()[marks_before..]
+                .iter()
+                .map(|&(pc, line)| (pc, u32::from(line))),
+        );
+        if is_static_storage {
+            rest.clear();
         }
         rest
     }

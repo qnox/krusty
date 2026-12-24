@@ -117,6 +117,13 @@ impl MultifileParts {
             });
     }
 
+    /// Add the parts a later file recorded, after the ones already here.
+    pub(crate) fn append(&mut self, later: MultifileParts) {
+        for (facade, parts) in later.facades {
+            self.facades.entry(facade).or_default().extend(parts);
+        }
+    }
+
     /// The platform declaration clashes between the parts of each facade, which kotlinc reports
     /// for the module before writing any class.
     pub(crate) fn clashes(&self) -> Vec<String> {
@@ -292,11 +299,7 @@ const INVOKESTATIC: u8 = 0xb8;
 /// kotlinc names each private static method of a multifile part `<name>$<Part>`, so the parts of
 /// one facade never collide: private functions, private accessors and lambda bodies alike. An
 /// explicit `@JvmName` is the whole JVM name and keeps it.
-pub(crate) fn suffix_private_part_members(
-    ir: &mut krusty::ir::IrFile,
-    part: &str,
-    continuations: &mut crate::suspend::ContinuationMetadataMap,
-) {
+pub(crate) fn suffix_private_part_members(ir: &mut krusty::ir::IrFile, part: &str) {
     let simple_name = part.rsplit('/').next().unwrap_or(part);
     let class_members = ir
         .classes
@@ -322,15 +325,6 @@ pub(crate) fn suffix_private_part_members(
         let name = std::mem::take(&mut declaration.name);
         declaration.name = format!("{name}${simple_name}");
         ir.multifile_private_names.insert(function, name);
-    }
-    // A private suspend function's continuation is enclosed by the renamed method.
-    for continuation in continuations.values_mut() {
-        if let Some(function) = continuation
-            .enclosing_function
-            .filter(|function| renamed.contains(function))
-        {
-            continuation.enclosing_method = ir.functions[function as usize].name.clone();
-        }
     }
     // A reference reflects the function by its JVM name, while its own name stays the Kotlin one.
     for class in &mut ir.classes {

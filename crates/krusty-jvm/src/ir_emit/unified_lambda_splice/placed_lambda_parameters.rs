@@ -25,8 +25,9 @@ pub(in crate::ir_emit) fn generated_trailing_arguments(
     arguments: &[Ty],
 ) -> Vec<Ty> {
     let identities = ir
-        .fn_params
-        .get(&function)
+        .facts(function)
+        .params
+        .as_ref()
         .map_or(&[][..], |parameters| parameters.identities.as_slice());
     let generated = (0..arguments.len())
         .rev()
@@ -70,6 +71,7 @@ mod tests {
             context_count: 0,
             has_receiver: false,
             suspend,
+            annotations: Vec::new(),
         }
     }
 

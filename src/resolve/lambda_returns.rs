@@ -1,7 +1,8 @@
 use crate::fx_hash::{HashMap, HashSet};
 
-use crate::ast::{Expr, ExprId, File, StmtId};
-use crate::types::{Ty, TyKind};
+use crate::ast::{Expr, ExprId, File, FunBody, FunDecl, StmtId};
+use crate::diag::{names, Span};
+use crate::types::{type_name, Ty, TyKind};
 
 use super::{Checker, CheckerScope};
 
@@ -26,6 +27,15 @@ pub enum ReturnTarget {
     Lambda(ExprId),
 }
 
+/// Implementation details published by the checker for a source lambda.
+#[derive(Clone, Copy, Debug)]
+pub struct LambdaBodyFacts {
+    /// The body's own result before coercion to the selected function type's return.
+    pub inferred_result: Ty,
+    /// The suspend lambda's extension receiver directly declares `RestrictsSuspension`.
+    pub restricted_receiver: bool,
+}
+
 /// Where the lambda's result constraint came from. An open call-inference variable can currently
 /// have the same upper-bound type as a source-declared result (`Any`), so the type alone cannot
 /// answer whether it is allowed to be fixed by the body.
@@ -37,13 +47,18 @@ pub(super) enum LambdaResultConstraint {
     /// inspect the body before the call commits, but must not finalize a terminal branch call.
     CallOwned,
     Fixed(Ty),
+    /// The call's expected type bounds a result variable that nothing else has solved. The body is
+    /// checked against it as an inference hint, as kotlinc adds it as an upper constraint, but the
+    /// variable stays open: the lambda keeps its own result and no value is committed to the bound
+    /// (a platform-typed tail is not asserted non-null here; the call's result is).
+    Bounded(Ty),
 }
 
 impl LambdaResultConstraint {
     fn expected(self) -> Option<Ty> {
         match self {
             Self::Open | Self::CallOwned => None,
-            Self::Fixed(expected) => Some(expected),
+            Self::Fixed(expected) | Self::Bounded(expected) => Some(expected),
         }
     }
 
@@ -58,6 +73,7 @@ impl LambdaResultConstraint {
 pub(super) struct LambdaReturnScopes {
     labels: Vec<(String, ExprId)>,
     function_label: Option<String>,
+    inferred_expression_body: bool,
     returned_types: HashMap<ExprId, Ty>,
     expected_types: HashMap<ExprId, Ty>,
     bare_target: ReturnTarget,
@@ -77,6 +93,8 @@ pub(super) struct LambdaReturnScopes {
     exits: HashMap<ExprId, LambdaExitForms>,
     /// Open lambda results fixed to `Unit` while their owning body was checked once.
     unit_from_exits: HashSet<ExprId>,
+    /// The argument whose nullable tail cannot satisfy an inferred Java SAM result constraint.
+    pub(super) contextual_java_sam_constructor: Option<ExprId>,
     /// The last expressions of lambda bodies coerced to `Unit`, which kotlinc checks against it.
     pub(super) unit_coerced_tails: HashSet<ExprId>,
 }
@@ -86,6 +104,7 @@ impl Default for LambdaReturnScopes {
         Self {
             labels: Vec::new(),
             function_label: None,
+            inferred_expression_body: false,
             returned_types: HashMap::default(),
             expected_types: HashMap::default(),
             bare_target: ReturnTarget::Function,
@@ -96,6 +115,7 @@ impl Default for LambdaReturnScopes {
             collected_returns: None,
             exits: HashMap::default(),
             unit_from_exits: HashSet::default(),
+            contextual_java_sam_constructor: None,
             unit_coerced_tails: HashSet::default(),
         }
     }
@@ -104,6 +124,7 @@ impl Default for LambdaReturnScopes {
 /// The return state of the body around a named function, restored when the function's body ends.
 pub(super) struct FunctionReturnFrame {
     label: Option<String>,
+    inferred_expression_body: bool,
     bare_target: ReturnTarget,
     chain: Vec<ExprId>,
     bodies: Vec<ExprId>,
@@ -164,9 +185,13 @@ impl LambdaReturnScopes {
     /// Open the body of a named function (`label`) nested in the current body. Its returns target
     /// the function itself, and no lambda around it is on their way: a return that names one of
     /// those lambdas crosses the function and is prohibited.
-    pub(super) fn enter_function(&mut self, label: Option<String>) -> FunctionReturnFrame {
+    pub(super) fn enter_function(&mut self, function: &FunDecl) -> FunctionReturnFrame {
         FunctionReturnFrame {
-            label: std::mem::replace(&mut self.function_label, label),
+            label: self.function_label.replace(function.name.clone()),
+            inferred_expression_body: std::mem::replace(
+                &mut self.inferred_expression_body,
+                function.ret.is_none() && matches!(function.body, FunBody::Expr(_)),
+            ),
             bare_target: std::mem::replace(&mut self.bare_target, ReturnTarget::Function),
             chain: std::mem::take(&mut self.active_chain),
             bodies: std::mem::take(&mut self.active_bodies),
@@ -177,6 +202,7 @@ impl LambdaReturnScopes {
 
     pub(super) fn leave_function(&mut self, frame: FunctionReturnFrame) {
         self.function_label = frame.label;
+        self.inferred_expression_body = frame.inferred_expression_body;
         self.bare_target = frame.bare_target;
         self.active_chain = frame.chain;
         self.active_bodies = frame.bodies;
@@ -329,16 +355,63 @@ impl LambdaReturnScopes {
     }
 }
 
+/// An enhanced Java SAM parameter and the platform type a lambda checked for that argument are
+/// one input. The enhancement spells the flexible type; it is not a different value.
+fn same_enhanced_sam_input(checked: Ty, expected: Ty) -> bool {
+    checked == expected
+        || (checked.is_platform_nullable()
+            && expected.is_platform_nullable()
+            && checked.platform_lower_bound() == expected.platform_lower_bound()
+            && (checked.spells_enhanced_flexible() || expected.spells_enhanced_flexible()))
+}
+
 impl Checker<'_> {
     /// Whether a return to `target` (`None` when its label names no enclosing lambda) is reported
     /// as `'return' is prohibited here.`. A declaration that allows no return (an `init` block, a
     /// property initializer) prohibits one that would leave it, but a labelled return to an
     /// enclosing lambda leaves only that lambda, and kotlinc accepts it there too.
-    pub(super) fn return_is_prohibited(&self, target: Option<ReturnTarget>) -> bool {
+    fn return_is_prohibited(&self, target: Option<ReturnTarget>) -> bool {
         match target {
             Some(target @ ReturnTarget::Lambda(_)) => self.lambda_returns.leaves_its_frame(target),
             Some(target) => !self.return_allowed || self.lambda_returns.leaves_its_frame(target),
             None => !self.return_allowed,
+        }
+    }
+
+    pub(super) fn check_return_target(
+        &mut self,
+        target: Option<ReturnTarget>,
+        span: Span,
+        label_span: Option<Span>,
+    ) {
+        if self.return_is_prohibited(target) {
+            self.diags
+                .report_error(span, crate::diagnostic_wording::return_not_allowed());
+        } else if target == Some(ReturnTarget::Function)
+            && self.lambda_returns.inferred_expression_body
+        {
+            let keyword = Span::new(
+                span.lo,
+                label_span.map_or(span.lo + "return".len() as u32, |label| label.hi),
+            );
+            if self.lambda_returns.active_chain.is_empty()
+                || self
+                    .file
+                    .language
+                    .forbid_return_in_inferred_expression_body_edge_cases
+            {
+                self.diags.error_named(
+                    keyword,
+                    names::RETURN_IN_FUNCTION_WITH_EXPRESSION_BODY_AND_IMPLICIT_TYPE,
+                    "Returns are prohibited in functions with expression body and without explicit return type. Use block body '{...}' or add an explicit return type.",
+                );
+            } else {
+                self.diags.warning_named(
+                    keyword,
+                    names::RETURN_IN_FUNCTION_WITH_EXPRESSION_BODY_WARNING,
+                    "Return in function with expression body and without explicit return type. Use block body '{...}' or add an explicit return type. This will become an error in language version 2.5. See https://youtrack.jetbrains.com/issue/KTLC-288.",
+                );
+            }
         }
     }
 
@@ -374,12 +447,20 @@ impl Checker<'_> {
         &mut self,
         scope: &CheckerScope<'_>,
         lambda: ExprId,
+        body: ExprId,
         tail: Ty,
         coerce_return_to_unit: bool,
     ) -> Ty {
         match self.file.anon_fun_ret.get(&lambda.0).cloned() {
             Some(declared) => self.type_ref_ty(scope, &declared),
             None if coerce_return_to_unit => Ty::Unit,
+            // The body is a `return` that was already reported as prohibited. Its result is not a
+            // returned value of the function, so the function keeps the body's own type however
+            // many times the literal is typed.
+            None if self.returns_in_implicit_expression_body(lambda, body) => {
+                self.lambda_returns.take_returned_type(lambda);
+                tail
+            }
             None => match self.lambda_returns.take_returned_type(lambda) {
                 None => tail,
                 Some(returned) if tail == Ty::Nothing => returned,
@@ -417,14 +498,21 @@ impl Checker<'_> {
 
     /// kotlinc forbids `return` as the whole body of an anonymous function that has an expression
     /// body and no declared return type.
+    fn returns_in_implicit_expression_body(&self, lambda: ExprId, body: ExprId) -> bool {
+        self.file.anon_fun_expression_bodies.contains(&lambda.0)
+            && !self.file.anon_fun_ret.contains_key(&lambda.0)
+            && matches!(
+                self.file
+                    .expr(super::conditional_branch::branch_value_expression(
+                        self.file, body
+                    )),
+                Expr::Return { .. }
+            )
+    }
+
     fn report_return_in_implicit_expression_body(&mut self, lambda: ExprId, body: ExprId) {
-        if !self.file.anon_fun_expression_bodies.contains(&lambda.0)
-            || self.file.anon_fun_ret.contains_key(&lambda.0)
-        {
-            return;
-        }
-        let result = super::conditional_branch::branch_value_expression(self.file, body);
-        if matches!(self.file.expr(result), Expr::Return { .. }) {
+        if self.returns_in_implicit_expression_body(lambda, body) {
+            let result = super::conditional_branch::branch_value_expression(self.file, body);
             self.diags.error(
                 self.span(result),
                 "returns are prohibited in functions with expression body and without explicit return type. Use block body '{...}' or add an explicit return type.".to_string(),
@@ -487,6 +575,27 @@ impl Checker<'_> {
         })
     }
 
+    /// Record the receiver's declaration property while checking the source lambda.
+    pub(super) fn record_lambda_receiver(&mut self, lambda: ExprId, receiver: Option<Ty>) {
+        let restricted = receiver.is_some_and(|ty| {
+            let TyKind::Obj(classifier, _) = ty.non_null().kind() else {
+                return false;
+            };
+            let marker = type_name("kotlin/coroutines/RestrictsSuspension");
+            self.applied_annotations
+                .classifier_has_annotation(classifier, marker)
+                || self.with_classifier_applied_annotations(classifier, |annotations| {
+                    annotations
+                        .iter()
+                        .any(|annotation| annotation.annotation == marker)
+                })
+        });
+        self.lambda_body_facts
+            .get_mut(&lambda)
+            .expect("checked lambda body has an inferred result")
+            .restricted_receiver = restricted;
+    }
+
     /// The lambda's result after its body has been typed. A `Unit` result from valueless exits is
     /// already fixed; completing an expectation-free generic tail as `Nothing` would drop it.
     pub(super) fn lambda_result_type(
@@ -499,7 +608,7 @@ impl Checker<'_> {
         result_constraint: LambdaResultConstraint,
     ) -> Ty {
         let has_value_returns = self.lambda_returns.returned_type(lambda).is_some();
-        let inferred = self.lambda_ret_ty(scope, lambda, tail, coerce_to_unit);
+        let inferred = self.lambda_ret_ty(scope, lambda, body, tail, coerce_to_unit);
         let inferred = if !coerce_to_unit
             && result_constraint.is_open()
             && !self.file.anon_fun_ret.contains_key(&lambda.0)
@@ -516,8 +625,23 @@ impl Checker<'_> {
         // The body's own inferred result, before coercion to the selected function type's return.
         // A backend that specializes the implementation method's signature (kotlinc's indy
         // metafactory adaptation) reads this, not the caller-facing boundary type.
-        self.lambda_body_results.insert(lambda, inferred);
+        self.lambda_body_facts.insert(
+            lambda,
+            LambdaBodyFacts {
+                inferred_result: inferred,
+                restricted_receiver: false,
+            },
+        );
         match result_constraint {
+            LambdaResultConstraint::Bounded(expected) => {
+                let result = super::conditional_branch::branch_value_expression(self.file, body);
+                self.expect_lambda_value(lambda, result, expected, inferred);
+                if inferred == Ty::Error || !self.receiver_is_assignable(inferred, expected) {
+                    expected
+                } else {
+                    inferred
+                }
+            }
             LambdaResultConstraint::Fixed(expected) => {
                 // An undeclared anonymous function's expression body is its value; a declared
                 // return type is the result, already checked against that body.
@@ -528,12 +652,29 @@ impl Checker<'_> {
                 } else {
                     inferred
                 };
-                self.expect_lambda_result(body, expected, produced);
+                let result = super::conditional_branch::branch_value_expression(self.file, body);
+                self.expect_lambda_value(lambda, result, expected, produced);
+                // The tail is committed to the result position as a labelled `return` is.
+                // A result the call infers from the body is the body's own type, which accepts
+                // what the body produces, a Java value enhanced to not-null included.
+                if !self.lambda_result_is_inferred(lambda) {
+                    self.narrow_platform_value(
+                        expected,
+                        body,
+                        super::PlatformNarrowing::Declaration,
+                    );
+                }
                 // A lambda whose every result is `Unit` (a statement tail such as an assignment or
                 // a declaration, an `else`-less `if`, a `Unit` call) returns `Unit` itself, a
-                // subtype of the expected function type, as kotlinc infers it.
-                if inferred == Ty::Unit {
-                    Ty::Unit
+                // subtype of the expected function type, as kotlinc infers it. Likewise, an
+                // anonymous function with an explicit return type (`fun(): T`) keeps its declared
+                // `T` when assignable to `expected` rather than widening it to `expected`.
+                if inferred == Ty::Unit
+                    || (self.file.anon_fun_ret.contains_key(&lambda.0)
+                        && inferred != Ty::Error
+                        && self.receiver_is_assignable(inferred, expected))
+                {
+                    inferred
                 } else {
                     expected
                 }
@@ -562,6 +703,32 @@ impl Checker<'_> {
         }
     }
 
+    /// Apply a selected lambda's result constraint to a tail expression or labelled exit.
+    pub(super) fn expect_lambda_value(
+        &mut self,
+        lambda: ExprId,
+        value: ExprId,
+        expected: Ty,
+        actual: Ty,
+    ) {
+        let produced = if actual == Ty::Null {
+            Ty::nullable(Ty::Nothing)
+        } else {
+            actual
+        };
+        if self.lambda_returns.contextual_java_sam_constructor == Some(lambda)
+            && produced.is_nullable()
+            && !expected.admits_null()
+            && self.receiver_is_assignable(produced.non_null(), expected)
+        {
+            if let Some(report) = self.argument_mismatch_message(expected, produced) {
+                self.diags.report_error(self.span(value), report);
+            }
+        } else {
+            self.expect_assignable(expected, actual, self.span(value), "return");
+        }
+    }
+
     /// Check a lambda result at the terminal expression that semantically owns it.
     pub(super) fn expect_lambda_result(&mut self, body: ExprId, expected: Ty, actual: Ty) {
         let result = super::conditional_branch::branch_value_expression(self.file, body);
@@ -584,7 +751,12 @@ impl Checker<'_> {
         let TyKind::Fun(signature) = function.kind() else {
             return false;
         };
-        if signature.params != sam.params
+        if signature.params.len() != sam.params.len()
+            || signature
+                .params
+                .iter()
+                .zip(sam.argument_parameters())
+                .any(|(&checked, expected)| !same_enhanced_sam_input(checked, expected))
             || signature.context_count != sam.context_count
             || signature.has_receiver != sam.has_receiver
             || signature.suspend != sam.suspend
@@ -627,7 +799,9 @@ impl Checker<'_> {
             };
         }
         match result_constraint {
-            LambdaResultConstraint::Fixed(expected) => self.expr_declared(scope, body, expected),
+            LambdaResultConstraint::Fixed(expected) | LambdaResultConstraint::Bounded(expected) => {
+                self.expr_declared(scope, body, expected)
+            }
             LambdaResultConstraint::Open | LambdaResultConstraint::CallOwned => {
                 self.expr(scope, body)
             }
@@ -744,8 +918,20 @@ impl Checker<'_> {
             .file
             .return_label_spans
             .statement(statement)
+            .map(|label| Span::new(label.lo, label.lo + 1))
             .unwrap_or(self.file.stmt_spans[statement.0 as usize]);
-        self.diags.error(span, "unresolved label.".to_string());
+        self.diags
+            .report_error(span, crate::diagnostic_wording::unresolved_label());
+    }
+
+    /// Report a `this@label` that names no enclosing receiver. kotlinc words it `unresolved label.`
+    /// and anchors it on the `@label` that follows `this`, like an unresolved `return@label`.
+    pub(super) fn report_unresolved_this_label(&mut self, expression: ExprId, label: &str) {
+        let written = self.span(expression);
+        let at = written.lo + "this".len() as u32;
+        let span = Span::new(at, at + 1 + label.len() as u32);
+        self.diags
+            .report_error(span, crate::diagnostic_wording::unresolved_label());
     }
 
     /// The same in expression position (`x ?: return@Missing`), which reaches the checker through a
@@ -755,8 +941,144 @@ impl Checker<'_> {
             .file
             .return_label_spans
             .expression(expression)
+            .map(|label| Span::new(label.lo, label.lo + 1))
             .unwrap_or(self.span(expression));
-        self.diags.error(span, "unresolved label.".to_string());
+        self.diags
+            .report_error(span, crate::diagnostic_wording::unresolved_label());
+    }
+}
+
+/// Merge the bindings the call's expected result implies into `bindings`, never replacing one that
+/// is already there. Returns the variables that bound alone: no argument solved them, so the
+/// expected type is only an upper constraint on what the lambdas producing them return.
+pub(super) fn merge_expected_result_bindings(
+    bindings: &mut crate::symbol_resolver::GSigBinds,
+    argument_inferred: Option<&crate::symbol_resolver::GSigBinds>,
+    expected: impl IntoIterator<Item = (crate::types::TyParamName, Ty)>,
+) -> Vec<crate::types::TyParamName> {
+    let mut expected_only = Vec::new();
+    for (formal, actual) in expected {
+        if let std::collections::hash_map::Entry::Vacant(entry) = bindings.entry(formal) {
+            if !argument_inferred.is_some_and(|inferred| inferred.contains_key(formal.as_str())) {
+                expected_only.push(formal);
+            }
+            entry.insert(actual);
+        }
+    }
+    expected_only
+}
+
+impl Checker<'_> {
+    pub(super) fn check_lambda_with_open_function_type_labeled(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        signature: &'static crate::types::FnSig,
+        has_receiver: bool,
+        label: Option<&str>,
+    ) -> Ty {
+        self.check_lambda_with_function_type_and_params_mode_labeled(
+            scope,
+            e,
+            super::FunctionLambdaShape {
+                signature,
+                specialized_params: &signature.params,
+                has_receiver,
+                result_constraint: LambdaResultConstraint::Open,
+            },
+            label,
+        )
+    }
+
+    pub(super) fn check_lambda_with_fixed_function_type_and_params_labeled(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        signature: &'static crate::types::FnSig,
+        specialized_params: &[Ty],
+        has_receiver: bool,
+        label: Option<&str>,
+    ) -> Ty {
+        self.check_lambda_with_function_type_and_params_mode_labeled(
+            scope,
+            e,
+            super::FunctionLambdaShape {
+                signature,
+                specialized_params,
+                has_receiver,
+                result_constraint: LambdaResultConstraint::Fixed(signature.ret),
+            },
+            label,
+        )
+    }
+
+    /// Check a lambda against the result its selected parameter fixes. A result that only the
+    /// call's expected type bounded stays a bound: the body is hinted by it, and what it returns
+    /// is not asserted against it here.
+    pub(super) fn check_lambda_against_expected_result(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        lambda: ExprId,
+        (signature, has_receiver, bounded): (&'static crate::types::FnSig, bool, bool),
+        label: Option<&str>,
+    ) -> Ty {
+        self.check_lambda_with_function_type_and_params_mode_labeled(
+            scope,
+            lambda,
+            super::FunctionLambdaShape {
+                signature,
+                specialized_params: &signature.params,
+                has_receiver,
+                result_constraint: self.lambda_result_constraint(
+                    scope,
+                    lambda,
+                    signature.ret,
+                    bounded,
+                ),
+            },
+            label,
+        )
+    }
+
+    /// The constraint a lambda's result takes under `result`. A result that only the call's
+    /// expected type bounded stays a bound, as kotlinc 2.5 has it. Through 2.4 kotlinc commits
+    /// the body's result to that bound only when the result is a bare name that the expected
+    /// type itself resolves; every other bounded result keeps the lambda's own type there too.
+    pub(super) fn lambda_result_constraint(
+        &self,
+        scope: &CheckerScope<'_>,
+        lambda: ExprId,
+        result: Ty,
+        bounded: bool,
+    ) -> LambdaResultConstraint {
+        let commits = self
+            .file
+            .language
+            .reference
+            .has(crate::kotlin_version::Quirk::LambdaResultCommitsToExpectedBound)
+            && self.lambda_result_is_resolved_from(scope, lambda, result);
+        if bounded && !commits {
+            LambdaResultConstraint::Bounded(result)
+        } else {
+            LambdaResultConstraint::Fixed(result)
+        }
+    }
+
+    /// Whether the lambda's result expression is a bare name that only `expected` resolves.
+    fn lambda_result_is_resolved_from(
+        &self,
+        scope: &CheckerScope<'_>,
+        lambda: ExprId,
+        expected: Ty,
+    ) -> bool {
+        let Expr::Lambda { body, .. } = self.file.expr(lambda) else {
+            return false;
+        };
+        let result = super::conditional_branch::branch_value_expression(self.file, *body);
+        match self.file.expr(result) {
+            Expr::Name(name) => self.context_sensitive_name_matches(scope, name, expected),
+            _ => false,
+        }
     }
 }
 

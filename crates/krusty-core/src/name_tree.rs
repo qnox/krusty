@@ -832,6 +832,14 @@ impl NameTree {
         self.path_bytes(left).cmp(self.path_bytes(right))
     }
 
+    /// Lexicographic Kotlin FQ-name ordering (`pkg.Outer.Inner`), matching `kotlinc`'s
+    /// `ClassId.asSingleFqName().asString()` order without rendering.
+    pub fn fq_name_cmp(&self, left: NameId, right: NameId) -> std::cmp::Ordering {
+        self.fq_name_bytes(left)
+            .cmp(self.fq_name_bytes(right))
+            .then_with(|| self.path_cmp(left, right))
+    }
+
     pub fn parent(&self, id: NameId) -> Option<NameId> {
         self.node(id).parent
     }
@@ -940,14 +948,16 @@ impl NameTree {
     }
 
     fn path_eq(&self, id: NameId, path: &str) -> bool {
-        let mut matched = 0usize;
-        for b in self.path_bytes(id) {
-            if matched == path.len() || path.as_bytes()[matched] != b {
-                return false;
-            }
-            matched += 1;
-        }
-        matched == path.len()
+        // The name tree already links leaf to root. Compare in that direction so the
+        // package check never collects its segments.
+        let leaf = (id != Self::ROOT).then(|| self.node(id));
+        let reversed = std::iter::successors(leaf, |node| {
+            let parent = node.parent.filter(|parent| *parent != Self::ROOT)?;
+            Some(self.node(parent))
+        })
+        .flat_map(|node| node.segment.bytes().rev().chain(std::iter::once(node.sep)))
+        .filter(|byte| *byte != 0);
+        reversed.eq(path.bytes().rev())
     }
 
     fn path_len_and_nested_start(&self, id: NameId) -> (usize, usize) {
@@ -976,12 +986,55 @@ impl NameTree {
             .flat_map(|(sep, segment)| std::iter::once(sep).chain(segment.iter().copied()))
             .filter(|b| *b != 0)
     }
+
+    fn fq_name_bytes(&self, id: NameId) -> impl Iterator<Item = u8> + '_ {
+        let mut nested_segments = Vec::new();
+        let mut top = id;
+        while let Some(owner) = self.exact_nested_owner(top) {
+            let Some(rel) = self.nested_segment_within(top, owner) else {
+                break;
+            };
+            nested_segments.push(rel);
+            top = owner;
+        }
+        let mut segments = Vec::new();
+        let mut cur = top;
+        while cur != Self::ROOT {
+            let node = self.node(cur);
+            segments.push(&*node.segment);
+            cur = node.parent.expect("non-root name node has a parent");
+        }
+        segments.reverse();
+        segments.extend(nested_segments.into_iter().rev());
+        segments
+            .into_iter()
+            .enumerate()
+            .flat_map(|(index, segment)| {
+                (index > 0)
+                    .then_some(b'.')
+                    .into_iter()
+                    .chain(segment.as_bytes().iter().copied())
+            })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{NameTree, NO_NESTED_OWNER};
     use std::sync::atomic::Ordering;
+
+    #[test]
+    fn package_matching_compares_the_entire_qualified_path() {
+        let names = NameTree::default();
+        let qualified = names.insert("example/δ/Outer.Inner");
+        assert!(names.package_matches(qualified, "example/δ"));
+        assert!(!names.package_matches(qualified, "δ"));
+        assert!(!names.package_matches(qualified, "other/example/δ"));
+        assert!(!names.package_matches(qualified, "example/δ/"));
+        assert!(!names.package_matches(qualified, "example/δ/Outer.Inner"));
+        assert!(!names.package_matches(qualified, ""));
+        assert!(names.package_matches(names.insert("Outer.Inner"), ""));
+    }
 
     #[test]
     fn reclaim_drops_superseded_child_tables() {
@@ -1310,5 +1363,68 @@ mod tests {
         assert_eq!(tree.id_at(a.index()), Some(a));
         assert_eq!(tree.id_at(tree.len() as u32), None);
         assert_eq!(tree.id_at(u32::MAX), None);
+    }
+
+    #[test]
+    fn fq_name_cmp_orders_nested_classes_with_dot_separators() {
+        let tree = NameTree::default();
+        let a = tree.insert("A");
+        let a_c = tree.nested_child_of(a, "C");
+        let b = tree.insert("B");
+        let d = tree.insert("D");
+        let mut root_cases = [d, b, a_c];
+        root_cases.sort_by(|&l, &r| tree.fq_name_cmp(l, r));
+        assert_eq!(root_cases, [a_c, b, d]);
+
+        let base = tree.insert("Base");
+        let base_a = tree.nested_child_of(base, "A");
+        let container = tree.insert("Container");
+        let container_c = tree.nested_child_of(container, "C");
+        let mut multi_cases = [container_c, base_a, b];
+        multi_cases.sort_by(|&l, &r| tree.fq_name_cmp(l, r));
+        assert_eq!(multi_cases, [b, base_a, container_c]);
+
+        let p_a = tree.insert("p/A");
+        let p_b = tree.insert("p/B");
+        let p_base_dollar = tree.insert("p/Base$Dollar");
+        let p_base = tree.insert("p/Base");
+        let p_base_a = tree.nested_child_of(p_base, "A");
+        let p_base_z = tree.nested_child_of(p_base, "Z");
+        let p_base_sub = tree.insert("p/BaseSub");
+        let p_base_underscore = tree.insert("p/Base_Sub");
+        let p_container = tree.insert("p/Container");
+        let p_container_a = tree.nested_child_of(p_container, "A");
+        let mut pkg_cases = [
+            p_container_a,
+            p_base_underscore,
+            p_base_sub,
+            p_base_z,
+            p_base_a,
+            p_base_dollar,
+            p_b,
+            p_a,
+        ];
+        pkg_cases.sort_by(|&l, &r| tree.fq_name_cmp(l, r));
+        assert_eq!(
+            pkg_cases,
+            [
+                p_a,
+                p_b,
+                p_base_dollar,
+                p_base_a,
+                p_base_z,
+                p_base_sub,
+                p_base_underscore,
+                p_container_a,
+            ]
+        );
+
+        let outer = tree.insert("p/Outer");
+        let mid = tree.nested_child_of(outer, "Mid");
+        let leaf = tree.nested_child_of(mid, "Leaf");
+        let mid_sub = tree.nested_child_of(outer, "MidSub");
+        let mut deep_cases = [mid_sub, leaf];
+        deep_cases.sort_by(|&l, &r| tree.fq_name_cmp(l, r));
+        assert_eq!(deep_cases, [leaf, mid_sub]);
     }
 }

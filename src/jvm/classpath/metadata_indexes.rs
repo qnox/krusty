@@ -97,7 +97,7 @@ pub(super) fn archive_entry_name<'a>(
         })
 }
 
-fn open_jar(jar: &Path) -> Option<zip::ZipArchive<File>> {
+fn open_jar(jar: &Path) -> Option<crate::archive::FileArchive> {
     crate::archive::open_file(File::open(jar).ok()?).ok()
 }
 

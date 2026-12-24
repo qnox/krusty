@@ -1,5 +1,6 @@
 use super::test_support::{
-    checked_function_body, checked_function_body_with_platform, jvm_semantics, root_expression,
+    checked_function_body, checked_function_body_with_platform, jvm_semantics,
+    jvm_stdlib_semantics, root_expression,
 };
 use super::*;
 use crate::fir::{FirBody, FirConstant};
@@ -345,4 +346,228 @@ fn source_equality_mode_follows_the_static_operand_types() {
             "{source} selected {kind:?}, expected {mode:?}"
         );
     }
+}
+
+fn value_read_type(body: &FirBody, mut expression: FirExprId) -> Ty {
+    loop {
+        match kind(body, expression) {
+            FirExprKind::ImplicitConversion { value, .. } => expression = *value,
+            FirExprKind::ValueRead(_) => return ty(body, expression),
+            other => panic!("expected a parameter read, found {other:?}"),
+        }
+    }
+}
+
+/// `Comparator { a, b -> b - a }` checks both parameters as the platform `Int` the applied Java
+/// method selected. The subtraction consumes that same type as a scalar: the argument is narrowed
+/// from the platform box, and the receiver is smart-cast to the scalar.
+#[test]
+fn a_comparator_lambda_subtracts_its_enhanced_parameters_as_ints() {
+    let (body, _) = checked_function_body_with_platform(
+        "// WITH_STDLIB\n\
+         fun test(list: kotlin.collections.MutableList<Int>) {\n\
+             list.sortWith(Comparator { a, b -> b - a })\n\
+         }\n",
+        "test",
+        jvm_stdlib_semantics(),
+    );
+    let lambda = (0..body.expression_count())
+        .find_map(|raw| {
+            let expression = body.expr(FirExprId::from_raw(raw as u32))?;
+            let FirExprKind::Lambda { body: lambda, .. } = &expression.kind else {
+                return None;
+            };
+            lambda.parameters().len().eq(&2).then_some(lambda.as_ref())
+        })
+        .expect("the comparator lambda");
+    for parameter in lambda.parameters() {
+        let parameter_ty = parameter.ty.get();
+        assert!(
+            parameter_ty.is_platform_nullable()
+                && parameter_ty.platform_lower_bound() == Ty::Int
+                && !parameter_ty.platform_lower_bound().is_ty_param(),
+            "parameter {parameter_ty:?}"
+        );
+    }
+    let (lhs, rhs) = {
+        let operands = (0..lambda.expression_count())
+            .filter_map(|raw| lambda.expr(FirExprId::from_raw(raw as u32)))
+            .filter_map(|expression| match expression.kind {
+                FirExprKind::Binary {
+                    operation: FirBinaryOperation::Subtract,
+                    lhs,
+                    rhs,
+                    ..
+                } => Some((lhs, rhs)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [operands] = operands.as_slice() else {
+            panic!("expected one subtraction, found {operands:?}")
+        };
+        *operands
+    };
+    assert_eq!(ty(lambda, lhs), Ty::Int);
+    assert_eq!(ty(lambda, rhs), Ty::Int);
+    assert!(
+        matches!(
+            kind(lambda, lhs),
+            FirExprKind::ImplicitConversion {
+                conversion: FirConversion { kind: FirConversionKind::SmartCast { to, .. }, .. },
+                ..
+            } if to.get() == Ty::Int
+        ),
+        "receiver {:?}",
+        kind(lambda, lhs)
+    );
+    assert!(
+        matches!(
+            kind(lambda, rhs),
+            FirExprKind::ImplicitConversion {
+                conversion: FirConversion {
+                    kind: FirConversionKind::PlatformNarrowing { to, .. },
+                    ..
+                },
+                ..
+            } if to.get() == Ty::Int
+        ),
+        "argument {:?}",
+        kind(lambda, rhs)
+    );
+    for operand in [lhs, rhs] {
+        let source = value_read_type(lambda, operand);
+        assert!(
+            source.is_platform_nullable() && source.platform_lower_bound() == Ty::Int,
+            "operand read {source:?}"
+        );
+    }
+}
+
+/// A Kotlin `fun interface` comparator, the shape the Wasm stdlib publishes, checks its lambda
+/// against the applied argument. `Cmp<in Int>` gives both parameters `Int`, so `b - a` is that
+/// subtraction. Completing the unbound formal to its upper bound while the constructor is still
+/// postponed would reject the body as `Any? - Any?` before the enclosing call selects `Int`.
+#[test]
+fn a_kotlin_comparator_lambda_subtracts_its_applied_arguments() {
+    let (body, _) = checked_function_body(
+        "fun interface Cmp<in T> { fun compare(a: T, b: T): Int }\n\
+         class Items<T>\n\
+         fun <T> Items<T>.order(comparator: Cmp<in T>): Int = 0\n\
+         fun test(items: Items<Int>): Int = items.order(Cmp { a, b -> b - a })\n",
+        "test",
+    );
+    let lambda = (0..body.expression_count())
+        .find_map(|raw| {
+            let expression = body.expr(FirExprId::from_raw(raw as u32))?;
+            let FirExprKind::Lambda { body: lambda, .. } = &expression.kind else {
+                return None;
+            };
+            lambda.parameters().len().eq(&2).then_some(lambda.as_ref())
+        })
+        .expect("the comparator lambda");
+    for parameter in lambda.parameters() {
+        assert_eq!(
+            parameter.ty.get(),
+            Ty::Int,
+            "parameter {:?}",
+            parameter.ty.get()
+        );
+    }
+    let (lhs, rhs) = binary(lambda, FirBinaryOperation::Subtract);
+    assert_eq!(ty(lambda, lhs), Ty::Int);
+    assert_eq!(ty(lambda, rhs), Ty::Int);
+}
+
+#[test]
+fn nullable_any_smart_cast_to_double_compares_as_nullable_double() {
+    let (body, _) = checked_function_body(
+        "fun eq(a: Any?, b: Any?): Boolean = a is Double && b is Double && a == b\n",
+        "eq",
+    );
+    let kind = (0..body.expression_count())
+        .filter_map(|raw| body.expr(FirExprId::from_raw(raw as u32)))
+        .find_map(|expression| match &expression.kind {
+            FirExprKind::NullableNumericComparison {
+                lhs_primitive,
+                rhs_primitive,
+                comparison,
+                ..
+            } => Some((lhs_primitive.get(), rhs_primitive.get(), comparison.get())),
+            _ => None,
+        })
+        .expect("checked NullableNumericComparison");
+    assert_eq!(kind, (Ty::Double, Ty::Double, Ty::Double));
+}
+
+#[test]
+fn non_null_any_smart_cast_to_double_unboxes_for_ieee_equality() {
+    let (body, _) = checked_function_body(
+        "fun eq(a: Any, b: Any): Boolean = a is Double && b is Double && a == b\n",
+        "eq",
+    );
+    let mode = (0..body.expression_count())
+        .filter_map(|raw| body.expr(FirExprId::from_raw(raw as u32)))
+        .find_map(|expression| match &expression.kind {
+            FirExprKind::Equality {
+                operation: FirBinaryOperation::Equal,
+                mode,
+                ..
+            } => Some(*mode),
+            _ => None,
+        })
+        .expect("checked Equality");
+    assert_eq!(mode, EqualityMode::Ieee754);
+}
+
+#[test]
+fn nullable_any_smart_cast_double_vs_int_widens_int_against_nullable_double() {
+    let (body, _) = checked_function_body(
+        "fun eq(a: Any?, b: Any?): Boolean = a is Double && b is Int && a == b\n",
+        "eq",
+    );
+    let comparison = (0..body.expression_count())
+        .filter_map(|raw| body.expr(FirExprId::from_raw(raw as u32)))
+        .find_map(|expression| match &expression.kind {
+            FirExprKind::NullablePrimitiveComparison {
+                primitive_ty,
+                nullable_first,
+                ..
+            } => Some((primitive_ty.get(), *nullable_first)),
+            _ => None,
+        })
+        .expect("checked NullablePrimitiveComparison");
+    assert_eq!(comparison, (Ty::Double, true));
+}
+
+#[test]
+fn when_subject_nullable_any_smart_cast_to_double_uses_nullable_ieee754() {
+    let (body, _) = checked_function_body(
+        "fun eq(a: Any?): Int = when (a) {\n    !is Double -> 0\n    0.0 -> 1\n    else -> 2\n}\n",
+        "eq",
+    );
+    let subject_eq = (0..body.expression_count())
+        .filter_map(|raw| body.expr(FirExprId::from_raw(raw as u32)))
+        .find_map(|expression| {
+            let FirExprKind::When { branches, .. } = &expression.kind else {
+                return None;
+            };
+            branches.iter().find_map(|branch| {
+                branch.conditions.iter().find_map(|cond| match cond {
+                    crate::fir::FirWhenCondition::SubjectEquals {
+                        numeric,
+                        nullable_ieee754,
+                        ..
+                    } => Some((
+                        nullable_ieee754.map(|t| t.get()),
+                        numeric.map(|n| n.subject_unbox.get()),
+                    )),
+                    _ => None,
+                })
+            })
+        })
+        .expect("checked when SubjectEquals");
+    assert_eq!(
+        subject_eq,
+        (Some(Ty::Double), Some(Ty::nullable(Ty::Double)))
+    );
 }

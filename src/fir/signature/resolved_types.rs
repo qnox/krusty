@@ -18,7 +18,9 @@ pub enum UnpublishableType {
 
 impl ResolvedTy {
     pub fn new(ty: Ty) -> Result<Self, UnpublishableType> {
-        let ty = ty.canonical_semantic();
+        // A capture lives only while the member access that made it is checked; what is published
+        // is the projection that reads the same values.
+        let ty = ty.canonical_semantic().approximate_captures();
         if ty.mentions_pending() {
             Err(UnpublishableType::Pending)
         } else if ty.mentions_error() {
@@ -32,6 +34,42 @@ impl ResolvedTy {
 
     pub const fn get(self) -> Ty {
         self.0
+    }
+}
+
+/// Expansion of a published type alias. [`ResolvedTy`] rejects a type that mentions an error, so
+/// an unresolved right-hand side is [`Error`](Self::Error): the alias is still in the index, and
+/// one lookup applies [`Ty::Error`](Ty::Error).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResolvedAliasExpansion {
+    Type(ResolvedTy),
+    Error,
+}
+
+impl ResolvedAliasExpansion {
+    pub const fn get(self) -> Ty {
+        match self {
+            Self::Type(ty) => ty.get(),
+            Self::Error => Ty::Error,
+        }
+    }
+
+    /// Publish `ty`, recording an error expansion instead of rejecting it.
+    pub fn from_type(ty: Ty) -> Result<Self, UnpublishableType> {
+        match ResolvedTy::new(ty) {
+            Ok(ty) => Ok(Self::Type(ty)),
+            Err(UnpublishableType::Error) => Ok(Self::Error),
+            Err(reason) => Err(reason),
+        }
+    }
+
+    /// An error expansion is stored and still reported, so the alias stays a failed declaration
+    /// and its right-hand side diagnostic is kept.
+    pub fn publication(self) -> Result<(), UnpublishableType> {
+        match self {
+            Self::Error => Err(UnpublishableType::Error),
+            Self::Type(_) => Ok(()),
+        }
     }
 }
 
@@ -55,7 +93,7 @@ pub struct ResolvedSignature {
     /// the result type (`val text = StringBuilder()` has type `java.lang.StringBuilder`
     /// abbreviated as `kotlin.text.StringBuilder`). It never takes part in type identity: only
     /// `@Metadata` reads it, as the declaration's `abbreviatedType`.
-    pub result_abbreviation: Option<ResolvedTypeAbbreviation>,
+    pub result_abbreviation: Option<ResolvedTypeAbbreviations>,
     /// The typealias application an explicit result is written as (`fun names(): Names`). A
     /// call's result carries it, so a declaration inferred from that call records it as well.
     pub declared_result_alias: Option<crate::libraries::DeclaredResultAlias>,
@@ -74,6 +112,84 @@ pub struct ResolvedTypeAbbreviation {
     /// The alias use is marked `?` (`Names?`, `Foo<T>?`). An alias whose own expansion is
     /// nullable (`typealias MaybeNames = Names?`) abbreviates a nullable type unmarked.
     pub marked_nullable: bool,
+}
+
+/// The typealias applications an inferred result is spelled through: kotlinc attaches an
+/// abbreviation to every node of the result that was reached through an alias, so a result can
+/// carry several, each at its own `argument_path`. It also carries the parameter names a written
+/// function type gave the result's occurrences. Never empty.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ResolvedTypeAbbreviations {
+    abbreviations: Box<[ResolvedTypeAbbreviation]>,
+    parameter_names: Option<Box<crate::ir::CastParameterNames>>,
+}
+
+impl ResolvedTypeAbbreviations {
+    /// The abbreviations of one result, or `None` when it has none.
+    pub fn new(abbreviations: impl IntoIterator<Item = ResolvedTypeAbbreviation>) -> Option<Self> {
+        Self::with_parameter_names(abbreviations, None)
+    }
+
+    /// The abbreviations and written parameter names of one result, or `None` when it has neither.
+    pub fn with_parameter_names(
+        abbreviations: impl IntoIterator<Item = ResolvedTypeAbbreviation>,
+        parameter_names: Option<crate::ir::CastParameterNames>,
+    ) -> Option<Self> {
+        let abbreviations: Box<[_]> = abbreviations.into_iter().collect();
+        let parameter_names = parameter_names
+            .filter(|names| !names.is_empty())
+            .map(Box::new);
+        (!abbreviations.is_empty() || parameter_names.is_some()).then_some(Self {
+            abbreviations,
+            parameter_names,
+        })
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &ResolvedTypeAbbreviation> {
+        self.abbreviations.iter()
+    }
+
+    /// The names a written function type gave the result's occurrences, by position.
+    pub fn parameter_names(&self) -> Option<&crate::ir::CastParameterNames> {
+        self.parameter_names.as_deref()
+    }
+
+    /// The abbreviation of the result root itself.
+    pub fn root(&self) -> Option<&ResolvedTypeAbbreviation> {
+        self.abbreviations
+            .iter()
+            .find(|abbreviation| abbreviation.argument_path.is_empty())
+    }
+
+    /// The same abbreviations, for the result's argument `index`: each path gains the step down.
+    pub fn below(self, index: u32) -> Self {
+        Self {
+            abbreviations: self
+                .abbreviations
+                .into_vec()
+                .into_iter()
+                .map(|mut abbreviation| {
+                    let mut path = Vec::with_capacity(abbreviation.argument_path.len() + 1);
+                    path.push(index);
+                    path.extend_from_slice(&abbreviation.argument_path);
+                    abbreviation.argument_path = path.into_boxed_slice();
+                    abbreviation
+                })
+                .collect(),
+            parameter_names: self
+                .parameter_names
+                .map(|names| Box::new((*names).below(index as usize))),
+        }
+    }
+}
+
+impl From<ResolvedTypeAbbreviation> for ResolvedTypeAbbreviations {
+    fn from(abbreviation: ResolvedTypeAbbreviation) -> Self {
+        Self {
+            abbreviations: Box::new([abbreviation]),
+            parameter_names: None,
+        }
+    }
 }
 
 impl ResolvedTypeAbbreviation {
@@ -102,7 +218,7 @@ impl ResolvedSignature {
     pub(crate) fn result_alias(&self) -> Option<crate::libraries::DeclaredResultAlias> {
         self.result_abbreviation
             .as_ref()
-            .filter(|abbreviation| abbreviation.argument_path.is_empty())
+            .and_then(ResolvedTypeAbbreviations::root)
             .map(|abbreviation| {
                 crate::libraries::DeclaredResultAlias::new(
                     abbreviation.alias,

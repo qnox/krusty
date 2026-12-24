@@ -2,8 +2,8 @@
 //! and each answer is what the provider normalized for that exact declaration.
 
 use krusty::compilation_target::CompilationTarget;
-use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::Mutex;
 
 use krusty::backend::{
     referenced_dependencies, Artifact, Backend, BackendCallableFact, BackendPropertyFact,
@@ -161,7 +161,12 @@ fn dependency_identity_carriers(
         }
     }
     for edge in ir.property_overrides.values().flatten() {
-        for target in [edge.implementation, edge.overridden] {
+        for target in edge
+            .implementation
+            .checked()
+            .into_iter()
+            .chain([edge.overridden])
+        {
             if let ResolvedPropertyOverrideTarget::External(accessor) = target {
                 carriers.push(("property override", accessor));
             }
@@ -236,11 +241,11 @@ fn property_carriers(ir: &krusty::ir::IrFile) -> Vec<(&'static str, ExternalProp
 
 /// Records the frozen facts of every file after checking them against the provider's own records.
 struct FactRecorder {
-    classpath: Rc<Classpath>,
-    callables: RefCell<Recorded>,
-    carriers: RefCell<Vec<(&'static str, ExternalCallableId)>>,
-    properties: RefCell<Vec<(ExternalPropertyId, BackendPropertyFact)>>,
-    property_carriers: RefCell<Vec<(&'static str, ExternalPropertyId)>>,
+    classpath: Arc<Classpath>,
+    callables: Mutex<Recorded>,
+    carriers: Mutex<Vec<(&'static str, ExternalCallableId)>>,
+    properties: Mutex<Vec<(ExternalPropertyId, BackendPropertyFact)>>,
+    property_carriers: Mutex<Vec<(&'static str, ExternalPropertyId)>>,
 }
 
 impl Backend for FactRecorder {
@@ -290,13 +295,18 @@ impl Backend for FactRecorder {
                 assert!(file.callables.callable(accessor).is_some());
                 held.insert(accessor);
             }
-            self.properties.borrow_mut().push((property, fact.clone()));
+            self.properties
+                .lock()
+                .unwrap()
+                .push((property, fact.clone()));
         }
         self.carriers
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .extend(dependency_identity_carriers(&file.ir));
         self.property_carriers
-            .borrow_mut()
+            .lock()
+            .unwrap()
             .extend(property_carriers(&file.ir));
         for callable in &held {
             let fact = file
@@ -335,7 +345,10 @@ impl Backend for FactRecorder {
                 fact.default_realization.as_deref(),
                 declaration.default_realization.as_deref(),
             );
-            self.callables.borrow_mut().push((*callable, fact.clone()));
+            self.callables
+                .lock()
+                .unwrap()
+                .push((*callable, fact.clone()));
         }
         let mut unreferenced = 0;
         for raw in 0.. {
@@ -370,7 +383,7 @@ fn platform_paths() -> Vec<std::path::PathBuf> {
 fn analyze(
     source: &str,
     stem: &str,
-    classpath: &Rc<Classpath>,
+    classpath: &Arc<Classpath>,
     diagnostics: &mut DiagSink,
 ) -> krusty::frontend::SourceSetAnalysis {
     let inputs = [SourceInput::kotlin(source).with_file_stem(stem)];
@@ -389,7 +402,7 @@ fn analyze(
 
 fn analyze_many(
     sources: &[(&str, &str)],
-    classpath: &Rc<Classpath>,
+    classpath: &Arc<Classpath>,
     diagnostics: &mut DiagSink,
 ) -> (krusty::frontend::SourceSetAnalysis, Vec<String>) {
     let inputs = sources
@@ -406,7 +419,7 @@ fn analyze_many(
             krusty::jvm::jvm_libraries::JvmLibraries::new(classpath.clone())
                 .expect("JVM provider initialization"),
         )),
-        &Session::default(),
+        &Session::new(krusty::features::LangFeatures::new(), "lib"),
         |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
         diagnostics,
     );
@@ -415,7 +428,7 @@ fn analyze_many(
 
 /// Compile the repository-owned library with krusty and return the directory holding its classes.
 fn compile_library() -> std::path::PathBuf {
-    let classpath = Rc::new(Classpath::new(platform_paths()));
+    let classpath = Arc::new(Classpath::new(platform_paths()));
     let mut diagnostics = DiagSink::new();
     let (analysis, stems) = analyze_many(
         &[(LIBRARY, "Lib"), (OTHER_LIBRARY, "Other")],
@@ -426,7 +439,6 @@ fn compile_library() -> std::path::PathBuf {
         analysis,
         &stems,
         &crate::JvmBackend::new(classpath),
-        "lib",
         &mut diagnostics,
     );
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
@@ -464,31 +476,30 @@ fn frozen_facts(program: &str) -> Frozen {
     let library = compile_library();
     let mut paths = platform_paths();
     paths.push(library.clone());
-    let classpath = Rc::new(Classpath::new(paths));
+    let classpath = Arc::new(Classpath::new(paths));
     let mut diagnostics = DiagSink::new();
     let analysis = analyze(program, "Program", &classpath, &mut diagnostics);
     let recorder = FactRecorder {
         classpath,
-        callables: RefCell::default(),
-        carriers: RefCell::default(),
-        properties: RefCell::default(),
-        property_carriers: RefCell::default(),
+        callables: Mutex::default(),
+        carriers: Mutex::default(),
+        properties: Mutex::default(),
+        property_carriers: Mutex::default(),
     };
     let outputs = emit_analyzed(
         analysis,
         &["Program".to_string()],
         &recorder,
-        "main",
         &mut diagnostics,
     );
     std::fs::remove_dir_all(library).expect("remove the library class directory");
     assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     assert!(outputs.is_empty());
     (
-        recorder.callables.into_inner(),
-        recorder.properties.into_inner(),
-        recorder.carriers.into_inner(),
-        recorder.property_carriers.into_inner(),
+        recorder.callables.into_inner().unwrap(),
+        recorder.properties.into_inner().unwrap(),
+        recorder.carriers.into_inner().unwrap(),
+        recorder.property_carriers.into_inner().unwrap(),
     )
 }
 
@@ -708,6 +719,7 @@ fn an_identity_its_provider_cannot_answer_is_an_internal_error() {
     let target = ExternalCallableId::from_raw(3);
     ir.add_expr(krusty::ir::IrExpr::Call {
         callee: Box::new(krusty::ir::Callee::External {
+            delegated_forwarder: None,
             target,
             default_provider: None,
             params: Vec::new(),
@@ -715,7 +727,7 @@ fn an_identity_its_provider_cannot_answer_is_an_internal_error() {
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         }),
         dispatch_receiver: None,
         args: Vec::new(),
@@ -740,6 +752,7 @@ fn selected_singletons_are_frozen_per_call_edge_not_on_the_provider_base_record(
     });
     let call = ir.add_expr(krusty::ir::IrExpr::Call {
         callee: Box::new(krusty::ir::Callee::External {
+            delegated_forwarder: None,
             target,
             default_provider: None,
             params: vec![Ty::Int],
@@ -747,7 +760,7 @@ fn selected_singletons_are_frozen_per_call_edge_not_on_the_provider_base_record(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         }),
         dispatch_receiver: Some(receiver),
         args: Vec::new(),
@@ -758,6 +771,7 @@ fn selected_singletons_are_frozen_per_call_edge_not_on_the_provider_base_record(
     });
     let inherited_call = ir.add_expr(krusty::ir::IrExpr::Call {
         callee: Box::new(krusty::ir::Callee::External {
+            delegated_forwarder: None,
             target,
             default_provider: None,
             params: vec![Ty::Int],
@@ -765,7 +779,7 @@ fn selected_singletons_are_frozen_per_call_edge_not_on_the_provider_base_record(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         }),
         dispatch_receiver: Some(inherited_receiver),
         args: Vec::new(),
@@ -792,6 +806,7 @@ fn selected_singletons_are_frozen_per_call_edge_not_on_the_provider_base_record(
             declaration_signature: None,
             dependency_callable: None,
             direct_c_function: None,
+            struct_member: None,
             klib_body_companion_receiver: None,
             klib_body_type_parameters: Box::new([]),
             klib_body_declaration_modifiers: None,
@@ -800,7 +815,10 @@ fn selected_singletons_are_frozen_per_call_edge_not_on_the_provider_base_record(
             klib_body_vararg_index: None,
             klib_body_parameter_defaults: None,
             declares_parameter_defaults: false,
+            default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
+            target_scheme: None,
         },
     };
 
@@ -865,6 +883,7 @@ fn a_klib_declaration_signature_is_frozen_with_its_callable() {
         annotation_applications: Vec::new(),
         return_value_status: Default::default(),
         contract: None,
+        equality_bound: None,
     };
     let provider = krusty::klib_libraries::KlibLibraries::from_packages(vec![(
         vec!["kotlin".to_string(), "io".to_string()],
@@ -884,6 +903,7 @@ fn a_klib_declaration_signature_is_frozen_with_its_callable() {
     let mut ir = krusty::ir::IrFile::default();
     ir.add_expr(krusty::ir::IrExpr::Call {
         callee: Box::new(krusty::ir::Callee::External {
+            delegated_forwarder: None,
             target,
             default_provider: None,
             params: vec![Ty::nullable(Ty::obj("kotlin/Any"))],
@@ -891,7 +911,7 @@ fn a_klib_declaration_signature_is_frozen_with_its_callable() {
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         }),
         dispatch_receiver: None,
         args: Vec::new(),
@@ -975,6 +995,7 @@ fn a_plugin_added_dependency_super_call_is_frozen_once() {
         declaration_signature: None,
         dependency_callable: None,
         direct_c_function: None,
+        struct_member: None,
         klib_body_companion_receiver: None,
         klib_body_type_parameters: Box::new([]),
         klib_body_declaration_modifiers: None,
@@ -983,7 +1004,10 @@ fn a_plugin_added_dependency_super_call_is_frozen_once() {
         klib_body_vararg_index: None,
         klib_body_parameter_defaults: None,
         declares_parameter_defaults: false,
+        default_parameters: Default::default(),
         composable_parameters: Default::default(),
+        synthetic_parameters: Default::default(),
+        target_scheme: None,
     };
     let queries = std::cell::Cell::new(0);
     facts

@@ -1486,16 +1486,33 @@ fn ordinary_extension_delegate_diagnostics_use_receiver_free_value_parameters() 
 /// Anonymous classifier identity is backend/runtime state, never diagnostic source spelling.
 #[test]
 fn an_anonymous_owner_uses_the_source_anonymous_type_spelling_in_delegate_diagnostics() {
+    use krusty::kotlin_version::KotlinVersion;
+
     let source = "class DispatchProbe {\n\
                   \x20   operator fun getValue(owner: Nothing?, property: Any?): Int = 1\n\
+                  \x20   operator fun setValue(owner: Nothing?, property: Any?, value: Int) {}\n\
                   }\n\
                   \n\
                   fun inferred() = (object {\n\
                   \x20   val member by DispatchProbe()\n\
+                  \x20   var mutable: Int by DispatchProbe()\n\
                   }).member\n";
+    let receiver = common::for_reference(&[
+        (KotlinVersion::V2_4_21, "*"),
+        (KotlinVersion::V2_5_0, "<anonymous>"),
+    ]);
+    let getter = "fun getValue(owner: Nothing?, property: Any?): Int";
+    let setter = "fun setValue(owner: Nothing?, property: Any?, value: Int): Unit";
     let expected = vec![
-        "6:16: error: property delegate must have a 'getValue(<anonymous>, KProperty1<*, Int>)' method. None of the following functions is applicable:\nfun getValue(owner: Nothing?, property: Any?): Int"
-            .to_string(),
+        format!(
+            "7:16: error: property delegate must have a 'getValue(<anonymous>, KProperty1<{receiver}, Int>)' method. None of the following functions is applicable:\n{getter}"
+        ),
+        format!(
+            "8:22: error: property delegate must have a 'getValue(<anonymous>, KMutableProperty1<{receiver}, Int>)' method. None of the following functions is applicable:\n{getter}"
+        ),
+        format!(
+            "8:22: error: property delegate must have a 'setValue(<anonymous>, KMutableProperty1<{receiver}, Int>, Int)' method. None of the following functions is applicable:\n{setter}"
+        ),
     ];
     let dir = common::scratch_dir().expect("scratch dir");
     assert_eq!(

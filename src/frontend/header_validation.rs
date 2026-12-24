@@ -87,13 +87,9 @@ pub(super) fn validate_after_parsing(
         }
     }
     for span in file.destructuring.ungated_unnamed_locals.iter().copied() {
-        diags.error(
-            span,
-            "the feature \"unnamed local variables\" is experimental and should be enabled \
-             explicitly. This can be done by supplying the compiler argument \
-             '-XXLanguage:+UnnamedLocalVariables', but note that no stability guarantees are \
-             provided.",
-        );
+        if let Some(report) = crate::diag::unsupported_feature(features, "UnnamedLocalVariables") {
+            diags.report_error(span, report);
+        }
     }
     for span in file.destructuring.ungated_short_form_spans.iter().copied() {
         if let Some(report) =
@@ -111,6 +107,31 @@ pub(super) fn validate_after_parsing(
     }
     if !file.is_script {
         report_top_level_functions_without_bodies(file, diags);
+    }
+    let prohibit_inline_ctor_param =
+        features.has("ProhibitInlineModifierOnPrimaryConstructorParameters");
+    for declaration in &file.decl_arena {
+        let Decl::Class(class) = declaration else {
+            continue;
+        };
+        for diagnostic in crate::declaration_validation::inline_constructor_parameter_diagnostics(
+            class,
+            &file.declaration_prefixes,
+            prohibit_inline_ctor_param,
+        )
+        .into_iter()
+        .chain(
+            crate::declaration_validation::virtual_inline_member_diagnostics(
+                class,
+                &file.declaration_prefixes,
+            ),
+        ) {
+            if diagnostic.warning {
+                diags.warning_named(diagnostic.span, diagnostic.name, diagnostic.message);
+            } else {
+                diags.error_named(diagnostic.span, diagnostic.name, diagnostic.message);
+            }
+        }
     }
 }
 
@@ -205,13 +226,33 @@ fn validate_interface_block_members(
         let Decl::Property(property) = file.decl(member.declaration) else {
             continue;
         };
-        if let Some(diagnostic) =
+        if file.language.companion_blocks_use_static_members {
+            if let Some(span) = member.lateinit_modifier {
+                diagnostics.error_named(
+                    span,
+                    crate::diag::names::COMPANION_BLOCK_LATEINIT_IN_INTERFACE,
+                    "'lateinit' properties are not supported in companion blocks of interfaces."
+                        .to_string(),
+                );
+            }
+            if let Some(span) = member.private_modifier.filter(|_| property.is_const) {
+                diagnostics.error_named(
+                    span,
+                    crate::diag::names::PRIVATE_CONST_IN_INTERFACE,
+                    "'const' properties in interfaces must be public or internal.".to_string(),
+                );
+            }
+        } else if let Some(diagnostic) =
             crate::declaration_validation::interface_block_property_diagnostics(
                 property,
                 member.private_modifier,
             )
         {
-            diagnostics.error(diagnostic.span, diagnostic.message.to_string());
+            diagnostics.error_named(
+                diagnostic.span,
+                crate::diag::names::PRIVATE_PROPERTY_IN_INTERFACE,
+                diagnostic.message.to_string(),
+            );
         }
     }
 }
@@ -273,7 +314,7 @@ fn validate_expect_class(file: &File, class: &crate::ast::ClassDecl, diagnostics
             // the diagnostic for an implementation the header really carries.
             match file.init_blocks.get(body) {
                 Some(header) => diagnostics.error(header.keyword, body_message()),
-                None => diagnostics.error(
+                None => diagnostics.internal_error(
                     class.span,
                     "internal error: an init block in an expect classifier has no `init` keyword",
                 ),

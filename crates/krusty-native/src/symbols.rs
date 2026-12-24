@@ -65,7 +65,7 @@ pub(super) fn module_property_setter_symbol(
 /// file, but its name is the checked property identity: the spelling `getX` alone is shared by
 /// every overload of `x` and by same-named properties of the module's other files, which are
 /// lowered without seeing this one and would otherwise export the same strong symbol.
-fn module_property_accessor_symbol(
+pub(super) fn module_property_accessor_symbol(
     module_name: &str,
     property: krusty::fir::PropertyId,
     setter: bool,
@@ -198,7 +198,7 @@ pub(super) struct Symbols {
     pub cross_file: Vec<bool>,
 }
 
-fn class_symbol_family(base: &str) -> [String; 8] {
+fn class_symbol_family(base: &str) -> [String; 9] {
     [
         format!("kt_type_{base}"),
         format!("kt_vtable_{base}"),
@@ -208,14 +208,17 @@ fn class_symbol_family(base: &str) -> [String; 8] {
         format!("kt_singleton_{base}_get"),
         format!("kt_{base}__statics"),
         format!("kt_{base}__companion"),
+        format!("kt_{base}__statics_after_companion"),
     ]
 }
 
 /// One step of initializing a class, as another file of the module reaches it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum ClassActivationEntry {
-    /// Runs the class's own statics.
+    /// Runs the class's own statics written before its companion object.
     Statics,
+    /// Runs the class's own statics written after its companion object.
+    StaticsAfterCompanion,
     /// Initializes the class's companion object.
     Companion,
 }
@@ -234,6 +237,9 @@ pub(super) fn module_class_activation_symbol(
     match entry {
         ClassActivationEntry::Statics => format!("kt_{base}__statics"),
         ClassActivationEntry::Companion => format!("kt_{base}__companion"),
+        ClassActivationEntry::StaticsAfterCompanion => {
+            format!("kt_{base}__statics_after_companion")
+        }
     }
 }
 
@@ -333,6 +339,17 @@ pub(super) fn symbols(
                 *slot = symbol;
             }
         }
+    }
+    // The body of an interface property accessor is the default a class of another file of the
+    // module reaches through its interface table, so it is named by the property it implements
+    // and exported, as an interface function's body is by its callable.
+    for (function, property, is_setter) in
+        krusty::backend::class_tables::planned_itable::interface_accessor_bodies(ir)
+    {
+        let symbol = module_property_accessor_symbol(module_name, property, is_setter);
+        taken.insert(symbol.clone());
+        functions[function as usize] = symbol;
+        cross_file[function as usize] = true;
     }
     let mut unique = |base: String, family: &dyn Fn(&str) -> Vec<String>| -> String {
         let mut candidate = base.clone();

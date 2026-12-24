@@ -1,12 +1,13 @@
 //! `Double.toString()` and `Float.toString()`, as the Kotlin/Wasm standard library writes them.
 //!
-//! The library's `dtoa` (`kotlin.wasm.internal`, after AssemblyScript's) generates the digits with
+//! Before Kotlin 2.5, the library's `dtoa` (after AssemblyScript's) generates the digits with
 //! Grisu2 and then lays them out as JavaScript's `Number.prototype.toString` does: plain notation
 //! for a decimal exponent up to 21 and down to -6 (`10000000.0`, `0.000001`), and `1.0e+21` /
 //! `1.0e-7` beyond. A `Float` is widened to a `Double` but generates its digits from its own
 //! `Float` bits, so `0.1f` prints as `0.1`. The functions below are that code, instruction for
 //! instruction, so every value prints the same digits the library's own module prints. A module
-//! carries them only once a conversion needs them.
+//! carries them only once a conversion needs them. For Kotlin 2.5 the same conversion entries
+//! instead call the bodies from the selected standard library.
 
 use super::*;
 
@@ -138,6 +139,8 @@ const FRC_POWERS: [u64; 87] = [
 /// The floating conversions a module has defined so far.
 #[derive(Default)]
 pub(super) struct FloatingStrings {
+    /// Reserve a function index and bind it to the selected library body after target lowering.
+    from_library: bool,
     /// `(value: Double) -> String`.
     double: Option<u32>,
     /// `(value: Float) -> String`.
@@ -160,9 +163,52 @@ struct Grisu {
 }
 
 impl Runtime {
+    pub(crate) fn enable_library_floating_point_text(&mut self) {
+        self.floating_strings.from_library = true;
+    }
+
+    pub(crate) fn needs_library_floating_point_text(&self) -> bool {
+        let floating = &self.floating_strings;
+        floating.from_library && (floating.float.is_some() || floating.double.is_some())
+    }
+
+    pub(crate) fn bind_library_floating_point_text(
+        &self,
+        module: &mut Module,
+        owner: u32,
+        float: Option<u32>,
+        double: Option<u32>,
+    ) -> Result<(), &'static str> {
+        for (binding, target, operand) in [
+            (self.floating_strings.float, float, ValType::F32),
+            (self.floating_strings.double, double, ValType::F64),
+        ] {
+            let Some(binding) = binding else { continue };
+            let target =
+                target.ok_or("the selected floating-point formatter did not publish its body")?;
+            let ty = module.func_type(vec![operand], vec![self.string_type()]);
+            let mut code = Code::default();
+            code.call(owner).local_get(0).call(target).ref_as_non_null();
+            module.define(
+                binding,
+                Function {
+                    ty,
+                    locals: Vec::new(),
+                    code,
+                },
+            );
+        }
+        Ok(())
+    }
+
     /// `Double.toString()`: `(value: Double) -> String`, defined on first use.
     pub(crate) fn string_of_double(&mut self, module: &mut Module) -> u32 {
         if let Some(function) = self.floating_strings.double {
+            return function;
+        }
+        if self.floating_strings.from_library {
+            let function = module.declare();
+            self.floating_strings.double = Some(function);
             return function;
         }
         let dtoa = self.dtoa(module);
@@ -185,6 +231,11 @@ impl Runtime {
     /// `Float.toString()`: `(value: Float) -> String`, which is `dtoa(this.toDouble(), true)`.
     pub(crate) fn string_of_float(&mut self, module: &mut Module) -> u32 {
         if let Some(function) = self.floating_strings.float {
+            return function;
+        }
+        if self.floating_strings.from_library {
+            let function = module.declare();
+            self.floating_strings.float = Some(function);
             return function;
         }
         let dtoa = self.dtoa(module);

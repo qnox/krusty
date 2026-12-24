@@ -200,3 +200,73 @@ fn an_initializer_object_records_the_instance_or_static_initialization_it_runs_i
         ]
     );
 }
+
+#[test]
+fn annotation_arguments_retain_their_local_classifier_owners() {
+    let source = r#"
+annotation class Number(val value: Int)
+@Number(object { val count = 1 }.count)
+class WithObject
+@Number({ class Local { val count = 1 }; Local().count }())
+class WithLocalClass
+"#;
+    let inputs = [SourceInput::kotlin(source).with_file_stem("AnnotationArguments")];
+    let mut diagnostics = DiagSink::new();
+    let analysis = analyze_source_set_in(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &Session::default(),
+        &mut diagnostics,
+    );
+    use crate::diag::{line_col, names, Severity};
+
+    let reported = diagnostics
+        .diags
+        .iter()
+        .map(|diagnostic| {
+            let input = &inputs[diagnostic.file as usize];
+            (
+                diagnostic.severity,
+                diagnostic.name,
+                input.file_stem,
+                line_col(input.text, diagnostic.span.lo),
+                line_col(input.text, diagnostic.span.hi),
+                diagnostic.msg.as_str(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        reported,
+        [
+            (
+                Severity::Error,
+                Some(names::ANNOTATION_ARGUMENT_MUST_BE_CONST),
+                Some("AnnotationArguments"),
+                (5, 9),
+                (5, 59),
+                "Annotation argument must be a compile-time constant.",
+            ),
+            (
+                Severity::Error,
+                Some(names::NON_CONST_VAL_USED_IN_CONSTANT_EXPRESSION),
+                Some("AnnotationArguments"),
+                (3, 9),
+                (3, 39),
+                "Only 'const val' can be used in constant expressions.",
+            ),
+        ]
+    );
+    let file = &analysis.files[0];
+    let mut owners = file
+        .local_class_name_provenance
+        .values()
+        .map(
+            |provenance| match file.decl(provenance.lexical_owner.expect("an annotated class")) {
+                crate::ast::Decl::Class(class) => class.name.as_str(),
+                _ => panic!("the annotation belongs to a class"),
+            },
+        )
+        .collect::<Vec<_>>();
+    owners.sort_unstable();
+    assert_eq!(owners, ["WithLocalClass", "WithObject"]);
+}

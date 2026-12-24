@@ -1,10 +1,7 @@
 //! A safe call narrows its receivers only in the branch where its comparison is known to hold.
 
 use super::common;
-use super::diagnostics_parity_support::{errors, ObservedError};
-
-const NULLABLE_RECEIVER: &str =
-    "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'H?'.";
+use super::diagnostics_parity_support::{errors, expected_unsafe_call, ObservedError};
 
 #[test]
 fn identity_and_inequality_branches_match_kotlinc() {
@@ -28,7 +25,7 @@ fn identity_and_inequality_branches_match_kotlinc() {
         file: "Flow.kt".to_string(),
         line,
         column,
-        message: NULLABLE_RECEIVER.to_string(),
+        message: expected_unsafe_call("H?"),
     };
     let expected = vec![rejected(3, 67), rejected(5, 63), rejected(11, 60)];
     assert_eq!(errors(&result.reference_stderr), expected);

@@ -101,6 +101,7 @@ pub(super) fn class_property_write_access(
     let setter = |method: &super::super::classreader::MethodSig,
                   declared: Option<&super::super::metadata::MetaProp>| {
         PropertyAccess::Accessor {
+            is_private: false,
             owner,
             name: method.name.clone(),
             descriptor: method.descriptor.clone(),
@@ -180,6 +181,7 @@ pub(super) fn class_property_read_access(
     let accessor = |method: &super::super::classreader::MethodSig,
                     declared: Option<&super::super::metadata::MetaProp>| {
         PropertyAccess::Accessor {
+            is_private: false,
             owner,
             name: method.name.clone(),
             descriptor: method.descriptor.clone(),

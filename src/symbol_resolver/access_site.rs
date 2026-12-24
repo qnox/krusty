@@ -52,6 +52,15 @@ impl<'a> SymbolResolver<'a> {
         self
     }
 
+    pub(crate) fn with_reference_visibility(
+        mut self,
+        reference: crate::kotlin_version::ReferenceProfile,
+    ) -> Self {
+        self.inherits_protected_companion_block_access =
+            !reference.has(crate::kotlin_version::Quirk::ProtectedCompanionBlockAccessIsOwnerOnly);
+        self
+    }
+
     /// Install the access site's callable visibility. Overload selection then ranks a candidate
     /// this site cannot see below every visible applicable candidate, as Kotlin ranks a visibility
     /// error below a resolved call.
@@ -89,7 +98,7 @@ impl<'a> SymbolResolver<'a> {
                     || self
                         .lib
                         .dependency_access_policy()
-                        .internal_classifier_accessible(internal)))
+                        .internal_classifier_accessible_in(self.access_file, internal)))
         {
             return true;
         }
@@ -183,6 +192,6 @@ impl<'a> SymbolResolver<'a> {
 
     /// Source visibility of a package-level or extension property from this access site.
     pub(super) fn property_visible(&self, property: &PropertyInfo) -> bool {
-        self.visibility_suppressed || source_property_visible(self.lib, property)
+        self.visibility_suppressed || source_property_visible(self.lib, self.access_file, property)
     }
 }

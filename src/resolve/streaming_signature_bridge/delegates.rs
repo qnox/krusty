@@ -586,18 +586,16 @@ impl ProductionSignatureSemantics<'_> {
     ) -> crate::resolve::delegated_properties::DelegateConventionSite {
         let (dispatch_receiver, extension_receiver) = self.delegate_receivers(site);
         crate::resolve::delegated_properties::DelegateConventionSite {
+            reference: self.table.reference(),
             by_span,
             dispatch_receiver,
             extension_receiver,
-            dispatch_diagnostic_name: site.dispatch_diagnostic_name.as_ref().map(|name| match name {
-                crate::fir::ResolvedDelegateDispatchName::Source(name) =>
-                    crate::resolve::delegated_properties::DelegateDispatchDiagnosticName::Source(name.clone()),
-                crate::fir::ResolvedDelegateDispatchName::Anonymous =>
-                    crate::resolve::delegated_properties::DelegateDispatchDiagnosticName::Anonymous,
-            }),
+            dispatch_diagnostic_name: site.dispatch_diagnostic_name.clone(),
             is_var: site.mutable,
             written_property_type: None,
             failed_property_display: None,
+            written_extension_receiver: None,
+            failed_extension_display: None,
         }
     }
 
@@ -708,10 +706,10 @@ mod tests {
             &self,
             namespace: SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             match namespace {
                 SymbolNamespace::Package(package) if package.matches("kotlin/reflect") => {
-                    std::rc::Rc::new(crate::libraries::ResolvedSymbols::default())
+                    std::sync::Arc::new(crate::libraries::ResolvedSymbols::default())
                 }
                 _ => crate::libraries::EmptySymbolSource.symbols(namespace, name),
             }

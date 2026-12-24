@@ -1,23 +1,41 @@
-/* krusty native runtime: the process boundary. `_start`, the arguments and environment the kernel
-   hands it, standard input, and the end of the process. Hand-written freestanding C; build.rs
-   compiles it into the runtime for every target. */
+/* krusty native runtime: process entry, arguments and environment, and standard input.
+   Hand-written freestanding C; build.rs compiles it into the runtime. */
 #include "krusty_internal.h"
 
 void kt_program_entry(void);
 
-/* What the kernel left on the initial stack, read once by `kt_process_start`: the argument vector
-   and, after its terminating NULL, the environment's. */
+/* The startup ABI supplies a NUL-terminated UTF-8 argument vector and environment. */
 static kt_int kt_argc;
 static char **kt_argv;
 static char **kt_envp;
 
-/* Where `_start` goes: record the initial stack, run the program, and end the process with status
-   0, as a Kotlin `main` that returns does. Ending here rather than returning matters because there
-   is nothing to return to: the instruction after the call would trap, reporting a normal end as a
-   crash. */
+#if !defined(__linux__)
+__attribute__((noreturn)) static void kt_run_program(kt_int argc, char **argv, char **envp) {
+    kt_argc = argc;
+    kt_argv = argv;
+    kt_envp = envp;
+    kt_os_thread_begin();
+    kt_program_entry();
+    kt_sys_exit(0);
+}
+
+#endif
+
+#if defined(__APPLE__)
+
+/* dyld calls the LC_MAIN entry with the C main arguments. */
+__attribute__((noreturn)) void kt_process_start(int argc, char **argv, char **envp) {
+    kt_run_program(argc, argv, envp);
+}
+
+#elif defined(_WIN32)
+
+#include "krusty_windows_start.h"
+
+#else
+
+/* On Linux every supported architecture starts with argc, argv, and envp on the kernel stack. */
 __attribute__((noreturn, used)) void kt_process_start(long *initial_stack) {
-    /* The System V process-start layout every supported architecture shares: argc, then argv's
-       pointers and a NULL, then envp's pointers and a NULL. */
     kt_argc = (kt_int)initial_stack[0];
     kt_argv = (char **)(initial_stack + 1);
     kt_envp = kt_argv + kt_argc + 1;
@@ -50,6 +68,8 @@ __asm__(".globl _start\n"
 #else
 #error "krusty native: unsupported architecture"
 #endif
+
+#endif /* process entry ABI */
 
 char **kt_process_environment(void) { return kt_envp; }
 
@@ -142,6 +162,37 @@ static KRef kt_string_decoded(const char *bytes, size_t length) {
     return kt_string_of((KRef)storage, out, (kt_int)decoded);
 }
 
+/* `ByteArray.decodeToString` for the range `start until start + size`, which the standard library has
+   already checked against the array. Ill-formed bytes become U+FFFD like any other outside text. */
+KRef Kotlin_ByteArray_unsafeStringFromUtf8(KRef array, kt_int start, kt_int size) {
+    const char *elements = (const char *)((unsigned char *)(KArray *)array + sizeof(KArray));
+    return kt_string_decoded(elements + start, (size_t)size);
+}
+
+/* `ThrowCharacterCodingException`, which the standard library exports to the runtime
+   (`@ExportForCppRuntime`) and which overrides this default; it throws the `CharacterCodingException`
+   a strict decode raises. A program that never decodes strictly carries only this stand-in. */
+__attribute__((weak)) void ThrowCharacterCodingException(void) {
+    KT_SYS_FAIL("krusty: CharacterCodingException is not linked\n");
+}
+
+/* `ByteArray.decodeToString(throwOnInvalidSequence = true)` over `start until start + size`: the
+   same decode, except that bytes no UTF-8 sequence holds raise instead of becoming U+FFFD. */
+KRef Kotlin_ByteArray_unsafeStringFromUtf8OrThrow(KRef array, kt_int start, kt_int size) {
+    const unsigned char *elements =
+        (const unsigned char *)((unsigned char *)(KArray *)array + sizeof(KArray)) + start;
+    for (size_t at = 0; at < (size_t)size;) {
+        size_t bad;
+        size_t step = kt_utf8_sequence(elements + at, (size_t)size - at, &bad);
+        if (step == 0) {
+            ThrowCharacterCodingException();
+            return NULL;
+        }
+        at += step;
+    }
+    return kt_string_decoded((const char *)elements, (size_t)size);
+}
+
 static size_t kt_c_length(const char *text) {
     size_t length = 0;
     while (text[length] != '\0') {
@@ -179,7 +230,7 @@ static bool kt_stdin_ended;
 
 static bool kt_stdin_fill(void) {
     while (!kt_stdin_ended) {
-        long got = kt_sys_read(0, kt_stdin_buffer, KT_STDIN_BUFFER);
+        intptr_t got = kt_sys_read(0, kt_stdin_buffer, KT_STDIN_BUFFER);
         if (got == -KT_EINTR) {
             continue;
         }
@@ -218,6 +269,27 @@ static void kt_line_append(const char *bytes, size_t length) {
     }
     memcpy(kt_line + kt_line_length, bytes, length);
     kt_line_length += length;
+}
+
+/* `Platform_getAvailableProcessorsEnv`: the value of KOTLIN_NATIVE_AVAILABLE_PROCESSORS, which the
+   stdlib reads before it asks the system, or null where the variable is not set. */
+KRef kt_platform_available_processors_env(void) {
+    static const char name[] = "KOTLIN_NATIVE_AVAILABLE_PROCESSORS";
+    if (kt_envp == NULL) {
+        return NULL;
+    }
+    for (char **entry = kt_envp; *entry != NULL; entry++) {
+        const char *at = *entry;
+        size_t matched = 0;
+        while (matched < sizeof name - 1 && at[matched] == name[matched]) {
+            matched++;
+        }
+        if (matched == sizeof name - 1 && at[matched] == '=') {
+            const char *value = at + matched + 1;
+            return kt_string_decoded(value, kt_c_length(value));
+        }
+    }
+    return NULL;
 }
 
 KRef kt_read_line(void) {

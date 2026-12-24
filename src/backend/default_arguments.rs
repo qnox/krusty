@@ -28,7 +28,7 @@ mod masks;
 #[cfg(test)]
 mod tests;
 
-pub use entries::{published_entry, published_identities};
+pub use entries::{published_entry, published_identities, publishes_entry};
 pub use masks::{entry_frame, mask_words, omission_masks};
 
 use super::CheckedBackendCallables;

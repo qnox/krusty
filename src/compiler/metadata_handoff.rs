@@ -128,6 +128,7 @@ pub(super) fn accept_active_debug_metadata(
     active: &ActiveSourceDeclarations,
     ir: &mut IrFile,
 ) {
+    ir.package_keyword_span = file.package_keyword_span;
     for declaration in active.stable_declarations() {
         if let Some((_, classifier)) = active.class(file, declaration) {
             if let Some(class) = ir.checked_classifier_classes.get(&declaration).copied() {
@@ -136,7 +137,12 @@ pub(super) fn accept_active_debug_metadata(
                     .at(classifier.span.lo)
                     .map(|prefix| crate::diag::Span::new(prefix.start.lo, classifier.span.hi))
                     .unwrap_or(classifier.span);
-                ir.record_class_diagnostic_span(class, declaration_span);
+                ir.record_class_diagnostic_spans(
+                    class,
+                    declaration_span,
+                    classifier.name_span,
+                    classifier.primary_constructor_signature_span,
+                );
                 for (entry, source) in ir.classes[class as usize]
                     .enum_entries
                     .iter_mut()
@@ -149,6 +155,9 @@ pub(super) fn accept_active_debug_metadata(
                 ir.classes[class as usize].decl_end_line = classifier.decl_end_line;
                 ir.classes[class as usize].primary_ctor_lines.decl_line =
                     classifier.primary_ctor_lines.decl_line;
+                ir.classes[class as usize]
+                    .primary_ctor_lines
+                    .super_call_line = classifier.primary_ctor_lines.super_call_line;
                 if classifier.primary_ctor_lines.open_line != 0 {
                     ir.ctor_open_lines.insert(
                         ir.classes[class as usize].fq_name_id(),
@@ -178,7 +187,12 @@ pub(super) fn accept_active_debug_metadata(
             {
                 ir.function_position_mut(ir_function).decl_line = Some(function.decl_line);
                 ir.function_position_mut(ir_function).signature_line = Some(function.sig_line);
-                ir.function_position_mut(ir_function).signature_offset = Some(function.span.lo);
+                let position = ir.function_position_mut(ir_function);
+                position.signature_offset = Some(function.span.lo);
+                position.declaration_offset = file
+                    .declaration_prefixes
+                    .at(function.span.lo)
+                    .map(|prefix| prefix.declaration_start);
                 if function.body_lines.end != 0 {
                     ir.function_position_mut(ir_function).end_line = Some(function.body_lines.end);
                 }
@@ -203,6 +217,7 @@ pub(super) fn accept_active_debug_metadata(
                         decl_line: secondary.decl_line,
                         delegation_line: secondary.delegation_line,
                         decl_end_line: secondary.decl_end_line,
+                        signature_span: Some(secondary.signature_span),
                     },
                 );
             }
@@ -307,6 +322,7 @@ pub(super) fn accept_active_debug_metadata(
         }
     }
     attach_specialized_copy_lines(ir);
+    attach_specialized_copy_annotations(ir);
 }
 
 /// A call-site copy of an anonymous object can be taken before its declaration's members receive
@@ -341,6 +357,82 @@ fn attach_specialized_copy_lines(ir: &mut IrFile) {
         ] {
             if copied.is_none() {
                 *copied = line;
+            }
+        }
+    }
+}
+
+/// Call-site copies of an anonymous object taken before the source class's metadata group ran
+/// miss the annotations later attached to the source class and its methods. Propagate them in
+/// ascending specialization order so copies-of-copies inherit transitively too.
+pub(super) fn attach_specialized_copy_annotations(ir: &mut IrFile) {
+    let mut copies = ir
+        .specialized_anonymous_classes
+        .iter()
+        .map(|(&class, specialization)| {
+            let mut methods = specialization
+                .method_clones
+                .iter()
+                .map(|(&source, &copy)| (source, copy))
+                .collect::<Vec<_>>();
+            methods.sort_unstable();
+            (class, specialization.source, methods)
+        })
+        .collect::<Vec<_>>();
+    copies.sort_unstable_by_key(|(class, _, _)| *class);
+    for (copy_class, source_class, methods) in copies {
+        let source_applied = ir.classes[source_class as usize]
+            .applied_annotations
+            .clone();
+        if source_applied.declares_annotations() {
+            ir.classes[copy_class as usize].applied_annotations = source_applied;
+        }
+        let source_primary_ctor = ir.classes[source_class as usize]
+            .primary_ctor_annotations
+            .clone();
+        if source_primary_ctor.declares_annotations() {
+            ir.classes[copy_class as usize].primary_ctor_annotations = source_primary_ctor;
+        }
+        let source_fields = ir.classes[source_class as usize].field_annotations.clone();
+        if !source_fields.is_empty() {
+            ir.classes[copy_class as usize].field_annotations = source_fields;
+        }
+        let source_properties = ir.classes[source_class as usize]
+            .property_annotations
+            .clone();
+        if !source_properties.is_empty() {
+            ir.classes[copy_class as usize].property_annotations = source_properties;
+        }
+        let source_ctor_params = ir.classes[source_class as usize]
+            .ctor_param_annotations
+            .clone();
+        if !source_ctor_params.is_empty() {
+            let source_prefix = ir.classes[source_class as usize].constructor_prefix_count as usize;
+            let copy_prefix = ir.classes[copy_class as usize].constructor_prefix_count as usize;
+            assert!(
+                source_prefix <= source_ctor_params.len(),
+                "source class {source_class} constructor_prefix_count ({source_prefix}) exceeds ctor_param_annotations length ({})",
+                source_ctor_params.len(),
+            );
+            let user_params = &source_ctor_params[source_prefix..];
+            let mut shifted = Vec::with_capacity(copy_prefix + user_params.len());
+            shifted.resize_with(copy_prefix, crate::ir::DeclarationAnnotations::default);
+            shifted.extend_from_slice(user_params);
+            ir.classes[copy_class as usize].ctor_param_annotations = shifted;
+        }
+
+        for (source_method, copy_method) in methods {
+            if let Some(annotations) = ir.function_annotations.get(&source_method).cloned() {
+                ir.function_annotations.insert(copy_method, annotations);
+            }
+            if let Some(annotations) = ir.function_source_annotations.get(&source_method).cloned() {
+                ir.function_source_annotations
+                    .insert(copy_method, annotations);
+            }
+            let source_param_annotations =
+                ir.declared_parameters(source_method).annotations.clone();
+            if !source_param_annotations.is_empty() {
+                ir.declared_parameters_mut(copy_method).annotations = source_param_annotations;
             }
         }
     }
@@ -394,8 +486,7 @@ fn attach_function_metadata(
         ir.declared_parameters_mut(function_id).annotations = parameter_annotations;
     }
     if let Some(spelling) = published_declaration_spellings(declaration, info, index) {
-        ir.fn_declared_spellings
-            .insert(function_id, spelling.clone());
+        ir.facts_mut(function_id).declared_spellings = Some(spelling.clone());
         if let Some(published) = ir
             .package_functions
             .iter_mut()
@@ -637,6 +728,28 @@ pub(super) fn attach_checked_declaration_metadata(
         };
         checked.annotations =
             super::declaration_metadata::declaration_annotations(&constructor.annotations, info);
+        // Parameter applications belong to the checked constructor signature. The active
+        // class-body check need not revisit ordinary annotations on those parameters.
+        let parameter_annotations = (0..constructor.params.len())
+            .map(|position| {
+                let position = u32::try_from(position).expect("too many constructor parameters");
+                let applications = index.parameter_applied_annotations(declaration, position);
+                crate::ir::DeclarationAnnotations::from_resolved(applications.iter().map(
+                    |application| {
+                        let retention = index
+                            .checked_annotation_retention(application.annotation)
+                            .expect("checked constructor parameter annotation has retention");
+                        (application, retention)
+                    },
+                ))
+            })
+            .collect::<Vec<_>>();
+        if parameter_annotations
+            .iter()
+            .any(crate::ir::DeclarationAnnotations::declares_annotations)
+        {
+            checked.parameter_annotations = parameter_annotations;
+        }
     }
 
     // The superclass's slot among the declared supertypes, as resolution recorded it.

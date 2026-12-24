@@ -20,6 +20,7 @@ fn runtime() -> crate::ir::IrCoroutineRuntime {
         context_getter: ExternalCallableId::from_raw(2),
         context_ty: Ty::obj_name(crate::types::wk::any()),
         context_receiver_ty: Ty::obj_name(crate::types::wk::any()),
+        base: None,
     }
 }
 
@@ -41,6 +42,7 @@ fn suspend_function_value_keeps_source_result_and_gets_one_machine_continuation(
             args: vec![argument],
             params: vec![Ty::Int],
             ret: result,
+            owner: None,
         });
         ir.suspend_calls.insert(source, result);
         let fields = ContinuationFields {

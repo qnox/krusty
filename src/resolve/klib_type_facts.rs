@@ -62,7 +62,10 @@ pub(super) fn freeze(
     for variable in variables {
         type_variable_bounds.insert(
             variable.clone(),
-            source.type_variable_bounds(&variable).into_boxed_slice(),
+            source
+                .type_variable_bounds(&variable)
+                .unwrap_or_default()
+                .into_boxed_slice(),
         );
     }
     CheckedKlibTypeFacts::from_records(
@@ -104,6 +107,7 @@ fn collect_type(ty: Ty, classifiers: &mut Vec<TypeName>, variables: &mut HashSet
                 collect_type(part, classifiers, variables);
             }
         }
+        TyKind::Captured(_, bounds) => collect_type(bounds.upper, classifiers, variables),
         TyKind::Unit | TyKind::Null | TyKind::Nothing | TyKind::Error | TyKind::Pending => {}
     }
 }
@@ -116,13 +120,16 @@ mod tests {
     use crate::symbol_source::{SymbolNamespace, SymbolSource};
     use crate::types::type_name;
     use std::cell::Cell;
-    use std::rc::Rc;
     use std::sync::Arc;
 
     struct ClassDeclarations(Cell<bool>);
 
     impl SymbolSource for ClassDeclarations {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let classifier = if !self.0.get() {
                 None
             } else {
@@ -154,7 +161,7 @@ mod tests {
                 ),
                 None => (None, None, None),
             };
-            Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 classifier_name,
                 classifier,
                 classifier_declaration,

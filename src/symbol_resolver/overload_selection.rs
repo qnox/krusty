@@ -3,6 +3,7 @@
 //! Ordinary calls normally need only selected/none/ambiguous. Diagnostics for conventions need
 //! the exact tied maximal declarations, in provider order, without repeating candidate lookup.
 
+use super::declaration_specificity::fixed_arity_then_fewer_omitted_defaults;
 use super::postponed_lambda_selection::{select_with_postponed_lambda_results, LambdaResults};
 use super::separately_mapped_selection::{select_separately_mapped, SeparatelyMapped};
 use super::*;
@@ -233,6 +234,20 @@ pub(super) fn select_recorded_exact<'a>(
         })
         .map(|(candidate, parameters)| (parameters.clone(), *candidate))
         .collect::<Vec<_>>();
+    // A vararg twin whose expanded parameters match is exact only by that expansion. A fixed-arity
+    // declaration of the same arity that does not match as exactly (a Java parameter is the
+    // platform `E!` where the element is the plain `E`) is as applicable and as specific, so the
+    // whole comparison decides, and it prefers the declaration without a vararg.
+    if !applicable.is_empty()
+        && applicable
+            .iter()
+            .all(|(_, candidate)| candidate.call_sig.vararg_index.is_some())
+        && candidates.iter().any(|(candidate, parameters)| {
+            candidate.call_sig.vararg_index.is_none() && parameters.len() == args.len()
+        })
+    {
+        return CandidateSelectionWithTies::None;
+    }
     declaration_specificity::retain_equivalent_applicable_extensions(
         source,
         &mut applicable,
@@ -268,7 +283,7 @@ pub(super) fn non_vararg_among<'a>(
             .map(|(candidate, params)| (params.clone(), *candidate))
             .collect(),
         |_, left, right| {
-            super::parameter_at_least_as_specific(src, left, right, CallArgKind::Typed(Ty::Error))
+            parameter_at_least_as_specific(src, left, right, CallArgKind::Typed(Ty::Error))
         },
     )
 }
@@ -326,15 +341,19 @@ fn prefer_non_vararg(
     let CandidateSelectionWithTies::Ambiguous(candidates) = selection else {
         return selection;
     };
-    let fixed = candidates
+    let fixed = |candidate: &FunctionInfo| candidate.call_sig.vararg_index.is_none();
+    let preferred = candidates
         .iter()
         .copied()
-        .filter(|candidate| candidate.call_sig.vararg_index.is_none())
+        .filter(|&candidate| {
+            !candidates.iter().any(|&other| {
+                fixed_arity_then_fewer_omitted_defaults(fixed(other), 0, fixed(candidate), 0)
+            })
+        })
         .collect::<Vec<_>>();
-    match fixed.len() {
-        0 => CandidateSelectionWithTies::Ambiguous(candidates),
-        1 => CandidateSelectionWithTies::Selected(fixed[0]),
-        _ => CandidateSelectionWithTies::Ambiguous(fixed),
+    match preferred.as_slice() {
+        [only] => CandidateSelectionWithTies::Selected(only),
+        _ => CandidateSelectionWithTies::Ambiguous(preferred),
     }
 }
 
@@ -760,7 +779,14 @@ fn select_separately_mapped_among(
             .position(|candidate| std::ptr::eq(candidate, o))
             .expect("a ranked receiver candidate is one of the family's declarations");
         let args = &calls[index].args;
-        if !generic_function_call_admits(src, o, binding_receiver, args, type_args) {
+        if !generic_function_call_admits(
+            src,
+            o,
+            binding_receiver,
+            args,
+            type_args,
+            ext.type_variables,
+        ) {
             continue;
         }
         let arg_tys = args.iter().map(CallArgKind::ty).collect::<Vec<_>>();
@@ -942,7 +968,14 @@ fn select_among_overloads(
             };
             params
         } else {
-            if !generic_function_call_admits(src, o, binding_receiver, args, type_args) {
+            if !generic_function_call_admits(
+                src,
+                o,
+                binding_receiver,
+                args,
+                type_args,
+                ext.type_variables,
+            ) {
                 crate::trace_compiler!(
                     "resolve",
                     "  drop {name} because inferred type arguments violate declared bounds"
@@ -1046,9 +1079,13 @@ fn select_among_overloads(
         let applicable = args.len() >= vararg_index
             && lp[..vararg_index].iter().zip(args).all(|(p, a)| {
                 let ty = a.ty();
-                fun_arg_matches(assign_src, p, &ty, a.is_lambda_literal())
-                    || semantic_arg_assignable(assign_src, p, &ty)
-                    || a.binds_result_to(assign_src, *p)
+                if let Some(fits) = a.lambda_literal_fits_function(assign_src, *p) {
+                    fits
+                } else {
+                    fun_arg_matches(assign_src, p, &ty, false)
+                        || semantic_arg_assignable(assign_src, p, &ty)
+                        || a.binds_result_to(assign_src, *p)
+                }
             })
             && args[vararg_index..].iter().all(|a| {
                 let ty = a.ty();
@@ -1136,19 +1173,49 @@ pub(super) fn generic_bounds_admit(
 /// `@OnlyInputTypes` are both declaration-owned constraints and must be decided before overload
 /// ranking; otherwise a synthesized common supertype can make an inapplicable member/extension win
 /// and the checker discovers the mismatch only after committing the wrong target.
-fn generic_function_call_admits(
+pub(super) fn generic_function_call_admits(
     src: &dyn SymbolSource,
     overload: &FunctionInfo,
     receiver: Ty,
     arguments: &[CallArgKind],
     type_args: &[Ty],
+    enclosing: &[crate::types::TyParamName],
 ) -> bool {
+    generic_call_admission(
+        src,
+        overload,
+        Some(receiver),
+        arguments,
+        type_args,
+        enclosing,
+    ) == CallAdmission::Admitted
+}
+
+/// What a function candidate's complete generic inference policy decides for a call.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CallAdmission {
+    Admitted,
+    /// The call is otherwise applicable, but its solution for this `@OnlyInputTypes` formal is no
+    /// input of the call: kotlinc's `TYPE_INFERENCE_ONLY_INPUT_TYPES_ERROR`.
+    OnlyInputTypes(crate::types::TyParamName),
+    Rejected,
+}
+
+/// [`generic_function_call_admits`] with the reason a rejection is the `@OnlyInputTypes` policy.
+pub(crate) fn generic_call_admission(
+    src: &dyn SymbolSource,
+    overload: &FunctionInfo,
+    receiver: Option<Ty>,
+    arguments: &[CallArgKind],
+    type_args: &[Ty],
+    enclosing: &[crate::types::TyParamName],
+) -> CallAdmission {
     let signature = overload.semantic_signature();
     if !signature.admits_explicit_type_arguments(type_args.len()) {
-        return false;
+        return CallAdmission::Rejected;
     }
     let mut bindings = seeded_gsig_binds(&signature, type_args);
-    if let Some(declared_receiver) = signature.receiver {
+    if let (Some(declared_receiver), Some(receiver)) = (signature.receiver, receiver) {
         unify_receiver_from_symbols(src, declared_receiver, receiver, &mut bindings);
     }
     let receiver_bindings = bindings.clone();
@@ -1201,21 +1268,27 @@ fn generic_function_call_admits(
         &mut bindings,
         inferred,
     );
-    apply_only_input_type_bindings(
-        OnlyInputCall {
-            source: src,
-            signature: &signature,
-            receiver: Some(receiver),
-            arguments: &only_input_actuals,
-            vararg_index: overload.call_sig.vararg_index,
-            expected_result: None,
-        },
-        &overload.call_sig.only_input_type_formals,
-        type_args,
-        &mut bindings,
-    ) && generic_bindings_satisfy_bounds(&signature, &bindings, |actual, bound| {
-        resolution_subtype(src, actual, bound)
-    })
+    let call = OnlyInputCall {
+        source: src,
+        signature: &signature,
+        receiver,
+        arguments: &only_input_actuals,
+        vararg_index: overload.call_sig.vararg_index,
+        expected_result: None,
+    };
+    let formals = &overload.call_sig.only_input_type_formals;
+    if let Some(formal) = only_input_types_violation(call, formals, type_args, &bindings) {
+        return CallAdmission::OnlyInputTypes(formal);
+    }
+    let subtype = |actual: Ty, bound: Ty| resolution_subtype(src, actual, bound);
+    if apply_only_input_type_bindings(call, formals, type_args, &mut bindings)
+        && (generic_bindings_satisfy_bounds(&signature, &bindings, subtype)
+            || generic_bound_failures_wait_on(&signature, &bindings, enclosing, subtype))
+    {
+        CallAdmission::Admitted
+    } else {
+        CallAdmission::Rejected
+    }
 }
 
 pub(super) fn generic_bounds_admit_slots(
@@ -1224,24 +1297,30 @@ pub(super) fn generic_bounds_admit_slots(
     call_sig: &CallSig,
     receiver: Ty,
     slots: &[Option<Ty>],
+    whole_array_vararg: bool,
     type_args: &[Ty],
 ) -> bool {
     let Some(gsig) = generic_sig else {
         return true;
     };
     let mut binds = seeded_gsig_binds(gsig, type_args);
-    let mut inferred = GSigBinds::default();
-    if let Some(declared_receiver) = gsig.receiver {
-        unify_inferred_ty_impl(Some(src), declared_receiver, receiver, &mut inferred);
-    }
-    for (index, (&parameter, argument)) in gsig.params.iter().zip(slots).enumerate() {
-        if !call_sig.parameter_contributes_to_inference(index) {
-            continue;
-        }
-        if let Some(argument) = argument {
-            unify_inferred_ty_impl(Some(src), parameter, *argument, &mut inferred);
-        }
-    }
+    // `whole_array_vararg` says the vararg slot holds a spread or named whole array, which
+    // constrains the array declaration itself rather than its element.
+    // The receiver and the value arguments are one constraint set: a lambda parameter declared as a
+    // supertype of the receiver (`closeable.use { g: Supertype -> }`) is a contravariant use that
+    // bounds `T` from above, not a lower bound that widens `T` past its declared bound.
+    let inferred = infer_generic_call_bindings_with_receiver_from_symbols(
+        src,
+        gsig,
+        gsig.receiver.map(|_| receiver),
+        slots.iter().enumerate().filter_map(|(index, argument)| {
+            call_sig
+                .parameter_contributes_to_inference(index)
+                .then(|| argument.map(|argument| (index, argument, whole_array_vararg)))
+                .flatten()
+        }),
+        call_sig.vararg_index,
+    );
     merge_generic_bindings_from(Some(src), gsig, type_args, &mut binds, inferred);
     let actuals = slots
         .iter()
@@ -1309,6 +1388,60 @@ pub(super) fn logical_value_params(
     params[o.context_count.min(params.len())..].to_vec()
 }
 
+/// Infer a call's bindings from its argument types. Kotlin integer literals are adaptable
+/// constraints, not fixed `Int`s: the non-literal arguments solve first, and a literal that adapts to
+/// what they already fixed adds no competing lower bound (`13` against `S = Byte` from a
+/// `Column<Byte>`). With no other evidence the literal stays `Int`, as in `identity(0)`.
+fn infer_call_bindings_adapting_integer_literals<'a>(
+    source: &dyn SymbolSource,
+    signature: &GenericSig,
+    actuals: impl IntoIterator<Item = (usize, Ty, bool, &'a CallArgKind)>,
+    vararg_index: Option<usize>,
+) -> GSigBinds {
+    let actuals = actuals.into_iter().collect::<Vec<_>>();
+    if !actuals
+        .iter()
+        .any(|(_, _, _, argument)| argument.is_integer_literal())
+    {
+        return infer_generic_call_bindings_from_symbols(
+            source,
+            signature,
+            actuals
+                .into_iter()
+                .map(|(parameter, actual, whole_array, _)| (parameter, actual, whole_array)),
+            vararg_index,
+        );
+    }
+    let preliminary = infer_generic_call_bindings_from_symbols(
+        source,
+        signature,
+        actuals
+            .iter()
+            .filter(|(_, _, _, argument)| !argument.is_integer_literal())
+            .map(|&(parameter, actual, whole_array, _)| (parameter, actual, whole_array)),
+        vararg_index,
+    );
+    infer_generic_call_bindings_from_symbols(
+        source,
+        signature,
+        actuals
+            .into_iter()
+            .filter(|&(parameter, actual, whole_array, argument)| {
+                !argument.is_integer_literal()
+                    || !integer_literal_adapts_to_existing_bindings(
+                        source,
+                        signature,
+                        (parameter, actual, whole_array),
+                        vararg_index,
+                        &preliminary,
+                        |target| argument.adapts_integer_literal_to(target),
+                    )
+            })
+            .map(|(parameter, actual, whole_array, _)| (parameter, actual, whole_array)),
+        vararg_index,
+    )
+}
+
 /// Logical value parameters specialized by the complete call constraint set. Extension receivers and
 /// arguments constrain the same declaration formals, so shaping them in separate passes can freeze a
 /// bottom receiver result (`() -> Nothing`) before a concrete lambda supplies `String`.
@@ -1319,6 +1452,16 @@ pub(super) fn logical_call_params(
     arguments: &[CallArgKind],
     type_arguments: &[Ty],
 ) -> Vec<Ty> {
+    logical_call_parameters_and_bindings(source, overload, receiver, arguments, type_arguments).0
+}
+
+pub(super) fn logical_call_parameters_and_bindings(
+    source: &dyn SymbolSource,
+    overload: &FunctionInfo,
+    receiver: Ty,
+    arguments: &[CallArgKind],
+    type_arguments: &[Ty],
+) -> (Vec<Ty>, GSigBinds) {
     let signature = overload.semantic_signature();
     let mut bindings = seeded_gsig_binds(&signature, type_arguments);
     if let Some(declared_receiver) = signature.receiver {
@@ -1334,15 +1477,19 @@ pub(super) fn logical_call_params(
     // `Comparable<Any>` and admit a call the receiver does not implement. Bottom is the sole open
     // receiver constraint: `() -> Nothing` may still be refined by a concrete value argument.
     let receiver_bindings = bindings.clone();
-    let inferred = infer_generic_call_bindings_from_symbols(
+    let inferred = infer_call_bindings_adapting_integer_literals(
         source,
         &signature,
+        // The arguments are the ones written at the call site: leading context parameters are
+        // supplied from scope, so they take no argument and the declaration indices that follow
+        // them stay the declaration's own.
         signature
             .params
             .iter()
-            .zip(arguments)
             .enumerate()
-            .filter_map(|(parameter, (&declared, argument))| {
+            .skip(overload.context_count)
+            .zip(arguments)
+            .filter_map(|((parameter, &declared), argument)| {
                 // A result-only nested call is not an input constraint; argument checking
                 // propagates the selected parameter into it. A nested call whose own inputs
                 // already fixed the result (`listOf(value)`, `xs.map { B(it) }`) is evidence:
@@ -1352,6 +1499,7 @@ pub(super) fn logical_call_params(
                     parameter,
                     argument.inference_type(source, declared),
                     argument.is_spread(),
+                    argument,
                 ))
             }),
         overload.call_sig.vararg_index,
@@ -1378,7 +1526,10 @@ pub(super) fn logical_call_params(
             )
         })
         .collect::<Vec<_>>();
-    parameters[overload.context_count.min(parameters.len())..].to_vec()
+    (
+        parameters[overload.context_count.min(parameters.len())..].to_vec(),
+        bindings,
+    )
 }
 
 /// Specialize a declaration for Kotlin's indexed-set operand convention. The final written operand
@@ -1442,10 +1593,11 @@ pub(super) fn indexed_call_shape(
                 parameter,
                 argument.inference_type(source, expected),
                 whole_array,
+                argument,
             ))
         });
     let inferred =
-        infer_generic_call_bindings_from_symbols(source, &signature, actuals, Some(vararg));
+        infer_call_bindings_adapting_integer_literals(source, &signature, actuals, Some(vararg));
     merge_call_argument_bindings(
         source,
         &signature,
@@ -1492,6 +1644,58 @@ pub(super) fn indexed_call_shape(
             .apply(signature.apply_return_policy(lib, inferred_ret))
     };
     Some((params, ret, bindings))
+}
+
+/// Whether `left` is at least as specific as `right` for `arg`.
+///
+/// Numeric parameters that are not subtypes of one another still have a specificity order: every
+/// signed integer is at least as specific as every unsigned integer, `Int` as `Long`/`Short`/`Byte`,
+/// `Short` as `Byte`, `UInt` as `ULong`/`UShort`/`UByte`, `UShort` as `UByte`, and `Double` as
+/// `Float`. The relation compares the parameter types. It is not limited to a `Nothing` argument;
+/// `Nothing` (and an integer literal) is what makes several of those parameters applicable at once.
+/// Pairs kotlinc leaves unordered, such as `Short` and `Long` or `Int` and `Double`, stay tied.
+/// The comparison is per argument, so a mixed call and a family of more than two candidates use
+/// the same relation.
+pub(crate) fn parameter_at_least_as_specific(
+    src: &dyn SymbolSource,
+    left: Ty,
+    right: Ty,
+    arg: CallArgKind,
+) -> bool {
+    left == right
+        || (left == arg.ty() && arg.adapts_integer_literal_to(right))
+        || semantic_arg_assignable(src, &right, &left)
+        || numeric_parameter_at_least_as_specific(left, right)
+        || crate::numeric_class::is_more_specific(src, left, right)
+}
+
+/// kotlinc's non-subtype numeric specificity. `specific` and `general` are parameter types.
+/// Nullability is outside the order: `Int?` is at least as specific as `Long`, and `Int` as
+/// `Long?`, when both parameters are applicable.
+/// `nullable_numeric_specificity_matches_kotlinc_diagnostics` records kotlinc 2.4.21's complete
+/// diagnostic list for both directions.
+pub(super) fn numeric_parameter_at_least_as_specific(specific: Ty, general: Ty) -> bool {
+    let specific = specific.non_null();
+    let general = general.non_null();
+    if signed_integer(specific) && unsigned_integer(general) {
+        return true;
+    }
+    matches!(
+        (specific, general),
+        (Ty::Int, Ty::Long | Ty::Short | Ty::Byte)
+            | (Ty::Short, Ty::Byte)
+            | (Ty::UInt, Ty::ULong | Ty::UShort | Ty::UByte)
+            | (Ty::UShort, Ty::UByte)
+            | (Ty::Double, Ty::Float)
+    )
+}
+
+fn signed_integer(ty: Ty) -> bool {
+    matches!(ty, Ty::Byte | Ty::Short | Ty::Int | Ty::Long)
+}
+
+fn unsigned_integer(ty: Ty) -> bool {
+    matches!(ty, Ty::UByte | Ty::UShort | Ty::UInt | Ty::ULong)
 }
 
 /// Assignability through the SOURCE symbol federation (module classes first): a module-declared
@@ -1542,10 +1746,47 @@ pub(super) fn distinct_source_declarations(left: &FunctionInfo, right: &Function
 /// Whether two candidates with equal compared parameters are two overloads rather than one
 /// declaration reached twice: distinct source declarations, or a library pair of which only one is
 /// a vararg (`listOf(element)` and `listOf(vararg elements)`), which the non-vararg tie-break
-/// decides.
+/// decides, or of which only one declares type parameters of its own (`assertThat(Boolean)` and
+/// `assertThat(T : Comparable<*>)` at `T := Boolean`), which the generic tie-break decides, or which
+/// declare different receivers (`AndCombinator<A>.and` and `AndCombinator<Tuple2<T1, T2>>.and`),
+/// which the declaration comparison decides. A copy of one declaration has the same type parameters
+/// and receiver wherever it is reached.
 fn distinct_overloads(left: &FunctionInfo, right: &FunctionInfo) -> bool {
     distinct_source_declarations(left, right)
         || left.call_sig.vararg_index.is_some() != right.call_sig.vararg_index.is_some()
+        || left.semantic_signature().formals.is_empty()
+            != right.semantic_signature().formals.is_empty()
+        || declared_receivers_differ(left, right)
+}
+
+/// Whether both are extensions and the receivers differ once each declaration's own
+/// type parameters are named by position: a copy of one declaration reached through another module
+/// has the same receiver over its own copies of the type parameters.
+fn declared_receivers_differ(left: &FunctionInfo, right: &FunctionInfo) -> bool {
+    use crate::libraries::FnKind;
+    if left.kind != FnKind::Extension || right.kind != FnKind::Extension {
+        return false;
+    }
+    let positional = |function: &FunctionInfo| {
+        let signature = function.semantic_signature();
+        let receiver = signature.receiver?;
+        let bindings = signature
+            .formals
+            .iter()
+            .enumerate()
+            .map(|(index, formal)| {
+                (
+                    crate::types::TyParamName::from(formal),
+                    Ty::ty_param(
+                        &format!("\0receiver-formal:{index}"),
+                        Ty::nullable(Ty::obj("kotlin/Any")),
+                    ),
+                )
+            })
+            .collect::<GSigBinds>();
+        Some(ty_subst(receiver, &bindings))
+    };
+    matches!((positional(left), positional(right)), (Some(left), Some(right)) if left != right)
 }
 
 fn source_aware_most_specific_with_ties<'a, I>(
@@ -1609,16 +1850,14 @@ fn by_declaration_specificity<'a>(
     tied: Vec<&'a FunctionInfo>,
     arguments: usize,
 ) -> CandidateSelectionWithTies<&'a FunctionInfo> {
-    let Some(shapes) = tied
-        .iter()
-        .map(|candidate| super::declared_call_shape(candidate, arguments).map(Some))
-        .collect::<Option<Vec<_>>>()
-    else {
-        return CandidateSelectionWithTies::Ambiguous(tied);
-    };
-    match super::declaration_dominance_maxima(src, &shapes).as_slice() {
-        [selected] => CandidateSelectionWithTies::Selected(tied[*selected]),
-        _ => CandidateSelectionWithTies::Ambiguous(tied),
+    match super::declaration_specificity::unique_by_declaration_specificity(
+        src,
+        &tied,
+        |candidate| candidate,
+        arguments,
+    ) {
+        Some(selected) => CandidateSelectionWithTies::Selected(selected),
+        None => CandidateSelectionWithTies::Ambiguous(tied),
     }
 }
 
@@ -1756,11 +1995,12 @@ fn receiver_argument_fits(
     if arg.is_omitted_default() || arg.constructible_as(*p) {
         return true;
     }
-    let sam = p.non_null().fun_arity().is_none()
-        && (arg.is_lambda_literal() || arg.function_type().is_some())
-        && sam_arg_matches(lib, src, *p, arg.function_type().unwrap_or(arg.ty()));
+    let sam = p.non_null().fun_arity().is_none() && sam_arg_matches(src, *p, arg);
     if arg.is_lambda_literal() && arg.ty() == Ty::Error {
         return untyped_lambda_pertinent(lib, src, *p);
+    }
+    if let Some(fits) = arg.lambda_literal_fits_function(src, *p) {
+        return fits;
     }
     let function_like_fits = || {
         arg.function_type()
@@ -1769,14 +2009,30 @@ fn receiver_argument_fits(
                 arg_fits_platform(lib, p, &function) || semantic_arg_assignable(src, p, &function)
             })
     };
-    sam || fun_arg_matches(src, p, &arg.ty(), arg.is_lambda_literal())
+    sam || fun_arg_matches(src, p, &arg.ty(), false)
         || semantic_arg_assignable(src, p, &arg.ty())
         || (arg.ty() == Ty::Null && p.non_null().is_ty_param())
         || function_like_fits()
         || arg.binds_result_to(src, *p)
 }
 
+/// The best candidates at one priority; declarations that the instantiated shapes leave tied are
+/// still ordered by their own declarations, as kotlinc ranks them.
 fn best_by_args_at_priority_with_ties<'a>(
+    lib: &dyn SemanticPlatform,
+    src: &dyn SymbolSource,
+    cands: &[(&'a FunctionInfo, Vec<Ty>)],
+    args: &[CallArgKind],
+) -> CandidateSelectionWithTies<&'a FunctionInfo> {
+    match instantiated_shape_selection(lib, src, cands, args) {
+        CandidateSelectionWithTies::Ambiguous(tied) => {
+            by_declaration_specificity(src, tied, args.len())
+        }
+        decided => decided,
+    }
+}
+
+fn instantiated_shape_selection<'a>(
     lib: &dyn SemanticPlatform,
     src: &dyn SymbolSource,
     cands: &[(&'a FunctionInfo, Vec<Ty>)],
@@ -1819,8 +2075,14 @@ fn best_by_args_at_priority_with_ties<'a>(
         }
         CandidateSelectionWithTies::None => {}
     }
-    let specificity = |_: usize, left: Ty, right: Ty| {
-        parameter_at_least_as_specific(src, left, right, CallArgKind::Typed(Ty::Error))
+    // The argument's runtime type, without integer-literal provenance. Literal adaptation stays in
+    // its own pass; a `Nothing` argument still reaches the shared specificity relation.
+    let specificity = |position: usize, left: Ty, right: Ty| {
+        let argument = args
+            .get(position)
+            .map(|argument| CallArgKind::Typed(argument.ty()))
+            .unwrap_or(CallArgKind::Typed(Ty::Error));
+        parameter_at_least_as_specific(src, left, right, argument)
     };
 
     // Contextual nested calls use this same comparison. Keeping them in a fixed-only pre-pass
@@ -1856,7 +2118,7 @@ fn best_by_args_at_priority_with_ties<'a>(
             return CandidateSelectionWithTies::Selected(candidate);
         }
         CandidateSelectionWithTies::Ambiguous(candidates) => {
-            return CandidateSelectionWithTies::Ambiguous(candidates)
+            return by_declaration_specificity(src, candidates, args.len());
         }
         CandidateSelectionWithTies::None => {}
     }
@@ -1918,36 +2180,50 @@ fn best_by_args_at_priority_with_ties<'a>(
 /// A lambda argument (`Ty::Fun`) matches a decoded function-typed parameter of the same arity.
 /// Providers must expose callable shape from metadata; source resolution never derives it from a
 /// runtime classifier's spelling.
-fn fun_arg_matches(src: &dyn SymbolSource, param: &Ty, arg: &Ty, lambda_literal: bool) -> bool {
+pub(super) fn fun_arg_matches(
+    src: &dyn SymbolSource,
+    param: &Ty,
+    arg: &Ty,
+    lambda_literal: bool,
+) -> bool {
     let Some(arg_arity) = arg.fun_arity() else {
         return false;
     };
-    let param = match param.kind() {
-        TyKind::Nullable(inner) => inner,
-        _ => *param,
-    };
+    let param = param.non_null();
     // A lambda literal declares only value parameters: `{ name -> }` fits `Scope.(String) -> Unit`,
-    // whose receiver and context parameters bind implicitly. A parameter type written on the
-    // lambda must still accept the value the function type passes there.
-    let declares_value_parameters = |param: Ty| match (param.kind(), arg.kind()) {
-        (TyKind::Fun(param), TyKind::Fun(lambda)) if lambda_literal => {
-            let implicit = param.context_count + usize::from(param.has_receiver);
-            !lambda.has_receiver
-                && lambda.context_count == 0
-                && param.params.len().saturating_sub(implicit) == lambda.params.len()
-                && param.params.iter().skip(implicit).zip(&lambda.params).all(
-                    |(passed, declared)| {
-                        matches!(*declared, Ty::Error)
-                            || passed.non_null().is_ty_param()
-                            || declared.non_null().is_ty_param()
-                            || resolution_subtype(src, *passed, *declared)
-                    },
-                )
-        }
-        _ => false,
-    };
-    (param.fun_arity().is_some_and(|pn| pn == arg_arity) || declares_value_parameters(param))
-        && fun_return_compatible(src, param, *arg, lambda_literal)
+    // whose receiver and context parameters bind implicitly. It must not match by raw total
+    // arity against a receiver/context function type with fewer value parameters (`{ a, b -> }`
+    // is not `Scope.(A) -> Unit`). Function values still convert by total arity.
+    if lambda_literal {
+        let (TyKind::Fun(param_sig), TyKind::Fun(lambda)) = (param.kind(), arg.kind()) else {
+            return false;
+        };
+        let implicit = if lambda.has_receiver || lambda.context_count > 0 {
+            if param_sig.has_receiver != lambda.has_receiver
+                || param_sig.context_count != lambda.context_count
+            {
+                return false;
+            }
+            0
+        } else {
+            param_sig.context_count + usize::from(param_sig.has_receiver)
+        };
+        return param_sig.params.len().saturating_sub(implicit) == lambda.params.len()
+            && param_sig
+                .params
+                .iter()
+                .skip(implicit)
+                .zip(&lambda.params)
+                .all(|(passed, declared)| {
+                    matches!(*declared, Ty::Error)
+                        || passed.non_null().is_ty_param()
+                        || declared.non_null().is_ty_param()
+                        || resolution_subtype(src, *passed, *declared)
+                })
+            && fun_return_compatible(src, param, *arg, true);
+    }
+    param.fun_arity().is_some_and(|pn| pn == arg_arity)
+        && fun_return_compatible(src, param, *arg, false)
 }
 
 /// A function-typed argument fits a function-typed parameter's RETURN. A parameter `(T) -> R` with a
@@ -1981,29 +2257,7 @@ pub(super) fn fun_return_compatible(
     if pr.non_null() == ar.non_null() {
         return true;
     }
-    // A CONCRETE REFERENCE return is covariant: a lambda whose body returns a SUBTYPE (`String`) fits a
-    // `(T) -> CharSequence` transform parameter (`joinToString`). Primitive returns stay INVARIANT — the
-    // `@OverloadResolutionByLambdaReturnType` families (`sumOf { Int } / { Double }`) differ only by their
-    // exact primitive return and must not cross-match.
-    if let (Some(p), Some(a)) = (
-        pr.non_null().kotlin_class_internal(),
-        ar.non_null().kotlin_class_internal(),
-    ) {
-        if pr.is_reference() && ar.is_reference() {
-            let compatible = resolution_subtype(src, Ty::obj_name(a), Ty::obj_name(p));
-            crate::trace_compiler!(
-                "resolve",
-                "function return covariance actual={} expected={} compatible={compatible} actual_supertypes={:?}",
-                a.render(),
-                p.render(),
-                src.classifier(a)
-                    .map(|classifier| classifier.supertypes.iter_rendered().collect::<Vec<_>>())
-                    .unwrap_or_default(),
-            );
-            return compatible;
-        }
-    }
-    false
+    semantic_arg_assignable(src, &pr, &ar)
 }
 
 #[cfg(test)]
@@ -2125,6 +2379,77 @@ mod tests {
             selected,
             CandidateSelectionWithTies::Selected(candidate)
                 if std::ptr::eq(candidate, &vararg)
+        ));
+    }
+
+    #[test]
+    fn lambda_literal_keeps_nested_formal_checks_strict_and_accepts_flexible_java_function() {
+        let formal_t = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let list_of_t = Ty::obj_args("kotlin/collections/List", &[formal_t]);
+        let param_nested = Ty::fun(vec![list_of_t], Ty::Unit);
+        let lambda_string = Ty::fun(vec![Ty::String], Ty::Unit);
+        assert!(!super::fun_arg_matches(
+            &crate::libraries::EmptySymbolSource,
+            &param_nested,
+            &lambda_string,
+            true,
+        ));
+
+        let ret_nested = Ty::fun(vec![], list_of_t);
+        let lambda_ret_string = Ty::fun(vec![], Ty::String);
+        assert!(!super::fun_arg_matches(
+            &crate::libraries::EmptySymbolSource,
+            &ret_nested,
+            &lambda_ret_string,
+            true,
+        ));
+
+        let flexible_java_fn0 = Ty::platform_nullable(Ty::fun(vec![], formal_t));
+        let lambda_ret_int = Ty::fun(vec![], Ty::Int);
+        assert!(super::fun_arg_matches(
+            &crate::libraries::EmptySymbolSource,
+            &flexible_java_fn0,
+            &lambda_ret_int,
+            true,
+        ));
+
+        let builder = Ty::obj("Builder");
+        let plain_two_arg_param = Ty::fun(vec![builder, Ty::Int], Ty::Unit);
+        let shaped_receiver_lambda =
+            Ty::fun_with_shape(vec![builder, Ty::Int], Ty::Unit, 0, true, false);
+        assert!(!super::fun_arg_matches(
+            &crate::libraries::EmptySymbolSource,
+            &plain_two_arg_param,
+            &shaped_receiver_lambda,
+            true,
+        ));
+
+        let receiver_param_with_flag =
+            Ty::fun_with_shape(vec![builder, Ty::Int], Ty::Unit, 0, true, false);
+        assert!(super::fun_arg_matches(
+            &crate::libraries::EmptySymbolSource,
+            &receiver_param_with_flag,
+            &shaped_receiver_lambda,
+            true,
+        ));
+
+        let unshaped_two_arg_lambda = Ty::fun(vec![Ty::Error, Ty::Error], Ty::Error);
+        assert!(!super::fun_arg_matches(
+            &crate::libraries::EmptySymbolSource,
+            &receiver_param_with_flag,
+            &unshaped_two_arg_lambda,
+            true,
+        ));
+
+        let config_int = Ty::obj_args("Config", &[Ty::Int]);
+        let config_t = Ty::obj_args("Config", &[formal_t]);
+        let param_config_int = Ty::fun(vec![config_int], Ty::Unit);
+        let lambda_rigid_config_t = Ty::fun(vec![config_t], Ty::Unit);
+        assert!(!super::fun_arg_matches(
+            &crate::libraries::EmptySymbolSource,
+            &param_config_int,
+            &lambda_rigid_config_t,
+            true,
         ));
     }
 }

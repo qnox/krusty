@@ -25,7 +25,10 @@ impl Parser<'_> {
             // may appear in any order).
             let mut argument_name = None;
             if self.at_named_arg() {
-                argument_name = Some(self.text().to_string());
+                argument_name = Some((
+                    self.text().to_string(),
+                    self.syntactic_ident_span(self.tok()),
+                ));
                 self.bump(); // name
                 self.bump(); // '='
             }

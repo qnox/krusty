@@ -8,11 +8,15 @@
 //! Until the coverage is complete the registry reports the plugin as only partly implemented, and
 //! a build gives a Compose module to kotlinc.
 //!
-//! Covered: `Unit` top-level composable functions with a block body whose parameters are
-//! primitives, `String` or `@Composable () -> Unit` values, with constant default arguments, made
-//! restartable and skippable with per-parameter change tracking, their calls to one another in the
-//! same file, and calls of their lambda parameters, whose applier scheme is inferred. A composable
-//! lambda such a call passes that captures nothing becomes a property of the file's
+//! Covered: `Unit` top-level composable functions, and the final members of a top-level class that
+//! is not generic, with a block body whose parameters are primitives, `String` or
+//! `@Composable () -> Unit` values (a member takes no such lambda yet), with constant default
+//! arguments, made restartable and skippable with per-parameter change tracking, their calls to
+//! one another in the same file, and calls of their lambda parameters, whose applier scheme is
+//! inferred. A function without a body, an interface's or an abstract class's member, takes the
+//! composer parameters and its key annotation, and a member that overrides one is in a replace
+//! group when it has a result and no group of its own. A composable lambda such a call passes that
+//! captures nothing becomes a property of the file's
 //! `ComposableSingletons` object ([`singleton_lambdas`]), with a restartable group of its own; one
 //! that captures value parameters of its function is remembered in the composition at the call.
 //! Source information, trace markers and `@FunctionKeyMeta` follow the plugin's options. Every
@@ -20,6 +24,7 @@
 //! ([`class_stability`]).
 
 mod applier_targets;
+mod branch_groups;
 mod class_stability;
 mod durable_keys;
 mod options;
@@ -38,7 +43,7 @@ use crate::plugins::{
 };
 
 /// The runtime's `@Composable` annotation.
-const COMPOSABLE: &str = "androidx/compose/runtime/Composable";
+const COMPOSABLE: &str = crate::libraries::COMPOSABLE_ANNOTATION;
 
 /// The Compose plugin, configured for one compilation.
 pub struct ComposePlugin {
@@ -69,7 +74,13 @@ impl IrPlugin for ComposePlugin {
         runtime: &mut dyn PluginRuntime,
         rejections: &mut Vec<PluginRejection>,
     ) {
-        source_facts::record(ir, source, runtime, &self.options, rejections);
+        let settings = source_facts::Settings {
+            options: &self.options,
+            singleton_creation: singleton_lambdas::SingletonCreation::of_bundled_plugin(
+                ir.reference.bundled_plugins().compose_singletons_in_getter,
+            ),
+        };
+        source_facts::record(ir, source, runtime, settings, rejections);
     }
 
     fn transform_bodies(&self, ir: &mut IrFile, _ctx: &PluginContext) {

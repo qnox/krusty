@@ -13,9 +13,17 @@ use crate::ast::{
 
 const MISSING_EXPR: ExprId = ExprId(u32::MAX);
 
+/// Whether compaction replaced `expression` after dropping its owning ordinary body.
+pub(super) fn is_missing_expr(expression: ExprId) -> bool {
+    expression == MISSING_EXPR
+}
+
 #[derive(Default)]
 struct Reachable {
     expressions: HashSet<ExprId>,
+    /// Initializer block roots kept only as empty blocks so `file.expr_span(block)` stays valid
+    /// after compaction drops their body statements and inner expressions.
+    span_only_expressions: HashSet<ExprId>,
     statements: HashSet<StmtId>,
 }
 
@@ -81,6 +89,10 @@ impl Reachable {
         self.use_site_annotation_arguments(file, file.statement_annotations.get(&statement));
         match file.stmt(statement) {
             Stmt::LocalFun(function) => self.function(file, function),
+            Stmt::LocalTypeAlias(alias) => self.roots(
+                file,
+                type_alias_annotation_arguments(std::slice::from_ref(alias)),
+            ),
             Stmt::LocalClass(_) => {
                 if let Some(&declaration) = file.local_class_decls.get(&statement) {
                     self.declaration(file, declaration);
@@ -209,6 +221,28 @@ fn class_owns_signature_default(class: &ClassDecl) -> bool {
             .any(|parameter| parameter.default.is_some())
 }
 
+/// Whether `class` declares any `inline` member whose checked FIR Pass 1 must construct.
+fn class_owns_inline_body(class: &ClassDecl) -> bool {
+    class.methods.iter().any(FunDecl::is_inline)
+        || class.body_props.iter().any(|property| {
+            property.getter_inline
+                || property
+                    .setter
+                    .as_ref()
+                    .is_some_and(|setter| setter.is_inline)
+        })
+        || class.enum_entries.iter().any(|entry| {
+            entry.methods.iter().any(FunDecl::is_inline)
+                || entry.props.iter().any(|property| {
+                    property.getter_inline
+                        || property
+                            .setter
+                            .as_ref()
+                            .is_some_and(|setter| setter.is_inline)
+                })
+        })
+}
+
 fn retain_parameter_defaults<'a>(
     retained: &mut Reachable,
     file: &File,
@@ -220,6 +254,30 @@ fn retain_parameter_defaults<'a>(
             .into_iter()
             .filter_map(|parameter| parameter.default),
     );
+}
+
+fn retain_pass_one_property(retained: &mut Reachable, file: &File, property: &PropDecl) {
+    if property.is_const {
+        retained.property(file, property);
+        return;
+    }
+    if property.getter_inline {
+        retained.roots(file, property.getter.as_ref().and_then(fun_body_root));
+    }
+    if property
+        .setter
+        .as_ref()
+        .is_some_and(|setter| setter.is_inline)
+    {
+        retained.roots(
+            file,
+            property
+                .setter
+                .as_ref()
+                .and_then(|setter| setter.body.as_ref())
+                .and_then(fun_body_root),
+        );
+    }
 }
 
 fn collect_pass_one_roots(file: &File) -> Reachable {
@@ -236,29 +294,7 @@ fn collect_pass_one_roots(file: &File) -> Reachable {
                     retained.function(file, function);
                 }
             }
-            Decl::Property(property) => {
-                if property.is_const {
-                    retained.property(file, property);
-                } else {
-                    if property.getter_inline {
-                        retained.roots(file, property.getter.as_ref().and_then(fun_body_root));
-                    }
-                    if property
-                        .setter
-                        .as_ref()
-                        .is_some_and(|setter| setter.is_inline)
-                    {
-                        retained.roots(
-                            file,
-                            property
-                                .setter
-                                .as_ref()
-                                .and_then(|setter| setter.body.as_ref())
-                                .and_then(fun_body_root),
-                        );
-                    }
-                }
-            }
+            Decl::Property(property) => retain_pass_one_property(&mut retained, file, property),
             Decl::Class(class) => {
                 retained.roots(
                     file,
@@ -275,24 +311,7 @@ fn collect_pass_one_roots(file: &File) -> Reachable {
                         retain_parameter_defaults(&mut retained, file, &method.params);
                     }
                 }
-                let has_inline_body = class.methods.iter().any(FunDecl::is_inline)
-                    || class.body_props.iter().any(|property| {
-                        property.getter_inline
-                            || property
-                                .setter
-                                .as_ref()
-                                .is_some_and(|setter| setter.is_inline)
-                    })
-                    || class.enum_entries.iter().any(|entry| {
-                        entry.methods.iter().any(FunDecl::is_inline)
-                            || entry.props.iter().any(|property| {
-                                property.getter_inline
-                                    || property
-                                        .setter
-                                        .as_ref()
-                                        .is_some_and(|setter| setter.is_inline)
-                            })
-                    });
+                let has_inline_body = class_owns_inline_body(class);
                 if class_owns_signature_default(class) || has_inline_body {
                     // Checking any signature default of this class re-enters it in
                     // SignatureDefaults mode, and checking a selected inline member enters it
@@ -340,27 +359,7 @@ fn collect_pass_one_roots(file: &File) -> Reachable {
                     }
                 }
                 for property in &class.body_props {
-                    if property.is_const {
-                        retained.property(file, property);
-                    } else {
-                        if property.getter_inline {
-                            retained.roots(file, property.getter.as_ref().and_then(fun_body_root));
-                        }
-                        if property
-                            .setter
-                            .as_ref()
-                            .is_some_and(|setter| setter.is_inline)
-                        {
-                            retained.roots(
-                                file,
-                                property
-                                    .setter
-                                    .as_ref()
-                                    .and_then(|setter| setter.body.as_ref())
-                                    .and_then(fun_body_root),
-                            );
-                        }
-                    }
+                    retain_pass_one_property(&mut retained, file, property);
                 }
                 for entry in &class.enum_entries {
                     for method in &entry.methods {
@@ -369,14 +368,26 @@ fn collect_pass_one_roots(file: &File) -> Reachable {
                         }
                     }
                     for property in &entry.props {
-                        if property.is_const {
-                            retained.property(file, property);
+                        retain_pass_one_property(&mut retained, file, property);
+                    }
+                    for step in &entry.init_order {
+                        if let ClassInit::Block(body) = step {
+                            retained.span_only_expressions.insert(*body);
                         }
+                    }
+                }
+                for step in &class.init_order {
+                    if let ClassInit::Block(body) = step {
+                        retained.span_only_expressions.insert(*body);
                     }
                 }
             }
         }
     }
+    retained.roots(
+        file,
+        type_alias_annotation_arguments(&file.type_alias_decls),
+    );
     // File, declaration-type-parameter, type-use, and initializer annotations are header syntax. Inline
     // checking may still consult their suppression/contract arguments, and stable type-use
     // annotation publication folds the type-use ones, so retain these bounded roots as well.
@@ -398,19 +409,26 @@ fn collect_pass_one_roots(file: &File) -> Reachable {
                     .flat_map(|header| header.annotation_args.iter().flatten().copied()),
             ),
     );
-    // A default declared inside a nested/local/anonymous classifier is evaluated in the lexical
-    // scope where that classifier was introduced. Preserve its enclosing top-level declaration unit until the
-    // default has become checked FIR: the Pass-1 checker must walk preceding locals, classifiers,
-    // and receiver rungs rather than checking the default from an invented file scope. This syntax
-    // remains Pass-1-only and is discarded immediately after default storage is complete.
-    let local_default_units = file
+    // A default or inline member declared inside a nested/local/anonymous classifier is checked
+    // in the lexical scope where that classifier was introduced. Preserve its enclosing top-level
+    // declaration unit until Pass-1 preparation completes: the checker must walk preceding locals,
+    // sibling properties, and receiver rungs rather than checking the fragment from an invented file
+    // scope. This syntax remains Pass-1-only and is discarded immediately afterward.
+    let local_retained_units = file
         .decl_arena
         .iter()
-        .filter_map(|declaration| {
+        .enumerate()
+        .filter_map(|(index, declaration)| {
             let Decl::Class(class) = declaration else {
                 return None;
             };
-            class_owns_signature_default(class).then_some(class.span)
+            let id = crate::ast::DeclId(index as u32);
+            let local_classifier = file.is_local_declaration(id)
+                || file.local_class_enclosing_declarations.contains_key(&id)
+                || file.is_anonymous_object_class(id);
+            (class_owns_signature_default(class)
+                || (local_classifier && class_owns_inline_body(class)))
+            .then_some(class.span)
         })
         .filter_map(|local_span| {
             file.decls
@@ -435,10 +453,10 @@ fn collect_pass_one_roots(file: &File) -> Reachable {
         .collect::<HashSet<_>>();
     crate::trace_compiler!(
         "fir",
-        "Pass 1 retained nested-default units={:?}",
-        local_default_units
+        "Pass 1 retained nested-default/inline units={:?}",
+        local_retained_units
     );
-    for declaration in local_default_units {
+    for declaration in local_retained_units {
         retained.declaration(file, declaration);
     }
     crate::trace_compiler!(
@@ -451,17 +469,37 @@ fn collect_pass_one_roots(file: &File) -> Reachable {
 }
 
 pub(super) fn has_declaration_annotation_arguments(file: &File) -> bool {
-    file.decl_arena.iter().any(|declaration| {
-        declaration_annotation_arguments(declaration)
-            .next()
-            .is_some()
-    })
+    type_alias_annotation_arguments(&file.type_alias_decls)
+        .chain(
+            file.decl_arena
+                .iter()
+                .flat_map(declaration_annotation_arguments),
+        )
+        .next()
+        .is_some()
+}
+
+fn type_alias_annotation_arguments(
+    aliases: &[crate::ast::TypeAliasDecl],
+) -> impl Iterator<Item = ExprId> + '_ {
+    aliases
+        .iter()
+        .flat_map(|alias| alias.annotation_args.iter().flatten().copied())
+}
+
+fn function_annotation_arguments(function: &FunDecl) -> impl Iterator<Item = ExprId> + '_ {
+    function.annotation_args.iter().flatten().copied().chain(
+        function
+            .params
+            .iter()
+            .flat_map(|parameter| parameter.annotation_args.iter().flatten().copied()),
+    )
 }
 
 /// The arguments of the annotations written on a declaration and on the members a classifier
-/// declares itself: its methods, body properties and their accessors, and its constructors, with
-/// the value parameters of each function and constructor. Checked declaration-annotation
-/// publication folds exactly these applications.
+/// declares itself: its methods, body properties and their accessors, enum entries and their
+/// members, and its constructors, with the value parameters of each function and constructor.
+/// Checked declaration-annotation publication folds exactly these applications.
 fn declaration_annotation_arguments(declaration: &Decl) -> impl Iterator<Item = ExprId> + '_ {
     let (functions, properties, classifier, constructors): (
         &[FunDecl],
@@ -473,23 +511,26 @@ fn declaration_annotation_arguments(declaration: &Decl) -> impl Iterator<Item = 
         Decl::Property(property) => (&[], std::slice::from_ref(property), None, None),
         Decl::Class(class) => (&class.methods, &class.body_props, Some(class), Some(class)),
     };
-    let classifier = classifier
-        .into_iter()
-        .flat_map(|class| class.annotation_args.iter().flatten().copied());
-    let entries = constructors.into_iter().flat_map(|class| {
+    let classifier = classifier.into_iter().flat_map(|class| {
         class
-            .enum_entries
+            .annotation_args
             .iter()
-            .flat_map(|entry| entry.annotation_args.iter().flatten().copied())
+            .flatten()
+            .copied()
+            .chain(type_alias_annotation_arguments(&class.type_aliases))
     });
-    let functions = functions.iter().flat_map(|function| {
-        function.annotation_args.iter().flatten().copied().chain(
-            function
-                .params
+    let entries = constructors.into_iter().flat_map(|class| {
+        class.enum_entries.iter().flat_map(|entry| {
+            entry
+                .annotation_args
                 .iter()
-                .flat_map(|parameter| parameter.annotation_args.iter().flatten().copied()),
-        )
+                .flatten()
+                .copied()
+                .chain(entry.methods.iter().flat_map(function_annotation_arguments))
+                .chain(entry.props.iter().flat_map(property_annotation_arguments))
+        })
     });
+    let functions = functions.iter().flat_map(function_annotation_arguments);
     let properties = properties.iter().flat_map(property_annotation_arguments);
     let constructors = constructors.into_iter().flat_map(|class| {
         class
@@ -519,24 +560,42 @@ fn declaration_annotation_arguments(declaration: &Decl) -> impl Iterator<Item = 
         .chain(constructors)
 }
 
-/// The arguments of a property's own annotations and of those written on its accessors.
+/// The arguments of the property's, context parameters', accessors', and setter parameter's
+/// annotations.
 fn property_annotation_arguments(property: &PropDecl) -> impl Iterator<Item = ExprId> + '_ {
-    property.annotation_args.iter().flatten().copied().chain(
-        property
-            .getter_annotations
-            .iter()
-            .chain(
-                property
-                    .setter
-                    .iter()
-                    .flat_map(|setter| &setter.annotations),
-            )
-            .flat_map(|annotation| annotation.arguments.iter().copied()),
-    )
+    property
+        .annotation_args
+        .iter()
+        .flatten()
+        .copied()
+        .chain(
+            property
+                .context_params
+                .iter()
+                .flat_map(|parameter| parameter.annotation_args.iter().flatten().copied()),
+        )
+        .chain(
+            property
+                .getter_annotations
+                .iter()
+                .chain(
+                    property.setter.iter().flat_map(|setter| {
+                        setter.annotations.iter().chain(&setter.param_annotations)
+                    }),
+                )
+                .flat_map(|annotation| annotation.arguments.iter().copied()),
+        )
 }
 
 fn expr_map(reachable: &Reachable) -> (Vec<ExprId>, HashMap<ExprId, ExprId>) {
-    let mut old = reachable.expressions.iter().copied().collect::<Vec<_>>();
+    let mut old = reachable
+        .expressions
+        .iter()
+        .chain(&reachable.span_only_expressions)
+        .copied()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
     old.sort_by_key(|id| id.0);
     let map = old
         .iter()
@@ -627,7 +686,16 @@ fn remap_property(property: &mut PropDecl, expressions: &HashMap<ExprId, ExprId>
     }
 }
 
+fn remap_type_alias(alias: &mut crate::ast::TypeAliasDecl, expressions: &HashMap<ExprId, ExprId>) {
+    for argument in alias.annotation_args.iter_mut().flatten() {
+        *argument = mapped_expr(expressions, *argument);
+    }
+}
+
 fn remap_class(class: &mut ClassDecl, expressions: &HashMap<ExprId, ExprId>) {
+    for alias in &mut class.type_aliases {
+        remap_type_alias(alias, expressions);
+    }
     for arguments in &mut class.annotation_args {
         for argument in arguments {
             *argument = mapped_expr(expressions, *argument);
@@ -704,6 +772,9 @@ fn remap_class(class: &mut ClassDecl, expressions: &HashMap<ExprId, ExprId>) {
 }
 
 fn remap_declarations(file: &mut File, expressions: &HashMap<ExprId, ExprId>) {
+    for alias in &mut file.type_alias_decls {
+        remap_type_alias(alias, expressions);
+    }
     for declaration in &mut file.decl_arena {
         match declaration {
             Decl::Fun(function) => remap_function(function, expressions),
@@ -807,18 +878,25 @@ fn remap_expression(
             access,
             element,
             indices,
+        } => {
+            *receiver = map(*receiver);
+            *access = map(*access);
+            *element = map(*element);
+            indices.iter_mut().for_each(|index| *index = map(*index));
         }
-        | Expr::SafeIndexIncDec {
+        Expr::SafeIndexIncDec {
             receiver,
             access,
             element,
             indices,
+            updated,
             ..
         } => {
             *receiver = map(*receiver);
             *access = map(*access);
             *element = map(*element);
             indices.iter_mut().for_each(|index| *index = map(*index));
+            *updated = map(*updated);
         }
         Expr::Call { callee, args } => {
             *callee = map(*callee);
@@ -868,7 +946,7 @@ fn remap_expression(
             }
             mapped_expr_opt(expressions, finally);
         }
-        Expr::When { subject, arms } => {
+        Expr::When { subject, arms, .. } => {
             mapped_expr_opt(expressions, subject);
             for arm in arms {
                 for condition in &mut arm.conditions {
@@ -891,11 +969,8 @@ fn remap_expression(
 fn remap_statement(statement: &mut Stmt, expressions: &HashMap<ExprId, ExprId>) {
     let map = |expression| mapped_expr(expressions, expression);
     match statement {
-        Stmt::Break(_)
-        | Stmt::Continue(_)
-        | Stmt::IncDec { .. }
-        | Stmt::LocalLateinit { .. }
-        | Stmt::LocalTypeAlias(_) => {}
+        Stmt::Break(_) | Stmt::Continue(_) | Stmt::IncDec { .. } | Stmt::LocalLateinit { .. } => {}
+        Stmt::LocalTypeAlias(alias) => remap_type_alias(alias, expressions),
         Stmt::Local { init, .. }
         | Stmt::Destructure { init, .. }
         | Stmt::Assign { value: init, .. }
@@ -985,9 +1060,16 @@ pub(super) fn compact(file: &mut File) {
     file.expr_arena = old_expression_ids
         .iter()
         .map(|old| {
-            let mut expression = old_expressions[old.0 as usize].clone();
-            remap_expression(&mut expression, &expressions, &statements);
-            expression
+            if reachable.expressions.contains(old) {
+                let mut expression = old_expressions[old.0 as usize].clone();
+                remap_expression(&mut expression, &expressions, &statements);
+                expression
+            } else {
+                Expr::Block {
+                    stmts: Vec::new(),
+                    trailing: None,
+                }
+            }
         })
         .collect();
     file.expr_spans = old_expression_ids
@@ -1048,11 +1130,21 @@ pub(super) fn compact(file: &mut File) {
         .collect();
 
     remap_declarations(file, &expressions);
+    file.script_result = file
+        .script_result
+        .and_then(|old| expressions.get(&old).copied());
+    file.script_last_statement = file
+        .script_last_statement
+        .and_then(|old| statements.get(&old).copied());
     file.retained_expr_spans.clear();
     file.forget_span_index();
     file.return_label_spans.remap(&statements, &expressions);
     file.value_operator_spans =
         remap_u32_map(std::mem::take(&mut file.value_operator_spans), &expressions);
+    file.when_subject_variables = remap_u32_set(
+        std::mem::take(&mut file.when_subject_variables),
+        &expressions,
+    );
     file.annotation_arg_names =
         remap_u32_map(std::mem::take(&mut file.annotation_arg_names), &expressions);
     file.call_arg_names = remap_u32_map(std::mem::take(&mut file.call_arg_names), &expressions);
@@ -1074,6 +1166,10 @@ pub(super) fn compact(file: &mut File) {
         remap_u32_map(std::mem::take(&mut file.operator_token_spans), &expressions);
     file.nullable_callable_ref_receivers = remap_u32_set(
         std::mem::take(&mut file.nullable_callable_ref_receivers),
+        &expressions,
+    );
+    file.class_literal_references = remap_u32_set(
+        std::mem::take(&mut file.class_literal_references),
         &expressions,
     );
     file.non_adjacent_member_dot_spans = std::mem::take(&mut file.non_adjacent_member_dot_spans)
@@ -1102,6 +1198,10 @@ pub(super) fn compact(file: &mut File) {
         remap_u32_map(std::mem::take(&mut file.lambda_param_types), &expressions);
     file.lambda_param_spans =
         remap_u32_map(std::mem::take(&mut file.lambda_param_spans), &expressions);
+    file.lambda_parameter_roles = remap_u32_map(
+        std::mem::take(&mut file.lambda_parameter_roles),
+        &expressions,
+    );
     file.lambda_explicit_arrows = remap_u32_set(
         std::mem::take(&mut file.lambda_explicit_arrows),
         &expressions,
@@ -1231,6 +1331,10 @@ pub(super) fn compact(file: &mut File) {
         .into_iter()
         .filter_map(|(old, span)| statements.get(&StmtId(old)).map(|new| (new.0, span)))
         .collect();
+    file.assignment_member_name_spans = std::mem::take(&mut file.assignment_member_name_spans)
+        .into_iter()
+        .filter_map(|(old, span)| statements.get(&StmtId(old)).map(|new| (new.0, span)))
+        .collect();
     file.assignment_overload_calls = std::mem::take(&mut file.assignment_overload_calls)
         .into_iter()
         .filter_map(|(old, call)| Some((statements.get(&StmtId(old))?.0, *expressions.get(&call)?)))
@@ -1247,6 +1351,10 @@ pub(super) fn compact(file: &mut File) {
         .into_iter()
         .filter_map(|old| statements.get(&old).copied())
         .collect();
+    file.generated_locals = std::mem::take(&mut file.generated_locals)
+        .into_iter()
+        .filter_map(|old| statements.get(&old).copied())
+        .collect();
     file.statement_labels = std::mem::take(&mut file.statement_labels)
         .into_iter()
         .filter_map(|(old, label)| statements.get(&old).copied().map(|new| (new, label)))
@@ -1258,6 +1366,12 @@ pub(super) fn compact(file: &mut File) {
                 statements.get(&StmtId(old)).map(|new| (new.0, properties))
             })
             .collect();
+    file.destructuring.entry_types = std::mem::take(&mut file.destructuring.entry_types)
+        .into_iter()
+        .filter_map(|(old, entry_types)| {
+            statements.get(&StmtId(old)).map(|new| (new.0, entry_types))
+        })
+        .collect();
     file.local_property_context_params = std::mem::take(&mut file.local_property_context_params)
         .into_iter()
         .filter_map(|(old, mut parameters)| {
@@ -1343,6 +1457,43 @@ mod tests {
                 .all(|delegation| (delegation.value.0 as usize) < file.expr_arena.len()),
             "interface-delegation values must be retained",
         );
+    }
+
+    #[test]
+    fn declaration_fragment_retains_the_setter_parameter_annotation_argument() {
+        let source = r#"
+annotation class Label(val value: String)
+@setparam:Label("property site")
+var subject: Int = 0
+    @Label("setter site")
+    set(@Label("value parameter") value) { field = value }
+"#;
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let mut file =
+            crate::frontend::parse_source_with_detected_features(source, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{:#?}", diagnostics.diags);
+
+        compact(&mut file);
+
+        let Decl::Property(property) = file.decl(file.decls[1]) else {
+            panic!("expected annotated property");
+        };
+        let setter = property.setter.as_ref().unwrap();
+        let expressions = [
+            property.annotation_args[0][0],
+            setter.annotations[0].arguments[0],
+            setter.param_annotations[0].arguments[0],
+        ];
+        for (expression, expected) in
+            expressions
+                .into_iter()
+                .zip(["property site", "setter site", "value parameter"])
+        {
+            assert_eq!(
+                file.const_string_value(expression).unwrap().to_lossy(),
+                expected
+            );
+        }
     }
 
     #[test]
@@ -1459,5 +1610,361 @@ mod tests {
         assert!((owner as usize) < file.expr_arena.len());
         assert!(matches!(file.expr(ExprId(owner)), Expr::Name(name) if name == "Unit"));
         assert_eq!(file.call_type_args[&owner].arguments[0].name, "Int");
+    }
+
+    #[test]
+    fn lambda_parameter_roles_and_destructuring_entry_types_remap_across_compaction() {
+        let source = "fun discarded() {\n\
+            \x20 val f: (Pair<Int, String>, Int) -> Int = { (a: Int, _), _ -> a }\n\
+            }\n\
+            fun kept(f: (Pair<Int, String>, Int) -> String = { (a: Int, b: String), _ -> \"$a:$b\" }): String =\n\
+            \x20 f(Pair(1, \"ok\"), 0)\n";
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let mut file =
+            crate::frontend::parse_source_with_detected_features(source, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{:#?}", diagnostics.diags);
+        assert_eq!(file.lambda_parameter_roles.len(), 2);
+        assert_eq!(file.destructuring.entry_types.len(), 2);
+
+        compact(&mut file);
+
+        assert_eq!(file.lambda_parameter_roles.len(), 1);
+        let (&lambda_id, roles) = file
+            .lambda_parameter_roles
+            .iter()
+            .next()
+            .expect("retained lambda parameter roles");
+        assert!((lambda_id as usize) < file.expr_arena.len());
+        assert!(matches!(file.expr(ExprId(lambda_id)), Expr::Lambda { .. }));
+        assert_eq!(
+            roles,
+            &vec![
+                crate::ast::LambdaParameterRole::Destructured,
+                crate::ast::LambdaParameterRole::Unused,
+            ],
+        );
+
+        assert_eq!(file.destructuring.entry_types.len(), 1);
+        let (&destructure_id, entry_types) = file
+            .destructuring
+            .entry_types
+            .iter()
+            .next()
+            .expect("retained destructuring entry types");
+        assert!((destructure_id as usize) < file.stmt_arena.len());
+        assert!(matches!(
+            file.stmt(StmtId(destructure_id)),
+            Stmt::Destructure { .. }
+        ));
+        let names: Vec<Option<&str>> = entry_types
+            .iter()
+            .map(|ty| ty.as_ref().map(|ty| ty.name.as_str()))
+            .collect();
+        assert_eq!(names, vec![Some("Int"), Some("String")]);
+    }
+
+    #[test]
+    fn when_subject_variables_and_class_literal_references_remap_across_compaction() {
+        let source = "fun discarded(): Any = when (val x = 1) { else -> String::class }\n\
+            inline fun kept(v: Int): String = when (val y = v) { else -> Int::class.simpleName ?: \"\" }\n";
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let mut file =
+            crate::frontend::parse_source_with_detected_features(source, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{:#?}", diagnostics.diags);
+        assert_eq!(file.when_subject_variables.len(), 2);
+        assert_eq!(file.class_literal_references.len(), 2);
+
+        compact(&mut file);
+
+        assert_eq!(file.when_subject_variables.len(), 1);
+        let &when_id = file
+            .when_subject_variables
+            .iter()
+            .next()
+            .expect("retained when subject variable");
+        assert!((when_id as usize) < file.expr_arena.len());
+        assert!(matches!(file.expr(ExprId(when_id)), Expr::When { .. }));
+
+        assert_eq!(file.class_literal_references.len(), 1);
+        let &class_ref_id = file
+            .class_literal_references
+            .iter()
+            .next()
+            .expect("retained class literal reference");
+        assert!((class_ref_id as usize) < file.expr_arena.len());
+        assert!(matches!(
+            file.expr(ExprId(class_ref_id)),
+            Expr::CallableRef { name, .. } if name == "class"
+        ));
+    }
+
+    #[test]
+    fn enum_entry_inline_accessors_are_retained_without_sibling_bodies() {
+        let source = "enum class E(val x: Int) {\n\
+            \x20 A(1) {\n\
+            \x20   val sibling = 9\n\
+            \x20   var backing = 0\n\
+            \x20   inline var prop: Int\n\
+            \x20     get() = 42\n\
+            \x20     set(value) { backing = value }\n\
+            \x20 }\n\
+            }\n";
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let mut file =
+            crate::frontend::parse_source_with_detected_features(source, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{:#?}", diagnostics.diags);
+
+        compact(&mut file);
+
+        let Decl::Class(class) = file.decl(file.decls[0]) else {
+            panic!("expected enum declaration");
+        };
+        let entry = &class.enum_entries[0];
+        assert_eq!(entry.args, vec![MISSING_EXPR]);
+        assert_eq!(entry.props[0].init, Some(MISSING_EXPR));
+        assert_eq!(entry.props[1].init, Some(MISSING_EXPR));
+        let prop = &entry.props[2];
+        let Some(FunBody::Expr(getter_root)) = prop.getter else {
+            panic!("expected inline expression getter");
+        };
+        assert!((getter_root.0 as usize) < file.expr_arena.len());
+        let Some(FunBody::Block(setter_root)) = prop.setter.as_ref().and_then(|s| s.body.as_ref())
+        else {
+            panic!("expected inline block setter");
+        };
+        assert!((setter_root.0 as usize) < file.expr_arena.len());
+    }
+
+    #[test]
+    fn enum_entry_member_annotation_arguments_are_retained_without_bodies() {
+        let source = "annotation class Ann(val value: String)\n\
+            enum class E {\n\
+            \x20 A {\n\
+            \x20   @Ann(\"method\")\n\
+            \x20   fun f(@Ann(\"param\") p: Int): String = \"discarded\"\n\
+            \x20   @Ann(\"prop\")\n\
+            \x20   var x: Int = 1\n\
+            \x20     @Ann(\"getter\") get() = 2\n\
+            \x20     @Ann(\"setter\") set(@Ann(\"setparam\") v) {}\n\
+            \x20 }\n\
+            }\n";
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let mut file =
+            crate::frontend::parse_source_with_detected_features(source, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{:#?}", diagnostics.diags);
+        assert!(has_declaration_annotation_arguments(&file));
+
+        compact(&mut file);
+
+        let enum_decl = file
+            .decl_arena
+            .iter()
+            .find_map(|declaration| match declaration {
+                Decl::Class(class) if class.name == "E" => Some(class),
+                _ => None,
+            })
+            .expect("enum declaration");
+        let entry = &enum_decl.enum_entries[0];
+        assert!(matches!(entry.methods[0].body, FunBody::Expr(MISSING_EXPR)));
+        assert_eq!(entry.props[0].init, Some(MISSING_EXPR));
+        let setter = entry.props[0].setter.as_ref().unwrap();
+        let retained = [
+            entry.methods[0].annotation_args[0][0],
+            entry.methods[0].params[0].annotation_args[0][0],
+            entry.props[0].annotation_args[0][0],
+            entry.props[0].getter_annotations[0].arguments[0],
+            setter.annotations[0].arguments[0],
+            setter.param_annotations[0].arguments[0],
+        ];
+        for (expression, expected) in retained
+            .into_iter()
+            .zip(["method", "param", "prop", "getter", "setter", "setparam"])
+        {
+            assert!((expression.0 as usize) < file.expr_arena.len());
+            assert_eq!(
+                file.const_string_value(expression).unwrap().to_lossy(),
+                expected,
+            );
+        }
+    }
+
+    #[test]
+    fn safe_index_incdec_updated_is_retained_and_remapped_in_inline_function() {
+        let source = "class Box(var x: Int) {\n\
+            \x20 operator fun get(i: Int) = x\n\
+            \x20 operator fun set(i: Int, v: Int) { x = v }\n\
+            }\n\
+            class Holder(val b: Box)\n\
+            fun discarded(h: Holder?) { h?.b[0]++ }\n\
+            inline fun kept(h: Holder?): Int {\n\
+            \x20 h?.b[0]++\n\
+            \x20 return h?.b?.get(0) ?: -1\n\
+            }\n";
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let mut file =
+            crate::frontend::parse_source_with_detected_features(source, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{:#?}", diagnostics.diags);
+
+        compact(&mut file);
+
+        let updated_ids = file
+            .expr_arena
+            .iter()
+            .filter_map(|expr| match expr {
+                Expr::SafeIndexIncDec { updated, .. } => Some(*updated),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(updated_ids.len(), 1);
+        assert!((updated_ids[0].0 as usize) < file.expr_arena.len());
+    }
+
+    #[test]
+    fn enum_entry_init_block_preserves_span_while_dropping_body_statements() {
+        let source = "enum class E {\n\
+            \x20 A {\n\
+            \x20   val x: Int\n\
+            \x20   init { val local = 1; x = local }\n\
+            \x20 }\n\
+            }\n";
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let mut file =
+            crate::frontend::parse_source_with_detected_features(source, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{:#?}", diagnostics.diags);
+        let original_block = match file.decl(file.decls[0]) {
+            Decl::Class(class) => class.enum_entries[0]
+                .init_order
+                .iter()
+                .find_map(|step| match step {
+                    ClassInit::Block(block) => Some(*block),
+                    ClassInit::PropInit(_) => None,
+                })
+                .expect("expected init block"),
+            _ => panic!("expected enum class"),
+        };
+        let original_span = file
+            .expr_span(original_block)
+            .expect("init block must have a source span before compaction");
+
+        compact(&mut file);
+
+        assert!(file.stmt_arena.is_empty());
+        let Decl::Class(class) = file.decl(file.decls[0]) else {
+            panic!("expected enum class");
+        };
+        let compacted_block = class.enum_entries[0]
+            .init_order
+            .iter()
+            .find_map(|step| match step {
+                ClassInit::Block(block) => Some(*block),
+                ClassInit::PropInit(_) => None,
+            })
+            .expect("expected init block");
+        assert_eq!(file.expr_span(compacted_block), Some(original_span));
+        assert!(matches!(
+            file.expr(compacted_block),
+            Expr::Block {
+                stmts,
+                trailing: None
+            } if stmts.is_empty()
+        ));
+
+        let mut ids = crate::fir::DeclarationIds::default();
+        let mut names = crate::fir::LookupNames::default();
+        let (stubs, _) = crate::fir::extract_file_stubs_for_stable_binding(
+            &file,
+            crate::fir::SourceFileId::from_raw(0),
+            &mut ids,
+            &mut names,
+        );
+        let init_stub = stubs
+            .iter()
+            .find(|stub| stub.kind == crate::fir::DeclarationKind::Initializer)
+            .expect("enum-entry initializer stub");
+        assert_eq!(init_stub.range, original_span);
+    }
+
+    #[test]
+    fn local_classifier_inline_member_retains_enclosing_lexical_unit_and_property_initializer() {
+        let source = "\
+            fun unrelated(): String = \"dropped_sibling\"\n\
+            fun host(): String {\n\
+                val outer = \"outer_val\"\n\
+                val helper = object {\n\
+                    var acc = \"init_prop\"\n\
+                    private inline fun <T> withScope(block: () -> T): T {\n\
+                        val saved = acc\n\
+                        acc = \"reset\"\n\
+                        return try {\n\
+                            block()\n\
+                        } finally {\n\
+                            acc = saved\n\
+                        }\n\
+                    }\n\
+                    fun run(): String = withScope { outer }\n\
+                }\n\
+                return helper.run()\n\
+            }\n";
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let mut file =
+            crate::frontend::parse_source_with_detected_features(source, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{:#?}", diagnostics.diags);
+
+        compact(&mut file);
+
+        let strings = (0..file.expr_arena.len())
+            .filter_map(|index| {
+                file.const_string_value(ExprId(index as u32))
+                    .map(|value| value.to_lossy())
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            strings.iter().any(|value| value == "outer_val"),
+            "expected outer local initializer to survive compaction: {strings:?}"
+        );
+        assert!(
+            strings.iter().any(|value| value == "init_prop"),
+            "expected local-class property initializer to survive compaction: {strings:?}"
+        );
+        assert!(
+            strings.iter().any(|value| value == "reset"),
+            "expected inline method literal to survive compaction: {strings:?}"
+        );
+        assert!(
+            !strings.iter().any(|value| value == "dropped_sibling"),
+            "unrelated top-level body must still be dropped: {strings:?}"
+        );
+    }
+
+    #[test]
+    fn non_local_nested_class_inline_member_drops_unrelated_outer_ordinary_body() {
+        let source = "\
+            class Outer {\n\
+                fun unrelated(): String = \"dropped_outer\"\n\
+                class Nested {\n\
+                    inline fun kept(): String = \"kept_nested\"\n\
+                }\n\
+            }\n";
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let mut file =
+            crate::frontend::parse_source_with_detected_features(source, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{:#?}", diagnostics.diags);
+
+        compact(&mut file);
+
+        let strings = (0..file.expr_arena.len())
+            .filter_map(|index| {
+                file.const_string_value(ExprId(index as u32))
+                    .map(|value| value.to_lossy())
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            strings.iter().any(|value| value == "kept_nested"),
+            "expected nested inline body to survive compaction: {strings:?}"
+        );
+        assert!(
+            !strings.iter().any(|value| value == "dropped_outer"),
+            "non-local nested inline class must not retain unrelated outer method: {strings:?}"
+        );
     }
 }

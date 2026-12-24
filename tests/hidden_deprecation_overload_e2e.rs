@@ -152,3 +152,34 @@ fun box(): String = "OK"
     );
     common::expect_box_ok_with_stdlib(source, "method and parameter annotation fragments");
 }
+
+#[test]
+fn written_functions_and_property_accessors_report_their_jvm_clash_locations() {
+    let package = r#"
+@Deprecated("hidden package function", level = DeprecationLevel.HIDDEN)
+fun f(value: Int): Int = value
+
+public
+fun f(value: Int): Int = value + 1
+"#;
+    let members = r#"
+class C {
+    @Deprecated("property")
+    val value: Int = 0
+
+    @Deprecated("hidden getter name", level = DeprecationLevel.HIDDEN)
+    fun getValue(): Int = 1
+
+    val x: Int
+        @Deprecated("getter")
+        get() = 0
+
+    @Deprecated("hidden getter name", level = DeprecationLevel.HIDDEN)
+    fun getX(): Int = 1
+}
+"#;
+    for source in [package, members] {
+        let result = diagnostics(source);
+        common::expect_identical_rejection(&result, "written JVM declaration locations");
+    }
+}

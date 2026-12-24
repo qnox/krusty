@@ -10,7 +10,7 @@ use crate::plugins::runtime_declarations::{
     record_requirements, BoundRuntimeFunction, PluginRuntime, RuntimeDeclaration, RuntimeFunction,
     RuntimeRequirement,
 };
-use crate::types::{type_name, Ty};
+use crate::types::{type_name, FnSig, Ty};
 
 const RUNTIME: &str = "androidx/compose/runtime";
 const INTERNAL: &str = "androidx/compose/runtime/internal";
@@ -18,6 +18,7 @@ const COMPOSABLE_LAMBDA: &str = "androidx/compose/runtime/internal/ComposableLam
 pub(super) const COMPOSER: &str = "androidx/compose/runtime/Composer";
 const SCOPE_UPDATE_SCOPE: &str = "androidx/compose/runtime/ScopeUpdateScope";
 const FUNCTION_KEY_META: &str = "androidx/compose/runtime/internal/FunctionKeyMeta";
+const COMPOSABLE_TARGET: &str = "androidx/compose/runtime/ComposableTarget";
 const COMPOSABLE_INFERRED_TARGET: &str = "androidx/compose/runtime/ComposableInferredTarget";
 
 pub(super) fn composer() -> Ty {
@@ -33,9 +34,31 @@ pub(super) fn composable_lambda() -> Ty {
 /// The type `ComposerParamTransformer` gives a composable function value that takes `parameters`
 /// (its receiver first): the same function of them, then the caller's composer and `$changed`.
 pub(super) fn composable_function(parameters: &[Ty]) -> Ty {
+    with_composer_frame(parameters, Ty::Unit, 0, false)
+}
+
+/// The type `ComposerParamTransformer` gives a composable function-typed parameter declared as
+/// `signature`: its shape kept, so a receiver is still the `@ExtensionFunctionType` first
+/// argument, its result kept at the `invoke` boundary, and the caller's composer and `$changed`
+/// appended.
+pub(super) fn composable_function_of(signature: &FnSig) -> Ty {
+    with_composer_frame(
+        &signature.params,
+        signature.ret,
+        signature.context_count,
+        signature.has_receiver,
+    )
+}
+
+fn with_composer_frame(
+    parameters: &[Ty],
+    result: Ty,
+    context_count: usize,
+    has_receiver: bool,
+) -> Ty {
     let mut physical = parameters.to_vec();
     physical.extend([composer(), Ty::Int]);
-    Ty::fun(physical, Ty::Unit)
+    Ty::fun_with_shape(physical, result, context_count, has_receiver, false)
 }
 
 /// The runtime functions a restartable function calls.
@@ -44,6 +67,14 @@ pub(super) struct ComposeRuntime {
     pub(super) end_restart_group: BoundRuntimeFunction,
     pub(super) should_execute: BoundRuntimeFunction,
     pub(super) skip_to_group_end: BoundRuntimeFunction,
+    /// `startReplaceGroup(key)` and `endReplaceGroup()`, which bracket a branch.
+    pub(super) start_replace_group: BoundRuntimeFunction,
+    pub(super) end_replace_group: BoundRuntimeFunction,
+    /// `startDefaults()` and `endDefaults()`, which bracket the evaluation of a default argument
+    /// that is not a constant, and the `defaultsInvalid` getter that decides whether to evaluate it.
+    pub(super) start_defaults: BoundRuntimeFunction,
+    pub(super) end_defaults: BoundRuntimeFunction,
+    pub(super) defaults_invalid: BoundRuntimeFunction,
     pub(super) update_scope: BoundRuntimeFunction,
     pub(super) source_information: BoundRuntimeFunction,
     /// `sourceInformationMarkerStart(composer, key, information)` and
@@ -65,6 +96,10 @@ pub(super) struct ComposeRuntime {
     /// `rememberComposableLambda`, itself composable: it takes the caller's composer and
     /// `$changed` after its declared parameters.
     pub(super) remember_composable_lambda: BoundRuntimeFunction,
+    /// `remember(calculation)`, the overload without keys, which the plugin expands in place.
+    pub(super) remember: BoundRuntimeFunction,
+    /// `Composer.cache(invalid, block)`, which that expansion calls.
+    pub(super) cache: BoundRuntimeFunction,
 }
 
 /// Every runtime function [`ComposeRuntime::bind`] selects, which the pass declares up front.
@@ -102,6 +137,16 @@ impl ComposeRuntime {
                 Ty::Boolean,
             )?,
             skip_to_group_end: function(member, "skipToGroupEnd", Vec::new(), Ty::Unit)?,
+            start_replace_group: function(member, "startReplaceGroup", vec![Ty::Int], Ty::Unit)?,
+            end_replace_group: function(member, "endReplaceGroup", Vec::new(), Ty::Unit)?,
+            start_defaults: function(member, "startDefaults", Vec::new(), Ty::Unit)?,
+            end_defaults: function(member, "endDefaults", Vec::new(), Ty::Unit)?,
+            defaults_invalid: function(
+                RuntimeDeclaration::MemberGetter(type_name(COMPOSER)),
+                "defaultsInvalid",
+                Vec::new(),
+                Ty::Boolean,
+            )?,
             update_scope: function(
                 RuntimeDeclaration::Member(type_name(SCOPE_UPDATE_SCOPE)),
                 "updateScope",
@@ -162,6 +207,20 @@ impl ComposeRuntime {
                 ret: Ty::obj(COMPOSABLE_LAMBDA),
                 appended: vec![Ty::nullable(composer), Ty::Int],
             })?,
+            remember: runtime.function(&RuntimeFunction {
+                declaration: package,
+                name: "remember",
+                params: vec![Ty::fun(Vec::new(), type_variable())],
+                ret: type_variable(),
+                appended: vec![Ty::nullable(composer), Ty::Int],
+            })?,
+            cache: runtime.function(&RuntimeFunction {
+                declaration: RuntimeDeclaration::PackageExtension(type_name(RUNTIME)),
+                name: "cache",
+                params: vec![composer, Ty::Boolean, Ty::fun(Vec::new(), type_variable())],
+                ret: type_variable(),
+                appended: Vec::new(),
+            })?,
         })
     }
 
@@ -180,6 +239,11 @@ impl ComposeRuntime {
             .expect("every compared type has a bound `changed` overload")
             .1
     }
+}
+
+/// The `T` of the generic runtime functions `remember` and `cache`.
+fn type_variable() -> Ty {
+    Ty::ty_param("T", nullable_any())
 }
 
 fn nullable_any() -> Ty {
@@ -205,8 +269,9 @@ pub(super) fn call(
     receiver: Option<ExprId>,
     args: Vec<ExprId>,
 ) -> ExprId {
-    ir.add_expr(IrExpr::Call {
+    let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target: function.target,
             default_provider: None,
             params: function.params.clone(),
@@ -214,11 +279,29 @@ pub(super) fn call(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         }),
         dispatch_receiver: receiver,
         args,
-    })
+    });
+    ir.set_logical_type(call, function.ret);
+    call
+}
+
+/// `@ComposableTarget(applier)`, the concrete applier a function's own calls need.
+pub(super) fn composable_target(applier: &str) -> RetainedAnnotation {
+    RetainedAnnotation {
+        retention: AnnoRetention::Binary,
+        annotation: AppliedAnnotation {
+            written_order: None,
+            internal: type_name(COMPOSABLE_TARGET),
+            values: vec![(
+                "applier".to_string(),
+                AnnoValue::Const(IrConst::String(applier.into())),
+            )],
+        },
+        facts: Default::default(),
+    }
 }
 
 /// `@ComposableInferredTarget(scheme)`, the applier scheme inferred for a function's lambdas.
@@ -269,5 +352,59 @@ pub(super) fn function_key_meta(key: i32, (start, end): (i32, i32)) -> RetainedA
             ],
         },
         facts: Default::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_runtime_calls_publish_their_bound_results() {
+        let mut ir = IrFile::default();
+        let receiver = ir.add_expr(IrExpr::GetValue(0));
+        ir.set_logical_type(receiver, composer());
+        let key = ir.add_expr(IrExpr::Const(IrConst::Int(17)));
+        let scope = Ty::nullable(Ty::obj(SCOPE_UPDATE_SCOPE));
+
+        for (index, (receiver, args, params, result)) in [
+            (Some(receiver), vec![key], vec![Ty::Int], composer()),
+            (Some(receiver), Vec::new(), Vec::new(), scope),
+            (None, vec![key], vec![Ty::Int], Ty::Int),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let function = BoundRuntimeFunction {
+                target: crate::ir::ExternalCallableId::from_raw(index as u32),
+                type_parameters: Vec::new(),
+                params,
+                ret: result,
+            };
+            let expression = call(&mut ir, &function, receiver, args.clone());
+            assert_eq!(ir.checked_type(expression), Some(result));
+            let IrExpr::Call {
+                callee,
+                dispatch_receiver,
+                args: actual_args,
+            } = ir.expr(expression)
+            else {
+                panic!("a generated runtime call");
+            };
+            assert_eq!((*dispatch_receiver, actual_args), (receiver, &args));
+            let Callee::External {
+                target,
+                params,
+                ret,
+                ..
+            } = &**callee
+            else {
+                panic!("a call to the bound runtime declaration");
+            };
+            assert_eq!(
+                (*target, params, *ret),
+                (function.target, &function.params, result)
+            );
+        }
     }
 }

@@ -8,7 +8,7 @@
 
 use super::common;
 use super::common::expect_native_box;
-use std::rc::Rc;
+use std::sync::Arc;
 
 const UNBOUNDED: &str = "\
 inline fun <R> f(size: Int, block: () -> R): R {\n\
@@ -164,7 +164,7 @@ fn an_initialized_generic_local_still_specializes_to_a_primitive_slot() {
 #[test]
 fn common_ir_keeps_specialized_semantics_and_deferred_declaration_provenance() {
     let platform = || {
-        let classpath = Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             common::stdlib_jar(),
         ]));
         Box::new(

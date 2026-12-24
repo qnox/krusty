@@ -27,20 +27,28 @@
 //! Bodies live under `default/ir/` in a separate, lower serialization; this module exposes those
 //! entries as bytes and stops there.
 
+mod annotation_ir;
+pub mod archive_host;
 pub mod backend;
 mod body_encoding;
 mod body_tree;
 mod class_ir;
+pub(crate) mod dependency_inline_bodies;
+mod enum_special_members;
 mod inline_ir;
 mod ir_tables;
+mod physical_signatures;
 mod prepared_inline;
+mod property_ir;
 pub mod write;
+mod zip_container;
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::{Read as _, Seek as _};
+
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 /// A klib's root directory tree, below which every entry path in this module is relative.
 const ARCHIVE_COMPONENT: &str = "default";
@@ -56,8 +64,14 @@ const INLINABLE_IR_PREFIX: &str = "default/ir_inlinable_functions/";
 /// Guard against a symlink cycle in an unpacked klib. A klib's own tree is three levels deep.
 const MAX_DIRECTORY_DEPTH: usize = 8;
 
+/// The entry of krusty's replacement for a Kotlin/Native platform library that lists, one per
+/// line as Kotlin/Native's `klib dump-metadata-signatures` renders them, the signatures only the
+/// replaced library declares. It words declines, so it is a semantic channel.
+pub const STOCK_ONLY_SIGNATURES_ENTRY: &str = "default/stock_only_signatures";
+
 fn semantic_entry(entry: &str) -> bool {
     entry == "default/manifest"
+        || entry == STOCK_ONLY_SIGNATURES_ENTRY
         || entry.starts_with("default/linkdata/")
         || entry.starts_with("default/ir/")
         || entry.starts_with("default/ir_inlinable_functions/")
@@ -98,21 +112,33 @@ pub struct KlibArchive {
     /// entry's CRC-32 is checked against that directory, so a later read yields the opened
     /// generation's bytes or fails. A caller that consults a few packages of a large library then
     /// inflates only those entries.
-    semantic_entries: BTreeMap<String, OnceLock<Vec<u8>>>,
-    /// The digest of `semantic_entries`, kept once it has been computed in full. The selected
-    /// entries and their bytes are fixed for this instance, so a second request for the same
-    /// digest would only hash them again; a failed digest is not kept. Another instance of the
-    /// same path, such as a reopen that checks the path is current, computes its own.
+    semantic_entries: BTreeMap<String, SemanticEntry>,
+    /// The identity of this instance's content, see `content_fingerprint`. A zip's is taken when
+    /// it is opened; an unpacked KLIB's is kept once computed. Another instance of the same path,
+    /// such as a reopen that checks the path is current, computes its own.
     fingerprint: OnceLock<[u8; 32]>,
     /// Native input assembly widens the selected snapshot with its target import facts. Other
     /// KLIB consumers do not let a Native-only entry perturb their semantic/body generation.
     native_imports_frozen: bool,
 }
 
+/// The uncompressed size of an entry: what a zip's central directory records, and what an
+/// unpacked KLIB's file yields when it is frozen at open.
+#[derive(Clone, Copy)]
+pub(crate) struct EntryRecord {
+    pub(crate) size: u64,
+}
+
+/// One selected channel: its record, and its bytes once they are read.
+struct SemanticEntry {
+    record: OnceLock<EntryRecord>,
+    bytes: OnceLock<Arc<[u8]>>,
+}
+
 enum Source {
-    /// `zip::ZipArchive` reads through `&mut self`, so a shared archive needs the lock; the
-    /// alternative is reopening the file per entry, which costs a central-directory parse each time.
-    Zip(Mutex<zip::ZipArchive<std::fs::File>>),
+    /// `zip::ZipArchive` reads through `&mut self`, so a shared archive needs the lock. It reads
+    /// the bytes the archive was digested from, kept for as long as the archive is open.
+    MemoryZip(Mutex<crate::archive::MemoryArchive>),
     Directory {
         canonical_root: PathBuf,
     },
@@ -299,6 +325,30 @@ impl KlibArchive {
         Self::open_snapshot(path, false)
     }
 
+    pub(crate) fn open_bytes(
+        path: &Path,
+        bytes: Arc<[u8]>,
+        native_imports_frozen: bool,
+    ) -> Result<Self, KlibError> {
+        let fingerprint = OnceLock::new();
+        let _ = fingerprint.set(archive_host::archive_host().sha256(&bytes));
+        let mut reader = Cursor::new(bytes.clone());
+        let directory = zip_container::census(path, &mut reader, bytes.len() as u64)?;
+        let mut archive = crate::archive::open_shared_bytes(bytes)
+            .map_err(|error| zip_container::invalid_zip(path, error.to_string()))?;
+        let (entries, records) = zip_container::zip_entries(path, &mut archive, directory)?;
+        let mut archive = Self {
+            root: path.to_path_buf(),
+            source: Source::MemoryZip(Mutex::new(archive)),
+            entries,
+            semantic_entries: BTreeMap::new(),
+            fingerprint,
+            native_imports_frozen,
+        };
+        archive.select_semantic_entries(&records);
+        Ok(archive)
+    }
+
     /// Open a Native compiler input, freezing its import facts beside semantic/body channels.
     pub(crate) fn open_with_native_imports(path: &Path) -> Result<Self, KlibError> {
         Self::open_snapshot(path, true)
@@ -339,7 +389,7 @@ impl KlibArchive {
                 fingerprint: OnceLock::new(),
                 native_imports_frozen,
             };
-            archive.select_semantic_entries();
+            archive.select_semantic_entries(&BTreeMap::new());
             archive.freeze_semantic_entries()?;
             return Ok(archive);
         }
@@ -349,81 +399,17 @@ impl KlibArchive {
                 path: path.to_path_buf(),
             });
         }
-        let mut file = std::fs::File::open(path).map_err(|source| KlibError::Io {
-            operation: "open",
-            path: path.to_path_buf(),
-            source,
-        })?;
-        let directory = zip_directory_layout(path, &mut file)?;
-        // The raw EOCD range/count is authoritative. Census it before handing the file to `zip`,
-        // whose parser may otherwise reject the same malformed count with version-specific wording
-        // before this boundary can report the exact offending record.
-        reject_duplicate_zip_entries(path, directory)?;
-        file.seek(std::io::SeekFrom::Start(0))
+        // One read of the file is both digested and parsed, so the identity names exactly the
+        // generation this archive serves, however the path changes afterwards.
+        let mut bytes = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|mut file| file.read_to_end(&mut bytes))
             .map_err(|source| KlibError::Io {
-                operation: "seek",
+                operation: "read",
                 path: path.to_path_buf(),
                 source,
             })?;
-        let mut archive =
-            crate::archive::open_file(file).map_err(|error| KlibError::InvalidZip {
-                path: path.to_path_buf(),
-                detail: error.to_string(),
-            })?;
-        if archive.central_directory_start() != directory.start
-            || archive.len() != usize::from(directory.entry_count)
-        {
-            return Err(KlibError::InvalidZip {
-                path: path.to_path_buf(),
-                detail: "central-directory layout disagrees with EOCD".to_string(),
-            });
-        }
-        let mut entries = Vec::new();
-        for index in 0..archive.len() {
-            let file = archive
-                .by_index(index)
-                .map_err(|error| KlibError::InvalidZip {
-                    path: path.to_path_buf(),
-                    detail: error.to_string(),
-                })?;
-            let name =
-                std::str::from_utf8(file.name_raw()).map_err(|_| KlibError::NonUtf8Entry {
-                    archive: path.to_path_buf(),
-                    path: PathBuf::from(format!("zip entry #{index}")),
-                })?;
-            let entry_path = name.strip_suffix('/').unwrap_or(name);
-            validate_entry_path(path, entry_path)?;
-            if file
-                .unix_mode()
-                .is_some_and(|mode| mode & 0o170000 == 0o120000)
-            {
-                return Err(KlibError::SymlinkEntry {
-                    archive: path.to_path_buf(),
-                    path: PathBuf::from(name),
-                });
-            }
-            if name.ends_with('/') {
-                continue;
-            }
-            entries.push(name.to_string());
-        }
-        entries.sort();
-        reject_duplicate_entries(path, &entries)?;
-        if !entries.iter().any(|entry| entry.starts_with("default/")) {
-            return Err(KlibError::MissingDefaultTree {
-                path: path.to_path_buf(),
-            });
-        }
-        let mut archive = Self {
-            root: path.to_path_buf(),
-            source: Source::Zip(Mutex::new(archive)),
-            entries,
-            semantic_entries: BTreeMap::new(),
-            fingerprint: OnceLock::new(),
-            native_imports_frozen,
-        };
-        archive.select_semantic_entries();
-        Ok(archive)
+        Self::open_bytes(path, bytes.into(), native_imports_frozen)
     }
 
     /// Where this klib was opened from, for diagnostics.
@@ -436,34 +422,56 @@ impl KlibArchive {
         &self.entries
     }
 
-    /// A shape-independent digest of every selected semantic/body/import entry in this opened KLIB.
+    /// The identity of this opened KLIB's content, for provider snapshots to tell an archive
+    /// rebuilt in place from the one an earlier independently analyzed module selected.
     ///
-    /// Provider snapshots use this to distinguish an archive rebuilt in place from the archive an
-    /// earlier independently analyzed module selected. Length-delimited fields make the encoding
-    /// injective before SHA-256 is applied, and sorted entry names make zip and directory KLIBs
-    /// with the same contents agree. Target binaries and resources are deliberately excluded: they
-    /// cannot change declaration/body/link selection and can be substantially larger than the
-    /// channels this compiler consumes.
+    /// A zip KLIB is identified by the SHA-256 of its file's bytes, taken once when it is opened
+    /// from the same bytes every later read goes through. It inflates nothing: the compressed
+    /// bytes already determine every entry, so any change to any entry, its name or the container
+    /// changes the digest.
+    ///
+    /// An unpacked KLIB has no container to digest, so it is identified by the SHA-256 of one
+    /// record per selected entry, in sorted name order, of the name, the length and the SHA-256 of
+    /// the entry's bytes, which it reads when it is opened. Its identity is not comparable with a
+    /// zip's: the same contents packed differently are different archives.
     pub(crate) fn content_fingerprint(&self) -> Result<[u8; 32], KlibError> {
         if let Some(fingerprint) = self.fingerprint.get() {
             return Ok(*fingerprint);
         }
-        let fingerprint = self.digest_semantic_entries()?;
+        let mut names = Vec::new();
+        let mut contents = Vec::new();
+        for (entry, selected) in &self.semantic_entries {
+            let bytes = selected
+                .bytes
+                .get()
+                .ok_or_else(|| KlibError::MissingEntry {
+                    archive: self.root.clone(),
+                    entry: entry.clone(),
+                })?;
+            names.push(entry);
+            contents.push(&bytes[..]);
+        }
+        let host = archive_host::archive_host();
+        let digests = host.sha256_many(&contents);
+        let mut records = Vec::new();
+        for ((name, bytes), digest) in names.iter().zip(&contents).zip(&digests) {
+            records.extend((name.len() as u64).to_le_bytes());
+            records.extend(name.as_bytes());
+            records.extend((bytes.len() as u64).to_le_bytes());
+            records.extend(digest);
+        }
+        let fingerprint = host.sha256(&records);
         Ok(*self.fingerprint.get_or_init(|| fingerprint))
     }
 
-    fn digest_semantic_entries(&self) -> Result<[u8; 32], KlibError> {
-        use sha2::{Digest as _, Sha256};
-
-        let mut digest = Sha256::new();
-        for entry in self.semantic_entries.keys() {
-            let bytes = self.read(entry)?;
-            digest.update((entry.len() as u64).to_le_bytes());
-            digest.update(entry.as_bytes());
-            digest.update((bytes.len() as u64).to_le_bytes());
-            digest.update(&bytes);
-        }
-        Ok(digest.finalize().into())
+    /// The uncompressed bytes of the selected channels, which is what a decode of the archive
+    /// scales with. It is the records' total, so it does not depend on which entries were read.
+    pub(crate) fn semantic_bytes(&self) -> usize {
+        self.semantic_entries
+            .values()
+            .filter_map(|selected| selected.record.get())
+            .map(|record| record.size as usize)
+            .sum()
     }
 
     /// Reopen `path` with the same selected channels as this archive snapshot.
@@ -474,6 +482,12 @@ impl KlibArchive {
     /// Read one entry's bytes. Missing or unreadable entries are corruption, never an empty symbol
     /// source.
     pub fn read(&self, entry: &str) -> Result<Vec<u8>, KlibError> {
+        Ok(self.read_shared(entry)?.to_vec())
+    }
+
+    /// [`Self::read`] without a copy: a selected entry is inflated on its first read and every
+    /// later read shares those bytes.
+    pub fn read_shared(&self, entry: &str) -> Result<Arc<[u8]>, KlibError> {
         validate_entry_path(&self.root, entry)?;
         if self
             .entries
@@ -486,59 +500,57 @@ impl KlibArchive {
             });
         }
         let Some(frozen) = self.semantic_entries.get(entry) else {
-            return self.read_source(entry);
+            return Ok(self.read_source(entry)?.into());
         };
-        if let Some(bytes) = frozen.get() {
-            return Ok(bytes.clone());
+        if let Some(bytes) = frozen.bytes.get() {
+            return Ok(Arc::clone(bytes));
         }
         // Two readers may race to the first read; both read the same checked generation.
         let bytes = self.read_source(entry)?;
-        Ok(frozen.get_or_init(|| bytes).clone())
+        Ok(Arc::clone(frozen.bytes.get_or_init(|| bytes.into())))
     }
 
-    /// Record which entries belong to the selected channels, without reading them.
-    fn select_semantic_entries(&mut self) {
+    /// Record which entries belong to the selected channels, without reading them. `records` are
+    /// a zip's directory records; an unpacked KLIB has none, and records them when it is frozen.
+    fn select_semantic_entries(&mut self, records: &BTreeMap<String, EntryRecord>) {
         self.semantic_entries = self
             .entries
             .iter()
             .filter(|entry| {
                 semantic_entry(entry) || (self.native_imports_frozen && native_import_entry(entry))
             })
-            .map(|entry| (entry.clone(), OnceLock::new()))
+            .map(|entry| {
+                let record = OnceLock::new();
+                if let Some(known) = records.get(entry) {
+                    let _ = record.set(*known);
+                }
+                (
+                    entry.clone(),
+                    SemanticEntry {
+                        record,
+                        bytes: OnceLock::new(),
+                    },
+                )
+            })
             .collect();
     }
 
     /// Read every selected channel now. An unpacked KLIB is frozen when it is opened, because no
     /// later read could prove it came from the opened generation.
     fn freeze_semantic_entries(&self) -> Result<(), KlibError> {
-        for (entry, frozen) in &self.semantic_entries {
+        for (entry, selected) in &self.semantic_entries {
             let bytes = self.read_source(entry)?;
-            let _ = frozen.set(bytes);
+            let _ = selected.record.set(EntryRecord {
+                size: bytes.len() as u64,
+            });
+            let _ = selected.bytes.set(bytes.into());
         }
         Ok(())
     }
 
     fn read_source(&self, entry: &str) -> Result<Vec<u8>, KlibError> {
         match &self.source {
-            Source::Zip(archive) => {
-                let mut archive = archive.lock().map_err(|_| KlibError::PoisonedArchive {
-                    path: self.root.clone(),
-                })?;
-                let mut file = archive
-                    .by_name(entry)
-                    .map_err(|error| KlibError::InvalidZip {
-                        path: self.root.clone(),
-                        detail: error.to_string(),
-                    })?;
-                let mut bytes = Vec::with_capacity(file.size() as usize);
-                file.read_to_end(&mut bytes)
-                    .map_err(|source| KlibError::Io {
-                        operation: "read",
-                        path: self.root.join(entry),
-                        source,
-                    })?;
-                Ok(bytes)
-            }
+            Source::MemoryZip(archive) => zip_container::read_zip_entry(&self.root, archive, entry),
             Source::Directory { canonical_root } => {
                 let path = self.root.join(entry);
                 reject_symlink_components(&self.root, &path)?;
@@ -689,238 +701,6 @@ fn reject_duplicate_entries(archive: &Path, entries: &[String]) -> Result<(), Kl
                 entry: pair[0].clone(),
             });
         }
-    }
-    Ok(())
-}
-
-#[derive(Clone, Copy)]
-struct ZipDirectoryLayout {
-    start: u64,
-    end: u64,
-    entry_count: u16,
-}
-
-fn invalid_zip(path: &Path, detail: impl Into<String>) -> KlibError {
-    KlibError::InvalidZip {
-        path: path.to_path_buf(),
-        detail: detail.into(),
-    }
-}
-
-/// Read the non-ZIP64 end record and turn its relative directory offset into an absolute file
-/// range. The range and count are the authority for the later census; neither an early signature
-/// nor EOF may silently shorten it.
-fn zip_directory_layout(
-    path: &Path,
-    file: &mut std::fs::File,
-) -> Result<ZipDirectoryLayout, KlibError> {
-    const EOCD_SIGNATURE: [u8; 4] = 0x0605_4b50u32.to_le_bytes();
-    const ZIP64_LOCATOR_SIGNATURE: [u8; 4] = 0x0706_4b50u32.to_le_bytes();
-    const EOCD_FIXED: usize = 22;
-    const MAX_COMMENT: usize = u16::MAX as usize;
-
-    let length = file
-        .metadata()
-        .map_err(|source| KlibError::Io {
-            operation: "inspect",
-            path: path.to_path_buf(),
-            source,
-        })?
-        .len();
-    let tail_length = length.min((EOCD_FIXED + MAX_COMMENT) as u64) as usize;
-    file.seek(std::io::SeekFrom::Start(length - tail_length as u64))
-        .map_err(|source| KlibError::Io {
-            operation: "seek",
-            path: path.to_path_buf(),
-            source,
-        })?;
-    let mut tail = vec![0; tail_length];
-    file.read_exact(&mut tail).map_err(|source| KlibError::Io {
-        operation: "read ZIP end record",
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let Some(relative_eocd) = (0..=tail.len().saturating_sub(EOCD_FIXED))
-        .rev()
-        .find(|&offset| {
-            tail.get(offset..offset + 4) == Some(&EOCD_SIGNATURE)
-                && tail
-                    .get(offset + 20..offset + 22)
-                    .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]) as usize)
-                    .is_some_and(|comment| offset + EOCD_FIXED + comment == tail.len())
-        })
-    else {
-        return Err(invalid_zip(
-            path,
-            "invalid Zip archive: Could not find EOCD",
-        ));
-    };
-    let eocd = &tail[relative_eocd..relative_eocd + EOCD_FIXED];
-    let absolute_eocd = length - tail_length as u64 + relative_eocd as u64;
-    let has_zip64_locator = if relative_eocd >= 20 {
-        tail.get(relative_eocd - 20..relative_eocd - 16) == Some(&ZIP64_LOCATOR_SIGNATURE)
-    } else if absolute_eocd >= 20 {
-        file.seek(std::io::SeekFrom::Start(absolute_eocd - 20))
-            .map_err(|source| KlibError::Io {
-                operation: "seek",
-                path: path.to_path_buf(),
-                source,
-            })?;
-        let mut signature = [0; 4];
-        file.read_exact(&mut signature)
-            .map_err(|source| KlibError::Io {
-                operation: "read ZIP64 locator",
-                path: path.to_path_buf(),
-                source,
-            })?;
-        signature == ZIP64_LOCATOR_SIGNATURE
-    } else {
-        false
-    };
-    if has_zip64_locator {
-        return Err(invalid_zip(path, "ZIP64 KLIB archives are unsupported"));
-    }
-    let disk = u16::from_le_bytes([eocd[4], eocd[5]]);
-    let directory_disk = u16::from_le_bytes([eocd[6], eocd[7]]);
-    let disk_entries = u16::from_le_bytes([eocd[8], eocd[9]]);
-    let entry_count = u16::from_le_bytes([eocd[10], eocd[11]]);
-    let directory_size = u32::from_le_bytes([eocd[12], eocd[13], eocd[14], eocd[15]]);
-    let directory_offset = u32::from_le_bytes([eocd[16], eocd[17], eocd[18], eocd[19]]);
-    if disk == u16::MAX
-        || directory_disk == u16::MAX
-        || disk_entries == u16::MAX
-        || entry_count == u16::MAX
-        || directory_size == u32::MAX
-        || directory_offset == u32::MAX
-    {
-        return Err(invalid_zip(path, "ZIP64 KLIB archives are unsupported"));
-    }
-    if disk != 0 || directory_disk != 0 || disk_entries != entry_count {
-        return Err(invalid_zip(
-            path,
-            "multi-disk KLIB ZIP archives are unsupported",
-        ));
-    }
-    let relative_end = u64::from(directory_offset)
-        .checked_add(u64::from(directory_size))
-        .ok_or_else(|| invalid_zip(path, "central-directory range overflows"))?;
-    let archive_prefix = absolute_eocd
-        .checked_sub(relative_end)
-        .ok_or_else(|| invalid_zip(path, "central-directory range exceeds the archive"))?;
-    let start = archive_prefix + u64::from(directory_offset);
-    let end = start + u64::from(directory_size);
-    if end != absolute_eocd {
-        return Err(invalid_zip(
-            path,
-            "central-directory range does not end at EOCD",
-        ));
-    }
-    Ok(ZipDirectoryLayout {
-        start,
-        end,
-        entry_count,
-    })
-}
-
-/// `zip` indexes central-directory records by raw name, so a later duplicate replaces the earlier
-/// record before `ZipArchive::len`/`by_index` can expose it. Census the exact EOCD-owned range first.
-fn reject_duplicate_zip_entries(
-    archive: &Path,
-    directory: ZipDirectoryLayout,
-) -> Result<(), KlibError> {
-    const CENTRAL_DIRECTORY_HEADER: u32 = 0x0201_4b50;
-    const FIXED_AFTER_SIGNATURE: usize = 42;
-
-    let mut file = std::fs::File::open(archive).map_err(|source| KlibError::Io {
-        operation: "open",
-        path: archive.to_path_buf(),
-        source,
-    })?;
-    file.seek(std::io::SeekFrom::Start(directory.start))
-        .map_err(|source| KlibError::Io {
-            operation: "seek",
-            path: archive.to_path_buf(),
-            source,
-        })?;
-    let mut names = crate::fx_hash::HashSet::<Vec<u8>>::default();
-    for index in 0..directory.entry_count {
-        let mut signature = [0u8; 4];
-        file.read_exact(&mut signature).map_err(|_| {
-            invalid_zip(
-                archive,
-                format!("truncated central-directory entry {index}"),
-            )
-        })?;
-        if u32::from_le_bytes(signature) != CENTRAL_DIRECTORY_HEADER {
-            return Err(invalid_zip(
-                archive,
-                format!("invalid central-directory entry {index} signature"),
-            ));
-        }
-        let mut fixed = [0u8; FIXED_AFTER_SIGNATURE];
-        file.read_exact(&mut fixed).map_err(|_| {
-            invalid_zip(
-                archive,
-                format!("truncated central-directory entry {index}"),
-            )
-        })?;
-        let name_length = u16::from_le_bytes([fixed[24], fixed[25]]) as usize;
-        let extra_length = u16::from_le_bytes([fixed[26], fixed[27]]) as usize;
-        let comment_length = u16::from_le_bytes([fixed[28], fixed[29]]) as usize;
-        let variable_length = name_length + extra_length + comment_length;
-        let variable_start = file.stream_position().map_err(|source| KlibError::Io {
-            operation: "inspect central directory",
-            path: archive.to_path_buf(),
-            source,
-        })?;
-        if variable_start
-            .checked_add(variable_length as u64)
-            .is_none_or(|end| end > directory.end)
-        {
-            return Err(invalid_zip(
-                archive,
-                format!("central-directory entry {index} exceeds EOCD bounds"),
-            ));
-        }
-        let mut name = vec![0u8; name_length];
-        file.read_exact(&mut name).map_err(|_| {
-            invalid_zip(
-                archive,
-                format!("truncated central-directory entry {index} name"),
-            )
-        })?;
-        if !names.insert(name.clone()) {
-            let entry = String::from_utf8(name).map_err(|_| KlibError::NonUtf8Entry {
-                archive: archive.to_path_buf(),
-                path: PathBuf::from("duplicate zip entry"),
-            })?;
-            return Err(KlibError::DuplicateEntry {
-                archive: archive.to_path_buf(),
-                entry,
-            });
-        }
-        let trailing = i64::from(extra_length as u32 + comment_length as u32);
-        file.seek(std::io::SeekFrom::Current(trailing))
-            .map_err(|_| {
-                invalid_zip(
-                    archive,
-                    format!("truncated central-directory entry {index} trailer"),
-                )
-            })?;
-    }
-    let position = file.stream_position().map_err(|source| KlibError::Io {
-        operation: "inspect central directory",
-        path: archive.to_path_buf(),
-        source,
-    })?;
-    if position != directory.end {
-        return Err(invalid_zip(
-            archive,
-            format!(
-                "central-directory count ends at byte {position}, expected {}",
-                directory.end
-            ),
-        ));
     }
     Ok(())
 }
@@ -1552,6 +1332,39 @@ mod tests {
     }
 
     #[test]
+    fn memory_klib_validates_and_freezes_the_same_zip_entries_as_a_file() {
+        let root = temp_dir("klib-memory");
+        let path = write_raw_zip(&root, "fixture.klib", VALID_ZIP);
+        let file = KlibArchive::open(&path).expect("open fixture");
+        let memory =
+            KlibArchive::open_bytes(Path::new("memory.klib"), raw_zip(VALID_ZIP).into(), false)
+                .expect("open memory KLIB");
+        assert_eq!(memory.entries(), file.entries());
+        assert_eq!(
+            memory.content_fingerprint().expect("memory fingerprint"),
+            file.content_fingerprint().expect("file fingerprint")
+        );
+        assert_eq!(
+            memory.module_header().expect("memory header"),
+            file.module_header().expect("file header")
+        );
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[test]
+    fn a_memory_klib_rejects_duplicate_zip_entries() {
+        let path = Path::new("memory.klib");
+        match KlibArchive::open_bytes(path, raw_zip(DUPLICATE_ENTRY_ZIP).into(), false) {
+            Err(KlibError::DuplicateEntry { archive, entry }) => {
+                assert_eq!(archive, path);
+                assert_eq!(entry, "default/manifest");
+            }
+            Err(error) => panic!("unexpected duplicate-entry error: {error}"),
+            Ok(_) => panic!("duplicate-entry memory ZIP opened"),
+        }
+    }
+
+    #[test]
     fn zip_entries_read_on_first_use_belong_to_the_opened_generation() {
         let root = temp_dir("klib-zip-generations");
         let generation = |module: &[u8]| -> Vec<(&'static str, Vec<u8>)> {
@@ -1600,43 +1413,133 @@ mod tests {
             opened_fingerprint
         );
 
-        // Rewritten in place with the same layout: an entry first read afterwards fails its
-        // CRC-32 against the central directory read at open instead of yielding new bytes.
+        // Rewritten in place with the same layout: the archive reads the bytes it was digested
+        // from, so an entry first read afterwards is still the opened generation's.
         let path = write_generation("rewritten.klib", b"first");
         let opened = KlibArchive::open(&path).expect("open before the rewrite");
+        let digest = opened
+            .content_fingerprint()
+            .expect("fingerprint the opened");
         let rewritten = write_generation("rewritten-bytes.klib", b"fresh");
         std::fs::write(&path, std::fs::read(&rewritten).expect("read the rewrite"))
             .expect("rewrite the KLIB in place");
-        match opened.read("default/linkdata/module") {
-            Err(KlibError::Io {
-                operation,
-                path: entry,
-                source,
-            }) => {
-                assert_eq!(operation, "read");
-                assert_eq!(entry, path.join("default/linkdata/module"));
-                assert_eq!(source.to_string(), "Invalid checksum");
-            }
-            Err(error) => panic!("unexpected in-place rewrite error: {error}"),
-            Ok(bytes) => panic!("read {bytes:?} from a rewritten generation"),
-        }
+        assert_eq!(
+            opened
+                .read("default/linkdata/module")
+                .expect("read after the in-place rewrite"),
+            b"first"
+        );
+        assert_eq!(
+            opened.content_fingerprint().expect("fingerprint again"),
+            digest
+        );
+        assert_ne!(
+            opened
+                .reopen_selected(&path)
+                .expect("open the rewrite")
+                .content_fingerprint()
+                .expect("fingerprint the rewrite"),
+            digest
+        );
 
-        // The fingerprint reads every selected entry, so it reports a corrupt one nothing read.
+        // The fingerprint reads no entry, so a corrupt one nothing read is reported by its first
+        // read, every time, and never published as bytes.
         let corrupt = write_raw_zip(&root, "corrupt-unread.klib", CORRUPT_CRC_ZIP);
         let opened = KlibArchive::open(&corrupt).expect("the central directory is intact");
-        match opened.content_fingerprint() {
-            Err(KlibError::Io { source, .. }) => {
-                assert_eq!(source.to_string(), "Invalid checksum");
+        opened
+            .content_fingerprint()
+            .expect("the directory's records identify the archive");
+        for attempt in ["first", "second"] {
+            match opened.read("default/manifest") {
+                Err(KlibError::Io { source, .. }) => {
+                    assert_eq!(source.to_string(), "Invalid checksum", "{attempt}");
+                }
+                Err(error) => panic!("unexpected {attempt} read error: {error}"),
+                Ok(bytes) => panic!("{attempt} read accepted corrupt bytes {bytes:?}"),
             }
-            Err(error) => panic!("unexpected corrupt-fingerprint error: {error}"),
-            Ok(_) => panic!("fingerprinted a corrupt selected entry"),
         }
 
         std::fs::remove_dir_all(root).expect("remove zip generation fixtures");
     }
 
     #[test]
-    fn an_opened_klib_digests_its_selected_entries_once() {
+    fn a_zip_klib_is_identified_by_the_sha256_of_its_file() {
+        use sha2::{Digest as _, Sha256};
+
+        let root = temp_dir("klib-digest-definition");
+        let path = write_stored_zip(
+            &root,
+            "digest.klib",
+            &[
+                ("default/manifest", b"unique_name=fixture\n"),
+                ("default/linkdata/module", b"first"),
+            ],
+        );
+        let bytes = std::fs::read(&path).expect("read the KLIB file");
+        let expected: [u8; 32] = Sha256::digest(&bytes).into();
+
+        let opened = KlibArchive::open(&path).expect("open the KLIB");
+        assert_eq!(opened.content_fingerprint().expect("fingerprint"), expected);
+        let memory = KlibArchive::open_bytes(&path, bytes.into(), false).expect("open the bytes");
+        assert_eq!(
+            memory.content_fingerprint().expect("fingerprint the bytes"),
+            expected
+        );
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[test]
+    fn a_change_the_directory_does_not_record_changes_the_zip_identity() {
+        let root = temp_dir("klib-digest-payload");
+        let path = write_stored_zip(
+            &root,
+            "digest.klib",
+            &[("default/linkdata/module", b"first")],
+        );
+        let original = KlibArchive::open(&path)
+            .expect("open")
+            .content_fingerprint()
+            .expect("fingerprint");
+
+        // Flip one payload byte: the size, name and central directory stay as they were, and a
+        // CRC-32 collision is not needed to tell the generations apart.
+        let mut bytes = std::fs::read(&path).expect("read");
+        let at = bytes
+            .windows(5)
+            .position(|window| window == b"first")
+            .expect("the stored payload");
+        bytes[at] = b'F';
+        let changed = write_raw_zip_bytes(&root, "changed.klib", &bytes);
+        assert_ne!(
+            KlibArchive::open(&changed)
+                .expect("open the changed KLIB")
+                .content_fingerprint()
+                .expect("fingerprint the changed KLIB"),
+            original
+        );
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[test]
+    fn an_unpacked_klib_is_identified_by_its_entries_names_and_contents() {
+        let root = temp_dir("klib-digest-unpacked");
+        let write_all = |dir: &str, module: &[u8]| {
+            let unpacked = root.join(dir);
+            write(&unpacked, "default/manifest", b"unique_name=fixture\n");
+            write(&unpacked, "default/linkdata/module", module);
+            KlibArchive::open(&unpacked)
+                .expect("open the unpacked KLIB")
+                .content_fingerprint()
+                .expect("fingerprint the unpacked KLIB")
+        };
+        let first = write_all("a", b"first");
+        assert_eq!(write_all("b", b"first"), first);
+        assert_ne!(write_all("c", b"second"), first);
+        std::fs::remove_dir_all(root).expect("remove fixture");
+    }
+
+    #[test]
+    fn an_opened_zip_klib_digests_its_file_once_at_open() {
         let root = temp_dir("klib-digest-once");
         let path = write_stored_zip(
             &root,
@@ -1646,36 +1549,14 @@ mod tests {
                 ("default/linkdata/module", b"first"),
             ],
         );
-
-        // A successful digest is kept by the instance that computed it and answers again
-        // unchanged; an independently opened instance computes its own.
         let opened = KlibArchive::open(&path).expect("open the KLIB");
-        assert_eq!(opened.fingerprint.get(), None);
-        let digest = opened.content_fingerprint().expect("digest the KLIB");
-        assert_eq!(opened.fingerprint.get(), Some(&digest));
+        let digest = *opened.fingerprint.get().expect("digested at open");
         assert_eq!(opened.content_fingerprint().expect("digest again"), digest);
         let reopened = opened.reopen_selected(&path).expect("reopen the KLIB");
-        assert_eq!(reopened.fingerprint.get(), None);
         assert_eq!(
-            reopened.content_fingerprint().expect("digest the reopen"),
+            reopened.content_fingerprint().expect("reopen digest"),
             digest
         );
-
-        // A failed digest is not kept: each request reads the selected entries again and
-        // reports the same corruption.
-        let corrupt = write_raw_zip(&root, "corrupt.klib", CORRUPT_CRC_ZIP);
-        let opened = KlibArchive::open(&corrupt).expect("the central directory is intact");
-        for attempt in ["first", "second"] {
-            match opened.content_fingerprint() {
-                Err(KlibError::Io { source, .. }) => {
-                    assert_eq!(source.to_string(), "Invalid checksum", "{attempt}");
-                }
-                Err(error) => panic!("unexpected {attempt} digest error: {error}"),
-                Ok(_) => panic!("{attempt} digest accepted a corrupt selected entry"),
-            }
-            assert_eq!(opened.fingerprint.get(), None, "{attempt}");
-        }
-
         std::fs::remove_dir_all(root).expect("remove digest fixtures");
     }
 

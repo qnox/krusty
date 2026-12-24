@@ -529,8 +529,9 @@ impl Generator<'_, '_> {
             |facade| crate::jvm::names::classfile_internal_name_of(facade).to_string(),
         );
         let name = if with_arity {
-            ir.fn_source_names
-                .get(&function)
+            ir.facts(function)
+                .source_name
+                .as_ref()
                 .cloned()
                 .unwrap_or_else(|| declaration.name.clone())
         } else {

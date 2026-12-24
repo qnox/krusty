@@ -61,8 +61,8 @@ impl AnnotationHostKind {
     /// The annotation targets this declaration kind denotes, any one of which the annotation
     /// class must allow. An annotation class is a class too, and an enum entry is a property or
     /// field. `None` for a kind whose applications are validated by their own site check: an
-    /// accessor's, an expression's, a local declaration statement's (its declaration check runs
-    /// separately) and an initializer's.
+    /// expression's, a local declaration statement's (its declaration check runs separately) and
+    /// an initializer's.
     pub(super) fn targets(self) -> Option<&'static [KotlinTarget]> {
         Some(match self {
             Self::Class | Self::Interface | Self::StandaloneObject | Self::EnumClass => {
@@ -79,8 +79,9 @@ impl AnnotationHostKind {
             Self::LocalVariable => &[KotlinTarget::LocalVariable],
             Self::TypeParameter => &[KotlinTarget::TypeParameter],
             Self::TypeUsage => &[KotlinTarget::Type],
-            Self::Getter | Self::Setter | Self::Expression | Self::LocalDeclaration => return None,
-            Self::Initializer => return None,
+            Self::Getter => &[KotlinTarget::PropertyGetter],
+            Self::Setter => &[KotlinTarget::PropertySetter],
+            Self::Expression | Self::LocalDeclaration | Self::Initializer => return None,
         })
     }
 

@@ -13,11 +13,13 @@ pub(super) enum GeneratedStaticInitialization {
 }
 
 /// Independent facts about storage generated without a source declaration. Compiler-generated
-/// provenance controls field metadata; initialization placement controls only `<clinit>` order.
+/// provenance controls field metadata; initialization placement controls only `<clinit>` order;
+/// leading the owner places both the field and its initializer before every other declaration.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct GeneratedStaticFacts {
     compiler_generated: bool,
     initialization: GeneratedStaticInitialization,
+    leads_owner: bool,
 }
 
 /// Source/debug representation explicitly owned by a generated declaration's producer.
@@ -224,6 +226,44 @@ impl IrFile {
             })
     }
 
+    fn validate_generated_function_publication(&self, member: &IrGeneratedFunctionPublication) {
+        assert!(
+            self.generated_function_publication(member.function)
+                .is_none(),
+            "a generated function has one owning publication"
+        );
+        assert!(
+            !self.facts(member.function).params.is_some(),
+            "a generated publication is the function's sole parameter-identity contract"
+        );
+        let function = self
+            .functions
+            .get(member.function as usize)
+            .expect("a generated publication names an existing function");
+        assert_eq!(
+            member.parameter_identities.len(),
+            function.params.len(),
+            "generated parameter identities exactly match semantic function arity"
+        );
+        assert!(
+            member
+                .parameter_identities
+                .iter()
+                .all(|identity| identity.source_name.as_deref() != Some("")),
+            "generated semantic parameter identities are never empty"
+        );
+        assert!(
+            member.parameter_identities.iter().all(|identity| {
+                identity.provenance == IrParameterProvenance::CompilerGenerated
+            }),
+            "a generated declaration publishes generated parameter provenance"
+        );
+        assert!(
+            member.debug.fallthrough_line().is_none() || function.ret == crate::types::Ty::Unit,
+            "only a Unit function can publish implicit void-return debug provenance"
+        );
+    }
+
     pub(crate) fn publish_generated_members(
         &mut self,
         owner: TypeName,
@@ -235,41 +275,7 @@ impl IrFile {
                 identities.insert(member.function),
                 "a generated function has one publication entry"
             );
-            assert!(
-                self.generated_function_publication(member.function)
-                    .is_none(),
-                "a generated function has one owning publication"
-            );
-            assert!(
-                !self.fn_params.contains_key(&member.function),
-                "a generated publication is the function's sole parameter-identity contract"
-            );
-            let function = self
-                .functions
-                .get(member.function as usize)
-                .expect("a generated publication names an existing function");
-            assert_eq!(
-                member.parameter_identities.len(),
-                function.params.len(),
-                "generated parameter identities exactly match semantic function arity"
-            );
-            assert!(
-                member
-                    .parameter_identities
-                    .iter()
-                    .all(|identity| identity.source_name.as_deref() != Some("")),
-                "generated semantic parameter identities are never empty"
-            );
-            assert!(
-                member.parameter_identities.iter().all(|identity| {
-                    identity.provenance == IrParameterProvenance::CompilerGenerated
-                }),
-                "a generated declaration publishes generated parameter provenance"
-            );
-            assert!(
-                member.debug.fallthrough_line().is_none() || function.ret == crate::types::Ty::Unit,
-                "only a Unit function can publish implicit void-return debug provenance"
-            );
+            self.validate_generated_function_publication(member);
         }
         assert!(
             self.generated_member_publications
@@ -302,6 +308,28 @@ impl IrFile {
             .push(member);
     }
 
+    /// Publish debug-only local provenance for a target-generated member, creating an additive
+    /// class publication when `owner` has none yet.
+    pub fn publish_generated_debug_member(
+        &mut self,
+        owner: TypeName,
+        member: IrGeneratedFunctionPublication,
+    ) {
+        assert!(
+            member.metadata.is_none(),
+            "a generated debug member publishes debug only"
+        );
+        self.validate_generated_function_publication(&member);
+        self.generated_member_publications
+            .entry(owner)
+            .or_insert_with(|| IrGeneratedMemberPublication {
+                metadata_scope: IrGeneratedFunctionMetadataScope::Additive,
+                functions: Vec::new(),
+            })
+            .functions
+            .push(member);
+    }
+
     /// Publish the debug contract of a generated top-level function, which the file facade owns.
     pub(crate) fn publish_generated_facade_function(
         &mut self,
@@ -311,21 +339,7 @@ impl IrFile {
             member.metadata.is_none(),
             "a generated facade function publishes debug only"
         );
-        assert!(
-            self.generated_function_publication(member.function)
-                .is_none(),
-            "a generated function has one owning publication"
-        );
-        assert!(
-            !self.fn_params.contains_key(&member.function),
-            "a generated publication is the function's sole parameter-identity contract"
-        );
-        assert!(
-            member.parameter_identities.iter().all(|identity| {
-                identity.provenance == IrParameterProvenance::CompilerGenerated
-            }),
-            "a generated declaration publishes generated parameter provenance"
-        );
+        self.validate_generated_function_publication(&member);
         self.generated_facade_functions.push(member);
     }
 
@@ -376,6 +390,31 @@ impl IrFile {
             .get(&index)
             .is_some_and(|facts| facts.initialization == GeneratedStaticInitialization::AfterSource)
     }
+
+    /// Make this static the first declaration of its owner, as a generator that inserts it at the
+    /// head of the class's declarations does: its field leads the field table, ahead of the
+    /// companion's, and its initializer runs before the companion is constructed.
+    ///
+    /// Parcelize's `CREATOR` is placed so from 2.5; the releases before it append the field
+    /// (`Quirk::ParcelizeCreatorIsLastDeclaration`), and there the placement is not recorded.
+    pub fn place_static_before_owner_declarations(&mut self, index: u32) {
+        if self
+            .reference
+            .has(crate::kotlin_version::Quirk::ParcelizeCreatorIsLastDeclaration)
+        {
+            return;
+        }
+        self.generated_static_facts
+            .entry(index)
+            .or_default()
+            .leads_owner = true;
+    }
+
+    pub fn static_leads_owner_declarations(&self, index: u32) -> bool {
+        self.generated_static_facts
+            .get(&index)
+            .is_some_and(|facts| facts.leads_owner)
+    }
 }
 
 #[cfg(test)]
@@ -392,6 +431,22 @@ mod tests {
         assert!(!ir.static_initializer_is_after_source(2));
         assert!(!ir.is_compiler_generated_static(7));
         assert!(ir.static_initializer_is_after_source(7));
+    }
+
+    #[test]
+    fn leading_its_owner_is_a_placement_of_its_own() {
+        let mut ir = IrFile {
+            reference: crate::kotlin_version::ReferenceProfile::of_release(
+                crate::kotlin_version::KotlinVersion::V2_5_0,
+            ),
+            ..IrFile::default()
+        };
+        ir.place_static_before_owner_declarations(3);
+
+        assert!(ir.static_leads_owner_declarations(3));
+        assert!(!ir.is_compiler_generated_static(3));
+        assert!(!ir.static_initializer_is_after_source(3));
+        assert!(!ir.static_leads_owner_declarations(2));
     }
 
     #[test]

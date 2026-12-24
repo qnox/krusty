@@ -23,6 +23,28 @@ pub(crate) enum AnnotationSite {
     BackingField,
 }
 
+impl AnnotationSite {
+    /// Kotlin 2.5 KLIBs and JVM metadata use the fields in the core metadata schema. Earlier
+    /// KLIBs use the corresponding extensions of the same declarations.
+    pub(crate) fn field(self, legacy_klib: bool) -> u32 {
+        match (legacy_klib, self) {
+            (true, Self::Getter) => 177,
+            (true, Self::Setter) => 178,
+            (true, Self::BackingField) => 181,
+            (true, _) => 170,
+            (false, Self::Class) => 25,
+            (false, Self::Constructor) => 3,
+            (false, Self::ValueParameter) => 7,
+            (false, Self::EnumEntry) => 2,
+            (false, Self::Function) => 12,
+            (false, Self::Property) => 14,
+            (false, Self::Getter) => 15,
+            (false, Self::Setter) => 16,
+            (false, Self::BackingField) => 34,
+        }
+    }
+}
+
 /// A constructor of the declaration, for [`ClassCarrier::constructor_extensions`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ConstructorSlot {

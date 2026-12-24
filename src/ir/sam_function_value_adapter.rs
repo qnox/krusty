@@ -48,6 +48,7 @@ impl IrFile {
             args: arguments,
             params: parameters.clone(),
             ret: target.result,
+            owner: None,
         });
         // The captured suspend value takes this adapter's continuation as its last argument.
         // A non-suspend value adapted to a suspend method does not: that call stays `FunctionN`.
@@ -107,10 +108,8 @@ impl IrFile {
                 None,
             )
         }));
-        self.fn_params.insert(
-            implementation,
-            crate::ir::FnParamInfo::identities(parameter_identities),
-        );
+        self.facts_mut(implementation).params =
+            Some(crate::ir::FnParamInfo::identities(parameter_identities));
         if let Some(line) = self.source_line(function) {
             self.function_position_mut(implementation).decl_line = Some(line);
         }

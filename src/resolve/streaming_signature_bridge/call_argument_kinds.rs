@@ -33,6 +33,17 @@ impl ProductionSignatureSemantics<'_> {
         }
     }
 
+    /// The written names of a call's arguments, or none when no argument is named.
+    pub(super) fn written_argument_names(
+        arguments: &[crate::fir::ResolvedSigCallArgument<'_>],
+    ) -> Option<Vec<Option<String>>> {
+        let names = arguments
+            .iter()
+            .map(|argument| argument.name.map(str::to_owned))
+            .collect::<Vec<_>>();
+        names.iter().any(Option::is_some).then_some(names)
+    }
+
     pub(super) fn open_nested_result_variables(
         &self,
         scope: crate::fir::SignatureScope,

@@ -30,3 +30,22 @@ fn a_regenerated_object_names_a_bound_reference_receiver_like_kotlinc() {
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
+
+#[test]
+fn a_bound_function_reference_names_its_constructor_receiver_like_kotlinc() {
+    let source = r#"
+        object Singleton {
+            fun ok() = "OK"
+        }
+
+        fun box() = (Singleton::ok).let { it() }
+    "#;
+    common::byte_diff_against_kotlinc_cp(
+        "ObjectReceiver",
+        source,
+        "ObjectReceiverKt$box$1",
+        &[common::stdlib_jar()],
+    )
+    .expect("reference kotlinc is provisioned")
+    .unwrap_or_else(|diff| panic!("bound function reference differs from kotlinc: {diff}"));
+}

@@ -31,6 +31,7 @@ krusty=$3
 here=$(cd "$(dirname "$0")" && pwd)
 repo_root=$(cd "$here/../.." && pwd)
 project=${CORPUS_BAZEL:-$here/bazel}/$name
+. "$here/sampling.sh"
 
 if [ ! -f "$project/targets" ] || [ ! -f "$project/integration" ]; then
   echo "$name: no Bazel target set (bazel/$name/targets and bazel/$name/integration)" >&2
@@ -116,12 +117,29 @@ build() {
 }
 
 rm -f "$logs/$name".*.log
-bazel build "${common[@]}" --nobuild -- "${targets[@]}" >"$logs/$name.warmup.log" 2>&1
+# A download that times out or is reset fails the whole warm-up, and the offline builds cannot make up
+# for it, so the warm-up runs again (bazel keeps what it already fetched) before the run gives up. Any
+# other failure is final.
+for attempt in 1 2 3 4; do
+  if bazel build "${common[@]}" --nobuild -- "${targets[@]}" >"$logs/$name.warmup.log" 2>&1; then
+    break
+  fi
+  if [ "$attempt" -eq 4 ] || ! grep -qE 'Connect timed out|Read timed out|Connection reset|Error downloading' "$logs/$name.warmup.log"; then
+    exit 1
+  fi
+  echo "$name: warm-up attempt $attempt hit a download failure; retrying" >&2
+  cp "$logs/$name.warmup.log" "$logs/$name.warmup.$attempt.log"
+  sleep $((attempt * 30))
+done
 execroot=$(bazel info "${common[@]}" execution_root 2>>"$logs/$name.warmup.log")
 build kotlinc
 reference=$status
+# The krusty build is sampled when `$CORPUS_PERF` is set (see sampling.sh). The integration copies
+# the compiler into its repository as `krusty.bin`, which is the name its worker processes run under.
+sampling_start "$name" "$work" "$logs"
 build krusty --repo_env=KRUSTY_BINARY="$krusty"
 krusty_exit=$status
+sampling_finish "$name" "$work" "$logs" krusty.bin
 bazel shutdown >/dev/null 2>&1 || true
 python3 "$here/bazel_compare.py" compare "$work" "$name" "$reference" "$krusty_exit"
 # As for a Gradle project, a failed reference build is still compared as far as it got, then fails

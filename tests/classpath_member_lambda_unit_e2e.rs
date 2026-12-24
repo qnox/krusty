@@ -141,7 +141,7 @@ fn a_non_unit_classpath_member_lambda_still_needs_an_exhaustive_when() {
                 "{path}:3:12: error: 'when' expression must be exhaustive. Add an 'else' \
                  branch.\n  e.pick {{ when {{ flag -> \"a\" }} }}\n{}{}\n",
                 " ".repeat(11),
-                "^".repeat(20)
+                "^".repeat(4)
             )
             .as_str()
         ),

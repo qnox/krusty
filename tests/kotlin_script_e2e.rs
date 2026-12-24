@@ -111,6 +111,17 @@ fn an_inline_script_function_compiles_like_kotlinc() {
 }
 
 #[test]
+fn an_inline_constructor_parameter_inside_a_script_class_is_rejected_like_kotlinc() {
+    common::assert_errors_match_kotlinc(
+        &[(
+            "bad_inline_ctor_param.kts",
+            "class Bad(inline val x: Int)\n",
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn delegated_script_properties_have_no_dispatch_receiver_like_kotlinc() {
     assert_script_matches_kotlin(
         "delegated.kts",
@@ -123,6 +134,37 @@ fn delegated_script_properties_have_no_dispatch_receiver_like_kotlinc() {
          val prop: Int by Delegate()\n\
          val reference = ::prop\n\
          val x = prop + reference.get()\n",
+    );
+}
+
+#[test]
+fn a_mutable_script_property_reference_captures_the_script_like_kotlinc() {
+    let classes = common::classes_against_kotlinc_module(&[(
+        "receiver.kts",
+        "var value = \"O\"\n\
+         val reference = ::value\n\
+         reference.set(reference.get() + \"K\")\n\
+         check(value == \"OK\")\n",
+    )]);
+    let receiver_shape = |bytes: &[u8]| {
+        let carrier =
+            krusty::jvm::classreader::parse_class(bytes).expect("reference carrier class");
+        let fields = carrier
+            .fields
+            .into_iter()
+            .map(|field| (field.name, field.descriptor))
+            .collect::<Vec<_>>();
+        let constructor = carrier
+            .methods
+            .into_iter()
+            .find(|method| method.name == "<init>")
+            .expect("reference carrier constructor");
+        (fields, constructor.descriptor)
+    };
+    let name = "Receiver$reference$1";
+    assert_eq!(
+        receiver_shape(&classes.krusty[name]),
+        receiver_shape(&classes.reference[name]),
     );
 }
 
@@ -147,7 +189,7 @@ fn a_script_class_name_comes_from_its_file_like_kotlinc() {
 }
 
 #[test]
-fn a_script_without_its_template_on_the_classpath_extends_nothing_like_kotlinc() {
+fn script_template_selection_without_the_script_runtime_matches_kotlinc() {
     let classes = common::classes_against_kotlinc_module_without_script_runtime(&[(
         "bare.kts",
         "fun f() = 1\nprintln(f())\n",

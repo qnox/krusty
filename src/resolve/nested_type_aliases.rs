@@ -64,12 +64,12 @@ impl SymbolSource for BodyLocalTypeAliases {
             .map(|alias| alias.declaration_name.as_deref().cloned())
     }
 
-    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
         let alias = match namespace {
             SymbolNamespace::Classifier(owner) => self.0.get(&(owner, name.into())),
             SymbolNamespace::Package(_) => None,
         };
-        std::rc::Rc::new(
+        std::sync::Arc::new(
             alias.map_or_else(ResolvedSymbols::default, |alias| ResolvedSymbols {
                 classifier_name: Some(alias.target),
                 classifier_declaration: Some(ClassifierDeclaration::TypeAlias(alias.clone())),
@@ -86,13 +86,74 @@ pub(super) struct NestedClassifier {
 }
 
 impl Checker<'_> {
+    /// Resolve and publish one body-local typealias on the classifier namespace rung where it is
+    /// declared. Statement aliases and aliases nested in a local class use the same semantic
+    /// operation: the target sees enclosing classifiers/type parameters plus the alias's own
+    /// symbolic formals, while later uses retain only the resolved expansion.
+    pub(super) fn declare_lexical_type_alias(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        alias: &crate::ast::TypeAliasDecl,
+    ) -> Option<LexicalTypeAlias> {
+        let parameters = TParams::symbolic_from_decl_with(&alias.type_params, &[], &|name| {
+            self.select_classifier(scope, name).found()
+        })
+        .alpha_renamed_declaration(
+            &alias.type_params,
+            self.compilation_id,
+            self.file_index,
+            alias.span.lo,
+        );
+        let declaration_scope = scope.child(ScopeKind::Block);
+        declaration_scope.declare_tparams(&alias.type_params, &parameters, |_| false);
+        let expansion = self.resolve_alias_declaration_target(&declaration_scope, &alias.target);
+        if expansion == Ty::Error {
+            self.report_unresolved_type_ref(&alias.target);
+            return None;
+        }
+        let depth = self.push_declaration_policies(
+            &declaration_scope,
+            &alias.annotations,
+            &alias.annotation_args,
+        );
+        self.check_type_alias_annotation_target(alias, expansion, false);
+        self.active_lexical_policies.truncate(depth);
+        let target = crate::libraries::type_alias_target_classifier(expansion)?;
+        let formals = alias
+            .type_params
+            .iter()
+            .map(|name| {
+                parameters
+                    .bound(name)
+                    .ty_param_name()
+                    .unwrap_or(name)
+                    .to_string()
+            })
+            .collect();
+        let resolved = LexicalTypeAlias {
+            target,
+            formals,
+            expansion,
+            // Body-local aliases are not stable metadata declarations. Their ordinary source
+            // occurrence still supplies use-site provenance; a dedicated local template sidecar
+            // can fill this slot when local alias type-use annotations become supported.
+            expansion_spelling: Default::default(),
+        };
+        scope.rebind(
+            &alias.name,
+            Ns::Classifier,
+            ScopeBinding::TypeAlias(resolved.clone()),
+        );
+        Some(resolved)
+    }
+
     /// The record `name` has in `namespace`: the body-local declarations federated over the module
     /// and dependency providers, as one query.
     fn namespace_symbols(
         &self,
         namespace: SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<ResolvedSymbols> {
+    ) -> std::sync::Arc<ResolvedSymbols> {
         let providers = self.fed_source();
         CompositeSource::new(vec![&self.body_local_type_aliases, &providers])
             .symbols(namespace, name)

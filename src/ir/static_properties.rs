@@ -4,6 +4,15 @@
 use super::{ExprId, IrAccessorLines};
 use crate::types::{Ty, TypeName};
 
+impl super::IrFile {
+    /// Whether this release's KLIB runtime remembers a failed initializer for later accesses.
+    pub fn remembers_klib_initializer_failures(&self) -> bool {
+        !self
+            .reference
+            .has(crate::kotlin_version::Quirk::KlibInitializersUseLegacyFailureProtocol)
+    }
+}
+
 /// How each of a static property's accessors comes about.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct IrStaticAccessors {
@@ -98,6 +107,33 @@ pub struct IrStatic {
     /// The static waits for its class: its initializer runs when the class is initialized, not
     /// with the file. Common lowering decides it.
     pub deferred: bool,
+    /// Where the static's initializer runs among its class's `companion object`, on each target.
+    /// Common lowering decides it from the release's initialization order.
+    pub phase: IrStaticPhases,
+}
+
+/// When a class-owned static initializes relative to its class's `companion object`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum IrStaticPhase {
+    /// Before the companion is constructed: written before the `companion object`, in the program
+    /// order Kotlin 2.5 initializes a class in.
+    BeforeCompanion,
+    /// Stored with the companion, before its initializer body: every class-owned static where the
+    /// target constructs the companion first and then stores them all.
+    #[default]
+    WithCompanion,
+    /// After the companion's whole initialization: written after the `companion object`, in
+    /// program order.
+    AfterCompanion,
+}
+
+/// A static's [`IrStaticPhase`] on each target, which kotlinc orders differently in some releases
+/// ([`crate::kotlin_version::Quirk::ClassStaticsInitializeBeforeCompanionBody`]).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct IrStaticPhases {
+    pub jvm: IrStaticPhase,
+    pub native: IrStaticPhase,
+    pub wasm: IrStaticPhase,
 }
 
 impl IrStatic {

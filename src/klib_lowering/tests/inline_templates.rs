@@ -33,6 +33,7 @@ fn template(
         references: libraries.reference_bindings(),
         source: libraries,
         dependency_facts: &hierarchy,
+        compiler_implemented: &|_| false,
     };
     lower_inline_template(ir, selected, libraries.inline_declaration_bodies(), callees)
         .expect("a KLIB function")
@@ -145,53 +146,67 @@ fn default_null_checks_lower_branch_local_returns_in_prepared_inline_blocks() {
 
 #[test]
 fn selected_suspend_inline_template_keeps_its_unintercepted_suspension_block() {
-    // The Wasm stdlib's `suspendCoroutine` suspends through `suspendCoroutineUninterceptedOrReturn`.
-    let Some(stdlib) =
-        crate::toolchain::kotlin_stdlib_klib(crate::compilation_target::CompilationTarget::WasmJs)
-    else {
-        assert!(
-            std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
-            "the exact Wasm stdlib is required"
+    use crate::compilation_target::CompilationTarget::{WasmJs, WasmWasi};
+
+    for target in [WasmJs, WasmWasi] {
+        let Some(stdlib) = crate::toolchain::kotlin_stdlib_klib(target) else {
+            assert!(
+                std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
+                "the exact {target:?} stdlib is required"
+            );
+            continue;
+        };
+        let libraries =
+            KlibLibraries::open(&[crate::klib_libraries::KlibLibraryInput::platform_stdlib(
+                stdlib,
+                crate::klib_libraries::KlibStdlibSemantics::Wasm,
+            )])
+            .expect("open the Wasm stdlib");
+        let symbols = libraries.symbols(
+            SymbolNamespace::Package(type_name("kotlin/coroutines")),
+            "suspendCoroutine",
         );
-        return;
-    };
-    let libraries =
-        KlibLibraries::open(&[crate::klib_libraries::KlibLibraryInput::platform_stdlib(
-            stdlib,
-            crate::klib_libraries::KlibStdlibSemantics::Wasm,
-        )])
-        .expect("open the Wasm stdlib");
-    let symbols = libraries.symbols(
-        SymbolNamespace::Package(type_name("kotlin/coroutines")),
-        "suspendCoroutine",
-    );
-    let selected = symbols
-        .callables
-        .functions()
-        .iter()
-        .filter(|function| function.callable.suspend && function.callable.inline.must_inline())
-        .collect::<Vec<_>>();
-    let [selected] = selected.as_slice() else {
-        panic!("expected one selected suspend inline `suspendCoroutine`");
-    };
-    let target = selected
-        .callable
-        .external_identity
-        .expect("a KLIB suspend function carries its provider identity");
-    let selected = libraries
-        .external_callable(target)
-        .expect("the provider realizes the selected identity");
-    let mut ir = IrFile::default();
+        let selected = symbols
+            .callables
+            .functions()
+            .iter()
+            .filter(|function| function.callable.suspend && function.callable.inline.must_inline())
+            .collect::<Vec<_>>();
+        let [selected] = selected.as_slice() else {
+            panic!("expected one selected suspend inline `suspendCoroutine`");
+        };
+        let identity = selected
+            .callable
+            .external_identity
+            .expect("a KLIB suspend function carries its provider identity");
+        let selected = libraries
+            .external_callable(identity)
+            .expect("the provider realizes the selected identity");
+        let mut ir = IrFile::default();
 
-    let template = template(&mut ir, &libraries, &selected)
-        .unwrap_or_else(|decline| panic!("suspendCoroutine: {decline}"));
+        let template = template(&mut ir, &libraries, &selected)
+            .unwrap_or_else(|decline| panic!("suspendCoroutine: {decline}"));
 
-    assert!(ir.inline_only_fns.contains(&template.function));
-    assert!(!ir.intrinsic_suspension_points.is_empty());
-    assert!(ir.intrinsic_suspension_points.keys().all(
-        |expression| matches!(ir.expr(*expression), IrExpr::InvokeFunction { func, .. }
-            if matches!(ir.expr(*func), IrExpr::Lambda { inline_body: Some(_), .. }))
-    ));
+        assert!(ir.inline_only_fns.contains(&template.function));
+        assert_eq!(ir.intrinsic_suspension_points.len(), 1);
+        let point = *ir.intrinsic_suspension_points.keys().next().unwrap();
+        // The continuation can be passed directly to a lambda or read inside an already inlined
+        // argument block. Both producers mark that operation as the suspension point.
+        let mut operands = vec![point];
+        let uses_continuation = loop {
+            let Some(operand) = operands.pop() else {
+                break false;
+            };
+            if matches!(ir.expr(operand), IrExpr::CurrentContinuation) {
+                break true;
+            }
+            crate::ir::for_each_child(&ir.exprs, operand, &mut |child| operands.push(child));
+        };
+        assert!(
+            uses_continuation,
+            "{target:?} suspension point does not use the caller's continuation"
+        );
+    }
 }
 
 #[test]
@@ -375,6 +390,36 @@ fn collection_to_typed_array_uses_the_selected_array_allocation() {
 }
 
 #[test]
+fn the_stdlib_array_initializing_constructor_is_an_array_initialization() {
+    let Some(root) = distribution_root() else {
+        return;
+    };
+    let libraries = stdlib(&root);
+    let array = libraries
+        .classifier(crate::types::wk::array())
+        .expect("Array declaration");
+    let constructors = array
+        .constructors
+        .iter()
+        .filter(|constructor| constructor.params.len() == 2 && constructor.params[0] == Ty::Int)
+        .collect::<Vec<_>>();
+    let [constructor] = constructors.as_slice() else {
+        panic!("expected one Array initializing constructor");
+    };
+    let realized = libraries
+        .external_callable(constructor.external_identity.expect("constructor identity"))
+        .expect("the selected constructor is realized");
+    let declaration = crate::klib_lowering::constructor_calls::authenticate(
+        realized
+            .klib_body_callable()
+            .expect("constructor declaration"),
+        libraries.declaration_bodies(),
+    )
+    .expect("the serialized constructor agrees with the selected declaration");
+    assert!(declaration.is_reference_array_initializer());
+}
+
+#[test]
 fn unsigned_array_iteration_template_keeps_its_selected_receiver_contract() {
     extension_template(
         "kotlin/collections",
@@ -453,7 +498,7 @@ fn a_scope_function_body_is_a_generic_template_that_splices_its_lambda() {
             "{name}"
         );
         assert_eq!(
-            ir.fn_params[&template.function].inline_modifiers,
+            ir.facts(template.function).params.as_ref().unwrap().inline_modifiers,
             [InlineParameterModifier::None, InlineParameterModifier::None],
             "{name}"
         );
@@ -535,7 +580,7 @@ fn a_full_signature_mismatch_does_not_reuse_a_same_named_template() {
     assert_eq!(decline.reason(), &KlibBodyDeclineReason::Unjoined);
     assert!(ir.exprs.is_empty());
     assert!(ir.functions.is_empty());
-    assert!(ir.fn_params.is_empty());
+    assert!(ir.function_facts.is_empty());
     assert!(ir.inline_only_fns.is_empty());
 }
 
@@ -882,5 +927,194 @@ fn a_member_of_a_generic_class_is_a_template_over_its_class_type_parameters() {
     assert_eq!(function.dispatch_receiver, Some(type_name("kotlin/Result")));
     assert_eq!(function.ret, Ty::nullable(formal));
     assert!(function.body.is_some());
+    validated(&ir);
+}
+
+#[test]
+fn generic_member_calls_in_inline_templates_preserve_member_substitutions() {
+    let source = r#"
+package fixture
+
+class Holder {
+    fun <R> apply(value: Int, block: (Int) -> R): R = block(value)
+}
+
+inline fun <reified T> forward(holder: Holder, crossinline block: (Int) -> T): T =
+    holder.apply(4) { block(it) }
+"#;
+    let Some((work, libraries)) =
+        super::sam_conversions::wasm_library(source, "generic_member_template")
+    else {
+        return;
+    };
+    let symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture")), "forward");
+    let [forward] = symbols.callables.functions() else {
+        panic!("expected one `fixture.forward`");
+    };
+    let selected = libraries
+        .external_callable(
+            forward
+                .callable
+                .external_identity
+                .expect("provider identity"),
+        )
+        .expect("the selected declaration is realized");
+    let apply_id = libraries
+        .classifier(type_name("fixture/Holder"))
+        .expect("Holder declaration")
+        .declared_callables["apply"]
+        .functions()[0]
+        .callable
+        .external_identity
+        .expect("Holder.apply identity");
+
+    let mut ir = IrFile::default();
+    let lowered = template(&mut ir, &libraries, &selected)
+        .unwrap_or_else(|decline| panic!("`forward`: {decline}"));
+    let [forward_formal] = lowered.type_parameters.as_slice() else {
+        panic!("expected one type parameter on `forward`");
+    };
+    let forward_ty = ir.functions[lowered.function as usize].ret;
+    assert_eq!(
+        forward_ty,
+        Ty::ty_param(forward_formal, Ty::nullable(Ty::obj("kotlin/Any")))
+    );
+    let member_calls = ir
+        .exprs
+        .iter()
+        .filter_map(|expression| match expression {
+            IrExpr::Call {
+                callee,
+                dispatch_receiver: Some(_),
+                ..
+            } => match callee.as_ref() {
+                Callee::External {
+                    target,
+                    params,
+                    ret,
+                    substitutions,
+                    ..
+                } if *target == apply_id => Some((params.clone(), *ret, substitutions.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [(params, ret, substitutions)] = &member_calls[..] else {
+        panic!("expected one call to `Holder.apply`, got {member_calls:?}");
+    };
+    assert_eq!(
+        params.as_slice(),
+        &[Ty::Int, Ty::fun(vec![Ty::Int], forward_ty)]
+    );
+    assert_eq!(*ret, forward_ty);
+    assert_eq!(substitutions.len(), 1);
+    assert_eq!(
+        substitutions[0].parameter,
+        crate::fir::FirTypeParameterRef::External {
+            callable: apply_id,
+            ordinal: 0,
+        }
+    );
+    assert_eq!(substitutions[0].value, forward_ty);
+    validated(&ir);
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+/// kotlinx.serialization's `Json.encodeToString(value)` is an inline member that forwards to the
+/// generic member `encodeToString(serializer, value)` of its own class: the template calls a
+/// member that declares a type parameter of its own, which each call binds from its arguments.
+#[test]
+fn an_inline_member_calls_a_generic_member_of_its_own_class() {
+    let Some(root) = distribution_root() else {
+        return;
+    };
+    let json = match crate::toolchain::klib_libraries_for(
+        "// WITH_SERIALIZATION",
+        crate::compilation_target::CompilationTarget::Native,
+    ) {
+        Ok(libraries) if !libraries.is_empty() => libraries,
+        Ok(_) => panic!("the serialization directive selects its runtime KLIBs"),
+        Err(reason) => {
+            if std::env::var_os("KRUSTY_REQUIRE_KLIB").is_some() {
+                panic!("{reason}");
+            }
+            return;
+        }
+    };
+    let mut inputs = vec![crate::klib_libraries::KlibLibraryInput::platform_stdlib(
+        root.join("klib/common/stdlib"),
+        crate::klib_libraries::KlibStdlibSemantics::Native,
+    )];
+    inputs.extend(
+        json.into_iter()
+            .map(crate::klib_libraries::KlibLibraryInput::dependency),
+    );
+    let libraries = KlibLibraries::open(&inputs).unwrap_or_else(|error| panic!("{error}"));
+    let class = libraries
+        .symbols(
+            SymbolNamespace::Package(type_name("kotlinx/serialization/json")),
+            "Json",
+        )
+        .classifier
+        .clone()
+        .expect("`kotlinx.serialization.json.Json` is declared");
+    let (functions, _) = class
+        .declared_callables
+        .get("encodeToString")
+        .expect("`Json` declares `encodeToString`")
+        .clone()
+        .into_parts();
+    let [function] = functions
+        .overloads
+        .iter()
+        .filter(|function| function.callable.params.len() == 1)
+        .collect::<Vec<_>>()[..]
+    else {
+        panic!("expected one `Json.encodeToString(value)`");
+    };
+    let selected = libraries
+        .external_callable(
+            function
+                .callable
+                .external_identity
+                .expect("a KLIB member carries its provider identity"),
+        )
+        .expect("the provider realizes its own identity");
+    let mut ir = IrFile::default();
+    let template = template(&mut ir, &libraries, &selected)
+        .unwrap_or_else(|decline| panic!("`Json.encodeToString`: {decline}"));
+    assert_eq!(template.type_parameters.len(), 1);
+    let calls = ir
+        .exprs
+        .iter()
+        .filter_map(|expression| match expression {
+            IrExpr::Call {
+                callee,
+                dispatch_receiver: Some(_),
+                ..
+            } => match callee.as_ref() {
+                Callee::External { target, params, .. } => Some((*target, params.len())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .filter(|(_, arity)| *arity == 2)
+        .collect::<Vec<_>>();
+    let [(target, _)] = &calls[..] else {
+        panic!("the template calls one two-parameter member, called {calls:?}");
+    };
+    let member = libraries
+        .external_callable(*target)
+        .expect("the provider realizes the member identity");
+    assert_eq!(member.callable.name, "encodeToString");
+    assert_eq!(
+        member
+            .callable
+            .generic_sig
+            .as_ref()
+            .map(|signature| signature.formals.len()),
+        Some(1)
+    );
     validated(&ir);
 }

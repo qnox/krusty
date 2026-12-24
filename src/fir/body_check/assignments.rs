@@ -120,6 +120,7 @@ impl BodyFirChecker<'_> {
             let call = self.local_operator_call_on_value(
                 span,
                 origin,
+                crate::resolve::capture_field_order::CaptureReadSite::Stmt(statement),
                 selected,
                 receiver,
                 std::slice::from_ref(&argument_source),
@@ -128,6 +129,26 @@ impl BodyFirChecker<'_> {
                 origin,
                 ty: ResolvedTy::new(Ty::Unit).expect("Unit is a publishable FIR type"),
                 kind: call,
+            }));
+        }
+        if matches!(
+            target.call.as_ref(),
+            crate::resolve::ResolvedCall::MemberExtension { .. }
+        ) {
+            let mut call =
+                self.with_operator_selection(receiver_source, Some(&target), |checker| {
+                    checker.member_extension_operator_call_on_value(
+                        receiver_source,
+                        target.call.as_ref(),
+                        receiver,
+                        std::slice::from_ref(&argument_source),
+                    )
+                })?;
+            self.guard_operator_extension_receiver(receiver_source, &mut call)?;
+            return Ok(self.body.add_expr(FirExpr {
+                origin,
+                ty: ResolvedTy::new(Ty::Unit).expect("Unit is a publishable FIR type"),
+                kind: FirExprKind::Call(call),
             }));
         }
         // Provider origin is linkage only: the selected `plusAssign`/`plus` may be declared in this
@@ -178,13 +199,15 @@ impl BodyFirChecker<'_> {
             value: receiver,
             conversion: None,
         };
+        let substitutions = self.operator_substitutions(span, &selected.target, &target)?;
         let mut call = FirCall {
             target: selected.target,
             dispatch_receiver: (!selected.extension).then_some(bound),
             extension_receiver: selected.extension.then_some(bound),
             parameter_types,
             arguments: arguments.into_boxed_slice(),
-            substitutions: Box::new([]),
+            substitutions,
+            delegated_forwarder: None,
         };
         self.guard_operator_extension_receiver(receiver_source, &mut call)?;
         Ok(self.body.add_expr(FirExpr {
@@ -248,6 +271,7 @@ impl BodyFirChecker<'_> {
             None => self.expression_type(receiver)?,
         };
         let target = self.allocate_local();
+        self.body.record_foldable_temporary(target);
         let declaration = self.body.add_statement(FirStatement {
             origin,
             kind: FirStatementKind::Local {
@@ -271,9 +295,10 @@ impl BodyFirChecker<'_> {
 
     /// Bind the receiver and index operands of `array[indices] op= value` once, before the read
     /// inside `value`, and substitute every shared occurrence. An operand already substituted by an
-    /// enclosing access is left alone; a foldable one ([`Self::is_foldable_operand`]) becomes its
-    /// own substitution and takes no slot. The caller removes each returned substitution after the
-    /// write and keeps the declarations.
+    /// enclosing access is left alone; an immutable binding read
+    /// ([`Self::is_immutable_binding_read`]) becomes its own substitution and takes no slot. Constant
+    /// temporaries are folded during lowering after constant evaluation. The caller removes each
+    /// returned substitution after the write and keeps the declarations.
     pub(super) fn bind_compound_index_operands(
         &mut self,
         array: ExprId,
@@ -290,29 +315,18 @@ impl BodyFirChecker<'_> {
                 continue;
             }
             let initializer = self.expression(operand)?;
-            if self.is_foldable_operand(initializer) {
+            if self.is_immutable_binding_read(initializer) {
                 self.expression_substitutions.insert(operand, initializer);
                 bindings.push((operand, None));
                 continue;
             }
             let ty = self.expression_type(operand)?;
-            let (declaration, replacement, _) = self.bind_temporary(origin, ty, initializer);
+            let (declaration, replacement, target) = self.bind_temporary(origin, ty, initializer);
+            self.body.record_foldable_temporary(target);
             self.expression_substitutions.insert(operand, replacement);
             bindings.push((operand, Some(declaration)));
         }
         Ok(bindings)
-    }
-
-    /// Whether a temporary holding `expression` folds back into its uses: kotlinc's JVM optimization
-    /// replaces a temporary whose initializer is a constant or a read of an immutable value with
-    /// that value, so an access operand of this shape takes no slot.
-    pub(super) fn is_foldable_operand(&self, expression: FirExprId) -> bool {
-        matches!(
-            self.body
-                .expr(expression)
-                .map(|expression| &expression.kind),
-            Some(FirExprKind::Constant(_))
-        ) || self.is_immutable_binding_read(expression)
     }
 
     /// Whether `expression` is a plain read of a lexical `val`, a parameter, or a `this` receiver
@@ -323,7 +337,7 @@ impl BodyFirChecker<'_> {
     /// A `val` a local classifier or a suspend lambda captured is not one: kotlinc's temporary
     /// survives once local declaration lowering has turned that read into a capture-field read,
     /// while a receiver is never saved in a temporary at all.
-    fn is_immutable_binding_read(&self, expression: FirExprId) -> bool {
+    pub(super) fn is_immutable_binding_read(&self, expression: FirExprId) -> bool {
         let immutable = |binding: &LocalBinding| !binding.mutable && !binding.lateinit;
         match self
             .body
@@ -364,7 +378,7 @@ impl BodyFirChecker<'_> {
             }) => {
                 self.body.lifting_site().is_none_or(|site| site.lifted)
                     && self.outer_values.values().any(|(depth, binding)| {
-                        depth == enclosing_depth && binding.value == *source && immutable(binding)
+                        depth == *enclosing_depth && binding.value == *source && immutable(&binding)
                     })
             }
             _ => false,

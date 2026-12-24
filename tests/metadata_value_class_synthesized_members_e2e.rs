@@ -1,11 +1,12 @@
 //! How `@Metadata` describes a value class and the `equals`/`hashCode`/`toString` kotlinc
-//! synthesizes for it, measured against kotlinc 2.4.20.
+//! synthesizes for it, measured against the selected kotlinc release.
 //!
 //! A `@JvmInline value class` and a boxed one (`+FullValueClasses`, no `@JvmInline`) are both
 //! value classes in Kotlin metadata: the class carries `IS_VALUE`, and each `Any` member its source
 //! does not override is a SYNTHESIZED function record after the declared ones. Only the inline one
-//! names an underlying property. An abstract or sealed value class instead declares each such
-//! member open, as a DECLARATION with no JVM method; a regular subclass declares none.
+//! names an underlying property. Before 2.5 an abstract or sealed value class records each
+//! implicit member as an open declaration with no JVM method. Kotlin 2.5 omits those records.
+//! A regular subclass declares none.
 
 use super::common;
 
@@ -118,17 +119,17 @@ fn a_boxed_value_class_extending_an_abstract_one_synthesizes_what_it_does_not_de
 }
 
 #[test]
-fn an_abstract_value_class_declares_the_members_it_does_not_override_open() {
+fn an_abstract_value_class_matches_the_release_metadata_for_implicit_members() {
     assert_full_value_class_identical("app/Base");
 }
 
 #[test]
-fn an_abstract_value_class_with_a_declared_to_string_declares_only_the_rest() {
+fn an_abstract_value_class_preserves_a_declared_to_string_in_metadata() {
     assert_full_value_class_identical("app/Named");
 }
 
 #[test]
-fn a_sealed_value_class_declares_its_members_open() {
+fn a_sealed_value_class_matches_the_release_metadata_for_implicit_members() {
     assert_full_value_class_identical("app/Shape");
 }
 

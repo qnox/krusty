@@ -1,6 +1,6 @@
 //! JVM realization of backend-neutral checked range construction.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use krusty::fir::{FirRangeOperation, SyntheticOriginKind};
 use krusty::ir::{Callee, ExprId, IrCheckedOperation, IrExpr, IrFile, IrNodeOrigin, IrTypeOp};
@@ -26,9 +26,11 @@ pub(super) struct RangeOperationFailure {
 /// lookup or overload selection.
 pub(super) fn realize(
     ir: &mut IrFile,
-    classpath: Rc<Classpath>,
+    callables: &krusty::backend::CheckedBackendCallables,
+    classifiers: &dyn krusty::backend::BackendClassifierSource,
+    classpath: Arc<Classpath>,
 ) -> Result<(), RangeRealizationFailure> {
-    krusty::backend::counted_loops::realize(ir, COUNTED_LOOPS);
+    krusty::backend::counted_loops::realize(ir, callables, classifiers, COUNTED_LOOPS);
     let runtime = JvmLibraries::new(classpath).map_err(RangeRealizationFailure::Initialization)?;
     let expression_count = ir.exprs.len();
     for expression in 0..expression_count {
@@ -42,6 +44,7 @@ pub(super) fn realize(
             end,
             end_type,
             result,
+            declaration,
             ..
         } = *checked_op
         else {
@@ -53,27 +56,58 @@ pub(super) fn realize(
             start: start_type,
             end: end_type,
         });
-        let construction = runtime
-            .range_construction(start_type, end_type)
-            .ok_or_else(|| failure.clone())?;
-        let start = coerce(
-            ir,
-            expression as ExprId,
-            start,
-            start_type,
-            construction.elem,
-        );
-        let end = coerce(ir, expression as ExprId, end, end_type, construction.elem);
+        let Some(construction) = runtime.range_construction(start_type, end_type) else {
+            let Some(target) = declaration else {
+                return Err(failure);
+            };
+            let Some(callable) = callables.callable(target) else {
+                return Err(failure);
+            };
+            if callable.kind == krusty::libraries::ExternalCallableKind::Member
+                && callable.inline.can_inline()
+            {
+                ir.exprs[expression] = IrExpr::Call {
+                    callee: Box::new(Callee::External {
+                        delegated_forwarder: None,
+                        target,
+                        default_provider: None,
+                        params: vec![end_type],
+                        ret: result,
+                        substitutions: Vec::new(),
+                        defaults: Vec::new(),
+                        extension_receiver_parameter: None,
+                        operator: None,
+                    }),
+                    dispatch_receiver: Some(start),
+                    args: vec![end],
+                };
+                ir.ext_call_source_receiver
+                    .insert(expression as ExprId, start_type);
+                ir.external_inline_expansions
+                    .remove(&(expression as ExprId));
+                continue;
+            }
+            return Err(failure);
+        };
         let physical_result = construction.result;
         let (physical, declared_parameters) = match operation {
             FirRangeOperation::Through => {
+                let start = coerce(
+                    ir,
+                    expression as ExprId,
+                    start,
+                    start_type,
+                    construction.elem,
+                );
+                let end = coerce(ir, expression as ExprId, end, end_type, construction.elem);
                 if let Some(callable) = construction.through_static {
                     static_call(callable, start, end)
                 } else {
                     let mut arguments = vec![start, end];
                     for _ in 0..construction.through.trailing_nulls {
                         let null = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Null));
-                        copy_expression_facts(ir, expression as ExprId, null);
+                        // The constructor's synthetic marker is generated code of the call.
+                        ir.mark_positionless(null);
                         arguments.push(null);
                     }
                     let construction = IrExpr::New {
@@ -89,11 +123,15 @@ pub(super) fn realize(
                     (construction, None)
                 }
             }
-            FirRangeOperation::OpenEnd | FirRangeOperation::Until => static_call(
-                construction.until.ok_or_else(|| failure.clone())?,
-                start,
-                end,
-            ),
+            FirRangeOperation::OpenEnd | FirRangeOperation::Until => {
+                let callable = construction.until.ok_or_else(|| failure.clone())?;
+                let [param_start, param_end] = callable.params.as_slice() else {
+                    return Err(failure);
+                };
+                let start = coerce(ir, expression as ExprId, start, start_type, *param_start);
+                let end = coerce(ir, expression as ExprId, end, end_type, *param_end);
+                static_call(callable, start, end)
+            }
             // `downTo` is an ordinary provider-selected extension call and must not arrive as a
             // compiler-supplied range-construction operation.
             FirRangeOperation::DownTo => return Err(failure),

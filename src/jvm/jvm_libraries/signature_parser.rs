@@ -209,6 +209,14 @@ pub(super) fn parse_formals_with<'a>(
     s: &'a str,
     build: &impl Fn(&[ClassSegment]) -> Option<ClassApplication>,
 ) -> (Vec<String>, Vec<Vec<Ty>>, &'a str) {
+    parse_qualified_formals(s, build, |_, _, ty| java_type_nullability(ty, None))
+}
+
+pub(super) fn parse_qualified_formals<'a>(
+    s: &'a str,
+    build: &impl Fn(&[ClassSegment]) -> Option<ClassApplication>,
+    qualify: impl Fn(usize, usize, Ty) -> Ty,
+) -> (Vec<String>, Vec<Vec<Ty>>, &'a str) {
     let Some(rest) = s.strip_prefix('<') else {
         return (Vec::new(), Vec::new(), s);
     };
@@ -223,6 +231,7 @@ pub(super) fn parse_formals_with<'a>(
         if colon == 0 {
             return (Vec::new(), Vec::new(), original);
         }
+        let formal = formals.len();
         formals.push(rest[..colon].to_string());
         rest = &rest[colon + 1..];
         let mut bounds = Vec::new();
@@ -231,14 +240,16 @@ pub(super) fn parse_formals_with<'a>(
             let Some(parsed) = parse_type_with(rest, false, build) else {
                 return (Vec::new(), Vec::new(), original);
             };
-            bounds.push(java_type_nullability(parsed.ty, None));
+            bounds.push(qualify(formal, 0, parsed.ty));
             rest = parsed.rest;
         }
+        let mut interface_index = 1;
         while let Some(tail) = rest.strip_prefix(':') {
             let Some(parsed) = parse_type_with(tail, false, build) else {
                 return (Vec::new(), Vec::new(), original);
             };
-            bounds.push(java_type_nullability(parsed.ty, None));
+            bounds.push(qualify(formal, interface_index, parsed.ty));
+            interface_index += 1;
             rest = parsed.rest;
         }
         formal_bounds.push(bounds);

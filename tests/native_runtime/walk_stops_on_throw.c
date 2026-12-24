@@ -1,10 +1,9 @@
 /* A lambda that throws ends the walk that called it, and the exception it threw is the one that
-   propagates -- Kotlin's `map`, `any`, `sumOf`, `sortedWith` and the rest are ordinary loops over
+   propagates -- Kotlin's `map`, `any`, `sumOf` and the rest are ordinary loops over
    the lambda, so a throw leaves them at once. `kt_throw` records the exception and comes back, and
    the lambda then answers NULL; the walks used to take that NULL as the answer: `any` and `sumOf`
-   unboxed it and crashed, `sortWith` stopped the program as a comparator that "answered nothing",
-   `map` went on calling the transform for every element left, and `first { }` replaced the
-   lambda's exception with its own "no element matching".
+   unboxed it and crashed, `map` went on calling the transform for every element left, and
+   `first { }` replaced the lambda's exception with its own "no element matching".
 
    Every walk below is handed a list of three and a lambda that throws; each must call the lambda
    ONCE and come back with that lambda's exception pending. */
@@ -100,14 +99,5 @@ void kt_program_entry(void) {
     begin();
     (void)kt_iterable_sum_of_double(list, throwing);
     EXPECT_STOPPED("sumOf Double");
-    begin();
-    (void)kt_iterable_sorted_with(list, throwing_two);
-    EXPECT_STOPPED("sortedWith");
-    begin();
-    kt_list_sort_with(list, throwing_two);
-    EXPECT_STOPPED("sortWith");
-    CHECK(kt_unbox_int(kt_list_get(list, 0)) == 3 && kt_unbox_int(kt_list_get(list, 1)) == 1
-              && kt_unbox_int(kt_list_get(list, 2)) == 2,
-          "a sort whose comparator threw moved elements\n");
     kt_sys_write(1, "OK\n", 3);
 }

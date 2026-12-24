@@ -9,6 +9,7 @@ use super::*;
 #[derive(Default)]
 struct DeclarationPrelude {
     package: Option<String>,
+    package_keyword_span: Option<Span>,
     imports: Vec<ImportPath>,
     detached_import_types: Vec<TypeRef>,
     detached_import_suppressions: crate::fx_hash::HashMap<u32, Vec<String>>,
@@ -17,6 +18,7 @@ struct DeclarationPrelude {
 impl DeclarationPrelude {
     fn learn_file_prefix(&mut self, file: &File) {
         self.package.clone_from(&file.package);
+        self.package_keyword_span = file.package_keyword_span;
         self.imports.clone_from(&file.import_paths);
         self.detached_import_types = file
             .detached_type_refs
@@ -40,6 +42,7 @@ impl DeclarationPrelude {
     fn fresh_file(&self) -> File {
         File {
             package: self.package.clone(),
+            package_keyword_span: self.package_keyword_span,
             import_paths: self.imports.clone(),
             detached_type_refs: self.detached_import_types.clone(),
             detached_type_ref_suppressions: self.detached_import_suppressions.clone(),

@@ -48,7 +48,11 @@ impl Utf16Offsets {
 
     /// kotlinc's 0-based line number (`IrFileEntry.getLineNumber`) of the UTF-8 byte offset `byte`.
     pub(crate) fn line(&self, byte: u32) -> u32 {
-        let unit = self.unit(byte);
+        self.line_for_unit(self.unit(byte))
+    }
+
+    /// The zero-based line of an offset already expressed in kotlinc's UTF-16 units.
+    pub(crate) fn line_for_unit(&self, unit: u32) -> u32 {
         (self.line_starts.partition_point(|&start| start <= unit) - 1) as u32
     }
 }

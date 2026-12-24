@@ -1,14 +1,16 @@
-//! Declaration-time validity rules that a declaration's own shape and host decide: `tailrec` on
-//! open members and the hosts `@JvmStatic` admits.
+//! The `Checker`'s side of the declaration checkers: it resolves a declaration's host and
+//! annotation identities into the subjects [`super::checkers`] inspects, and runs the registry.
 
-mod jvm_static;
-mod tailrec;
-
-pub(super) use jvm_static::JvmStaticHost;
-
+use super::checkers::{
+    self, ClassSubject, FunctionHost, FunctionSubject, MemberSubject, Reporter, SourceSpans,
+};
 use super::{Checker, CheckerScope};
-use crate::ast::{ClassDecl, DeclId, FunDecl};
-use crate::types::TypeName;
+use crate::ast::{ClassDecl, Decl, DeclId, FunDecl, ModifierKeyword};
+use crate::diag::Span;
+use crate::libraries::SourceMember;
+use crate::symbol_source::SymbolSource;
+use crate::types::any_member::AnyMember;
+use crate::types::{Ty, TypeName};
 
 impl Checker<'_> {
     /// The member rules a class body carries.
@@ -20,14 +22,146 @@ impl Checker<'_> {
         anonymous: bool,
     ) {
         self.report_local_enum(class);
-        tailrec::check_members(self.diags, class);
-        let host = self.jvm_static_host(class, owner, anonymous);
+        self.check_inherited_equality_implementation(class, owner);
+        self.check_class_declaration(class);
+        let host = self.function_host(class, owner, anonymous);
         for method in &class.methods {
-            self.check_jvm_static_function(scope, method, host);
+            self.check_function_declaration(scope, method, host);
         }
         // An enum entry's body is an anonymous subclass, which no `@JvmStatic` member fits.
         for method in class.enum_entries.iter().flat_map(|entry| &entry.methods) {
-            self.check_jvm_static_function(scope, method, JvmStaticHost::Elsewhere);
+            self.check_function_declaration(scope, method, FunctionHost::Elsewhere);
+        }
+    }
+
+    /// Run the registry's class checks on `class`.
+    fn check_class_declaration(&mut self, class: &ClassDecl) {
+        let subject = ClassSubject {
+            members_overridable: class.is_open() || class.is_abstract() || class.is_interface(),
+            members: class
+                .methods
+                .iter()
+                .map(|method| MemberSubject {
+                    spans: SourceSpans {
+                        default: method.signature_span,
+                        modifiers: method
+                            .tailrec_span
+                            .map(|span| (ModifierKeyword::Tailrec, span))
+                            .into_iter()
+                            .collect(),
+                        annotations: Vec::new(),
+                        name: None,
+                    },
+                    is_tailrec: method.is_tailrec(),
+                    is_open_or_abstract: method.is_open() || method.is_abstract(),
+                })
+                .collect(),
+        };
+        let mut reporter = Reporter::new(
+            self.diags,
+            self.file.language.reference,
+            &self.active_lexical_policies,
+        );
+        checkers::check_class(self.compilation_target, &subject, &mut reporter);
+    }
+
+    /// Run the registry's function checks on `function`, held by `host`.
+    pub(super) fn check_function_declaration(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        function: &FunDecl,
+        host: FunctionHost,
+    ) {
+        let annotations = self
+            .resolved_annotation_in_scope(scope, &function.annotations, "kotlin/jvm/JvmStatic")
+            .map(|annotation| {
+                (
+                    crate::types::type_name("kotlin/jvm/JvmStatic"),
+                    Span::new(annotation.at, annotation.span.hi),
+                )
+            })
+            .into_iter()
+            .collect();
+        let subject = FunctionSubject {
+            spans: SourceSpans {
+                default: function.signature_span,
+                modifiers: Vec::new(),
+                annotations,
+                name: None,
+            },
+            host,
+            is_override: function.is_override(),
+            is_public: function.visibility.is_public(),
+        };
+        let mut reporter = Reporter::new(
+            self.diags,
+            self.file.language.reference,
+            &self.active_lexical_policies,
+        );
+        checkers::check_function(self.compilation_target, &subject, &mut reporter);
+    }
+
+    /// The declaration that holds `class`'s functions, as far as the host-dependent checks go.
+    fn function_host(
+        &self,
+        class: &ClassDecl,
+        owner: Option<TypeName>,
+        anonymous: bool,
+    ) -> FunctionHost {
+        if !class.is_singleton() || anonymous {
+            return FunctionHost::Elsewhere;
+        }
+        let Some(owner) = owner else {
+            return FunctionHost::Elsewhere;
+        };
+        let outer = owner
+            .nested_owner()
+            .and_then(|outer| self.fed_source().classifier(outer))
+            .filter(|outer| {
+                outer
+                    .companion_object
+                    .as_ref()
+                    .is_some_and(|(_, companion)| *companion == owner)
+            });
+        match outer {
+            Some(outer) => FunctionHost::Companion {
+                of_interface: outer.is_interface(),
+            },
+            None => FunctionHost::NamedObject,
+        }
+    }
+
+    /// Data objects provide identity-based equality and hashing. Check the source method's
+    /// resolved input types even if its own result or inherited override is invalid.
+    pub(super) fn check_data_object_any_member(
+        &mut self,
+        source: Option<SourceMember>,
+        function: &FunDecl,
+        parameters: &[Ty],
+    ) {
+        let (Some(SourceMember::Class { file, owner, .. }), Some(override_span)) =
+            (source, function.override_span)
+        else {
+            return;
+        };
+        if file != self.file_index || function.receiver.is_some() || function.context_count != 0 {
+            return;
+        }
+        let Decl::Class(class) = self.file.decl(DeclId(owner)) else {
+            return;
+        };
+        if class.is_data
+            && class.is_singleton()
+            && matches!(
+                AnyMember::from_input_signature(&function.name, None, parameters),
+                Some(AnyMember::Equals | AnyMember::HashCode)
+            )
+        {
+            self.diags.error_named(
+                override_span,
+                crate::diag::names::DATA_OBJECT_CUSTOM_EQUALS_OR_HASH_CODE,
+                "Data object cannot have a custom implementation of 'equals' or 'hashCode'.",
+            );
         }
     }
 
@@ -78,7 +212,7 @@ impl Checker<'_> {
         function: &FunDecl,
         declaration: DeclId,
     ) {
-        self.check_jvm_static_function(scope, function, JvmStaticHost::Elsewhere);
+        self.check_function_declaration(scope, function, FunctionHost::Elsewhere);
         self.check_top_level_fun(scope, function, declaration);
     }
 }

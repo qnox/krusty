@@ -12,11 +12,14 @@ use crate::metadata::decode::{
     decode_module_optional_annotations, decode_package_fragment, strip_builtins_header,
     ClassAnnotationProtocol,
 };
-use crate::types::{Ty, TyKind, Visibility};
+use crate::types::{Ty, TyKind, TypeName, Visibility};
 
 pub use crate::metadata::decode::PackageFragmentDecodeError;
 
+mod function_type_annotations;
 mod klib;
+
+pub(crate) use function_type_annotations::with_written_function_annotations;
 
 /// Decode one dependency-owned KLIB fragment atomically into common Kotlin declarations.
 pub fn parse_package_fragment_checked(
@@ -45,11 +48,13 @@ pub fn parse_module_optional_annotations(
 }
 
 /// A type decoded from Kotlin metadata before any target representation is chosen.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct KotlinFunctionTypeShape {
     pub receiver: bool,
     pub context_count: usize,
     pub suspend: bool,
+    /// Written type-use annotation classifiers, in metadata order.
+    pub type_annotations: Box<[TypeName]>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,7 +71,10 @@ pub enum KotlinType {
         name: String,
         id: KotlinTypeParameterId,
         nullable: bool,
+        type_annotations: Box<[TypeName]>,
     },
+    /// Kotlin/JS's flexible type with bounds `Nothing` and `Any?`.
+    Dynamic,
     InProjection(Box<KotlinType>),
     OutProjection(Box<KotlinType>),
     /// The star projection `*` of a type argument.
@@ -86,17 +94,44 @@ impl KotlinType {
     pub fn internal(&self) -> Option<&str> {
         match self {
             Self::Class { internal, .. } => Some(internal),
-            Self::Param { .. } | Self::InProjection(_) | Self::OutProjection(_) | Self::Star => {
-                None
-            }
+            Self::Param { .. }
+            | Self::Dynamic
+            | Self::InProjection(_)
+            | Self::OutProjection(_)
+            | Self::Star => None,
         }
     }
 
     pub fn nullable(&self) -> bool {
         match self {
             Self::Class { nullable, .. } | Self::Param { nullable, .. } => *nullable,
+            Self::Dynamic => true,
             Self::InProjection(_) | Self::OutProjection(_) | Self::Star => false,
         }
+    }
+
+    fn type_use_annotations(&self) -> &[TypeName] {
+        match self {
+            Self::Class { shape, .. } => &shape.type_annotations,
+            Self::Param {
+                type_annotations, ..
+            } => type_annotations,
+            Self::InProjection(inner) | Self::OutProjection(inner) => inner.type_use_annotations(),
+            Self::Dynamic | Self::Star => &[],
+        }
+    }
+
+    /// Kotlin encodes a suspend function result as the type argument of its trailing
+    /// continuation parameter. The final function argument is the physical result.
+    pub(crate) fn suspend_function_parts(args: &[Self]) -> Option<(&[Self], &Self)> {
+        let [parameters @ .., Self::Class { internal, args, .. }, _] = args else {
+            return None;
+        };
+        let [result] = args.as_slice() else {
+            return None;
+        };
+        (crate::types::type_name(internal) == crate::types::wk::continuation())
+            .then_some((parameters, result))
     }
 
     /// Diagnostic-only rendering of the decoded Kotlin type.
@@ -109,6 +144,7 @@ impl KotlinType {
                 ..
             } => (internal.clone(), args.as_slice(), *nullable),
             Self::Param { name, nullable, .. } => (name.clone(), &[][..], *nullable),
+            Self::Dynamic => return "dynamic".to_owned(),
             Self::InProjection(inner) => return format!("in {}", inner.render()),
             Self::OutProjection(inner) => return format!("out {}", inner.render()),
             Self::Star => return "*".to_string(),
@@ -175,6 +211,7 @@ pub struct KotlinMember {
 }
 
 /// One Kotlin function: a top-level one, or a member of the class that lists it.
+#[derive(Clone)]
 pub struct KotlinFunction {
     pub name: String,
     pub receiver: Option<KotlinType>,
@@ -215,6 +252,9 @@ pub struct KotlinFunction {
     pub annotation_applications: Vec<AnnotationApplication>,
     pub return_value_status: crate::types::ReturnValueStatus,
     pub contract: Option<std::sync::Arc<crate::contracts::Contract>>,
+    /// The `@EqualityBound` of the value parameter that declares one: an `equals` returning
+    /// `true` proves its argument has this type.
+    pub equality_bound: Option<KotlinType>,
 }
 
 #[derive(Default)]
@@ -239,7 +279,7 @@ pub struct KotlinTypeAlias {
 }
 
 /// One property's independently declared getter or setter, before target realization.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct KotlinAccessorModifiers {
     pub visibility: Visibility,
     pub modality: KotlinModality,
@@ -248,6 +288,8 @@ pub struct KotlinAccessorModifiers {
     pub is_external: bool,
     /// This accessor's own annotation identities, not the property's annotations.
     pub annotations: Vec<crate::types::TypeName>,
+    /// The same annotations with their declaration arguments, for provider normalization.
+    pub annotation_applications: Vec<AnnotationApplication>,
 }
 
 impl KotlinAccessorModifiers {
@@ -260,11 +302,13 @@ impl KotlinAccessorModifiers {
             is_inline: false,
             is_external: false,
             annotations: Vec::new(),
+            annotation_applications: Vec::new(),
         }
     }
 }
 
 /// One Kotlin property: a top-level one, or a member of the class that lists it.
+#[derive(Clone)]
 pub struct KotlinProperty {
     pub name: String,
     pub receiver: Option<KotlinType>,
@@ -297,11 +341,17 @@ pub struct KotlinProperty {
     pub constant: Option<crate::libraries::LibConst>,
     /// Qualified identities of annotations declared on this property.
     pub annotations: Vec<crate::types::TypeName>,
+    /// `@SinceKotlin` version. A property newer than the compilation's API level is not a candidate,
+    /// the same gate a function uses.
+    pub since_kotlin: Option<crate::language_version::LanguageVersion>,
+    /// API version at which `@DeprecatedSinceKotlin` removes this property.
+    pub hidden_since: Option<crate::language_version::LanguageVersion>,
     pub return_value_status: crate::types::ReturnValueStatus,
     /// Whether repeated reads observe one value within the declaring module.
     pub read_stability: crate::libraries::PropertyReadStability,
 }
 
+#[derive(Clone)]
 pub struct KotlinConstructor {
     /// The class's primary constructor rather than a secondary one.
     pub is_primary: bool,
@@ -365,16 +415,16 @@ pub struct KotlinClass {
 }
 
 /// One annotation recorded on a metadata declaration.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AnnotationApplication {
     pub identity: crate::types::TypeName,
     /// Arguments in recorded order, by parameter name.
     pub arguments: Vec<(String, AnnotationArgument)>,
 }
 
-/// A recorded annotation argument. Declaration providers currently consume strings and enum
-/// values (and arrays of enum values); every other valid metadata value remains [`Self::Other`].
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A recorded annotation argument. Strings, enum entries and arrays keep the shapes declaration
+/// providers consume; every other value is the common typed value it folds to.
+#[derive(Clone, Debug, PartialEq)]
 pub enum AnnotationArgument {
     String(String),
     Enum {
@@ -382,10 +432,48 @@ pub enum AnnotationArgument {
         entry: String,
     },
     Array(Vec<AnnotationArgument>),
-    Other,
+    /// A primitive or class-literal value.
+    Value(crate::types::AnnotationValue),
+    Annotation(Box<AnnotationApplication>),
+}
+
+impl AnnotationArgument {
+    fn to_value(&self) -> crate::types::AnnotationValue {
+        use crate::types::AnnotationValue;
+        match self {
+            Self::String(value) => AnnotationValue::string(value),
+            Self::Enum { class, entry } => AnnotationValue::Enum(*class, entry.clone()),
+            Self::Array(elements) => {
+                AnnotationValue::Array(elements.iter().map(Self::to_value).collect())
+            }
+            Self::Value(value) => value.clone(),
+            Self::Annotation(application) => {
+                let resolved = application.to_resolved();
+                AnnotationValue::Annotation {
+                    internal: resolved.annotation,
+                    values: resolved.arguments,
+                    written: None,
+                }
+            }
+        }
+    }
 }
 
 impl AnnotationApplication {
+    /// This application as the common typed annotation a source application folds to.
+    pub fn to_resolved(&self) -> crate::types::ResolvedAnnotation {
+        crate::types::ResolvedAnnotation {
+            annotation: self.identity,
+            arguments: self
+                .arguments
+                .iter()
+                .map(|(name, value)| (name.clone(), value.to_value()))
+                .collect(),
+            facts: crate::types::AnnotationSemanticFacts::default(),
+            written: None,
+        }
+    }
+
     pub fn argument(&self, name: &str) -> Option<&AnnotationArgument> {
         self.arguments
             .iter()
@@ -431,6 +519,11 @@ pub(crate) fn class_is_companion(flags: u64) -> bool {
 /// Class flag `IS_INNER` (bit 9): an `inner class`, whose instance holds its outer one.
 pub(crate) fn class_is_inner(flags: u64) -> bool {
     flags & (1 << 9) != 0
+}
+
+/// Class flag `IS_EXTERNAL_CLASS` (bit 11).
+pub(crate) fn class_is_external(flags: u64) -> bool {
+    flags & (1 << 11) != 0
 }
 
 /// Class flag `IS_DATA` (bit 10): a `data class` or `data object`.
@@ -579,7 +672,11 @@ pub(crate) fn is_kotlin_function_classifier(internal: &str) -> bool {
 }
 
 /// A decoded Kotlin classifier and arguments as the compiler's target-neutral semantic type.
-pub(crate) fn kotlin_type(internal: &str, mut args: Vec<Ty>, shape: KotlinFunctionTypeShape) -> Ty {
+pub(crate) fn kotlin_type(
+    internal: &str,
+    mut args: Vec<Ty>,
+    shape: &KotlinFunctionTypeShape,
+) -> Ty {
     if is_kotlin_function_classifier(internal) && !args.is_empty() {
         let ret = args.pop().expect("checked non-empty function arguments");
         let has_receiver = shape.receiver && !args.is_empty();
@@ -665,11 +762,22 @@ fn semantic_ty_with_identity_map(
             shape,
             ..
         } => {
-            let args = args
+            let semantic_arguments = args
                 .iter()
                 .map(|argument| semantic_ty_with_identity_map(argument, bounds, identities))
                 .collect();
-            kotlin_type(internal, args, *shape)
+            let decoded = kotlin_type(internal, semantic_arguments, shape);
+            let result = if shape.suspend {
+                KotlinType::suspend_function_parts(args).map(|(_, result)| result)
+            } else {
+                args.last()
+            };
+            with_written_function_annotations(
+                decoded,
+                &shape.type_annotations,
+                args.iter().map(KotlinType::type_use_annotations),
+                result.map_or(&[], KotlinType::type_use_annotations),
+            )
         }
         KotlinType::Param { name, id, .. } => {
             let bound = bounds
@@ -685,6 +793,8 @@ fn semantic_ty_with_identity_map(
             };
             Ty::ty_param(identity, bound)
         }
+        // The common static resolver still sees the same flexible lower bound and nullability.
+        KotlinType::Dynamic => Ty::Nothing,
         KotlinType::InProjection(inner) => {
             Ty::in_projection(semantic_ty_with_identity_map(inner, bounds, identities))
         }
@@ -842,6 +952,7 @@ mod tests {
                 receiver: true,
                 context_count: 0,
                 suspend: false,
+                ..Default::default()
             },
         };
         let TyKind::Fun(signature) = semantic_ty(&extension, &HashMap::default()).kind() else {
@@ -895,6 +1006,7 @@ mod tests {
             name: "T".to_owned(),
             id,
             nullable: false,
+            type_annotations: Box::default(),
         };
 
         assert_eq!(
@@ -927,6 +1039,7 @@ mod tests {
                     name: "A".to_owned(),
                     id: first,
                     nullable: false,
+                    type_annotations: Box::default(),
                 }],
                 variance: crate::types::TypeVariance::Invariant,
                 only_input: false,

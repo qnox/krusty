@@ -457,14 +457,11 @@ impl ProductionSignatureSemantics<'_> {
                 )?;
                 let declared = candidate.semantic_params();
                 let source_arguments = (0..arguments.len()).collect::<Vec<_>>();
-                let omitted_defaults = crate::libraries::map_call_args(
+                let omitted_defaults = crate::libraries::map_call_sig_args(
                     &source_arguments,
                     argument_names,
-                    &candidate.call_sig.param_names,
                     declared.len(),
-                    candidate.call_sig.required,
-                    &candidate.call_sig.param_defaults,
-                    candidate.call_sig.vararg_index,
+                    &candidate.call_sig,
                     trailing_lambda,
                 )
                 .ok()?

@@ -19,6 +19,26 @@ pub struct InlineSplice<'a> {
 }
 
 impl CodeBuilder {
+    /// Whether `label` was bound inside a dropped dead region (see `dead_bound`).
+    pub(super) fn is_dead_bound(&self, label: u32) -> bool {
+        self.dead_bound
+            .get(label as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    pub fn owns_label(&self, label: Label) -> bool {
+        label.builder == self.id
+    }
+
+    pub(super) fn label_index(&self, label: Label) -> usize {
+        assert_eq!(
+            label.builder, self.id,
+            "a label can only be bound by its owning bytecode builder"
+        );
+        label.index as usize
+    }
+
     /// `nop`: occupies an offset and touches nothing. Its use is the caller's business — an
     /// exception table's bounds are one, since a range delimited by a real instruction of its own
     /// does not depend on what happens to sit next to it.
@@ -46,6 +66,7 @@ impl CodeBuilder {
         self.labels.push(usize::MAX);
         self.dead_bound.push(false);
         self.bind_sequence.push(0);
+        self.stack_widths.new_label();
         Label {
             builder: self.id,
             index: id,
@@ -63,6 +84,8 @@ impl CodeBuilder {
                 || self.switch_fixups.iter().any(|&(_, _, target)| target == l);
             if branched_here {
                 self.dead = false;
+                self.revive_dead_line();
+                self.stack_widths.bind_label(index, true);
             } else {
                 self.dead_bound[index] = true;
             }
@@ -94,7 +117,10 @@ impl CodeBuilder {
         let index = self.label_index(l);
         self.labels[index] = self.bytes.len();
         self.record_bind(index);
-        self.dead = false;
+        if self.dead {
+            self.dead = false;
+            self.revive_dead_line();
+        }
         self.dead_bound[index] = false;
     }
 
@@ -109,7 +135,10 @@ impl CodeBuilder {
             s_off != usize::MAX && s_off < e_off && !self.is_dead_bound(s.index)
         });
         if guards_live_code {
-            self.dead = false;
+            if self.dead {
+                self.dead = false;
+                self.revive_dead_line();
+            }
         } else if self.dead {
             self.dead_bound[index] = true;
         }
@@ -125,8 +154,16 @@ impl CodeBuilder {
         self.record_bind(index);
     }
 
+    /// Record a jump target from an unreachable `goto` omitted during dead emission.
+    pub fn record_dead_jump_target(&mut self, l: Label) {
+        self.dead_jump_targets.push(l);
+    }
+
     pub(super) fn branch(&mut self, opcode: u8, l: Label, delta: i32) {
         if self.dead {
+            if self.keeps_dead_lines() {
+                self.dead_jump_targets.push(l);
+            }
             self.adjust(delta);
             return;
         }
@@ -135,6 +172,10 @@ impl CodeBuilder {
         self.fixups.push((pos, l));
         self.bytes.extend_from_slice(&[0, 0]);
         self.adjust(delta);
+        if self.owns_label(l) {
+            let index = self.label_index(l);
+            self.stack_widths.record_label(index);
+        }
     }
 
     /// A jump an inlined body names by opcode (`goto` or any conditional), moving the stack by
@@ -153,7 +194,13 @@ impl CodeBuilder {
         if !self.dead {
             self.bytes.extend_from_slice(bytes);
         }
-        self.adjust(delta);
+        match bytes.first().copied() {
+            Some(0x85 | 0x87 | 0x8c | 0x8d) => self.adjust_pop_push(1, 2),
+            Some(0x88 | 0x89 | 0x8e | 0x90) => self.adjust_pop_push(2, 1),
+            Some(0x94 | 0x97 | 0x98) => self.adjust_pop_push(4, 1),
+            Some(0x2f | 0x31) => self.adjust_pop_push(2, 2),
+            _ => self.adjust(delta),
+        }
         self.dead |= terminal;
     }
 
@@ -171,6 +218,10 @@ impl CodeBuilder {
             "a tableswitch needs one target per key in low..=high"
         );
         if self.dead {
+            if self.keeps_dead_lines() {
+                self.dead_jump_targets.push(default);
+                self.dead_jump_targets.extend(targets.iter().copied());
+            }
             self.adjust(-1);
             return;
         }
@@ -186,6 +237,16 @@ impl CodeBuilder {
             self.switch_operand(opcode, target);
         }
         self.adjust(-1);
+        if self.owns_label(default) {
+            let index = self.label_index(default);
+            self.stack_widths.record_label(index);
+        }
+        for &target in targets {
+            if self.owns_label(target) {
+                let index = self.label_index(target);
+                self.stack_widths.record_label(index);
+            }
+        }
         self.dead = true;
     }
 
@@ -196,6 +257,11 @@ impl CodeBuilder {
             "a lookupswitch needs its keys in ascending order"
         );
         if self.dead {
+            if self.keeps_dead_lines() {
+                self.dead_jump_targets.push(default);
+                self.dead_jump_targets
+                    .extend(pairs.iter().map(|&(_, target)| target));
+            }
             self.adjust(-1);
             return;
         }
@@ -212,6 +278,16 @@ impl CodeBuilder {
             self.switch_operand(opcode, target);
         }
         self.adjust(-1);
+        if self.owns_label(default) {
+            let index = self.label_index(default);
+            self.stack_widths.record_label(index);
+        }
+        for &(_, target) in pairs {
+            if self.owns_label(target) {
+                let index = self.label_index(target);
+                self.stack_widths.record_label(index);
+            }
+        }
         self.dead = true;
     }
 
@@ -245,13 +321,13 @@ impl CodeBuilder {
         self.branch(0xa4, l, -2);
     }
     pub fn lcmp(&mut self) {
-        self.op(0x94, -3);
+        self.op_pop_push(0x94, 4, 1);
     }
     pub fn dcmpg(&mut self) {
-        self.op(0x98, -3);
+        self.op_pop_push(0x98, 4, 1);
     }
     pub fn dcmpl(&mut self) {
-        self.op(0x97, -3);
+        self.op_pop_push(0x97, 4, 1);
     }
     pub fn ifnull(&mut self, l: Label) {
         self.branch(0xc6, l, -1);
@@ -288,6 +364,7 @@ impl CodeBuilder {
         // only its height bookkeeping survives for the enclosing emitter.
         if self.dead {
             self.cur_stack = baseline + ret_words;
+            self.stack_widths.pop_and_push(arg_words, ret_words as u8);
             return;
         }
         self.fixups.extend(external_branches.iter().copied());
@@ -301,6 +378,7 @@ impl CodeBuilder {
         }
         self.bytes.extend_from_slice(bytes);
         self.cur_stack = baseline + ret_words;
+        self.stack_widths.pop_and_push(arg_words, ret_words as u8);
         if self.cur_stack > self.max_stack as i32 {
             self.max_stack = self.cur_stack as u16;
         }

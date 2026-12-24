@@ -17,6 +17,15 @@ struct ComparisonParts {
     rhs: ExprId,
     mode: Option<krusty::ir::EqualityMode>,
 }
+
+/// How a comparison's caller consumes its Boolean result.
+#[derive(Clone, Copy)]
+pub(super) enum ComparisonConsumer {
+    /// Branch to `target` when the comparison equals `jump_when_true`.
+    Branch { target: Label, jump_when_true: bool },
+    /// Discard the comparison result after evaluating its operands.
+    Discard,
+}
 impl Emitter<'_> {
     /// Whether emitting a comparison introduces non-linear JVM control flow in its subtree.
     ///
@@ -110,13 +119,31 @@ impl Emitter<'_> {
 
     /// A comparison in value position: its Boolean result on the operand stack.
     pub(super) fn emit_comparison(&mut self, expression: ExprId, code: &mut CodeBuilder) {
-        // A negation of a negation is the operand itself: kotlinc's `Not` flips the sense of its
-        // operand's jump, so two of them leave the operand's own Boolean without a materialization.
+        // A negation of a negation is the operand itself, and a negation of an equality or inequality
+        // flips the comparison (`!(a != b)` -> `a == b`, `!(a == b)` -> `a != b`): kotlinc's `Not`
+        // flips the sense of its operand's jump, so value-position negations fold directly.
         if let Some(inner) = self.ir.negated_operand(expression) {
             if let Some(operand) = self.ir.negated_operand(inner) {
                 self.emit_value(operand, code);
                 return;
             }
+            if let Some((op, lhs, rhs, mode)) = self.negated_equality_parts(inner) {
+                self.at_comparison_line(inner, |this| {
+                    this.emit_comparison_value(op, lhs, rhs, mode, code)
+                });
+                return;
+            }
+        }
+        // A negation in value position is kotlinc's `Not` over its operand's Boolean:
+        // `ifne F; iconst_1; goto E; F: iconst_0; E:`. The operand's own jump targets that
+        // materialization directly, so the optimizer can thread a constant into the `ifne`.
+        if let Some(operand) = self.ir.negated_operand(expression) {
+            self.at_comparison_line(expression, |this| {
+                this.emit_value_with_pre_unbox_line(operand, Some(expression), code);
+                this.mark_comparison_decision(&[operand], code);
+                this.negate_material_bool(code);
+            });
+            return;
         }
         let (op, lhs, rhs, mode) = self.comparison_parts(expression);
         self.at_comparison_line(expression, |this| {
@@ -138,6 +165,29 @@ impl Emitter<'_> {
         });
     }
 
+    /// Evaluate a comparison in statement position, discarding its Boolean without branching.
+    pub(super) fn emit_discarded_comparison(&mut self, expression: ExprId, code: &mut CodeBuilder) {
+        let (op, lhs, rhs, mode) = self.comparison_parts(expression);
+        self.at_comparison_line(expression, |this| {
+            if matches!(op, IrBinOp::Eq | IrBinOp::Ne)
+                && this.emit_unsigned_mixed_equality_discard(lhs, rhs, code)
+            {
+                return;
+            }
+            if this.emit_non_structural_compare(
+                ComparisonParts { op, lhs, rhs, mode },
+                ComparisonConsumer::Discard,
+                code,
+            ) {
+                return;
+            }
+            this.emit_structural_equality(lhs, rhs, code);
+            if !code.is_dead() {
+                code.pop();
+            }
+        });
+    }
+
     fn comparison_parts(
         &self,
         expression: ExprId,
@@ -146,6 +196,34 @@ impl Emitter<'_> {
             IrExpr::PrimitiveBinOp { op, lhs, rhs, .. } => (op, lhs, rhs, None),
             IrExpr::Equality { op, mode, lhs, rhs } => (op, lhs, rhs, Some(mode)),
             ref other => panic!("a comparison is a primitive binary operation, not {other:?}"),
+        }
+    }
+
+    fn negated_equality_parts(
+        &self,
+        expression: ExprId,
+    ) -> Option<(IrBinOp, ExprId, ExprId, Option<krusty::ir::EqualityMode>)> {
+        let flip = |op| match op {
+            IrBinOp::Eq => IrBinOp::Ne,
+            IrBinOp::Ne => IrBinOp::Eq,
+            IrBinOp::RefEq => IrBinOp::RefNe,
+            IrBinOp::RefNe => IrBinOp::RefEq,
+            _ => unreachable!("equality operator expected"),
+        };
+        match *self.ir.expr(expression) {
+            IrExpr::Equality {
+                op: op @ (IrBinOp::Eq | IrBinOp::Ne),
+                mode,
+                lhs,
+                rhs,
+            } => Some((flip(op), lhs, rhs, Some(mode))),
+            IrExpr::PrimitiveBinOp {
+                op: op @ (IrBinOp::Eq | IrBinOp::Ne | IrBinOp::RefEq | IrBinOp::RefNe),
+                lhs,
+                rhs,
+                ..
+            } => Some((flip(op), lhs, rhs, None)),
+            _ => None,
         }
     }
 
@@ -221,13 +299,19 @@ impl Emitter<'_> {
         }
     }
 
-    /// Whether `operand`'s type names an enum class (kotlinc's `isEnumValue`), nullable or not.
+    /// Whether `operand`'s type names an enum class or an enum entry subclass (kotlinc's
+    /// `isEnumValue`), nullable or not.
     pub(super) fn is_enum_value(&self, operand: ExprId) -> bool {
-        self.value_ty(operand)
-            .non_null()
-            .obj_internal()
-            .and_then(|classifier| self.classifiers.classifier(classifier))
+        let Some(classifier) = self.value_ty(operand).non_null().obj_internal() else {
+            return false;
+        };
+        self.classifiers
+            .classifier(classifier)
             .is_some_and(|classifier| classifier.is_enum())
+            || self
+                .ir
+                .class_id_by_name(classifier)
+                .is_some_and(|id| self.ir.classes[id as usize].is_enum_entry)
     }
 
     /// `==`/`!=` between two class literals (`a::class == b::class`, `x::class == String::class`):
@@ -279,12 +363,12 @@ impl Emitter<'_> {
         // reset to this height at `bind(f)`; otherwise the linear counter carries the fall-through's
         // `push 1` past the `goto`, drifting `cur_stack` +1 (harmless for max_stack, but it makes
         // `stack_height()` over-report, which the branchy-inline baseline check relies on).
-        let merged = code.stack_height().max(0) as u16;
+        let merged = code.stack_snapshot();
         let end = code.new_label();
         code.push_int(1, self.cw);
         code.goto(end);
         self.bind(f, code);
-        code.set_stack(merged);
+        code.restore_stack(&merged);
         code.push_int(0, self.cw);
         self.bind(end, code);
     }
@@ -326,12 +410,29 @@ impl Emitter<'_> {
     /// Returning `false` is a deliberately narrow contract: both operands are non-null references and
     /// `op` is `==`/`!=`, so the caller must emit `Intrinsics.areEqual` in the form appropriate to its
     /// consumer. All null, identity and numeric classification lives here so comparison semantics cannot
-    /// drift based on whether an identical IR node is consumed as a Boolean value or as control flow.
+    /// drift based on whether an identical IR node is consumed as a Boolean value, discarded, or used
+    /// as control flow.
     fn emit_non_structural_compare_branch(
         &mut self,
         parts: ComparisonParts,
         target: Label,
         jt: bool,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        self.emit_non_structural_compare(
+            parts,
+            ComparisonConsumer::Branch {
+                target,
+                jump_when_true: jt,
+            },
+            code,
+        )
+    }
+
+    fn emit_non_structural_compare(
+        &mut self,
+        parts: ComparisonParts,
+        consumer: ComparisonConsumer,
         code: &mut CodeBuilder,
     ) -> bool {
         let ComparisonParts { op, lhs, rhs, mode } = parts;
@@ -350,11 +451,24 @@ impl Emitter<'_> {
             && !rhs_null
         {
             self.emit_identity_operands(lhs, rhs, code);
-            self.mark_comparison_decision(&[lhs, rhs], code);
-            if (op == RefEq) == jt {
-                code.if_acmpeq(target);
-            } else {
-                code.if_acmpne(target);
+            match consumer {
+                ComparisonConsumer::Branch {
+                    target,
+                    jump_when_true,
+                } => {
+                    self.mark_comparison_decision(&[lhs, rhs], code);
+                    if (op == RefEq) == jump_when_true {
+                        code.if_acmpeq(target);
+                    } else {
+                        code.if_acmpne(target);
+                    }
+                }
+                ComparisonConsumer::Discard => {
+                    if !code.is_dead() {
+                        code.pop();
+                        code.pop();
+                    }
+                }
             }
             return true;
         }
@@ -364,10 +478,22 @@ impl Emitter<'_> {
             && (recorded_ieee || (mode.is_none() && self.is_ieee754_equality(lhs, rhs)))
         {
             self.emit_ieee754_equals(lhs, rhs, code);
-            if (op == Eq) == jt {
-                code.ifne(target);
-            } else {
-                code.ifeq(target);
+            match consumer {
+                ComparisonConsumer::Branch {
+                    target,
+                    jump_when_true,
+                } => {
+                    if (op == Eq) == jump_when_true {
+                        code.ifne(target);
+                    } else {
+                        code.ifeq(target);
+                    }
+                }
+                ComparisonConsumer::Discard => {
+                    if !code.is_dead() {
+                        code.pop();
+                    }
+                }
             }
             return true;
         }
@@ -378,16 +504,31 @@ impl Emitter<'_> {
         };
         if matches!(op, Eq | Ne) && (lhs_null || rhs_null) {
             let operand = if lhs_null { rhs } else { lhs };
-            // A physical primitive arises here only for identity (`x === null`/`x !== null`): kotlinc
-            // accepts that with an always-false/true warning, whereas structural `x == null` is
-            // rejected by the front end. Use the same adapted-operand primitive as mixed identity so
-            // the `ifnull` reference slot receives a box; reference structural operands are a no-op.
-            self.emit_reference_comparison_operands(&[operand], code);
-            self.mark_comparison_decision(&[operand], code);
-            if (op == Eq) == jt {
-                code.ifnull(target);
-            } else {
-                code.ifnonnull(target);
+            match consumer {
+                ComparisonConsumer::Branch {
+                    target,
+                    jump_when_true,
+                } => {
+                    // A physical primitive arises here only for identity (`x === null`/`x !== null`): kotlinc
+                    // accepts that with an always-false/true warning, whereas structural `x == null` is
+                    // rejected by the front end. Use the same adapted-operand primitive as mixed identity so
+                    // the `ifnull` reference slot receives a box; reference structural operands are a no-op.
+                    self.emit_reference_comparison_operands(&[operand], code);
+                    self.mark_comparison_decision(&[operand], code);
+                    if (op == Eq) == jump_when_true {
+                        code.ifnull(target);
+                    } else {
+                        code.ifnonnull(target);
+                    }
+                }
+                ComparisonConsumer::Discard => {
+                    if !(lhs_null && rhs_null) {
+                        self.emit_reference_comparison_operands(&[operand], code);
+                        if !code.is_dead() {
+                            code.pop();
+                        }
+                    }
+                }
             }
             return true;
         }
@@ -399,11 +540,24 @@ impl Emitter<'_> {
             && (self.is_enum_value(lhs) || self.is_enum_value(rhs))
         {
             self.emit_identity_operands(lhs, rhs, code);
-            self.mark_comparison_decision(&[lhs, rhs], code);
-            if (op == Eq) == jt {
-                code.if_acmpeq(target);
-            } else {
-                code.if_acmpne(target);
+            match consumer {
+                ComparisonConsumer::Branch {
+                    target,
+                    jump_when_true,
+                } => {
+                    self.mark_comparison_decision(&[lhs, rhs], code);
+                    if (op == Eq) == jump_when_true {
+                        code.if_acmpeq(target);
+                    } else {
+                        code.if_acmpne(target);
+                    }
+                }
+                ComparisonConsumer::Discard => {
+                    if !code.is_dead() {
+                        code.pop();
+                        code.pop();
+                    }
+                }
             }
             return true;
         }
@@ -411,17 +565,40 @@ impl Emitter<'_> {
             for operand in [lhs, rhs] {
                 self.emitting(operand, |this| this.emit_class_value_token(operand, code));
             }
-            self.mark_comparison_decision(&[lhs, rhs], code);
-            if (op == Eq) == jt {
-                code.if_acmpeq(target);
-            } else {
-                code.if_acmpne(target);
+            match consumer {
+                ComparisonConsumer::Branch {
+                    target,
+                    jump_when_true,
+                } => {
+                    self.mark_comparison_decision(&[lhs, rhs], code);
+                    if (op == Eq) == jump_when_true {
+                        code.if_acmpeq(target);
+                    } else {
+                        code.if_acmpne(target);
+                    }
+                }
+                ComparisonConsumer::Discard => {
+                    if !code.is_dead() {
+                        code.pop();
+                        code.pop();
+                    }
+                }
             }
             return true;
         }
         if matches!(op, Eq | Ne)
             && recorded_structural
-            && self.emit_primitive_to_object_branch(op, lhs, rhs, target, jt, code)
+            && match consumer {
+                ComparisonConsumer::Branch {
+                    target,
+                    jump_when_true,
+                } => {
+                    self.emit_primitive_to_object_branch(op, lhs, rhs, target, jump_when_true, code)
+                }
+                ComparisonConsumer::Discard => {
+                    self.emit_primitive_to_object_discard(lhs, rhs, code)
+                }
+            }
         {
             return true;
         }
@@ -441,7 +618,7 @@ impl Emitter<'_> {
         if matches!(op, Eq | Ne) && !(lt.is_jvm_scalar() && self.value_ty(rhs).is_jvm_scalar()) {
             return false;
         }
-        self.emit_numeric_compare_branch(op, lhs, rhs, target, jt, code);
+        self.emit_numeric_compare(op, lhs, rhs, consumer, code);
         true
     }
 

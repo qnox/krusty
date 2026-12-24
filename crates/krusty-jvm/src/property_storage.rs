@@ -267,6 +267,7 @@ mod tests {
             source_order: 0,
             property_delegate: false,
             deferred: false,
+            phase: krusty::ir::IrStaticPhases::default(),
         });
         let declaration = ir.add_expr(IrExpr::SetStatic {
             index: 0,

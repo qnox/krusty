@@ -20,21 +20,29 @@ impl Body<'_> {
         check: IrTypeCheck,
     ) -> Result<(), Unsupported> {
         let null = NullOperand::of(op, check);
+        // A substituted generic result can carry a value of another type. Check this read the
+        // same way as a source cast, using the conversion the checked IR placed on the call.
+        let checked_read = op == IrTypeOp::ImplicitCoercion
+            && self.ir.declaration_result_coercions.contains(&id)
+            && self.carrier_of(arg)? == Some(REFERENCE);
+        let checked_cast = matches!(op, IrTypeOp::Cast | IrTypeOp::CastNonNull);
         match op {
-            IrTypeOp::Cast | IrTypeOp::CastNonNull if self.is_classifier_cast(type_operand) => {
+            _ if (checked_cast || checked_read) && self.is_classifier_cast(type_operand) => {
                 self.cast(arg, type_operand, null)
             }
             // `as Int` and `as Int?` on a reference check it against the primitive's box.
-            IrTypeOp::Cast | IrTypeOp::CastNonNull if self.is_primitive_cast(arg, type_operand) => {
-                self.checked_primitive_cast(arg, type_operand)
+            // A value whose type is already that box takes the null behavior
+            // [`NullOperand::of`] recorded for the unbox.
+            _ if (checked_cast || checked_read) && self.is_primitive_cast(arg, type_operand) => {
+                self.checked_primitive_cast(arg, type_operand, null)
             }
-            IrTypeOp::Cast | IrTypeOp::CastNonNull
-                if matches!(type_operand.non_null().kind(), TyKind::Fun(_)) =>
+            _ if (checked_cast || (checked_read && check.function_interface.is_some()))
+                && matches!(type_operand.non_null().kind(), TyKind::Fun(_)) =>
             {
                 self.function_cast(arg, null, check)
             }
             IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf | IrTypeOp::SafeCast => {
-                self.type_test(id, op, arg, type_operand)
+                self.type_test(op, arg, type_operand)
             }
             IrTypeOp::ImplicitCoercion | IrTypeOp::Cast | IrTypeOp::CastNonNull => {
                 self.coercion(id, op, arg, type_operand, null)
@@ -71,33 +79,63 @@ impl Body<'_> {
             Some(target)
                 if source.is_some_and(|source| {
                     source != target
-                        && !matches!((source, target), (ValType::Ref { .. }, ValType::Ref { .. }))
+                        && !matches!(target, ValType::Ref { .. })
                         && !(op == IrTypeOp::ImplicitCoercion
                             && (rank(source).is_none() || rank(target).is_none()))
                 }) =>
             {
-                if op != IrTypeOp::ImplicitCoercion {
-                    return Err(format!("a coercion to `{}`", describe(type_operand)));
+                // A source `as` never converts a number: the value is boxed and checked against
+                // the target's box, which throws the `ClassCastException` (`(this as Double)` on
+                // a `Long`).
+                if op == IrTypeOp::ImplicitCoercion {
+                    self.numeric_narrowing(arg, type_operand)
+                } else {
+                    self.checked_primitive_cast(arg, type_operand, null)
                 }
-                self.numeric_narrowing(arg, type_operand)
+            }
+            // A type parameter written with a scalar bound (`T : X where X : UInt`) is a box of
+            // that bound's class at run time, though the checked read names the bound's carrier
+            // (`Int` for `UInt`). The box is the bound's own, so it is read at the bound.
+            Some(target)
+                if op == IrTypeOp::ImplicitCoercion
+                    && self
+                        .scalar_bound_of(arg)?
+                        .is_some_and(|bound| carrier(bound).ok().flatten() == Some(target)) =>
+            {
+                let bound = self
+                    .scalar_bound_of(arg)?
+                    .expect("a scalar bound was just found");
+                self.value(arg, bound)
             }
             Some(target) => {
+                // The checked cast dispatch above handles class, function and nullable scalar
+                // checks. An erased reference target uses ordinary boxing when the operand is
+                // still a scalar, just like any other use of that carrier.
                 self.value(arg, type_operand)?;
                 if matches!(target, ValType::Ref { .. }) {
                     self.reject_null(target, null)?;
                 }
                 // An inline expansion keeps the declaration type parameter a coercion names while
                 // its checked result is the call's substitution; the value is read at that type
-                // from here on.
-                if op == IrTypeOp::ImplicitCoercion {
-                    if let Some(result) = self.type_of(id)? {
-                        if result != type_operand && carrier(result)? != Some(target) {
-                            self.coerce_emitted_value(type_operand, result)?;
-                        }
+                // from here on. A cast to a type parameter bounded by a primitive is tested and
+                // read at the bound, while its checked result is the type parameter, carried as
+                // every erased value is.
+                if let Some(result) = self.type_of(id)? {
+                    if result != type_operand && carrier(result)? != Some(target) {
+                        self.coerce_emitted_value(type_operand, result)?;
                     }
                 }
                 Ok(())
             }
         }
+    }
+
+    /// The scalar class a type-parameter-typed `arg` is bounded by, among the complete bounds its
+    /// declaration was written with (following a bound that is itself a type parameter).
+    fn scalar_bound_of(&self, arg: u32) -> Result<Option<Ty>, Unsupported> {
+        let Some(ty) = self.type_of(arg)? else {
+            return Ok(None);
+        };
+        Ok(crate::boxes::scalar_class_bound(self.ir, ty))
     }
 }

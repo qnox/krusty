@@ -15,10 +15,9 @@ fn suspend_lambda_layout_accepts_exact_prefix_receiver_identity() {
         dispatch_receiver: None,
         param_checks: vec![None],
     });
-    ir.fn_params.insert(
-        function,
-        krusty::ir::FnParamInfo::identities(vec![identity(owner, 0)]),
-    );
+    ir.facts_mut(function).params = Some(krusty::ir::FnParamInfo::identities(vec![identity(
+        owner, 0,
+    )]));
     ir.lambda_own_params_from.insert(function, 1);
     let site = Site {
         node: body,

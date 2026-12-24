@@ -38,6 +38,7 @@ pub(super) fn write_self_publication(
     visibility: Visibility,
     type_serializers: usize,
     owner_line: u32,
+    is_local_class: bool,
 ) -> IrGeneratedMemberPublication {
     IrGeneratedMemberPublication {
         metadata_scope: IrGeneratedFunctionMetadataScope::Additive,
@@ -50,7 +51,7 @@ pub(super) fn write_self_publication(
                     crate::ir::IrParameterIdentity::producer_value(format!("typeSerial{k}"))
                 }))
                 .collect(),
-            metadata: Some(IrGeneratedFunctionMetadata {
+            metadata: (!is_local_class).then(|| IrGeneratedFunctionMetadata {
                 source_name: WRITE_SELF_KOTLIN_NAME.to_string(),
                 visibility,
             }),
@@ -69,10 +70,17 @@ pub(super) fn publish_write_self(
 ) {
     ir.function_annotations
         .insert(function, super::annotations::write_self_annotations());
-    ir.publish_generated_members(
-        owner,
-        write_self_publication(function, visibility, type_serializers, owner_line),
+    let is_local_class = ir
+        .class_id_by_name(owner)
+        .is_some_and(|id| ir.classes[id as usize].is_local_class);
+    let publication = write_self_publication(
+        function,
+        visibility,
+        type_serializers,
+        owner_line,
+        is_local_class,
     );
+    ir.publish_generated_members(owner, publication);
 }
 
 /// The return-value status each generated `$serializer` member inherits from the runtime's
@@ -95,7 +103,7 @@ pub(super) fn record_inherited_statuses(
         ),
     ] {
         if status != ReturnValueStatus::Unspecified {
-            ir.fn_return_value_statuses.insert(function, status);
+            ir.facts_mut(function).return_value_status = Some(status);
         }
     }
 }
@@ -214,6 +222,7 @@ pub(super) fn descriptor_property(
     IrProperty {
         origin: crate::ir::IrPropertyOrigin::Declaration,
         name: "descriptor".to_string(),
+        declaration_span: None,
         diagnostic_span: None,
         getter_diagnostic_span: None,
         setter_diagnostic_span: None,
@@ -231,6 +240,7 @@ pub(super) fn descriptor_property(
         backing_field: Some(backing_field),
         is_var: false,
         is_open: false,
+        dispatched: false,
         modifiers: Default::default(),
         delegate_field: None,
         has_constant_initializer: false,
@@ -368,6 +378,7 @@ pub(super) fn install_inherited_type_parameter_serializers(
     owner: TypeName,
     function: u32,
 ) {
+    let default = super::runtime_bindings::SerializationRuntime::of(ir).type_parameters_serializers;
     let this = ir.add_expr(IrExpr::GetValue(0));
     let inherited = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::Super {
@@ -382,13 +393,16 @@ pub(super) fn install_inherited_type_parameter_serializers(
             interface: true,
             realization: crate::libraries::MemberRealization::Dispatch,
             descriptor: String::new(),
-            declaration: None,
+            declaration: Some(crate::ir::ResolvedFunctionOverrideTarget::External(
+                default.target,
+            )),
             defaults: Vec::new(),
             source_member: None,
         }),
         dispatch_receiver: Some(this),
         args: Vec::new(),
     });
+    ir.set_logical_type(inherited, default.ret);
     let returned = ir.add_expr(IrExpr::Return(Some(inherited)));
     let body = ir.add_expr(IrExpr::Block {
         stmts: vec![returned],
@@ -595,7 +609,7 @@ mod tests {
 
     #[test]
     fn write_self_publication_is_additive_internal_and_uses_canonical_names() {
-        let publication = write_self_publication(7, Visibility::Internal, 0, 23);
+        let publication = write_self_publication(7, Visibility::Internal, 0, 23, false);
         assert_eq!(
             publication.metadata_scope,
             IrGeneratedFunctionMetadataScope::Additive
@@ -635,6 +649,7 @@ mod tests {
         let function = members.type_parameter_serializers;
         assert!(ir.open_methods.contains(&function));
         assert!(ir.bridge_methods.contains(&function));
+        crate::plugins::serialization::runtime_bindings::record_for_test(&mut ir);
         super::install_inherited_type_parameter_serializers(&mut ir, owner, function);
         let body = ir.functions[function as usize]
             .body

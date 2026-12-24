@@ -72,3 +72,24 @@ fn safe_cast_primitive_operand() {
         "OK"
     );
 }
+
+#[test]
+fn safe_cast_tests_the_erased_reference_returned_by_a_dependency() {
+    let dependency = common::kotlinc_lib_out(&[(
+        "KeyMap.kt",
+        r#"
+interface Value
+class KeyMap(input: Map<String, Value>) : Value, Map<String, Value> by input
+"#,
+    )])
+    .expect("reference kotlinc is provisioned");
+    common::assert_classes_identical_to_kotlinc_against(
+        "ReadChild",
+        r#"
+fun read(map: KeyMap): KeyMap? = map["child"] as? KeyMap
+fun readTyped(map: KeyMap): Value? = map["child"]
+"#,
+        &["ReadChildKt"],
+        &[dependency],
+    );
+}

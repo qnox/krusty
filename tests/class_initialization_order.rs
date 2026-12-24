@@ -12,8 +12,9 @@
 //! * Kotlin/Wasm initializes a class on entry to its constructor, after the arguments. A supertype
 //!   with statics initializes before the class, with its companion object; a supertype with only a
 //!   companion object initializes when its own constructor runs.
-//! * Kotlin/Native initializes each class alone, on entry to its constructor: a superclass when the
-//!   subclass's constructor calls its constructor, a superinterface at its own first use.
+//! * Kotlin/Native 2.4 initializes each class alone, on entry to its constructor. Kotlin/Native
+//!   2.5 with `CompanionBlocks` initializes the hierarchy in JVM order after evaluating the
+//!   constructor arguments.
 //!
 //! `program.kt` records the trace of every first use, and each platform's test appends the trace
 //! its own kotlinc produces. Shared programs that pin the JVM order name the behavior keys they
@@ -30,8 +31,33 @@ pub const JVM: &str = "construct a subclass=BD; \
     construct a class with superinterfaces=IC; \
     read the abstract superinterface=Q";
 
+pub fn wasm_trace() -> &'static str {
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
+
+    ReleaseRecords::new(&[
+        (KotlinVersion::V2_4_21, WASM_2_4),
+        (KotlinVersion::V2_5_0, WASM_2_5),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has a Wasm initialization trace")
+}
+
+/// The trace kotlinc-wasm 2.5.0 produces, on wasm-js and wasm-wasi alike.
+const WASM_2_5: &str = "construct a subclass=BD; \
+    construct the subclass of a class with a companion object=WH; \
+    read the subclass of a class with a companion object=wh; \
+    read the subclass of a class with statics and a companion object=SPTU; \
+    then construct it=; \
+    read a class whose grandparent has statics=13; \
+    then construct it=; \
+    construct with an argument=2G; \
+    construct a subclass, both with companion objects=EY; \
+    construct with an argument and a companion object=4K; \
+    construct a class with superinterfaces=IC; \
+    read the abstract superinterface=Q";
+
 /// The trace kotlinc-wasm 2.4.21 produces, on wasm-js and wasm-wasi alike.
-pub const WASM: &str = "construct a subclass=BD; \
+const WASM_2_4: &str = "construct a subclass=BD; \
     construct the subclass of a class with a companion object=HW; \
     read the subclass of a class with a companion object=h; \
     read the subclass of a class with statics and a companion object=SPTU; then construct it=; \
@@ -42,7 +68,7 @@ pub const WASM: &str = "construct a subclass=BD; \
     read the abstract superinterface=Q";
 
 /// The trace kotlinc-native 2.4.21 produces.
-pub const NATIVE: &str = "construct a subclass=DB; \
+const NATIVE_2_4: &str = "construct a subclass=DB; \
     construct the subclass of a class with a companion object=HW; \
     read the subclass of a class with a companion object=h; \
     read the subclass of a class with statics and a companion object=TU; then construct it=SP; \
@@ -51,6 +77,31 @@ pub const NATIVE: &str = "construct a subclass=DB; \
     construct with an argument and a companion object=4K; \
     construct a class with superinterfaces=C; \
     read the abstract superinterface=Q";
+
+/// The trace kotlinc-native 2.5.0 produces with the fixture's companion blocks enabled.
+const NATIVE_2_5: &str = "construct a subclass=BD; \
+    construct the subclass of a class with a companion object=WH; \
+    read the subclass of a class with a companion object=wh; \
+    read the subclass of a class with statics and a companion object=SPTU; \
+    then construct it=; \
+    read a class whose grandparent has statics=13; \
+    then construct it=; \
+    construct with an argument=2G; \
+    construct a subclass, both with companion objects=EY; \
+    construct with an argument and a companion object=4K; \
+    construct a class with superinterfaces=IC; \
+    read the abstract superinterface=Q";
+
+pub fn native_trace() -> &'static str {
+    use krusty::kotlin_version::{environment_release, KotlinVersion, ReleaseRecords};
+
+    ReleaseRecords::new(&[
+        (KotlinVersion::V2_4_21, NATIVE_2_4),
+        (KotlinVersion::V2_5_0, NATIVE_2_5),
+    ])
+    .get(environment_release())
+    .expect("the selected Kotlin release has a Native initialization trace")
+}
 
 /// The program, answering `OK` when its trace is `expected`.
 pub fn program(expected: &str) -> String {

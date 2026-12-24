@@ -550,6 +550,7 @@ impl Checker<'_> {
                         .then(|| inputs.params.get(context_count).copied())
                         .flatten(),
                     value_types: inputs.params.get(value_start..).unwrap_or_default(),
+                    expected_function: None,
                 },
                 inputs.suspend,
                 label,
@@ -652,15 +653,7 @@ impl Checker<'_> {
         if !ty_mentions_param(expected.ret, &signature.formals) {
             return self.eager_results_fit_fixed(scope, results, expected.ret);
         }
-        let lambda_actual = |result: Ty| {
-            Ty::fun_with_shape(
-                expected.params.clone(),
-                result,
-                expected.context_count,
-                expected.has_receiver,
-                expected.suspend,
-            )
-        };
+        let lambda_actual = |result: Ty| expected.with_components(expected.params.clone(), result);
         let tail = match results.tail {
             LambdaTail::Expression(_, actual) => Some(actual),
             LambdaTail::Unit => Some(Ty::Unit),

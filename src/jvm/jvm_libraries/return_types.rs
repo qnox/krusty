@@ -14,8 +14,7 @@ pub(super) fn metadata_declared_nonnull_return(
         function
             .generic_sig
             .as_ref()
-            .map(|signature| signature.ret)
-            .filter(|ret| ret.is_ty_param())
+            .and_then(|signature| crate::libraries::declared_nonnull_return(signature.ret))
     })
 }
 
@@ -56,12 +55,9 @@ pub(super) fn java_collection_return_lower_bound(ty: Ty) -> Ty {
         TyKind::TyParam(name, bound) => {
             Ty::ty_param(name.as_str(), java_collection_return_lower_bound(bound))
         }
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature.params.clone(),
             java_collection_return_lower_bound(signature.ret),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         _ => ty,
     }

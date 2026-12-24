@@ -9,7 +9,7 @@ fn lower(source: &str, stem: &str) -> crate::ir::IrFile {
 mod stdlib {
     pub(super) fn lower(source: &str, stem: &str) -> crate::ir::IrFile {
         let platform: Box<dyn crate::libraries::SemanticPlatform> = Box::new(
-            crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+            crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
                 crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                     "// WITH_STDLIB",
                 )),
@@ -439,4 +439,56 @@ fn a_reified_parameter_used_only_by_a_supertype_specializes_the_class() {
     );
     assert!(ir.reified_anonymous_declarations.contains(&spec.source));
     assert!(!ir.reified_anonymous_declarations.contains(&call));
+}
+
+#[test]
+fn a_reified_anonymous_object_records_type_arguments_for_a_generic_member_extension_property() {
+    let source = "class Token\n\
+        interface Reader { fun readInt(): String }\n\
+        inline fun <reified T> holder(noinline onRead: (Any) -> String): Reader = object : Reader {\n\
+            val <U> U.tag: String\n\
+                get() = onRead(this as Any) + T::class.toString()\n\
+            override fun readInt(): String = 42.tag\n\
+        }\n\
+        fun box(): String = holder<Token> { it.toString() }.readInt()\n";
+    let ir = lower(source, "ReifiedAnonymousGenericMemberExtensionProperty");
+    assert_eq!(ir.validate_semantic_contracts(), Ok(()));
+    let call = constructed_class(&ir, function_named(&ir, "box"));
+    let has_generic_accessor_call = ir.classes[call as usize]
+        .methods
+        .iter()
+        .filter_map(|&method| ir.functions[method as usize].body)
+        .any(|body| {
+            let mut found = false;
+            let mut pending = vec![body];
+            let mut seen = crate::fx_hash::HashSet::default();
+            while let Some(expression) = pending.pop() {
+                if !seen.insert(expression) {
+                    continue;
+                }
+                if let IrExpr::MethodCall {
+                    class,
+                    index,
+                    type_arguments,
+                    ..
+                } = ir.expr(expression)
+                {
+                    if *class == call
+                        && type_arguments.len() == 1
+                        && ir.functions
+                            [ir.classes[*class as usize].methods[*index as usize] as usize]
+                            .name
+                            .contains("getTag")
+                    {
+                        found = true;
+                    }
+                }
+                crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+            }
+            found
+        });
+    assert!(
+        has_generic_accessor_call,
+        "retargeted accessor MethodCall on specialized copy must match the getter's generic arity"
+    );
 }

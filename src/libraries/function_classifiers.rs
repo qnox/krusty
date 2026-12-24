@@ -198,16 +198,22 @@ pub(crate) fn function_reference_type(function: Ty) -> Option<Ty> {
     }
     let mut arguments = signature.params.to_vec();
     arguments.push(signature.ret);
-    let classifier = FunctionClassifier {
-        kind: if signature.suspend {
+    let classifier =
+        reflective_function_classifier_identity(signature.params.len(), signature.suspend);
+    Some(Ty::obj_args_name(classifier, &arguments))
+}
+
+/// The builtin reflective function interface for the given arity and suspension family.
+pub fn reflective_function_classifier_identity(arity: usize, suspend: bool) -> TypeName {
+    FunctionClassifier {
+        kind: if suspend {
             FunctionClassKind::KSuspendFunction
         } else {
             FunctionClassKind::KFunction
         },
-        arity: signature.params.len(),
+        arity,
     }
-    .identity();
-    Some(Ty::obj_args_name(classifier, &arguments))
+    .identity()
 }
 
 fn type_parameters(arity: usize) -> (Vec<String>, Vec<Ty>, Vec<Vec<Ty>>, Vec<TypeVariance>) {
@@ -244,6 +250,7 @@ fn ensure_invoke(
     suspend: bool,
 ) {
     let role = Some(crate::types::SemanticCallRole::KotlinFunctionInvoke);
+    let suspend_declared_ret = suspend.then_some(result);
     let already_declared = shape
         .declared_callables
         .get("invoke")
@@ -266,6 +273,8 @@ fn ensure_invoke(
         callable.owner_is_interface = true;
         callable.suspend = suspend;
         callable.semantic_role = role;
+        callable.declared_params = Some(parameters.to_vec().into_boxed_slice());
+        callable.declared_ret = suspend_declared_ret;
         let mut declaration =
             FunctionInfo::plain(FnKind::Member, Some(Ty::obj_name(identity)), callable);
         declaration.call_sig = synthesized_invoke_call_sig(parameters.len());
@@ -289,6 +298,13 @@ fn ensure_invoke(
                 && candidate.callable.ret.canonical_semantic() == result
             {
                 candidate.callable.semantic_role = role;
+                candidate.callable.declared_params = candidate
+                    .callable
+                    .declared_params
+                    .take()
+                    .or_else(|| Some(parameters.to_vec().into_boxed_slice()));
+                candidate.callable.declared_ret =
+                    candidate.callable.declared_ret.or(suspend_declared_ret);
             }
         }
         *callables = Callables::from_parts(functions, properties);
@@ -308,15 +324,26 @@ fn ensure_invoke(
         member.set_is_operator(true);
         member.set_suspend(suspend);
         member.semantic_role = role;
+        // The selected declaration's own parameters (the class's type parameters) are the
+        // representation boundary of every argument, as at any dependency member.
+        member.declared_params = Some(parameters.to_vec().into_boxed_slice());
         // kotlinc synthesizes these classifiers inside the standard library's must-use scope, and
         // an override inherits the status of the declaration it overrides.
         member.return_value_status = Some(crate::types::ReturnValueStatus::MustUse);
         if suspend {
-            // A suspend member publishes its CPS continuation as its final physical parameter.
-            member
-                .physical_params
-                .push(Ty::obj("kotlin/coroutines/Continuation"));
+            // A suspend member publishes its CPS continuation as its final physical parameter;
+            // `FunctionN.invoke` takes it as an `Object`.
+            member.physical_params.push(Ty::obj("kotlin/Any"));
             member.physical_ret = Ty::obj("kotlin/Any");
+            member.physical_parameter_plan = Some(
+                crate::libraries::physical_parameter_plan::parameter_plan(
+                    member.params.len(),
+                    member.physical_params.len(),
+                    false,
+                    true,
+                )
+                .expect("a suspend invoke is its source parameters then the continuation"),
+            );
         }
         member.call_sig = synthesized_invoke_call_sig(parameters.len());
         shape.members.push(member);
@@ -324,6 +351,11 @@ fn ensure_invoke(
     for member in &mut shape.members {
         if member.name == "invoke" && member.params == parameters && member.ret == result {
             member.semantic_role = role;
+            if suspend {
+                // The applied result can have a different carrier. An overriding dependency
+                // still inherits the synthetic member's own generic declared result.
+                member.declared_ret = Some(result);
+            }
         }
     }
 }
@@ -489,6 +521,20 @@ mod tests {
     }
 
     #[test]
+    fn synthetic_suspend_invoke_preserves_the_declared_result_type() {
+        let function = classifier(type_name("kotlin/coroutines/SuspendFunction1")).unwrap();
+        let shape = synthetic(function);
+        let invoke = shape
+            .members
+            .iter()
+            .find(|member| member.name == "invoke")
+            .expect("suspend invoke member");
+        assert!(invoke.ret.is_ty_param());
+        assert_eq!(invoke.declared_ret, Some(invoke.ret));
+        assert_eq!(invoke.physical_ret, Ty::obj("kotlin/Any"));
+    }
+
+    #[test]
     fn normalization_attaches_the_role_to_an_existing_invoke_declaration() {
         let function = classifier(type_name("kotlin/Function1")).expect("Function1 identity");
         let mut seed = (*synthetic(function)).clone();
@@ -539,6 +585,32 @@ mod tests {
                 "kotlin/reflect/KProperty1",
                 &[Ty::String, Ty::Int]
             ))
+        );
+    }
+
+    #[test]
+    fn suspend_invoke_records_declared_ret_and_parameters() {
+        let function =
+            classifier(type_name("kotlin/coroutines/SuspendFunction1")).expect("SuspendFunction1");
+        let shape = synthetic(function);
+        let (_, arguments, _, _) = type_parameters(1);
+        let param = arguments[0];
+        let result = arguments[1];
+        let invoke_callable = &shape.declared_callables["invoke"].functions()[0].callable;
+        assert_eq!(invoke_callable.declared_ret, Some(result));
+        assert_eq!(
+            invoke_callable.declared_params.as_deref(),
+            Some([param].as_slice())
+        );
+        let invoke_member = shape
+            .members
+            .iter()
+            .find(|member| member.name == "invoke")
+            .expect("invoke member");
+        assert_eq!(invoke_member.declared_ret, Some(result));
+        assert_eq!(
+            invoke_member.declared_params.as_deref(),
+            Some([param].as_slice())
         );
     }
 }

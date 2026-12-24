@@ -70,6 +70,7 @@ else
   unset CORPUS_TARGETS
 fi
 . "$here/toolchains.sh"
+. "$here/sampling.sh"
 
 # One build of the Gradle root. The init scripts read every project of the build, so the
 # configuration cache and isolated projects are off. The Gradle exit status is left in `status`.
@@ -204,30 +205,11 @@ snapshot kotlinc --keep
 run_tests kotlinc
 kotlinc_tests=$test_status
 release kotlinc
-# With `$CORPUS_PERF` set (the `perf` command, allowed to sample every process), the krusty
-# build is sampled system-wide at a low rate, and the krusty processes' call stacks are folded into
-# <logs>/<name>.krusty.folded; with `$CORPUS_FLAMEGRAPH` (inferno's `inferno-flamegraph`) also drawn as
-# <logs>/<name>.krusty.svg. Sampling 99 times a second costs the build next to nothing. A previous
-# run's samples and graph are removed first, so a run that is not sampled, or samples nothing,
-# publishes none.
-rm -f "$logs/$name.krusty.folded" "$logs/$name.krusty.svg" "$logs/$name.perf.log"
-if [ -n "${CORPUS_PERF:-}" ]; then
-  $CORPUS_PERF record -a -g -F 99 -o "$work/$name.perf.data" >"$logs/$name.perf.log" 2>&1 &
-  perf_pid=$!
-fi
+# The krusty build is sampled when `$CORPUS_PERF` is set (see sampling.sh).
+sampling_start "$name" "$work" "$logs"
 KRUSTY_PLUGIN_REPOSITORY=$plugin_repository KRUSTY_PLUGIN_VERSION=$plugin_version \
   build krusty -I "$here/krusty.init.gradle" -Pkrusty.binary="$krusty"
-if [ -n "${CORPUS_PERF:-}" ]; then
-  kill -INT "$perf_pid"
-  wait "$perf_pid" || true
-  $CORPUS_PERF script -i "$work/$name.perf.data" --comms krusty -F comm,ip,sym,dso 2>>"$logs/$name.perf.log" |
-    python3 "$here/hotspots.py" fold >"$logs/$name.krusty.folded"
-  rm -f "$work/$name.perf.data"
-  if [ -n "${CORPUS_FLAMEGRAPH:-}" ] && [ -s "$logs/$name.krusty.folded" ]; then
-    "$CORPUS_FLAMEGRAPH" --title "$name: krusty" --width 1600 "$logs/$name.krusty.folded" \
-      >"$logs/$name.krusty.svg"
-  fi
-fi
+sampling_finish "$name" "$work" "$logs" krusty
 snapshot krusty --keep
 KRUSTY_PLUGIN_REPOSITORY=$plugin_repository KRUSTY_PLUGIN_VERSION=$plugin_version \
   run_tests krusty -I "$here/krusty.init.gradle" -Pkrusty.binary="$krusty"

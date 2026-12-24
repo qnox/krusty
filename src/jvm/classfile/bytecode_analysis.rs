@@ -9,6 +9,6 @@ mod frame_computer;
 mod frame_types;
 
 pub use control_graph::{ControlGraph, Handler};
-pub(crate) use frame_computer::ComputedFrames;
 pub use frame_computer::{entry_frame, ComputedFrame, Decline, FrameComputation, TypedHandler};
+pub(crate) use frame_computer::{entry_locals, ComputedFrames};
 pub use frame_types::{FrameTypes, PoolView, VerificationType};

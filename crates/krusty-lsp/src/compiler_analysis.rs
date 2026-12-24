@@ -17,7 +17,7 @@ use krusty::frontend;
 #[cfg(test)]
 use krusty::libraries::SemanticPlatform;
 use krusty::source::SourceInput;
-use krusty::types::{Ty, TyKind};
+use krusty::types::{Ty, TyKind, TypeName, Visibility};
 use std::collections::HashMap;
 
 pub(crate) use completion::{CompletionDetails, CompletionKind, CompletionSymbols};
@@ -39,6 +39,38 @@ pub use semantic::{HighlightOccurrence, HighlightSymbols, HoverOccurrence};
 pub(crate) use signature_help::{SignatureCandidate, SignatureHelpCall, SignatureHelpSymbols};
 
 const BOOLEAN_EXPRESSION_SIMPLIFICATION: &str = "Boolean expression can be simplified";
+
+/// Classifiers the header inventory publishes for a set of Kotlin sources.
+///
+/// This is the one read of a Kotlin header. A parse error publishes none of that file's
+/// classifiers. A top-level `Widget::class` is not a declaration of `Widget`.
+pub(crate) fn published_classifiers(
+    inputs: &[SourceInput<'_>],
+    features: &LangFeatures,
+) -> Vec<(TypeName, Visibility)> {
+    let mut diagnostics = DiagSink::new();
+    let module =
+        krusty::fir::stream_file_stub_inventory(inputs, features, &mut diagnostics, |_, _, _| {});
+    module.source_classifiers()
+}
+
+/// Classifiers the module's Kotlin sources declare, for a Java stub resolved beside them.
+///
+/// The names come from `published_classifiers`. A parse error drops the whole file: a language
+/// feature can decide whether a file that declares one of these classifiers parses at all.
+pub(crate) fn kotlin_classifiers_for_java_stubs(
+    kotlin_sources: &[&str],
+    features: &LangFeatures,
+) -> krusty::fx_hash::HashMap<krusty::types::TypeName, krusty::types::Visibility> {
+    let inputs = kotlin_sources
+        .iter()
+        .copied()
+        .map(SourceInput::kotlin)
+        .collect::<Vec<_>>();
+    published_classifiers(&inputs, features)
+        .into_iter()
+        .collect()
+}
 const UNUSED_EXTENSION_RECEIVER: &str = "Receiver parameter is never used";
 
 pub struct FileAnalysis {
@@ -233,6 +265,8 @@ fn diagnostic_key(diagnostic: &Diagnostic) -> DiagnosticKey {
             DiagnosticKind::ValReassignment => 3,
             DiagnosticKind::Actualization => 4,
             DiagnosticKind::PluginRefusal => 5,
+            DiagnosticKind::InternalInvariant => 6,
+            DiagnosticKind::Lowering => 7,
         },
     )
 }
@@ -254,6 +288,7 @@ fn with_ide_inspections(
                 kind: DiagnosticKind::Inspection,
                 msg: BOOLEAN_EXPRESSION_SIMPLIFICATION.to_string(),
                 file: diagnostic.file,
+                notes: Vec::new(),
             });
         }
         result.push(diagnostic);
@@ -328,6 +363,7 @@ fn add_unused_extension_receiver_inspection(
         kind: DiagnosticKind::Inspection,
         msg: UNUSED_EXTENSION_RECEIVER.to_string(),
         file: 0,
+        notes: Vec::new(),
     });
 }
 
@@ -359,6 +395,7 @@ fn add_unused_extension_property_inspection(
         kind: DiagnosticKind::Inspection,
         msg: UNUSED_EXTENSION_RECEIVER.to_string(),
         file: 0,
+        notes: Vec::new(),
     });
 }
 
@@ -458,7 +495,7 @@ impl krusty::symbol_source::SymbolSource for StandaloneKotlinSymbols {
         &self,
         namespace: krusty::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<krusty::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<krusty::libraries::ResolvedSymbols> {
         if namespace
             != krusty::symbol_source::SymbolNamespace::Package(krusty::types::type_name("kotlin"))
             || name != "Deprecated"
@@ -468,7 +505,8 @@ impl krusty::symbol_source::SymbolSource for StandaloneKotlinSymbols {
         let mut classifier = krusty::libraries::LibraryType::declaration_header();
         classifier.kind = krusty::libraries::TypeKind::Annotation;
         let identity = krusty::types::type_name("kotlin/Deprecated");
-        std::rc::Rc::new(krusty::libraries::ResolvedSymbols {
+        std::sync::Arc::new(krusty::libraries::ResolvedSymbols {
+            companion_extensions: krusty::libraries::Callables::None,
             classifier_name: Some(identity),
             classifier_declaration: Some(krusty::libraries::ClassifierDeclaration::Ordinary(
                 identity,
@@ -561,10 +599,13 @@ mod tests {
             .any(|(span, ty)| span.lo == call_start && ty == Ty::String));
 
         let kotlin = analyze_standalone_source_inputs(&[SourceInput::kotlin(source)]);
-        assert!(kotlin.files[0]
-            .diagnostics
-            .iter()
-            .any(|diagnostic| diagnostic.msg == "expected a top-level declaration"));
+        assert!(
+            kotlin.files[0]
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.msg
+                    == "Syntax error: Expecting a top level declaration.")
+        );
     }
 
     #[test]
@@ -603,13 +644,13 @@ mod tests {
                 (at(5, 5), mismatch),
                 (
                     at(2, 12),
-                    "too many arguments for 'fun hostAction(): Unit'."
+                    "Too many arguments for 'fun hostAction(): Unit'."
                 ),
                 (at(3, 23), mismatch),
                 (at(3, 1), "Unresolved reference 'hostNamed'."),
                 (
                     at(4, 13),
-                    "too many arguments for 'fun localAction(): Unit'."
+                    "Too many arguments for 'fun localAction(): Unit'."
                 ),
             ]
         );
@@ -953,7 +994,7 @@ mod tests {
         let diagnostic = analysis.files[0]
             .diagnostics
             .iter()
-            .find(|diagnostic| diagnostic.msg == "no parameter with name 'unknown' found.")
+            .find(|diagnostic| diagnostic.msg == "No parameter with name 'unknown' found.")
             .expect("unknown named-argument diagnostic");
         assert_eq!(
             &source[diagnostic.span.lo as usize..diagnostic.span.hi as usize],
@@ -969,7 +1010,7 @@ mod tests {
         let diagnostic = analysis.files[0]
             .diagnostics
             .iter()
-            .find(|diagnostic| diagnostic.msg == "argument already passed for this parameter.")
+            .find(|diagnostic| diagnostic.msg == "Argument already passed for this parameter.")
             .expect("duplicate named-argument diagnostic");
         let duplicate = source.rfind("a = 2").expect("duplicate named argument") as u32;
         assert_eq!(
@@ -1020,10 +1061,10 @@ mod tests {
         let analysis = analyze_standalone_source_set(&[source]);
         let diagnostics = &analysis.files[0].diagnostics;
         assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-        assert_eq!(
-            diagnostics[0].msg,
-            "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
-        );
+        let expected =
+            krusty::diagnostic_wording::unsafe_call(Session::default().reference(), "String?");
+        assert_eq!(diagnostics[0].name, Some(expected.name));
+        assert_eq!(diagnostics[0].msg, expected.message);
         assert_eq!(
             &source[diagnostics[0].span.lo as usize..diagnostics[0].span.hi as usize],
             "."
@@ -1044,8 +1085,17 @@ mod tests {
             assert_eq!(pair[0].span, pair[1].span);
             assert_eq!(pair[1].severity, Severity::Error);
         }
-        assert!(diagnostics[1].msg.starts_with("operator '=='"));
-        assert!(diagnostics[3].msg.starts_with("operator '!='"));
+        for (error, operator) in [(&diagnostics[1], "=="), (&diagnostics[3], "!=")] {
+            assert_eq!(error.kind, DiagnosticKind::IncompatibleEquality);
+            assert_eq!(
+                error.name,
+                Some(krusty::diag::names::EQUALITY_NOT_APPLICABLE)
+            );
+            assert_eq!(
+                error.msg,
+                format!("Operator '{operator}' cannot be applied to 'Int' and 'String'."),
+            );
+        }
     }
 
     #[test]
@@ -1062,7 +1112,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1122,7 +1172,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1176,7 +1226,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1223,7 +1273,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1273,7 +1323,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1336,7 +1386,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1403,7 +1453,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1461,7 +1511,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1517,7 +1567,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1586,7 +1636,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1640,7 +1690,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1699,7 +1749,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1780,7 +1830,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1833,7 +1883,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));
@@ -1881,7 +1931,7 @@ mod tests {
         let Some(jdk_modules) = krusty::toolchain::jdk_modules() else {
             return;
         };
-        let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
             stdlib,
             jdk_modules,
         ]));

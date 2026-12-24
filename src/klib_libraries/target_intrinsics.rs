@@ -19,17 +19,30 @@ use crate::metadata::semantic::{
 };
 use crate::types::{type_name, Ty, TypeName};
 
-use super::declaration_signatures::SignedFunction;
+pub(super) use package_facts::LoadedIntrinsics;
+
+use super::declaration_signatures::LoadedFunction;
 
 mod atomic_array_elements;
 mod char_array_text;
 mod ir_annotation_arguments;
+mod native_memory_access;
+pub(crate) use native_memory_access::is_native_memory_access_ir;
+mod package_facts;
+mod runtime_bindings;
+pub(crate) use runtime_bindings::{
+    is_runtime_entry_ir, runtime_entry_symbol, runtime_export_symbol,
+};
+mod unchecked_array_elements;
 mod wasm_imports;
+mod wasm_operations;
 
-use ir_annotation_arguments::ir_string_annotation;
+pub(crate) use ir_annotation_arguments::{ir_string_annotation, names_annotation};
 pub(crate) use wasm_imports::wasm_import;
+use wasm_operations::authenticate_ir;
+pub(super) use wasm_operations::is_wasm_operation;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(super) enum TargetIntrinsicPlatform {
     Native,
     Wasm,
@@ -82,8 +95,13 @@ impl KlibIntrinsicCallable {
 }
 
 /// Authenticated intrinsic declarations keyed only by exact KLIB module plus serialized identity.
+///
+/// The serialized IR authenticates some of them when the libraries open. The metadata of a package
+/// authenticates the others, and is consulted only when an identity of that package is asked for.
 #[derive(Clone, Debug, Default)]
 pub struct KlibIntrinsicFacts {
+    /// Authenticated from the metadata of the package each identity names.
+    loaded: Option<package_facts::LoadedIntrinsicsHandle>,
     callables: HashMap<KlibDependencyCallable, KlibIntrinsicCallable>,
     /// Native's atomic accesses through a property reference to a backing field. The reference is
     /// not a value, so these never become ordinary calls: body lowering realizes the field access.
@@ -91,6 +109,8 @@ pub struct KlibIntrinsicFacts {
     /// Native's atomic accesses to one element of an array, which body lowering realizes as that
     /// element access.
     atomic_array_elements: HashMap<KlibDependencyCallable, AtomicOperation>,
+    /// The public identity each file-private intrinsic's metadata declaration is published under.
+    file_private: HashMap<KlibDependencyCallable, KlibDependencyCallable>,
 }
 
 impl KlibIntrinsicFacts {
@@ -100,8 +120,8 @@ impl KlibIntrinsicFacts {
         EMPTY.get_or_init(Self::default)
     }
 
-    pub(super) fn insert(&mut self, signed: &SignedFunction) {
-        let (Some(module), Some(shape)) = (&signed.module, &signed.target_intrinsic) else {
+    pub(super) fn insert(&mut self, loaded: &LoadedFunction) {
+        let (Some(module), Some(shape)) = (&loaded.module, &loaded.target_intrinsic) else {
             return;
         };
         // `GCUnsafeCall` predicates are exact Native realizations, not operations shared by KLIB
@@ -120,7 +140,7 @@ impl KlibIntrinsicFacts {
         }
         let identity = KlibDependencyCallable {
             module: module.clone(),
-            declaration: KlibDeclarationSignature::Public(signed.signature.clone()),
+            declaration: KlibDeclarationSignature::Public(loaded.signature.clone()),
         };
         self.callables.insert(
             identity.clone(),
@@ -138,14 +158,20 @@ impl KlibIntrinsicFacts {
     /// Authenticate compiler-owned operations from the exact target-stdlib IR declaration. An
     /// `internal` declaration can carry a linkable public signature. A private declaration's
     /// file-local identity cannot prove the package that owns the operation, so it is never
-    /// authenticated or published into body lowering here.
+    /// authenticated here; a private top-level function is authenticated under its file-local
+    /// identity by `insert_file_private_ir`.
     pub(super) fn insert_ir(
         &mut self,
         module: &str,
         platform: Option<TargetIntrinsicPlatform>,
+        trees: &crate::metadata::klib_ir::KlibIrModuleTrees,
         arena: &KlibIrArena,
         function: &KlibIrFunction,
     ) {
+        if let KlibIrSignature::FileLocal { file, slot } = &function.base.symbol.signature {
+            self.insert_file_private_ir(module, platform, trees, arena, function, (*file, *slot));
+            return;
+        }
         for (authenticate, accesses) in [
             (
                 authenticate_atomic_field as fn(_, _, _) -> _,
@@ -194,7 +220,9 @@ impl KlibIntrinsicFacts {
     }
 
     pub(crate) fn get(&self, identity: &KlibDependencyCallable) -> Option<&KlibIntrinsicCallable> {
-        self.callables.get(identity)
+        self.callables
+            .get(identity)
+            .or_else(|| self.published_callable(identity))
     }
 
     #[cfg(test)]
@@ -224,6 +252,10 @@ impl KlibIntrinsicFacts {
         self.atomic_array_elements.get(identity).copied()
     }
 
+    pub(crate) fn has_atomic_fields(&self) -> bool {
+        !self.atomic_fields.is_empty()
+    }
+
     /// The atomic field access `identity` declares, when it is an authenticated Native one.
     pub(crate) fn atomic_field(
         &self,
@@ -232,12 +264,19 @@ impl KlibIntrinsicFacts {
         self.atomic_fields.get(identity).copied()
     }
 
-    pub fn len(&self) -> usize {
-        self.callables.len()
+    #[cfg(test)]
+    pub(crate) fn all_callables(&self) -> impl Iterator<Item = &KlibIntrinsicCallable> {
+        self.every_callable().into_iter()
     }
 
+    /// How many declarations are authenticated. Loads every package.
+    pub fn len(&self) -> usize {
+        self.every_callable().len()
+    }
+
+    /// Whether none is authenticated. Loads every package.
     pub fn is_empty(&self) -> bool {
-        self.callables.is_empty()
+        self.every_callable().is_empty()
     }
 }
 
@@ -370,51 +409,24 @@ fn ir_unit(arena: &KlibIrArena, id: crate::metadata::klib_ir::tree::KlibIrTypeId
         && signature.declaration().segments() == ["Unit"]
 }
 
-fn authenticate_ir(
-    platform: Option<TargetIntrinsicPlatform>,
-    arena: &KlibIrArena,
-    function: &KlibIrFunction,
-) -> Option<KlibIntrinsicShape> {
-    // The Wasm stdlib spells these declarations as ordinary bodyful functions whose body returns
-    // `implementedAsIntrinsic`; the compiler contract is the trusted WasmOp annotation plus the
-    // complete semantic shape below, not the absence of serialized IR.
-    let KlibIrSignature::Public(signature) = &function.base.symbol.signature else {
-        // A file-local signature carries no package identity, so it cannot authenticate a
-        // compiler operation whose declaring package is part of the contract.
-        return None;
-    };
-    if platform != Some(TargetIntrinsicPlatform::Wasm)
-        || !WASM_OPERATION_PACKAGES
-            .iter()
-            .any(|package| signature.package().segments().iter().eq(package.iter()))
-        || signature.declaration().segments().len() != 1
-        || signature.member_id().is_none()
-        || function.base.symbol.kind != KlibIrSymbolKind::Function
-        || function.constructor
-        || !function.type_parameters.is_empty()
-        || function.dispatch_receiver.is_some()
-        || !function.context_parameters.is_empty()
-    {
-        return None;
-    }
-    let operation = ir_string_annotation(
-        arena,
-        &function.base.annotations,
-        &["kotlin", "wasm", "internal"],
-        &["WasmOp", "<init>"],
-    )?;
-    let operands = function
-        .extension_receiver
-        .iter()
-        .chain(&function.regular_parameters)
-        .map(|parameter| ir_semantic_type(arena, parameter.ty))
-        .collect::<Option<Vec<_>>>()?;
-    wasm_shape(
-        operation,
-        function.extension_receiver.is_some(),
-        operands,
-        ir_semantic_type(arena, function.return_type)?,
-    )
+/// Whether `constructor` is an annotation constructor that an intrinsic authentication
+/// ([`authenticate_atomic_field`], [`atomic_array_elements::authenticate`], [`authenticate_ir`])
+/// reads: each of them recognizes its declarations by one of these annotations, so a function
+/// carrying none is no intrinsic and needs no look at its IR. A new authentication that reads
+/// another annotation lists it here.
+pub(crate) fn is_intrinsic_annotation(constructor: &KlibIrSignature) -> bool {
+    [
+        (
+            &["kotlin", "wasm", "internal"][..],
+            &["WasmOp", "<init>"][..],
+        ),
+        (
+            &["kotlin", "native", "internal"],
+            &["TypedIntrinsic", "<init>"],
+        ),
+    ]
+    .into_iter()
+    .any(|(package, declaration)| names_annotation(constructor, package, declaration))
 }
 
 /// The packages whose `WasmOp` declarations the Wasm stdlib realizes as one instruction: the
@@ -613,41 +625,6 @@ fn wasm_scalar_instruction(operation: &str) -> Option<(ScalarInstruction, Scalar
     })
 }
 
-/// Whether the serialized function `function` is bound to a Kotlin/Native runtime entry by its
-/// `@GCUnsafeCall("callee")`. It fills the same [`super::direct_c_calls::RuntimeEntryShape`] the
-/// metadata view does, so both views share one definition of the binding.
-pub(crate) fn is_runtime_entry_ir(
-    arena: &KlibIrArena,
-    function: &crate::metadata::klib_ir::tree::KlibIrFunction,
-) -> bool {
-    use crate::metadata::function_flags::{IS_EXPECT, IS_EXTERNAL, IS_INLINE, IS_SUSPEND};
-    let flags = function.base.flags;
-    let parameters = &function.regular_parameters;
-    super::direct_c_calls::RuntimeEntryShape {
-        external: flags & IS_EXTERNAL != 0,
-        suspend: flags & IS_SUSPEND != 0,
-        inline: flags & IS_INLINE != 0,
-        expect: flags & IS_EXPECT != 0,
-        vararg: parameters
-            .iter()
-            .any(|parameter| parameter.vararg_element_type.is_some()),
-        context_parameters: !function.context_parameters.is_empty(),
-        type_parameters: !function.type_parameters.is_empty(),
-        defaulted_parameters: parameters
-            .iter()
-            .any(|parameter| parameter.default_value.is_some()),
-        callee: ir_string_annotation(
-            arena,
-            &function.base.annotations,
-            &["kotlin", "native", "internal"],
-            &["GCUnsafeCall", "<init>"],
-        ),
-    }
-    .callee()
-    .is_some()
-        && function.body.is_none()
-}
-
 fn ir_semantic_type(
     arena: &KlibIrArena,
     id: crate::metadata::klib_ir::tree::KlibIrTypeId,
@@ -790,6 +767,7 @@ fn native_continuation(
                             receiver: false,
                             context_count: 0,
                             suspend: false,
+                            ..
                         },
                     } if internal == "kotlin/coroutines/Continuation"
                         && matches!(args.as_slice(), [argument] if names_formal(argument))
@@ -838,6 +816,7 @@ fn is_nullable_any(ty: &KotlinType) -> bool {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..
             },
         } if internal == "kotlin/Any" && args.is_empty()
     )
@@ -916,6 +895,7 @@ fn wasm_intercepted_continuation(
                     receiver: false,
                     context_count: 0,
                     suspend: false,
+                    ..
                 },
             } if internal == "kotlin/coroutines/Continuation"
                 && matches!(
@@ -1338,6 +1318,9 @@ fn native(
                     KotlinType::class("kotlin/DoubleArray"),
                 )
             }
+            entry if unchecked_array_elements::is_entry(entry) => {
+                return unchecked_array_elements::authenticate(entry, placement, declaration)
+            }
             "Kotlin_Int_toStringRadix" => return radix_to_string(placement, declaration, Ty::Int),
             "Kotlin_Long_toStringRadix" => {
                 return radix_to_string(placement, declaration, Ty::Long)
@@ -1608,6 +1591,7 @@ fn exact_type(ty: &KotlinType, classifier: &str) -> bool {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..
             },
         } if internal == classifier && args.is_empty()
     )
@@ -1669,6 +1653,7 @@ mod tests {
             annotation_applications: vec![annotation],
             return_value_status: Default::default(),
             contract: None,
+            equality_bound: None,
         }
     }
 
@@ -2645,6 +2630,7 @@ mod tests {
             name: "T".to_owned(),
             id: element,
             nullable: false,
+            type_annotations: Box::default(),
         };
         let generic = |name: &str, annotation: AnnotationApplication| {
             let mut copy = declaration(
@@ -2705,6 +2691,7 @@ mod tests {
             name: "T".to_owned(),
             id: element,
             nullable: true,
+            type_annotations: Box::default(),
         };
         assert!(authenticate(wasm, internal, &nullable).is_none());
         let mut bounded = generic("wasm_array_copy", excluded.clone());
@@ -2736,12 +2723,14 @@ mod tests {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..KotlinFunctionTypeShape::default()
             },
         };
         let formal = KotlinType::Param {
             name: "T".to_owned(),
             id: result,
             nullable: false,
+            type_annotations: Box::default(),
         };
         let generic = |name: &str, annotation: AnnotationApplication| {
             let mut intercepted = declaration(name, &["kotlin/Int"], "kotlin/Int", annotation);
@@ -2796,6 +2785,7 @@ mod tests {
                 receiver: false,
                 context_count: 0,
                 suspend: false,
+                ..KotlinFunctionTypeShape::default()
             },
         };
         assert!(authenticate(wasm, internal, &nullable).is_none());

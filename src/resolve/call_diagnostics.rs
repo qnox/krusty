@@ -3,16 +3,28 @@
 use super::*;
 
 mod argument_completion;
+mod argument_mapping_rejections;
+mod only_input_types;
 mod rejection_plan;
 mod top_level_rejections;
 
-pub(super) use top_level_rejections::{
-    report_competing_missing_context, report_inapplicable_callable_candidates,
-};
+pub(super) use top_level_rejections::report_competing_missing_context;
 
 use rejection_plan::{
     MappedRejectionCandidate, MappedRejectionPlan, RejectedArgumentInput, RejectedArgumentSite,
 };
+
+/// A receiver-less call whose every candidate rejected the source arguments.
+pub(super) struct InapplicableTopLevelCall<'a> {
+    pub(super) scope: &'a CheckerScope<'a>,
+    pub(super) call: ExprId,
+    pub(super) name: &'a str,
+    pub(super) args: &'a [ExprId],
+    pub(super) argument_names: Option<&'a [Option<String>]>,
+    pub(super) trailing_lambda: bool,
+    pub(super) mapping_error_reported: bool,
+    pub(super) explicit_type_args: Vec<Ty>,
+}
 
 /// The generic declaration and the formal whose contextual result constraints disagree.
 pub(super) struct ContextualFormal<'a> {
@@ -145,7 +157,7 @@ impl Checker<'_> {
                     "Condition type mismatch: inferred type is '{actual}' but '{expected}' was expected."
                 ),
             ),
-            "interface delegation" => (
+            "interface delegation" | "loop variable" => (
                 names::TYPE_MISMATCH,
                 format!("Type mismatch: inferred type is '{actual}', but '{expected}' was expected."),
             ),
@@ -190,7 +202,8 @@ impl Checker<'_> {
         if expected.mentions_pending() || actual.mentions_pending() {
             return None;
         }
-        let context = [expected, actual];
+        // The written value comes first in the message, so its captures are numbered first.
+        let context = [actual, expected];
         let actual_name = match actual.kind() {
             TyKind::Null => "Nothing?".to_string(),
             _ => self.diagnostic_type_name(actual, &context),
@@ -359,6 +372,15 @@ impl Checker<'_> {
             self.diags.sort_source_order_from(checkpoint);
             return Some(Ty::Error);
         }
+        if let Some(result) = self.report_only_input_types_violation(
+            call,
+            candidate,
+            (Some(constraints.receiver), constraints.type_args),
+            (arg_tys, parameters),
+        ) {
+            self.diags.sort_source_order_from(checkpoint);
+            return Some(result);
+        }
         if candidate.constructor_alias.is_some() {
             if let Some(result) = self.report_extension_receiver_type_mismatch(
                 call,
@@ -469,8 +491,19 @@ impl Checker<'_> {
             if let Some(projection) =
                 projection.filter(|_| !self.receiver_is_assignable(actual, input))
             {
-                let receiver =
-                    self.diagnostic_type_name(constraints.receiver, &[constraints.receiver]);
+                // The null literal is checked against the parameter's own type before the
+                // projection that prohibits the member is considered.
+                if matches!(actual.kind(), TyKind::Null) {
+                    self.report_assignability_error(
+                        expected,
+                        actual,
+                        self.span(args[source]),
+                        "argument",
+                    );
+                    continue;
+                }
+                let written_receiver = constraints.receiver.approximate_captures();
+                let receiver = self.diagnostic_type_name(written_receiver, &[written_receiver]);
                 let display = self.source_callable_display(candidate).unwrap_or_else(|| {
                     candidate.source_inputs.as_deref().map_or_else(
                         || Self::callable_candidate_display(name, candidate),
@@ -969,6 +1002,13 @@ impl Checker<'_> {
         (receiver, name): (ExprId, &str),
         constraints: CallConstraints<'_>,
     ) {
+        if self.report_declined_property_receiver(receiver, |checker, target| {
+            checker
+                .select_instance_member(target, name, call_args.arg_tys)
+                .is_some()
+        }) {
+            return;
+        }
         let extensions = self.resolver().receiver_mismatched_extensions(name);
         if !extensions.is_empty() {
             let message: crate::diag::Finding = match self.unique_most_specific_rejected(
@@ -976,12 +1016,14 @@ impl Checker<'_> {
                 call_args.args,
                 &extensions,
             ) {
-                Some(candidate) => crate::diagnostic_wording::unresolved_reference_wrong_receiver(
-                    &self.receiver_mismatch_candidate_display(name, &candidate),
-                )
-                .into(),
+                Some(candidate) => self
+                    .wrong_receiver_diagnostic(
+                        &self.receiver_mismatch_candidate_display(name, &candidate),
+                        constraints.receiver,
+                    )
+                    .into(),
                 None => self
-                    .receiver_mismatch_candidates_message(name, &extensions)
+                    .receiver_mismatch_candidates_message(name, &extensions, constraints.receiver)
                     .into(),
             };
             self.diags
@@ -1046,13 +1088,13 @@ impl Checker<'_> {
         &self,
         name: &str,
         candidates: &[crate::libraries::FunctionInfo],
+        receiver: Ty,
     ) -> String {
         let mut message = String::from("none of the following candidates is applicable:");
         for candidate in candidates {
             let display = self.receiver_mismatch_candidate_display(name, candidate);
-            message.push_str(&format!(
-                "\n\n{display}:\n  Candidate '{display}' is inapplicable because of a receiver type mismatch."
-            ));
+            let reason = self.wrong_receiver_diagnostic(&display, receiver);
+            message.push_str(&format!("\n\n{display}:\n  {}", reason.message));
         }
         message
     }
@@ -1208,6 +1250,7 @@ impl Checker<'_> {
         let receiver_type_mismatch = candidate.is_extension()
             && declared_receiver.is_some_and(|declared| {
                 !self.receiver_is_assignable(constraints.receiver, declared)
+                    && !self.numeric_class_receiver_converts(constraints.receiver, declared)
             });
         let receiver_bound_mismatch = matches!(phase, ReceiverAdmissionPhase::AfterArguments)
             && candidate.is_extension()
@@ -1267,7 +1310,7 @@ impl Checker<'_> {
         let display = self.receiver_mismatch_candidate_display(name, candidate);
         self.diags.report_error(
             self.call_callee_name_span(call),
-            crate::diagnostic_wording::unresolved_reference_wrong_receiver(&display),
+            self.wrong_receiver_diagnostic(&display, constraints.receiver),
         );
 
         // Although the candidate is inapplicable, kotlinc retains its inferred result for the

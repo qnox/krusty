@@ -1,7 +1,7 @@
 //! A bare member of a nullable implicit receiver is kotlinc's UNSAFE_CALL, not an unresolved name.
 
 use super::common;
-use super::diagnostics_parity_support::{errors, ObservedError};
+use super::diagnostics_parity_support::{errors, expected_unsafe_call, ObservedError};
 
 #[test]
 fn bare_property_of_a_nullable_extension_receiver_is_an_unsafe_call() {
@@ -13,9 +13,7 @@ fn bare_property_of_a_nullable_extension_receiver_is_an_unsafe_call() {
         file: "UnsafeBare.kt".to_string(),
         line: 2,
         column: 26,
-        message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable \
-                  receiver of type 'A?'."
-            .to_string(),
+        message: expected_unsafe_call("A?"),
     }];
     assert_eq!(errors(&result.krusty_stderr), expected);
     assert_eq!(errors(&result.reference_stderr), expected);
@@ -31,9 +29,7 @@ fn bare_property_of_a_nullable_lambda_receiver_is_an_unsafe_call() {
         file: "UnsafeLambda.kt".to_string(),
         line: 2,
         column: 36,
-        message: "only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable \
-                  receiver of type 'A?'."
-            .to_string(),
+        message: expected_unsafe_call("A?"),
     }];
     assert_eq!(errors(&result.krusty_stderr), expected);
     assert_eq!(errors(&result.reference_stderr), expected);

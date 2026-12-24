@@ -358,7 +358,8 @@ fn inherited_lateinit_initialization_test_uses_the_current_subclass_receiver() {
 #[test]
 fn companion_extension_function_reference_is_static_and_receiverless() {
     let (body, index) = checked_function_body(
-        "class C\n\
+        "// LANGUAGE: +CompanionBlocksAndExtensions\n\
+         class C\n\
          companion fun C.answer(): String = \"OK\"\n\
          fun reference(): () -> String = C::answer\n",
         "reference",
@@ -430,7 +431,8 @@ fn contextual_companion_reference_skips_inapplicable_instance_member() {
 #[test]
 fn companion_extension_property_reference_is_static_and_receiverless() {
     let (body, index) = checked_function_body_with_platform(
-        "class C\n\
+        "// LANGUAGE: +CompanionBlocksAndExtensions\n\
+         class C\n\
          companion val C.answer: String = \"OK\"\n\
          fun reference(): () -> String = C::answer\n",
         "reference",
@@ -1425,6 +1427,7 @@ fn adapted_vararg_reference_keeps_collected_value_ordinals() {
             values: vec![0, 1].into_boxed_slice(),
             whole_array: false,
             mapped_whole: false,
+            default_at_or_before: false,
             array_type: string_vararg(),
         }]
     );
@@ -1465,6 +1468,7 @@ fn imported_object_reference_keeps_selected_singleton_classifier_and_vararg_plan
             values: vec![0].into_boxed_slice(),
             whole_array: false,
             mapped_whole: false,
+            default_at_or_before: false,
             array_type: string_vararg(),
         }]
     );
@@ -1580,6 +1584,7 @@ fn adapted_unbound_member_reference_keeps_receiver_outside_the_target_argument_p
                 values: Box::new([]),
                 whole_array: false,
                 mapped_whole: false,
+                default_at_or_before: false,
                 array_type: string_vararg(),
             },
         ]
@@ -1749,11 +1754,14 @@ fn generic_reference_result_infers_through_expected_supertype() {
     else {
         panic!("the generic function must become checked callable-reference FIR")
     };
+    // The expected `Map<String, String>` infers `K` and `V`, but the reference keeps its declared
+    // `MutableMap` result, as kotlinc's `MutableList` result under an expected `List` shows in the
+    // carrier's `Function1<Integer, List<Integer>>` header (javaStaticReferenceFixedByResult.kt).
     assert_eq!(
         function_type.get(),
         Ty::fun(
             Vec::new(),
-            Ty::obj_args("kotlin/collections/Map", &[Ty::String, Ty::String]),
+            Ty::obj_args("kotlin/collections/MutableMap", &[Ty::String, Ty::String]),
         )
     );
 }
@@ -1968,4 +1976,16 @@ fn root_package_library_reference_retains_its_selected_external_identity() {
 /// The checked type of a `vararg xs: String` parameter.
 fn string_vararg() -> ResolvedTy {
     ResolvedTy::new(Ty::array(Ty::String)).expect("a publishable array type")
+}
+
+#[test]
+fn contravariant_callable_reference_input_does_not_widen_lower_bound_to_supertype() {
+    let (body, _) = checked_function_body_with_platform(
+        "fun <T> id(value: T, f: (T) -> Boolean): T = value\n\
+         fun box(): String = id(\"b\", CharSequence::isNotEmpty)\n",
+        "box",
+        jvm_stdlib_semantics(),
+    );
+    let root = root_expression(&body);
+    assert_eq!(body.expr(root).expect("id call").ty.get(), Ty::String);
 }

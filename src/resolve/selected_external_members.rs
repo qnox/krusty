@@ -110,6 +110,16 @@ impl<K: std::hash::Hash + Eq, V: SelectsExternalMembers> SelectionTable<K, V> {
         self.entries.values_mut()
     }
 
+    /// Refine each committed selection or publish a replacement with a different declaration.
+    pub(super) fn replace_selections(&mut self, mut replacement: impl FnMut(&mut V) -> Option<V>) {
+        for entry in self.entries.values_mut() {
+            if let Some(new_selection) = replacement(entry) {
+                self.ledger.record(&new_selection);
+                *entry = new_selection;
+            }
+        }
+    }
+
     pub(super) fn into_entries(self) -> HashMap<K, V> {
         self.entries
     }
@@ -391,7 +401,14 @@ impl SelectsExternalMembers for ExprLowering {
                 property.selected_external_members(record);
                 kind.selected_external_members(record);
             }
-            Self::PluginExpression(plan) => plan.synthesized.selected_external_members(record),
+            Self::PluginExpression(plan) => match plan.as_ref() {
+                crate::plugins::PluginExpressionPlan::Operation(plan) => {
+                    plan.synthesized.selected_external_members(record)
+                }
+                crate::plugins::PluginExpressionPlan::Synthesized(operand) => {
+                    operand.selected_external_members(record)
+                }
+            },
             Self::ConstructorCaptures(_)
             | Self::BuiltinUnaryCall { .. }
             | Self::RuntimeTypeTest { .. }
@@ -400,7 +417,7 @@ impl SelectsExternalMembers for ExprLowering {
             | Self::ClassStorageRead(_)
             | Self::EnumEntryStorageRead { .. }
             | Self::EnumEntryPropertyRead { .. }
-            | Self::BackingFieldRead
+            | Self::BackingFieldRead { .. }
             | Self::LateinitInitialized { .. }
             | Self::LocalFunction { .. }
             | Self::AdaptedLocalFunctionRef { .. }
@@ -489,6 +506,9 @@ impl SelectsExternalMembers for IteratorProtocolTarget {
         self.iterator.selected_external_members(record);
         self.has_next.selected_external_members(record);
         self.next.selected_external_members(record);
+        if let Some(receiver_next) = &self.receiver_next {
+            receiver_next.selected_external_members(record);
+        }
     }
 }
 

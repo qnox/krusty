@@ -16,6 +16,7 @@ use crate::jvm::mapped_builtin_declarations::{
     collection_bridge_policy_for_declaration, MappedBuiltinMemberKind,
 };
 use crate::jvm::JavaNullability;
+use crate::libraries::{GenericSig, LibraryMember};
 use crate::types::{ty_subst, Ty, TypeName};
 
 /// One Java method's classfile identity, with the declared nullability of its parameters.
@@ -25,18 +26,81 @@ pub(super) struct JavaMethod<'a> {
     pub(super) parameter_nullability: &'a [Option<JavaNullability>],
 }
 
+/// A Java method read as the override of a type-safe builtin declaration.
+pub(super) struct TypeSafeOverride {
+    /// The declaration's parameter types as the class applies them.
+    pub(super) params: Vec<Ty>,
+    /// The class also declares the method `params` spell out, which then stands for the override
+    /// on its own: kotlinc hides the erased `contains(Object)` of `Collection<String>` beside an
+    /// explicit `contains(String)`, so a call sees one candidate.
+    pub(super) hidden: bool,
+}
+
+fn is_shadowed_by_explicit_declaration(
+    class: &ClassInfo,
+    method: &JavaMethod<'_>,
+    params: &[Ty],
+) -> bool {
+    let erased = params
+        .iter()
+        .map(|parameter| crate::jvm::bridge_erasure::bridge_erasure(*parameter))
+        .collect::<Vec<_>>();
+    let spelled = crate::jvm::names::method_descriptor(&erased, Ty::obj("kotlin/Any"));
+    let Some((wanted, _)) = crate::jvm::names::parse_method_descriptor(&spelled) else {
+        return false;
+    };
+    class.methods.iter().any(|other| {
+        other.name == method.name
+            && other.descriptor != method.descriptor
+            && !other.is_static()
+            && crate::jvm::names::parse_method_descriptor(&other.descriptor)
+                .is_some_and(|(declared, _)| declared == wanted)
+    })
+}
+
 impl JvmLibraries {
-    /// The Kotlin parameter types of the type-safe collection declaration `method` overrides, as
-    /// `class` applies it, or `None` when `method` overrides no such declaration.
-    ///
-    /// A raw supertype (`implements Deque`) applies no arguments; the method then keeps its erased
-    /// Java parameters, which is what the raw supertype's substitution would give.
-    pub(super) fn type_safe_builtin_override_params(
+    /// Gives `member` the parameters of the type-safe collection declaration `method` overrides,
+    /// and answers whether the class hides `member` behind an explicit declaration of those
+    /// parameters, in which case the provider publishes no member for it.
+    pub(super) fn apply_type_safe_builtin_override(
         &self,
         class: &ClassInfo,
         class_bounds: &crate::fx_hash::HashMap<String, Ty>,
         method: JavaMethod<'_>,
-    ) -> Option<Vec<Ty>> {
+        member: &mut LibraryMember,
+    ) -> bool {
+        let Some(declaration) = self.type_safe_builtin_override_params(class, class_bounds, method)
+        else {
+            return false;
+        };
+        if declaration.hidden {
+            return true;
+        }
+        member
+            .generic_sig
+            .get_or_insert_with(|| GenericSig {
+                formals: Vec::new(),
+                formal_bounds: Vec::new(),
+                receiver: None,
+                params: Vec::new(),
+                ret: member.ret,
+                return_policy: Default::default(),
+            })
+            .params = declaration.params;
+        false
+    }
+
+    /// The type-safe collection declaration `method` overrides, with its parameter types as `class`
+    /// applies them, or `None` when `method` overrides no such declaration.
+    ///
+    /// A raw supertype (`implements Deque`) applies no arguments; the method then keeps its erased
+    /// Java parameters, which is what the raw supertype's substitution would give.
+    fn type_safe_builtin_override_params(
+        &self,
+        class: &ClassInfo,
+        class_bounds: &crate::fx_hash::HashMap<String, Ty>,
+        method: JavaMethod<'_>,
+    ) -> Option<TypeSafeOverride> {
         let (declaration_owner, parameters) =
             self.type_safe_builtin_declaration(class.this_class, method.name, method.descriptor)?;
         let formals = class
@@ -49,10 +113,30 @@ impl JvmLibraries {
             .iter()
             .map(|formal| Some(Ty::ty_param(formal, *class_bounds.get(formal)?)))
             .collect::<Option<Vec<_>>>()?;
-        let (_, arguments) = self.receiver_type_application_name(
-            Ty::obj_args_name(class.this_class, &own_arguments),
-            declaration_owner,
-        )?;
+        // A class that purely implements the declaration's interface states its arguments
+        // rigidly, so the override takes the declaration's types exactly. Any other Java class
+        // reaches the declaration through its own edges, whose arguments stay flexible.
+        let bounds = formals
+            .iter()
+            .map(|formal| class_bounds.get(formal).map(|bound| vec![*bound]))
+            .collect::<Option<Vec<_>>>()?;
+        let rigid = crate::jvm::pure_implementations::purely_implemented_supertypes(
+            class.this_class,
+            &class.annotations,
+            &formals,
+            &bounds,
+            self.concurrent_map_purely_implemented,
+        )
+        .into_iter()
+        .find_map(|supertype| self.receiver_type_application_name(supertype, declaration_owner));
+        let is_rigid = rigid.is_some();
+        let (_, arguments) = match rigid {
+            Some(application) => application,
+            None => self.receiver_type_application_name(
+                Ty::obj_args_name(class.this_class, &own_arguments),
+                declaration_owner,
+            )?,
+        };
         let declaration_formals = self
             .cp
             .builtin_class_signature_name(declaration_owner)?
@@ -62,18 +146,21 @@ impl JvmLibraries {
         }
         let bindings: crate::fx_hash::HashMap<String, Ty> =
             declaration_formals.into_iter().zip(arguments).collect();
-        Some(
-            parameters
-                .into_iter()
-                .enumerate()
-                .map(|(index, parameter)| {
-                    java_type_nullability(
-                        ty_subst(parameter, &bindings),
-                        method.parameter_nullability.get(index).copied().flatten(),
-                    )
-                })
-                .collect(),
-        )
+        let params = parameters
+            .into_iter()
+            .enumerate()
+            .map(|(index, parameter)| {
+                let parameter = ty_subst(parameter, &bindings);
+                // An unqualified Java parameter is flexible, except where the class purely
+                // implements the declaration's interface (`ConcurrentHashMap.remove(key, value)`).
+                match method.parameter_nullability.get(index).copied().flatten() {
+                    None if is_rigid => parameter,
+                    nullability => java_type_nullability(parameter, nullability),
+                }
+            })
+            .collect::<Vec<_>>();
+        let hidden = is_shadowed_by_explicit_declaration(class, &method, &params);
+        Some(TypeSafeOverride { params, hidden })
     }
 
     /// The Kotlin collection declaration with a special generic signature that a method named
@@ -108,7 +195,9 @@ impl JvmLibraries {
         None
     }
 
-    /// The nearest declaration in `face`'s builtins hierarchy that carries a type-safe policy row.
+    /// The nearest declaration in `face`'s builtins hierarchy that is type-safe: it carries a bridge
+    /// policy row, or it is `@PlatformDependent` (`MutableMap.remove(key, value)`, which only the
+    /// JDK's own `remove(Object, Object)` realizes and which has no bridge).
     fn builtin_type_safe_declaration(
         &self,
         face: TypeName,
@@ -131,14 +220,15 @@ impl JvmLibraries {
                         && member.physical_name == name
                         && member.descriptor == descriptor
                 });
-            if let Some(declaration) = declaration.filter(|_| {
-                collection_bridge_policy_for_declaration(
-                    current,
-                    name,
-                    descriptor,
-                    MappedBuiltinMemberKind::Function,
-                )
-                .is_some()
+            if let Some(declaration) = declaration.filter(|declaration| {
+                declaration.platform_dependent
+                    || collection_bridge_policy_for_declaration(
+                        current,
+                        name,
+                        descriptor,
+                        MappedBuiltinMemberKind::Function,
+                    )
+                    .is_some()
             }) {
                 return Some((current, declaration.generic_sig.params));
             }

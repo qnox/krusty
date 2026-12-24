@@ -109,6 +109,7 @@ pub(super) fn build(
     let secondaries = &mut ir.classes[class as usize].secondary_ctors;
     secondaries.push(IrSecondaryCtor {
         annotations: Default::default(),
+        parameter_annotations: Vec::new(),
         // Compiler-generated: no source position and no Kotlin declaration of its own.
         source_order: u32::MAX,
         lines: Default::default(),

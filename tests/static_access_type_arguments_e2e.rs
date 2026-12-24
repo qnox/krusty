@@ -4,21 +4,30 @@
 //! `companion { … }` block member or a companion extension.
 
 use super::common;
+use super::diagnostics_parity_support::{
+    forbid_useless_type_arguments, useless_type_arguments_deprecation,
+};
 use std::path::PathBuf;
 
-const FORBID: &str = "-XXLanguage:+ForbidUselessTypeArgumentsIn25";
-const COMPANION_BLOCKS: &str = "-XXLanguage:+CompanionBlocksAndExtensions";
 const MESSAGE: &str = "type arguments are not allowed when static member is accessed.";
 
 fn warning(location: &str) -> String {
     format!(
-        "{location}: {MESSAGE} This will become an error in language version 2.5. See \
-         https://youtrack.jetbrains.com/issue/KTLC-390."
+        "{location}: {MESSAGE} {}",
+        useless_type_arguments_deprecation()
     )
 }
 
 fn error(location: &str) -> String {
     format!("{location}: {MESSAGE}")
+}
+
+fn checks_unused_values_by_default() -> bool {
+    krusty::kotlin_version::environment_release() >= krusty::kotlin_version::KotlinVersion::V2_5_0
+}
+
+fn unused_enum_entry(location: &str) -> String {
+    format!("{location}: unused return value of 'X'.")
 }
 
 /// Compile `sources` with both compilers on `classpath`, passing `args` to each, and require the
@@ -118,12 +127,19 @@ const KOTLIN_LOCATIONS: [&str; 8] = [
 
 #[test]
 fn kotlin_static_access_through_type_arguments_is_deprecated() {
+    let mut warnings = KOTLIN_LOCATIONS.map(warning).to_vec();
+    if checks_unused_values_by_default() {
+        warnings.insert(5, unused_enum_entry("Statics.kt:18:13"));
+        warnings.insert(2, unused_enum_entry("Statics.kt:15:20"));
+        warnings.insert(1, unused_enum_entry("Statics.kt:14:12"));
+        warnings.extend(["Statics.kt:22:7", "Statics.kt:29:12"].map(unused_enum_entry));
+    }
     assert_matches_kotlinc(
         &[("Statics.kt", KOTLIN_STATICS)],
         &[common::stdlib_jar()],
         &[],
         &[],
-        &KOTLIN_LOCATIONS.map(warning),
+        &warnings,
     );
 }
 
@@ -134,7 +150,7 @@ fn forbidden_kotlin_static_access_through_type_arguments_is_an_error() {
     assert_matches_kotlinc(
         &[("Statics.kt", KOTLIN_STATICS)],
         &[common::stdlib_jar()],
-        &[FORBID],
+        &[forbid_useless_type_arguments()],
         &errors,
         &[],
     );
@@ -203,7 +219,7 @@ fn forbidden_java_static_access_through_type_arguments_is_an_error() {
     assert_matches_kotlinc(
         &[("JavaStatics.kt", JAVA_STATICS)],
         &java_classpath(),
-        &[FORBID],
+        &[forbid_useless_type_arguments()],
         &JAVA_LOCATIONS.map(error),
         &[],
     );
@@ -243,7 +259,12 @@ const COMPANION_LOCATIONS: [&str; 5] = [
 /// so it is an error whether or not the deprecation is in force.
 #[test]
 fn companion_associated_access_through_type_arguments_is_an_error() {
-    for args in [&[COMPANION_BLOCKS][..], &[COMPANION_BLOCKS, FORBID]] {
+    let flags =
+        common::language_directives::kotlinc_args("// LANGUAGE: +CompanionBlocksAndExtensions");
+    let companion = flags.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut forbidden = companion.clone();
+    forbidden.push(forbid_useless_type_arguments());
+    for args in [companion.as_slice(), forbidden.as_slice()] {
         assert_matches_kotlinc(
             &[("Companion.kt", COMPANION_ASSOCIATED)],
             &[common::stdlib_jar()],
@@ -271,7 +292,7 @@ fun test() {
     assert_matches_kotlinc(
         &[("Shadow.kt", source)],
         &[common::stdlib_jar()],
-        &[FORBID],
+        &[forbid_useless_type_arguments()],
         &["Shadow.kt:6:6: property access cannot have explicit type arguments.".to_string()],
         &[],
     );
@@ -307,11 +328,15 @@ fun test() {
         "Provider.kt:7:11",
         "Provider.kt:8:6",
     ];
+    let mut warnings = locations.map(warning).to_vec();
+    if checks_unused_values_by_default() {
+        warnings.insert(1, unused_enum_entry("Provider.kt:5:17"));
+    }
     assert_matches_kotlinc(
         &[("Provider.kt", consumer)],
         &[library, common::stdlib_jar()],
         &[],
         &[],
-        &locations.map(warning),
+        &warnings,
     );
 }

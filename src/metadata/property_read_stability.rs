@@ -25,9 +25,11 @@ pub(crate) fn declared_read_stability(
         None if legacy_only => return PropertyReadStability::Unstable,
         None => DEFAULT,
     };
-    let getter = if flags & IS_DELEGATED != 0 {
-        PropertyGetterKind::Delegated
-    } else if getter.is_some_and(|getter| getter & ACCESSOR_IS_NOT_DEFAULT != 0) {
+    // A serialized delegate is exposed through a non-default accessor. The original property
+    // declaration carries the delegate expression and can give the more specific diagnostic.
+    let getter = if flags & IS_DELEGATED != 0
+        || getter.is_some_and(|getter| getter & ACCESSOR_IS_NOT_DEFAULT != 0)
+    {
         PropertyGetterKind::Custom
     } else {
         PropertyGetterKind::Default
@@ -60,7 +62,7 @@ mod tests {
         assert_eq!(read(IS_VAR, None, false), PropertyReadStability::Mutable);
         assert_eq!(
             read(IS_DELEGATED, None, false),
-            PropertyReadStability::Delegated
+            PropertyReadStability::CustomGetter
         );
         assert_eq!(
             read(0, Some(ACCESSOR_IS_NOT_DEFAULT), false),

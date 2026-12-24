@@ -137,13 +137,12 @@ fn forwarding(
     for (argument, parameter) in arguments.iter().zip(&function.regular_parameters) {
         let read = arena.expr(argument.expect("every parameter is forwarded"));
         assert_eq!(read.ty, Some(parameter.ty));
-        assert_eq!(
-            read.kind,
-            KlibIrExprKind::GetValue {
-                symbol: parameter.base.symbol.clone(),
-                origin: None,
-            }
-        );
+        // The serialized origin describes where the producer built this read. Upgrading a
+        // legacy reference must preserve its forwarding symbol and type.
+        let KlibIrExprKind::GetValue { symbol, .. } = &read.kind else {
+            panic!("a forwarded argument reads its parameter: {:?}", read.kind);
+        };
+        assert_eq!(symbol, &parameter.base.symbol);
     }
     (
         function
@@ -310,12 +309,184 @@ fn a_reference_that_is_not_plain_keeps_its_serialized_form() {
     assert_eq!(upgrade(&mut arena, None, &plain, None, &mut locals()), None);
 }
 
+/// The block a producer older than Kotlin 2.3 wrote for an adapted reference to `target` of the
+/// function type `Function1<Int, Int>`: its adapter function, then a reference to that adapter.
+fn adapted_block(
+    arena: &mut KlibIrArena,
+    target: &KlibIrSymbol,
+    function_type: KlibIrTypeId,
+    bound: Option<KlibIrExprId>,
+    block_origin: &str,
+) -> (KlibIrExprKind, KlibIrFunctionId) {
+    let adapter_symbol = KlibIrSymbol {
+        kind: KlibIrSymbolKind::Function,
+        signature: KlibIrSignature::FileLocal { file: 9, slot: 1 },
+    };
+    let int = arena.push_type(KlibIrType::Simple {
+        classifier: class("kotlin/Int"),
+        nullability: KlibIrNullability::NotSpecified,
+        arguments: Vec::new(),
+        annotations: Vec::new(),
+        abbreviation: None,
+    });
+    let adapter = KlibIrFunctionId(u32::try_from(arena.functions.len()).unwrap());
+    arena.functions.push(KlibIrFunction {
+        base: base(adapter_symbol.clone(), "ADAPTER_FOR_CALLABLE_REFERENCE"),
+        name: "step".to_owned(),
+        constructor: false,
+        type_parameters: Vec::new(),
+        dispatch_receiver: None,
+        context_parameters: Vec::new(),
+        extension_receiver: None,
+        regular_parameters: Vec::new(),
+        return_type: int,
+        overridden: Vec::new(),
+        companion_extension_class: None,
+        prepared_inline_file: None,
+        body: Some(KlibIrBody::Block(Vec::new())),
+    });
+    let mut reference = access(&adapter_symbol, split(None, None, vec![None]));
+    reference.origin = Some("ADAPTED_FUNCTION_REFERENCE".to_owned());
+    if let Some(bound) = bound {
+        reference.arguments = split(Some(bound), None, vec![None]);
+    }
+    let reference = arena.push_expr(
+        Some(function_type),
+        KlibIrExprKind::FunctionReference {
+            access: reference,
+            reflection_target: Some(target.clone()),
+        },
+    );
+    (
+        KlibIrExprKind::Block {
+            statements: vec![
+                KlibIrStatement::Function(adapter),
+                KlibIrStatement::Expression(reference),
+            ],
+            origin: Some(block_origin.to_owned()),
+        },
+        adapter,
+    )
+}
+
+#[test]
+fn an_adapted_block_becomes_a_rich_reference_invoking_its_adapter() {
+    let Fixture {
+        mut arena,
+        target,
+        int,
+        ..
+    } = fixture("KFunction", 1);
+    let function_type = simple(
+        &mut arena,
+        "kotlin/Function1",
+        vec![argument(int), argument(int)],
+    );
+    let (block, adapter) = adapted_block(
+        &mut arena,
+        &target,
+        function_type,
+        None,
+        "ADAPTED_FUNCTION_REFERENCE",
+    );
+    assert_eq!(
+        upgrade_adapted_block(&arena, Some(function_type), &block),
+        Some(KlibIrExprKind::RichFunctionReference {
+            bound_values: Vec::new(),
+            reflection_target: Some(target.clone()),
+            overridden: invoke_member(1, "kotlin/Function1"),
+            invoke: adapter,
+            flags: 0,
+            origin: Some("ADAPTED_FUNCTION_REFERENCE".to_owned()),
+        })
+    );
+}
+
+#[test]
+fn an_adapted_block_with_a_bound_receiver_keeps_it_as_the_bound_value() {
+    let Fixture {
+        mut arena,
+        target,
+        int,
+        ..
+    } = fixture("KFunction", 1);
+    let function_type = simple(
+        &mut arena,
+        "kotlin/Function1",
+        vec![argument(int), argument(int)],
+    );
+    let receiver = arena.push_expr(
+        Some(int),
+        KlibIrExprKind::Error {
+            description: "receiver".to_owned(),
+        },
+    );
+    let (block, adapter) = adapted_block(
+        &mut arena,
+        &target,
+        function_type,
+        Some(receiver),
+        "ADAPTED_FUNCTION_REFERENCE",
+    );
+    assert_eq!(
+        upgrade_adapted_block(&arena, Some(function_type), &block),
+        Some(KlibIrExprKind::RichFunctionReference {
+            bound_values: vec![receiver],
+            reflection_target: Some(target.clone()),
+            overridden: invoke_member(1, "kotlin/Function1"),
+            invoke: adapter,
+            flags: 0,
+            origin: Some("ADAPTED_FUNCTION_REFERENCE".to_owned()),
+        })
+    );
+}
+
+#[test]
+fn a_block_that_is_not_a_plain_adapted_reference_keeps_its_serialized_form() {
+    let Fixture {
+        mut arena,
+        target,
+        int,
+        reference,
+    } = fixture("KFunction", 1);
+    let function_type = simple(
+        &mut arena,
+        "kotlin/Function1",
+        vec![argument(int), argument(int)],
+    );
+    let suspend_type = simple(
+        &mut arena,
+        "kotlin/coroutines/SuspendFunction1",
+        vec![argument(int), argument(int)],
+    );
+    let (other_origin, _) = adapted_block(&mut arena, &target, function_type, None, "WHEN");
+    let (adapted, _) = adapted_block(
+        &mut arena,
+        &target,
+        function_type,
+        None,
+        "ADAPTED_FUNCTION_REFERENCE",
+    );
+    for (case, block, ty) in [
+        ("another block origin", &other_origin, function_type),
+        ("a reflective type", &adapted, reference),
+        ("a suspend type", &adapted, suspend_type),
+    ] {
+        assert_eq!(
+            upgrade_adapted_block(&arena, Some(ty), block),
+            None,
+            "{case}"
+        );
+    }
+    assert_eq!(upgrade_adapted_block(&arena, None, &adapted), None);
+}
+
 /// Kotlin 2.4 serializes references in the rich form itself. Upgrading the plain reference an
 /// older producer would have written for each of them yields the same reference: the same bound
 /// values, reflected declaration and implemented `invoke` member, and an `invoke` function of the
 /// same parameter types forwarding them in the same order.
 #[test]
-fn an_upgraded_reference_matches_the_rich_form_kotlin_2_4_serializes() {
+fn an_upgraded_reference_forwards_arguments_like_the_serialized_rich_form() {
     let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE").filter(|value| !value.is_empty())
     else {
         assert!(
@@ -432,4 +603,173 @@ fn an_upgraded_reference_matches_the_rich_form_kotlin_2_4_serializes() {
         compared,
         ["hidden", "step", "step", "top", "twice", "twice"]
     );
+}
+
+#[test]
+fn a_private_generic_reference_requires_an_explicit_matching_reflection_target() {
+    let mut fixture = fixture("KFunction", 2);
+    fixture.target.signature = KlibIrSignature::FileLocal { file: 9, slot: 2 };
+    let mut different_target = fixture.target.clone();
+    different_target.signature = KlibIrSignature::FileLocal { file: 9, slot: 3 };
+    let mut access = access(&fixture.target, split(None, None, vec![None; 2]));
+    access.type_arguments.push(Some(fixture.int));
+    for reflection in [None, Some(&different_target)] {
+        assert_eq!(
+            upgrade(
+                &mut fixture.arena,
+                Some(fixture.reference),
+                &access,
+                reflection,
+                &mut || panic!("a declined upgrade synthesizes no declarations"),
+            ),
+            None
+        );
+    }
+    let bound = push(
+        &mut fixture.arena,
+        Some(fixture.int),
+        KlibIrExprKind::Const(crate::metadata::klib_ir::KlibIrConstant::Int(1)),
+    );
+    for arguments in [
+        split(None, None, vec![None]),
+        split(None, None, vec![Some(bound), None]),
+        split(Some(bound), None, vec![None; 2]),
+    ] {
+        let mut malformed = access.clone();
+        malformed.arguments = arguments;
+        assert_eq!(
+            upgrade(
+                &mut fixture.arena,
+                Some(fixture.reference),
+                &malformed,
+                Some(&fixture.target),
+                &mut || panic!("a declined upgrade synthesizes no declarations"),
+            ),
+            None
+        );
+    }
+
+    let Some(KlibIrExprKind::RichFunctionReference {
+        reflection_target,
+        invoke,
+        ..
+    }) = upgrade(
+        &mut fixture.arena,
+        Some(fixture.reference),
+        &access,
+        Some(&fixture.target),
+        &mut locals(),
+    )
+    else {
+        panic!("the explicit private reflection target authenticates the wrapper");
+    };
+    assert_eq!(reflection_target, Some(fixture.target));
+    let (_, forwarded) = forwarding(&fixture.arena, invoke);
+    assert_eq!(forwarded.symbol, access.symbol);
+    assert_eq!(forwarded.type_arguments, vec![Some(fixture.int)]);
+}
+
+#[test]
+fn an_unbound_constructor_reference_forwards_to_the_exact_constructor() {
+    let Fixture {
+        mut arena,
+        target: other_target,
+        int,
+        ..
+    } = fixture("KFunction", 1);
+    let result = simple(&mut arena, "fixture/Box", Vec::new());
+    let reference = simple(
+        &mut arena,
+        "kotlin/reflect/KFunction1",
+        vec![argument(int), argument(result)],
+    );
+    let target = KlibIrSymbol {
+        kind: KlibIrSymbolKind::Constructor,
+        signature: KlibIrSignature::Public(
+            KlibPublicIdSignature::classifier(crate::types::type_name("fixture/Box"))
+                .member_function("<init>", "<init>(kotlin.Int){}"),
+        ),
+    };
+    let value = arena.push_expr(Some(int), KlibIrExprKind::Missing);
+    let legacy = access(&target, split(None, None, vec![None]));
+    let rejected = [
+        access(&target, split(None, None, Vec::new())),
+        access(&target, split(None, None, vec![None, None])),
+        access(&target, split(None, None, vec![Some(value)])),
+        access(&target, split(Some(value), None, vec![None])),
+    ];
+    for bad in rejected {
+        assert!(upgrade(
+            &mut arena,
+            Some(reference),
+            &bad,
+            Some(&target),
+            &mut locals()
+        )
+        .is_none());
+    }
+    for reflection in [None, Some(&other_target)] {
+        assert!(upgrade(
+            &mut arena,
+            Some(reference),
+            &legacy,
+            reflection,
+            &mut locals()
+        )
+        .is_none());
+    }
+
+    let Some(KlibIrExprKind::RichFunctionReference {
+        bound_values,
+        reflection_target,
+        invoke,
+        ..
+    }) = upgrade(
+        &mut arena,
+        Some(reference),
+        &legacy,
+        Some(&target),
+        &mut locals(),
+    )
+    else {
+        panic!("plain constructor reference must upgrade");
+    };
+    assert!(bound_values.is_empty());
+    assert_eq!(reflection_target.as_ref(), Some(&target));
+    let function = arena.function(invoke);
+    let Some(KlibIrBody::Block(statements)) = &function.body else {
+        panic!("constructor wrapper has a body");
+    };
+    let [KlibIrStatement::Expression(returned)] = statements.as_slice() else {
+        panic!("constructor wrapper returns its call");
+    };
+    let KlibIrExprKind::Return {
+        target: owner,
+        value,
+    } = &arena.expr(*returned).kind
+    else {
+        panic!("constructor wrapper returns its call");
+    };
+    assert_eq!(owner, &function.base.symbol);
+    let KlibIrExprKind::ConstructorCall {
+        access,
+        constructor_type_arguments: 0,
+    } = &arena.expr(*value).kind
+    else {
+        panic!("constructor wrapper must forward a constructor call");
+    };
+    assert_eq!(arena.expr(*value).ty, Some(result));
+    assert_eq!(access.symbol, target);
+    let KlibIrArguments::Flat(arguments) = &access.arguments else {
+        panic!("constructor wrapper uses positional slot order");
+    };
+    let [Some(argument)] = arguments.as_slice() else {
+        panic!("constructor wrapper forwards its value argument");
+    };
+    assert_eq!(arena.expr(*argument).ty, Some(int));
+    assert!(matches!(
+        &arena.expr(*argument).kind,
+        KlibIrExprKind::GetValue { symbol, .. }
+            if symbol == &function.regular_parameters[0].base.symbol
+    ));
 }

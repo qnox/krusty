@@ -10,6 +10,7 @@ use krusty::backend::BackendCompilerIntrinsic;
 use krusty::ir::{IrCheckedOperation, IrPropertyDispatch};
 use krusty::libraries::RuntimeExceptionKind;
 
+mod content_equality;
 mod content_hash;
 mod content_rendering;
 #[cfg(test)]

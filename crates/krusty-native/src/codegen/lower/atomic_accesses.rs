@@ -1,4 +1,4 @@
-//! Atomic accesses to an instance field or an array element: one cranelift atomic instruction
+//! Atomic accesses to a field or an array element: one Cranelift atomic instruction
 //! per operation.
 //!
 //! The receiver and every operand are evaluated first, in order, before the instruction touches
@@ -8,37 +8,59 @@
 
 use cranelift_codegen::ir::AtomicRmwOp;
 use cranelift_codegen::ir::InstBuilder;
+use krusty::ir::IrAtomicFieldStorage;
 use krusty::libraries::AtomicOperation;
 
 use super::*;
 
 impl BodyLowering<'_, '_, '_> {
+    pub(super) fn atomic_storage_type(&self, storage: IrAtomicFieldStorage) -> Result<Ty, String> {
+        match storage {
+            IrAtomicFieldStorage::Instance { class, index, .. } => {
+                model::field_storage_ty(self.file.values, self.file.ir, class, index)
+            }
+            IrAtomicFieldStorage::Static(slot) => Ok(self.file.ir.statics[slot as usize].ty),
+        }
+    }
+
     pub(super) fn atomic_field(
         &mut self,
         operation: AtomicOperation,
-        receiver: u32,
-        class: ClassId,
-        index: u32,
+        storage: IrAtomicFieldStorage,
         operands: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
         if operands.len() != operation.operands() {
             return Err("an atomic field access without its operation's operands".into());
         }
-        let ty = model::field_storage_ty(self.file.values, self.file.ir, class, index)?;
-        let clif = match self.carrier(ty) {
+        let ty = self.atomic_storage_type(storage)?;
+        let carrier = self.carrier(ty);
+        let clif = match carrier {
             Carrier::Scalar(clif, _) if clif.is_int() => clif,
-            Carrier::Ref => types::I64,
+            Carrier::Ref if operation != AtomicOperation::FetchAndAdd => types::I64,
+            Carrier::Ref => return Err("an atomic addition to a reference field".into()),
             Carrier::Scalar(..) | Carrier::Void => {
                 return Err(
                     "an atomic access to a field that is not integral or a reference".into(),
-                )
+                );
             }
         };
-        if operation == AtomicOperation::FetchAndAdd && matches!(self.carrier(ty), Carrier::Ref) {
-            return Err("an atomic addition to a reference field".into());
+        enum Address {
+            Instance(Value),
+            Static(u32),
         }
-        let Some(object) = self.receiver(receiver)? else {
-            return Ok(None);
+        let address = match storage {
+            IrAtomicFieldStorage::Instance {
+                receiver,
+                class,
+                index,
+            } => {
+                let Some(object) = self.receiver(receiver)? else {
+                    return Ok(None);
+                };
+                let offset = self.file.model.layout(class).fields[index as usize].offset;
+                Address::Instance(self.builder.ins().iadd_imm_s(object, i64::from(offset)))
+            }
+            IrAtomicFieldStorage::Static(slot) => Address::Static(slot),
         };
         let mut values = Vec::with_capacity(operands.len());
         for &operand in operands {
@@ -50,8 +72,13 @@ impl BodyLowering<'_, '_, '_> {
         if self.terminated {
             return Ok(None);
         }
-        let offset = self.file.model.layout(class).fields[index as usize].offset as i32;
-        let address = self.builder.ins().iadd_imm_s(object, i64::from(offset));
+        let address = match address {
+            Address::Instance(address) => address,
+            Address::Static(slot) => {
+                self.initialize_static_owner(slot)?;
+                self.data_address(self.file.statics[slot as usize])
+            }
+        };
         Ok(self.atomic_access(operation, clif, address, &values))
     }
 

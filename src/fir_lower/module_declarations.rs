@@ -74,14 +74,10 @@ fn overridden_declarations(
     declarations.into_boxed_slice()
 }
 
-fn publish_callable(
+pub(crate) fn module_callable_record(
     index: &ResolvedModuleIndex,
-    ir: &mut IrFile,
     target: CallableId,
-) -> Result<(), FirFileLoweringFailure> {
-    if ir.referenced_module_callables.contains_key(&target) {
-        return Ok(());
-    }
+) -> Result<(IrModuleCallable, bool), FirFileLoweringFailure> {
     let callable = index
         .callable(target)
         .ok_or(FirFileLoweringFailure::MissingCallable(
@@ -148,77 +144,100 @@ fn publish_callable(
     let declared_receiver = index.callable_receiver(callable);
     let companion_associated = declared_receiver.is_some_and(|receiver| receiver.value().is_none());
     let extension_receiver = declared_receiver.and_then(crate::fir::DeclaredReceiver::value);
+    let mut varargs =
+        index
+            .callable_vararg_bitmap(target)
+            .ok_or(FirFileLoweringFailure::MissingCallable(
+                callable.declaration,
+            ))?;
     if let Some(receiver) = extension_receiver {
         let position = callable.shape.context_parameter_count as usize;
-        if position > parameters.len() || position > defaulted.len() {
+        if position > parameters.len() || position > defaulted.len() || position > varargs.len() {
             return Err(FirFileLoweringFailure::MissingCallable(
                 callable.declaration,
             ));
         }
         parameters.insert(position, receiver.get());
         defaulted.insert(position, false);
+        varargs.insert(position, false);
     }
-    ir.referenced_module_callables.insert(
-        target,
-        IrModuleCallable {
-            source: declaration_source,
-            name: index
-                .callable_name(target)
-                .ok_or(FirFileLoweringFailure::MissingCallable(
-                    callable.declaration,
-                ))?
-                .into(),
-            owner,
-            owner_kind,
-            visibility: declaration_header.visibility,
-            flags,
-            parameter_identities: module_parameter_identities(
-                index,
-                target,
-                parameters.len(),
-                companion_associated,
-            )
+    let publish_singleton_owner = owner_kind == Some(IrClassifierKind::Object);
+    let record = IrModuleCallable {
+        source: declaration_source,
+        name: index
+            .callable_name(target)
             .ok_or(FirFileLoweringFailure::MissingCallable(
                 callable.declaration,
-            ))?,
-            parameters: parameters.into_boxed_slice(),
-            default_parameters: defaulted
-                .iter()
-                .enumerate()
-                .filter_map(|(position, &default)| default.then_some(position))
-                .collect(),
-            type_parameters: callable_type_parameters(
-                super::generics::declaration_type_parameters(index, callable.declaration),
-            ),
-            owner_type_parameters,
-            result: signature.result.get(),
-            annotations: index
-                .declaration_annotations(callable.declaration)
-                .iter()
-                .enumerate()
-                .map(|(ordinal, identity)| IrHeaderAnnotation {
-                    identity: *identity,
-                    string_arguments: index
-                        .declaration_annotation_string_arguments(
-                            callable.declaration,
-                            ordinal as u32,
-                        )
-                        .to_vec()
-                        .into_boxed_slice(),
-                })
-                .collect::<Vec<_>>()
+            ))?
+            .into(),
+        owner,
+        owner_kind,
+        visibility: declaration_header.visibility,
+        flags,
+        parameter_identities: module_parameter_identities(
+            index,
+            target,
+            parameters.len(),
+            companion_associated,
+        )
+        .ok_or(FirFileLoweringFailure::MissingCallable(
+            callable.declaration,
+        ))?,
+        parameters: parameters.into_boxed_slice(),
+        vararg_parameter: varargs.iter().position(|&vararg| vararg),
+        default_parameters: defaulted
+            .iter()
+            .enumerate()
+            .filter_map(|(position, &default)| default.then_some(position))
+            .collect(),
+        type_parameters: callable_type_parameters(super::generics::declaration_type_parameters(
+            index,
+            callable.declaration,
+        )),
+        owner_type_parameters,
+        result: signature.result.get(),
+        annotations: header_annotations(index, callable.declaration),
+        placement,
+        overridden_results,
+        overridden_declarations: overridden_declarations(index, target),
+    };
+    Ok((record, publish_singleton_owner))
+}
+
+/// The checked annotation identities and constant string operands retained for realization.
+pub(super) fn header_annotations(
+    index: &ResolvedModuleIndex,
+    declaration: DeclarationId,
+) -> Box<[IrHeaderAnnotation]> {
+    index
+        .declaration_annotations(declaration)
+        .iter()
+        .enumerate()
+        .map(|(ordinal, identity)| IrHeaderAnnotation {
+            identity: *identity,
+            string_arguments: index
+                .declaration_annotation_string_arguments(declaration, ordinal as u32)
+                .to_vec()
                 .into_boxed_slice(),
-            placement,
-            overridden_results,
-            overridden_declarations: overridden_declarations(index, target),
-        },
-    );
+        })
+        .collect()
+}
+
+pub(super) fn publish_callable(
+    index: &ResolvedModuleIndex,
+    ir: &mut IrFile,
+    target: CallableId,
+) -> Result<(), FirFileLoweringFailure> {
+    if ir.referenced_module_callables.contains_key(&target) {
+        return Ok(());
+    }
+    let (record, publish_singleton_owner) = module_callable_record(index, target)?;
+    let owner = record.owner;
+    ir.referenced_module_callables.insert(target, record);
     // A member of a singleton is realized from its owner's shape (a named object or a
     // companion), which the declaring classifier publishes with the member.
     match owner {
-        Some(owner) if owner_kind == Some(IrClassifierKind::Object) => {
-            publish_classifier(index, ir, owner)
-        }
+        Some(owner) if publish_singleton_owner => publish_classifier(index, ir, owner),
         _ => Ok(()),
     }
 }
@@ -251,15 +270,19 @@ fn module_parameter_identities(
     )
 }
 
-/// The records a module declaration carries for its type parameters: identity and bounds.
+/// The declared type parameters a referenced module callable carries into backend lowering.
 fn callable_type_parameters(
     parameters: Vec<crate::ir::IrTypeParameter>,
 ) -> Box<[crate::ir::IrCallableTypeParameter]> {
     parameters
         .into_iter()
         .map(|parameter| crate::ir::IrCallableTypeParameter {
+            name: parameter.name,
             semantic_name: parameter.semantic_name,
             bounds: parameter.bounds.into_boxed_slice(),
+            variance: parameter.variance,
+            reified: parameter.reified,
+            captured_from_enclosing: parameter.captured_from_enclosing,
         })
         .collect()
 }
@@ -431,6 +454,7 @@ fn publish_property(
                 crate::fir::PropertyAccessor::Setter,
             ),
             flags: header.flags,
+            actualized_expect: super::within_actualized_expect(index, property.declaration),
             compile_time_constant: index
                 .compile_time_constant(property.declaration)
                 .and_then(crate::ir::IrConst::from_library_constant),
@@ -447,6 +471,14 @@ fn publish_property(
         },
     );
     Ok(())
+}
+
+pub(crate) fn publish_module_classifier(
+    index: &ResolvedModuleIndex,
+    ir: &mut IrFile,
+    classifier: TypeName,
+) -> Result<(), FirFileLoweringFailure> {
+    publish_classifier(index, ir, classifier)
 }
 
 fn publish_classifier(
@@ -576,13 +608,15 @@ fn referenced_property(
             }
         }
         FirPropertyReferenceTarget::Classifier { .. }
-        | FirPropertyReferenceTarget::External { .. } => {}
+        | FirPropertyReferenceTarget::External { .. }
+        | FirPropertyReferenceTarget::Emitted { .. } => {}
     }
 }
 
 pub(super) fn publish_referenced(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
+    redeclares_dependency: impl Fn(TypeName) -> bool,
 ) -> Result<(), FirFileLoweringFailure> {
     let mut callables = HashSet::default();
     let mut properties = HashSet::default();
@@ -616,15 +650,64 @@ pub(super) fn publish_referenced(
                 callee: call_callee,
                 ..
             } if let Callee::Virtual {
-                module_target: Some(target),
-                ..
-            }
-            | Callee::Super {
-                declaration: Some(crate::fir::ResolvedFunctionOverrideTarget::Module(target)),
+                module_target,
+                target,
                 ..
             } = &**call_callee =>
             {
-                callables.insert(*target);
+                if let Some(target) = module_target {
+                    callables.insert(*target);
+                }
+                match target {
+                    Some(
+                        crate::ir::IrVirtualTarget::Function(
+                            crate::fir::ResolvedFunctionOverrideTarget::Module(callable),
+                        )
+                        | crate::ir::IrVirtualTarget::DelegatedFunction {
+                            overridden: crate::fir::ResolvedFunctionOverrideTarget::Module(callable),
+                            ..
+                        },
+                    ) => {
+                        callables.insert(*callable);
+                    }
+                    Some(
+                        crate::ir::IrVirtualTarget::PropertyGetter(
+                            crate::fir::ResolvedPropertyOverrideTarget::Module(property),
+                        )
+                        | crate::ir::IrVirtualTarget::PropertySetter(
+                            crate::fir::ResolvedPropertyOverrideTarget::Module(property),
+                        )
+                        | crate::ir::IrVirtualTarget::DelegatedPropertyGetter {
+                            overridden: crate::fir::ResolvedPropertyOverrideTarget::Module(property),
+                            ..
+                        }
+                        | crate::ir::IrVirtualTarget::DelegatedPropertySetter {
+                            overridden: crate::fir::ResolvedPropertyOverrideTarget::Module(property),
+                            ..
+                        },
+                    ) => {
+                        properties.insert(*property);
+                    }
+                    _ => {}
+                }
+            }
+            IrExpr::Call {
+                callee: call_callee,
+                ..
+            } if let Callee::Super {
+                declaration, kind, ..
+            } = &**call_callee =>
+            {
+                if let Some(crate::fir::ResolvedFunctionOverrideTarget::Module(target)) =
+                    declaration
+                {
+                    callables.insert(*target);
+                }
+                if let crate::ir::IrSuperCallKind::PropertyGetter(property)
+                | crate::ir::IrSuperCallKind::PropertySetter(property) = kind
+                {
+                    properties.insert(*property);
+                }
             }
             IrExpr::Checked(checked_op)
                 if let IrCheckedOperation::PropertyRead { target, .. }
@@ -717,6 +800,19 @@ pub(super) fn publish_referenced(
             crate::fir::ResolvedFunctionOverrideTarget::External(_) => None,
         }
     }));
+    // A declaration can need its selected default provider's header even if no body calls it.
+    callables.extend(
+        ir.checked_callable_functions
+            .values()
+            .filter_map(
+                |&function| match ir.inherited_param_default_provider(function) {
+                    Some(crate::fir::ResolvedFunctionOverrideTarget::Module(provider)) => {
+                        Some(provider)
+                    }
+                    _ => None,
+                },
+            ),
+    );
     // A member of a slot a target compares by the header its declaring file realizes.
     callables.extend(
         ir.function_slot_families
@@ -734,6 +830,89 @@ pub(super) fn publish_referenced(
             crate::fir::ResolvedPropertyOverrideTarget::External(_) => None,
         }
     }));
+    // Declaration headers for overrides and delegations of sibling-file superclasses, so JVM bridge
+    // inheritance deduplication reads the same internal/boxed facts as the superclass's own file.
+    let local_classes: HashSet<TypeName> = ir.classes.iter().map(|class| class.fq_name).collect();
+    let mut seen_superclasses = HashSet::default();
+    let mut record_sibling_superclass = |superclass: TypeName| {
+        let Some(declaration) = index.classifier_declaration(superclass) else {
+            return;
+        };
+        let Some(header) = index.classifier_header(declaration) else {
+            return;
+        };
+        for edge in index.function_overrides(declaration) {
+            for target in [edge.implementation, edge.overridden] {
+                if let crate::fir::ResolvedFunctionOverrideTarget::Module(callable) = target {
+                    callables.insert(callable);
+                }
+            }
+        }
+        for edge in index.property_overrides(declaration) {
+            for target in [edge.implementation, edge.overridden] {
+                if let crate::fir::ResolvedPropertyOverrideTarget::Module(property) = target {
+                    properties.insert(property);
+                }
+            }
+        }
+        for delegation in &header.interface_delegations {
+            for member in &delegation.members {
+                match member {
+                    crate::fir::ResolvedDelegatedMember::Function(function) => {
+                        for overridden in &function.overridden {
+                            if let crate::fir::ResolvedFunctionOverrideTarget::Module(callable) =
+                                overridden.target
+                            {
+                                callables.insert(callable);
+                            }
+                        }
+                    }
+                    crate::fir::ResolvedDelegatedMember::Property(property) => {
+                        for overridden in &property.overridden {
+                            if let crate::fir::ResolvedPropertyOverrideTarget::Module(property) =
+                                overridden.target
+                            {
+                                properties.insert(property);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+    for class in &ir.classes {
+        for &superclass in ir.superclass_chain(class.fq_name) {
+            if !local_classes.contains(&superclass) && seen_superclasses.insert(superclass) {
+                record_sibling_superclass(superclass);
+            }
+        }
+    }
+    // A class this file declares in place of a KLIB dependency's class of its identity exports
+    // its members, whose signatures the program links a library's references to.
+    for &declaration in ir.checked_classifier_classes.keys() {
+        let Some(header) = index
+            .classifier_header(declaration)
+            .filter(|header| redeclares_dependency(header.classifier))
+        else {
+            continue;
+        };
+        classifiers.insert(header.classifier);
+        for &member in index.owned_declarations(declaration) {
+            match index.declaration_header(member).map(|header| header.kind) {
+                Some(crate::fir::DeclarationKind::Property) => {
+                    properties.extend(index.property_for_declaration(member));
+                }
+                Some(crate::fir::DeclarationKind::Function) => {
+                    callables.extend(
+                        index
+                            .callable_for_declaration(member)
+                            .map(|callable| callable.id),
+                    );
+                }
+                _ => {}
+            }
+        }
+    }
     for callable in callables {
         publish_callable(index, ir, callable)?;
     }
@@ -758,4 +937,114 @@ pub(super) fn publish_referenced(
         publish_constructor(index, ir, constructor)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_module_constructor_uses_the_realized_owner_and_carriers() {
+        use crate::ir::{IrConst, IrTypeParameter};
+        use crate::types::{type_name, Ty, TypeVariance, Visibility};
+
+        let mut ir = crate::ir::IrFile::default();
+        let declaration = crate::fir::DeclarationId::from_raw(1);
+        let source_owner = type_name("sample/ExpectedInner");
+        let actual_owner = type_name("sample/ActualInner");
+        let source_outer = type_name("sample/ExpectedOuter");
+        let actual_outer = type_name("sample/ActualOuter");
+        let source_carrier = type_name("sample/Count");
+        let value = ir.add_expr(IrExpr::Const(IrConst::Null));
+        ir.module_constructions.selected.insert(value, declaration);
+        ir.module_constructions.records.insert(
+            declaration,
+            IrModuleConstructor {
+                owner: source_owner,
+                owner_flags: Default::default(),
+                flags: Default::default(),
+                visibility: Visibility::Public,
+                context_parameter_count: 0,
+                parameters: vec![Ty::obj_name(source_carrier)].into_boxed_slice(),
+                outer: Some(source_outer),
+                owner_type_parameters: callable_type_parameters(vec![IrTypeParameter {
+                    name: "T".into(),
+                    semantic_name: "T".into(),
+                    bounds: vec![(Ty::obj_name(source_carrier), false)],
+                    variance: TypeVariance::Invariant,
+                    reified: false,
+                    captured_from_enclosing: false,
+                    erased_upper_bound: None,
+                }]),
+            },
+        );
+
+        ir.remap_classifier_identities(&crate::fx_hash::HashMap::from_iter([
+            (source_owner, actual_owner),
+            (source_outer, actual_outer),
+            (source_carrier, type_name("kotlin/UInt")),
+        ]));
+
+        assert_eq!(ir.module_constructions.selected[&value], declaration);
+        let constructor = &ir.module_constructions.records[&declaration];
+        assert_eq!(constructor.owner, actual_owner);
+        assert_eq!(constructor.outer, Some(actual_outer));
+        assert_eq!(&*constructor.parameters, &[Ty::UInt]);
+        assert_eq!(
+            &*constructor.owner_type_parameters[0].bounds,
+            &[(Ty::UInt, false)]
+        );
+    }
+
+    #[test]
+    fn inner_class_member_reference_marks_captured_enclosing_parameters() {
+        let only_inner = crate::fir_lower::tests::lower_single_source(
+            "class Outer<E> {\n\
+                 inner class Inner {\n\
+                     fun innerGet(): E? = null\n\
+                 }\n\
+             }\n\
+             fun refInner() = Outer<Int>.Inner::innerGet\n",
+            "InnerOnlyCapturedTypeParam",
+        );
+        let inner_only = only_inner
+            .referenced_module_callables
+            .values()
+            .find(|callable| &*callable.name == "innerGet")
+            .expect("Inner::innerGet record");
+        assert_eq!(inner_only.owner_type_parameters.len(), 1);
+        assert!(inner_only.owner_type_parameters[0].captured_from_enclosing);
+        let captured_param = crate::types::TyParamName::new(
+            inner_only.owner_type_parameters[0].semantic_name.as_str(),
+        );
+        assert_eq!(
+            only_inner.type_parameter_container(captured_param),
+            Ok(None)
+        );
+
+        let both = crate::fir_lower::tests::lower_single_source(
+            "class Outer<E> {\n\
+                 fun outerGet(): E? = null\n\
+                 inner class Inner {\n\
+                     fun innerGet(): E? = null\n\
+                 }\n\
+             }\n\
+             fun refInner() = Outer<Int>.Inner::innerGet\n\
+             fun refOuter() = Outer<Int>::outerGet\n",
+            "InnerAndOuterCapturedTypeParam",
+        );
+        let outer_get = both
+            .referenced_module_callables
+            .values()
+            .find(|callable| &*callable.name == "outerGet")
+            .expect("Outer::outerGet record");
+        assert!(!outer_get.owner_type_parameters[0].captured_from_enclosing);
+        let outer_param = crate::types::TyParamName::new(
+            outer_get.owner_type_parameters[0].semantic_name.as_str(),
+        );
+        assert_eq!(
+            both.type_parameter_container(outer_param),
+            Ok(Some("Outer".to_owned()))
+        );
+    }
 }

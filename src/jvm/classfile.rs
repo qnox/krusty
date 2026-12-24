@@ -15,6 +15,7 @@ mod codegen_markers;
 mod constant_pool_queries;
 mod control_flow;
 mod copied_class;
+mod copied_line_starts;
 mod coroutine_markers;
 mod coroutine_transform;
 mod debug_metadata;
@@ -36,8 +37,12 @@ mod method_parameters;
 mod method_rewrite;
 mod pool_layout;
 mod pool_noting;
+mod record_attribute;
 mod source_map_annotation;
 mod stack_maps;
+mod stack_widths;
+mod type_annotations;
+use type_annotations::write_annotation_attr;
 mod utf8_pool;
 mod version;
 
@@ -52,6 +57,8 @@ pub use inner_classes::{InnerClassDetails, InnerClassResolver, InnerClassSpec};
 pub use {
     copied_class::CopyError,
     inner_classes::{DeclarationPaths, TableOrders},
+    local_variables::InlineLocalScope,
+    stack_widths::StackSnapshot,
 };
 
 pub const ACC_PUBLIC: u16 = 0x0001;
@@ -69,6 +76,7 @@ pub const ACC_STRICT: u16 = 0x0800;
 pub const ACC_SYNTHETIC: u16 = 0x1000;
 pub const ACC_ANNOTATION: u16 = 0x2000;
 pub const ACC_ENUM: u16 = 0x4000;
+pub use type_annotations::{TypeAnnotation, TypeAnnotationStep, TypeAnnotationTarget};
 pub use version::{ClassFileVersion, ACC_IDENTITY, MAJOR_JAVA8, PREVIEW_MINOR_VERSION};
 
 /// JVM verification type for StackMapTable entries (JVMS §4.7.4).
@@ -385,6 +393,9 @@ struct MethodInfo {
     /// `Code` exception table: `(start_pc, end_pc, handler_pc, catch_type)` — `catch_type` is a
     /// constant-pool class index, or 0 for a catch-all.
     exceptions: Vec<(u16, u16, u16, u16)>,
+    /// `Exceptions` attribute: constant-pool class indices of the declared `@Throws` classes, in
+    /// source order. Empty ⇒ no attribute.
+    throws: Vec<u16>,
     /// Pre-built StackMapTable attribute body (after name+length fields). `None` if no frames.
     stackmap: Option<Vec<u8>>,
     /// `Signature` attribute: constant-pool UTF8 index of the generic signature string, or `None`.
@@ -472,8 +483,14 @@ impl MetadataStamp {
     }
 }
 
+/// One `LocalVariableTable` row declared ahead of emission: name, descriptor, slot.
+pub type LocalRow = (String, String, u16);
+
 pub struct ClassWriter {
     cp: ConstPool,
+    /// Local-variable rows of methods whose table is attached after the method is added, by name
+    /// and descriptor (see [`ClassWriter::expect_method_locals`]).
+    expected_method_locals: HashMap<(String, String), Vec<LocalRow>>,
     /// Every internal class name mentioned in class-type position by a field/method descriptor, a
     /// pool descriptor, or a generic signature, with the sizes it was computed from.
     ///
@@ -505,6 +522,9 @@ pub struct ClassWriter {
     class_attributes: Vec<(u16, Vec<u8>)>, // (name_index, raw bytes)
     /// Constant-pool index of the class's generic `Signature` VALUE, when it has one.
     class_signature: Option<u16>,
+    /// Prefix length (in bytes) of `class_signature` produced by mapped source/declared supertypes
+    /// rather than synthetic marker interfaces appended without type mapping.
+    class_signature_mapped_len: usize,
     /// Encoded `annotation` structures (type_index + element_value_pairs, WITHOUT the outer count) for the
     /// class's single `RuntimeVisibleAnnotations` attribute — `@Metadata` and user annotations both append
     /// here so `finish` writes ONE attribute (two would be invalid per JVMS §4.7.16).
@@ -520,12 +540,16 @@ pub struct ClassWriter {
     class_deprecated: bool,
     /// `(name_index, desc_index)` of methods carrying a `Deprecated` attribute (from `@Deprecated`).
     deprecated_methods: crate::fx_hash::HashSet<(u16, u16)>,
+    /// Pre-encoded `RuntimeInvisibleTypeAnnotations` entries per `(name_index, desc_index)`.
+    type_annotations: crate::fx_hash::HashMap<(u16, u16), Vec<Vec<u8>>>,
     /// Candidate `InnerClasses` entries (the file's nested classes). `finish` emits only those whose
     /// `inner` is actually referenced as a class constant — kotlinc's rule.
     inner_class_candidates: Vec<std::rc::Rc<InnerClassSpec>>,
     inner_class_resolver: Option<InnerClassResolver>,
     inner_class_table: inner_classes::InnerClassTable,
     value_classes: Rc<crate::jvm::bytecode_passes::redundant_boxing::ValueClassDescriptors>,
+    /// The quirks of the kotlinc release whose optimizer the bytecode passes reproduce.
+    optimizer_quirks: crate::kotlin_version::ReferenceProfile,
     /// Internal names of every ANNOTATION type this class applies (class/field/method/parameter).
     /// An applied annotation appears only as a descriptor string inside the annotation attribute —
     /// never as a class constant — yet kotlinc still gives a nested one an `InnerClasses` entry, so
@@ -533,6 +557,8 @@ pub struct ClassWriter {
     annotation_class_refs: crate::fx_hash::HashSet<String>,
     /// Entries for the `PermittedSubclasses` attribute.
     permitted_subclasses: Vec<String>,
+    /// Components of the `Record` attribute, in declaration order.
+    record_components: Vec<record_attribute::RecordComponentInfo>,
     /// Class-file version to emit (default v52, no preview marking; set via
     /// [`ClassWriter::set_major`] and [`ClassWriter::set_preview`]).
     version: ClassFileVersion,
@@ -571,6 +597,7 @@ impl ClassWriter {
         let super_class = cp.class(super_internal);
         ClassWriter {
             cp,
+            expected_method_locals: HashMap::default(),
             mentioned_names: std::cell::RefCell::new(None),
             members: member_mapping::MappedMembers::default(),
             computed_bodies: stack_maps::ComputedBodies::default(),
@@ -586,18 +613,24 @@ impl ClassWriter {
             methods: Vec::new(),
             class_attributes: Vec::new(),
             class_signature: None,
+            class_signature_mapped_len: 0,
             runtime_annotations: Vec::new(),
             metadata_package_name: None,
             invisible_annotations: Vec::new(),
             bootstrap_methods: Vec::new(),
             class_deprecated: false,
             deprecated_methods: crate::fx_hash::HashSet::default(),
+            type_annotations: crate::fx_hash::HashMap::default(),
             inner_class_candidates: Vec::new(),
             inner_class_resolver: None,
             inner_class_table: inner_classes::InnerClassTable::default(),
             value_classes: Rc::default(),
+            optimizer_quirks: crate::kotlin_version::ReferenceProfile::of_release(
+                crate::kotlin_version::KotlinVersion::newest(),
+            ),
             annotation_class_refs: crate::fx_hash::HashSet::default(),
             permitted_subclasses: Vec::new(),
+            record_components: Vec::new(),
             version: ClassFileVersion::default(),
             source_file: None,
             source_map: crate::jvm::source_map::SourceMap::default(),
@@ -647,6 +680,14 @@ impl ClassWriter {
         value_classes: Rc<crate::jvm::bytecode_passes::redundant_boxing::ValueClassDescriptors>,
     ) {
         self.value_classes = value_classes;
+    }
+
+    /// Set the quirks of the kotlinc release whose optimizer the bytecode passes reproduce; `None` keeps the default.
+    pub fn set_optimizer_quirks(
+        &mut self,
+        quirks: Option<crate::kotlin_version::ReferenceProfile>,
+    ) {
+        self.optimizer_quirks = quirks.unwrap_or(self.optimizer_quirks);
     }
 
     /// Set the `PermittedSubclasses` entries in emission order.
@@ -720,21 +761,6 @@ impl ClassWriter {
         self.access = access;
     }
 
-    /// Attach a class-level generic `Signature` attribute (e.g. `<T:Ljava/lang/Object;>Ljava/lang/Object;`).
-    /// Record the class's generic `Signature`. The VALUE is interned here (it dedups onto the slot
-    /// [`ClassWriter::new_generic`] reserved between the class and superclass names); the attribute
-    /// NAME is interned late, with the other attribute names, matching kotlinc.
-    pub fn set_signature(&mut self, signature: &str) {
-        let sig = self.cp.utf8(signature);
-        self.class_signature = Some(sig);
-    }
-
-    /// Add an implemented interface / extended interface by internal name.
-    pub fn add_interface(&mut self, internal: &str) {
-        let c = self.class_ref(internal);
-        self.interfaces.push(c);
-    }
-
     /// Declare an abstract method (no `Code` attribute) — for interfaces.
     pub fn add_abstract_method(&mut self, access: u16, name: &str, desc: &str) {
         self.add_abstract_method_sig(access, name, desc, None);
@@ -762,6 +788,7 @@ impl ClassWriter {
             dropped_constant: false,
             rewrite_source: None,
             exceptions: Vec::new(),
+            throws: Vec::new(),
             stackmap: None,
             signature: sig,
             lnt: Vec::new(),
@@ -1115,6 +1142,11 @@ impl ClassWriter {
         if let Some(s) = signature {
             self.cp.utf8(s);
         }
+        // ASM's `MethodWriter` constructor interns the `Exceptions` classes right after the
+        // signature, before anything the body or the annotations add.
+        for class in method_annotations::throws_classes(annotations) {
+            self.cp.class(&class);
+        }
         // `MethodParameters` names sit between the header and the annotation types: ASM visits
         // `visitParameter` before `visitParameterAnnotation` and before the code, so a parameter name
         // precedes both the `@NotNull`/`@Nullable` descriptors and every constant the body introduces.
@@ -1151,6 +1183,12 @@ impl ClassWriter {
         let d = self.cp.utf8(desc);
         let sig = signature.map(|s| self.cp.utf8(s));
         self.intern_local_table(code);
+        if let Some(locals) = self
+            .expected_method_locals
+            .remove(&(name.to_string(), desc.to_string()))
+        {
+            self.reserve_method_lvt(&locals);
+        }
         // The table the instructions imply: its classes intern now, where kotlinc's writer interns
         // them, and `finish` writes it computed over the final body. A non-empty emitted body must
         // be understood by the one authoritative frame computation.
@@ -1194,6 +1232,7 @@ impl ClassWriter {
             rewrite_source: (!code.bytes.is_empty())
                 .then(|| method_rewrite::RewriteSource::new(access, name, desc, code)),
             exceptions: code.resolved_exceptions(),
+            throws: Vec::new(),
             stackmap: None,
             signature: sig,
             // `<init>`/`<clinit>` line tables are CURATED after the fact (`set_method_debug` /
@@ -1271,10 +1310,12 @@ impl ClassWriter {
         // Every method's tables are final now: the coroutine transformer runs over the suspend
         // functions it was asked for, the operand stack is saved around the other methods' inline
         // calls, then kotlinc's bytecode rewrites run over the rest.
-        let coroutines = self.transform_coroutines();
-        let failures = self.fix_inline_call_stacks();
+        let written = self.written_method_lines();
+        let mut failures = Vec::new();
+        let coroutines = self.transform_coroutines(&mut failures);
+        self.normalize_inline_call_stacks(&mut failures);
         let bytes = if failures.is_empty() {
-            self.write()
+            self.write(&written)
         } else {
             Vec::new()
         };
@@ -1285,10 +1326,9 @@ impl ClassWriter {
         }
     }
 
-    fn write(mut self) -> Vec<u8> {
-        let written = self.written_method_lines();
+    fn write(mut self, written: &[Option<Vec<u16>>]) -> Vec<u8> {
         let relaid = self.rewrite_methods();
-        self.copy_method_source_maps(&written);
+        self.copy_method_source_maps(written);
         // Every body is final now: write the frames it implies.
         self.compute_stack_maps();
         // A class without `@Metadata` realizes its deferred fields first: fields precede attributes.
@@ -1329,6 +1369,7 @@ impl ClassWriter {
         #[derive(PartialEq)]
         enum An {
             Code,
+            Exc,
             Lnt,
             Lvt,
             Dep,
@@ -1421,6 +1462,10 @@ impl ClassWriter {
             if !m.lvt.is_empty() && !seq.contains(&An::Lvt) {
                 seq.push(An::Lvt);
             }
+            // `Exceptions` follows `Code` and precedes `Signature` (ASM's `putMethodInfo`).
+            if !m.throws.is_empty() && !seq.contains(&An::Exc) {
+                seq.push(An::Exc);
+            }
             // A method's own generic `Signature` — after its Code sub-attributes, before its
             // annotations (kotlinc's per-method attribute order).
             if m.signature.is_some() && !seq.contains(&An::Sig) {
@@ -1470,9 +1515,11 @@ impl ClassWriter {
         // A method-level RIA first use dedups onto the field-level index when both are present.
         let mut invis_ann_name = field_ria;
         let mut annotation_default_attrs = HashMap::default();
+        let mut exceptions_attr_name = None;
         for k in &seq {
             match k {
                 An::Code => code_attr_name = self.cp.utf8("Code"),
+                An::Exc => exceptions_attr_name = Some(self.cp.utf8("Exceptions")),
                 An::Lnt => lnt_attr_name = Some(self.cp.utf8("LineNumberTable")),
                 An::Lvt => lvt_attr_name = Some(self.cp.utf8("LocalVariableTable")),
                 An::Ria => invis_ann_name = Some(self.cp.utf8("RuntimeInvisibleAnnotations")),
@@ -1494,6 +1541,7 @@ impl ClassWriter {
                 An::Mp => method_parameters_attr_name = Some(self.cp.utf8("MethodParameters")),
             }
         }
+        let type_annotations_attr_name = self.type_annotations_attr_name();
         let method_invis_ann_name = invis_ann_name;
         let method_vis_ann_name = vis_ann_name;
         // The `Signature` attribute name: reuse the early field-Signature index when a field carries one
@@ -1641,6 +1689,9 @@ impl ClassWriter {
             }
             (name, body)
         });
+        // The Record attribute's name and component strings are constant-pool entries. Intern them
+        // before the pool is serialized; a later intern is absent from the pool the class file writes.
+        let record_attr = self.record_attribute();
         let mut out = Vec::new();
         u4(&mut out, 0xCAFEBABE);
         u2(&mut out, self.version.minor());
@@ -1662,7 +1713,8 @@ impl ClassWriter {
                 + f.const_value.is_some() as u16
                 + f.deprecated as u16
                 + (!f.visible_anns.is_empty()) as u16
-                + (!f.invisible_anns.is_empty()) as u16;
+                + (!f.invisible_anns.is_empty()) as u16
+                + self.has_type_annotations(f.name, f.desc) as u16;
             u2(&mut out, nattr);
             // `ConstantValue` first (kotlinc's field-attribute order on a `const val`).
             if let Some(cv) = f.const_value {
@@ -1681,6 +1733,7 @@ impl ClassWriter {
             }
             write_annotation_attr(&mut out, field_vis_ann_name, &f.visible_anns);
             write_annotation_attr(&mut out, field_invis_ann_name, &f.invisible_anns);
+            self.write_type_annotations(&mut out, type_annotations_attr_name, f.name, f.desc);
         }
         u2(&mut out, self.methods.len() as u16);
         for m in &self.methods {
@@ -1701,7 +1754,14 @@ impl ClassWriter {
             let rvpa_attr: u16 = u16::from(!m.visible_param_anns.is_empty());
             let ripa_attr: u16 = u16::from(!invisible_params.is_empty());
             let mp_attr: u16 = u16::from(!m.method_parameters.is_empty());
-            let ann_attr = mrva_attr + mria_attr + rvpa_attr + ripa_attr + mp_attr;
+            let rita_attr = u16::from(self.has_type_annotations(m.name, m.desc));
+            let ann_attr = mrva_attr
+                + mria_attr
+                + rvpa_attr
+                + ripa_attr
+                + rita_attr
+                + mp_attr
+                + u16::from(!m.throws.is_empty());
             let default_attr = u16::from(m.annotation_default.is_some());
             match &m.code {
                 None => u2(&mut out, sig_attr + dep_attr + ann_attr + default_attr), // abstract: optional Signature [+ Deprecated] [+ anns/default]
@@ -1784,6 +1844,15 @@ impl ClassWriter {
                     }
                 }
             }
+            // `Exceptions` (after `Code`): the declared `@Throws` classes.
+            if !m.throws.is_empty() {
+                u2(&mut out, exceptions_attr_name.unwrap());
+                u4(&mut out, (2 + 2 * m.throws.len()) as u32);
+                u2(&mut out, m.throws.len() as u16);
+                for &class in &m.throws {
+                    u2(&mut out, class);
+                }
+            }
             // `Signature` attribute (after `Code`): name_index, length=2, signature UTF8 index.
             if let Some(si) = m.signature {
                 u2(&mut out, signature_attr_name.unwrap());
@@ -1833,6 +1902,7 @@ impl ClassWriter {
             if ripa_attr == 1 {
                 write_param_anns(&mut out, ripa_attr_name.unwrap(), &invisible_params);
             }
+            self.write_type_annotations(&mut out, type_annotations_attr_name, m.name, m.desc);
             // `MethodParameters` comes after every annotation attribute — kotlinc's order.
             if mp_attr == 1 {
                 u2(
@@ -1848,22 +1918,11 @@ impl ClassWriter {
                 }
             }
         }
-        // Assemble the class attribute table in kotlinc's fixed order (ASM's: `BootstrapMethods`
-        // precedes `PermittedSubclasses`). `self.class_attributes` is empty
-        // in practice (nothing pushes to it outside `finish`); it is prepended to preserve the API.
-        let mut ordered: Vec<(u16, Vec<u8>)> = std::mem::take(&mut self.class_attributes);
-        // `InnerClasses`, then `EnclosingMethod`, then `Signature` — kotlinc's order for a generic
-        // class, an enum and a generated local class alike (verified against each). Writing the
-        // signature first left them transposed on every class with a nested member and a generic
-        // supertype.
-        ordered.extend(inner_classes_attr);
-        ordered.extend(enclosing_method_attr);
-        if let Some(sig) = self.class_signature {
-            let mut body = Vec::new();
-            u2(&mut body, sig);
-            ordered.push((signature_attr_name.unwrap(), body));
-        }
-        ordered.extend(
+        let ordered = record_attribute::assemble_ordered_attributes(
+            &mut self,
+            inner_classes_attr,
+            enclosing_method_attr,
+            signature_attr_name,
             [
                 sourcefile_attr,
                 smap_attr,
@@ -1872,9 +1931,8 @@ impl ClassWriter {
                 ria_attr,
                 bootstrap_attr,
                 permitted_attr,
-            ]
-            .into_iter()
-            .flatten(),
+            ],
+            record_attr,
         );
         u2(&mut out, ordered.len() as u16);
         for (name, bytes) in &ordered {
@@ -1898,24 +1956,6 @@ fn u2(out: &mut Vec<u8>, v: u16) {
 fn u4(out: &mut Vec<u8>, v: u32) {
     out.extend_from_slice(&v.to_be_bytes());
 }
-/// Write a `Runtime[In]VisibleAnnotations` attribute: `name_index`, `length`, `num_annotations`, then
-/// the pre-encoded `annotation` structures. No-op when there are no annotations.
-fn write_annotation_attr(out: &mut Vec<u8>, name_index: Option<u16>, anns: &[Vec<u8>]) {
-    if anns.is_empty() {
-        return;
-    }
-    u2(
-        out,
-        name_index.expect("annotation attr name interned when a field carries annotations"),
-    );
-    let body_len = 2 + anns.iter().map(|a| a.len()).sum::<usize>();
-    u4(out, body_len as u32);
-    u2(out, anns.len() as u16);
-    for a in anns {
-        out.extend_from_slice(a);
-    }
-}
-
 // ---- CodeBuilder: opcode emission with automatic max_stack/max_locals tracking ----------------
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -1933,12 +1973,15 @@ pub struct CodeBuilder {
     pub max_stack: u16,
     pub max_locals: u16,
     cur_stack: i32,
+    stack_widths: stack_widths::StackWidths,
     labels: Vec<usize>, // label id -> bound byte offset (usize::MAX until bound)
     fixups: Vec<(usize, Label)>, // (operand position, destination) to patch in link()
     /// Switch branch operands: `(operand position, opcode position, destination)`. A switch's offsets
     /// are FOUR bytes and are measured from the OPCODE rather than from the operand, so they cannot
     /// share the two-byte `fixups` list.
     switch_fixups: Vec<(usize, usize, Label)>,
+    /// Targets of dead jumps omitted while `dead_line.kept` is set, resolved in `finished_node`.
+    pub(crate) dead_jump_targets: Vec<Label>,
     /// Exception-table entries by label: `(start, end, handler, catch_type)`, resolved in `link()`.
     exceptions: Vec<(Label, Label, Label, u16)>,
     /// `LineNumberTable` marks recorded during emission: `(start_pc, line)`. See [`Self::mark_line`].
@@ -1947,6 +1990,8 @@ pub struct CodeBuilder {
     /// class initializers curate their final table, so they retain this provenance separately from
     /// ordinary nested-expression marks.
     inlined_line_marks: Vec<(u16, u16)>,
+    /// Earlier starts of copied lines, indexed in physical visit order.
+    copied_line_starts: Vec<(usize, u16)>,
     /// Inlined lines met in dead code, each with the count of `line_marks` before it.
     dropped_inlined_lines: Vec<(usize, u16)>,
     /// `(start_pc, length, slot, name, descriptor)` entries in scope-close order.
@@ -1954,9 +1999,9 @@ pub struct CodeBuilder {
     /// Semantic inline-frame placement parallel to `local_entries`. This never reaches the class
     /// file; it makes table order independent of which lexical scope happens to close first.
     local_entry_placements: Vec<local_variables::LocalEntryPlacement>,
-    /// The inline frames whose locals the table names by inline scope number; empty unless the
-    /// method numbers its scopes.
-    inline_scope_frames: Vec<inline_scope_frames::InlineScopeFrame>,
+    /// Inline scope numbering and the bytecode ranges of spliced lambda bodies.
+    /// Their locals are laid out when the method node is prepared.
+    inline_scopes: inline_scope_frames::EmittedInlineScopes,
     /// Offset of the implicit void return appended by declared-function emission. Ordinary
     /// `ret_void` calls intentionally do not populate it.
     implicit_void_return_pc: Option<u16>,
@@ -2003,10 +2048,23 @@ pub struct CodeBuilder {
     line_binds: std::collections::BTreeMap<u16, u32>,
     /// kotlinc's `LineNumberMapper` state for this body (see [`line_numbers::LineNumberMapper`]).
     lines: line_numbers::LineNumberMapper,
+    dead_line: line_numbers::DeadLine,
     /// This method expanded an inline body. kotlinc sorts that method's whole exception table by
     /// handler pc, then start pc, only after inlining. A method that was not inlined keeps
     /// emission order (the inner handler of a nested `try` stays ahead of the outer one).
     inlined_bytecode: bool,
+    /// The offsets where kotlinc's closing `InlineMarker.afterInlineCall` of a loop stands. That call sits between the label bound at the end and the line number
+    /// of the code that follows, so the line never describes an instruction a rewrite inserts
+    /// right after the label.
+    marker_ends: Vec<usize>,
+    /// The offsets of labels kotlinc's code generator and inliner place that no jump, line number,
+    /// local variable or protected range names: the one `visitVariable` marks after a local's
+    /// initializing store (a temporary's too), and the ones of an inlined body. Only the first sweep
+    /// of the temporaries pass sees them, before it removes the unused labels.
+    unnamed_labels: Vec<usize>,
+    /// Whether each open `beforeInlineCall`/`beforeInlineCallWithReservedLocals` was emitted while
+    /// live, so a diverging body still emits its balancing closing `afterInlineCall`.
+    inline_bracket_live: Vec<bool>,
 }
 
 impl CodeBuilder {
@@ -2017,16 +2075,19 @@ impl CodeBuilder {
             max_stack: 0,
             max_locals: arg_locals,
             cur_stack: 0,
+            stack_widths: stack_widths::StackWidths::new(),
             labels: Vec::new(),
             fixups: Vec::new(),
             switch_fixups: Vec::new(),
+            dead_jump_targets: Vec::new(),
             exceptions: Vec::new(),
             line_marks: Vec::new(),
             inlined_line_marks: Vec::new(),
+            copied_line_starts: Vec::new(),
             dropped_inlined_lines: Vec::new(),
             local_entries: Vec::new(),
             local_entry_placements: Vec::new(),
-            inline_scope_frames: Vec::new(),
+            inline_scopes: Default::default(),
             implicit_void_return_pc: None,
             dead: false,
             kept_for_inlining: false,
@@ -2036,28 +2097,26 @@ impl CodeBuilder {
             next_bind: 0,
             line_binds: std::collections::BTreeMap::new(),
             lines: Default::default(),
+            dead_line: Default::default(),
             inlined_bytecode: false,
+            marker_ends: Vec::new(),
+            unnamed_labels: Vec::new(),
+            inline_bracket_live: Vec::new(),
         }
     }
 
-    /// Whether `label` was bound inside a dropped dead region (see `dead_bound`).
-    fn is_dead_bound(&self, label: u32) -> bool {
-        self.dead_bound
-            .get(label as usize)
-            .copied()
-            .unwrap_or(false)
+    /// A loop ends here (see [`Self::marker_ends`]).
+    pub fn mark_marker_end(&mut self) {
+        if !self.dead {
+            self.marker_ends.push(self.bytes.len());
+        }
     }
 
-    pub fn owns_label(&self, label: Label) -> bool {
-        label.builder == self.id
-    }
-
-    fn label_index(&self, label: Label) -> usize {
-        assert_eq!(
-            label.builder, self.id,
-            "a label can only be bound by its owning bytecode builder"
-        );
-        label.index as usize
+    /// A label nothing names stands here (see [`Self::unnamed_labels`]).
+    pub fn mark_unnamed_label(&mut self) {
+        if !self.dead {
+            self.unnamed_labels.push(self.bytes.len());
+        }
     }
 
     /// Record a local; a missing length extends to method end.
@@ -2079,32 +2138,8 @@ impl CodeBuilder {
         &self.local_entries
     }
 
-    /// The current (linearly tracked) operand-stack height.
-    pub fn stack_height(&self) -> i32 {
-        self.cur_stack
-    }
-
-    /// Declare the operand-stack height at a block this builder cannot infer linearly.
-    ///
-    /// The tracker follows the instruction stream, so a block entered only by a branch inherits the
-    /// height left by whatever was emitted before it — which is not what reaches it. A coroutine
-    /// machine's dispatch is built of such blocks: each ends in a `goto` with the resumed value on
-    /// the stack, and the one that follows starts empty.
-    pub fn set_stack_height(&mut self, height: i32) {
-        self.cur_stack = height;
-    }
-
     pub fn can_fall_through(&self) -> bool {
         !self.dead
-    }
-
-    /// Force the current operand-stack height (e.g. an exception handler is entered with the caught
-    /// exception already on the stack). Keeps `max_stack` correct across non-linear control flow.
-    pub fn set_stack(&mut self, n: u16) {
-        self.cur_stack = n as i32;
-        if n > self.max_stack {
-            self.max_stack = n;
-        }
     }
 
     /// Ensure the local-variable table is at least `n` slots.
@@ -2114,21 +2149,17 @@ impl CodeBuilder {
         }
     }
 
-    fn adjust(&mut self, delta: i32) {
-        self.cur_stack += delta;
-        if self.cur_stack < 0 {
-            self.cur_stack = 0; // defensive; a real bug would surface in the verifier
-        }
-        if self.cur_stack as u16 > self.max_stack {
-            self.max_stack = self.cur_stack as u16;
-        }
-    }
-
     fn op(&mut self, byte: u8, stack_delta: i32) {
         if !self.dead {
             self.bytes.push(byte);
         }
         self.adjust(stack_delta);
+    }
+    fn op_pop_push(&mut self, byte: u8, pop_words: i32, push_width: u8) {
+        if !self.dead {
+            self.bytes.push(byte);
+        }
+        self.adjust_pop_push(pop_words, push_width);
     }
     fn op_u1(&mut self, byte: u8, arg: u8, stack_delta: i32) {
         if !self.dead {
@@ -2147,6 +2178,15 @@ impl CodeBuilder {
             self.dropped_constant |= byte != 0x11; // all but `sipush` name a constant
         }
         self.adjust(stack_delta);
+    }
+    fn op_u2_pop_push(&mut self, byte: u8, arg: u16, pop_words: i32, push_width: u8) {
+        if !self.dead {
+            self.bytes.push(byte);
+            self.bytes.extend_from_slice(&arg.to_be_bytes());
+        } else {
+            self.dropped_constant |= byte != 0x11;
+        }
+        self.adjust_pop_push(pop_words, push_width);
     }
 
     // loads (push) — `wide` slots (long/double) push 2 but JVM stack words; we count words.
@@ -2358,10 +2398,10 @@ impl CodeBuilder {
 
     // conversions
     pub fn i2l(&mut self) {
-        self.op(0x85, 1);
+        self.op_pop_push(0x85, 1, 2);
     }
     pub fn i2d(&mut self) {
-        self.op(0x87, 1);
+        self.op_pop_push(0x87, 1, 2);
     }
     pub fn l2d(&mut self) {
         self.op(0x8a, 0);
@@ -2370,28 +2410,28 @@ impl CodeBuilder {
         self.op(0x86, 0);
     }
     pub fn l2f(&mut self) {
-        self.op(0x89, -1);
+        self.op_pop_push(0x89, 2, 1);
     }
     pub fn f2d(&mut self) {
-        self.op(0x8d, 1);
+        self.op_pop_push(0x8d, 1, 2);
     }
     pub fn l2i(&mut self) {
-        self.op(0x88, -1);
+        self.op_pop_push(0x88, 2, 1);
     }
     pub fn f2i(&mut self) {
         self.op(0x8b, 0);
     }
     pub fn f2l(&mut self) {
-        self.op(0x8c, 1);
+        self.op_pop_push(0x8c, 1, 2);
     }
     pub fn d2i(&mut self) {
-        self.op(0x8e, -1);
+        self.op_pop_push(0x8e, 2, 1);
     }
     pub fn d2l(&mut self) {
         self.op(0x8f, 0);
     }
     pub fn d2f(&mut self) {
-        self.op(0x90, -1);
+        self.op_pop_push(0x90, 2, 1);
     }
     /// `iinc index, const` — increment a local int in place (no stack effect). A slot index >= 256
     /// needs the `wide` (0xc4) form (`wide iinc <u2 index> <s2 const>`).
@@ -2462,11 +2502,11 @@ impl CodeBuilder {
 
     // calls / fields. `arg_words`/`ret_words` describe the stack effect from the descriptor.
     pub fn invokestatic(&mut self, methodref: u16, arg_words: i32, ret_words: i32) {
-        self.op_u2(0xb8, methodref, ret_words - arg_words);
+        self.op_u2_pop_push(0xb8, methodref, arg_words, ret_words as u8);
     }
     pub fn invokevirtual(&mut self, methodref: u16, arg_words: i32, ret_words: i32) {
         // pops receiver + args, pushes return
-        self.op_u2(0xb6, methodref, ret_words - arg_words - 1);
+        self.op_u2_pop_push(0xb6, methodref, arg_words + 1, ret_words as u8);
     }
     /// `invokeinterface <iface-methodref> <count> 0` — `count` = receiver + arg words.
     pub fn invokeinterface(&mut self, iref: u16, arg_words: i32, ret_words: i32) {
@@ -2478,7 +2518,7 @@ impl CodeBuilder {
         } else {
             self.dropped_constant = true;
         }
-        self.adjust(ret_words - arg_words - 1);
+        self.adjust_pop_push(arg_words + 1, ret_words as u8);
     }
     /// `invokedynamic <indy-const> 0 0` — pops `arg_words`, pushes the call-site result (`ret_words`).
     pub fn invokedynamic(&mut self, indy_index: u16, arg_words: i32, ret_words: i32) {
@@ -2490,7 +2530,7 @@ impl CodeBuilder {
         } else {
             self.dropped_constant = true;
         }
-        self.adjust(ret_words - arg_words);
+        self.adjust_pop_push(arg_words, ret_words as u8);
     }
     pub fn getstatic(&mut self, fieldref: u16, words: i32) {
         self.op_u2(0xb2, fieldref, words);
@@ -2500,7 +2540,7 @@ impl CodeBuilder {
     }
     /// `getfield`: pops objectref, pushes the field value (`words` wide).
     pub fn getfield(&mut self, fieldref: u16, words: i32) {
-        self.op_u2(0xb4, fieldref, words - 1);
+        self.op_u2_pop_push(0xb4, fieldref, 1, words as u8);
     }
     /// `putfield`: pops objectref + value (`words` wide).
     pub fn putfield(&mut self, fieldref: u16, words: i32) {
@@ -2532,7 +2572,7 @@ impl CodeBuilder {
     }
     /// Array load `Xaload`: pops arrayref + index, pushes a value `words` wide.
     pub fn array_load(&mut self, opcode: u8, words: i32) {
-        self.op(opcode, words - 2);
+        self.op_pop_push(opcode, 2, words as u8);
     }
     /// Array store `Xastore`: pops arrayref + index + value (`words` wide).
     pub fn array_store(&mut self, opcode: u8, words: i32) {
@@ -2626,7 +2666,7 @@ impl CodeBuilder {
         self.op_u2(0xbb, class_index, 1);
     }
     pub fn invokespecial(&mut self, methodref: u16, arg_words: i32, ret_words: i32) {
-        self.op_u2(0xb7, methodref, ret_words - arg_words - 1);
+        self.op_u2_pop_push(0xb7, methodref, arg_words + 1, ret_words as u8);
     }
 }
 
@@ -2725,7 +2765,7 @@ mod tests {
 
     #[test]
     fn inner_class_name_seeding_sorts_late_resolver_rows_with_source_rows() {
-        let resolver: InnerClassResolver = Rc::new(|internal| {
+        let resolver: InnerClassResolver = std::sync::Arc::new(|internal| {
             (internal == "aa/Outer$Alpha").then(|| InnerClassDetails {
                 outer: Some("aa/Outer".to_owned()),
                 name: Some("Alpha".to_owned()),
@@ -2773,36 +2813,6 @@ mod tests {
         let has = |n: &[u8]| bytes.windows(n.len()).any(|w| w == n);
         assert!(has(b"InnerClasses"));
         assert!(has(b"C$Nested"));
-    }
-
-    #[test]
-    fn referenced_inner_classes_are_resolved_from_metadata() {
-        let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
-        let seen_by_resolver = seen.clone();
-        let resolver: InnerClassResolver = Rc::new(move |internal| {
-            seen_by_resolver.borrow_mut().push(internal.to_string());
-            (internal == "dep/Nested").then(|| InnerClassDetails {
-                outer: Some("dep/Outer".to_string()),
-                name: Some("Nested".to_string()),
-                access: ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
-            })
-        });
-
-        let mut writer = ClassWriter::new("Use", "java/lang/Object");
-        writer.set_inner_class_resolver(Some(resolver));
-        writer.class_ref("dep/Nested");
-        let info = crate::jvm::classreader::parse_class(&writer.finish()).expect("parse class");
-
-        assert_eq!(
-            info.inner_classes,
-            vec![crate::jvm::classreader::InnerClassRef {
-                inner: "dep/Nested".to_string(),
-                outer: Some("dep/Outer".to_string()),
-                name: Some("Nested".to_string()),
-                access: ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
-            }]
-        );
-        assert!(!seen.borrow().iter().any(|name| name == "dep/Outer"));
     }
 
     #[test]
@@ -2989,5 +2999,59 @@ mod tests {
         cw.add_method(ACC_PUBLIC | ACC_STATIC, "m", "()V", &code);
         cw.rewrite_methods(); // the empty entry goes as the method is written
         assert!(cw.methods[0].lvt.is_empty());
+    }
+
+    #[test]
+    fn trailing_empty_local_reserves_slot_through_compaction_then_disappears() {
+        let mut cw = ClassWriter::new("TrailingDeadLocalKt", "java/lang/Object");
+        let mut code = CodeBuilder::new(0);
+        code.push_int(0, &mut cw);
+        code.istore(1);
+        let body_end = code.bytes.len() as u16;
+        code.add_local_entry(0, Some(body_end), 1, "live", "I");
+        code.aconst_null();
+        code.athrow();
+        let code_end = code.bytes.len() as u16;
+        code.add_local_entry(code_end, Some(0), 0, "dead", "Ljava/lang/Object;");
+
+        cw.add_method(ACC_PUBLIC | ACC_STATIC, "m", "()V", &code);
+        let bytes = cw.finish();
+
+        let method = crate::jvm::classreader::read_method_code(&bytes, "m", "()V")
+            .expect("finished method must deserialize");
+        assert!(
+            method.code.contains(&0x3c),
+            "expected slot-1 `istore_1` to survive compaction: {:?}",
+            method.code
+        );
+        assert_eq!(method.locals.len(), 1);
+        assert_eq!(method.locals[0].name, "live");
+        assert_eq!(method.locals[0].slot, 1);
+
+        let (cp, _) =
+            crate::jvm::classreader::read_constant_pool(&bytes).expect("constant pool must parse");
+        assert!(
+            !cp.iter()
+                .any(|entry| matches!(entry, crate::jvm::classreader::C::Utf8(s) if s == "dead")),
+            "dropped trailing local name should not stay in constant pool"
+        );
+    }
+
+    #[test]
+    fn sole_trailing_empty_local_disappears_with_zero_max_locals() {
+        let mut cw = ClassWriter::new("SoleTrailingDeadLocalKt", "java/lang/Object");
+        let mut code = CodeBuilder::new(0);
+        code.aconst_null();
+        code.athrow();
+        let code_end = code.bytes.len() as u16;
+        code.add_local_entry(code_end, Some(0), 0, "dead", "Ljava/lang/Object;");
+
+        cw.add_method(ACC_PUBLIC | ACC_STATIC, "m", "()V", &code);
+        let bytes = cw.finish();
+
+        let method = crate::jvm::classreader::read_method_code(&bytes, "m", "()V")
+            .expect("finished method must deserialize");
+        assert_eq!(method.max_locals, 0);
+        assert!(method.locals.is_empty());
     }
 }

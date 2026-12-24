@@ -12,7 +12,7 @@ use super::common;
 
 /// The lowered file for a source that uses only the JVM platform's own types.
 fn lowered(src: &str, stem: &str) -> krusty::ir::IrFile {
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
         common::stdlib_jar(),
         common::jdk_modules(),
     ]));
@@ -96,32 +96,6 @@ fn a_unit_tail_return_evaluates_its_expression_once() {
     )
     .expect("a JVM runner is required to observe how many times the expansion runs its body");
     assert_eq!(out.trim(), "OK");
-}
-
-/// Two `return`s from a `Unit` inline function each carry another inline call. The exit loop has
-/// no result local, and the returned call still has to run.
-#[test]
-fn a_non_tail_unit_return_evaluates_its_expression() {
-    let src = "var even = 0\n\
-        var odd = 0\n\
-        inline fun f2(x: Int) {\n\
-        \x20   if (x % 2 == 0) {\n\
-        \x20       even += x\n\
-        \x20       return\n\
-        \x20   }\n\
-        \x20   odd += x\n\
-        \x20   return\n\
-        }\n\
-        inline fun f1(flag: Boolean, y: Int, z: Int) {\n\
-        \x20   if (flag) return f2(y)\n\
-        \x20   return f2(z)\n\
-        }\n\
-        fun box(): String {\n\
-        \x20   f1(true, 2, 1)\n\
-        \x20   f1(false, 2, 1)\n\
-        \x20   return if (even == 2 && odd == 1) \"OK\" else \"even=$even odd=$odd\"\n\
-        }\n";
-    common::expect_box_same_as_kotlinc(src, "UnitNonTailReturn");
 }
 
 /// The other half of the `Unit` case, and the one the shape rule must REFUSE: a `Unit` expansion

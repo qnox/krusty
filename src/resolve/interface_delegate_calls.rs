@@ -38,7 +38,7 @@ impl Checker<'_> {
             // reported, and that error explains the module. Anywhere else the header is complete.
             _ if self.diags.has_errors() => Vec::new(),
             Some(interfaces) => {
-                self.diags.error(
+                self.diags.internal_error(
                     cl.span,
                     format!(
                         "internal error: finalized interface-delegation count {} does not match source count {}",
@@ -49,7 +49,7 @@ impl Checker<'_> {
                 Vec::new()
             }
             None => {
-                self.diags.error(
+                self.diags.internal_error(
                     cl.span,
                     "internal error: interface delegation has no finalized classifier header",
                 );
@@ -85,17 +85,23 @@ impl Checker<'_> {
         else {
             return;
         };
-        let calls = super::interface_delegation::delegate_member_calls(
-            &self.fed_source(),
-            index,
-            delegation,
-            delegate,
-        );
+        let normal = self.fed_source();
+        let actual = delegation
+            .actual_surface_source
+            .map(|file| crate::fir::StreamedModuleSymbols::for_file(index, file));
+        let actual_symbols = actual
+            .as_ref()
+            .map(|actual| crate::symbol_source::CompositeSource::new(vec![actual, self.libraries]));
+        let source = actual_symbols
+            .as_ref()
+            .map_or(&normal as &dyn SymbolSource, |actual| actual);
+        let calls =
+            super::interface_delegation::delegate_member_calls(source, index, delegation, delegate);
         match calls {
             Some(calls) => {
                 self.interface_delegate_calls.insert(value, calls);
             }
-            None => self.diags.error(
+            None => self.diags.internal_error(
                 self.span(value),
                 "internal error: the delegate does not implement a forwarded interface member",
             ),

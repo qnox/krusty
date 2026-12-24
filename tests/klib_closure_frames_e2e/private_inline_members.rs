@@ -7,6 +7,27 @@ use super::{assert_official_dependency_sources_produced_with, common, Dependency
 /// expands.
 #[test]
 fn dependency_private_inline_members_expand_into_their_class_members() {
+    serialized_private_inline_calls_run(
+        include_str!("../box_regressions/multimodule/dependencyPrivateInlineMembers.kt"),
+        "DependencyPrivateInlineMembers",
+    );
+}
+
+/// The lambda a class member passes to its private inline function takes an instance of a private
+/// class of the library, which the inline function constructs. The lambda's body is lowered before
+/// the inline function's, so the class's supertypes come from its declaration, not from the
+/// construction that installs the class.
+#[test]
+fn dependency_private_inline_lambda_upcasts_a_private_class() {
+    serialized_private_inline_calls_run(
+        include_str!("../box_regressions/multimodule/dependencyPrivateClassLambdaParameter.kt"),
+        "DependencyPrivateClassLambdaParameter",
+    );
+}
+
+/// Run the two-module `program` through kotlinc on the JVM, then on Native against its library
+/// produced without the first-stage inliner.
+fn serialized_private_inline_calls_run(program: &str, fixture_name: &str) {
     if std::env::var_os("KRUSTY_KOTLIN_NATIVE").is_none() {
         assert!(
             std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
@@ -14,10 +35,8 @@ fn dependency_private_inline_members_expand_into_their_class_members() {
         );
         return;
     }
-    let modules = krusty::conformance::split_modules(include_str!(
-        "../box_regressions/multimodule/dependencyPrivateInlineMembers.kt"
-    ))
-    .expect("the complete two-module regression");
+    let modules =
+        krusty::conformance::split_modules(program).expect("the complete two-module regression");
     let [producer, consumer] = modules.as_slice() else {
         panic!("producer and consumer modules")
     };
@@ -41,7 +60,7 @@ fn dependency_private_inline_members_expand_into_their_class_members() {
         library,
         &["-Xklib-ir-inliner=disabled"],
         &[(stem.as_str(), consumer_text.as_str())],
-        "DependencyPrivateInlineMembers",
+        fixture_name,
         &DependencyConsumer::Native,
     );
 }

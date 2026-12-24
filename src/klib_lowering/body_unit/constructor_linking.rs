@@ -19,6 +19,33 @@ impl<'s> Linker<'_, 's> {
             )
         })?;
         super::super::constructor_calls::require_constructor_kind(function)?;
+        // The module being compiled keeps the signature of a class it redeclares: the program
+        // constructs the module's class, as the module's own files do.
+        let redeclared = self
+            .sources
+            .callees
+            .constructor(&identity, self.sources.bodies)?
+            .filter(|declaration| self.program.redeclares(declaration.classifier));
+        if let Some(declaration) = redeclared {
+            let program = self
+                .program
+                .constructor(declaration.classifier, declaration.declared_parameters())
+                .ok_or_else(|| {
+                    KlibBodyDeclineReason::SignatureMismatch(
+                        "the module's redeclaration of a class has no constructor of the signature"
+                            .to_owned(),
+                    )
+                })?;
+            ir.module_constructions
+                .records
+                .insert(program.declaration, program.record.clone());
+            return Ok(LinkedConstructor {
+                target: ConstructorTarget::Program(program.declaration),
+                declaration,
+                materialized: None,
+                body: None,
+            });
+        }
         if matches!(self.sources.callees.get(&identity), Some(KlibCalleeFact::Selected(callables))
             if callables[0].kind() != crate::libraries::ExternalCallableKind::Constructor)
         {
@@ -49,9 +76,10 @@ impl<'s> Linker<'_, 's> {
             .ok_or_else(|| KlibBodyDeclineReason::UnsupportedCallee(Box::new(callee.clone())))?;
         if let Some(initializer) = retained_initializer {
             return Ok(LinkedConstructor {
-                target: initializer.target(),
+                target: ConstructorTarget::External(initializer.target()),
                 declaration,
                 materialized: None,
+                body: None,
             });
         }
         let external = self
@@ -78,6 +106,30 @@ impl<'s> Linker<'_, 's> {
                 ))
             }
         };
+        if selected
+            .class_contract()
+            .is_some_and(crate::libraries::KlibBodyClassContract::has_unit_box)
+        {
+            if role != ConstructorRole::Allocation {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "a value class allocating constructor cannot initialize a subclass".to_owned(),
+                ));
+            }
+            // The selected constructor either has a frozen allocating export or this unit
+            // owns its exact entry, as it would if the constructor were a root.
+            let body = if allocating {
+                None
+            } else {
+                Some(self.materialize_value_constructor(ir, selected)?)
+            };
+            return Ok(LinkedConstructor {
+                target: ConstructorTarget::External(target),
+                declaration,
+                materialized: None,
+                body,
+            });
+        }
+        let body = self.runtime_owned_constructor(ir, &identity, selected, function, role)?;
         let materialized = if allocating {
             None
         } else {
@@ -92,9 +144,71 @@ impl<'s> Linker<'_, 's> {
                 })
         };
         Ok(LinkedConstructor {
-            target,
+            target: ConstructorTarget::External(target),
             declaration,
             materialized,
+            body,
         })
+    }
+
+    /// The function an allocation of a class the target lays out itself runs, when the selected
+    /// constructor delegates to another constructor of the class and then runs statements of its
+    /// own, as the stdlib's `HashMap(original) = this(original.size); putAll(original)` does. Its
+    /// body builds the instance the delegation names, runs those statements on it and returns it;
+    /// each caller in the unit expands it, as a source construction expands the same template.
+    /// A constructor that only delegates, or delegates to a superclass, is the construction the
+    /// target realizes.
+    fn runtime_owned_constructor(
+        &mut self,
+        ir: &mut IrFile,
+        identity: &KlibDependencyCallable,
+        selected: KlibBodyCallable<'s>,
+        function: &'s KlibIrFunction,
+        role: ConstructorRole,
+    ) -> Result<Option<FunId>, KlibBodyDeclineReason> {
+        use super::super::class_initialization::{
+            linked_constructor_expansion, ConstructorExpansionTarget,
+        };
+        let callees = self.sources.callees;
+        let represents = |classifier| callees.target_represents(classifier);
+        let target = ConstructorExpansionTarget::dependency_unit(&represents);
+        let Some(delegation) =
+            linked_constructor_expansion(selected, self.sources.bodies, target, role)?
+        else {
+            return Ok(None);
+        };
+        if let Some(&declared) = self.functions.get(identity) {
+            return Ok(Some(declared));
+        }
+        let class = &delegation.header;
+        let this = &class
+            .class
+            .this_receiver
+            .as_ref()
+            .ok_or_else(|| {
+                KlibBodyDeclineReason::SignatureMismatch(
+                    "a constructor's class has no instance receiver".to_owned(),
+                )
+            })?
+            .base
+            .symbol;
+        let header = super::super::function_lowering::constructor_template_header(class)?;
+        let declared = super::super::inline_templates::declare_constructor_template(ir, &header);
+        self.functions.insert(identity.clone(), declared);
+        self.pending.push_back(PendingBody {
+            identity: identity.clone(),
+            arena: class.arena,
+            symbol: &function.base.symbol,
+            statements: delegation.statements,
+            header,
+            function: declared,
+            initialization: None,
+            value_member: None,
+            local_body: None,
+            static_initialization: None,
+            constructor_instance: Some(this),
+            abstract_slot: false,
+        });
+        Ok(Some(declared))
     }
 }

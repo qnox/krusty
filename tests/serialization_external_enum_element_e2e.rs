@@ -146,7 +146,7 @@ fn a_dependency_plain_enum_with_a_serial_info_annotation_declines() {
         fixture.kotlinc("main", &sources, &classpath, &switches);
         assert_eq!(
             fixture.krusty_rejects("main", &sources, &classpath, &switches),
-            "<fixture>/main/src/Main.kt:1:1: error: krusty: this construct is not yet supported by the IR backend\n\
+            "<fixture>/main/src/Main.kt:1:1: error: krusty: JVM emission declined the file: an unspecialized `serialization` plugin placeholder `serialize-body`\n\
              import kotlinx.serialization.Serializable\n\
              ^\n",
             "{name}"

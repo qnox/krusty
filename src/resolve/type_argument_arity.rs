@@ -10,20 +10,76 @@
 //! The outermost type of an `is`/`as` target may be written bare (`x is Box`): its arguments come
 //! from the operand's type, so only the arguments nested inside it are checked here.
 
-use super::{candidate_display, function_type_ref_shape, Checker};
+use super::{candidate_display, function_type_ref_shape, Checker, ExprId};
 use crate::ast::TypeRef;
-use crate::diag::Span;
+use crate::diag::{names, NamedMessage, Span};
 use crate::spelling::Spelled;
 use crate::symbol_source::SymbolSource as _;
 use crate::types::{Ty, TyKind, TypeName};
 
 /// kotlinc's message for an application of a declaration with `expected` type parameters whose
 /// header renders as `declaration`: `one type argument expected for 'class Box<T> : Any'.`
-pub(super) fn wrong_type_argument_count_message(expected: usize, declaration: &str) -> String {
-    format!(
-        "{} for '{declaration}'.",
-        candidate_display::type_argument_count_wording(expected)
-    )
+pub(super) fn wrong_type_argument_count_message(
+    expected: usize,
+    declaration: &str,
+) -> NamedMessage {
+    NamedMessage {
+        name: names::WRONG_NUMBER_OF_TYPE_ARGUMENTS,
+        message: format!(
+            "{} for '{declaration}'.",
+            candidate_display::type_argument_count_wording(expected)
+        ),
+    }
+}
+
+impl Checker<'_> {
+    /// Report explicit type arguments whose count the one visible callable candidate does not
+    /// declare. `false` when there is nothing to report or several candidates could still apply.
+    pub(super) fn report_callable_type_argument_arity(
+        &mut self,
+        call: ExprId,
+        name: &str,
+        supplied: usize,
+        candidates: &[crate::libraries::FunctionInfo],
+    ) -> bool {
+        if supplied == 0 {
+            return false;
+        }
+        let visible = candidates
+            .iter()
+            .filter(|candidate| self.source_callable_visible(candidate))
+            .collect::<Vec<_>>();
+        let [candidate] = visible.as_slice() else {
+            return false;
+        };
+        let expected = candidate.semantic_signature().formals.len();
+        if supplied == expected {
+            return false;
+        }
+        self.report_call_type_argument_count(
+            call,
+            expected,
+            &Self::callable_candidate_display(name, candidate),
+        );
+        true
+    }
+
+    /// Report the explicit type arguments of `call` against a callable that declares `expected`
+    /// type parameters and renders as `declaration`, one past the callee's name as kotlinc does.
+    /// Which counts are wrong stays with the caller: a constructor of a local class also lists the
+    /// enclosing parameters it captures, so a shorter list is not judged.
+    pub(super) fn report_call_type_argument_count(
+        &mut self,
+        call: ExprId,
+        expected: usize,
+        declaration: &str,
+    ) {
+        let callee = self.call_callee_name_span(call);
+        self.diags.report_error(
+            Span::new(callee.hi, callee.hi.saturating_add(1)),
+            wrong_type_argument_count_message(expected, declaration),
+        );
+    }
 }
 
 /// Report a wrong argument count at `span`. Pass 1 reports a declaration type's application under
@@ -31,12 +87,13 @@ pub(super) fn wrong_type_argument_count_message(expected: usize, declaration: &s
 pub(super) fn report_wrong_type_argument_count(
     diags: &mut crate::diag::DiagSink,
     span: Span,
-    message: String,
+    report: NamedMessage,
 ) {
-    diags.error_with_identity(
+    diags.error_with(
         span,
-        crate::diag::DiagnosticIdentity::TypeArgumentCount { reference: span },
-        message,
+        Some(report.name),
+        Some(crate::diag::DiagnosticIdentity::TypeArgumentCount { reference: span }),
+        report.message,
     );
 }
 
@@ -48,7 +105,7 @@ pub(super) fn alias_arity_report(
     identity: TypeName,
     formals: &[String],
     expansion: Ty,
-) -> (Span, crate::diag::DiagnosticIdentity, String) {
+) -> (Span, crate::diag::DiagnosticIdentity, NamedMessage) {
     let span = headers
         .type_argument_list(source, reference.span)
         .unwrap_or(reference.span);

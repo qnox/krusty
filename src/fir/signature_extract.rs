@@ -842,20 +842,12 @@ impl SignatureConstraintExtractor {
                         .lexical_values
                         .get(binding.scope)
                         .and_then(|values| values.get(binding.name.as_ref()))
+                        .filter(|value| !self.narrowing_hidden_by_receiver(binding.scope, **value))
                     {
                         return Ok(*value);
                     }
                 }
-                if let Some((binding_scope, value)) =
-                    self.lexical_values.iter().enumerate().rev().find_map(
-                        |(binding_scope, values)| {
-                            values
-                                .get(spelling.as_str())
-                                .copied()
-                                .map(|value| (binding_scope, value))
-                        },
-                    )
-                {
+                if let Some((binding_scope, value)) = self.lexical_value(spelling) {
                     self.resolved_name_bindings.insert(
                         expression,
                         CompactBindingIdentity {
@@ -960,6 +952,7 @@ impl SignatureConstraintExtractor {
                                 name: None,
                                 spread: false,
                                 lambda: false,
+                                trailing_lambda: false,
                             });
                             arguments.extend(self.graph.call_arguments(explicit).iter().copied());
                             let arguments = self.graph.add_call_arguments(arguments);
@@ -1006,6 +999,9 @@ impl SignatureConstraintExtractor {
                 )
             }
             Expr::Unary { op, operand } => {
+                if let Some(literal) = self.signed_unary_integer_literal(*op, file.expr(*operand)) {
+                    return Ok(literal);
+                }
                 let receiver = self.expression(file, *operand, scope, origin)?;
                 let spelling = match op {
                     UnOp::Neg => "unaryMinus",
@@ -1301,6 +1297,7 @@ impl SignatureConstraintExtractor {
                                 name: None,
                                 spread: false,
                                 lambda: false,
+                                trailing_lambda: false,
                             });
                             arguments.extend(self.graph.call_arguments(explicit).iter().copied());
                             let arguments = self.graph.add_call_arguments(arguments);
@@ -1443,7 +1440,7 @@ impl SignatureConstraintExtractor {
                 origin,
                 node_origin,
             )?,
-            Expr::When { subject, arms } => {
+            Expr::When { subject, arms, .. } => {
                 if let Some(subject) = subject {
                     let _ = self.expression(file, *subject, scope, origin);
                 }
@@ -1538,6 +1535,7 @@ impl SignatureConstraintExtractor {
                             ty: None,
                             init,
                             is_var,
+                            ..
                         } => {
                             let value = self.expression(file, *init, scope, origin)?;
                             effects.push(value);
@@ -1557,8 +1555,9 @@ impl SignatureConstraintExtractor {
                                     ty: Some(ty),
                                     init,
                                     is_var,
+                                    ..
                                 } => (name, ty, Some(*init), !is_var),
-                                Stmt::LocalLateinit { name, ty } => (name, ty, None, false),
+                                Stmt::LocalLateinit { name, ty, .. } => (name, ty, None, false),
                                 _ => unreachable!("the outer pattern admits only typed locals"),
                             };
                             let value = self.compact_type(ty, scope, origin);
@@ -1736,6 +1735,7 @@ impl SignatureConstraintExtractor {
                             ty,
                             delegate,
                             by_span,
+                            ..
                         } => {
                             let expected =
                                 ty.as_ref().map(|ty| self.compact_type(ty, scope, origin));
@@ -2201,7 +2201,7 @@ impl SignatureConstraintExtractor {
                 result,
                 labeled_receiver,
                 scope,
-                implicit_it: params.is_empty(),
+                implicit_it: implicit_parameter_allowed,
                 suspend: file.suspend_lambdas.contains(&expression.0),
             }));
         }
@@ -2265,6 +2265,17 @@ impl SignatureConstraintExtractor {
         }))
     }
 
+    /// A condition-narrowed member property read that is the receiver of a selection: kotlinc
+    /// resolves the member against the smart-cast type even when the property is unstable, and
+    /// the body check reports that smart cast as impossible. As a plain value the read keeps its
+    /// declared type unless the property is stable.
+    fn selection_receiver(&self, receiver: SigExprId) -> SigExprId {
+        match self.graph.expr(receiver) {
+            Some(SigExpr::StableNarrowed { narrowed, .. }) => narrowed,
+            _ => receiver,
+        }
+    }
+
     fn member(
         &mut self,
         receiver: SigExprId,
@@ -2272,6 +2283,7 @@ impl SignatureConstraintExtractor {
         scope: SignatureScopeId,
         origin: OriginId,
     ) -> SigExprId {
+        let receiver = self.selection_receiver(receiver);
         let spelling = self.graph.intern_name(spelling);
         let lookup = self.graph.add_member_selection(DeferredMemberSelection {
             scope,
@@ -2332,6 +2344,7 @@ impl SignatureConstraintExtractor {
         scope: SignatureScopeId,
         origin: OriginId,
     ) -> SigExprId {
+        let receiver = self.selection_receiver(receiver);
         let spelling = self.graph.intern_name(spelling);
         let target = self.graph.add_member_selection(DeferredMemberSelection {
             scope,
@@ -2349,6 +2362,7 @@ impl SignatureConstraintExtractor {
                 name: None,
                 spread: false,
                 lambda: false,
+                trailing_lambda: false,
             }));
         self.graph.add_expr(SigExpr::MemberCall {
             receiver,
@@ -2371,6 +2385,7 @@ impl SignatureConstraintExtractor {
             type_arguments,
             trailing_lambda,
         } = call;
+        let receiver = self.selection_receiver(receiver);
         let spelling = self.graph.intern_name(spelling);
         let target = self.graph.add_member_selection(DeferredMemberSelection {
             scope,
@@ -2423,7 +2438,10 @@ impl SignatureConstraintExtractor {
                 ),
                 name,
                 spread: file.is_spread_arg(argument),
-                lambda: matches!(file.expr(argument), Expr::Lambda { .. }),
+                lambda: matches!(file.expr(argument), Expr::Lambda { .. })
+                    && !file.anon_fun_lambdas.contains(&argument.0),
+                trailing_lambda: index + 1 == arguments.len()
+                    && file.call_has_trailing_lambda.contains(&call.0),
             });
         }
         Ok(self.graph.add_call_arguments(compact))

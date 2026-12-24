@@ -13,6 +13,7 @@ use krusty::types::{Ty, TyKind};
 
 use super::encode::{Code, CompositeType, FieldType, Module, StorageType, SubType, ValType};
 use super::identity::IdentityObjects;
+use super::interface_dispatch::ClassRef;
 use super::objects::{immutable, ObjectRoot};
 use super::runtime::Runtime;
 
@@ -50,6 +51,9 @@ pub(super) struct ArrayObjects {
     primitives: HashMap<Ty, ArrayForm>,
     /// Unsigned array classes by element type.
     unsigned: HashMap<Ty, ArrayForm>,
+    /// The interface-dispatch record of each unsigned array class's object, by element type: the
+    /// record the class's library members and interfaces are recorded against.
+    unsigned_records: HashMap<Ty, ClassRef>,
 }
 
 impl ArrayObjects {
@@ -61,7 +65,7 @@ impl ArrayObjects {
         to_string: u32,
     ) -> Self {
         let methods = [objects.identity_equals, identity.hash_code, to_string];
-        let (object, table) = declare_object(
+        let (object, table, _) = declare_object(
             module,
             objects,
             identity,
@@ -79,6 +83,7 @@ impl ArrayObjects {
             },
             primitives: HashMap::default(),
             unsigned: HashMap::default(),
+            unsigned_records: HashMap::default(),
         }
     }
 }
@@ -113,7 +118,7 @@ impl Runtime {
             let to_string = module.declare();
             let equals = module.declare();
             let hash_code = module.declare();
-            let (object, table) = declare_object(
+            let (object, table, record) = declare_object(
                 module,
                 &mut self.objects,
                 &self.identity,
@@ -121,6 +126,7 @@ impl Runtime {
                 class,
                 ([equals, hash_code, to_string], Some(signed_form.object)),
             );
+            self.arrays.unsigned_records.insert(element, record);
             self.define_unsigned_array_value_methods(
                 module,
                 (equals, hash_code),
@@ -163,7 +169,7 @@ impl Runtime {
             self.identity.hash_code,
             to_string,
         ];
-        let (object, table) = declare_object(
+        let (object, table, _) = declare_object(
             module,
             &mut self.objects,
             &self.identity,
@@ -180,6 +186,23 @@ impl Runtime {
         };
         self.arrays.primitives.insert(element, form);
         Some((form, element))
+    }
+}
+
+impl Runtime {
+    /// The record interface dispatch keeps for the object of the unsigned array class `array`
+    /// (`UIntArray`): the one record of the class, whether its object is reached as the runtime
+    /// array or as the library class's receiver. `None` for a type that is no unsigned array.
+    pub(super) fn unsigned_array_record(
+        &mut self,
+        module: &mut Module,
+        array: Ty,
+    ) -> Option<ClassRef> {
+        let array = array.non_null();
+        let element = array.array_elem()?;
+        unsigned_carrier_element(element)?;
+        self.array_form(module, array)?;
+        self.arrays.unsigned_records.get(&element).copied()
     }
 }
 
@@ -224,7 +247,7 @@ fn declare_object(
     storage: u32,
     class: krusty::types::TypeName,
     (methods, view): ([u32; 3], Option<u32>),
-) -> (u32, u32) {
+) -> (u32, u32, ClassRef) {
     let mut fields = vec![
         immutable(ValType::reference(objects.any_table)),
         immutable(ValType::I32),
@@ -238,7 +261,7 @@ fn declare_object(
         supertype: Some(identity.object),
         open: false,
     });
-    let (_, itable) = objects
+    let (record, itable) = objects
         .interfaces
         .class(module, objects.itable, vec![object]);
     let info = objects.type_infos.global(module, class);
@@ -251,5 +274,5 @@ fn declare_object(
     objects.push_type_info(&mut init, Some(info));
     init.struct_new(objects.any_table);
     let table = module.constant_global(ValType::reference(objects.any_table), init);
-    (object, table)
+    (object, table, record)
 }

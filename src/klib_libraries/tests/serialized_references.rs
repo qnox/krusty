@@ -17,6 +17,7 @@ use crate::metadata::klib_ir::tree::{
 use crate::metadata::klib_ir::{
     KlibIrDeclarationTree, KlibIrModuleTrees, KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind,
 };
+use crate::symbol_source::SymbolSource as _;
 
 fn member(owner: &str, function: &KotlinFunction, expect: bool) -> KlibDependencyCallable {
     identity(
@@ -113,7 +114,7 @@ fn fixture_with_edge(
         KlibIrModuleTrees::default(),
     ));
     let libraries = KlibLibraries::over_with_bodies(
-        Rc::new(inventory(vec![(
+        std::sync::Arc::new(inventory(vec![(
             segments(&["fixture"]),
             package,
             "declarations".to_owned(),
@@ -342,11 +343,19 @@ fn freezing_keeps_constructor_and_accessor_references_as_exact_declarations() {
     )])
     .unwrap();
     let libraries = KlibLibraries::over_with_bodies_and_snapshot(
-        Rc::new(inventory),
+        std::sync::Arc::new(inventory),
         bodies,
-        Rc::new(prepared),
+        std::sync::Arc::new(prepared),
         None,
     );
+    assert_eq!(
+        libraries
+            .reference_bindings()
+            .get("consumer", &constructor.declaration),
+        KlibReferenceOrigin::Missing,
+        "a reference is bound when the checked body graph reaches the body that names it"
+    );
+    libraries.bind_klib_body_references(&caller);
     for declaration in [&constructor, &getter] {
         assert!(libraries.bodies.function(declaration).is_some());
         assert_eq!(
@@ -373,7 +382,7 @@ fn freezing_keeps_constructor_and_accessor_references_as_exact_declarations() {
     );
     let fresh = libraries.for_compilation();
     assert!(
-        Rc::ptr_eq(&libraries.references, &fresh.references),
+        std::sync::Arc::ptr_eq(&libraries.references, &fresh.references),
         "normalization is not repeated per compilation"
     );
     assert_eq!(

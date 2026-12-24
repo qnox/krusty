@@ -76,7 +76,7 @@ fn contradictory_roles_are_no_member() {
     }
     assert_eq!(
         member_of(
-            Some(SemanticCallRole::KotlinComparableCompareTo),
+            Some(SemanticCallRole::KotlinStringCompareTo),
             None,
             primitive_hash(),
             Some(Ty::Int)

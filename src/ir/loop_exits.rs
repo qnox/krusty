@@ -26,16 +26,19 @@ impl IrFile {
     /// always diverges is never reached.
     fn reaches_exit(&self, expression: ExprId, label: Option<&str>, unlabeled: bool) -> bool {
         match self.expr(expression) {
-            IrExpr::Break { label: None } => unlabeled,
+            IrExpr::Break { label: None, .. } => unlabeled,
             IrExpr::Break {
                 label: Some(target),
+                ..
             } => label == Some(target.as_str()),
             IrExpr::Block { stmts, value } => {
                 for &statement in stmts {
                     if self.reaches_exit(statement, label, unlabeled) {
                         return true;
                     }
-                    if self.expr_discarding_diverges_by(statement, &|_, _| false) {
+                    if self.expr_discarding_diverges_by(statement, &|leaf, _| {
+                        self.loop_never_exits(leaf)
+                    }) {
                         return false;
                     }
                 }
@@ -76,12 +79,14 @@ mod tests {
             update: None,
             post_test: false,
             label: Some("frame".to_string()),
+            inline_return_frame: false,
         })
     }
 
     fn exit(ir: &mut IrFile, label: Option<&str>) -> u32 {
         ir.add_expr(IrExpr::Break {
             label: label.map(str::to_string),
+            inline_return: false,
         })
     }
 
@@ -98,6 +103,17 @@ mod tests {
             value: None,
         });
         assert!(ir.expr_diverges_by(outer, &|leaf, _| ir.loop_never_exits(leaf)));
+    }
+
+    #[test]
+    fn a_frame_whose_exit_follows_a_loop_that_never_exits_never_exits() {
+        let mut ir = IrFile::default();
+        // The frame's body is `while (true) { }` and then the frame's own exit.
+        let inner = frame(&mut ir, Vec::new());
+        let exit = exit(&mut ir, Some("frame"));
+        let outer = frame(&mut ir, vec![inner, exit]);
+        assert!(ir.loop_never_exits(inner));
+        assert!(ir.loop_never_exits(outer));
     }
 
     #[test]
@@ -124,6 +140,7 @@ mod tests {
             update: None,
             post_test: false,
             label: None,
+            inline_return_frame: false,
         });
         let operand = ir.add_expr(IrExpr::Const(IrConst::Null));
         let thrown = ir.add_expr(IrExpr::Throw { operand });
@@ -139,6 +156,7 @@ mod tests {
             update: None,
             post_test: false,
             label: None,
+            inline_return_frame: false,
         });
         let open = frame(&mut ir, vec![escaping]);
         assert!(!ir.loop_never_exits(open));
@@ -160,6 +178,7 @@ mod tests {
             update: None,
             post_test: false,
             label: None,
+            inline_return_frame: false,
         });
         assert!(!ir.loop_never_exits(conditional));
     }

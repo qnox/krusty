@@ -7,6 +7,7 @@
 use krusty::jvm::classreader::parse_class;
 
 use super::common;
+use super::diagnostics_parity_support::full_value_classes_argument;
 
 const ACC_PUBLIC: u16 = 0x0001;
 
@@ -51,8 +52,7 @@ fn multi_field_value_class_is_rejected_as_an_experimental_feature() {
     assert_eq!(
         common::front_end_diagnostics_located(SRC, &[], None),
         vec![
-            "1:1: error: the feature \"full value classes\" is experimental and should be enabled explicitly. This can be done by supplying the compiler argument '-XXLanguage:+FullValueClasses', but note that no stability guarantees are provided."
-                .to_string()
+            format!("1:1: error: the feature \"full value classes\" is experimental and should be enabled explicitly. This can be done by supplying the compiler argument '{}', but note that no stability guarantees are provided.", full_value_classes_argument())
         ]
     );
     common::assert_errors_match_kotlinc(&[("Value.kt", SRC)], &[]);
@@ -92,6 +92,21 @@ fun box(): String {
         SRC,
         "full_value_class_matches_data_class_equality_differential",
         &["-XXLanguage:+FullValueClasses"],
+    );
+
+    let comparison = common::compare_with_kotlinc_plugin_jdk(
+        "FullValueConstructorOrder",
+        SRC,
+        "A1",
+        "1.8",
+        &["-XXLanguage:+FullValueClasses".to_owned()],
+    )
+    .expect("both compilers must generate the full value class");
+    let expected = common::method_instructions(&comparison.reference, "A1(int)");
+    assert!(!expected.is_empty(), "kotlinc's constructor instructions");
+    assert_eq!(
+        common::method_instructions(&comparison.krusty, "A1(int)"),
+        expected,
     );
 
     let classes = compile(SRC, "full_value_class_matches_data_class_equality");

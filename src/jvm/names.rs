@@ -5,6 +5,9 @@ use crate::types::{InternalName, Ty, TyKind, TypeName};
 /// Kotlin's JVM runtime provides numbered function interfaces only through `Function22`.
 pub const MAX_NUMBERED_FUNCTION_ARITY: usize = 22;
 
+/// Suffix of the JVM suspend template a caller copies when inlining.
+pub(super) const FOR_INLINE_SUFFIX: &str = "$$forInline";
+
 /// Physical JVM functional-interface names. This table is representation state and must not leak
 /// into parser, resolver, checked FIR, or common IR; those phases retain `kotlin/FunctionN` or the
 /// structural [`Ty::Fun`] shape.
@@ -53,6 +56,52 @@ pub fn file_class_name(file_stem: &str, package: Option<&str>) -> String {
     match package {
         Some(p) if !p.is_empty() => format!("{}/{}", p.replace('.', "/"), base),
         _ => base,
+    }
+}
+
+/// The checked annotation identities that can change a file's JVM class layout.
+pub(crate) fn file_class_layout_annotations() -> [crate::types::TypeName; 3] {
+    [
+        crate::types::type_name("kotlin/jvm/JvmName"),
+        crate::types::type_name("kotlin/jvm/JvmPackageName"),
+        crate::types::type_name("kotlin/jvm/JvmMultifileClass"),
+    ]
+}
+
+/// The JVM package part, public multifile facade, and package computed from checked file
+/// annotations. Both external source references and backend emission use this naming rule.
+pub fn checked_file_class_layout(
+    file_stem: &str,
+    annotations: &[crate::types::ResolvedAnnotation],
+) -> (String, Option<String>, Option<String>) {
+    fn annotation_string(
+        annotations: &[crate::types::ResolvedAnnotation],
+        annotation: crate::types::TypeName,
+    ) -> Option<String> {
+        annotations.iter().find_map(|application| {
+            if application.annotation != annotation {
+                return None;
+            }
+            match application.arguments.first()? {
+                (_, crate::types::AnnotationValue::String(value)) => Some(value.to_lossy()),
+                _ => None,
+            }
+        })
+    }
+
+    let segment = crate::names::file_part_short_name(file_stem);
+    let [name, package, multifile] = file_class_layout_annotations();
+    let name = annotation_string(annotations, name);
+    let package = annotation_string(annotations, package);
+    match name {
+        Some(facade)
+            if annotations
+                .iter()
+                .any(|application| application.annotation == multifile) =>
+        {
+            (format!("{facade}__{segment}"), Some(facade), package)
+        }
+        name => (name.unwrap_or(segment), None, package),
     }
 }
 
@@ -346,6 +395,20 @@ pub fn type_descriptor(ty: Ty) -> String {
     descriptor
 }
 
+/// The JVM class token stored in an annotation's class-literal value. An unsigned value
+/// class names its own declaration even when the value itself is stored in a signed carrier.
+pub(crate) fn annotation_class_literal_descriptor(ty: Ty) -> String {
+    let unsigned_class = if ty.is_unsigned() {
+        ty.kotlin_class_internal()
+    } else {
+        boxed_primitive_array_element(ty)
+    };
+    match unsigned_class {
+        Some(class) => format!("L{};", classfile_internal_name_of(class)),
+        None => type_descriptor(crate::types::stored_value_ty(ty)),
+    }
+}
+
 /// Whether `left` and `right` emit the same JVM descriptor.
 ///
 /// `type_descriptor` builds that spelling for the class file. A comparison only needs the shape:
@@ -449,37 +512,70 @@ fn descriptor_shape(ty: Ty) -> DescriptorShape {
         TyKind::Fun(signature) => DescriptorShape::Class(function_classfile_name(
             signature.params.len() + usize::from(signature.suspend),
         )),
-        TyKind::Nullable(inner) => match inner {
-            Ty::Unit => {
-                DescriptorShape::Class(classfile_internal_name_of(crate::types::wk::unit()))
-            }
-            Ty::UByte => {
-                DescriptorShape::Class(classfile_internal_name_of(crate::types::wk::ubyte()))
-            }
-            Ty::UShort => {
-                DescriptorShape::Class(classfile_internal_name_of(crate::types::wk::ushort()))
-            }
-            Ty::UInt => {
-                DescriptorShape::Class(classfile_internal_name_of(crate::types::wk::uint()))
-            }
-            Ty::ULong => {
-                DescriptorShape::Class(classfile_internal_name_of(crate::types::wk::ulong()))
-            }
-            other => descriptor_shape(other.boxed_ref().unwrap_or(other)),
-        },
+        TyKind::Nullable(inner) | TyKind::PlatformNullable(inner) => {
+            nullable_descriptor_shape(inner)
+        }
         TyKind::DefinitelyNotNull(inner) => descriptor_shape(inner),
-        TyKind::Intersection(parts) => descriptor_shape(
-            super::physical_type::intersection_jvm_carrier(parts.as_slice()),
-        ),
+        TyKind::Intersection(parts) => {
+            descriptor_shape(super::physical_type::intersection_jvm_carrier(parts))
+        }
         TyKind::TyParam(_, bound)
+        | TyKind::MutabilityFlexible(bound)
+        | TyKind::OutProjection(bound)
+        | TyKind::StarProjection(bound)
+        | TyKind::RawProjection(bound) => erased_bound_descriptor_shape(bound),
+        // A capture erases to its upper bound, as a type parameter does.
+        TyKind::Captured(_, bounds) => erased_bound_descriptor_shape(bounds.upper),
+        TyKind::InProjection(_) => {
+            DescriptorShape::Class(classfile_internal_name_of(crate::types::wk::java_object()))
+        }
+    }
+}
+
+/// Erasure of an upper bound or wildcard projection: a non-null `Unit` upper bound still erases to
+/// `Lkotlin/Unit;`, matching `ir_ty_to_jvm`, because JVM descriptors cannot carry `V` on values.
+fn erased_bound_descriptor_shape(bound: Ty) -> DescriptorShape {
+    match descriptor_shape(bound) {
+        DescriptorShape::Primitive(b'V') => {
+            DescriptorShape::Class(classfile_internal_name_of(crate::types::wk::unit()))
+        }
+        shape => shape,
+    }
+}
+
+/// Nullability-preserving descriptor erasure: a scalar or `Unit` exposed through an erased bound,
+/// intersection, projection, capture, or platform type boxes to its JVM reference wrapper rather
+/// than collapsing to the unboxed primitive descriptor.
+fn nullable_descriptor_shape(inner: Ty) -> DescriptorShape {
+    match inner.kind() {
+        TyKind::Unit => {
+            DescriptorShape::Class(classfile_internal_name_of(crate::types::wk::unit()))
+        }
+        TyKind::UBYTE => {
+            DescriptorShape::Class(classfile_internal_name_of(crate::types::wk::ubyte()))
+        }
+        TyKind::USHORT => {
+            DescriptorShape::Class(classfile_internal_name_of(crate::types::wk::ushort()))
+        }
+        TyKind::UINT => {
+            DescriptorShape::Class(classfile_internal_name_of(crate::types::wk::uint()))
+        }
+        TyKind::ULONG => {
+            DescriptorShape::Class(classfile_internal_name_of(crate::types::wk::ulong()))
+        }
+        TyKind::Intersection(parts) => {
+            nullable_descriptor_shape(super::physical_type::intersection_jvm_carrier(parts))
+        }
+        TyKind::TyParam(_, bound)
+        | TyKind::Nullable(bound)
+        | TyKind::DefinitelyNotNull(bound)
         | TyKind::PlatformNullable(bound)
         | TyKind::MutabilityFlexible(bound)
         | TyKind::OutProjection(bound)
         | TyKind::StarProjection(bound)
-        | TyKind::RawProjection(bound) => descriptor_shape(bound),
-        TyKind::InProjection(_) => {
-            DescriptorShape::Class(classfile_internal_name_of(crate::types::wk::java_object()))
-        }
+        | TyKind::RawProjection(bound) => nullable_descriptor_shape(bound),
+        TyKind::Captured(_, bounds) => nullable_descriptor_shape(bounds.upper),
+        _ => descriptor_shape(inner.boxed_ref().unwrap_or(inner)),
     }
 }
 
@@ -942,6 +1038,9 @@ mod tests {
             Ty::obj("kotlin/Function1"),
             Ty::obj("kotlin/jvm/functions/Function1"),
             Ty::ty_param("T", Ty::obj("kotlin/CharSequence")),
+            Ty::ty_param("T", Ty::Int),
+            Ty::nullable(Ty::ty_param("T", Ty::Int)),
+            Ty::platform_nullable(Ty::Int),
             Ty::from(TyKind::DefinitelyNotNull(Ty::ty_param(
                 "D",
                 Ty::nullable(Ty::obj("kotlin/Any")),
@@ -979,6 +1078,62 @@ mod tests {
             "internal error: entered unreachable code: a not-determined type reached a JVM descriptor",
             "{label}"
         );
+    }
+
+    #[test]
+    fn nullable_and_platform_nullable_type_parameters_box_erased_scalars() {
+        let bounded_int = Ty::ty_param("T", Ty::Int);
+        assert_eq!(type_descriptor(bounded_int), "I");
+        assert_eq!(
+            type_descriptor(Ty::nullable(bounded_int)),
+            "Ljava/lang/Integer;"
+        );
+        assert!(same_type_descriptor(
+            Ty::nullable(bounded_int),
+            Ty::nullable(Ty::Int)
+        ));
+
+        let chained_long = Ty::ty_param("T", Ty::ty_param("U", Ty::Long));
+        assert_eq!(
+            type_descriptor(Ty::nullable(chained_long)),
+            "Ljava/lang/Long;"
+        );
+
+        let bounded_uint = Ty::ty_param("T", Ty::UInt);
+        assert_eq!(type_descriptor(bounded_uint), "I");
+        assert_eq!(type_descriptor(Ty::nullable(bounded_uint)), "Lkotlin/UInt;");
+
+        let bounded_unit = Ty::ty_param("T", Ty::Unit);
+        let chained_bounded_unit = Ty::ty_param("B", bounded_unit);
+        assert_eq!(type_descriptor(Ty::Unit), "V");
+        assert_eq!(type_descriptor(bounded_unit), "Lkotlin/Unit;");
+        assert_eq!(type_descriptor(chained_bounded_unit), "Lkotlin/Unit;");
+        assert_eq!(type_descriptor(Ty::nullable(bounded_unit)), "Lkotlin/Unit;");
+
+        assert_eq!(
+            type_descriptor(Ty::platform_nullable(Ty::Int)),
+            "Ljava/lang/Integer;"
+        );
+        assert_eq!(
+            type_descriptor(Ty::platform_nullable(Ty::UInt)),
+            "Lkotlin/UInt;"
+        );
+        assert_eq!(
+            type_descriptor(Ty::platform_nullable(bounded_int)),
+            "Ljava/lang/Integer;"
+        );
+
+        let out_bool = Ty::out_projection(Ty::Boolean);
+        assert_eq!(
+            type_descriptor(Ty::nullable(out_bool)),
+            "Ljava/lang/Boolean;"
+        );
+
+        let dnn_nullable_int = Ty::from(TyKind::DefinitelyNotNull(Ty::ty_param(
+            "T",
+            Ty::nullable(Ty::Int),
+        )));
+        assert_eq!(type_descriptor(dnn_nullable_int), "Ljava/lang/Integer;");
     }
 
     #[test]

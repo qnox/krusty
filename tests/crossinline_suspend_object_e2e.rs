@@ -229,7 +229,7 @@ inline fun <T> labelled(text: String, crossinline produce: suspend () -> T): Sou
 /// A regenerated suspend method that converts a function value to a Java interface constructs the
 /// library's SAM wrapper. kotlinc copies the wrapper into the calling class, shared by its inline
 /// calls and taking no number under the copy, while the lambda object beside it is regenerated as
-/// the copy's next object; the copy's own `InnerClasses` row still names the original wrapper.
+/// the copy's next object. The complete comparison includes the wrapper's `InnerClasses` row.
 #[test]
 fn a_sam_wrapper_in_a_regenerated_method_is_copied_like_kotlinc() {
     let classes = common::classes_against_kotlinc_lib(
@@ -369,7 +369,7 @@ fn a_suspend_inline_factorys_object_resumes_through_its_continuation() {
 }
 
 /// A factory that both invokes its lambda and hands it to the object it returns places one body
-/// in two frames. Placement has no answer for that yet, so the call is refused, naming the body.
+/// in two frames: the caller's, and the regenerated object's method.
 const PRIMED_LIB: &str = r#"
 package lib
 
@@ -385,28 +385,15 @@ suspend inline fun <T> primed(crossinline produce: suspend () -> T): Source<T> {
 }
 "#;
 
+const PRIMED_MAIN: &str = "import lib.*\n\nsuspend fun answer() = primed { 42 }\n";
+
 #[test]
-fn a_lambda_both_invoked_and_retained_is_refused_with_its_placement() {
-    let library =
-        common::kotlinc_library(PRIMED_LIB).expect("reference compiler must build the fixture");
-    let jdk = common::jdk_modules();
-    let classpath = [library, common::stdlib_jar(), jdk.clone()];
-    let outcome = common::backend_outcome_in_process(
-        "import lib.*\n\nsuspend fun answer() = primed { 42 }\n",
-        "Main",
-        &classpath,
-        Some(jdk.as_path()),
-    )
-    .expect("the call is frontend-valid");
-    assert_eq!(
-        outcome,
-        common::BackendOutcome::Rejected(vec![
-            "krusty: cannot tell where lib/LibKt.primed$$forInline\
-             (Lkotlin/jvm/functions/Function1;Lkotlin/coroutines/Continuation;)Ljava/lang/Object; \
-             places its suspend lambdas: inline lambda 0 is both invoked and retained"
-                .to_string()
-        ])
-    );
+fn a_lambda_both_invoked_and_retained_is_placed_in_both_frames_like_kotlinc() {
+    let classes =
+        common::classes_against_kotlinc_lib("Primed", &[("Lib.kt", PRIMED_LIB)], PRIMED_MAIN)
+            .expect("reference kotlinc is provisioned");
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
 
 /// A `suspend inline` function whose body never uses its lambda runs the lambda nowhere: the
@@ -880,4 +867,70 @@ fn a_same_module_caller_of_a_relayed_crossinline_copy_runs() {
         &[("Lib.kt", RELAYED_LIB), ("Main.kt", RELAYED_RUN_MAIN)],
         "relayed_for_inline",
     );
+}
+
+#[test]
+fn a_named_suspend_machine_and_a_placed_lambda_keep_their_own_suspension_points() {
+    let source = r#"
+import lib.*
+
+suspend fun named(s: Source<Int>): Int = s.next() + s.next()
+
+fun placed(s: Source<Int>): Source<Int> = source { s.next() + s.next() }
+"#;
+    let classes = common::classes_against_kotlinc_lib("MixedMachines", &[("Lib.kt", LIB)], source)
+        .expect("reference kotlinc is provisioned");
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+const REIFIED_PROGRAM: &str =
+    include_str!("box_regressions/multimodule/reifiedSuspendCrossinlineLambda.kt");
+
+/// The library and consumer sources of the shared portable program.
+fn reified_modules() -> (String, String) {
+    let modules =
+        krusty::conformance::split_modules(REIFIED_PROGRAM).expect("a two-module program");
+    let source = |name: &str| {
+        let module = modules
+            .iter()
+            .find(|module| module.name == name)
+            .unwrap_or_else(|| panic!("module {name}"));
+        assert_eq!(module.files.len(), 1);
+        module.files[0].1.clone()
+    };
+    (source("lib"), source("main"))
+}
+
+/// A reified suspend inline function whose compiled body constructs a suspend lambda over its
+/// `crossinline` parameter needs that class specialized for the call. The lambda is placed in the
+/// regenerated object, not in the caller's frame, so the caller's machine owns none of its
+/// suspensions.
+#[test]
+fn a_reified_suspend_inline_body_regenerates_its_suspend_lambda_like_kotlinc() {
+    let (lib, main) = reified_modules();
+    let classes =
+        common::classes_against_kotlinc_lib("ReifiedSuspending", &[("Lib.kt", &lib)], &main)
+            .expect("reference kotlinc is provisioned");
+    assert_eq!(
+        classes.reference.keys().collect::<Vec<_>>(),
+        [
+            "ReifiedSuspendingKt",
+            "ReifiedSuspendingKt$box$$inlined$Continuation$1",
+            "ReifiedSuspendingKt$box$1",
+            "ReifiedSuspendingKt$run$$inlined$body$1",
+            "ReifiedSuspendingKt$run$1",
+        ]
+    );
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+/// The regenerated lambda suspends in the middle of its body and resumes through its own machine.
+#[test]
+fn a_reified_regenerated_suspend_lambda_resumes() {
+    let (lib, main) = reified_modules();
+    let output = common::expect_box_run_against_ref("reified_crossinline_suspend", &lib, &main)
+        .expect("reference kotlinc is provisioned");
+    assert_eq!(output, "OK");
 }

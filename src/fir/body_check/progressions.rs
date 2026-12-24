@@ -7,62 +7,6 @@ use crate::libraries::CompilerIntrinsic;
 use crate::resolve::ResolvedCall;
 
 impl BodyFirChecker<'_> {
-    /// Materialize a direct range-comparison operand at the non-null boundary selected by the
-    /// frontend. The range and contains calls are bypassed only after resolution records their
-    /// argument/receiver decisions; checked FIR must preserve those decisions for every operand.
-    pub(super) fn direct_range_operand(
-        &mut self,
-        expression: ExprId,
-        comparison: ResolvedTy,
-    ) -> Result<crate::fir::FirExprId, BodyCheckFailure> {
-        if self.info.platform_narrowings.contains_key(&expression) {
-            self.value_at_selected_boundary(expression, comparison)
-        } else {
-            self.expression(expression)
-        }
-    }
-
-    /// The fully checked comparison selected for direct range membership. Keep the conversion of
-    /// the provider-selected unsigned comparator beside the other checked progression contracts.
-    pub(super) fn in_range_comparison(
-        &self,
-        expression: ExprId,
-    ) -> Result<
-        (
-            crate::fir::FirRangeComparisonProvenance,
-            ResolvedTy,
-            Option<FirRuntimeFunction>,
-        ),
-        BodyCheckFailure,
-    > {
-        let comparison = self
-            .info
-            .resolved_in_range_comparisons
-            .get(&expression)
-            .ok_or_else(|| {
-                self.failure(
-                    self.file.expr_span(expression),
-                    BodyCheckFailureKind::UnsupportedExpression(ExpressionForm::InRange),
-                )
-            })?;
-        let span = self
-            .file
-            .expr_span(expression)
-            .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
-        Ok((
-            comparison.provenance,
-            self.resolved_type(span, comparison.comparison)?,
-            comparison
-                .unsigned_compare
-                .as_ref()
-                .map(|function| FirRuntimeFunction {
-                    function: function.function,
-                    parameters: function.parameters.clone(),
-                    result: function.result,
-                }),
-        ))
-    }
-
     /// kotlinc's `HeaderInfoBuilder`: a loop whose iterable is a progression is counted. The
     /// iterable is matched as a `kotlin.ranges` builder (`downTo`, `until`, `step`, `reversed`), a
     /// range literal, or a progression value, in that order; `step` and `reversed` apply to the
@@ -70,11 +14,12 @@ impl BodyFirChecker<'_> {
     pub(super) fn progression_loop_header(
         &self,
         variable: LocalValueId,
+        element_ty: ResolvedTy,
         variable_ty: ResolvedTy,
         iterable_source: ExprId,
         iterable: FirExprId,
     ) -> Result<Option<FirLoopHeader>, BodyCheckFailure> {
-        let Some(counter) = FirRangeCounterKind::of(variable_ty.get()) else {
+        let Some(counter) = FirRangeCounterKind::of(element_ty.get()) else {
             return Ok(None);
         };
         let Some(source) = self.progression_source(iterable_source, iterable)? else {
@@ -101,6 +46,7 @@ impl BodyFirChecker<'_> {
         }
         Ok(Some(FirLoopHeader::Progression {
             variable,
+            variable_ty,
             counter,
             source,
             unsigned_compare: self.unsigned_loop_compare(class, counter, iterable_source)?,
@@ -327,8 +273,7 @@ impl BodyFirChecker<'_> {
                 .filter(FirProgressionSource::has_inclusive_last))
         };
         Ok(match (intrinsic, argument) {
-            // A `UByte`/`UShort` bound widens to its unsigned counter by zero extension, which a
-            // bound coercion does not express; such a builder is iterated instead.
+            // `UByte`/`UShort` bounds widen to `UInt` when realized as a counted loop.
             (CompilerIntrinsic::RangeDownTo | CompilerIntrinsic::RangeUntil, Some(end))
                 if self
                     .body
@@ -434,7 +379,7 @@ impl BodyFirChecker<'_> {
         let receiver = *receiver;
         let receiver_ty = match receiver.conversion.map(|conversion| conversion.kind) {
             Some(
-                FirConversionKind::SmartCast { to }
+                FirConversionKind::SmartCast { to, .. }
                 | FirConversionKind::NullabilityWidening { to }
                 | FirConversionKind::PlatformNarrowing { to, .. },
             ) => Some(to.get()),
@@ -446,6 +391,7 @@ impl BodyFirChecker<'_> {
             span,
             None,
             Some(super::properties::ExternalPropertyTarget {
+                declaring_receiver: None,
                 property: plan.size.property,
                 receiver: Some(plan.view),
                 parameters: Vec::new(),
@@ -538,6 +484,7 @@ impl BodyFirChecker<'_> {
                 span,
                 None,
                 Some(super::properties::ExternalPropertyTarget {
+                    declaring_receiver: None,
                     property: member.property,
                     receiver: Some(class),
                     parameters: Vec::new(),

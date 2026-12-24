@@ -27,7 +27,7 @@ fn resolve_errors(src: &str) -> Option<Vec<String>> {
     cp_paths.push(jdk);
 
     let mut diags = DiagSink::new();
-    let cp = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(cp_paths));
+    let cp = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(cp_paths));
     let platform = Box::new(
         krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
     );
@@ -131,7 +131,7 @@ fn kotlin_test_assert_fails_with_default_is_inline_only_callable() {
         "kotlin-test classpath unavailable for assertFailsWith metadata test"
     );
     cp_paths.push(jdk);
-    let cp = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(cp_paths));
+    let cp = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(cp_paths));
     let platform =
         krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization");
     let overloads = match platform
@@ -168,7 +168,7 @@ fn enum_reflection_functions_are_published_from_stdlib_metadata() {
     let mut cp_paths = common::classpath_jars_for("// WITH_STDLIB\n");
     assert!(!cp_paths.is_empty(), "stdlib classpath unavailable");
     cp_paths.push(common::jdk_modules());
-    let cp = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(cp_paths));
+    let cp = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(cp_paths));
     let platform =
         krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization");
 

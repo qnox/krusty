@@ -3,8 +3,8 @@
 
 use super::{Parser, TokenKind};
 use crate::ast::{
-    AnnotationRef, DeclarationPrefix, ExprId, ExternalModifierTarget, ExternalModifierUse,
-    ModifierKeyword, WrittenModifiers,
+    AnnotationRef, ClassDecl, DeclarationPrefix, ExprId, ExternalModifierTarget,
+    ExternalModifierUse, ModifierKeyword, WrittenModifiers,
 };
 use crate::diag::Span;
 use crate::types::Visibility;
@@ -120,11 +120,13 @@ impl Parser<'_> {
                 }
                 let (qname, annotation_span, name_end) = self.parse_annotation_reference();
                 let args = self.parse_annotation_args();
+                let application_end = self.t[self.i.saturating_sub(1)].span.hi.max(name_end);
                 if !qname.is_empty() {
                     let annotation = AnnotationRef {
                         name: qname,
                         at,
                         name_end,
+                        application_end,
                         span: annotation_span,
                         property_site: None,
                     };
@@ -139,11 +141,13 @@ impl Parser<'_> {
         }
         let (qname, annotation_span, name_end) = self.parse_annotation_reference();
         let args = self.parse_annotation_args();
+        let application_end = self.t[self.i.saturating_sub(1)].span.hi.max(name_end);
         if target == "file" && !qname.is_empty() {
             let annotation = AnnotationRef {
                 name: qname.clone(),
                 at,
                 name_end,
+                application_end,
                 span: annotation_span,
                 property_site: None,
             };
@@ -169,6 +173,7 @@ impl Parser<'_> {
                     name: qname,
                     at,
                     name_end,
+                    application_end,
                     span: annotation_span,
                     property_site: Some(property_site),
                 }),
@@ -182,6 +187,7 @@ impl Parser<'_> {
                     name: qname,
                     at,
                     name_end,
+                    application_end,
                     span: annotation_span,
                     property_site: None,
                 }),
@@ -278,6 +284,21 @@ impl Parser<'_> {
             .any(|modifier| modifier == "value")
             .then_some(span)
             .flatten()
+    }
+
+    /// The classifier `parse` reads after a prefix that wrote `modifiers`, a value classifier when
+    /// the prefix wrote `value`. The keyword is taken before the body is parsed, so a classifier
+    /// nested in it records its own.
+    pub(super) fn parse_value_marked(
+        &mut self,
+        modifiers: &[String],
+        parse: impl FnOnce(&mut Self) -> ClassDecl,
+    ) -> ClassDecl {
+        let value_modifier_span = self.take_value_modifier_span(modifiers);
+        let mut declaration = parse(self);
+        declaration.is_value = value_modifier_span.is_some();
+        declaration.value_modifier_span = value_modifier_span;
+        declaration
     }
 
     /// Record the `external` keywords of a primary-constructor property whose prefix wrote

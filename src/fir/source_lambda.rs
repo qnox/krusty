@@ -17,6 +17,7 @@ pub struct FirSourceLambda {
     form: FirLambdaForm,
     explicit_suspend: bool,
     suspend: bool,
+    restricted_receiver: bool,
     binding_name: Option<Box<str>>,
     label: Option<Box<str>>,
 }
@@ -29,6 +30,7 @@ impl FirSourceLambda {
         form: FirLambdaForm,
         explicit_suspend: bool,
         suspend: bool,
+        restricted_receiver: bool,
         binding_name: Option<impl Into<Box<str>>>,
         label: Option<impl Into<Box<str>>>,
     ) -> Self {
@@ -41,6 +43,7 @@ impl FirSourceLambda {
             form,
             explicit_suspend,
             suspend,
+            restricted_receiver,
             binding_name: binding_name.map(Into::into),
             label,
         }
@@ -59,6 +62,11 @@ impl FirSourceLambda {
     /// Whether the lambda is suspending, by the modifier or by its checked function type.
     pub const fn suspend(&self) -> bool {
         self.suspend
+    }
+
+    /// Whether a suspend lambda's extension receiver directly declares `RestrictsSuspension`.
+    pub const fn restricted_receiver(&self) -> bool {
+        self.restricted_receiver
     }
 
     pub fn binding_name(&self) -> Option<&str> {

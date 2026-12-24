@@ -13,10 +13,10 @@ use crate::fx_hash::{HashMap, HashSet};
 
 use crate::fir::{
     CallableId, DeclarationFlags, DeclarationId, DeclarationKind, PropertyId,
-    ResolvedDelegatedMember, ResolvedFunctionOverrideTarget, ResolvedInterfaceDelegation,
-    ResolvedModuleIndex, ResolvedPropertyOverrideTarget,
+    ResolvedDelegatedMember, ResolvedDelegatedMemberId, ResolvedFunctionOverrideTarget,
+    ResolvedInterfaceDelegation, ResolvedModuleIndex, ResolvedPropertyOverrideTarget,
 };
-use crate::types::{SemanticCallRole, Ty, TypeName};
+use crate::types::{any_member::AnyMember, SemanticCallRole, Ty, TypeName};
 
 #[cfg(test)]
 #[path = "module_classes/forwarder_tests.rs"]
@@ -53,9 +53,20 @@ pub struct ModuleClass {
     pub(crate) forwarders: Box<[ModuleForwarder]>,
 }
 
+/// Which checked interface-delegation forwarder produced a [`ModuleForwarder`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DelegatedForwarderKey {
+    Function(ResolvedDelegatedMemberId),
+    PropertyGetter(ResolvedDelegatedMemberId),
+    PropertySetter(ResolvedDelegatedMemberId),
+}
+
 /// One forwarder an interface delegation generates.
 #[derive(Debug)]
 pub(crate) struct ModuleForwarder {
+    /// The checked interface-delegation member this forwarder realizes, when it comes from
+    /// interface delegation rather than superclass inheritance.
+    pub(crate) source: Option<DelegatedForwarderKey>,
     /// What it takes after the dispatch receiver and answers.
     pub(crate) parameters: Box<[Ty]>,
     pub(crate) result: Ty,
@@ -64,9 +75,9 @@ pub(crate) struct ModuleForwarder {
     /// The declarations it realizes, the delegated interface member first. A class member among
     /// them gives up its slot to the forwarder.
     pub(crate) realizes: Box<[ForwardedMember]>,
-    /// The language role of the member it realizes: an interface's redeclared `equals`,
-    /// `hashCode` or `toString` keeps `kotlin.Any`'s, so its forwarder answers at that fixed slot.
-    pub(crate) overridden_role: Option<SemanticCallRole>,
+    /// The `kotlin.Any` member it realizes: an interface's redeclared `equals`, `hashCode` or
+    /// `toString` keeps `kotlin.Any`'s, so its forwarder answers at that fixed slot.
+    pub(crate) any_member: Option<AnyMember>,
 }
 
 /// A declaration a forwarder realizes.
@@ -101,6 +112,10 @@ pub(crate) enum ModuleInterfaceMember {
     Property {
         property: PropertyId,
         mutable: bool,
+        /// What its accessors take after the dispatch receiver: its context parameters, then a
+        /// member extension's receiver. A setter takes `value` after them.
+        accessor_parameters: Box<[Ty]>,
+        value: Ty,
     },
 }
 
@@ -140,6 +155,8 @@ pub(crate) struct ModuleFunctionOverride {
     pub(crate) overridden: ResolvedFunctionOverrideTarget,
     pub(crate) overridden_is_interface: bool,
     pub(crate) overridden_role: Option<SemanticCallRole>,
+    /// The `kotlin.Any` member the overridden declaration is, from its declared signature.
+    pub(crate) any_member: Option<AnyMember>,
 }
 
 /// A property override edge of a class's own member.
@@ -219,6 +236,70 @@ impl ModuleInterface {
 }
 
 impl ModuleClasses {
+    /// Give dispatch the same physical carriers as the emitted bodies and per-file tables.
+    fn realize_carriers(&mut self, remap: &crate::ir::IdentityRemap<'_>) {
+        let ty = |carrier: &mut Ty| *carrier = crate::ir::remap_type(*carrier, remap);
+        let operands = |parameters: &mut [Ty]| parameters.iter_mut().for_each(ty);
+        let property_overrides = |overrides: &mut [ModulePropertyOverride]| {
+            for edge in overrides {
+                ty(&mut edge.declared_type);
+                ty(&mut edge.implementation_type);
+                edge.declared_receiver.iter_mut().for_each(ty);
+                edge.implementation_receiver.iter_mut().for_each(ty);
+                operands(&mut edge.declared_contexts);
+                operands(&mut edge.implementation_contexts);
+            }
+        };
+        for class in self.classes.values_mut().filter(|class| !class.dependency) {
+            for member in &mut class.members {
+                match member {
+                    ModuleMember::Function {
+                        parameters, result, ..
+                    } => {
+                        operands(parameters);
+                        ty(result);
+                    }
+                    ModuleMember::Property {
+                        accessor_parameters,
+                        value,
+                        getter_value,
+                        ..
+                    } => {
+                        operands(accessor_parameters);
+                        ty(value);
+                        ty(getter_value);
+                    }
+                }
+            }
+            for forwarder in &mut class.forwarders {
+                operands(&mut forwarder.parameters);
+                ty(&mut forwarder.result);
+            }
+            property_overrides(&mut class.property_overrides);
+        }
+        for (_, interface) in &mut self.interfaces {
+            for member in &mut interface.members {
+                match member {
+                    ModuleInterfaceMember::Function {
+                        parameters, result, ..
+                    } => {
+                        operands(parameters);
+                        ty(result);
+                    }
+                    ModuleInterfaceMember::Property {
+                        accessor_parameters,
+                        value,
+                        ..
+                    } => {
+                        operands(accessor_parameters);
+                        ty(value);
+                    }
+                }
+            }
+            property_overrides(&mut interface.property_overrides);
+        }
+    }
+
     pub(crate) fn class(&self, classifier: TypeName) -> Option<&ModuleClass> {
         self.classes.get(&classifier)
     }
@@ -304,6 +385,11 @@ impl ModuleClasses {
             .map(|(name, interface)| (*name, interface))
     }
 
+    #[cfg(test)]
+    pub(super) fn insert_interface_for_test(&mut self, name: TypeName, interface: ModuleInterface) {
+        self.interfaces.push((name, interface));
+    }
+
     /// Every type a class or interface member carries.
     pub fn carried_types(&self) -> impl Iterator<Item = Ty> + '_ {
         self.classes
@@ -318,7 +404,12 @@ impl ModuleClasses {
 
     /// Every named, non-local class of `index` that has an instance table (not an annotation or
     /// an `object` expression), and every named interface.
-    pub(crate) fn from_resolved_index(index: &ResolvedModuleIndex) -> Self {
+    pub(crate) fn from_resolved_index(
+        index: &ResolvedModuleIndex,
+        represents: &dyn Fn(TypeName) -> bool,
+        realizes: &crate::ir::IdentityRemap<'_>,
+    ) -> Self {
+        let realized_classifier = |name| realizes.classifier(name);
         let implements_an_interface = interface_implementations(index);
         let mut classes = HashMap::default();
         let mut interfaces = Vec::new();
@@ -333,10 +424,12 @@ impl ModuleClasses {
                 continue;
             };
             let flags = header.flags;
-            if index.is_body_local_declaration(declaration)
+            if index.source_fragments().is_replaced_expect(declaration)
+                || index.is_body_local_declaration(declaration)
                 || flags.has(DeclarationFlags::ANNOTATION_CLASS)
                 || flags.has(DeclarationFlags::ANONYMOUS_OBJECT)
                 || flags.has(DeclarationFlags::LOCAL_CLASS)
+                || realized_classifier(classifier.classifier) != classifier.classifier
             {
                 continue;
             }
@@ -344,6 +437,7 @@ impl ModuleClasses {
                 .interfaces
                 .iter()
                 .filter_map(|supertype| supertype.get().non_null().obj_internal())
+                .map(realized_classifier)
                 .collect::<Box<[_]>>();
             let function_overrides = || {
                 index
@@ -355,7 +449,11 @@ impl ModuleClasses {
                             ResolvedFunctionOverrideTarget::Module(_)
                         )
                     })
-                    .map(function_override)
+                    .map(|edge| {
+                        let mut edge = function_override(edge);
+                        edge.overridden_owner = realized_classifier(edge.overridden_owner);
+                        edge
+                    })
                     .collect::<Box<[_]>>()
             };
             let property_overrides = || {
@@ -403,12 +501,18 @@ impl ModuleClasses {
                     superclass: classifier
                         .superclass
                         .and_then(|superclass| superclass.get().non_null().obj_internal())
+                        .map(realized_classifier)
                         .filter(|&superclass| superclass != crate::types::wk::any()),
                     function_type_arities,
                     members,
                     function_overrides: function_overrides(),
                     property_overrides: property_overrides(),
-                    forwarders: forwarders(&classifier.interface_delegations),
+                    forwarders: forwarders(
+                        declaration,
+                        &classifier.interface_delegations,
+                        index.inherited_superclass_members(declaration),
+                        represents,
+                    ),
                 },
             );
         }
@@ -419,11 +523,15 @@ impl ModuleClasses {
                 inline_template_superclasses.insert(superclass.classifier);
             }
         }
-        Self {
+        let mut module = Self {
             classes,
             interfaces,
             inline_template_superclasses,
+        };
+        if !realizes.is_identity() {
+            module.realize_carriers(realizes);
         }
+        module
     }
 }
 
@@ -492,6 +600,16 @@ fn function_override(edge: &crate::fir::ResolvedFunctionOverride) -> ModuleFunct
         overridden: edge.overridden,
         overridden_is_interface: edge.overridden_is_interface,
         overridden_role: edge.overridden_semantic_role,
+        any_member: AnyMember::declared_by_any(
+            &edge.name,
+            None,
+            &edge
+                .declared_parameters
+                .iter()
+                .map(|ty| ty.get())
+                .collect::<Vec<_>>(),
+            edge.declared_result.get(),
+        ),
     }
 }
 
@@ -556,9 +674,25 @@ fn interface_members(
             }
             DeclarationKind::Property => {
                 let property = index.property_for_declaration(declaration)?;
+                let shape = index.property(property)?;
+                let signature = index.signature(declaration)?;
+                let mut parameters = signature
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.get())
+                    .collect::<Vec<_>>();
+                if let Some(receiver) = shape.extension_receiver {
+                    let position = shape.context_parameter_count as usize;
+                    if position > parameters.len() {
+                        return None;
+                    }
+                    parameters.insert(position, receiver.get());
+                }
                 members.push(ModuleInterfaceMember::Property {
                     property,
                     mutable: flags.has(DeclarationFlags::MUTABLE),
+                    accessor_parameters: parameters.into_boxed_slice(),
+                    value: signature.result.get(),
                 });
             }
             _ => unreachable!("filtered to functions and properties above"),
@@ -682,27 +816,30 @@ fn interface_implementations(index: &ResolvedModuleIndex) -> HashSet<PropertyId>
     properties
 }
 
-/// The forwarders `delegations` generate, in the order the declaring file creates them.
-fn forwarders(delegations: &[ResolvedInterfaceDelegation]) -> Box<[ModuleForwarder]> {
+/// The forwarders `delegations` generate, in the order the declaring file creates them, then the
+/// ones forwarding a member inherited from a superclass the target lays out itself.
+fn forwarders(
+    classifier: DeclarationId,
+    delegations: &[ResolvedInterfaceDelegation],
+    inherited: &[crate::fir::ResolvedInheritedSuperclassMember],
+    represents: &dyn Fn(TypeName) -> bool,
+) -> Box<[ModuleForwarder]> {
     let mut forwarders = Vec::new();
-    for delegation in delegations {
-        for member in &delegation.members {
+    for (delegation_index, delegation) in delegations.iter().enumerate() {
+        let delegation_ordinal =
+            u32::try_from(delegation_index).expect("too many interface delegations");
+        for (member_index, member) in delegation.members.iter().enumerate() {
+            let member_id = ResolvedDelegatedMemberId {
+                classifier,
+                delegation: delegation_ordinal,
+                member: u32::try_from(member_index).expect("too many delegated members"),
+            };
             match member {
                 ResolvedDelegatedMember::Function(function) => {
-                    forwarders.push(ModuleForwarder {
-                        parameters: function.call.parameters.iter().map(|ty| ty.get()).collect(),
-                        result: function.call.result.get(),
-                        suspend: function.call.suspend,
-                        realizes: function
-                            .overridden
-                            .iter()
-                            .map(|declaration| ForwardedMember::Function(declaration.target))
-                            .collect(),
-                        overridden_role: function
-                            .overridden
-                            .iter()
-                            .find_map(|declaration| declaration.semantic_role),
-                    });
+                    forwarders.push(function_forwarder(
+                        function,
+                        Some(DelegatedForwarderKey::Function(member_id)),
+                    ));
                 }
                 ResolvedDelegatedMember::Property(property) => {
                     // An accessor takes the context parameters, then a member extension's
@@ -724,6 +861,7 @@ fn forwarders(delegations: &[ResolvedInterfaceDelegation]) -> Box<[ModuleForward
                         .collect::<Vec<_>>();
                     let ty = property.ty.get();
                     forwarders.push(ModuleForwarder {
+                        source: Some(DelegatedForwarderKey::PropertyGetter(member_id)),
                         parameters: parameters.clone().into_boxed_slice(),
                         result: ty,
                         suspend: false,
@@ -731,11 +869,12 @@ fn forwarders(delegations: &[ResolvedInterfaceDelegation]) -> Box<[ModuleForward
                             .iter()
                             .map(|&p| ForwardedMember::Getter(p))
                             .collect(),
-                        overridden_role: None,
+                        any_member: None,
                     });
                     if property.setter.is_some() {
                         parameters.push(ty);
                         forwarders.push(ModuleForwarder {
+                            source: Some(DelegatedForwarderKey::PropertySetter(member_id)),
                             parameters: parameters.into_boxed_slice(),
                             result: Ty::Unit,
                             suspend: false,
@@ -743,12 +882,48 @@ fn forwarders(delegations: &[ResolvedInterfaceDelegation]) -> Box<[ModuleForward
                                 .iter()
                                 .map(|&p| ForwardedMember::Setter(p))
                                 .collect(),
-                            overridden_role: None,
+                            any_member: None,
                         });
                     }
                 }
             }
         }
     }
+    forwarders.extend(
+        inherited
+            .iter()
+            .filter(|member| represents(member.superclass))
+            .map(|member| function_forwarder(&member.forwarder, None)),
+    );
     forwarders.into_boxed_slice()
+}
+
+/// The forwarder a delegated or inherited function generates.
+fn function_forwarder(
+    function: &crate::fir::ResolvedDelegatedFunction,
+    source: Option<DelegatedForwarderKey>,
+) -> ModuleForwarder {
+    ModuleForwarder {
+        source,
+        parameters: function.call.parameters.iter().map(|ty| ty.get()).collect(),
+        result: function.call.result.get(),
+        suspend: function.call.suspend,
+        realizes: function
+            .overridden
+            .iter()
+            .map(|declaration| ForwardedMember::Function(declaration.target))
+            .collect(),
+        any_member: function.overridden.iter().find_map(|declaration| {
+            AnyMember::declared_by_any(
+                &function.name,
+                None,
+                &declaration
+                    .parameters
+                    .iter()
+                    .map(|ty| ty.get())
+                    .collect::<Vec<_>>(),
+                declaration.result.get(),
+            )
+        }),
+    }
 }

@@ -13,7 +13,7 @@ impl Parser<'_> {
     ) -> PropDecl {
         let override_span = declaration_modifiers::span(self, modifiers, "override");
         let mut property = self.parse_top_property_c(
-            modifiers.iter().any(|modifier| modifier == "lateinit"),
+            modifiers,
             allow_missing_initializer,
             modifiers.iter().any(|modifier| modifier == "const"),
             is_abstract,
@@ -36,11 +36,13 @@ impl Parser<'_> {
 
     pub(super) fn parse_top_property_c(
         &mut self,
-        is_lateinit: bool,
+        modifiers: &[String],
         _abstract_ok: bool,
         is_const: bool,
         is_abstract: bool,
     ) -> PropDecl {
+        let lateinit_span = declaration_modifiers::span(self, modifiers, "lateinit");
+        let const_span = declaration_modifiers::span(self, modifiers, "const");
         let annotations = self.take_pending_annotations();
         let annotation_args = self.take_pending_annotation_args();
         let context_params = std::mem::take(&mut self.pending_context_params);
@@ -118,7 +120,9 @@ impl Parser<'_> {
             self.skip_semicolons();
             let accessor_declaration_start = self.tok().span.lo;
             let mut visibility = None;
+            let mut visibility_span = None;
             let mut is_inline = false;
+            let mut inline_span = None;
             let mut is_external = false;
             loop {
                 self.skip_semicolons();
@@ -148,9 +152,13 @@ impl Parser<'_> {
                     ] {
                         if self.keyword_text(keyword) {
                             visibility = Some(declared);
+                            visibility_span = Some(self.tok().span);
                         }
                     }
-                    is_inline |= self.keyword_text("inline");
+                    if self.keyword_text("inline") {
+                        is_inline = true;
+                        inline_span = Some(self.tok().span);
+                    }
                     is_external |= self.keyword_text("external");
                     self.bump();
                     continue;
@@ -208,6 +216,23 @@ impl Parser<'_> {
             let is_get = self.keyword_text("get");
             let accessor_keyword = self.tok().span;
             self.bump(); // 'get' / 'set'
+            if let Some(span) = inline_span {
+                let mut modifiers = crate::ast::WrittenModifiers::default();
+                modifiers.insert(crate::ast::ModifierKeyword::Inline);
+                self.file.declaration_prefixes.record(
+                    &[accessor_keyword.lo],
+                    crate::ast::DeclarationPrefix {
+                        start: span,
+                        keyword: accessor_keyword,
+                        visibility,
+                        declaration_start: accessor_declaration_start,
+                        classifier_keyword: None,
+                        modifiers,
+                        keywords: (0, 0),
+                    },
+                    &[(crate::ast::ModifierKeyword::Inline, span)],
+                );
+            }
             accessor_external |= is_external;
             if is_get {
                 getter_declared = true;
@@ -231,7 +256,7 @@ impl Parser<'_> {
                 } else if had_parens {
                     // `get()` with parens but no body is invalid (a bare `get` — no parens — is the
                     // default accessor).
-                    self.diags.error(
+                    self.diags.syntax_error(
                         self.tok().span,
                         "expected '=' or '{' for a property getter".to_string(),
                     );
@@ -256,6 +281,11 @@ impl Parser<'_> {
                     param,
                     span: accessor_span,
                     declaration_start: accessor_declaration_start,
+                    declaration_span: Span::new(
+                        accessor_declaration_start,
+                        self.t[self.i.saturating_sub(1)].span.hi,
+                    ),
+                    visibility_span,
                     body,
                     visibility,
                     is_inline,
@@ -300,7 +330,9 @@ impl Parser<'_> {
             is_companion_block_member: false,
             is_override: false,
             override_span: None,
-            is_lateinit,
+            is_lateinit: lateinit_span.is_some(),
+            lateinit_span,
+            const_span,
             is_external: accessor_external,
             is_expect: false,
             is_actual: false,

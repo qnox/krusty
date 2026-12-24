@@ -104,34 +104,7 @@ fn lower_property_override_plans(
     index
         .property_overrides(declaration)
         .iter()
-        .map(|edge| crate::ir::IrPropertyOverride {
-            implementation: edge.implementation,
-            implementation_getter: None,
-            implementation_setter: None,
-            implementation_owner: edge.implementation_owner,
-            overridden: edge.overridden,
-            overridden_owner: edge.overridden_owner,
-            overridden_is_interface: edge.overridden_is_interface,
-            name: edge.name.to_string(),
-            declared_type: edge.declared_type.get(),
-            applied_type: edge.applied_type.get(),
-            implementation_type: edge.implementation_type.get(),
-            declared_receiver: edge.declared_receiver.map(crate::fir::ResolvedTy::get),
-            implementation_receiver: edge
-                .implementation_receiver
-                .map(crate::fir::ResolvedTy::get),
-            declared_contexts: edge.declared_contexts.iter().map(|ty| ty.get()).collect(),
-            implementation_contexts: edge
-                .implementation_contexts
-                .iter()
-                .map(|ty| ty.get())
-                .collect(),
-            declared_context_identities: edge.declared_context_identities.clone(),
-            overridden_setter_value: edge.overridden_setter_value.clone(),
-            implementation_mutable: edge.implementation_mutable,
-            has_kotlin_superclass_override: edge.has_kotlin_superclass_override,
-            depth: edge.depth,
-        })
+        .map(crate::ir::IrPropertyOverride::from_resolved)
         .collect()
 }
 
@@ -142,32 +115,7 @@ fn lower_function_override_plans(
     index
         .function_overrides(declaration)
         .iter()
-        .map(|edge| crate::ir::IrFunctionOverride {
-            implementation: edge.implementation,
-            implementation_function: None,
-            implementation_owner: edge.implementation_owner,
-            overridden: edge.overridden,
-            overridden_owner: edge.overridden_owner,
-            overridden_semantic_role: edge.overridden_semantic_role,
-            collection_barrier: edge.collection_barrier,
-            overridden_is_interface: edge.overridden_is_interface,
-            name: edge.name.to_string(),
-            declared_parameters: edge.declared_parameters.iter().map(|ty| ty.get()).collect(),
-            declared_result: edge.declared_result.get(),
-            applied_parameters: edge.applied_parameters.iter().map(|ty| ty.get()).collect(),
-            applied_result: edge.applied_result.get(),
-            implementation_parameters: edge
-                .implementation_parameters
-                .iter()
-                .map(|ty| ty.get())
-                .collect(),
-            implementation_parameter_identities: edge.implementation_parameter_identities.to_vec(),
-            overridden_parameter_identities: edge.overridden_parameter_identities.to_vec(),
-            implementation_result: edge.implementation_result.get(),
-            suspend: edge.suspend,
-            has_kotlin_superclass_override: edge.has_kotlin_superclass_override,
-            depth: edge.depth,
-        })
+        .map(crate::ir::IrFunctionOverride::from_resolved)
         .collect()
 }
 
@@ -221,7 +169,11 @@ impl<'a> CommonIrBodySink<'a> {
         Ok(sink)
     }
 
-    pub fn finish(mut self, index: &ResolvedModuleIndex) -> Result<(), FirFileLoweringFailure> {
+    pub fn finish(
+        mut self,
+        index: &ResolvedModuleIndex,
+        redeclares_dependency: impl Fn(crate::types::TypeName) -> bool,
+    ) -> Result<(), FirFileLoweringFailure> {
         if let Some(failure) = self.failure {
             return Err(failure);
         }
@@ -264,14 +216,18 @@ impl<'a> CommonIrBodySink<'a> {
         )?;
         finalize_constructor_field_indices(index, self.ir)?;
         super::annotation_constructions::publish_element_defaults(self.ir);
-        finalize_interface_delegations(index, self.ir)?;
+        let forwarder_methods = finalize_interface_delegations(index, self.ir)?;
+        super::delegated_calls::rewrite_same_file_delegated_calls(self.ir, &forwarder_methods);
+        super::inherited_superclass_members::finalize_inherited_superclass_members(index, self.ir)?;
         finalize_data_classes(index, self.ir)?;
-        super::module_declarations::publish_referenced(index, self.ir)?;
+        super::module_declarations::publish_referenced(index, self.ir, redeclares_dependency)?;
         super::companion_blocks::realize_companion_block_calls(self.ir);
         super::class_activation::record(index, self.ir);
         // Equality with a safe-call operand short-circuits the other operand when the receiver is
         // null. Record that source evaluation order in common IR before any backend consumes it.
         super::safe_call_equality::fold_safe_call_equalities(self.ir);
+        super::version_wrappers::publish(index, self.source, self.ir, &mut self.lowering_context)?;
+        super::delegated_calls::rewrite_same_file_delegated_calls(self.ir, &forwarder_methods);
         // Every inline lambda reaching a backend carries whether it leaves non-locally.
         self.ir.record_lambda_exits();
         // Every type operation, array literal and array read carries what each KLIB platform
@@ -342,6 +298,17 @@ impl<'a> CommonIrBodySink<'a> {
         self.predeclare_functions(index)
     }
 
+    /// Consume retained Pass-1 inline FIR before ordinary Pass-2 bodies run. Local/anonymous
+    /// classifiers that own a capture environment wait for their Pass-2 enclosing host body to
+    /// establish constructor capture fields (or are materialized on demand as inline dependencies).
+    pub fn accept_initial_inline_bodies(
+        &mut self,
+        index: &ResolvedModuleIndex,
+        bodies: &InlineBodyStore,
+    ) -> Result<(), FirFileLoweringFailure> {
+        self.accept_inline_bodies_filtered(index, bodies, true)
+    }
+
     /// Consume retained Pass-1 inline FIR whose exact semantic owners are complete.
     ///
     /// The compiler invokes this before ordinary callers for already-complete declarations and
@@ -350,6 +317,15 @@ impl<'a> CommonIrBodySink<'a> {
         &mut self,
         index: &ResolvedModuleIndex,
         bodies: &InlineBodyStore,
+    ) -> Result<(), FirFileLoweringFailure> {
+        self.accept_inline_bodies_filtered(index, bodies, false)
+    }
+
+    fn accept_inline_bodies_filtered(
+        &mut self,
+        index: &ResolvedModuleIndex,
+        bodies: &InlineBodyStore,
+        defer_local_capture_owners: bool,
     ) -> Result<(), FirFileLoweringFailure> {
         self.ir
             .record_external_builtin_implementations(bodies.builtin_implementations())
@@ -368,7 +344,12 @@ impl<'a> CommonIrBodySink<'a> {
                     matches!(
                         semantic_owner(index, header.declaration),
                         SemanticOwner::Complete(_)
-                    )
+                    ) && (!defer_local_capture_owners
+                        || index.enclosing_classifier(header.declaration).is_none_or(
+                            |classifier| {
+                                !index.owns_local_capture_environment(classifier.declaration)
+                            },
+                        ))
                 })
             })
             .collect::<Vec<_>>();
@@ -608,10 +589,56 @@ impl<'a> CommonIrBodySink<'a> {
         let signature = index
             .signature(declaration)
             .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?;
-        let flags = index
+        let header = index
             .declaration_header(declaration)
-            .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?
-            .flags;
+            .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?;
+        let flags = header.flags;
+        let anchor = index
+            .declaration_anchor(declaration)
+            .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?;
+        let (placement_flags, associated_receiver, visibility, published_api_on_property) =
+            if anchor.kind == DeclarationKind::Accessor {
+                let property_declaration = anchor
+                    .owner
+                    .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?;
+                let property_header = index
+                    .declaration_header(property_declaration)
+                    .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?;
+                let associated_receiver = index
+                    .property_for_declaration(property_declaration)
+                    .and_then(|property| index.property(property))
+                    .and_then(|shape| shape.extension_receiver)
+                    .map(|receiver| receiver.get());
+                let visibility = if anchor.sibling == 1 {
+                    header.visibility
+                } else {
+                    property_header.visibility
+                };
+                let published_api_on_property = index
+                    .declaration_annotations(property_declaration)
+                    .contains(&crate::types::wk::published_api());
+                (
+                    property_header.flags,
+                    associated_receiver,
+                    visibility,
+                    published_api_on_property,
+                )
+            } else {
+                (
+                    flags,
+                    callable
+                        .shape
+                        .extension_receiver
+                        .map(|receiver| receiver.get()),
+                    header.visibility,
+                    false,
+                )
+            };
+        let placement = super::companion_blocks::static_placement(
+            placement_flags,
+            associated_receiver,
+            FirFileLoweringFailure::MissingCallable(declaration),
+        )?;
         let value_receiver = index
             .callable_receiver(callable)
             .and_then(crate::fir::DeclaredReceiver::value);
@@ -658,7 +685,32 @@ impl<'a> CommonIrBodySink<'a> {
             is_static: dispatch_receiver.is_none(),
             dispatch_receiver,
         });
-        self.ir.fn_source_names.insert(function, source_name);
+        self.ir.set_method_visibility(function, visibility);
+        if let crate::ir::IrStaticPlacement::CompanionBlock { declaring_class } = placement {
+            self.ir
+                .companion_blocks
+                .place_foreign_function(function, declaring_class);
+        }
+        let published_api = published_api_on_property
+            || index
+                .declaration_annotations(declaration)
+                .contains(&crate::types::wk::published_api());
+        if published_api {
+            self.ir
+                .function_annotations
+                .entry(function)
+                .or_default()
+                .push_metadata_visible(crate::ir::RetainedAnnotation {
+                    retention: crate::types::AnnotationRetention::Binary,
+                    annotation: crate::ir::AppliedAnnotation {
+                        written_order: None,
+                        internal: crate::types::wk::published_api(),
+                        values: Vec::new(),
+                    },
+                    facts: crate::types::AnnotationSemanticFacts::default(),
+                });
+        }
+        self.ir.facts_mut(function).source_name = Some(source_name);
         self.ir.inline_fns.insert(function);
         self.ir.inline_only_fns.insert(function);
         self.ir.foreign_inline_templates.insert(function);
@@ -669,7 +721,7 @@ impl<'a> CommonIrBodySink<'a> {
         }
         // Its declaration line belongs to a source unit that is not active here; a body compiled
         // from it still names its receiver, parameters and locals.
-        self.ir.fn_debug_locals.insert(function);
+        self.ir.facts_mut(function).debug_locals = true;
         if let Some(owner) = index.enclosing_classifier(declaration) {
             record_foreign_classifier_self_type(index, owner, self.ir);
         }
@@ -695,9 +747,7 @@ impl<'a> CommonIrBodySink<'a> {
         if flags.has(crate::fir::DeclarationFlags::SUSPEND) {
             self.ir.suspend_funs.push(function);
         }
-        self.ir
-            .fn_params
-            .insert(function, FnParamInfo::identities(identities));
+        self.ir.facts_mut(function).params = Some(FnParamInfo::identities(identities));
         attach_callable_generic_facts(index, declaration, function, self.ir);
         self.ir
             .checked_callable_functions
@@ -895,6 +945,19 @@ impl<'a> CommonIrBodySink<'a> {
                     .insert(classifier_identity, hierarchy)
                     .is_none(),
                 "a source classifier may publish one applied hierarchy per IR file"
+            );
+            assert!(
+                self.ir
+                    .superclass_chains
+                    .insert(
+                        classifier_identity,
+                        index
+                            .superclass_chain(declaration)
+                            .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?
+                            .to_vec(),
+                    )
+                    .is_none(),
+                "a source classifier may publish one superclass chain per IR file"
             );
             if let Some(defaults) = index.inherited_defaults(declaration) {
                 assert!(
@@ -1418,14 +1481,21 @@ impl<'a> CommonIrBodySink<'a> {
                 is_static: class.is_none(),
                 dispatch_receiver: class.map(|class| self.ir.classes[class as usize].fq_name_id()),
             });
+            // A member of a class an inline template declares in another file is compiled only to
+            // be read; its source unit is gone, so it carries no declaration line, but it still
+            // names its receiver, parameters and locals as the declaring file's own does.
+            if class.is_some() && anchor.source != self.source {
+                self.ir.facts_mut(function).debug_locals = true;
+            }
             if let Some(owner) = companion_block_owner {
                 self.ir.classes[owner as usize].methods.push(function);
                 self.ir.note_class_method(owner, function);
                 self.ir.companion_blocks.place_function(function, owner);
             }
-            self.ir.fn_source_names.insert(function, source_name);
-            self.ir.fn_source_order.insert(
-                function,
+            self.ir.facts_mut(function).source_name = Some(source_name);
+            self.ir.facts_mut(function).signature_span =
+                class.and(index.callable_signature_span(declaration));
+            self.ir.facts_mut(function).source_order = Some(
                 index
                     .source_order(declaration)
                     .ok_or(FirFileLoweringFailure::MissingSourceOrder(declaration))?,
@@ -1444,7 +1514,7 @@ impl<'a> CommonIrBodySink<'a> {
                 // Only a suspend function with a body holds a continuation ordinal; one is
                 // required when its body is accepted.
                 if let Some(ordinal) = index.continuation_ordinal(declaration) {
-                    self.ir.fn_continuation_ordinal.insert(function, ordinal);
+                    self.ir.facts_mut(function).continuation_ordinal = Some(ordinal);
                 }
                 self.ir.suspend_funs.push(function);
             }
@@ -1470,7 +1540,7 @@ impl<'a> CommonIrBodySink<'a> {
                 self.ir.function_typed_parameter_fns.insert(function);
             }
             if let Some(contract) = index.contract(declaration).filter(|_| class.is_some()) {
-                self.ir.fn_contracts.insert(function, contract.clone());
+                self.ir.facts_mut(function).contract = Some(contract.clone());
             }
             // An override also inherits `operator` / `infix`; see `finalize_inherited_statuses`.
             if declaration_header
@@ -1505,9 +1575,7 @@ impl<'a> CommonIrBodySink<'a> {
                     }
                 }
             }
-            self.ir
-                .fn_params
-                .insert(function, FnParamInfo::identities(identities));
+            self.ir.facts_mut(function).params = Some(FnParamInfo::identities(identities));
             if let Some(plugin) = index.callable_behavior(callable.id).plugin_expression {
                 self.ir
                     .plugin_declaration_functions
@@ -1524,6 +1592,13 @@ impl<'a> CommonIrBodySink<'a> {
                     Some(crate::ir::IrVarargParameter {
                         index: vararg,
                         is_last: vararg + 1 == signature.parameters.len(),
+                    });
+            }
+            if let Some(bound) = index.callable_equality_bound(callable.id) {
+                self.ir.declared_parameters_mut(function).equality_bound =
+                    Some(crate::ir::IrEqualityBoundParameter {
+                        index: callable.shape.context_parameter_count as usize,
+                        bound: bound.get(),
                     });
             }
             attach_callable_generic_facts(index, declaration, function, self.ir);
@@ -1631,16 +1706,9 @@ impl<'a> CommonIrBodySink<'a> {
         if !default_fragment && self.ir.functions[function as usize].body.is_some() {
             return Err(FirFileLoweringFailure::DuplicateBody(callable.id));
         }
-        if let Some(guard) = body.equality_bound_guard() {
-            self.ir.declared_parameters_mut(function).equality_bound =
-                Some(crate::ir::IrEqualityBoundParameter {
-                    index: guard.ordinal as usize,
-                    bound: guard.bound.get(),
-                });
-        }
         if callable.is_inline() {
             let (modifiers, modes) = body.inline_parameter_contract();
-            let info = self.ir.fn_params.get_mut(&function).ok_or(
+            let info = self.ir.facts_mut(function).params.as_mut().ok_or(
                 FirFileLoweringFailure::InvalidInlineParameterContract(callable.id),
             )?;
             if modifiers.len() != info.identities.len()
@@ -1662,6 +1730,7 @@ impl<'a> CommonIrBodySink<'a> {
             .and_then(|root| body.statement(*root))
             .map_or(OriginId::from_raw(0), |statement| statement.origin);
         let expected_result = self.ir.functions[function as usize].ret;
+        let header_line = body.header_line();
         let close_line = body.close_line();
         let lowered = lower_body_with_context(body, index, self.ir, &mut self.lowering_context)
             .map_err(FirFileLoweringFailure::Body)?;
@@ -1680,7 +1749,6 @@ impl<'a> CommonIrBodySink<'a> {
                 function,
                 lowered.defaults.into_vec(),
                 value_receiver,
-                index.callable_default_provider(callable.id),
             );
         }
         let roots = lowered.roots.into_vec();
@@ -1751,7 +1819,7 @@ impl<'a> CommonIrBodySink<'a> {
                 roots,
                 result,
                 lowered.implicit_return,
-                false,
+                super::CallableBodyShape::DECLARED,
                 Some(super::UnitReturnLine::ExpressionEnd),
                 origin,
             )
@@ -1764,9 +1832,12 @@ impl<'a> CommonIrBodySink<'a> {
             let ordinal = index.continuation_ordinal(declaration).ok_or(
                 FirFileLoweringFailure::MissingContinuationOrdinal(declaration),
             )?;
-            self.ir.fn_continuation_ordinal.insert(function, ordinal);
+            self.ir.facts_mut(function).continuation_ordinal = Some(ordinal);
         }
         self.ir.functions[function as usize].body = Some(body);
+        if header_line != 0 && self.ir.function_position(function).signature_line.is_none() {
+            self.ir.function_position_mut(function).signature_line = Some(header_line);
+        }
         if close_line != 0 {
             self.ir.function_position_mut(function).close_line = Some(close_line);
         }
@@ -1776,7 +1847,6 @@ impl<'a> CommonIrBodySink<'a> {
             function,
             lowered.defaults.into_vec(),
             value_receiver,
-            index.callable_default_provider(callable.id),
         )?;
         Ok(())
     }
@@ -1787,13 +1857,16 @@ impl<'a> CommonIrBodySink<'a> {
         function: u32,
         lowered: Vec<(u32, crate::ir::ExprId)>,
         value_receiver: bool,
-        inherited_default_provider: Option<crate::fir::ResolvedFunctionOverrideTarget>,
     ) -> Result<(), FirFileLoweringFailure> {
         if lowered.is_empty() {
             return Ok(());
         }
         let physical_count = self.ir.functions[function as usize].params.len();
-        let info = self.ir.fn_params.entry(function).or_default();
+        let info = self
+            .ir
+            .facts_mut(function)
+            .params
+            .get_or_insert_with(Default::default);
         let defaults = info
             .defaults
             .get_or_insert_with(|| vec![None; physical_count]);
@@ -1809,15 +1882,6 @@ impl<'a> CommonIrBodySink<'a> {
             };
             if slot.replace(value).is_some() {
                 return Err(FirFileLoweringFailure::DuplicateBody(callable.id));
-            }
-        }
-        if let Some(provider) = inherited_default_provider {
-            match info.inherited_default_provider {
-                Some(existing) if existing != provider => {
-                    return Err(FirFileLoweringFailure::DuplicateBody(callable.id));
-                }
-                Some(_) => {}
-                None => info.inherited_default_provider = Some(provider),
             }
         }
         Ok(())
@@ -1855,10 +1919,16 @@ impl CheckedBodySink for IndexedCommonIrBodySink<'_, '_> {
 fn finalize_inherited_statuses(index: &ResolvedModuleIndex, ir: &mut IrFile) {
     let mut visibilities = Vec::new();
     for (&callable, &function) in &ir.checked_callable_functions {
+        if let Some(provider) = index.callable_default_provider(callable) {
+            ir.function_facts
+                .get_mut(function)
+                .params
+                .get_or_insert_with(Default::default)
+                .inherited_default_provider = Some(provider);
+        }
         let inherited = index.callable_inherited_status(callable);
         if inherited.return_value != crate::types::ReturnValueStatus::Unspecified {
-            ir.fn_return_value_statuses
-                .insert(function, inherited.return_value);
+            ir.function_facts.get_mut(function).return_value_status = Some(inherited.return_value);
         }
         if inherited.operator {
             ir.operator_fns.insert(function);

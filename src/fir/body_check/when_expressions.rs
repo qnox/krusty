@@ -5,8 +5,8 @@
 
 use crate::ast::{ExprId, WhenArm};
 use crate::fir::{
-    FirExpr, FirExprId, FirWhenBranch, FirWhenCondition, FirWhenSubjectNumericEquality, ResolvedTy,
-    SyntheticOriginKind,
+    FirConversionKind, FirExpr, FirExprId, FirRuntimeFunction, FirWhenBranch, FirWhenCondition,
+    FirWhenSubjectNumericEquality, LocalValueId, ResolvedTy, SyntheticOriginKind,
 };
 use crate::types::{EqualityMode, Ty};
 
@@ -83,11 +83,7 @@ impl BodyFirChecker<'_> {
             .transpose()?;
         let subject_variable = if self.file.when_subject_variables.contains(&expression.0) {
             let variable = subject
-                .and_then(|subject| self.body.expr(subject))
-                .and_then(|subject| match &subject.kind {
-                    FirExprKind::ValueRead(variable) => Some(*variable),
-                    _ => None,
-                })
+                .and_then(|subject| self.when_subject_value_read(subject))
                 .ok_or_else(|| {
                     self.failure(
                         self.file.expr_span(expression),
@@ -120,7 +116,32 @@ impl BodyFirChecker<'_> {
                     .iter()
                     .map(|condition| {
                         let checked = if has_subject && !condition.is_predicate() {
-                            self.expression(condition.expression())?
+                            let checked = self.expression(condition.expression())?;
+                            if let Some(entry) =
+                                self.info.resolved_enum_entry(condition.expression())
+                            {
+                                if let Some(checked_expr) = self.body.expr(checked) {
+                                    if !matches!(checked_expr.kind, FirExprKind::EnumEntry { .. }) {
+                                        let wrapped = FirExpr {
+                                            origin: checked_expr.origin,
+                                            ty: checked_expr.ty,
+                                            kind: FirExprKind::EnumEntry {
+                                                classifier: entry.classifier,
+                                                ordinal: entry.ordinal,
+                                                name: entry.name.clone().into_boxed_str(),
+                                                self_receiver: Some(checked),
+                                            },
+                                        };
+                                        self.body.add_expr(wrapped)
+                                    } else {
+                                        checked
+                                    }
+                                } else {
+                                    checked
+                                }
+                            } else {
+                                checked
+                            }
                         } else if let (Some(syntax), Some(subject)) = (substituted, subject) {
                             self.subject_predicate(condition.expression(), syntax, subject)?
                         } else {
@@ -226,11 +247,20 @@ impl BodyFirChecker<'_> {
                 Some(last) if last.conditions.is_empty() => self.else_is_exhaustive(last.result),
                 _ => true,
             };
+        let subject_failure =
+            self.info
+                .when_subject_failure(expression)
+                .map(|function| FirRuntimeFunction {
+                    function: function.function,
+                    parameters: function.parameters.clone(),
+                    result: function.result,
+                });
         Ok(FirExprKind::When {
             subject,
             subject_variable,
             branches: branches.into_boxed_slice(),
             deeply_exhaustive,
+            subject_failure,
         })
     }
 
@@ -259,6 +289,27 @@ impl BodyFirChecker<'_> {
         let checked = self.boolean_condition(condition);
         self.expression_substitutions.insert(syntax, subject);
         checked
+    }
+
+    /// Unwrap a nullability-only smart cast on a `when` subject variable read (for example,
+    /// `when (val x: CharSequence? = nonNullString)` reads `x` as `CharSequence` via a smart cast
+    /// over `ValueRead(x)`).
+    fn when_subject_value_read(&self, subject: FirExprId) -> Option<LocalValueId> {
+        let expr = self.body.expr(subject)?;
+        match &expr.kind {
+            FirExprKind::ValueRead(variable) => Some(*variable),
+            FirExprKind::ImplicitConversion { value, conversion } => {
+                let FirConversionKind::SmartCast { to, .. } = conversion.kind else {
+                    return None;
+                };
+                let inner = self.body.expr(*value)?;
+                let FirExprKind::ValueRead(variable) = inner.kind else {
+                    return None;
+                };
+                (inner.ty.get().non_null() == to.get().non_null()).then_some(variable)
+            }
+            _ => None,
+        }
     }
 
     /// Whether an `else` result keeps its `if`/`when` deeply exhaustive: an `else if` chain (a

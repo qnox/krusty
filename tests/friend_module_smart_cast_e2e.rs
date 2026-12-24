@@ -87,57 +87,10 @@ fn friend_access_does_not_stabilize_mutable_custom_delegated_or_open_reads() {
     );
     assert_eq!((result.krusty_code, result.reference_code), (1, 1));
     assert_eq!(common::compiler_errors(&result.krusty_stdout), []);
+    let reference = common::compiler_errors(&result.reference_stderr);
+    assert_eq!(common::compiler_errors(&result.krusty_stderr), reference);
     assert_eq!(
-        common::compiler_errors(&result.krusty_stderr),
-        [
-            common::CompilerError {
-                file: "Main.kt".to_string(),
-                line: 2,
-                column: 66,
-                message: krusty::diagnostic_wording::unresolved_reference_on(
-                    "radius",
-                    Some("Shape")
-                )
-                .printed(krusty::diag::DiagnosticNames::Hidden)
-                .into_owned(),
-            },
-            common::CompilerError {
-                file: "Main.kt".to_string(),
-                line: 3,
-                column: 63,
-                message: krusty::diagnostic_wording::unresolved_reference_on(
-                    "radius",
-                    Some("Shape")
-                )
-                .printed(krusty::diag::DiagnosticNames::Hidden)
-                .into_owned(),
-            },
-            common::CompilerError {
-                file: "Main.kt".to_string(),
-                line: 4,
-                column: 72,
-                message: krusty::diagnostic_wording::unresolved_reference_on(
-                    "radius",
-                    Some("Shape")
-                )
-                .printed(krusty::diag::DiagnosticNames::Hidden)
-                .into_owned(),
-            },
-            common::CompilerError {
-                file: "Main.kt".to_string(),
-                line: 5,
-                column: 71,
-                message: krusty::diagnostic_wording::unresolved_reference_on(
-                    "radius",
-                    Some("Shape")
-                )
-                .printed(krusty::diag::DiagnosticNames::Hidden)
-                .into_owned(),
-            },
-        ]
-    );
-    assert_eq!(
-        common::compiler_errors(&result.reference_stderr),
+        reference,
         [
             common::CompilerError {
                 file: "Main.kt".to_string(),

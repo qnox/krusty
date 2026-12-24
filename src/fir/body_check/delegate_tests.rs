@@ -23,7 +23,7 @@ fn production_analysis(
     if let Some(jdk) = crate::jvm::classpath::platform_jdk_modules(None) {
         paths.push(jdk);
     }
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     crate::frontend::analyze_source_set_in_and_prepare(
         &inputs,
         crate::frontend::PlatformProvider::jvm(Box::new(
@@ -78,7 +78,6 @@ fn checked_production_function_body(source: &str, function_name: &str) -> FirBod
     crate::compiler::lower_analyzed_observing(
         analysis,
         &["DelegateFir".to_string()],
-        "main",
         &mut observer,
         &mut diagnostics,
     );
@@ -998,4 +997,81 @@ fn member_extension_delegate_preserves_enum_entry_instance_owner() {
             }
         )) if *classifier == crate::types::type_name("Scope")
     ));
+}
+
+/// `Delegates.observable` infers its type argument from the property (or from an expected
+/// `ReadWriteProperty`) even when the initial value is a non-null subtype and the listener is a
+/// callable reference whose parameters are wider. `""` as `String?` and `null` as `String?` both
+/// select `T = String?`; `(KProperty<*>, Any?, Any?) -> Unit` is a supertype of
+/// `(KProperty<*>, String?, String?) -> Unit`.
+#[test]
+fn observable_nullable_property_accepts_a_wider_callable_reference() {
+    assert_production_frontend_accepts(
+        r#"import kotlin.properties.Delegates
+        import kotlin.properties.ReadWriteProperty
+        import kotlin.reflect.KProperty
+
+        open class Base
+        class Child : Base()
+
+        abstract class Holder {
+            var text: String? by Delegates.observable("", this::fire)
+            var missing: String? by Delegates.observable(null, this::fire)
+            var count: Int? by Delegates.observable(0, this::fire)
+            var exact: String by Delegates.observable("", this::fire)
+            var wider: Base by Delegates.observable(Child(), this::fire)
+            var fromLambda: String? by Delegates.observable("") { _, _, _ -> }
+
+            fun stored(seed: String): ReadWriteProperty<Any?, String?> =
+                Delegates.observable(seed, this::fire)
+
+            fun fire(prop: KProperty<*>, oldValue: Any?, newValue: Any?) {}
+        }"#,
+    );
+}
+
+#[test]
+fn plain_when_subject_val_shadows_outer_local_delegate() {
+    let source = r#"
+sealed interface State {
+    class Ready(val tag: String) : State
+    object Idle : State
+}
+
+fun outer(build: () -> State): String {
+    val implementationState by lazy(build)
+    fun check(): String =
+        when (val implementationState = implementationState) {
+            is State.Ready -> implementationState.tag
+            State.Idle -> "idle"
+        }
+    return check()
+}
+"#;
+    let body = super::test_support::checked_function_body_with_platform(
+        source,
+        "outer",
+        super::test_support::jvm_stdlib_semantics(),
+    )
+    .0;
+    let nested = (0..body.statement_count())
+        .filter_map(|raw| body.statement(FirStatementId::from_raw(raw as u32)))
+        .find_map(|statement| match &statement.kind {
+            FirStatementKind::LocalFunction { body, .. } => Some(body),
+            _ => None,
+        })
+        .expect("checked nested local function check");
+    let local_when = (0..nested.expression_count())
+        .filter_map(|raw| nested.expr(FirExprId::from_raw(raw as u32)))
+        .find_map(|expr| match &expr.kind {
+            FirExprKind::When {
+                subject: Some(subject),
+                subject_variable: Some(variable),
+                ..
+            } => Some((*subject, *variable)),
+            _ => None,
+        })
+        .expect("checked when inside nested local function check");
+    let subject_expr = nested.expr(local_when.0).expect("when subject expression");
+    assert_eq!(subject_expr.kind, FirExprKind::ValueRead(local_when.1));
 }

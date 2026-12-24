@@ -113,12 +113,12 @@ fn schema(message: Message, number: u64) -> Option<(&'static str, Kind, u64)> {
         (Message::Class, 18) => entry("inline_class_underlying_type", Type),
         (Message::Class, 19) => as_field("inline_class_underlying_type", TypeRef, 18),
         (Message::Class, 30) => entry("type_table", Skip),
-        (Message::Class, 170) => entry("annotation", Nested(Message::Annotation)),
+        (Message::Class, 25 | 170) => entry("annotation", Nested(Message::Annotation)),
         (Message::Class, 175) => entry("class_file", Int),
 
         (Message::Constructor, 1) => entry("flags", Int),
         (Message::Constructor, 2) => entry("value_parameter", Nested(Message::ValueParameter)),
-        (Message::Constructor, 170) => entry("annotation", Nested(Message::Annotation)),
+        (Message::Constructor, 3 | 170) => entry("annotation", Nested(Message::Annotation)),
 
         (Message::Function, 9) => entry("flags", Int),
         (Message::Function, 2) => entry("name", Str),
@@ -128,7 +128,7 @@ fn schema(message: Message, number: u64) -> Option<(&'static str, Kind, u64)> {
         (Message::Function, 5) => entry("receiver_type", Type),
         (Message::Function, 8) => as_field("receiver_type", TypeRef, 5),
         (Message::Function, 6) => entry("value_parameter", Nested(Message::ValueParameter)),
-        (Message::Function, 170) => entry("annotation", Nested(Message::Annotation)),
+        (Message::Function, 12 | 170) => entry("annotation", Nested(Message::Annotation)),
         (Message::Function, 172) => entry("function_file", Int),
 
         (Message::Property, 11) => entry("flags", Int),
@@ -141,11 +141,14 @@ fn schema(message: Message, number: u64) -> Option<(&'static str, Kind, u64)> {
         (Message::Property, 6) => entry("setter_value_parameter", Nested(Message::ValueParameter)),
         (Message::Property, 7) => entry("getter_flags", Int),
         (Message::Property, 8) => entry("setter_flags", Int),
-        (Message::Property, 170) => entry("annotation", Nested(Message::Annotation)),
+        (Message::Property, 14 | 170) => entry("annotation", Nested(Message::Annotation)),
         (Message::Property, 173) => entry("compile_time_value", ConstValue),
         (Message::Property, 176) => entry("property_file", Int),
-        (Message::Property, 177) => entry("getter_annotation", Nested(Message::Annotation)),
-        (Message::Property, 178) => entry("setter_annotation", Nested(Message::Annotation)),
+        (Message::Property, 15 | 177) => entry("getter_annotation", Nested(Message::Annotation)),
+        (Message::Property, 16 | 178) => entry("setter_annotation", Nested(Message::Annotation)),
+        (Message::Property, 34 | 181) => {
+            entry("backing_field_annotation", Nested(Message::Annotation))
+        }
 
         (Message::ValueParameter, 1) => entry("flags", Int),
         (Message::ValueParameter, 2) => entry("name", Str),
@@ -153,7 +156,7 @@ fn schema(message: Message, number: u64) -> Option<(&'static str, Kind, u64)> {
         (Message::ValueParameter, 5) => as_field("type", TypeRef, 3),
         (Message::ValueParameter, 4) => entry("vararg_element_type", Type),
         (Message::ValueParameter, 6) => as_field("vararg_element_type", TypeRef, 4),
-        (Message::ValueParameter, 170) => entry("annotation", Nested(Message::Annotation)),
+        (Message::ValueParameter, 7 | 170) => entry("annotation", Nested(Message::Annotation)),
 
         (Message::TypeAlias, 1) => entry("flags", Int),
         (Message::TypeAlias, 2) => entry("name", Str),
@@ -165,7 +168,7 @@ fn schema(message: Message, number: u64) -> Option<(&'static str, Kind, u64)> {
         (Message::TypeAlias, 8) => entry("annotation", Nested(Message::Annotation)),
 
         (Message::EnumEntry, 1) => entry("name", Str),
-        (Message::EnumEntry, 170) => entry("annotation", Nested(Message::Annotation)),
+        (Message::EnumEntry, 2 | 170) => entry("annotation", Nested(Message::Annotation)),
         (Message::EnumEntry, 171) => entry("ordinal", Int),
 
         (Message::TypeParameter, 1) => entry("id", Int),
@@ -449,7 +452,9 @@ impl<'a> Printer<'a> {
                 (12, Wire::Varint(name)) => head = format!("^{}", self.qname(name as i64)),
                 (13, Wire::Bytes(abbreviated)) => abbreviation = Some(self.ty(abbreviated, false)),
                 (14, Wire::Varint(index)) => abbreviation = Some(self.type_ref(index)),
-                (170, Wire::Bytes(annotation)) => annotations.push(self.annotation(annotation)),
+                (100 | 170, Wire::Bytes(annotation)) => {
+                    annotations.push(self.annotation(annotation))
+                }
                 (number, value) => extra.push(format!("#{number}={}", self.raw(value))),
             }
         }

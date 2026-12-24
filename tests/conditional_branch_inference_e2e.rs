@@ -1,6 +1,16 @@
 //! Conditional branches constrain generic calls whose result type is otherwise unbound.
 
 use super::common;
+use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+// All six `val x: String = id(...)` fixtures start the operator and callee in these columns.
+fn call_initializer_column() -> usize {
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        17
+    } else {
+        15
+    }
+}
 
 fn assert_diagnostics(src: &str, expected: &[(usize, usize, &str)]) {
     let result = common::compiler_diagnostics(
@@ -35,7 +45,7 @@ fn elvis_right_side_binds_from_non_null_left() {
         SRC,
         &[(
             4,
-            15,
+            call_initializer_column(),
             "initializer type mismatch: expected 'String', actual 'Result<Int>'.",
         )],
     );
@@ -52,7 +62,7 @@ fn if_branches_bind_generic_calls_from_sibling() {
         THEN_CALL,
         &[(
             4,
-            15,
+            call_initializer_column(),
             "initializer type mismatch: expected 'String', actual 'Result<Int>?'.",
         )],
     );
@@ -65,7 +75,7 @@ fn if_branches_bind_generic_calls_from_sibling() {
         ELSE_CALL,
         &[(
             4,
-            15,
+            call_initializer_column(),
             "initializer type mismatch: expected 'String', actual 'Result<Int>?'.",
         )],
     );
@@ -82,7 +92,7 @@ fn when_arms_bind_generic_calls_from_sibling() {
         ELSE_CALL,
         &[(
             4,
-            15,
+            call_initializer_column(),
             "initializer type mismatch: expected 'String', actual 'Result<Int>?'.",
         )],
     );
@@ -95,7 +105,7 @@ fn when_arms_bind_generic_calls_from_sibling() {
         FIRST_ARM_CALL,
         &[(
             4,
-            15,
+            call_initializer_column(),
             "initializer type mismatch: expected 'String', actual 'Result<Int>?'.",
         )],
     );
@@ -143,7 +153,7 @@ fn empty_list_binds_from_sibling_branch() {
         SRC,
         &[(
             3,
-            15,
+            call_initializer_column(),
             "initializer type mismatch: expected 'String', actual 'List<String>'.",
         )],
     );

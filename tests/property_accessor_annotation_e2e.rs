@@ -528,7 +528,7 @@ fn a_renamed_companion_block_accessor_clashes_with_a_context_property_marker() {
              \x20   }\n\
              }\n",
         )],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &common::language_directives::kotlinc_args("// LANGUAGE: +CompanionBlocksAndExtensions"),
     );
 }
 
@@ -1020,13 +1020,13 @@ fn an_imported_target_entry_is_checked_by_the_entry_it_selects_like_kotlinc() {
 }
 
 /// An entry of a repository-owned enum is an argument type mismatch, and the class gets no target
-/// policy. kotlinc (2.4.0, 2.4.10 and 2.4.20 alike) still reports secondary WRONG_ANNOTATION_TARGET
+/// policy. Kotlinc still reports secondary WRONG_ANNOTATION_TARGET
 /// diagnostics from the entry the invalid argument selected, by its declared name:
 /// `MyTarget.PROPERTY_GETTER` lists `getter`, and an entry no target is named after lists nothing.
 /// That recovery is diagnostic-only (see `frontend::tests::annotation_publication`).
 #[test]
 fn a_same_named_entry_of_another_enum_is_rejected_like_kotlinc() {
-    const LEDGER: &[&str] = &[
+    const KOTLIN_2_4: &[&str] = &[
         "Mismatch.kt:5:9: argument type mismatch: actual type is 'MyTarget', but \
          'AnnotationTarget' was expected.",
         "Mismatch.kt:8:9: argument type mismatch: actual type is 'MyTarget', but \
@@ -1036,7 +1036,19 @@ fn a_same_named_entry_of_another_enum_is_rejected_like_kotlinc() {
         "Mismatch.kt:16:9: this annotation is not applicable to target 'getter'. Applicable \
          targets:",
     ];
-    let ledger: &[&str] = LEDGER;
+    const KOTLIN_2_5: &[&str] = &[
+        KOTLIN_2_4[0],
+        "Mismatch.kt:5:18: resolution of the annotation argument is ambiguous between the following candidates:",
+        KOTLIN_2_4[1],
+        "Mismatch.kt:8:18: resolution of the annotation argument is ambiguous between the following candidates:",
+        KOTLIN_2_4[2],
+        KOTLIN_2_4[3],
+    ];
+    use krusty::kotlin_version::KotlinVersion;
+    let ledger = common::for_reference(&[
+        (KotlinVersion::V2_4_21, KOTLIN_2_4),
+        (KotlinVersion::V2_5_0, KOTLIN_2_5),
+    ]);
     let sources = [(
         "Mismatch.kt",
         "package accessors\n\
@@ -1059,4 +1071,79 @@ fn a_same_named_entry_of_another_enum_is_rejected_like_kotlinc() {
     )];
     assert_eq!(common::reference_error_ledger(&sources, &[]), ledger);
     common::assert_errors_match_kotlinc(&sources, &[]);
+}
+
+#[test]
+fn required_annotation_enum_arguments_match_kotlincs_full_candidate_diagnostics() {
+    let source = r#"package accessors
+
+import kotlin.DeprecationLevel.WARNING as ACCEPTED_LEVEL
+import kotlin.annotation.AnnotationTarget.PROPERTY as ACCEPTED_TARGET
+
+enum class Foreign { CLASS, OTHER, ERROR }
+annotation class Ordinary(val target: AnnotationTarget)
+val CLASS = AnnotationTarget.CLASS
+object Properties { var FUNCTION = AnnotationTarget.FUNCTION }
+
+@Target(Foreign.CLASS, Foreign.OTHER, ACCEPTED_TARGET) annotation class WrongTarget
+@Deprecated("old", level = Foreign.ERROR) fun wrongLevel() {}
+@Deprecated("old", level = ACCEPTED_LEVEL) fun acceptedLevel() {}
+@Target(allowedTargets = [Foreign.CLASS, Foreign.OTHER]) annotation class WrongTargetsArray
+@java.lang.annotation.Target([Foreign.CLASS, Foreign.OTHER]) annotation class WrongJavaTarget
+@Target(CLASS) annotation class WrongProperty
+@Target(Properties.FUNCTION) annotation class WrongMutableProperty
+@Ordinary(Foreign.CLASS) class OrdinaryMismatch
+"#;
+    common::assert_named_error_blocks_match_kotlinc(&[("RequiredEnumArguments.kt", source)]);
+}
+
+#[test]
+fn introduced_at_requires_a_default_for_setter_parameters() {
+    const SOURCE: &str = r#"
+@file:OptIn(ExperimentalVersionOverloading::class)
+
+import kotlin.IntroducedAt as Since
+
+var top: Int = 0
+    set(@Since("1") value) { field = value }
+
+class Subject {
+    var member: Int = 0
+        set(@Since(version = "1") value) { field = value }
+
+    @setparam:Since("1")
+    var targeted = 0
+
+    @Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL")
+    var suppressed: Int = 0
+        set(@Since("1") value) { field = value }
+
+    var setterScope = 0
+        @Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL")
+        set(@Since("1") value) { field = value }
+
+    var parameterScope = 0
+        set(@Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL") @Since("1") value) { field = value }
+
+    @set:Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL")
+    @setparam:Since("1")
+    var targetedSetterScope = 0
+
+    @setparam:Suppress("INVALID_VERSIONING_ON_NON_OPTIONAL")
+    @setparam:Since("1")
+    var targetedParameterScope = 0
+}
+
+class ConstructorProperty(@setparam:Since("1") var value: Int)
+"#;
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("VersionedSetterParameters.kt", SOURCE)],
+        &[common::stdlib_jar()],
+        &["-Xrender-internal-diagnostic-names".to_string()],
+    );
+    let reference = common::compiler_errors(&result.reference_stderr);
+    let output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    assert_eq!(reference.len(), 4, "{}", result.reference_stderr);
+    assert_eq!(common::compiler_errors(&output), reference, "{output}");
+    assert_ne!(result.krusty_code, 0);
 }

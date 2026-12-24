@@ -92,3 +92,48 @@ fn an_annotation_on_a_declaration_its_targets_do_not_list_is_rejected_like_kotli
         ]
     );
 }
+
+#[test]
+fn illegal_annotation_targets_keep_their_named_source_diagnostic() {
+    let source = r#"@Target(AnnotationTarget.VALUE_PARAMETER)
+annotation class ParameterOnly(val number: Int)
+
+@ParameterOnly(1)
+class WrongHost
+
+fun (@ParameterOnly(2) String).extension(): Int = length
+"#;
+    let args = ["-Xrender-internal-diagnostic-names".into()];
+    common::assert_error_blocks_match_kotlinc(&[("TargetNames.kt", source)], &args);
+}
+
+#[test]
+fn an_annotation_factory_call_is_not_an_annotation_constant() {
+    let source = r#"package nested
+
+annotation class Leaf(val n: Int)
+@Retention(AnnotationRetention.SOURCE)
+@Target(AnnotationTarget.EXPRESSION)
+annotation class Envelope(val nested: Leaf)
+
+fun check(factory: () -> Leaf) {
+    @Envelope(Leaf(1)) 0
+    fun Leaf() = nested.Leaf(2)
+    @Envelope(Leaf()) 1
+    @Envelope(factory()) 2
+}
+"#;
+    let result =
+        common::compiler_diagnostics(&[("NestedAnnotation.kt", source)], &[common::stdlib_jar()]);
+    common::expect_identical_rejection(&result, "nested annotation construction");
+    let carets = |report: &str| {
+        report
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && line.bytes().all(|byte| byte == b'^'))
+            .map(str::len)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(carets(&result.reference_stderr), [6, 9]);
+    assert_eq!(carets(&result.krusty_stderr), [6, 9]);
+}

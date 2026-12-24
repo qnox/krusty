@@ -8,19 +8,173 @@
 //! template with its first letter lowered.
 
 use crate::diag::{names, NamedMessage};
+use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
 
-/// `NO_ACTUAL_FOR_EXPECT`, from IR actualization (`IrActualizationErrors`): it quotes the
-/// declaration and the module and ends in a full stop.
-pub fn no_actual_for_expect(name: &str, module_name: &str, target: &str) -> String {
+/// The message shared by the warning and error for an invalid initialization annotation.
+pub(crate) const INAPPLICABLE_EAGER_INITIALIZATION: &str =
+    "'@EagerInitialization' is only applicable to a top-level property with an initializer.";
+
+/// The platform as the module names of `NO_ACTUAL_FOR_EXPECT` and `AMBIGUOUS_ACTUALS` spell it.
+/// Kotlin 2.5 uses one display name for both Wasm targets.
+fn platform_display(
+    names_origin: bool,
+    target: crate::compilation_target::CompilationTarget,
+) -> &'static str {
+    use crate::compilation_target::CompilationTarget;
+
+    match target {
+        CompilationTarget::Jvm => "JVM",
+        CompilationTarget::Js => "JS",
+        CompilationTarget::Native => "Native",
+        CompilationTarget::WasmJs | CompilationTarget::WasmWasi if names_origin => "Wasm",
+        CompilationTarget::WasmJs => "wasm-js",
+        CompilationTarget::WasmWasi => "wasm-wasi",
+    }
+}
+
+/// Why an `expect` classifier and its `actual` are incompatible when they declare a different number
+/// of type parameters.
+pub(crate) const CLASS_TYPE_PARAMETER_COUNT_REASON: &str =
+    "the number of type parameters is different";
+
+/// One side of an expect/actual pair as kotlinc's IR actualizer names it: Kotlin 2.5 qualifies the
+/// declaration and says which module it comes from, Kotlin 2.4 names the declaration alone.
+fn actualizer_symbol(
+    role: &str,
+    name: &str,
+    package: Option<crate::types::TypeName>,
+    module: &str,
+    reference: ReferenceProfile,
+    target: crate::compilation_target::CompilationTarget,
+) -> String {
+    if !reference.at_least(KotlinVersion::V2_5_0) {
+        return format!("'{role}' declaration '{name}'");
+    }
+    let platform = platform_display(true, target);
+    let qualified = package
+        .filter(|&package| package != crate::types::TypeName::ROOT)
+        .map_or(std::borrow::Cow::Borrowed(name), |package| {
+            std::borrow::Cow::Owned(format!("{}.{name}", package.render().replace('/', ".")))
+        });
+    format!("'{role}' declaration '{qualified}' from '<{module}> for {platform}'")
+}
+
+/// The two declarations `EXPECT_ACTUAL_IR_INCOMPATIBILITY` is about, with the modules each is in.
+pub(crate) struct IrIncompatiblePair<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) package: Option<crate::types::TypeName>,
+    pub(crate) expect_module: &'a str,
+    pub(crate) actual_module: &'a str,
+}
+
+/// `EXPECT_ACTUAL_IR_INCOMPATIBILITY`, which kotlinc's IR actualizer reports for an `expect` whose
+/// `actual` it rejects. The text follows the actualizer's own template, with each declaration
+/// rendered as it renders the symbols of `NO_ACTUAL_FOR_EXPECT`.
+pub(crate) fn expect_actual_ir_incompatibility(
+    reference: ReferenceProfile,
+    pair: &IrIncompatiblePair<'_>,
+    reason: &str,
+    target: crate::compilation_target::CompilationTarget,
+) -> String {
+    let render =
+        |role, module| actualizer_symbol(role, pair.name, pair.package, module, reference, target);
     format!(
-        "the 'expect' declaration '{name}' has no 'actual' declaration in module \
-         '<{module_name}> for {target}'."
+        "The following declarations are incompatible.\n  {}\n  {}\n  reason: {reason}",
+        render("expect", pair.expect_module),
+        render("actual", pair.actual_module),
     )
 }
 
-/// `ACTUAL_WITHOUT_EXPECT`, with its platform-incompatibility suffix already rendered by the caller.
-pub fn actual_without_expect(rendered: &str) -> String {
-    format!("'{rendered}' has no corresponding 'expect' declaration")
+/// An `expect` member named the way kotlinc names it in `AMBIGUOUS_ACTUALS`.
+pub(crate) struct AmbiguousExpectName<'a> {
+    pub(crate) package: Option<crate::types::TypeName>,
+    pub(crate) owner: Option<&'a str>,
+    pub(crate) member: &'a str,
+}
+
+/// `AMBIGUOUS_ACTUALS` from IR actualization. Kotlin 2.5 qualifies the member from its package,
+/// says where the `expect` is declared and lists the modules of the competing `actual`s; 2.4 names
+/// the member alone and the module that declares the `expect`.
+pub(crate) fn ambiguous_actuals(
+    reference: ReferenceProfile,
+    name: &AmbiguousExpectName<'_>,
+    declaration_module: &str,
+    actual_module: &str,
+    target: crate::compilation_target::CompilationTarget,
+) -> String {
+    let names_origin = reference.at_least(KotlinVersion::V2_5_0);
+    let platform = platform_display(names_origin, target);
+    if names_origin {
+        let mut qualified = String::new();
+        if let Some(package) = name
+            .package
+            .filter(|&package| package != crate::types::TypeName::ROOT)
+        {
+            qualified.push_str(&package.render().replace('/', "."));
+            qualified.push('.');
+        }
+        if let Some(owner) = name.owner {
+            qualified.push_str(owner);
+            qualified.push('.');
+        }
+        qualified.push_str(name.member);
+        format!(
+            "The 'expect' declaration '{qualified}' from '<{declaration_module}> for {platform}' \
+             has several compatible 'actual' declarations in module(s): \
+             <{actual_module}> for {platform}."
+        )
+    } else {
+        format!(
+            "The 'expect' declaration '{}' has several compatible 'actual' declarations in \
+             module '<{declaration_module}> for {platform}'.",
+            name.member
+        )
+    }
+}
+
+/// `NO_ACTUAL_FOR_EXPECT` from IR actualization. Kotlin 2.5 qualifies the declaration name,
+/// names the two modules separately, and uses one display name for both Wasm targets.
+pub fn no_actual_for_expect(
+    reference: ReferenceProfile,
+    name: &str,
+    package: Option<crate::types::TypeName>,
+    declaration_module: &str,
+    compilation_module: &str,
+    target: crate::compilation_target::CompilationTarget,
+) -> String {
+    let names_origin = reference.at_least(KotlinVersion::V2_5_0);
+    let platform = platform_display(names_origin, target);
+    if names_origin {
+        let name = package
+            .filter(|&package| package != crate::types::TypeName::ROOT)
+            .map_or(std::borrow::Cow::Borrowed(name), |package| {
+                std::borrow::Cow::Owned(format!("{}.{name}", package.render().replace('/', ".")))
+            });
+        format!(
+            "The 'expect' declaration '{name}' from '<{declaration_module}> for {platform}' has no \
+             'actual' declaration in module '<{compilation_module}> for {platform}'."
+        )
+    } else {
+        format!(
+            "The 'expect' declaration '{name}' has no 'actual' declaration in module \
+             '<{declaration_module}> for {platform}'."
+        )
+    }
+}
+
+/// `ACTUAL_WITHOUT_EXPECT`, with its platform-incompatibility suffix already rendered by the
+/// caller; `listing` is empty or starts with its own line break.
+pub fn actual_without_expect(rendered: &str, listing: &str) -> String {
+    format!("'{rendered}' has no corresponding 'expect' declaration{listing}")
+}
+
+/// The `EXPECT_ACTUAL_INCOMPATIBLE_*` family: an `expect` and an `actual` the reference compiler
+/// considers counterparts that disagree. `reason` is the measured sentence for the disagreement.
+pub fn expect_actual_incompatible(expect: &str, actual: &str, reason: &str) -> String {
+    format!(
+        "The 'expect' and the 'actual' declarations are incompatible.\n  \
+         expect: {expect}\n  actual: {actual}\n  reason: {reason}"
+    )
 }
 
 /// `NO_ACTUAL_CLASS_MEMBER_FOR_EXPECTED_CLASS`; `listing` starts with its own line break.
@@ -43,14 +197,74 @@ pub fn expected_delegated_property() -> &'static str {
     "'expect' property cannot be delegated."
 }
 
-/// `UNRESOLVED_REFERENCE_WRONG_RECEIVER`: the one candidate a call or reference names, rejected
-/// by its receiver type alone.
-pub fn unresolved_reference_wrong_receiver(candidate: &str) -> NamedMessage {
+/// The checked reason an application of `@JvmField` is invalid.
+pub(crate) enum InapplicableJvmField {
+    ValueClassType,
+    InterfaceCompanion,
+    MultifileTopLevelProperty,
+}
+
+/// `NO_CONTEXT_ARGUMENT` for the context parameter written `parameter`.
+pub(crate) fn no_context_argument(parameter: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::NO_CONTEXT_ARGUMENT,
+        message: format!("no context argument for '{parameter}' found."),
+    }
+}
+
+/// `INAPPLICABLE_JVM_FIELD`. Kotlin 2.5 quotes annotation names and rewords some reasons.
+pub(crate) fn inapplicable_jvm_field(
+    reference: ReferenceProfile,
+    reason: InapplicableJvmField,
+) -> NamedMessage {
+    use InapplicableJvmField::{InterfaceCompanion, MultifileTopLevelProperty, ValueClassType};
+
+    let message = match (reason, reference.at_least(KotlinVersion::V2_5_0)) {
+        (ValueClassType, false) => {
+            "JvmField cannot be applied to a property of a value class type."
+        }
+        (ValueClassType, true) => {
+            "'@JvmField' cannot be applied to a property of a value class type."
+        }
+        (InterfaceCompanion, false) => {
+            "JvmField could be applied only if all interface companion \
+            properties are 'public final val' with '@JvmField' annotation."
+        }
+        (InterfaceCompanion, true) => {
+            "'@JvmField' can only be applied if all interface companion \
+            properties are 'public final val' annotated with '@JvmField'."
+        }
+        (MultifileTopLevelProperty, false) => {
+            "JvmField cannot be applied to top level property of \
+            a file annotated with JvmMultifileClass."
+        }
+        (MultifileTopLevelProperty, true) => {
+            "'@JvmField' cannot be applied to a top level property \
+            of a file annotated with 'JvmMultifileClass'."
+        }
+    };
+    NamedMessage {
+        name: names::INAPPLICABLE_JVM_FIELD,
+        message: message.to_string(),
+    }
+}
+
+/// `UNRESOLVED_REFERENCE_WRONG_RECEIVER`: a candidate rejected by its receiver type alone.
+/// Kotlin 2.5 also names the actual receiver type.
+pub fn unresolved_reference_wrong_receiver(
+    reference: ReferenceProfile,
+    candidate: &str,
+    actual_receiver: &str,
+) -> NamedMessage {
+    let mut message =
+        format!("Candidate '{candidate}' is inapplicable because of a receiver type mismatch.");
+    if reference.at_least(KotlinVersion::V2_5_0) {
+        use std::fmt::Write as _;
+        let _ = write!(message, " Actual receiver type is '{actual_receiver}'.");
+    }
     NamedMessage {
         name: names::UNRESOLVED_REFERENCE_WRONG_RECEIVER,
-        message: format!(
-            "Candidate '{candidate}' is inapplicable because of a receiver type mismatch."
-        ),
+        message,
     }
 }
 
@@ -63,12 +277,12 @@ pub fn inapplicable_candidate(candidate: &str) -> NamedMessage {
     }
 }
 
-/// Where a type argument outside its bound was found. kotlinc reports the classifier an alias
-/// expands to directly under its own name; every other application keeps the plain name.
+/// Where kotlinc found a type argument outside its bound.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoundViolationSite {
     Application,
     TypealiasExpansion,
+    ImplicitTypealiasExpansionWarning,
 }
 
 /// `UPPER_BOUND_VIOLATED` or `UPPER_BOUND_VIOLATED_IN_TYPEALIAS_EXPANSION`: a type argument that
@@ -86,11 +300,27 @@ pub fn upper_bound_violated(
             BoundViolationSite::TypealiasExpansion => {
                 names::UPPER_BOUND_VIOLATED_IN_TYPEALIAS_EXPANSION
             }
+            BoundViolationSite::ImplicitTypealiasExpansionWarning => {
+                names::UPPER_BOUND_VIOLATED_IN_TYPEALIAS_EXPANSION_DEPRECATION_WARNING
+            }
         },
         message: format!(
             "Type argument is not within its bounds: type parameter '{parameter}' must be \
-             subtype of '{bound}', but actual: '{actual}'."
+             subtype of '{bound}', but actual: '{actual}'.{}",
+            if site == BoundViolationSite::ImplicitTypealiasExpansionWarning {
+                " This will become an error in future releases."
+            } else {
+                ""
+            }
         ),
+    }
+}
+
+/// `FUNCTION_EXPECTED`: a zero-argument function used where a value is required.
+pub fn function_invocation_expected(name: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::FUNCTION_EXPECTED,
+        message: format!("Function invocation '{name}()' expected."),
     }
 }
 
@@ -100,6 +330,19 @@ pub fn unresolved_reference(name: &str) -> NamedMessage {
         name: names::UNRESOLVED_REFERENCE,
         message: format!("Unresolved reference '{name}'."),
     }
+}
+
+/// The report for a type reference whose `segment` bound to no classifier: the `_` placeholder is
+/// `PLACEHOLDER_PROJECTION_IN_TYPEREF` (inference has no meaning in a type reference), any other
+/// spelling is `UNRESOLVED_REFERENCE`.
+pub(crate) fn unresolved_type_reference(segment: &str) -> NamedMessage {
+    if segment == "_" {
+        return NamedMessage {
+            name: names::PLACEHOLDER_PROJECTION_IN_TYPEREF,
+            message: "Type argument inference is not supported in type references.".to_string(),
+        };
+    }
+    unresolved_reference(segment)
 }
 
 /// `ARGUMENT_TYPE_MISMATCH`: an argument of type `actual` passed where `expected` is declared.
@@ -122,11 +365,121 @@ pub fn cannot_infer_parameter_type(type_parameter: &str) -> NamedMessage {
     }
 }
 
+/// `TYPE_INFERENCE_ONLY_INPUT_TYPES_ERROR`: an `@OnlyInputTypes` type parameter solved to a type
+/// no input of the call has.
+pub fn type_inference_only_input_types(type_parameter: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::TYPE_INFERENCE_ONLY_INPUT_TYPES_ERROR,
+        message: format!(
+            "Type inference failed. The value of the type parameter '{type_parameter}' must be mentioned in input types (argument types, receiver type, or expected type). Try to specify it explicitly."
+        ),
+    }
+}
+
+/// `ABSTRACT_SUPER_CALL`: `super.f()` where every `f` on that supertype is abstract.
+pub fn abstract_super_call() -> NamedMessage {
+    NamedMessage {
+        name: names::ABSTRACT_SUPER_CALL,
+        message: "Abstract member cannot be accessed directly.".to_string(),
+    }
+}
+
+/// `DSL_SCOPE_VIOLATION`: a call or read that binds an implicit receiver a nearer receiver of the
+/// same `@DslMarker` shadows. `symbol` is the rendered declaration it selected.
+pub(crate) fn dsl_scope_violation(symbol: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::DSL_SCOPE_VIOLATION,
+        message: format!(
+            "'{symbol}' cannot be called in this context with an implicit receiver. Use an explicit receiver if necessary."
+        ),
+    }
+}
+
+/// `INSTANCE_ACCESS_BEFORE_SUPER_CALL`: a read of `this`, or of a member through it, in a
+/// constructor header before the supertype constructor has run.
+pub(crate) fn instance_access_before_super_call() -> NamedMessage {
+    NamedMessage {
+        name: names::INSTANCE_ACCESS_BEFORE_SUPER_CALL,
+        message: "Cannot access '<this>' before the instance has been initialized.".to_string(),
+    }
+}
+
+/// `RETURN_NOT_ALLOWED`: a `return` that would leave a frame it may not, such as one from a lambda
+/// that is not inlined into the function around it.
+pub(crate) fn return_not_allowed() -> NamedMessage {
+    NamedMessage {
+        name: names::RETURN_NOT_ALLOWED,
+        message: "'return' is prohibited here.".to_string(),
+    }
+}
+
+/// `UNRESOLVED_LABEL`: a `return@label` or `this@label` whose label names no enclosing lambda or
+/// receiver.
+pub(crate) fn unresolved_label() -> NamedMessage {
+    NamedMessage {
+        name: names::UNRESOLVED_LABEL,
+        message: "Unresolved label.".to_string(),
+    }
+}
+
+/// `CANNOT_CHECK_FOR_ERASED`: a runtime type test whose target's arguments the operand's type does
+/// not prove.
+pub(crate) fn cannot_check_for_erased(rendered: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::CANNOT_CHECK_FOR_ERASED,
+        message: format!("Cannot check for instance of erased type '{rendered}'."),
+    }
+}
+
 /// `NO_VALUE_FOR_PARAMETER`: a call that passes no argument to a parameter without a default.
 pub fn no_value_for_parameter(parameter: &str) -> NamedMessage {
     NamedMessage {
         name: names::NO_VALUE_FOR_PARAMETER,
         message: format!("No value passed for parameter '{parameter}'."),
+    }
+}
+
+/// `TOO_MANY_ARGUMENTS`: a call with more arguments than the callee `declaration` declares.
+pub fn too_many_arguments(declaration: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::TOO_MANY_ARGUMENTS,
+        message: format!("Too many arguments for '{declaration}'."),
+    }
+}
+
+/// `NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY`: a block-body function with a result type whose body
+/// can reach its end.
+pub(crate) fn no_return_in_function_with_block_body() -> NamedMessage {
+    NamedMessage {
+        name: names::NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY,
+        message: "Missing return statement.".to_string(),
+    }
+}
+
+/// `NO_ELSE_IN_WHEN`: a `when` used as a value that no branch set covers. `missing` lists the
+/// branches the subject's type still needs, or is empty or absent where only `else` can cover it.
+pub(crate) fn no_else_in_when(missing: Option<Vec<String>>) -> NamedMessage {
+    let message = match missing.filter(|branches| !branches.is_empty()) {
+        None => "'when' expression must be exhaustive. Add an 'else' branch.".to_string(),
+        Some(missing) => {
+            let branches = missing
+                .iter()
+                .map(|branch| format!("'{branch}'"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let noun = if missing.len() == 1 {
+                "branch"
+            } else {
+                "branches"
+            };
+            format!(
+                "'when' expression must be exhaustive. Add the {branches} {noun} or an 'else' branch."
+            )
+        }
+    };
+    NamedMessage {
+        name: names::NO_ELSE_IN_WHEN,
+        message,
     }
 }
 
@@ -173,14 +526,34 @@ pub fn conflicting_overloads<S: AsRef<str>>(
     }
 }
 
+/// `REDECLARATION`: kotlinc's `renderMessage()`, listing each declaration of the group on its own
+/// line.
+pub fn redeclaration<S: AsRef<str>>(declarations: impl IntoIterator<Item = S>) -> String {
+    let mut message = String::from("Conflicting declarations:");
+    for declaration in declarations {
+        message.push('\n');
+        message.push_str(declaration.as_ref());
+    }
+    message
+}
+
 /// `UNSAFE_CALL`: a member that exists only on the non-null type, called on a nullable receiver.
-pub fn unsafe_call(receiver: &str) -> NamedMessage {
-    NamedMessage {
-        name: names::UNSAFE_CALL,
-        message: format!(
+/// Kotlin 2.5 rewords it.
+pub fn unsafe_call(reference: ReferenceProfile, receiver: &str) -> NamedMessage {
+    let message = if reference.at_least(KotlinVersion::V2_5_0) {
+        format!(
+            "Unsafe call on receiver of nullable type '{receiver}'. Consider using a safe call \
+             '?.' or non-null asserted call '!!.'."
+        )
+    } else {
+        format!(
             "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver \
              of type '{receiver}'."
-        ),
+        )
+    };
+    NamedMessage {
+        name: names::UNSAFE_CALL,
+        message,
     }
 }
 
@@ -225,5 +598,43 @@ pub fn unresolved_operator_reference_on(
     NamedMessage {
         name: names::UNRESOLVED_REFERENCE,
         message,
+    }
+}
+
+/// `JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY` (KT-56386): a variable access that resolves to a Java
+/// field while a Kotlin property of the same name hides it; `property` is that property's
+/// `val name: Type` signature.
+pub fn java_field_shadowed_by_kotlin_property(property: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::JAVA_FIELD_SHADOWED_BY_KOTLIN_PROPERTY,
+        message: format!(
+            "this variable access is resolved to Java field, but it is clashed with Kotlin \
+             property '{property}' with backing field which leads to the incorrect bytecode \
+             generation and failure at runtime. So such calls are prohibited until corresponding \
+             bug will be fixed. See https://youtrack.jetbrains.com/issue/KT-56386 for more details."
+        ),
+    }
+}
+
+/// kotlinc's text of the diagnostic `ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics`
+/// turns from a warning into an error.
+pub const SUBCLASS_COMPANION_PROTECTED_MESSAGE: &str = "Using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsafe_call_is_reworded_from_kotlin_2_5() {
+        let before = ReferenceProfile::of_release(KotlinVersion::V2_4_21);
+        let after = ReferenceProfile::of_release(KotlinVersion::V2_5_0);
+        assert_eq!(
+            unsafe_call(before, "String?").message,
+            "Only safe (?.) or non-null asserted (!!.) calls are allowed on a nullable receiver of type 'String?'."
+        );
+        assert_eq!(
+            unsafe_call(after, "String?").message,
+            "Unsafe call on receiver of nullable type 'String?'. Consider using a safe call '?.' or non-null asserted call '!!.'."
+        );
     }
 }

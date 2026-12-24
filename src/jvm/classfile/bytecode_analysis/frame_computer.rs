@@ -24,7 +24,7 @@
 
 use super::control_graph::Handler;
 use super::frame_types::{method_types, step_in_place, FrameState, PoolView, VerificationType};
-use crate::jvm::bytecode::InlineCallBrackets;
+use crate::jvm::bytecode::{InlineCallBrackets, TryStackPairs};
 use crate::jvm::inline::{BranchTarget, Insn};
 
 const OBJECT: &str = "java/lang/Object";
@@ -168,7 +168,13 @@ impl FrameComputation<'_> {
         // the class is written. The frames are those of the rewritten body, which is what the
         // class file carries.
         let brackets = InlineCallBrackets::of_insns(self.insns);
-        let mut saved: Vec<Option<Vec<VerificationType>>> = vec![None; n];
+        let try_pairs = TryStackPairs::of_insns(
+            self.insns,
+            self.handlers
+                .iter()
+                .map(|handler| (handler.range.start, handler.range.handler)),
+        );
+        let mut saved = (!brackets.is_empty() || !try_pairs.is_empty()).then(|| vec![None; n]);
         while let Some(std::cmp::Reverse(b)) = pending.pop() {
             queued[b] = false;
             let block = &blocks[b];
@@ -186,11 +192,19 @@ impl FrameComputation<'_> {
                     Some(self.this_class),
                 )
                 .ok_or(Decline::Unsteppable(index))?;
-                if let Some(opened) = brackets
-                    .follow(index, &mut state.stack, |opening| saved[opening].clone())
-                    .map_err(|_| Decline::Unsteppable(index))?
-                {
-                    saved[index] = Some(opened);
+                if let Some(saved) = &mut saved {
+                    if let Some(opened) = brackets
+                        .follow(index, &mut state.stack, |opening| saved[opening].clone())
+                        .map_err(|_| Decline::Unsteppable(index))?
+                    {
+                        saved[index] = Some(opened);
+                    }
+                    if let Some(try_saved) = try_pairs
+                        .follow(index, &mut state.stack, |save| saved[save].clone())
+                        .map_err(|_| Decline::Unsteppable(index))?
+                    {
+                        saved[index] = Some(try_saved);
+                    }
                 }
                 max_stack = max_stack.max(words(&state.stack));
             }
@@ -366,7 +380,7 @@ struct Block {
 
 /// The locals on entry, one entry per slot: `this` (uninitialized in a constructor) and the
 /// parameters.
-fn entry_locals(
+pub(crate) fn entry_locals(
     access: u16,
     name: &str,
     descriptor: &str,

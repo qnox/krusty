@@ -20,6 +20,9 @@ pub(super) fn companion_field_access(ir: &IrFile, class: &IrClass, companion: Ty
         };
         return STATIC_FINAL | 0x0001 | synthetic;
     }
+    if class.is_local_class {
+        return STATIC_FINAL;
+    }
     STATIC_FINAL
         | match visibility {
             Some(krusty::types::Visibility::Private) => 0x0002,
@@ -211,6 +214,24 @@ fn java_string_hash(text: &str) -> i32 {
     text.encode_utf16().fold(0i32, |hash, unit| {
         hash.wrapping_mul(31).wrapping_add(i32::from(unit))
     })
+}
+
+/// Declare `class`'s `Companion` field among its instance fields, where its `companion object` is
+/// declared: kotlinc's field table from 2.5.
+pub(super) fn declare_companion_field(
+    ir: &IrFile,
+    class: &IrClass,
+    companion: TypeName,
+    cw: &mut ClassWriter,
+) {
+    cw.add_field_late_sig(
+        companion_field_access(ir, class, companion),
+        crate::companion_storage::field_name(class.fq_name, companion),
+        &format!("L{};", companion.render()),
+        None,
+        None,
+        Some("Lorg/jetbrains/annotations/NotNull;"),
+    );
 }
 
 pub(super) fn add_companion_field(ir: &IrFile, cw: &mut ClassWriter, class: &IrClass) {

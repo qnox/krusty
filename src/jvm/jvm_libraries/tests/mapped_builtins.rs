@@ -10,11 +10,11 @@ fn mapped_number_members_publish_only_their_kotlin_names() {
     ) else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib, jdk],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+    ));
     let classifier = libraries
-        .classifier_record(type_name("java/lang/Number"))
+        .classifier_record(type_name("kotlin/Number"))
         .expect("Number classifier");
     assert!(classifier.members.iter().any(
         |member| member.name == "toInt" && member.physical_name.as_deref() == Some("intValue")
@@ -29,6 +29,33 @@ fn mapped_number_members_publish_only_their_kotlin_names() {
 }
 
 #[test]
+fn an_explicit_java_number_keeps_its_jdk_member_names() {
+    let (Some(stdlib), Some(jdk)) = (
+        crate::toolchain::stdlib_jar(),
+        crate::toolchain::jdk_modules(),
+    ) else {
+        return;
+    };
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+    ));
+    let classifier = libraries
+        .classifier_record(type_name("java/lang/Number"))
+        .expect("java.lang.Number classifier");
+    assert!(classifier
+        .members
+        .iter()
+        .any(|member| member.name == "intValue" && member.physical_name.is_none()));
+    assert!(
+        classifier
+            .members
+            .iter()
+            .all(|member| member.name != "toInt"),
+        "the Java class does not declare Kotlin's `toInt`"
+    );
+}
+
+#[test]
 fn atomics_map_onto_the_jdk_one_way() {
     let (Some(stdlib), Some(jdk)) = (
         crate::toolchain::stdlib_jar(),
@@ -36,9 +63,9 @@ fn atomics_map_onto_the_jdk_one_way() {
     ) else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib, jdk],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+    ));
     let kotlin = libraries
         .classifier_record(type_name("kotlin/concurrent/atomics/AtomicInt"))
         .expect("AtomicInt classifier");
@@ -100,9 +127,9 @@ fn mapped_kotlin_number_publishes_jdk_realizations_without_stdlib() {
     let Some(jdk) = crate::toolchain::jdk_modules() else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![jdk],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![jdk]),
+    ));
     let classifier = libraries
         .classifier_record(type_name("kotlin/Number"))
         .expect("kotlin.Number");
@@ -137,9 +164,9 @@ fn mapped_throwable_constructors_keep_kotlin_parameter_names_and_jvm_realization
     ) else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib, jdk],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+    ));
     let classifier = libraries
         .classifier_record(type_name("kotlin/Throwable"))
         .expect("Throwable classifier");
@@ -174,9 +201,9 @@ fn mapped_mutable_list_publishes_its_applied_read_only_supertype() {
     let Some(stdlib) = crate::toolchain::stdlib_jar() else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib]),
+    ));
     let actual = Ty::obj_args("kotlin/collections/MutableList", &[Ty::String]);
     let supertypes = crate::symbol_resolver::direct_supertypes(&libraries, actual);
     assert!(
@@ -249,9 +276,9 @@ fn atomic_exchange_uses_the_stdlib_jvm8_static_realizations() {
     ) else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib, jdk],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+    ));
     for (owner, name, physical, descriptor) in [
         ("AtomicInt", "compareAndExchange", "AtomicInteger", "II)I"),
         ("AtomicLong", "compareAndExchange", "AtomicLong", "JJ)J"),
@@ -326,4 +353,177 @@ fn atomic_exchange_uses_the_stdlib_jvm8_static_realizations() {
             member.params.len()
         );
     }
+}
+
+fn applied(owner: &str, args: &[Ty]) -> Ty {
+    if args.is_empty() {
+        Ty::obj(owner)
+    } else {
+        Ty::obj_args(owner, args)
+    }
+}
+
+fn has_property(
+    libraries: &super::super::JvmLibraries,
+    owner: &str,
+    args: &[Ty],
+    name: &str,
+) -> bool {
+    crate::symbol_resolver::SymbolResolver::new(libraries)
+        .select_member_property(applied(owner, args), name)
+        .is_some()
+}
+
+fn declares_function(
+    libraries: &super::super::JvmLibraries,
+    owner: &str,
+    args: &[Ty],
+    name: &str,
+) -> bool {
+    !matches!(
+        crate::symbol_resolver::declared_member_callables(libraries, applied(owner, args), name),
+        crate::libraries::Callables::None | crate::libraries::Callables::Properties(_)
+    )
+}
+
+fn call_has_function(
+    libraries: &super::super::JvmLibraries,
+    owner: &str,
+    args: &[Ty],
+    name: &str,
+) -> bool {
+    crate::symbol_resolver::SymbolResolver::new(libraries)
+        .receiver_callables(applied(owner, args), name)
+        .functions()
+        .iter()
+        .any(|function| function.kind == crate::libraries::FnKind::Member)
+}
+
+/// `java.util.Collection` and `java.util.Map`, named as Java types, keep the methods that realize
+/// their own Kotlin properties. Classes that inherit those properties (`List`, `Set`, `HashMap`,
+/// `ArrayList`) and the Kotlin faces themselves still expose the properties.
+#[test]
+fn java_collection_faces_keep_their_own_realizing_methods() {
+    let (Some(stdlib), Some(jdk)) = (
+        crate::toolchain::stdlib_jar(),
+        crate::toolchain::jdk_modules(),
+    ) else {
+        return;
+    };
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+    ));
+    let string = Ty::String;
+    let pair = [string, string];
+    let one = [string];
+
+    assert!(
+        !has_property(&libraries, "java/util/Map", &pair, "size"),
+        "java.util.Map.size is a method"
+    );
+    assert!(declares_function(
+        &libraries,
+        "java/util/Map",
+        &pair,
+        "size"
+    ));
+    assert!(!has_property(&libraries, "java/util/Map", &pair, "keys"));
+    assert!(!has_property(&libraries, "java/util/Map", &pair, "values"));
+    assert!(declares_function(
+        &libraries,
+        "java/util/Map",
+        &pair,
+        "values"
+    ));
+    assert!(!has_property(&libraries, "java/util/Map", &pair, "entries"));
+    assert!(declares_function(
+        &libraries,
+        "java/util/Map",
+        &pair,
+        "keySet"
+    ));
+    assert!(declares_function(
+        &libraries,
+        "java/util/Map",
+        &pair,
+        "entrySet"
+    ));
+    assert!(call_has_function(
+        &libraries,
+        "java/util/Map",
+        &pair,
+        "size"
+    ));
+    assert!(call_has_function(
+        &libraries,
+        "java/util/Map",
+        &pair,
+        "keySet"
+    ));
+    assert!(call_has_function(
+        &libraries,
+        "java/util/Map",
+        &pair,
+        "entrySet"
+    ));
+    assert!(!call_has_function(
+        &libraries,
+        "java/util/Map",
+        &pair,
+        "keys"
+    ));
+
+    assert!(!has_property(
+        &libraries,
+        "java/util/Collection",
+        &one,
+        "size"
+    ));
+    assert!(declares_function(
+        &libraries,
+        "java/util/Collection",
+        &one,
+        "size"
+    ));
+
+    assert!(has_property(&libraries, "java/util/List", &one, "size"));
+    assert!(!declares_function(
+        &libraries,
+        "java/util/List",
+        &one,
+        "size"
+    ));
+    assert!(!call_has_function(
+        &libraries,
+        "java/util/List",
+        &one,
+        "size"
+    ));
+    assert!(!call_has_function(
+        &libraries,
+        "java/util/HashMap",
+        &pair,
+        "size"
+    ));
+    assert!(has_property(&libraries, "java/util/Set", &one, "size"));
+    assert!(has_property(
+        &libraries,
+        "java/util/ArrayList",
+        &one,
+        "size"
+    ));
+    assert!(has_property(&libraries, "java/util/HashMap", &pair, "size"));
+    assert!(has_property(&libraries, "java/util/HashMap", &pair, "keys"));
+    assert!(has_property(
+        &libraries,
+        "kotlin/collections/Map",
+        &pair,
+        "size"
+    ));
+    assert!(has_property(
+        &libraries,
+        "kotlin/collections/Collection",
+        &one,
+        "size"
+    ));
 }

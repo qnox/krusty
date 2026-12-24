@@ -30,37 +30,22 @@ pub(super) fn attach(file: &mut File, src: &str) {
         .iter()
         .map(|&span| span_line_at(span, span.lo))
         .collect();
+    // A template literal piece starts the offsets of its own constant, on the line its text starts.
+    for expr in &mut file.expr_arena {
+        if let Expr::Template(parts) = expr {
+            for part in parts {
+                if let crate::ast::TemplatePart::Str(_, span, line) = part {
+                    *line = span_line_at(*span, span.lo);
+                }
+            }
+        }
+    }
     file.expr_source_lines = file
         .expr_arena
         .iter()
         .enumerate()
-        .map(|(index, expr)| {
-            let member_name_span = |index: usize, name: &str| {
-                file.exact_member_name_spans
-                    .get(&(index as u32))
-                    .copied()
-                    .unwrap_or_else(|| {
-                        let span = file.expr_spans[index];
-                        Span::new(span.hi.saturating_sub(name.len() as u32), span.hi)
-                    })
-            };
-            let anchor = match expr {
-                // kotlinc anchors a binary-operator form `a foo b` at its left operand, like `a + b`,
-                // even when the name starts the next line inside parentheses.
-                Expr::Call { .. } if file.infix_calls.contains(&(index as u32)) => {
-                    file.expr_spans[index]
-                }
-                Expr::Call { callee, .. } => match &file.expr_arena[callee.0 as usize] {
-                    Expr::Member { name, .. } | Expr::SafeCall { name, .. } => {
-                        member_name_span(callee.0 as usize, name)
-                    }
-                    _ => file.expr_spans[callee.0 as usize],
-                },
-                Expr::Member { name, .. } | Expr::SafeCall { name, .. } => {
-                    member_name_span(index, name)
-                }
-                _ => file.expr_spans[index],
-            };
+        .map(|(index, _)| {
+            let anchor = file.expression_source_span(crate::ast::ExprId(index as u32));
             span_line_at(anchor, anchor.lo)
         })
         .collect();
@@ -75,6 +60,14 @@ pub(super) fn attach(file: &mut File, src: &str) {
         if let Expr::Try { catches, .. } = expr {
             for catch in catches {
                 catch.line = span_line_at(catch.keyword_span, catch.keyword_span.lo);
+            }
+        }
+    }
+    for stmt in &mut file.stmt_arena {
+        if let crate::ast::Stmt::Destructure { entries, .. } = stmt {
+            for entry in entries {
+                entry.entry_line = span_line_at(entry.entry_span, entry.entry_span.lo);
+                entry.property_line = span_line_at(entry.property_span, entry.property_span.lo);
             }
         }
     }
@@ -188,6 +181,9 @@ pub(super) fn attach(file: &mut File, src: &str) {
                         *offset = line_at(*offset);
                     }
                 }
+                if let Some(base_span) = c.base_class_span {
+                    c.primary_ctor_lines.super_call_line = span_line_at(base_span, base_span.lo);
+                }
                 // A class's methods live INSIDE the class decl, not in `decl_arena` — walk them too,
                 // or every member method keeps line 0 and gets no `LineNumberTable`.
                 for m in &mut c.methods {
@@ -242,9 +238,12 @@ pub(super) fn attach(file: &mut File, src: &str) {
                     } else {
                         line_at(constructor.span.hi.saturating_sub(1))
                     };
-                    if constructor.delegation_line != 0 {
-                        constructor.delegation_line = line_at(constructor.delegation_line);
-                    }
+                    let delegation_at = if constructor.delegation_line != 0 {
+                        constructor.delegation_line
+                    } else {
+                        constructor.signature_span.hi.saturating_sub(1)
+                    };
+                    constructor.delegation_line = line_at(delegation_at);
                 }
             }
             Decl::Fun(f) => {

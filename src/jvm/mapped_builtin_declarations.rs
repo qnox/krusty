@@ -9,7 +9,10 @@ use crate::types::{type_name, Ty, TypeName};
 
 mod predefined_enhancements;
 
-pub use predefined_enhancements::enhance_jdk_signature;
+pub use predefined_enhancements::{
+    classpath_jdk_parameter_rejects_null, classpath_jdk_result_is_not_null,
+    enhance_classpath_jdk_signature, enhance_jdk_signature,
+};
 
 const SPECIAL_REALIZATIONS_2_4: &str =
     include_str!("mapped_builtin_declarations/special_realizations_2_4.tsv");
@@ -291,6 +294,21 @@ pub fn collection_signature_policy_for_declaration(
         .map(|(_, _, _, policy)| *policy)
 }
 
+/// Whether kotlinc boxes an `int`-carried parameter of an override of this builtin declaration
+/// (`MutableCollection.remove(Object)Z`), avoiding a JVM descriptor collision with
+/// `java.util.List.remove(int)`.
+pub fn boxes_int_carried_collection_parameter(
+    declaration_owner: TypeName,
+    source_name: &str,
+    descriptor: &str,
+    kind: MappedBuiltinMemberKind,
+) -> bool {
+    kind == MappedBuiltinMemberKind::Function
+        && declaration_owner == type_name("kotlin/collections/MutableCollection")
+        && source_name == "remove"
+        && descriptor == "(Ljava/lang/Object;)Z"
+}
+
 /// One metadata-declared Kotlin builtin member paired with its exact JVM realization.
 ///
 /// Source and physical names deliberately remain separate. The declaring Kotlin identity and full
@@ -467,6 +485,16 @@ fn descriptor_parameters(descriptor: &str) -> &str {
     }
 }
 
+/// Whether `physical_owner` is the JVM type a Kotlin property's realizing method is declared on.
+/// `java.util.Collection` owns `size`; `java.util.List` does not, even though the JDK interface
+/// also declares `size()`. That method realizes `Collection.size`.
+pub(super) fn owns_property_realization(physical_owner: TypeName) -> bool {
+    special_realizations().iter().any(|realization| {
+        realization.kind == MappedBuiltinMemberKind::Property
+            && realization.physical_owner == physical_owner
+    })
+}
+
 /// Physical spelling for an already-resolved mapped-builtin call. The owner may be either the
 /// Kotlin declaration identity or its exact JVM realization; the descriptor disambiguates overloads.
 pub(super) fn physical_name_for_call(
@@ -494,8 +522,9 @@ pub(super) fn source_name_for_realization(
     physical_name: &str,
     descriptor: &str,
 ) -> Option<&'static str> {
-    let kotlin_face = super::jvm_class_map::maps_to_distinct_jvm_internal(published)
-        || super::jvm_class_map::jvm_to_kotlin_builtin_metadata_name(published).is_some();
+    let kotlin_face = !super::jvm_class_map::is_explicit_jvm_spelling(published)
+        && (super::jvm_class_map::maps_to_distinct_jvm_internal(published)
+            || super::jvm_class_map::jvm_to_kotlin_builtin_metadata_name(published).is_some());
     if !kotlin_face {
         return None;
     }

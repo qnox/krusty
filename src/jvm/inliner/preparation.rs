@@ -19,8 +19,8 @@ const INLINED_LOCAL_SUFFIX: &str = "$iv";
 
 /// `prepareNode` for a call inlined into ordinary code. The values the call's lambdas capture become
 /// parameters after the body's own (`capturedParamsSize` words, which the body's locals move up
-/// by). An `@InlineOnly` body loses its line numbers and local variables (nobody steps into it),
-/// any other body keeps both, its locals renamed by the old scheme (`x` → `x$iv`, `this` →
+/// by). An `@InlineOnly` body loses its local variables (nobody steps into it) here and its line
+/// numbers once the caller has folded its temporaries; any other body keeps both, its locals renamed by the old scheme (`x` → `x$iv`, `this` →
 /// `this_$iv`). A body whose scopes are `numbered` already carries its new names, and only its
 /// `this` becomes the declaration-site `this_`.
 pub(super) fn prepare(
@@ -32,8 +32,6 @@ pub(super) fn prepare(
     let mut node = callee.clone();
     add_captured_parameters(&mut node, parameters);
     if inline_only {
-        node.nodes
-            .retain(|entry| !matches!(entry, Node::Line { .. }));
         node.local_variables.clear();
         return node;
     }
@@ -216,12 +214,52 @@ pub(super) fn label_positions(node: &MethodNode) -> Vec<Option<usize>> {
     positions
 }
 
+/// Whether a spliced `@InlineOnly` body leaves the caller's locals untouched. Any
+/// temporary argument stores must also be avoidable before an enclosing argument can move it.
+pub fn inline_only_body_moves_with_its_arguments(callee: &MethodNode) -> bool {
+    if !super::can_inline_arguments_in_place(callee)
+        || super::has_reified_markers(callee)
+        || !callee.try_catch_blocks.is_empty()
+    {
+        return false;
+    }
+    let mut body = callee.clone();
+    body.local_variables.clear();
+    remove_fake_variable_initializations(&mut body);
+    let writes_local = body.instructions().any(|insn| {
+        matches!(
+            insn,
+            Insn::Var {
+                op: 0x36..=0x3a,
+                ..
+            } | Insn::Iinc { .. }
+        )
+    });
+    !writes_local
+}
+
 /// kotlinc's `usesLocalExceptParameterNullCheck`: whether `callee` loads local `slot` for anything
 /// but the parameter null check inlining removes. A body whose null checks are not the triple
 /// kotlinc writes counts as reading every local.
 pub fn reads_local(callee: &MethodNode, slot: u16) -> bool {
     let mut body = callee.clone();
     remove_closure_assertions(&mut body).is_err() || loads_local(&body, slot)
+}
+
+/// Whether `callee` loads local `slot` more than once, apart from the parameter null check
+/// inlining removes: `also`, `apply` and `takeIf` read their receiver to call the block and again
+/// to return it, where `let` and `run` read it once. A body whose null checks are not the triple
+/// kotlinc writes is read as loading it once.
+pub fn loads_local_repeatedly(callee: &MethodNode, slot: u16) -> bool {
+    let mut body = callee.clone();
+    remove_closure_assertions(&mut body).is_ok()
+        && body
+            .instructions()
+            .filter(|instruction| {
+                matches!(instruction, Insn::Var { op: 0x15..=0x19, slot: read } if *read == slot)
+            })
+            .nth(1)
+            .is_some()
 }
 
 /// Whether `callee` loads local `slot` at all, its parameter null checks included.

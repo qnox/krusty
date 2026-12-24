@@ -120,7 +120,7 @@ fn a_call_to_a_suspend_function_that_completes_in_place_passes_a_continuation() 
     let seven = ir.add_expr(IrExpr::Const(IrConst::Int(7)));
     let leaf = ir.add_fun(function(Vec::new(), Ty::Int, Some(seven)));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(leaf)),
+        callee: Box::new(Callee::local(leaf)),
         dispatch_receiver: None,
         args: Vec::new(),
     });
@@ -163,7 +163,7 @@ fn a_body_that_suspends_is_declined_before_any_signature_changes() {
     let mut ir = IrFile::default();
     let callee = ir.add_fun(function(Vec::new(), Ty::Int, None));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(callee)),
+        callee: Box::new(Callee::local(callee)),
         dispatch_receiver: None,
         args: Vec::new(),
     });
@@ -189,7 +189,7 @@ fn an_inline_only_body_that_suspends_needs_no_state_machine() {
     let mut ir = IrFile::default();
     let callee = ir.add_fun(function(Vec::new(), Ty::Int, None));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(callee)),
+        callee: Box::new(Callee::local(callee)),
         dispatch_receiver: None,
         args: Vec::new(),
     });
@@ -271,7 +271,10 @@ fn a_non_unit_loop_completes_through_the_return_it_already_has() {
     let mut ir = IrFile::default();
     let seven = ir.add_expr(IrExpr::Const(IrConst::Int(7)));
     let returned = ir.add_expr(IrExpr::Return(Some(seven)));
-    let exit = ir.add_expr(IrExpr::Break { label: None });
+    let exit = ir.add_expr(IrExpr::Break {
+        label: None,
+        inline_return: false,
+    });
     let loop_body = ir.add_expr(IrExpr::Block {
         stmts: vec![returned, exit],
         value: None,
@@ -283,6 +286,7 @@ fn a_non_unit_loop_completes_through_the_return_it_already_has() {
         update: None,
         post_test: true,
         label: None,
+        inline_return_frame: false,
     });
     let body = ir.add_expr(IrExpr::Block {
         stmts: vec![loop_expression],
@@ -322,7 +326,7 @@ fn a_unit_expression_body_runs_and_completes_with_unit() {
     let mut ir = IrFile::default();
     let g = ir.add_fun(function(Vec::new(), Ty::Unit, None));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(g)),
+        callee: Box::new(Callee::local(g)),
         dispatch_receiver: None,
         args: Vec::new(),
     });
@@ -391,6 +395,7 @@ fn method_call_through_base(open_method: bool, open_class: bool) -> (IrFile, Exp
         index: 0,
         receiver,
         args: Vec::new(),
+        type_arguments: Box::default(),
     });
     let caller = ir.add_fun(function(
         vec![Ty::obj_name("Base".into())],
@@ -444,4 +449,70 @@ fn a_call_to_a_closed_suspend_method_passes_a_continuation() {
             IrExpr::Const(IrConst::Null)
         ));
     }
+}
+
+fn coroutine_runtime() -> crate::ir::IrCoroutineRuntime {
+    use crate::fir::{ExternalCallableId, ExternalPropertyId};
+    crate::ir::IrCoroutineRuntime {
+        suspended: ExternalPropertyId::from_raw(0),
+        throw_on_failure: ExternalCallableId::from_raw(0),
+        throw_on_failure_receiver: any(),
+        create_failure: ExternalCallableId::from_raw(3),
+        result_constructor: ExternalCallableId::from_raw(4),
+        result_value: ExternalPropertyId::from_raw(2),
+        resume_with: ExternalCallableId::from_raw(1),
+        resume_with_declared_parameter: any(),
+        resume_with_declared_result: Ty::Unit,
+        context: ExternalPropertyId::from_raw(1),
+        context_getter: ExternalCallableId::from_raw(2),
+        context_ty: Ty::obj_name(crate::types::type_name(
+            "kotlin/coroutines/CoroutineContext",
+        )),
+        context_receiver_ty: Ty::obj_name(wk::continuation()),
+        base: None,
+    }
+}
+
+/// `suspend fun f(): CoroutineContext = coroutineContext` never suspends, so it keeps no state
+/// machine: the read is the `context` of the `$completion` parameter it was handed, and a caller
+/// has to pass that continuation rather than complete the call in place.
+#[test]
+fn a_context_read_without_a_suspension_reads_the_completion_parameter() {
+    let context = Ty::obj_name(crate::types::type_name(
+        "kotlin/coroutines/CoroutineContext",
+    ));
+    let mut ir = IrFile::default();
+    let read = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::Intrinsic {
+            operation: crate::ir::IrIntrinsic::CoroutineContext,
+            ret: context,
+        }),
+        dispatch_receiver: None,
+        args: Vec::new(),
+    });
+    let f = ir.add_fun(function(Vec::new(), context, Some(read)));
+    ir.suspend_funs.push(f);
+
+    assert_eq!(
+        add_continuation_parameters_with_runtime(&mut ir, Some(coroutine_runtime())),
+        Ok(())
+    );
+
+    let completion = ir.functions[f as usize].params.len() as u32 - 1;
+    assert_eq!(completion, 0);
+    let IrExpr::Checked(operation) = ir.expr(read).clone() else {
+        panic!("the read is a checked property read");
+    };
+    let crate::ir::IrCheckedOperation::ExternalPropertyRead {
+        target, receiver, ..
+    } = *operation
+    else {
+        panic!("the read is a checked property read");
+    };
+    assert_eq!(target, coroutine_runtime().context);
+    assert!(matches!(
+        ir.expr(receiver.expect("the read has a receiver")),
+        IrExpr::GetValue(0)
+    ));
+    assert!(ir.classes.is_empty(), "no continuation class is generated");
 }

@@ -3,11 +3,14 @@
 use super::inline_body_plan::publish as publish_inline_body_plan;
 use super::*;
 
+mod companion_calls;
 mod member_extensions;
+pub(super) mod substitutions;
 mod super_calls;
 mod targets;
 pub(super) use targets::{is_intrinsic_const, MemberExtensionFirTarget, SelectedOperatorTarget};
 use targets::{ExpressionMemberOperatorTarget, ExternalCallTarget};
+pub(crate) use targets::{ExternalParameterSignature, ExternalReceiverParameter};
 
 use crate::resolve::ResolvedCall;
 
@@ -143,7 +146,10 @@ impl BodyFirChecker<'_> {
         };
         Ok(FirExprKind::Call(FirCall {
             target: FirCallTarget::Intrinsic {
-                operation: FirIntrinsic::PrimitiveCompare { operand },
+                operation: FirIntrinsic::PrimitiveCompare {
+                    operand,
+                    direct_relational: !selected.actualized_expect_member,
+                },
                 receiver: Some(operand),
                 parameters: vec![operand].into_boxed_slice(),
                 result,
@@ -159,6 +165,7 @@ impl BodyFirChecker<'_> {
                 None,
             )?,
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         }))
     }
 
@@ -190,7 +197,13 @@ impl BodyFirChecker<'_> {
                 })?;
                 Ok(FirConversion {
                     origin: self.expression_origin(expression)?,
-                    kind: FirConversionKind::SmartCast { to },
+                    kind: super::arguments::checked_smart_cast(
+                        self.body
+                            .expr(value)
+                            .expect("checked receiver expression")
+                            .ty,
+                        to,
+                    ),
                 })
             })
             .transpose()?;
@@ -284,10 +297,11 @@ impl BodyFirChecker<'_> {
         else {
             return false;
         };
-        matches!(
-            Self::primitive_compare_operand(selected),
-            Some(Ty::Float | Ty::Double)
-        )
+        !selected.actualized_expect_member
+            && matches!(
+                Self::primitive_compare_operand(selected),
+                Some(Ty::Float | Ty::Double)
+            )
     }
 
     pub(super) fn qualified_call(
@@ -387,6 +401,7 @@ impl BodyFirChecker<'_> {
                         target.extension_parameter,
                     )?,
                     substitutions: target.substitutions,
+                    delegated_forwarder: None,
                 }))
             }
             Some(ResolvedCall::LocalFunction(local)) => {
@@ -463,6 +478,7 @@ impl BodyFirChecker<'_> {
                     target.extension_parameter,
                 )?,
                 substitutions: target.substitutions,
+                delegated_forwarder: None,
             }));
         }
         if let Some(ResolvedCall::Extension(extension)) =
@@ -519,148 +535,12 @@ impl BodyFirChecker<'_> {
             crate::libraries::CompilerIntrinsic::TrimIndent => {
                 Some(crate::kt_string::trim_indent(&receiver))
             }
-            crate::libraries::CompilerIntrinsic::TrimMargin => Some(crate::kt_string::trim_margin(
+            crate::libraries::CompilerIntrinsic::TrimMargin => crate::kt_string::trim_margin(
                 &receiver,
-                &crate::kt_string::KtString::from("|"),
-            )),
+                &crate::kt_string::KtString::from(crate::kt_string::DEFAULT_MARGIN_PREFIX),
+            ),
             _ => None,
         }
-    }
-
-    fn classifier_call(
-        &mut self,
-        expression: ExprId,
-        arguments: &[ExprId],
-        member: &crate::libraries::LibraryMember,
-    ) -> Result<FirExprKind, BodyCheckFailure> {
-        let span = self.file.expr_span(expression);
-        let classifier = member
-            .owner
-            .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
-        let operation = match member.implicit_classifier_callable {
-            Some(crate::libraries::ImplicitClassifierCallable::EnumValues) => {
-                crate::fir::FirClassifierCallable::EnumValues
-            }
-            Some(crate::libraries::ImplicitClassifierCallable::EnumValueOf) => {
-                crate::fir::FirClassifierCallable::EnumValueOf
-            }
-            None => {
-                return Err(self.failure(span, BodyCheckFailureKind::MissingStableCallTarget));
-            }
-        };
-        let parameter_types = member.params.clone();
-        let parameters = parameter_types
-            .iter()
-            .copied()
-            .map(ResolvedTy::new)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
-        let result = ResolvedTy::new(member.ret)
-            .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
-        Ok(FirExprKind::Call(FirCall {
-            target: FirCallTarget::Classifier {
-                classifier,
-                operation,
-                parameters: parameters.clone().into_boxed_slice(),
-                result,
-            },
-            dispatch_receiver: None,
-            extension_receiver: None,
-            parameter_types: parameters.clone().into_boxed_slice(),
-            arguments: self.call_arguments_with_context(
-                expression,
-                arguments,
-                &parameter_types,
-                std::iter::empty(),
-                self.declared_argument_vararg(
-                    self.file.expr_span(expression),
-                    member.call_sig.vararg_index,
-                    0,
-                )?,
-            )?,
-            substitutions: Box::new([]),
-        }))
-    }
-
-    fn selected_companion_call(
-        &mut self,
-        expression: ExprId,
-        arguments: &[ExprId],
-        member: &crate::libraries::LibraryMember,
-    ) -> Result<FirExprKind, BodyCheckFailure> {
-        if member.implicit_classifier_callable.is_some() {
-            return self.classifier_call(expression, arguments, member);
-        }
-        let span = self.file.expr_span(expression);
-        let dispatch_receiver = member
-            .singleton_dispatch
-            .as_deref()
-            .map(|singleton| self.singleton_call_receiver(expression, singleton))
-            .transpose()?;
-        let parameters =
-            self.selected_call_parameters(expression, member.stable_declaration, &member.params)?;
-        let (target, substitutions) = if let Some(declaration) = member.stable_declaration {
-            let callable = self
-                .index
-                .callable_for_declaration(declaration)
-                .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
-            (
-                FirCallTarget::Module(callable.id),
-                self.call_substitutions(expression, declaration)?,
-            )
-        } else {
-            self.external_call_target_with_identity(
-                expression,
-                ExternalCallTarget {
-                    declaration: member.external_identity.ok_or_else(|| {
-                        self.failure(span, BodyCheckFailureKind::MissingStableCallTarget)
-                    })?,
-                    singleton_dispatch: member
-                        .singleton_dispatch
-                        .as_deref()
-                        .map(|singleton| singleton.classifier),
-                    receiver: member
-                        .singleton_dispatch
-                        .as_deref()
-                        .map(|singleton| singleton.ty()),
-                    declared_receiver: None,
-                    declaring_receiver: None,
-                    parameters: parameters.clone(),
-                    result: member.ret,
-                    declared_result: member.declared_ret,
-                    overridden_results: &member.overridden_results,
-                    semantic_role: member.semantic_role,
-                    intrinsic_const: targets::is_intrinsic_const(&member.annotations),
-                    overridden_declarations: &member.overridden_declarations,
-                    suspend: member.suspend(),
-                    inline: member.inline,
-                    inline_plan: member.inline_body_plan.as_deref(),
-                    inline_receiver_parameter: None,
-                    inline_declared_receiver: None,
-                    reified_type_parameter_ordinals: &member
-                        .call_sig
-                        .reified_type_parameter_ordinals,
-                },
-            )?
-        };
-        Ok(FirExprKind::Call(FirCall {
-            target,
-            dispatch_receiver,
-            extension_receiver: None,
-            parameter_types: self.published_parameter_types(span, &parameters)?,
-            arguments: self.call_arguments_with_context(
-                expression,
-                arguments,
-                &parameters,
-                std::iter::empty(),
-                self.declared_argument_vararg(
-                    self.file.expr_span(expression),
-                    member.call_sig.vararg_index,
-                    0,
-                )?,
-            )?,
-            substitutions,
-        }))
     }
 
     fn selected_extension_call(
@@ -788,13 +668,14 @@ impl BodyFirChecker<'_> {
             | FirCallTarget::Classifier { .. }
             | FirCallTarget::Super { .. } => None,
         };
-        let arguments = self.call_arguments_with_context(
+        let checked_arguments = self.call_arguments_with_context(
             expression,
             arguments,
             &parameters,
             extension.context_args.iter().map(Option::as_ref),
             ArgumentVararg::of_source_parameters(extension.vararg_index),
         )?;
+        let arguments = self.string_plus_arguments(&target, arguments, checked_arguments);
         Ok(FirExprKind::Call(FirCall {
             target,
             dispatch_receiver,
@@ -807,6 +688,7 @@ impl BodyFirChecker<'_> {
                 extension_parameter,
             )?,
             substitutions,
+            delegated_forwarder: None,
         }))
     }
 
@@ -831,13 +713,18 @@ impl BodyFirChecker<'_> {
         } else {
             extension.callable.inline_body_plan.as_deref()
         };
+        let inline_dependency = extension
+            .callable
+            .external_identity
+            .filter(|_| extension.callable.inline.can_inline());
         let operation = if super::string_plus::is_string_plus_extension(extension) {
             Some(FirIntrinsic::StringPlus {
                 operator: matches!(self.file.expr(expression), Expr::Binary { .. }),
+                inline_dependency,
             })
         } else {
             (selected_intrinsic == Some(crate::libraries::CompilerIntrinsic::NullableAnyToString))
-                .then_some(FirIntrinsic::NullableAnyToString)
+                .then_some(FirIntrinsic::NullableAnyToString { inline_dependency })
         };
         if let Some(operation) = operation {
             if extension.callable.singleton_dispatch.is_some() {
@@ -908,6 +795,15 @@ impl BodyFirChecker<'_> {
             if let Some(singleton) = extension.callable.singleton_dispatch.as_deref() {
                 let mut target_parameters = parameters;
                 target_parameters.insert(context_count, extension.receiver);
+                let signature = ExternalParameterSignature::from_selected(
+                    extension.callable.declared_params.as_deref(),
+                    extension.callable.inline,
+                    &extension.callable.inline_modifiers,
+                    ExternalReceiverParameter::InsertIntoModifiersOnly {
+                        slot: context_count,
+                    },
+                )
+                .map_err(|kind| self.failure(self.file.expr_span(expression), kind))?;
                 let declaration = extension.callable.external_identity.ok_or_else(|| {
                     self.failure(
                         self.file.expr_span(expression),
@@ -923,6 +819,8 @@ impl BodyFirChecker<'_> {
                         declared_receiver: None,
                         declaring_receiver: None,
                         parameters: target_parameters,
+                        declared_parameters: signature.declared_parameters,
+                        inline_modifiers: signature.inline_modifiers,
                         result: extension.callable.ret,
                         declared_result: extension.callable.declared_ret,
                         overridden_results: &extension.callable.overridden_results,
@@ -930,15 +828,16 @@ impl BodyFirChecker<'_> {
                         intrinsic_const: targets::is_intrinsic_const(
                             &extension.callable.annotations,
                         ),
+                        numeric_unary:
+                            crate::libraries::intrinsic_const_numeric::selected_callable_unary(
+                                &extension.callable,
+                            ),
                         overridden_declarations: &extension.callable.overridden_declarations,
                         suspend: extension.callable.suspend,
                         inline: extension.callable.inline,
                         inline_plan,
                         inline_receiver_parameter: None,
-                        inline_declared_receiver:
-                            super::inline_body_plan::signature_type_parameter_receiver(
-                                extension.callable.generic_sig.as_deref(),
-                            ),
+                        inline_signature: extension.callable.generic_sig.as_deref(),
                         reified_type_parameter_ordinals: &extension
                             .callable
                             .reified_type_parameter_ordinals,
@@ -1009,9 +908,10 @@ impl BodyFirChecker<'_> {
         match selected {
             Some(ResolvedCall::Member(selected)) => {
                 let (target, substitutions) = self.member_call_target(expression, selected)?;
+                let declaration = self.resolved_member_declaration(selected);
                 let parameters = self.selected_call_parameters(
                     expression,
-                    selected.member.stable_declaration,
+                    declaration,
                     &selected.member.params,
                 )?;
                 Ok(ExpressionMemberOperatorTarget {
@@ -1029,6 +929,7 @@ impl BodyFirChecker<'_> {
             }
             Some(ResolvedCall::Extension(selected)) => {
                 let (target, substitutions) = self.extension_call_target(expression, selected)?;
+
                 let context_count = selected
                     .callable
                     .context_count
@@ -1069,12 +970,15 @@ impl BodyFirChecker<'_> {
         &self,
         statement: StmtId,
         convention: &str,
-    ) -> Result<SelectedOperatorTarget, BodyCheckFailure> {
+    ) -> Result<(SelectedOperatorTarget, Box<[FirTypeSubstitution]>), BodyCheckFailure> {
         let span = self.file.stmt_spans.get(statement.0 as usize).copied();
-        self.selected_call_target(
-            span,
-            self.info.resolved_stmt_operator_call(statement, convention),
-        )
+        let selection = self
+            .info
+            .resolved_stmt_operator_selection(statement, convention)
+            .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
+        let target = self.selected_call_target(span, Some(&selection.call))?;
+        let substitutions = self.operator_substitutions(span, &target.target, selection)?;
+        Ok((target, substitutions))
     }
 
     /// Map one already-selected operator call onto a checked FIR target.
@@ -1095,7 +999,7 @@ impl BodyFirChecker<'_> {
         };
         match call {
             Some(ResolvedCall::Member(selected)) => {
-                let target = if let Some(declaration) = selected.member.stable_declaration {
+                let target = if let Some(declaration) = self.resolved_member_declaration(selected) {
                     self.index
                         .callable_for_declaration(declaration)
                         .map(|callable| FirCallTarget::Module(callable.id))
@@ -1103,6 +1007,15 @@ impl BodyFirChecker<'_> {
                             self.failure(span, BodyCheckFailureKind::MissingStableCallTarget)
                         })?
                 } else {
+                    let (declared_parameters, inline_modifiers) =
+                        ExternalParameterSignature::from_selected(
+                            selected.member.declared_params.as_deref(),
+                            selected.member.inline,
+                            &selected.member.call_sig.inline_modifiers,
+                            ExternalReceiverParameter::None,
+                        )
+                        .map_err(|kind| self.failure(span, kind))?
+                        .resolve(resolved)?;
                     FirCallTarget::External {
                         declaring_receiver: selected
                             .declaring_receiver
@@ -1127,6 +1040,8 @@ impl BodyFirChecker<'_> {
                             .map(resolved)
                             .collect::<Result<Vec<_>, _>>()?
                             .into_boxed_slice(),
+                        declared_parameters,
+                        inline_modifiers,
                         result: resolved(selected.ret)?,
                         declared_result: selected.member.declared_ret.map(resolved).transpose()?,
                         overridden_results: selected
@@ -1139,19 +1054,17 @@ impl BodyFirChecker<'_> {
                             .into_boxed_slice(),
                         semantic_role: selected.member.semantic_role,
                         intrinsic_const: targets::is_intrinsic_const(&selected.member.annotations),
+                        numeric_unary:
+                            crate::libraries::intrinsic_const_numeric::selected_member_unary(
+                                &selected.member,
+                            ),
                         overridden_declarations: selected.member.overridden_declarations.clone(),
                         suspend: selected.member.suspend(),
                         inline: selected.member.inline,
                         inline_plan: publish_inline_body_plan(
                             selected.member.inline_body_plan.as_deref(),
                             None,
-                            super::inline_body_plan::type_parameter_receiver(
-                                selected
-                                    .member
-                                    .generic_sig
-                                    .as_ref()
-                                    .and_then(|signature| signature.receiver),
-                            ),
+                            selected.member.generic_sig.as_ref(),
                         )
                         .map_err(|_| {
                             self.failure(span, BodyCheckFailureKind::UnsupportedCallShape)
@@ -1202,6 +1115,17 @@ impl BodyFirChecker<'_> {
                             self.failure(span, BodyCheckFailureKind::MissingStableCallTarget)
                         })?
                 } else {
+                    let (declared_parameters, inline_modifiers) =
+                        ExternalParameterSignature::from_selected(
+                            selected.callable.declared_params.as_deref(),
+                            selected.callable.inline,
+                            &selected.callable.inline_modifiers,
+                            ExternalReceiverParameter::RemoveFromDeclared {
+                                slot: context_count,
+                            },
+                        )
+                        .map_err(|kind| self.failure(span, kind))?
+                        .resolve(resolved)?;
                     FirCallTarget::External {
                         declaration: selected.callable.external_identity.ok_or_else(|| {
                             self.failure(span, BodyCheckFailureKind::MissingStableCallTarget)
@@ -1226,6 +1150,8 @@ impl BodyFirChecker<'_> {
                             .map(resolved)
                             .collect::<Result<Vec<_>, _>>()?
                             .into_boxed_slice(),
+                        declared_parameters,
+                        inline_modifiers,
                         result: resolved(selected.callable.ret)?,
                         declared_result: selected
                             .callable
@@ -1244,19 +1170,17 @@ impl BodyFirChecker<'_> {
                         intrinsic_const: targets::is_intrinsic_const(
                             &selected.callable.annotations,
                         ),
+                        numeric_unary:
+                            crate::libraries::intrinsic_const_numeric::selected_callable_unary(
+                                &selected.callable,
+                            ),
                         overridden_declarations: selected.callable.overridden_declarations.clone(),
                         suspend: selected.callable.suspend,
                         inline: selected.callable.inline,
                         inline_plan: publish_inline_body_plan(
                             selected.callable.inline_body_plan.as_deref(),
                             Some(context_count),
-                            super::inline_body_plan::type_parameter_receiver(
-                                selected
-                                    .callable
-                                    .generic_sig
-                                    .as_deref()
-                                    .and_then(|signature| signature.receiver),
-                            ),
+                            selected.callable.generic_sig.as_deref(),
                         )
                         .map_err(|_| {
                             self.failure(span, BodyCheckFailureKind::UnsupportedCallShape)
@@ -1293,6 +1217,9 @@ impl BodyFirChecker<'_> {
                 dispatch_receiver,
                 extension_receiver,
                 params,
+                physical_params,
+                declared_params,
+                inline_modifiers,
                 context_args,
                 ret,
                 declared_ret,
@@ -1301,9 +1228,17 @@ impl BodyFirChecker<'_> {
                 inline,
                 inline_body_plan,
                 vararg_index,
+                generic_sig,
                 ..
             }) => {
                 let context_count = context_args.len();
+                let mut params = params.clone();
+                self.restore_member_extension_vararg(
+                    span,
+                    &mut params,
+                    physical_params,
+                    *vararg_index,
+                )?;
                 let parameters = params
                     .get(context_count..)
                     .ok_or_else(|| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?
@@ -1325,6 +1260,19 @@ impl BodyFirChecker<'_> {
                     })?;
                     let mut target_parameters = params.clone();
                     target_parameters.insert(context_count, *extension_receiver);
+                    let (declared_parameters, target_inline_modifiers) =
+                        ExternalParameterSignature::from_selected(
+                            Some(declared_params),
+                            *inline,
+                            inline_modifiers,
+                            ExternalReceiverParameter::InsertIntoBoth {
+                                slot: context_count,
+                                generic_sig: generic_sig.as_deref(),
+                                selected_receiver: *extension_receiver,
+                            },
+                        )
+                        .map_err(|kind| self.failure(span, kind))?
+                        .resolve(resolved)?;
                     FirCallTarget::External {
                         declaration: external_identity.ok_or_else(|| {
                             self.failure(span, BodyCheckFailureKind::MissingStableCallTarget)
@@ -1342,6 +1290,8 @@ impl BodyFirChecker<'_> {
                             .map(resolved)
                             .collect::<Result<Vec<_>, _>>()?
                             .into_boxed_slice(),
+                        declared_parameters,
+                        inline_modifiers: target_inline_modifiers,
                         result: resolved(*ret)?,
                         declared_result: declared_ret.map(resolved).transpose()?,
                         overridden_results: overridden_results
@@ -1352,6 +1302,7 @@ impl BodyFirChecker<'_> {
                             .into_boxed_slice(),
                         semantic_role: None,
                         intrinsic_const: false,
+                        numeric_unary: None,
                         overridden_declarations: Box::new([]),
                         suspend: *suspend,
                         inline: *inline,
@@ -1392,92 +1343,7 @@ impl BodyFirChecker<'_> {
 
     /// The selected type arguments of the call published for `expression`. The range builder of
     /// `x in a..b` shares its expression key with the `contains` call, so it reads none.
-    pub(super) fn materialized_call_type_arguments(
-        &self,
-        expression: ExprId,
-    ) -> impl Iterator<Item = (usize, Ty)> + '_ {
-        let published = self.range_builder_expression != Some(expression);
-        self.info
-            .materialized_call_type_arguments(expression)
-            .filter(move |_| published)
-    }
-
-    pub(super) fn call_substitutions(
-        &self,
-        expression: ExprId,
-        declaration: DeclarationId,
-    ) -> Result<Box<[FirTypeSubstitution]>, BodyCheckFailure> {
-        self.materialized_call_type_arguments(expression)
-            .map(|(ordinal, argument)| {
-                let additional_bounds = self
-                    .info
-                    .resolved_call_type_argument_bounds(expression, ordinal)
-                    .iter()
-                    .copied()
-                    .map(|bound| {
-                        ResolvedTy::new(bound).map_err(|error| {
-                            self.failure(
-                                self.file.expr_span(expression),
-                                BodyCheckFailureKind::UnpublishableType(error),
-                            )
-                        })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_boxed_slice();
-                let ordinal = u32::try_from(ordinal).map_err(|_| {
-                    self.failure(
-                        self.file.expr_span(expression),
-                        BodyCheckFailureKind::UnsupportedCallShape,
-                    )
-                })?;
-                let parameter =
-                    self.index
-                        .type_parameter(declaration, ordinal)
-                        .ok_or_else(|| {
-                            crate::trace_compiler!(
-                                "fir",
-                                "missing type parameter declaration={declaration:?} ordinal={ordinal} name={:?}",
-                                self.index.declaration_name(declaration),
-                            );
-                            self.failure(
-                                self.file.expr_span(expression),
-                                BodyCheckFailureKind::MissingStableCallTarget,
-                            )
-                        })?;
-                let header = self
-                    .index
-                    .type_parameter_header(parameter)
-                    .ok_or_else(|| {
-                        self.failure(
-                            self.file.expr_span(expression),
-                            BodyCheckFailureKind::MissingStableCallTarget,
-                        )
-                    })?;
-                let reified = header.flags.is_reified();
-                let value = ResolvedTy::new(argument).map_err(|error| {
-                    self.failure(
-                        self.file.expr_span(expression),
-                        BodyCheckFailureKind::UnpublishableType(error),
-                    )
-                })?;
-                Ok(FirTypeSubstitution {
-                    parameter: parameter.into(),
-                    reified,
-                    reified_runtime: self.reified_substitution_runtime(
-                        reified,
-                        value,
-                        self.info
-                            .resolved_call_type_argument_reified_runtime(expression, ordinal as usize),
-                    ),
-                    value,
-                    additional_bounds,
-                })
-            })
-            .collect::<Result<Vec<_>, BodyCheckFailure>>()
-            .map(Vec::into_boxed_slice)
-    }
-
-    fn external_call_target(
+    pub(super) fn external_call_target(
         &self,
         expression: ExprId,
         callable: &crate::libraries::LibraryCallable,
@@ -1492,6 +1358,16 @@ impl BodyFirChecker<'_> {
                 BodyCheckFailureKind::MissingStableCallTarget,
             )
         })?;
+        let signature = ExternalParameterSignature::from_selected(
+            callable.declared_params.as_deref(),
+            callable.inline,
+            &callable.inline_modifiers,
+            match inline_receiver_parameter {
+                Some(slot) => ExternalReceiverParameter::RemoveFromDeclared { slot },
+                None => ExternalReceiverParameter::None,
+            },
+        )
+        .map_err(|kind| self.failure(self.file.expr_span(expression), kind))?;
         let (mut target, substitutions) = self.external_call_target_with_identity(
             expression,
             ExternalCallTarget {
@@ -1504,20 +1380,22 @@ impl BodyFirChecker<'_> {
                 declared_receiver: callable.source_receiver,
                 declaring_receiver: None,
                 parameters: parameters.into_iter().collect(),
+                declared_parameters: signature.declared_parameters,
+                inline_modifiers: signature.inline_modifiers,
                 result: callable.ret,
                 declared_result: callable.declared_ret,
                 overridden_results: &callable.overridden_results,
                 semantic_role: callable.semantic_role,
                 intrinsic_const: targets::is_intrinsic_const(&callable.annotations),
+                numeric_unary: crate::libraries::intrinsic_const_numeric::selected_callable_unary(
+                    callable,
+                ),
                 overridden_declarations: &callable.overridden_declarations,
                 suspend: callable.suspend,
                 inline: callable.inline,
                 inline_plan,
                 inline_receiver_parameter,
-                inline_declared_receiver:
-                    super::inline_body_plan::signature_type_parameter_receiver(
-                        callable.generic_sig.as_deref(),
-                    ),
+                inline_signature: callable.generic_sig.as_deref(),
                 reified_type_parameter_ordinals: &callable.reified_type_parameter_ordinals,
             },
         )?;
@@ -1543,17 +1421,20 @@ impl BodyFirChecker<'_> {
             declared_receiver,
             declaring_receiver,
             parameters,
+            declared_parameters,
+            inline_modifiers,
             result,
             declared_result,
             overridden_results,
             semantic_role,
             intrinsic_const,
+            numeric_unary,
             overridden_declarations,
             suspend,
             inline,
             inline_plan,
             inline_receiver_parameter,
-            inline_declared_receiver,
+            inline_signature,
             reified_type_parameter_ordinals,
         } = call;
         let resolved = |ty| {
@@ -1568,44 +1449,21 @@ impl BodyFirChecker<'_> {
             .into_iter()
             .map(resolved)
             .collect::<Result<Vec<_>, _>>()?;
-        let substitutions = self
-            .materialized_call_type_arguments(expression)
-            .map(|(ordinal, argument)| {
-                let additional_bounds = self
-                    .info
-                    .resolved_call_type_argument_bounds(expression, ordinal)
-                    .iter()
-                    .copied()
+        let declared_parameters = declared_parameters
+            .map(|params| {
+                params
+                    .into_iter()
                     .map(resolved)
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_boxed_slice();
-                let ordinal = u32::try_from(ordinal).map_err(|_| {
-                    self.failure(
-                        self.file.expr_span(expression),
-                        BodyCheckFailureKind::UnsupportedCallShape,
-                    )
-                })?;
-                let reified = reified_type_parameter_ordinals.contains(&ordinal);
-                let value = resolved(argument)?;
-                Ok(FirTypeSubstitution {
-                    parameter: FirTypeParameterRef::External {
-                        callable: declaration,
-                        ordinal,
-                    },
-                    reified,
-                    value,
-                    reified_runtime: self.reified_substitution_runtime(
-                        reified,
-                        value,
-                        self.info.resolved_call_type_argument_reified_runtime(
-                            expression,
-                            ordinal as usize,
-                        ),
-                    ),
-                    additional_bounds,
-                })
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(Vec::into_boxed_slice)
             })
-            .collect::<Result<Vec<_>, BodyCheckFailure>>()?;
+            .transpose()?;
+        let substitutions = self.external_substitutions(
+            self.file.expr_span(expression),
+            declaration,
+            reified_type_parameter_ordinals,
+            self.checked_type_arguments(expression),
+        )?;
         Ok((
             FirCallTarget::External {
                 declaring_receiver: declaring_receiver.map(resolved).transpose()?,
@@ -1615,6 +1473,8 @@ impl BodyFirChecker<'_> {
                 receiver: receiver.map(resolved).transpose()?,
                 declared_receiver: declared_receiver.map(resolved).transpose()?,
                 parameters: parameters.clone().into_boxed_slice(),
+                declared_parameters,
+                inline_modifiers: inline_modifiers.into_boxed_slice(),
                 result: resolved(result)?,
                 declared_result: declared_result.map(resolved).transpose()?,
                 overridden_results: overridden_results
@@ -1625,13 +1485,14 @@ impl BodyFirChecker<'_> {
                     .into_boxed_slice(),
                 semantic_role,
                 intrinsic_const,
+                numeric_unary,
                 overridden_declarations: overridden_declarations.into(),
                 suspend,
                 inline,
                 inline_plan: publish_inline_body_plan(
                     inline_plan,
                     inline_receiver_parameter,
-                    inline_declared_receiver,
+                    inline_signature,
                 )
                 .map_err(|_| {
                     self.failure(
@@ -1641,7 +1502,7 @@ impl BodyFirChecker<'_> {
                 })?,
                 extension_receiver_parameter: None,
             },
-            substitutions.into_boxed_slice(),
+            substitutions,
         ))
     }
 
@@ -1740,12 +1601,9 @@ impl BodyFirChecker<'_> {
                 })
             },
         )?;
-        let selected_intrinsic = super::compiler_intrinsics::selected_top_level(
-            selected.callable.compiler_intrinsic,
-            self.file.language.assertions,
-            selected.callable.name.as_str(),
-        )
-        .or(reified_enum_operation);
+        let selected_intrinsic = self
+            .selected_library_intrinsic(expression, &selected, dispatch_ty)?
+            .or(reified_enum_operation);
         let (target, substitutions) =
             if let Some((classifier, operation)) = selected_classifier_intrinsic {
                 if dispatch_receiver.is_some() {
@@ -1834,24 +1692,29 @@ impl BodyFirChecker<'_> {
             selected.stable_declaration,
             &selected.callable.params,
         )?;
+        let checked_arguments = self.call_arguments_with_context(
+            expression,
+            arguments,
+            &parameters,
+            selected.context_args.iter().map(Option::as_ref),
+            self.declared_argument_vararg(
+                self.file.expr_span(expression),
+                selected.vararg_index,
+                selected.context_args.len(),
+            )?,
+        )?;
+        if super::static_c_function::is_static_c_function(&selected.callable) {
+            self.check_static_c_function_argument(expression, arguments, &checked_arguments)?;
+        }
         Ok(FirExprKind::Call(FirCall {
             target,
             dispatch_receiver,
             extension_receiver: None,
             parameter_types: self
                 .published_parameter_types(self.file.expr_span(expression), &parameters)?,
-            arguments: self.call_arguments_with_context(
-                expression,
-                arguments,
-                &parameters,
-                selected.context_args.iter().map(Option::as_ref),
-                self.declared_argument_vararg(
-                    self.file.expr_span(expression),
-                    selected.vararg_index,
-                    selected.context_args.len(),
-                )?,
-            )?,
+            arguments: checked_arguments,
             substitutions,
+            delegated_forwarder: None,
         }))
     }
 
@@ -1983,6 +1846,7 @@ impl BodyFirChecker<'_> {
                 rhs,
                 zero_divisor: primitive_operation
                     .and_then(crate::libraries::CompilerIntrinsic::zero_divisor_check),
+                source_operator: false,
             });
         }
         if primitive_operation == Some(crate::libraries::CompilerIntrinsic::PrimitiveCompare) {
@@ -1998,8 +1862,8 @@ impl BodyFirChecker<'_> {
                 ));
             }
             let cause = self.expression_origin(expression)?;
-            let target =
-                ResolvedTy::new(selected.ret.canonical_semantic().non_null()).map_err(|error| {
+            let target = ResolvedTy::new(selected.receiver.canonical_semantic().non_null())
+                .map_err(|error| {
                     self.failure(
                         self.file.expr_span(expression),
                         BodyCheckFailureKind::UnpublishableType(error),
@@ -2055,6 +1919,7 @@ impl BodyFirChecker<'_> {
         let operation = if super::string_plus::is_string_plus_member(&selected.member) {
             Some(FirIntrinsic::StringPlus {
                 operator: matches!(self.file.expr(expression), Expr::Binary { .. }),
+                inline_dependency: None,
             })
         } else {
             match primitive_operation {
@@ -2062,14 +1927,18 @@ impl BodyFirChecker<'_> {
                     Some(FirIntrinsic::StringGet)
                 }
                 Some(crate::libraries::CompilerIntrinsic::NullableAnyToString) => {
-                    Some(FirIntrinsic::NullableAnyToString)
+                    Some(FirIntrinsic::NullableAnyToString {
+                        inline_dependency: None,
+                    })
                 }
                 _ => None,
             }
         };
         if let Some(operation) = operation {
-            let expected_arguments =
-                usize::from(!matches!(operation, FirIntrinsic::NullableAnyToString));
+            let expected_arguments = usize::from(!matches!(
+                operation,
+                FirIntrinsic::NullableAnyToString { .. }
+            ));
             if arguments.len() != expected_arguments {
                 return Err(self.failure(
                     self.file.expr_span(expression),
@@ -2084,23 +1953,10 @@ impl BodyFirChecker<'_> {
                     )
                 })
             };
-            return Ok(FirExprKind::Call(FirCall {
-                target: FirCallTarget::Intrinsic {
-                    operation,
-                    receiver: Some(resolved(selected.receiver)?),
-                    parameters: selected
-                        .member
-                        .params
-                        .iter()
-                        .copied()
-                        .map(resolved)
-                        .collect::<Result<Vec<_>, _>>()?
-                        .into_boxed_slice(),
-                    result: resolved(selected.ret)?,
-                },
-                dispatch_receiver: Some(receiver),
-                extension_receiver: None,
-                parameter_types: selected
+            let target = FirCallTarget::Intrinsic {
+                operation,
+                receiver: Some(resolved(selected.receiver)?),
+                parameters: selected
                     .member
                     .params
                     .iter()
@@ -2108,18 +1964,35 @@ impl BodyFirChecker<'_> {
                     .map(resolved)
                     .collect::<Result<Vec<_>, _>>()?
                     .into_boxed_slice(),
-                arguments: self.call_arguments_with_context(
-                    expression,
-                    arguments,
-                    &selected.member.params,
-                    selected.context_args.iter().map(Option::as_ref),
-                    self.declared_argument_vararg(
-                        self.file.expr_span(expression),
-                        selected.member.call_sig.vararg_index,
-                        selected.context_args.len(),
-                    )?,
+                result: resolved(selected.ret)?,
+            };
+            let parameter_types = selected
+                .member
+                .params
+                .iter()
+                .copied()
+                .map(resolved)
+                .collect::<Result<Vec<_>, _>>()?
+                .into_boxed_slice();
+            let checked_arguments = self.call_arguments_with_context(
+                expression,
+                arguments,
+                &selected.member.params,
+                selected.context_args.iter().map(Option::as_ref),
+                self.declared_argument_vararg(
+                    self.file.expr_span(expression),
+                    selected.member.call_sig.vararg_index,
+                    selected.context_args.len(),
                 )?,
+            )?;
+            return Ok(FirExprKind::Call(FirCall {
+                arguments: self.string_plus_arguments(&target, arguments, checked_arguments),
+                target,
+                dispatch_receiver: Some(receiver),
+                extension_receiver: None,
+                parameter_types,
                 substitutions: Box::new([]),
+                delegated_forwarder: None,
             }));
         }
         if selected.member.realization
@@ -2173,11 +2046,9 @@ impl BodyFirChecker<'_> {
             )?,
         };
         let (target, substitutions) = self.member_call_target(expression, selected)?;
-        let parameters = self.selected_call_parameters(
-            expression,
-            selected.member.stable_declaration,
-            &selected.member.params,
-        )?;
+        let declaration = self.resolved_member_declaration(selected);
+        let parameters =
+            self.selected_call_parameters(expression, declaration, &selected.member.params)?;
         Ok(FirExprKind::Call(FirCall {
             target,
             dispatch_receiver: Some(receiver),
@@ -2196,6 +2067,7 @@ impl BodyFirChecker<'_> {
                 )?,
             )?,
             substitutions,
+            delegated_forwarder: None,
         }))
     }
 
@@ -2255,7 +2127,7 @@ impl BodyFirChecker<'_> {
         let (target, substitutions) = self.member_call_target(value, selected)?;
         let parameters = self.selected_call_parameters(
             value,
-            selected.member.stable_declaration,
+            self.resolved_member_declaration(selected),
             &selected.member.params,
         )?;
         let mut arguments = selected
@@ -2307,7 +2179,23 @@ impl BodyFirChecker<'_> {
             parameter_types: self.published_parameter_types(span, &parameters)?,
             arguments: arguments.into_boxed_slice(),
             substitutions,
+            delegated_forwarder: None,
         }))
+    }
+
+    fn resolved_member_declaration(
+        &self,
+        selected: &crate::symbol_resolver::ResolvedMember,
+    ) -> Option<DeclarationId> {
+        selected.member.stable_declaration.or_else(|| {
+            super::redeclared_members::redeclared_library_member(
+                self.index,
+                self.source.raw(),
+                &selected.member,
+                selected.context_args.len(),
+            )
+            .map(|(declaration, _)| declaration)
+        })
     }
 
     pub(super) fn member_call_target(
@@ -2315,7 +2203,7 @@ impl BodyFirChecker<'_> {
         expression: ExprId,
         selected: &crate::symbol_resolver::ResolvedMember,
     ) -> Result<(FirCallTarget, Box<[FirTypeSubstitution]>), BodyCheckFailure> {
-        if let Some(declaration) = selected.member.stable_declaration {
+        if let Some(declaration) = self.resolved_member_declaration(selected) {
             crate::trace_compiler!(
                 "fir",
                 "publish member call expression={expression:?} declaration={declaration:?} name={} type_args={:?}",
@@ -2350,6 +2238,13 @@ impl BodyFirChecker<'_> {
             selected.member.params,
             selected.ret,
         );
+        let signature = ExternalParameterSignature::from_selected(
+            selected.member.declared_params.as_deref(),
+            selected.member.inline,
+            &selected.member.call_sig.inline_modifiers,
+            ExternalReceiverParameter::None,
+        )
+        .map_err(|kind| self.failure(self.file.expr_span(expression), kind))?;
         let (mut target, substitutions) = self.external_call_target_with_identity(
             expression,
             ExternalCallTarget {
@@ -2363,17 +2258,22 @@ impl BodyFirChecker<'_> {
                 declared_receiver: None,
                 declaring_receiver: selected.declaring_receiver,
                 parameters: selected.member.params.clone(),
+                declared_parameters: signature.declared_parameters,
+                inline_modifiers: signature.inline_modifiers,
                 result: selected.ret,
                 declared_result: selected.member.declared_ret,
                 overridden_results: &selected.member.overridden_results,
                 semantic_role: selected.member.semantic_role,
                 intrinsic_const: targets::is_intrinsic_const(&selected.member.annotations),
+                numeric_unary: crate::libraries::intrinsic_const_numeric::selected_member_unary(
+                    &selected.member,
+                ),
                 overridden_declarations: &selected.member.overridden_declarations,
                 suspend: selected.member.suspend(),
                 inline: selected.member.inline,
                 inline_plan: selected.member.inline_body_plan.as_deref(),
                 inline_receiver_parameter: None,
-                inline_declared_receiver: None,
+                inline_signature: selected.member.generic_sig.as_ref(),
                 reified_type_parameter_ordinals: &selected
                     .member
                     .call_sig
@@ -2388,21 +2288,6 @@ impl BodyFirChecker<'_> {
         };
         *default_provider = selected.member.external_default_provider;
         Ok((target, substitutions))
-    }
-
-    /// The range operator call of `a..b` inside `x in a..b`. The expression IS the `contains` call,
-    /// which owns the expression's generic-call record, so the range builder carries none.
-    pub(super) fn source_range_operator_call(
-        &mut self,
-        expression: ExprId,
-        convention: &str,
-        receiver: ExprId,
-        operands: &[ExprId],
-    ) -> Result<FirExprKind, BodyCheckFailure> {
-        let outer = self.range_builder_expression.replace(expression);
-        let range = self.source_member_operator_call(expression, convention, receiver, operands);
-        self.range_builder_expression = outer;
-        range
     }
 
     pub(super) fn source_member_operator_call(
@@ -2450,6 +2335,7 @@ impl BodyFirChecker<'_> {
             return self.local_operator_call_on_value(
                 self.file.expr_span(expression),
                 cause,
+                crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
                 &selected,
                 dispatch_receiver,
                 operands,
@@ -2465,6 +2351,67 @@ impl BodyFirChecker<'_> {
         Ok(FirExprKind::Call(call))
     }
 
+    /// The checked call of a member-extension operator convention: the implicit dispatch receiver
+    /// the checker selected, the explicit value as the extension receiver, then the operands.
+    pub(super) fn member_extension_operator_call_on_value(
+        &mut self,
+        expression: ExprId,
+        selected: &ResolvedCall,
+        explicit_receiver: FirExprId,
+        operands: &[ExprId],
+    ) -> Result<FirCall, BodyCheckFailure> {
+        let ResolvedCall::MemberExtension {
+            dispatch_receiver,
+            context_args,
+            ..
+        } = selected
+        else {
+            return Err(self.failure(
+                self.file.expr_span(expression),
+                BodyCheckFailureKind::UnsupportedCallShape,
+            ));
+        };
+        let target = self.member_extension_call_target(expression, selected)?;
+        let cause = self.expression_origin(expression)?;
+        let dispatch_receiver = self
+            .materialize_implicit_receiver(
+                cause,
+                self.file.expr_span(expression),
+                dispatch_receiver,
+            )?
+            .ok_or_else(|| {
+                self.failure(
+                    self.file.expr_span(expression),
+                    BodyCheckFailureKind::UnsupportedCallShape,
+                )
+            })?;
+        let arguments = self.call_arguments_with_context(
+            expression,
+            operands,
+            &target.parameters,
+            context_args.iter().map(Option::as_ref),
+            target.argument_vararg,
+        )?;
+        let parameter_types =
+            self.published_parameter_types(self.file.expr_span(expression), &target.parameters)?;
+        Ok(FirCall {
+            target: target.target,
+            dispatch_receiver: Some(dispatch_receiver),
+            extension_receiver: Some(FirReceiver {
+                value: explicit_receiver,
+                conversion: None,
+            }),
+            parameter_types,
+            arguments: self.member_extension_arguments(
+                expression,
+                arguments,
+                target.extension_parameter,
+            )?,
+            substitutions: target.substitutions,
+            delegated_forwarder: None,
+        })
+    }
+
     pub(super) fn source_member_operator_call_on_value(
         &mut self,
         expression: ExprId,
@@ -2472,60 +2419,41 @@ impl BodyFirChecker<'_> {
         explicit_receiver: FirExprId,
         operands: &[ExprId],
     ) -> Result<FirCall, BodyCheckFailure> {
-        if let Some(
-            ref selected @ ResolvedCall::MemberExtension {
-                ref dispatch_receiver,
-                ref context_args,
-                ..
-            },
-        ) = self
+        let selection = self
             .info
+            .resolved_operator_selection(expression, convention);
+        self.with_operator_selection(expression, selection, |checker| {
+            checker.checked_operator_call_on_value(
+                expression,
+                convention,
+                explicit_receiver,
+                operands,
+            )
+        })
+    }
+
+    fn checked_operator_call_on_value(
+        &mut self,
+        expression: ExprId,
+        convention: &str,
+        explicit_receiver: FirExprId,
+        operands: &[ExprId],
+    ) -> Result<FirCall, BodyCheckFailure> {
+        let info = self.info;
+        if let Some(selected @ ResolvedCall::MemberExtension { .. }) = info
             .resolved_operator_call(expression, convention)
-            .cloned()
             .or_else(|| {
                 (convention == "get")
-                    .then(|| self.info.resolved_index_get_call(expression).cloned())
+                    .then(|| info.resolved_index_get_call(expression))
                     .flatten()
             })
         {
-            let target = self.member_extension_call_target(expression, selected)?;
-            let cause = self.expression_origin(expression)?;
-            let dispatch_receiver = self
-                .materialize_implicit_receiver(
-                    cause,
-                    self.file.expr_span(expression),
-                    dispatch_receiver,
-                )?
-                .ok_or_else(|| {
-                    self.failure(
-                        self.file.expr_span(expression),
-                        BodyCheckFailureKind::UnsupportedCallShape,
-                    )
-                })?;
-            let arguments = self.call_arguments_with_context(
+            return self.member_extension_operator_call_on_value(
                 expression,
+                selected,
+                explicit_receiver,
                 operands,
-                &target.parameters,
-                context_args.iter().map(Option::as_ref),
-                target.argument_vararg,
-            )?;
-            let parameter_types = self
-                .published_parameter_types(self.file.expr_span(expression), &target.parameters)?;
-            return Ok(FirCall {
-                target: target.target,
-                dispatch_receiver: Some(dispatch_receiver),
-                extension_receiver: Some(FirReceiver {
-                    value: explicit_receiver,
-                    conversion: None,
-                }),
-                parameter_types,
-                arguments: self.member_extension_arguments(
-                    expression,
-                    arguments,
-                    target.extension_parameter,
-                )?,
-                substitutions: target.substitutions,
-            });
+            );
         }
         let ExpressionMemberOperatorTarget {
             target,
@@ -2554,6 +2482,7 @@ impl BodyFirChecker<'_> {
                 .published_parameter_types(self.file.expr_span(expression), &parameters)?,
             arguments,
             substitutions,
+            delegated_forwarder: None,
         })
     }
 
@@ -2571,7 +2500,7 @@ impl BodyFirChecker<'_> {
                 }) => Some(dispatch_receiver.clone()),
                 _ => None,
             };
-        let selected = self.statement_operator_target(statement, convention)?;
+        let (selected, substitutions) = self.statement_operator_target(statement, convention)?;
         let parameter_types = selected.parameter_types();
         let cause = self.statement_origin(statement)?;
         let mut arguments = selected
@@ -2596,6 +2525,10 @@ impl BodyFirChecker<'_> {
                 })
             })
             .collect::<Result<Vec<_>, BodyCheckFailure>>()?;
+        let commitment = self
+            .info
+            .resolved_stmt_operator_selection(statement, convention)
+            .and_then(|selection| selection.arguments.as_deref());
         let slots = self
             .info
             .resolved_stmt_operator_arg_slots(statement, convention)
@@ -2603,9 +2536,19 @@ impl BodyFirChecker<'_> {
         let span = self.file.stmt_spans.get(statement.0 as usize).copied();
         let mut saw_vararg = false;
         for (source, operand) in operands.iter().copied().enumerate() {
-            let parameter = slots
-                .as_deref()
-                .and_then(|slots| slots.iter().position(|slot| *slot == Some(operand)))
+            let committed = commitment.and_then(|arguments| {
+                arguments
+                    .argument_bindings
+                    .iter()
+                    .find(|binding| binding.argument == operand)
+            });
+            let parameter = committed
+                .map(|binding| binding.parameter)
+                .or_else(|| {
+                    slots
+                        .as_deref()
+                        .and_then(|slots| slots.iter().position(|slot| *slot == Some(operand)))
+                })
                 .or_else(|| {
                     selected
                         .vararg
@@ -2635,11 +2578,15 @@ impl BodyFirChecker<'_> {
                 continue;
             }
             saw_vararg = true;
-            if self
-                .info
-                .resolved_whole_array_vararg_args
-                .contains(&operand)
-            {
+            let whole_array = committed.map_or_else(
+                || {
+                    self.info
+                        .resolved_whole_array_vararg_args
+                        .contains(&operand)
+                },
+                |binding| !binding.vararg_element,
+            );
+            if whole_array {
                 arguments.push(FirCallArgument::Vararg {
                     parameter: parameter_id,
                     origin: cause,
@@ -2749,7 +2696,8 @@ impl BodyFirChecker<'_> {
                 extension_receiver: Some(receiver),
                 parameter_types,
                 arguments: arguments.into_boxed_slice(),
-                substitutions: Box::new([]),
+                substitutions,
+                delegated_forwarder: None,
             };
             self.guard_operator_extension_receiver(receiver_source, &mut call)?;
             return Ok(call);
@@ -2760,7 +2708,8 @@ impl BodyFirChecker<'_> {
             extension_receiver: selected.extension.then_some(receiver),
             parameter_types,
             arguments: arguments.into_boxed_slice(),
-            substitutions: Box::new([]),
+            substitutions,
+            delegated_forwarder: None,
         };
         self.guard_operator_extension_receiver(receiver_source, &mut call)?;
         Ok(call)
@@ -2779,7 +2728,7 @@ impl BodyFirChecker<'_> {
                 }) => Some(dispatch_receiver.clone()),
                 _ => None,
             };
-        let selected = self.statement_operator_target(statement, convention)?;
+        let (selected, substitutions) = self.statement_operator_target(statement, convention)?;
         let parameter_types = selected.parameter_types();
         let span = self.file.stmt_spans.get(statement.0 as usize).copied();
         if selected.vararg.is_some() {
@@ -2868,7 +2817,8 @@ impl BodyFirChecker<'_> {
                 extension_receiver: Some(receiver),
                 parameter_types,
                 arguments: arguments.into_boxed_slice(),
-                substitutions: Box::new([]),
+                substitutions,
+                delegated_forwarder: None,
             });
         }
         Ok(FirCall {
@@ -2877,7 +2827,8 @@ impl BodyFirChecker<'_> {
             extension_receiver: selected.extension.then_some(receiver),
             parameter_types,
             arguments: arguments.into_boxed_slice(),
-            substitutions: Box::new([]),
+            substitutions,
+            delegated_forwarder: None,
         })
     }
 
@@ -2900,6 +2851,7 @@ impl BodyFirChecker<'_> {
             return self.local_operator_call_on_value(
                 self.file.expr_span(expression),
                 cause,
+                crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
                 &selected,
                 value,
                 &[],
@@ -2925,6 +2877,7 @@ impl BodyFirChecker<'_> {
             return self.local_operator_call_on_value(
                 self.file.stmt_spans.get(statement.0 as usize).copied(),
                 cause,
+                crate::resolve::capture_field_order::CaptureReadSite::Stmt(statement),
                 &selected,
                 receiver,
                 &[],

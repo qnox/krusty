@@ -178,7 +178,10 @@ pub fn declaration_approximation(
         TyKind::Nullable(inner) if matches!(inner.kind(), TyKind::Intersection(_)) => {
             Some(Ty::nullable(Ty::obj_name(super::wk::any())))
         }
-        TyKind::Intersection(parts) => approximate_parts(parts.as_slice(), variance_at),
+        TyKind::Intersection(parts) => parts
+            .approximation()
+            .map(Some)
+            .unwrap_or_else(|| approximate_parts(parts.as_slice(), variance_at)),
         _ => Some(ty),
     }
 }
@@ -297,13 +300,7 @@ fn approximate_functions(
         .iter()
         .map(|signature| signature.ret)
         .collect::<Vec<_>>();
-    Some(Ty::fun_with_shape(
-        params,
-        covariant_join(&returns, variance_at)?,
-        first.context_count,
-        first.has_receiver,
-        first.suspend,
-    ))
+    Some(first.with_components(params, covariant_join(&returns, variance_at)?))
 }
 
 fn covariant_join(

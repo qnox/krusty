@@ -248,29 +248,8 @@ fn value_class_backing_fields_run() {
 /// An untyped field initializer is resolved against the property type, so an otherwise unbound
 /// `mutableListOf()` or `emptyList()` infers its element from the property's `List<Failure>`; the
 /// field keeps the initializer's own type, `MutableList<Failure>` or `List<Failure>`.
-const PROPERTY_TYPED_INITIALIZER: &str = "class Failure(val message: String)\n\
-val failures: List<Failure> field = mutableListOf()\n\
-fun record(message: String) { failures.add(Failure(message)) }\n\
-class Checks {\n\
-    val failed: List<Failure> field = emptyList()\n\
-    fun count() = failed.size\n\
-}\n\
-open class Parent {\n\
-    open val failed: List<Any> = emptyList()\n\
-}\n\
-class Child : Parent() {\n\
-    final override val failed: List<Failure> field = mutableListOf()\n\
-    fun record(message: String) { failed.add(Failure(message)) }\n\
-    fun message() = failed.single().message\n\
-}\n\
-fun box(): String {\n\
-    record(\"OK\")\n\
-    val child = Child()\n\
-    child.record(\"Child\")\n\
-    return if (Checks().count() == 0 && child.message() == \"Child\") {\n\
-        failures.single().message\n\
-    } else \"Fail\"\n\
-}\n";
+const PROPERTY_TYPED_INITIALIZER: &str =
+    include_str!("box_regressions/untypedFieldInitializerInferredFromThePropertyTypeRuns.kt");
 
 #[test]
 fn untyped_field_initializer_infers_from_the_property_type_as_kotlinc_does() {
@@ -279,12 +258,143 @@ fn untyped_field_initializer_infers_from_the_property_type_as_kotlinc_does() {
     assert_eq!(classes.differences(), Vec::<String>::new());
 }
 
+/// `override` without `final` is open, and a member of a final class cannot be overridden.
+/// The shared box regression uses the selected release's default backing-field feature.
+/// Compare its complete diagnostic list with kotlinc and run `box()`, which reads the property
+/// through the open supertype.
 #[test]
-fn untyped_field_initializer_inferred_from_the_property_type_runs() {
-    common::expect_box_ok_with_stdlib(
-        PROPERTY_TYPED_INITIALIZER,
-        "property-typed field initializer",
+fn a_non_final_override_val_may_declare_an_explicit_backing_field() {
+    const SOURCE: &str = include_str!("box_regressions/OverrideValExplicitBackingField.kt");
+    let result =
+        common::compiler_diagnostics(&[("OverrideValExplicitBackingField.kt", SOURCE)], &[]);
+    let mut krusty = located_diagnostics(&result.krusty_stderr);
+    krusty.extend(located_diagnostics(&result.krusty_stdout));
+    let kotlinc = located_diagnostics(&result.reference_stderr);
+    assert_eq!((krusty.len(), krusty), (kotlinc.len(), kotlinc));
+    assert_eq!(
+        result.krusty_code, result.reference_code,
+        "stdout={}\nstderr={}",
+        result.krusty_stdout, result.krusty_stderr
     );
+    assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
+    assert!(
+        result.krusty_stdout.starts_with("ok: emitted "),
+        "{}",
+        result.krusty_stdout
+    );
+    common::expect_box_ok_with_stdlib(SOURCE, "OverrideValExplicitBackingField");
+}
+
+fn located_diagnostics(output: &str) -> Vec<common::CompilerError> {
+    let mut diagnostics = common::compiler_errors(output);
+    diagnostics.extend(common::compiler_warnings(output));
+    diagnostics
+}
+
+/// A member inner class is compiled outside the declaring class, so it calls the getter.
+/// kotlinc 2.4.21 still types that read as the explicit backing field: `offset.value =`
+/// selects `MutableFlow`'s `var value`, and a use that only needs the public type does not
+/// insert a cast. `offset` is an open `override`, so the declaring class calls that getter
+/// and casts the result too; a final property in the same position would load the field.
+/// The same source also reads an explicit backing field from a function-local class, an
+/// anonymous object, and a class inside a local function.
+const INNER_BACKING_FIELD_SRC: &str =
+    include_str!("box_regressions/InnerClassExplicitBackingField.kt");
+
+fn assert_inner_backing_instructions(class: &str, member: &str) {
+    let built = common::compare_with_kotlinc_plugin(
+        "InnerBackingField",
+        INNER_BACKING_FIELD_SRC,
+        class,
+        &[common::stdlib_jar()],
+        "25",
+        &[],
+    )
+    .expect("reference kotlinc is provisioned");
+    let reference = common::method_instructions(&built.reference, member);
+    assert!(!reference.is_empty(), "kotlinc writes {class}.{member}");
+    assert_eq!(
+        common::method_instructions(&built.krusty, member),
+        reference,
+        "{class}.{member}"
+    );
+}
+
+#[test]
+fn inner_class_uses_an_explicit_backing_field_as_kotlinc_does() {
+    let result = common::compiler_diagnostics(
+        &[("InnerBackingField.kt", INNER_BACKING_FIELD_SRC)],
+        &[common::stdlib_jar()],
+    );
+    let mut krusty = located_diagnostics(&result.krusty_stderr);
+    krusty.extend(located_diagnostics(&result.krusty_stdout));
+    let kotlinc = located_diagnostics(&result.reference_stderr);
+    assert_eq!(
+        (krusty.len(), krusty, result.krusty_code),
+        (kotlinc.len(), kotlinc, result.reference_code),
+        "stdout={}\nstderr={}\nreference={}",
+        result.krusty_stdout,
+        result.krusty_stderr,
+        result.reference_stderr
+    );
+    assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
+    assert_inner_backing_instructions("Outer$Listener", "void moved(java.lang.Integer)");
+    assert_inner_backing_instructions("Outer$Listener", "Flow<java.lang.Integer> published()");
+    assert_inner_backing_instructions("Outer", "void clear()");
+    common::expect_box_ok_with_stdlib(INNER_BACKING_FIELD_SRC, "inner explicit backing field");
+}
+
+/// `implicit_receiver_types` also holds an extension receiver and a `with` receiver. Neither is a
+/// lexically enclosing classifier, so `offset.value =` stays on `Flow`'s `val` and kotlinc 2.4.21
+/// rejects both writes. The same write inside `Outer` and its inner class stays on the field.
+#[test]
+fn an_extension_or_outside_with_does_not_see_an_explicit_backing_field() {
+    const SOURCE: &str = "\
+interface Flow<T> { val value: T }\n\
+class MutableFlow<T>(override var value: T) : Flow<T>\n\
+class Outer {\n\
+    val offset: Flow<Int>\n\
+        field = MutableFlow(0)\n\
+    fun inside() { offset.value = 1 }\n\
+    private inner class Inner {\n\
+        fun moved() { offset.value = 1 }\n\
+    }\n\
+}\n\
+fun Outer.f() { offset.value = 1 }\n\
+fun withOutside(outer: Outer) {\n\
+    with(outer) { offset.value = 1 }\n\
+}\n";
+    let result = common::compiler_diagnostics(
+        &[("OutsideBackingField.kt", SOURCE)],
+        &[common::stdlib_jar()],
+    );
+    let mut krusty = located_diagnostics(&result.krusty_stderr);
+    krusty.extend(located_diagnostics(&result.krusty_stdout));
+    let kotlinc = located_diagnostics(&result.reference_stderr);
+    let rejected = |line, column| common::CompilerError {
+        file: "OutsideBackingField.kt".to_string(),
+        line,
+        column,
+        message: "'val' cannot be reassigned.".to_string(),
+    };
+    assert_eq!(
+        kotlinc,
+        vec![rejected(11, 24), rejected(13, 22)],
+        "reference=\n{}",
+        result.reference_stderr
+    );
+    assert_eq!(
+        (krusty, result.krusty_code),
+        (
+            vec![rejected(11, 24), rejected(13, 22)],
+            result.reference_code
+        ),
+        "stdout={}\nstderr={}\nreference={}",
+        result.krusty_stdout,
+        result.krusty_stderr,
+        result.reference_stderr
+    );
+    assert_ne!(result.reference_code, 0);
 }
 
 /// The accessors of an explicit backing field return the property's type, not the field's narrower
@@ -307,4 +417,156 @@ fn an_explicit_backing_field_getter_is_typed_by_its_property() {
         built.reference,
         built.krusty
     );
+}
+
+#[test]
+fn explicit_backing_field_with_defaults_and_inline_matches_kotlinc() {
+    const SRC: &str = include_str!("box_regressions/explicitBackingFieldWithDefaultsAndInline.kt");
+    let (_, rest) = SRC
+        .split_once("// FILE: Holder.kt\n")
+        .expect("fixture defines Holder.kt");
+    let (holder, main) = rest
+        .split_once("// FILE: Main.kt\n")
+        .expect("fixture defines Main.kt");
+    let sources = [("Holder.kt", holder), ("Main.kt", main)];
+    common::expect_box_ok_files_with_stdlib(
+        &sources,
+        "explicit_backing_field_with_defaults_and_inline",
+    );
+
+    let classes = common::classes_against_kotlinc_module(&sources);
+    let (ref_holder, krusty_holder) = classes.class_listing("Holder");
+    for member in [
+        "int getCountInline()",
+        "int addViaPrivate(java.lang.String)",
+        "void privateAdd(java.lang.String)",
+        "int record(java.lang.String, java.util.List<java.lang.String>)",
+    ] {
+        let reference = common::method_instructions(&ref_holder, member);
+        assert!(!reference.is_empty(), "kotlinc writes Holder.{member}");
+        assert_eq!(
+            common::method_instructions(&krusty_holder, member),
+            reference,
+            "Holder.{member}"
+        );
+    }
+    let holder_internal_inline_headers = ref_holder
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            ((trimmed.starts_with("public ") || trimmed.starts_with("private "))
+                && trimmed.ends_with(';')
+                && trimmed.contains('(')
+                && (trimmed.contains("mutateInline")
+                    || trimmed.contains("getMutableItems")
+                    || trimmed.contains("readBacked")))
+            .then(|| trimmed.trim_end_matches(';').to_string())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(holder_internal_inline_headers.len(), 4, "{ref_holder}");
+    for member in &holder_internal_inline_headers {
+        let reference = common::method_instructions(&ref_holder, member);
+        assert!(!reference.is_empty(), "kotlinc writes Holder.{member}");
+        assert_eq!(
+            common::method_instructions(&krusty_holder, member),
+            reference,
+            "Holder.{member}"
+        );
+    }
+
+    let (ref_internal, krusty_internal) = classes.class_listing("InternalHolder");
+    let reference = common::method_instructions(
+        &ref_internal,
+        "java.util.List<java.lang.String> addAndRead(java.lang.String)",
+    );
+    assert!(
+        !reference.is_empty(),
+        "kotlinc writes InternalHolder.addAndRead"
+    );
+    assert_eq!(
+        common::method_instructions(
+            &krusty_internal,
+            "java.util.List<java.lang.String> addAndRead(java.lang.String)"
+        ),
+        reference,
+        "InternalHolder.addAndRead"
+    );
+
+    let (ref_anon, krusty_anon) = classes.class_listing("HolderKt$viaAnon$o$1");
+    for member in ["public HolderKt$viaAnon$o$1()", "int size()"] {
+        let reference = owner_read_instructions(&ref_anon, member);
+        assert!(
+            !reference.is_empty(),
+            "kotlinc writes HolderKt$viaAnon$o$1.{member}"
+        );
+        assert_eq!(
+            owner_read_instructions(&krusty_anon, member),
+            reference,
+            "HolderKt$viaAnon$o$1.{member}"
+        );
+    }
+
+    let (_, krusty_main) = classes.class_listing("MainKt");
+    let box_insns = common::method_instructions(&krusty_main, "java.lang.String box()");
+    assert!(!box_insns.is_empty(), "krusty writes MainKt.box");
+    assert!(
+        box_insns
+            .iter()
+            .any(|line| line.contains("Method Holder.getItems")),
+        "MainKt.box inlines Holder inline bodies through getter:\n{}",
+        box_insns.join("\n")
+    );
+    assert!(
+        box_insns
+            .iter()
+            .any(|line| line.contains("Method Holder.getBacked")),
+        "MainKt.box inlines Holder backed reads through getter:\n{}",
+        box_insns.join("\n")
+    );
+    assert!(
+        !box_insns.iter().any(|line| line.contains("getfield")),
+        "MainKt.box must not emit getfield for inlined explicit backing fields:\n{}",
+        box_insns.join("\n")
+    );
+}
+
+#[test]
+fn internal_inline_capturing_anonymous_object_backing_field_matches_kotlinc() {
+    const SRC: &str = r#"
+class Outer {
+    val backed: Any
+        field: String = "ok"
+
+    internal inline fun viaAnon(): Int {
+        val o = object {
+            val innerProp: Any
+                field: String = "abc"
+            val len: Int = innerProp.length
+            fun size(): Int = innerProp.length + backed.length
+        }
+        return o.len + o.size()
+    }
+}
+
+fun box(): String = if (Outer().viaAnon() == 8) "OK" else "fail"
+"#;
+    common::expect_box_ok_files_with_stdlib(
+        &[("Outer.kt", SRC)],
+        "internal_inline_capturing_anonymous_object_backing_field",
+    );
+
+    let classes = common::classes_against_kotlinc_module(&[("Outer.kt", SRC)]);
+    let (ref_anon, krusty_anon) = classes.class_listing("Outer$viaAnon$o$1");
+    for member in ["public Outer$viaAnon$o$1(Outer)", "int size()"] {
+        let reference = owner_read_instructions(&ref_anon, member);
+        assert!(
+            !reference.is_empty(),
+            "kotlinc writes Outer$viaAnon$o$1.{member}"
+        );
+        assert_eq!(
+            owner_read_instructions(&krusty_anon, member),
+            reference,
+            "Outer$viaAnon$o$1.{member}"
+        );
+    }
 }

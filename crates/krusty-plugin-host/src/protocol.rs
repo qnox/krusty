@@ -12,12 +12,14 @@ use krusty_plugin_api::ir::{
     TypeParameterOwner,
 };
 
+use crate::fir::{ClassHeader, ClassStatus};
 use crate::script_template::{ScriptTemplateDefinition, ScriptType};
 use crate::session::SessionRequest;
 
+mod fir;
 mod module_ir;
 
-pub(crate) const PROTOCOL: u32 = 6;
+pub(crate) const PROTOCOL: u32 = 11;
 
 const HELLO: u8 = 0;
 const LOAD: u8 = 1;
@@ -36,6 +38,8 @@ const GENERATE: u8 = 13;
 const GENERATED: u8 = 14;
 const SCRIPT_DEFINITION: u8 = 15;
 const SCRIPT_DEFINED: u8 = 16;
+const FIR_STATUS: u8 = 17;
+const FIR_STATUSES: u8 = 18;
 
 /// A frame larger than this is a broken stream, not a message.
 const MAX_FRAME: u32 = 1 << 30;
@@ -50,9 +54,11 @@ pub(crate) struct Hello {
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Request<'a> {
-    /// Load a plugin classpath with its `-P` option values, replacing what was loaded.
+    /// Load a plugin classpath with optional registrar allowlist and `-P` option values,
+    /// replacing what was loaded.
     Load {
         entries: &'a [String],
+        registrars: &'a [String],
         options: &'a [String],
     },
     /// End the loaded plugins' lifetime: dispose their resources and close their class loader.
@@ -65,6 +71,8 @@ pub(crate) enum Request<'a> {
     /// Build the module's IR in the session, run the loaded plugins' IR generation over it, and send
     /// back the module they left.
     Generate(&'a ModuleIr),
+    /// Run the loaded plugins' FIR status transformers over classes krusty resolved.
+    FirStatus(&'a [ClassHeader]),
     /// Read a script template's definition from its compilation configuration.
     ScriptDefinition {
         classpath: &'a [String],
@@ -82,6 +90,8 @@ pub(crate) enum Reply {
     Resolved(Vec<String>),
     /// The module the plugins' IR generation left.
     Generated(ModuleIr),
+    /// The modality each class and its functions ended with, in the order the headers were sent.
+    FirStatuses(Vec<ClassStatus>),
     ScriptDefined(ScriptTemplateDefinition),
     /// The request failed in the host; the message says why, as kotlinc would.
     Failed(String),
@@ -97,15 +107,27 @@ pub struct LoadedPlugin {
     /// Each extension point the plugin registered extensions for, by kotlinc's name for it, with how
     /// many, in registration order.
     pub extensions: Vec<(String, u32)>,
+    /// Each FIR extension the plugin's FIR registrars configure, by the name of the extension class
+    /// kotlinc registers it under (`FirDeclarationGenerationExtension`, ...), with how many
+    /// factories, in registration order. This is what a plugin asks of the FIR phases, which the
+    /// extension-point counts above do not break down: they name only the registrar.
+    pub fir_extensions: Vec<(String, u32)>,
 }
 
 pub(crate) fn write_request(out: &mut impl Write, request: &Request) -> io::Result<()> {
     let mut payload = Vec::new();
     match request {
-        Request::Load { entries, options } => {
+        Request::Load {
+            entries,
+            registrars,
+            options,
+        } => {
             payload.push(LOAD);
             put_list(&mut payload, entries, |payload, entry| {
                 put_str(payload, entry)
+            });
+            put_list(&mut payload, registrars, |payload, registrar| {
+                put_str(payload, registrar)
             });
             put_list(&mut payload, options, |payload, option| {
                 put_str(payload, option)
@@ -136,6 +158,10 @@ pub(crate) fn write_request(out: &mut impl Write, request: &Request) -> io::Resu
         Request::Generate(module) => {
             payload.push(GENERATE);
             module_ir::put_module(&mut payload, module);
+        }
+        Request::FirStatus(headers) => {
+            payload.push(FIR_STATUS);
+            fir::put_headers(&mut payload, headers);
         }
         Request::ScriptDefinition {
             classpath,
@@ -176,6 +202,8 @@ pub(crate) fn read_reply(input: &mut impl Read) -> io::Result<Reply> {
                     plugin_id: payload.string()?,
                     supports_k2: payload.byte()? != 0,
                     extensions: payload.list(|payload| Ok((payload.string()?, payload.u32()?)))?,
+                    fir_extensions: payload
+                        .list(|payload| Ok((payload.string()?, payload.u32()?)))?,
                 })
             })?;
             Ok(Reply::Loaded(plugins))
@@ -185,6 +213,7 @@ pub(crate) fn read_reply(input: &mut impl Read) -> io::Result<Reply> {
         SESSION_CLOSED => Ok(Reply::SessionClosed),
         RESOLVED => Ok(Reply::Resolved(payload.list(|payload| payload.string())?)),
         GENERATED => Ok(Reply::Generated(module_ir::read_module(&mut payload)?)),
+        FIR_STATUSES => Ok(Reply::FirStatuses(fir::read_statuses(&mut payload)?)),
         SCRIPT_DEFINED => Ok(Reply::ScriptDefined(ScriptTemplateDefinition {
             file_extension: payload.string()?,
             base_class: if payload.byte()? != 0 {
@@ -249,13 +278,16 @@ fn put_callable(payload: &mut Vec<u8>, identity: &CallableIdentity) {
         CallableKind::Function { .. } => payload.push(0),
         CallableKind::Property { .. } => payload.push(1),
         CallableKind::Constructor => payload.push(2),
+        CallableKind::PropertySetter { .. } => payload.push(3),
     }
     put_str(payload, &identity.package);
     put_list(payload, &identity.classes, |payload, class| {
         put_str(payload, class)
     });
     match &identity.kind {
-        CallableKind::Function { name } | CallableKind::Property { name } => put_str(payload, name),
+        CallableKind::Function { name }
+        | CallableKind::Property { name }
+        | CallableKind::PropertySetter { name } => put_str(payload, name),
         CallableKind::Constructor => {}
     }
     payload.extend_from_slice(&identity.type_parameters.to_be_bytes());
@@ -325,6 +357,9 @@ fn read_callable(payload: &mut Payload) -> io::Result<CallableIdentity> {
             name: payload.string()?,
         },
         2 => CallableKind::Constructor,
+        3 => CallableKind::PropertySetter {
+            name: payload.string()?,
+        },
         tag => return Err(malformed(format!("unknown callable kind {tag}"))),
     };
     Ok(CallableIdentity {
@@ -416,6 +451,16 @@ impl Payload<'_> {
         Ok(self.take(1)?[0])
     }
 
+    pub(crate) fn u16(&mut self) -> io::Result<u16> {
+        let bytes = self.take(2)?;
+        Ok(u16::from_be_bytes([bytes[0], bytes[1]]))
+    }
+
+    pub(crate) fn i16(&mut self) -> io::Result<i16> {
+        let bytes = self.take(2)?;
+        Ok(i16::from_be_bytes([bytes[0], bytes[1]]))
+    }
+
     pub(crate) fn u32(&mut self) -> io::Result<u32> {
         let bytes = self.take(4)?;
         Ok(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
@@ -424,6 +469,13 @@ impl Payload<'_> {
     pub(crate) fn i32(&mut self) -> io::Result<i32> {
         let bytes = self.take(4)?;
         Ok(i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    }
+
+    pub(crate) fn u64(&mut self) -> io::Result<u64> {
+        let bytes = self.take(8)?;
+        let mut value = [0u8; 8];
+        value.copy_from_slice(bytes);
+        Ok(u64::from_be_bytes(value))
     }
 
     pub(crate) fn i64(&mut self) -> io::Result<i64> {
@@ -465,12 +517,14 @@ mod tests {
             &mut bytes,
             &Request::Load {
                 entries: &entries,
+                registrars: &[],
                 options: &options,
             },
         )
         .unwrap();
-        let mut expected = vec![0, 0, 0, 34, LOAD, 0, 0, 0, 1, 0, 0, 0, 5];
+        let mut expected = vec![0, 0, 0, 38, LOAD, 0, 0, 0, 1, 0, 0, 0, 5];
         expected.extend_from_slice(b"a.jar");
+        expected.extend_from_slice(&[0, 0, 0, 0]);
         expected.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 12]);
         expected.extend_from_slice(b"plugin:p:k=v");
         assert_eq!(bytes, expected);
@@ -579,6 +633,12 @@ mod tests {
         payload.extend_from_slice(&1u32.to_be_bytes());
         put_str(&mut payload, "org.jetbrains.kotlin.irGenerationExtension");
         payload.extend_from_slice(&2u32.to_be_bytes());
+        payload.extend_from_slice(&1u32.to_be_bytes());
+        put_str(
+            &mut payload,
+            "org.jetbrains.kotlin.fir.extensions.FirDeclarationGenerationExtension",
+        );
+        payload.extend_from_slice(&3u32.to_be_bytes());
         let mut frame = Vec::new();
         write_frame(&mut frame, &payload).unwrap();
         assert_eq!(
@@ -588,8 +648,85 @@ mod tests {
                 plugin_id: "org.example".into(),
                 supports_k2: true,
                 extensions: vec![("org.jetbrains.kotlin.irGenerationExtension".into(), 2)],
+                fir_extensions: vec![(
+                    "org.jetbrains.kotlin.fir.extensions.FirDeclarationGenerationExtension".into(),
+                    3
+                )],
             }])
         );
+    }
+
+    #[test]
+    fn a_fir_status_request_frames_each_header_in_field_order() {
+        use crate::fir::{ClassKind, FunctionHeader, Modality};
+        let header = ClassHeader {
+            name: ClassName {
+                package: "demo".into(),
+                classes: vec!["Service".into()],
+            },
+            kind: ClassKind::Interface,
+            modality: Some(Modality::Open),
+            annotations: vec![],
+            supertypes: vec![],
+            functions: vec![FunctionHeader {
+                name: "run".into(),
+                modality: None,
+            }],
+        };
+        let mut frame = Vec::new();
+        write_request(&mut frame, &Request::FirStatus(&[header])).unwrap();
+        let mut expected = vec![FIR_STATUS, 0, 0, 0, 1];
+        put_str(&mut expected, "demo");
+        expected.extend_from_slice(&1u32.to_be_bytes());
+        put_str(&mut expected, "Service");
+        expected.extend_from_slice(&[1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);
+        put_str(&mut expected, "run");
+        expected.push(0);
+        let mut framed = (expected.len() as u32).to_be_bytes().to_vec();
+        framed.extend(expected);
+        assert_eq!(frame, framed);
+    }
+
+    #[test]
+    fn a_fir_statuses_reply_reads_each_class_and_its_functions() {
+        use crate::fir::Modality;
+        let payload = [FIR_STATUSES, 0, 0, 0, 1, 2, 0, 0, 0, 2, 2, 0];
+        let mut frame = Vec::new();
+        write_frame(&mut frame, &payload).unwrap();
+        assert_eq!(
+            read_reply(&mut frame.as_slice()).unwrap(),
+            Reply::FirStatuses(vec![ClassStatus {
+                modality: Some(Modality::Open),
+                functions: vec![Some(Modality::Open), None],
+            }])
+        );
+    }
+
+    #[test]
+    fn a_load_request_frames_entries_registrars_and_options_in_order() {
+        let entries = vec!["/a/plugin.jar".to_string()];
+        let registrars = vec!["org.example.Registrar".to_string()];
+        let options = vec!["plugin:org.example:k=v".to_string()];
+        let mut frame = Vec::new();
+        write_request(
+            &mut frame,
+            &Request::Load {
+                entries: &entries,
+                registrars: &registrars,
+                options: &options,
+            },
+        )
+        .unwrap();
+        let mut expected_payload = vec![LOAD];
+        expected_payload.extend_from_slice(&1u32.to_be_bytes());
+        put_str(&mut expected_payload, "/a/plugin.jar");
+        expected_payload.extend_from_slice(&1u32.to_be_bytes());
+        put_str(&mut expected_payload, "org.example.Registrar");
+        expected_payload.extend_from_slice(&1u32.to_be_bytes());
+        put_str(&mut expected_payload, "plugin:org.example:k=v");
+        let mut expected = (expected_payload.len() as u32).to_be_bytes().to_vec();
+        expected.extend(expected_payload);
+        assert_eq!(frame, expected);
     }
 
     #[test]

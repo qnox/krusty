@@ -223,7 +223,8 @@ pub(super) fn check(arguments: &FragmentArguments, free: &[String]) -> FragmentC
                 fragment: SourceFragment::new(
                     index(owner),
                     refined_closure(&refines, owner).into_iter().map(index),
-                ),
+                )
+                .with_name(owner),
                 common: owner != leaf,
             })
         })
@@ -631,9 +632,9 @@ mod tests {
             ),
             FragmentCheck {
                 sources: vec![
-                    fragment_source("a.kt", SourceFragment::new(0, []), true),
-                    fragment_source("b.kt", SourceFragment::new(1, [0]), true),
-                    fragment_source("c.kt", SourceFragment::new(2, [0, 1]), false),
+                    fragment_source("a.kt", SourceFragment::new(0, []).with_name("a"), true),
+                    fragment_source("b.kt", SourceFragment::new(1, [0]).with_name("b"), true),
+                    fragment_source("c.kt", SourceFragment::new(2, [0, 1]).with_name("c"), false),
                 ],
                 ..FragmentCheck::default()
             }
@@ -689,8 +690,8 @@ mod tests {
             ),
             FragmentCheck {
                 sources: vec![
-                    fragment_source("A.kt", SourceFragment::new(0, []), true),
-                    fragment_source("B.kt", SourceFragment::new(1, [0]), false),
+                    fragment_source("A.kt", SourceFragment::new(0, []).with_name("common"), true),
+                    fragment_source("B.kt", SourceFragment::new(1, [0]).with_name("jvm"), false),
                 ],
                 ..FragmentCheck::default()
             }

@@ -15,11 +15,12 @@ impl crate::symbol_source::SymbolSource for SingletonExtensionSource {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         let matches = namespace
             == crate::symbol_source::SymbolNamespace::Package(crate::types::TypeName::ROOT)
             && name == "read";
-        std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+        std::sync::Arc::new(crate::libraries::ResolvedSymbols {
+            companion_extensions: crate::libraries::Callables::None,
             builtin_classifier: false,
             classifier_name: None,
             classifier_declaration: None,
@@ -96,7 +97,7 @@ pub(super) fn prepare_fir_source(
         &crate::features::Session::from(features.clone()),
         &mut diagnostics,
     );
-    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
     let streamed = analysis.streamed.take().expect("Pass 1 must finalize");
     let source = SourceFileId::from_raw(
         u32::try_from(source_index).expect("focused FIR source index exceeds u32"),
@@ -160,7 +161,8 @@ pub(super) fn prepare_fir_source(
             current = owner;
         }
     }
-    let mut pass_two_symbols = std::mem::take(&mut analysis.symbols).into_pass_two_symbols();
+    let pass_two_symbols = std::mem::take(&mut analysis.symbols)
+        .into_pass_two_symbols(crate::compilation_target::CompilationTarget::Jvm);
     let cache = crate::fir::StreamedModuleProjectionCache::default();
     let info = crate::resolve::check_selected_declarations_in_pass_two(
         crate::resolve::SourceFileUnit {
@@ -171,14 +173,15 @@ pub(super) fn prepare_fir_source(
             declarations: &selected_roots,
             bodies: &selected_body_spans,
             stable_bodies: &selected_stable_bodies,
+            metadata_classifiers: &[],
         },
         &active,
-        &mut pass_two_symbols,
+        &pass_two_symbols,
         &index,
         &cache,
         &mut diagnostics,
     );
-    assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
     for root in roots {
         crate::resolve::publish_checked_local_signatures_in_pass_two_root(
             file,
@@ -321,7 +324,7 @@ pub(super) fn try_checked_function_body_rewriting(
     )
 }
 
-fn try_checked_source_set_function_body_rewriting(
+pub(super) fn try_checked_source_set_function_body_rewriting(
     inputs: &[SourceInput<'_>],
     source_index: usize,
     function_name: &str,
@@ -460,7 +463,7 @@ pub(super) fn root_expression(body: &FirBody) -> FirExprId {
 
 pub(super) fn jvm_semantics() -> Box<dyn SemanticPlatform> {
     Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                 "// WITH_REFLECT",
             )),
@@ -475,7 +478,7 @@ pub(super) fn jvm_stdlib_semantics() -> Box<dyn SemanticPlatform> {
         classpath.push(jdk);
     }
     Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ))
         .expect("JVM provider initialization"),

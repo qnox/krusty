@@ -18,7 +18,7 @@ impl BodyLowering<'_, '_, '_> {
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
         let symbol = super::super::super::super::symbols::module_default_symbol(
-            self.file.module_name,
+            self.file.program_module_name,
             provider,
         );
         let mut frame = dispatch_receiver_ty
@@ -69,7 +69,7 @@ impl BodyLowering<'_, '_, '_> {
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
         let instance = krusty::backend::instance_links::InstanceEntry::ConstructorDefaults {
-            module: self.file.module_name.into(),
+            module: self.file.program_module_name.into(),
             declaration: constructor,
         };
         let Some(symbol) = self.file.dependency_instances.get(&instance) else {
@@ -93,6 +93,39 @@ impl BodyLowering<'_, '_, '_> {
         }
         let id = self.file.import(symbol, &frame, ret)?;
         let arguments = self.arguments(args, &frame)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        let func_ref = self.func_ref(id);
+        let call = self.emit_call(func_ref, &arguments)?;
+        Ok(self.builder.inst_results(call).first().copied())
+    }
+
+    /// A call of a file initializer or static-field accessor emitted by another dependency support
+    /// unit and linked through [`InstanceEntry::DependencySupport`].
+    pub(super) fn dependency_support_entry_call(
+        &mut self,
+        entry: &krusty::ir::DependencySupportEntry,
+        params: &[Ty],
+        ret: Ty,
+        args: &[u32],
+    ) -> Result<Option<Value>, Unsupported> {
+        let instance =
+            krusty::backend::instance_links::InstanceEntry::DependencySupport(entry.clone());
+        let Some(symbol) = self.file.dependency_instances.get(&instance) else {
+            return Err(declined!(
+                "a dependency support call whose entry its unit does not expose"
+            ));
+        };
+        if args.len() != params.len() {
+            return Err(declined!(
+                "a dependency support call with {} of {} operands (`{symbol}`)",
+                args.len(),
+                params.len()
+            ));
+        }
+        let id = self.file.import(symbol, params, ret)?;
+        let arguments = self.arguments(args, params)?;
         if self.terminated {
             return Ok(None);
         }

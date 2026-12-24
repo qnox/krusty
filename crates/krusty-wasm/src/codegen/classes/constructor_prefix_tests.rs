@@ -1,7 +1,8 @@
 use super::check_supported;
 use krusty::fir::ClassCaptureIdentity;
 use krusty::ir::{
-    ClassId, IrCapturedReceiver, IrClass, IrConstructorCapture, IrCtorParameterProvenance, IrFile,
+    ClassId, IrCapturedReceiver, IrClass, IrConstructorCapture, IrCtorParameterProvenance, IrExpr,
+    IrFile,
 };
 use krusty::types::{type_name, Ty};
 
@@ -197,6 +198,158 @@ fn forwarded_super_constructor_operands_are_ordinary_values() {
     for class in forwarded_classes() {
         assert_eq!(check_class(&class), Ok(()));
     }
+}
+
+#[test]
+fn an_anonymous_object_forwards_the_enclosing_dispatch_receiver() {
+    let ir = krusty::fir_lower::single_source_lowering::lower_single_source_with_jvm_stdlib(
+        include_str!("../../../../../tests/box_regressions/anonymousObjectEnclosingThis.kt"),
+        "AnonymousObjectEnclosingThis",
+    );
+    let anonymous = ir
+        .classes
+        .iter()
+        .enumerate()
+        .filter(|(_, class)| class.is_anonymous_object)
+        .collect::<Vec<_>>();
+    assert_eq!(anonymous.len(), 1, "one anonymous object");
+    let (id, class) = anonymous[0];
+    let id = id as ClassId;
+    let described = prefix_summary(&ir, id);
+    let host = ir
+        .classes
+        .iter()
+        .find(|candidate| candidate.fq_name() == "Host")
+        .unwrap_or_else(|| {
+            panic!(
+                "Host among {:?}",
+                ir.classes
+                    .iter()
+                    .map(|candidate| candidate.fq_name())
+                    .collect::<Vec<_>>()
+            )
+        });
+    assert_eq!(class.constructor_prefix_count, 1, "{described}");
+    assert_eq!(class.ctor_args.len(), 1, "{described}");
+    assert!(class.pre_super_param_fields.is_empty(), "{described}");
+    assert!(
+        class
+            .ctor_args
+            .iter()
+            .all(|argument| argument.provenance == IrCtorParameterProvenance::Value),
+        "{described}"
+    );
+    let argument = &class.ctor_args[0];
+    assert_eq!(argument.anonymous_super_forward, Some(1), "{described}");
+    assert!(!argument.is_field, "{described}");
+    assert_eq!(argument.field_index, None, "{described}");
+    assert!(argument.capture_identity.is_none(), "{described}");
+    let capture = argument
+        .capture
+        .as_ref()
+        .expect("the enclosing receiver is named on the parameter");
+    assert_eq!(capture.source_name.as_ref(), "this", "{described}");
+    assert!(!capture.inlined, "{described}");
+    assert_eq!(capture.crossinline_parameter, None, "{described}");
+    match capture.receiver.as_ref() {
+        Some(IrCapturedReceiver::Enclosing {
+            classifier,
+            owner: None,
+        }) => assert_eq!(*classifier, host.fq_name, "{described}"),
+        other => panic!("enclosing dispatch receiver, got {other:?}\n{described}"),
+    }
+    assert_eq!(class.super_args.len(), 1, "{described}");
+    assert!(
+        matches!(ir.expr(class.super_args[0]), IrExpr::GetValue(1)),
+        "the superclass call reads the forwarded receiver\n{described}"
+    );
+    assert_eq!(
+        check_supported(&ir, id),
+        Ok(()),
+        "the class uses the enclosing receiver\n{described}"
+    );
+
+    let mut renamed = copy_transport(&ir);
+    renamed.classes[id as usize].ctor_args[0]
+        .capture
+        .as_mut()
+        .unwrap()
+        .source_name = "host".into();
+    assert_eq!(
+        check_supported(&renamed, id),
+        Ok(()),
+        "the parameter spelling is not the receiver\n{described}"
+    );
+
+    let mut library = copy_transport(&ir);
+    {
+        let argument = &mut library.classes[id as usize].ctor_args[0];
+        argument.provenance = IrCtorParameterProvenance::Capture;
+        argument.anonymous_super_forward = None;
+        argument.ty = Ty::obj_name(host.fq_name);
+    }
+    assert_eq!(
+        check_supported(&library, id),
+        Ok(()),
+        "a library body captures the same unowned enclosing receiver\n{described}"
+    );
+    library.classes[id as usize].ctor_args[0].capture_identity =
+        Some(ClassCaptureIdentity::Receiver(0));
+    library
+        .class_capture_identities
+        .insert((id, 0), ClassCaptureIdentity::Receiver(0));
+    assert_eq!(
+        check_supported(&library, id),
+        Err(format!(
+            "a class capturing its surroundings (`{}`)",
+            class.fq_name()
+        )),
+        "a closure identity is a checked capture, not the unowned receiver"
+    );
+
+    let mut local = copy_transport(&ir);
+    local.classes[id as usize].ctor_args[0]
+        .capture
+        .as_mut()
+        .unwrap()
+        .receiver = None;
+    assert_eq!(
+        check_supported(&local, id),
+        Err(format!(
+            "a class capturing its surroundings (`{}`)",
+            class.fq_name()
+        )),
+        "a captured local is not the enclosing receiver"
+    );
+}
+
+fn prefix_summary(ir: &IrFile, id: ClassId) -> String {
+    let class = &ir.classes[id as usize];
+    let arguments = class
+        .ctor_args
+        .iter()
+        .enumerate()
+        .map(|(index, argument)| {
+            format!(
+                "[{index}] {:?} forward={:?} field={}/{:?} identity={:?} ty={:?} capture={:?}",
+                argument.provenance,
+                argument.anonymous_super_forward,
+                argument.is_field,
+                argument.field_index,
+                argument.capture_identity,
+                argument.ty,
+                argument.capture
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    format!(
+        "{} inner={} prefix={} args={}\n{arguments}",
+        class.fq_name(),
+        class.is_inner_class,
+        class.constructor_prefix_count,
+        class.ctor_args.len()
+    )
 }
 
 #[test]
@@ -418,6 +571,7 @@ fn capture_storage_and_unproven_prefix_roles_still_decline() {
         receiver: None,
         crossinline_parameter: None,
         inlined: false,
+        shared_cell: false,
     });
     assert_eq!(check_class(&captured), expected);
     let mut stored = original.clone();
@@ -1009,6 +1163,54 @@ fn proven_context_lambda_and_callable_receivers_are_ordinary_references() {
     function_value.classes[class as usize].fields[field as usize].ty = function;
     assert_eq!(check_supported(&function_value, class), Ok(()));
 
+    // A generic extension's `this@f` of type `T : Any` is an erased reference too.
+    let mut type_parameter = copy_transport(&unchecked);
+    let bound = Ty::ty_param("T", Ty::obj("kotlin/Any"));
+    let field = type_parameter.classes[class as usize].ctor_args[parameter as usize]
+        .field_index
+        .unwrap();
+    type_parameter.classes[class as usize].ctor_args[parameter as usize].ty = bound;
+    type_parameter.classes[class as usize].fields[field as usize].ty = bound;
+    assert_eq!(check_supported(&type_parameter, class), Ok(()));
+
+    // A type parameter bounded by a scalar class is still an erased reference field, boxed and
+    // read at the scalar where it is used.
+    let mut scalar_bounded = copy_transport(&unchecked);
+    let owner = scalar_bounded.add_fun(krusty::ir::IrFunction {
+        name: "boxed".to_owned(),
+        params: Vec::new(),
+        ret: Ty::Unit,
+        body: None,
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: Vec::new(),
+    });
+    let parameter_declaration = krusty::ir::IrTypeParameter {
+        name: "S".to_owned(),
+        semantic_name: "S".to_owned(),
+        erased_upper_bound: krusty::ir::erased_upper_bound(&[(Ty::Int, false)]),
+        bounds: vec![(Ty::Int, false)],
+        variance: krusty::types::TypeVariance::Invariant,
+        reified: false,
+        captured_from_enclosing: false,
+    };
+    let bounded = parameter_declaration.ty();
+    scalar_bounded.signatures.insert(
+        owner,
+        krusty::ir::IrGenericSig {
+            type_params: vec![parameter_declaration],
+            params: Vec::new(),
+            ret: None,
+            supers: Vec::new(),
+        },
+    );
+    let field = scalar_bounded.classes[class as usize].ctor_args[parameter as usize]
+        .field_index
+        .unwrap();
+    scalar_bounded.classes[class as usize].ctor_args[parameter as usize].ty = bounded;
+    scalar_bounded.classes[class as usize].fields[field as usize].ty = bounded;
+    assert_eq!(check_supported(&scalar_bounded, class), Ok(()));
+
     let mut unregistered = copy_transport(&callable);
     unregistered
         .class_capture_identities
@@ -1490,6 +1692,8 @@ impl krusty::backend::BackendClassifierSource for FunctionOwnerRole {
                 role: Some(self.role),
                 companion: None,
                 enum_entries_accessor: None,
+                creator_field_type: None,
+                annotation_constructor: None,
             })
         })
     }

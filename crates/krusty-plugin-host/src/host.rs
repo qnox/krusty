@@ -11,6 +11,7 @@ use krusty_plugin_api::{ModuleIrPlugin, ModuleIrRefusal};
 
 use crate::adapter;
 use crate::environment::Environment;
+use crate::fir::{ClassHeader, ClassStatus};
 use crate::process::{HostProcess, EXIT_GRACE};
 use crate::protocol::{self, LoadedPlugin, Reply, Request, PROTOCOL};
 use crate::provision::HostRuntime;
@@ -173,7 +174,22 @@ impl Host {
         entries: &[String],
         options: &[String],
     ) -> Result<Vec<LoadedPlugin>, HostError> {
-        let request = Request::Load { entries, options };
+        self.load_registrars(entries, &[], options)
+    }
+
+    /// Loads `entries` and `options`, registering only `registrars` when non-empty (refusing any
+    /// requested registrar that the plugin classpath does not declare).
+    pub fn load_registrars(
+        &mut self,
+        entries: &[String],
+        registrars: &[String],
+        options: &[String],
+    ) -> Result<Vec<LoadedPlugin>, HostError> {
+        let request = Request::Load {
+            entries,
+            registrars,
+            options,
+        };
         match self.exchange(&request)? {
             Reply::Loaded(plugins) => Ok(plugins),
             Reply::Failed(message) => Err(HostError::Plugin { message }),
@@ -238,6 +254,19 @@ impl Host {
         }
     }
 
+    /// Asks the loaded plugins' FIR status transformers, as kotlinc's status phase does, what
+    /// modality each class in `headers` and each of its functions ends with, over a FIR session built
+    /// from those headers alone. The answers are in the order the headers were sent; a declaration no
+    /// transformer wants keeps the modality it was sent with. A predicate the host does not evaluate
+    /// refuses the request by name.
+    pub fn fir_statuses(&mut self, headers: &[ClassHeader]) -> Result<Vec<ClassStatus>, HostError> {
+        match self.exchange(&Request::FirStatus(headers))? {
+            Reply::FirStatuses(statuses) => Ok(statuses),
+            Reply::Failed(message) => Err(HostError::Plugin { message }),
+            _ => Err(unexpected("fir-status")),
+        }
+    }
+
     /// Reads the definition of the script template `template`, a class on `classpath`, from its
     /// compilation configuration, as kotlinc's `-script-templates` does. The template's class loader
     /// is closed once the definition is read.
@@ -282,16 +311,26 @@ mod tests {
 
     /// The release a fixture host greets with: an opaque token, since the handshake only compares it.
     const RELEASE: &str = "1.2.34";
-    /// The host's greeting for protocol 6 and [`RELEASE`], as `printf` octal escapes.
-    const HELLO: &str = r"\000\000\000\017\000\000\000\000\006\000\000\000\0061.2.34";
     const GRACE: Duration = Duration::from_millis(300);
+
+    /// The host's greeting for [`PROTOCOL`] and [`RELEASE`], formatted as `printf` octal escapes.
+    fn hello() -> String {
+        let mut payload = vec![0u8];
+        payload.extend_from_slice(&PROTOCOL.to_be_bytes());
+        payload.extend_from_slice(&(RELEASE.len() as u32).to_be_bytes());
+        payload.extend_from_slice(RELEASE.as_bytes());
+        let mut frame = (payload.len() as u32).to_be_bytes().to_vec();
+        frame.extend_from_slice(&payload);
+        frame.into_iter().map(|b| format!("\\{b:03o}")).collect()
+    }
 
     /// A host that writes its pid to `pid_file`, greets, then runs `then` in the same process.
     fn fixture(then: &str, pid_file: &Path) -> Host {
         let mut command = Command::new("sh");
         command.arg("-c").arg(format!(
-            "echo $$ > '{}'; printf '{HELLO}'; {then}",
-            pid_file.display()
+            "echo $$ > '{}'; printf '{}'; {then}",
+            pid_file.display(),
+            hello()
         ));
         Host::spawn(command, RELEASE, GRACE).unwrap()
     }
@@ -301,8 +340,9 @@ mod tests {
         let pids = pid_file("other-version");
         let mut command = Command::new("sh");
         command.arg("-c").arg(format!(
-            "echo $$ > '{}'; printf '{HELLO}'; exec sleep 600",
-            pids.display()
+            "echo $$ > '{}'; printf '{}'; exec sleep 600",
+            pids.display(),
+            hello()
         ));
         let error = Host::spawn(command, "1.2.33", GRACE).err();
         assert_eq!(

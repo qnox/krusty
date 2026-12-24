@@ -61,6 +61,7 @@ impl Checker<'_> {
                 .as_deref()
                 .is_none_or(|tail| {
                     self.native_plugins.passes_transformed_entry_defaults(
+                        self.session.module_name(),
                         &crate::plugins::TransformedEntry {
                             annotations: &callable.annotations,
                             synthetic: tail,

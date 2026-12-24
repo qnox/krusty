@@ -70,7 +70,7 @@ impl Emitter<'_> {
                 let method = self.cw.methodref(&owner, "name", "()Ljava/lang/String;");
                 code.invokevirtual(method, 0, 1);
             }
-            krusty::ir::IrIntrinsic::NullableAnyToString => {
+            krusty::ir::IrIntrinsic::NullableAnyToString { .. } => {
                 self.emit_string_conversion(expression, receiver, code)
             }
             _ => unreachable!("{operation:?} is not a builtin member operation"),
@@ -107,7 +107,10 @@ impl Emitter<'_> {
 
     /// A value's string conversion (`Any?.toString()`, or `toString()` on a primitive): kotlinc's
     /// one-argument string concatenation, `String.valueOf` overloaded by the value's JVM type (a
-    /// `Byte`/`Short` widened to `int`). The call marks its own line, as kotlinc's `visitCall` does.
+    /// `Byte`/`Short` widened to `int`). A non-null type parameter with a signed primitive upper
+    /// bound (`T : Int`, `T & Any`) is not a concrete primitive in `FlattenStringConcatenationLowering`,
+    /// so it dispatches `<Wrapper>.toString()` instead. The call marks its own line, as kotlinc's
+    /// `visitCall` does.
     fn emit_string_conversion(
         &mut self,
         expression: krusty::ir::ExprId,
@@ -115,20 +118,58 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         let semantic = self.value_ty(receiver);
-        if semantic == Ty::Unit {
+        let virtual_to_string_owner = if semantic == Ty::Unit {
             // A Unit expression leaves no value. Materialize its semantic singleton through the
             // ordinary reference-consumer adapter, then dispatch the selected `toString` exactly
             // as kotlinc does.
             let unit = Ty::obj("kotlin/Unit");
             self.emit_value_as(receiver, unit, code);
+            Some("kotlin/Unit")
+        } else if let Some(wrapper) = self.primitive_type_parameter_wrapper(receiver, semantic) {
+            if let Some(boxed) = self.smart_cast_box(receiver) {
+                let source = self.emit_consumed_operand(boxed, code);
+                self.coerce_reference_on_stack(source, Ty::nullable(semantic), code);
+            } else {
+                self.emit_value(receiver, code);
+                self.box_scalar_operand(semantic, code);
+            }
+            Some(wrapper)
+        } else {
+            None
+        };
+        if let Some(owner) = virtual_to_string_owner {
             self.mark_dispatch_line(expression, code);
-            let method = self
-                .cw
-                .methodref("kotlin/Unit", "toString", "()Ljava/lang/String;");
+            let method = self.cw.methodref(owner, "toString", "()Ljava/lang/String;");
             code.invokevirtual(method, 0, 1);
             return;
         }
-        self.emit_value(receiver, code);
+        let wrapper = primitive_bounded_type_param_wrapper(self.ir.logical_type(receiver));
+        if let Some(wrapper) = wrapper {
+            let wrapper_ty = Ty::obj(wrapper);
+            if let Some(operand) = self.consumed_implicit_cast_operand(receiver) {
+                let stack = self.emit_consumed_operand(operand, code);
+                if stack.is_jvm_scalar() {
+                    box_prim_free(self.cw, code, stack);
+                } else {
+                    self.coerce_reference_on_stack(stack, wrapper_ty, code);
+                }
+            } else if semantic.is_jvm_scalar() {
+                self.emit_value(receiver, code);
+                box_prim_free(self.cw, code, semantic);
+            } else {
+                self.emit_value_as(receiver, wrapper_ty, code);
+            }
+        } else {
+            self.emit_value(receiver, code);
+        }
+        self.mark_dispatch_line(expression, code);
+        if let Some(wrapper) = wrapper {
+            let method = self
+                .cw
+                .methodref(wrapper, "toString", "()Ljava/lang/String;");
+            code.invokevirtual(method, 0, 1);
+            return;
+        }
         let descriptor = match semantic {
             Ty::Int | Ty::Short | Ty::Byte => "(I)Ljava/lang/String;",
             Ty::Long => "(J)Ljava/lang/String;",
@@ -138,8 +179,149 @@ impl Emitter<'_> {
             Ty::Float => "(F)Ljava/lang/String;",
             _ => "(Ljava/lang/Object;)Ljava/lang/String;",
         };
-        self.mark_dispatch_line(expression, code);
         let method = self.cw.methodref("java/lang/String", "valueOf", descriptor);
         code.invokestatic(method, slot_words(semantic) as i32, 1);
+    }
+
+    /// JVM wrapper internal name when `receiver` holds a non-null type parameter bounded by a JVM
+    /// scalar (`T : Int`), whose explicit `toString()` dispatches virtually on the boxed wrapper
+    /// rather than through `String.valueOf(primitive)`.
+    fn primitive_type_parameter_wrapper(
+        &self,
+        receiver: krusty::ir::ExprId,
+        semantic: Ty,
+    ) -> Option<&'static str> {
+        if !semantic.is_jvm_scalar() {
+            return None;
+        }
+        let mut current = receiver;
+        loop {
+            if let Some(logical) = self.ir.logical_type(current) {
+                if matches!(
+                    logical.kind(),
+                    krusty::types::TyKind::TyParam(..) | krusty::types::TyKind::Var(..)
+                ) && !logical.is_nullable()
+                    && ir_ty_to_jvm(&logical) == semantic
+                {
+                    return super::scalar_coercion::scalar_box_owner(semantic);
+                }
+            }
+            if let krusty::ir::IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } = self.ir.expr(current)
+            {
+                current = *arg;
+            } else {
+                break;
+            }
+        }
+        None
+    }
+}
+
+/// The JVM wrapper class owning virtual `toString()` when `logical` is a non-null type parameter
+/// whose resolved upper bound is a signed JVM primitive.
+fn primitive_bounded_type_param_wrapper(logical: Option<Ty>) -> Option<&'static str> {
+    let mut ty = logical?;
+    let mut saw_ty_param = false;
+    let mut non_null_override = false;
+    loop {
+        match ty.kind() {
+            krusty::types::TyKind::TyParam(_, bound) => {
+                saw_ty_param = true;
+                ty = bound;
+            }
+            krusty::types::TyKind::DefinitelyNotNull(inner) => {
+                non_null_override = true;
+                ty = inner;
+            }
+            krusty::types::TyKind::Nullable(inner) if non_null_override => {
+                ty = inner;
+            }
+            _ => break,
+        }
+    }
+    if !saw_ty_param {
+        return None;
+    }
+    Some(match ty {
+        Ty::Int => "java/lang/Integer",
+        Ty::Long => "java/lang/Long",
+        Ty::Short => "java/lang/Short",
+        Ty::Byte => "java/lang/Byte",
+        Ty::Boolean => "java/lang/Boolean",
+        Ty::Char => "java/lang/Character",
+        Ty::Float => "java/lang/Float",
+        Ty::Double => "java/lang/Double",
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::primitive_bounded_type_param_wrapper;
+    use krusty::types::{Ty, TyKind};
+
+    fn ty_param(name: &str, bound: Ty) -> Ty {
+        Ty::ty_param(name, bound)
+    }
+
+    #[test]
+    fn maps_signed_primitive_bounded_type_parameters_to_wrapper_classes() {
+        for (bound, wrapper) in [
+            (Ty::Int, "java/lang/Integer"),
+            (Ty::Long, "java/lang/Long"),
+            (Ty::Short, "java/lang/Short"),
+            (Ty::Byte, "java/lang/Byte"),
+            (Ty::Boolean, "java/lang/Boolean"),
+            (Ty::Char, "java/lang/Character"),
+            (Ty::Float, "java/lang/Float"),
+            (Ty::Double, "java/lang/Double"),
+        ] {
+            let param = ty_param("T", bound);
+            assert_eq!(
+                primitive_bounded_type_param_wrapper(Some(param)),
+                Some(wrapper)
+            );
+        }
+
+        let chained = ty_param("U", ty_param("T", Ty::Int));
+        assert_eq!(
+            primitive_bounded_type_param_wrapper(Some(chained)),
+            Some("java/lang/Integer")
+        );
+
+        let dnn = Ty::from(TyKind::DefinitelyNotNull(ty_param(
+            "T",
+            Ty::nullable(Ty::Int),
+        )));
+        assert_eq!(
+            primitive_bounded_type_param_wrapper(Some(dnn)),
+            Some("java/lang/Integer")
+        );
+    }
+
+    #[test]
+    fn skips_concrete_primitives_nullable_type_params_and_non_signed_bounds() {
+        assert_eq!(primitive_bounded_type_param_wrapper(None), None);
+        assert_eq!(primitive_bounded_type_param_wrapper(Some(Ty::Int)), None);
+        assert_eq!(
+            primitive_bounded_type_param_wrapper(Some(ty_param("T", Ty::nullable(Ty::Int)))),
+            None
+        );
+        assert_eq!(
+            primitive_bounded_type_param_wrapper(Some(Ty::nullable(ty_param("T", Ty::Int)))),
+            None
+        );
+        assert_eq!(
+            primitive_bounded_type_param_wrapper(Some(ty_param("T", Ty::UInt))),
+            None
+        );
+        assert_eq!(
+            primitive_bounded_type_param_wrapper(Some(ty_param("T", Ty::obj("kotlin/Any")))),
+            None
+        );
     }
 }

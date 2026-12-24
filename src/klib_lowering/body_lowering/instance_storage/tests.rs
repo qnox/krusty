@@ -13,6 +13,13 @@ struct NoCalls {
     atomic_field: Option<crate::libraries::AtomicOperation>,
 }
 impl CallLinker for NoCalls {
+    fn bind_foreign_type_parameters(
+        &self,
+        _: &crate::metadata::klib_ir::tree::KlibIrArena,
+        _: &mut KlibTypeParameters,
+    ) -> Lowered<()> {
+        Ok(())
+    }
     fn atomic_field(
         &self,
         _: &KlibPublicIdSignature,
@@ -343,7 +350,7 @@ impl Fixture {
         operation: Operation,
     ) -> (IrFile, Lowered<ExprId>) {
         let purpose = if matches!(access, Access::ValueReadOnly) {
-            HeaderPurpose::PrivateClassMember(self.owner)
+            HeaderPurpose::PrivateClassMember(self.owner, crate::types::Visibility::Public)
         } else {
             HeaderPurpose::Body(None)
         };
@@ -384,7 +391,8 @@ impl Fixture {
             &builtins,
             &mut ir,
             &mut linker,
-        );
+        )
+        .expect("a linker without calls binds no foreign type parameter");
         if matches!(access, Access::ValueReadOnly) {
             lowering = lowering.reading_through(
                 class,
@@ -392,6 +400,7 @@ impl Fixture {
                 &[&self.fields[0]],
                 Vec::new(),
                 true,
+                None,
             );
             if no_declared_receiver {
                 lowering.instance_storage.as_mut().unwrap().receiver = None;
@@ -402,6 +411,7 @@ impl Fixture {
                 declaring: &self.declaring,
                 receiver: Some(self.receiver_ty),
                 access,
+                enclosing: None,
                 properties: Vec::new(),
                 fields: self
                     .fields
@@ -491,7 +501,7 @@ fn a_null_proven_type_parameter_field_is_a_value_of_its_non_null_bound() {
     let proven = fixture.field_ty.definitely_non_null();
     assert_ne!(proven, fixture.field_ty);
     let IrExpr::TypeOp {
-        op: IrTypeOp::ImplicitCoercion,
+        op: IrTypeOp::Cast,
         arg,
         type_operand,
         ..
@@ -916,7 +926,7 @@ fn value_member_closure_captures_the_following_parameter_without_receiver_facts(
     };
     assert_eq!(captures.len(), 1);
     assert!(matches!(ir.expr(captures[0]), IrExpr::GetValue(1)));
-    let info = &ir.fn_params[impl_fn];
+    let info = &ir.facts(*impl_fn).params.as_ref().unwrap();
     assert_eq!(info.captured_receivers, []);
     let [identity] = info.identities.as_slice() else {
         panic!("one captured value")
@@ -965,7 +975,7 @@ fn value_member_closure_captures_its_explicit_instance_with_the_full_declared_ty
     };
     assert_eq!(captures.len(), 1);
     assert!(matches!(ir.expr(captures[0]), IrExpr::GetValue(0)));
-    let info = &ir.fn_params[impl_fn];
+    let info = &ir.facts(*impl_fn).params.as_ref().unwrap();
     assert_eq!(
         info.captured_receivers,
         [crate::ir::IrCapturedReceiver::Enclosing {
@@ -1008,4 +1018,17 @@ fn value_member_closure_captures_its_explicit_instance_with_the_full_declared_ty
             .count(),
         0
     );
+}
+
+#[test]
+fn an_empty_receiver_slot_binds_no_receiver() {
+    use crate::metadata::klib_ir::tree::KlibIrArguments;
+    let access = |arguments| KlibIrMemberAccess {
+        symbol: local_symbol(KlibIrSymbolKind::Property, 1),
+        arguments: KlibIrArguments::Flat(arguments),
+        type_arguments: Vec::new(),
+        origin: Some("PROPERTY_REFERENCE_FOR_DELEGATE".to_owned()),
+    };
+    assert_eq!(bound_receiver_count(&access(vec![None])), 0);
+    assert_eq!(bound_receiver_count(&access(Vec::new())), 0);
 }

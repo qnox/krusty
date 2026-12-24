@@ -33,15 +33,9 @@ pub(super) fn emit_sam_wrapper_class(
         .suspend_arity
         .map(|arity| suspend_function_signatures(&field_descriptor, arity))
         .unzip();
-    let mut cw = new_writer(&class, OBJECT, opts);
+    let mut cw = new_registered_writer(env, &class, OBJECT, opts);
     cw.set_access(0x1030 | u16::from(wrapper.public_inline)); // PUBLIC? | FINAL | SUPER | SYNTHETIC
-    if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
-        match method {
-            Some((name, descriptor)) => cw.set_enclosing_method(&owner, &name, &descriptor),
-            None => cw.set_enclosing_class(&owner),
-        }
-    }
-    env.inner_classes.register(&mut cw);
+    super::enclosure::enclose_class(env, c, &mut cw);
     cw.add_interface(&interface);
     if wrapper.function_adapter {
         cw.add_interface(FUNCTION_ADAPTER);
@@ -53,6 +47,9 @@ pub(super) fn emit_sam_wrapper_class(
     let constructor = format!("({field_descriptor})V");
     cw.seed_utf8("<init>");
     cw.seed_utf8(&constructor);
+    if let Some(signature) = &constructor_signature {
+        cw.seed_utf8(signature);
+    }
     let mut code = CodeBuilder::new(2);
     code.aload(1);
     code.push_string("function", &mut cw);
@@ -76,7 +73,7 @@ pub(super) fn emit_sam_wrapper_class(
         &[(field.name.as_str(), field_descriptor.as_str())],
     );
     if wrapper.public_inline {
-        finish_code_sig::<0x0001>(
+        env.run.finish_code_sig::<0x0001>(
             &mut cw,
             "<init>",
             &constructor,
@@ -85,7 +82,7 @@ pub(super) fn emit_sam_wrapper_class(
             constructor_signature.as_deref(),
         );
     } else {
-        finish_code_sig::<0x0000>(
+        env.run.finish_code_sig::<0x0000>(
             &mut cw,
             "<init>",
             &constructor,
@@ -118,7 +115,10 @@ pub(super) fn emit_sam_wrapper_class(
     );
 
     if wrapper.function_adapter {
-        emit_function_adapter(&mut cw, &class, &interface, function);
+        emit_function_adapter(&mut cw, &class, &interface, true, |_, code| {
+            code.aload(0);
+            code.getfield(function, 1);
+        });
     }
 
     bridge_emission::emit_bridges(ir, c, &mut cw, env);
@@ -136,23 +136,35 @@ pub(super) fn emit_sam_wrapper_class(
 }
 
 /// `FunctionAdapter` members a Kotlin fun-interface wrapper adds after its own method.
-fn emit_function_adapter(cw: &mut ClassWriter, class: &str, interface: &str, function: u16) {
+///
+/// `delegate` leaves the wrapped function value on the stack. A wrapper class annotates
+/// `getFunctionDelegate` as not null and `equals`' parameter as nullable; the class of a fused
+/// callable reference carries neither annotation.
+pub(super) fn emit_function_adapter(
+    cw: &mut ClassWriter,
+    class: &str,
+    interface: &str,
+    annotated: bool,
+    delegate: impl FnOnce(&mut ClassWriter, &mut CodeBuilder),
+) {
     let this = [("this".to_string(), format!("L{class};"), 0u16)];
     // `getFunctionDelegate()`: the wrapped value.
     for constant in [
         "getFunctionDelegate",
         GET_FUNCTION_DELEGATE,
         "()Lkotlin/Function<*>;",
-        "Lorg/jetbrains/annotations/NotNull;",
     ] {
         cw.seed_utf8(constant);
     }
+    if annotated {
+        cw.seed_utf8("Lorg/jetbrains/annotations/NotNull;");
+    }
     let mut code = CodeBuilder::new(1);
-    code.aload(0);
-    code.getfield(function, 1);
+    delegate(cw, &mut code);
     let kotlin_function = cw.class_ref("kotlin/Function");
     code.checkcast(kotlin_function);
     code.areturn();
+    code.link();
     cw.reserve_method_lvt(&this);
     cw.add_method_sig(
         0x0011,
@@ -162,14 +174,16 @@ fn emit_function_adapter(cw: &mut ClassWriter, class: &str, interface: &str, fun
         Some("()Lkotlin/Function<*>;"),
     );
     cw.set_method_debug("getFunctionDelegate", GET_FUNCTION_DELEGATE, None, &this);
-    cw.set_method_nullability(
-        "getFunctionDelegate",
-        GET_FUNCTION_DELEGATE,
-        Some("Lorg/jetbrains/annotations/NotNull;"),
-        &[],
-    );
+    if annotated {
+        cw.set_method_nullability(
+            "getFunctionDelegate",
+            GET_FUNCTION_DELEGATE,
+            Some("Lorg/jetbrains/annotations/NotNull;"),
+            &[],
+        );
+    }
 
-    emit_equals(cw, class, interface);
+    emit_equals(cw, class, interface, annotated);
 
     // `hashCode()`: the wrapped value's.
     cw.seed_utf8("hashCode");
@@ -211,13 +225,12 @@ fn suspend_function_signatures(function_descriptor: &str, arity: u8) -> (String,
 }
 
 /// `equals(Object)`: another wrapper of the same interface whose wrapped value equals this one's.
-fn emit_equals(cw: &mut ClassWriter, class: &str, interface: &str) {
-    for constant in [
-        "equals",
-        "(Ljava/lang/Object;)Z",
-        "Lorg/jetbrains/annotations/Nullable;",
-    ] {
+fn emit_equals(cw: &mut ClassWriter, class: &str, interface: &str, annotated: bool) {
+    for constant in ["equals", "(Ljava/lang/Object;)Z"] {
         cw.seed_utf8(constant);
+    }
+    if annotated {
+        cw.seed_utf8("Lorg/jetbrains/annotations/Nullable;");
     }
     let mut code = CodeBuilder::new(2);
     let not_adapter = code.new_label();
@@ -264,10 +277,12 @@ fn emit_equals(cw: &mut ClassWriter, class: &str, interface: &str) {
     cw.reserve_method_lvt(&locals);
     cw.add_method(0x0011, "equals", "(Ljava/lang/Object;)Z", &code);
     cw.set_method_debug("equals", "(Ljava/lang/Object;)Z", None, &locals);
-    cw.set_method_nullability(
-        "equals",
-        "(Ljava/lang/Object;)Z",
-        None,
-        &[Some("Lorg/jetbrains/annotations/Nullable;")],
-    );
+    if annotated {
+        cw.set_method_nullability(
+            "equals",
+            "(Ljava/lang/Object;)Z",
+            None,
+            &[Some("Lorg/jetbrains/annotations/Nullable;")],
+        );
+    }
 }

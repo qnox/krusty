@@ -26,6 +26,9 @@ const DEFINED: &str = "DEFINED";
 const CATCH_PARAMETER: &str = "CATCH_PARAMETER";
 /// The variable of a source `for` loop, which kotlinc declares from its iterator's `next()`.
 const FOR_LOOP_VARIABLE: &str = "FOR_LOOP_VARIABLE";
+/// A component a lambda's source destructuring parameter names (`{ (key, value) -> … }`), which
+/// kotlinc declares from the destructured parameter's `componentN()`.
+const DESTRUCTURED_PARAMETER_VARIABLE: &str = "IR_DESTRUCTURED_PARAMETER_VARIABLE";
 
 /// One declared local variable.
 #[derive(Clone, Copy, Debug)]
@@ -33,6 +36,9 @@ pub(super) struct LocalValue {
     pub(super) index: u32,
     pub(super) ty: Ty,
     pub(super) mutable: bool,
+    /// A closure or local declaration nested in the body captures this `var`, so it lives in a
+    /// shared cell whose element the body and its captures read and write.
+    pub(super) shared: bool,
 }
 
 impl LocalValue {
@@ -63,14 +69,18 @@ impl LocalValues {
     }
 
     /// The slot and binding facts of the serialized `variable`, of semantic type `ty`, before it is
-    /// declared. Only a source `val` or `var`, a `for` loop's variable among them, is modelled; a
-    /// compiler temporary, a `const` and a `lateinit` variable decline by form.
+    /// declared. Only a source `val` or `var`, a `for` loop's variable and a lambda's destructured
+    /// component among them, is modelled; a compiler temporary, a `const` and a `lateinit`
+    /// variable decline by form.
     pub(super) fn slot(
         &self,
         variable: &KlibIrVariable,
         ty: Ty,
     ) -> Result<LocalValue, KlibBodyDeclineReason> {
-        if variable.base.origin != DEFINED && variable.base.origin != FOR_LOOP_VARIABLE {
+        if !matches!(
+            variable.base.origin.as_str(),
+            DEFINED | FOR_LOOP_VARIABLE | DESTRUCTURED_PARAMETER_VARIABLE
+        ) {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "a compiler-introduced variable",
             ));
@@ -96,6 +106,7 @@ impl LocalValues {
             index: self.next,
             ty,
             mutable: flags & IS_VAR != 0,
+            shared: false,
         })
     }
 
@@ -134,6 +145,7 @@ impl LocalValues {
             index: self.next,
             ty,
             mutable: false,
+            shared: false,
         })
     }
 
@@ -165,6 +177,7 @@ impl LocalValues {
             index: self.next,
             ty,
             mutable,
+            shared: false,
         };
         self.declare(symbol, value)?;
         Ok(value)

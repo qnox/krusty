@@ -97,22 +97,122 @@ pub struct IrLocalClassNameProvenance {
     pub parents: Box<[EnclosingDeclaration]>,
 }
 
+/// Appends `.parent` segments and the class's own `.name` (or `.<no name provided>`)
+/// to `path`.
+pub fn push_declaration_tail(
+    path: &mut String,
+    provenance: &IrLocalClassNameProvenance,
+    parents: &[EnclosingDeclaration],
+) {
+    for parent in parents {
+        path.push('.');
+        push_declaration_name(path, parent);
+    }
+    path.push('.');
+    match provenance.ordinal {
+        Some(_) => path.push_str("<no name provided>"),
+        None => path.push_str(
+            provenance
+                .segments
+                .last()
+                .expect("a named local class carries its source name"),
+        ),
+    }
+}
+
+/// Resolves the dotted lexical-owner prefix of a local classifier, delegating same-file class
+/// owners to `class_owner` so callers share the external-owner and package prefix rules while
+/// keeping their own per-owner name representation.
+pub fn local_class_owner_prefix(
+    provenance: &IrLocalClassNameProvenance,
+    class_owner: impl FnOnce(ClassId) -> Option<String>,
+) -> Option<String> {
+    match provenance.lexical_owner {
+        Some(IrLocalClassOwner::Class(owner)) => class_owner(owner),
+        Some(IrLocalClassOwner::External(owner)) => Some(member_type_names(owner).0),
+        None => {
+            let package = provenance.source.package();
+            Some(if package == TypeName::ROOT {
+                String::new()
+            } else {
+                member_type_names(package).0
+            })
+        }
+    }
+}
+
+/// The name kotlinc's IR gives an enclosing declaration: the JVM method a role lowers into
+/// (`<init>`, `<clinit>`, `<get-x>`), `<anonymous>` for a source lambda, or the source name.
+pub fn push_declaration_name(path: &mut String, declaration: &EnclosingDeclaration) {
+    match declaration {
+        EnclosingDeclaration::Function(name) | EnclosingDeclaration::EnumEntry(name) => {
+            path.push_str(name)
+        }
+        EnclosingDeclaration::Getter(property) => {
+            path.push_str("<get-");
+            path.push_str(property);
+            path.push('>');
+        }
+        EnclosingDeclaration::Setter(property) => {
+            path.push_str("<set-");
+            path.push_str(property);
+            path.push('>');
+        }
+        EnclosingDeclaration::Lambda => path.push_str("<anonymous>"),
+        EnclosingDeclaration::InstanceInitializer => path.push_str("<init>"),
+        EnclosingDeclaration::StaticInitializer => path.push_str("<clinit>"),
+    }
+}
+
+/// Returns `(qualified, simple)` dotted names for a member classifier or package path (`name`),
+/// preserving `$` or `.` inside nested segments.
+pub fn member_type_names(name: TypeName) -> (String, String) {
+    let mut nested = Vec::new();
+    let mut outer = name;
+    while let Some(owner) = outer.nested_owner() {
+        nested.push(
+            outer
+                .nested_segment_within(owner)
+                .unwrap_or_else(|| outer.nested_segment_ref()),
+        );
+        outer = owner;
+    }
+    let simple = nested
+        .first()
+        .copied()
+        .unwrap_or_else(|| outer.segment_ref())
+        .to_string();
+    // Boundary conversion: the package path is spelled with `/` in the name tree.
+    let mut qualified = outer.render().replace('/', ".");
+    for segment in nested.iter().rev() {
+        qualified.push('.');
+        qualified.push_str(segment);
+    }
+    (qualified, simple)
+}
+
 /// The identities a backend-boundary rewrite replaces throughout common IR: semantic classifier
 /// identities become target physical ones, and a type-parameter occurrence takes the carrier bound
 /// its target selected from the declaration. Both maps are exact and declaration-produced.
-pub(super) struct IdentityRemap<'a> {
+pub(crate) struct IdentityRemap<'a> {
     classifiers: &'a HashMap<TypeName, TypeName>,
+    actualizing_expects: bool,
     /// Semantic type-parameter identity -> the bound its occurrences carry.
     carriers: &'a HashMap<String, Ty>,
 }
 
 impl<'a> IdentityRemap<'a> {
-    pub(super) fn classifiers(classifiers: &'a HashMap<TypeName, TypeName>) -> Self {
+    pub(crate) fn classifiers(classifiers: &'a HashMap<TypeName, TypeName>) -> Self {
         static NO_CARRIERS: std::sync::OnceLock<HashMap<String, Ty>> = std::sync::OnceLock::new();
         Self {
             classifiers,
+            actualizing_expects: false,
             carriers: NO_CARRIERS.get_or_init(HashMap::default),
         }
+    }
+
+    pub(crate) fn classifier(&self, classifier: TypeName) -> TypeName {
+        remapped_name(classifier, self)
     }
 
     fn carriers(carriers: &'a HashMap<String, Ty>) -> Self {
@@ -120,11 +220,12 @@ impl<'a> IdentityRemap<'a> {
             std::sync::OnceLock::new();
         Self {
             classifiers: NO_CLASSIFIERS.get_or_init(HashMap::default),
+            actualizing_expects: false,
             carriers,
         }
     }
 
-    fn is_identity(&self) -> bool {
+    pub(crate) fn is_identity(&self) -> bool {
         self.classifiers.is_empty() && self.carriers.is_empty()
     }
 }
@@ -162,7 +263,7 @@ fn captured_receiver(receiver: &mut super::IrCapturedReceiver, names: &IdentityR
     }
 }
 
-fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
+pub(crate) fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
     match value.kind() {
         TyKind::Obj(classifier, arguments) => Ty::obj_args_name(
             remapped_name(classifier, names),
@@ -171,16 +272,13 @@ fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
                 .map(|argument| ty(*argument, names))
                 .collect::<Vec<_>>(),
         ),
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| ty(*parameter, names))
                 .collect(),
             ty(signature.ret, names),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         TyKind::Nullable(inner) => Ty::nullable(ty(inner, names)),
         TyKind::PlatformNullable(inner) => Ty::platform_nullable(ty(inner, names)),
@@ -198,12 +296,16 @@ fn ty(value: Ty, names: &IdentityRemap<'_>) -> Ty {
             None => Ty::ty_param(parameter.as_str(), ty(bound, names)),
         },
         TyKind::DefinitelyNotNull(inner) => Ty::from(TyKind::DefinitelyNotNull(ty(inner, names))),
-        TyKind::Intersection(parts) => Ty::intersection(
+        TyKind::Intersection(parts) => Ty::intersection_approximated_to(
             &parts
                 .iter()
                 .map(|part| ty(*part, names))
                 .collect::<Vec<_>>(),
+            parts
+                .approximation()
+                .map(|approximation| ty(approximation, names)),
         ),
+        TyKind::Captured(..) => value,
         TyKind::Unit
         | TyKind::Null
         | TyKind::Nothing
@@ -342,11 +444,22 @@ fn property_reference_target(
             name(owner, names);
             resolved_ty(property_type, names);
         }
+        crate::fir::FirPropertyReferenceTarget::Emitted {
+            reflection_owner,
+            property_type,
+            ..
+        } => {
+            if let Some(owner) = reflection_owner {
+                resolved_ty(owner, names);
+            }
+            resolved_ty(property_type, names);
+        }
         crate::fir::FirPropertyReferenceTarget::External {
             reflection_owner,
             getter,
             setter,
             property_type,
+            setter_substitutions,
             ..
         } => {
             if let Some(owner) = reflection_owner {
@@ -357,6 +470,13 @@ fn property_reference_target(
                 property_target(setter, names);
             }
             resolved_ty(property_type, names);
+            for substitution in setter_substitutions.iter_mut() {
+                resolved_ty(&mut substitution.value, names);
+                resolved_ty(&mut substitution.reified_runtime, names);
+                for bound in substitution.additional_bounds.iter_mut() {
+                    resolved_ty(bound, names);
+                }
+            }
         }
     }
 }
@@ -448,23 +568,14 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
             *result = ty(*result, names);
             return;
         }
-        IrCheckedOperation::RangeContains {
-            counter,
-            unsigned_compare,
-            ..
-        } => {
-            *counter = ty(*counter, names);
-            if let Some(compare) = unsigned_compare {
-                runtime_function(compare, names);
-            }
-            return;
-        }
         IrCheckedOperation::RangeLoop {
+            variable_ty,
             counter,
             source,
             unsigned_compare,
             ..
         } => {
+            *variable_ty = ty(*variable_ty, names);
             *counter = ty(*counter, names);
             progression_source(source, names);
             if let Some(compare) = unsigned_compare {
@@ -475,8 +586,7 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
         IrCheckedOperation::AtomicField { .. }
         | IrCheckedOperation::FieldDesignation { .. }
         | IrCheckedOperation::AtomicFieldThrough { .. }
-        | IrCheckedOperation::AtomicArrayElement { .. }
-        | IrCheckedOperation::ComparableRangeContains { .. } => return,
+        | IrCheckedOperation::AtomicArrayElement { .. } => return,
         IrCheckedOperation::PropertyReference {
             target,
             substitutions,
@@ -494,6 +604,17 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
         | IrCheckedOperation::BackingFieldWrite { .. } => return,
     };
     checked_substitutions(substitutions, names);
+}
+
+fn intrinsic_suspension_point(
+    point: &mut super::IrIntrinsicSuspensionPoint,
+    names: &IdentityRemap<'_>,
+) {
+    point.result = ty(point.result, names);
+    if let Some(kept) = point.kept_call.as_deref_mut() {
+        kept.ret = ty(kept.ret, names);
+        checked_substitutions(&mut kept.substitutions, names);
+    }
 }
 
 fn checked_substitutions(substitutions: &mut [IrCheckedSubstitution], names: &IdentityRemap<'_>) {
@@ -544,7 +665,7 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
                 | super::IrIntrinsic::StringLength
                 | super::IrIntrinsic::EnumOrdinal
                 | super::IrIntrinsic::EnumName
-                | super::IrIntrinsic::NullableAnyToString
+                | super::IrIntrinsic::NullableAnyToString { .. }
                 | super::IrIntrinsic::CoroutineContext => {}
             }
         }
@@ -558,7 +679,7 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
             tys(params, names);
             *ret = ty(*ret, names);
         }
-        Callee::Module { params, ret, .. } => {
+        Callee::Module { params, ret, .. } | Callee::DependencySupportEntry { params, ret, .. } => {
             tys(params, names);
             *ret = ty(*ret, names);
         }
@@ -624,7 +745,10 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
             tys(params, names);
             *ret = ty(*ret, names);
         }
-        Callee::Local(_) | Callee::LocalDefault(_) | Callee::LocalWithDefaults { .. } => {}
+        Callee::Local { type_arguments, .. } | Callee::LocalWithDefaults { type_arguments, .. } => {
+            tys(type_arguments, names);
+        }
+        Callee::LocalDefault(_) => {}
     }
 }
 
@@ -635,6 +759,8 @@ fn sam_target(sam: &mut crate::ir::IrSamTarget, names: &IdentityRemap<'_>) {
     sam.result = ty(sam.result, names);
     tys(&mut sam.declared_parameters, names);
     sam.declared_result = ty(sam.declared_result, names);
+    tys(&mut sam.interface_parameters, names);
+    sam.interface_result = ty(sam.interface_result, names);
     tys(&mut sam.overridden_results, names);
     for frame in sam
         .dispatch_methods
@@ -679,6 +805,7 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
             }
             reference.function_type = ty(reference.function_type, names);
             tys(&mut reference.declaration_parameters, names);
+            tys(&mut reference.adapter_input_types, names);
             reference.declaration_result = ty(reference.declaration_result, names);
             if let Some(adaptation) = &mut reference.adaptation {
                 reference_adaptation(adaptation, names);
@@ -699,6 +826,19 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
         | IrExpr::EnumEntriesList { classifier, .. }
         | IrExpr::NoSuchEnumConstant { classifier, .. }
         | IrExpr::EnumSwitchKey { classifier, .. } => name(classifier, names),
+        IrExpr::RunClassActivation(steps) => {
+            use super::IrClassActivationStep;
+            for step in steps.iter_mut() {
+                let classifier = match step {
+                    IrClassActivationStep::OwnStatics(classifier)
+                    | IrClassActivationStep::OwnStaticsAfterCompanion(classifier)
+                    | IrClassActivationStep::Companion(classifier)
+                    | IrClassActivationStep::Dependency(classifier)
+                    | IrClassActivationStep::CheckFailure(classifier) => classifier,
+                };
+                name(classifier, names);
+            }
+        }
         IrExpr::EnumAllocation {
             classifier,
             instance,
@@ -800,6 +940,7 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
             *ret = ty(*ret, names);
         }
         IrExpr::Lambda { sam: Some(sam), .. } => sam_target(sam, names),
+        IrExpr::MethodCall { type_arguments, .. } => tys(type_arguments, names),
         IrExpr::Try {
             catches, result, ..
         } => {
@@ -832,9 +973,9 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
         | IrExpr::SetField { .. }
         | IrExpr::GetStatic(_)
         | IrExpr::SetStatic { .. }
-        | IrExpr::MethodCall { .. }
         | IrExpr::StaticInstance { .. }
         | IrExpr::UnitInstance
+        | IrExpr::NoResult
         | IrExpr::CurrentContinuation
         | IrExpr::InlineFrameMarker
         | IrExpr::NotNullAssert { .. }
@@ -865,7 +1006,17 @@ fn remap_expression_class_ids(expression: &mut IrExpr, classes: &HashMap<ClassId
 
 fn annotation_value(value: &mut super::AnnoValue, names: &IdentityRemap<'_>) {
     match value {
-        super::AnnoValue::Enum(classifier, _) => name(classifier, names),
+        super::AnnoValue::Enum {
+            classifier,
+            metadata_classifier,
+            ..
+        } => {
+            let original = *classifier;
+            name(classifier, names);
+            if names.actualizing_expects && *classifier != original {
+                metadata_classifier.get_or_insert(original);
+            }
+        }
         super::AnnoValue::Class(classifier) => *classifier = ty(*classifier, names),
         super::AnnoValue::Annotation(annotation) => annotation_application(annotation, names),
         super::AnnoValue::Array(values) => values
@@ -1145,43 +1296,7 @@ fn remap_class(class: &mut super::IrClass, names: &IdentityRemap<'_>) {
         }
     }
     if let Some(reference) = &mut class.func_ref {
-        reference
-            .owner_class
-            .iter_mut()
-            .for_each(|value| name(value, names));
-        reference
-            .call_owner
-            .iter_mut()
-            .for_each(|value| name(value, names));
-        reference.reflection_target_ret_ty = reference
-            .reflection_target_ret_ty
-            .map(|value| ty(value, names));
-        if let Some(parameters) = &mut reference.reflection_target_param_tys {
-            tys(parameters, names);
-        }
-        tys(&mut reference.param_tys, names);
-        reference.ret_ty = ty(reference.ret_ty, names);
-        tys(&mut reference.target_param_tys, names);
-        reference.target_ret_ty = ty(reference.target_ret_ty, names);
-        reference.function_type = ty(reference.function_type, names);
-        reference
-            .unbox_params
-            .iter_mut()
-            .flatten()
-            .for_each(|value| name(value, names));
-        reference
-            .box_ret
-            .iter_mut()
-            .for_each(|value| name(value, names));
-        reference
-            .staticbound_recv_unbox
-            .iter_mut()
-            .for_each(|value| name(value, names));
-        reference
-            .bound_context_unbox
-            .iter_mut()
-            .flatten()
-            .for_each(|value| name(&mut value.value_class, names));
+        func_ref(reference, names);
     }
     for bridge in &mut class.bridges {
         bridge
@@ -1205,6 +1320,9 @@ fn remap_class(class: &mut super::IrClass, names: &IdentityRemap<'_>) {
         .for_each(|value| name(value, names));
     for constructor in &mut class.secondary_ctors {
         annotations(&mut constructor.annotations, names);
+        for parameter in &mut constructor.parameter_annotations {
+            annotations(parameter, names);
+        }
         tys(&mut constructor.prefix_params, names);
         tys(&mut constructor.params, names);
         for (_, parameter) in &mut constructor.named_params {
@@ -1248,10 +1366,58 @@ fn remap_class(class: &mut super::IrClass, names: &IdentityRemap<'_>) {
             .box_ret
             .iter_mut()
             .for_each(|value| name(value, names));
+        if let Some(delegate) = &mut lambda.function_delegate {
+            func_ref(&mut delegate.reference, names);
+            delegate
+                .bound_field_boxes
+                .iter_mut()
+                .flatten()
+                .for_each(|boxed| name(&mut boxed.value_class, names));
+        }
     }
     if let Some(wrapper) = &mut class.sam_wrapper {
         name(&mut wrapper.interface, names);
     }
+}
+
+fn func_ref(reference: &mut super::FuncRef, names: &IdentityRemap<'_>) {
+    reference
+        .owner_class
+        .iter_mut()
+        .for_each(|value| name(value, names));
+    reference
+        .call_owner
+        .iter_mut()
+        .for_each(|value| name(value, names));
+    reference.reflection_target_ret_ty = reference
+        .reflection_target_ret_ty
+        .map(|value| ty(value, names));
+    if let Some(parameters) = &mut reference.reflection_target_param_tys {
+        tys(parameters, names);
+    }
+    tys(&mut reference.param_tys, names);
+    reference.ret_ty = ty(reference.ret_ty, names);
+    tys(&mut reference.target_param_tys, names);
+    reference.target_ret_ty = ty(reference.target_ret_ty, names);
+    reference.function_type = ty(reference.function_type, names);
+    reference
+        .unbox_params
+        .iter_mut()
+        .flatten()
+        .for_each(|value| name(value, names));
+    reference
+        .box_ret
+        .iter_mut()
+        .for_each(|value| name(value, names));
+    reference
+        .staticbound_recv_unbox
+        .iter_mut()
+        .for_each(|value| name(value, names));
+    reference
+        .bound_context_unbox
+        .iter_mut()
+        .flatten()
+        .for_each(|value| name(&mut value.value_class, names));
 }
 
 /// The exact classifier remap, applied to a class's declaration record.
@@ -1292,6 +1458,12 @@ impl super::IrFile {
     /// The map is exact and declaration-produced; this operation performs no spelling lookup.
     pub fn remap_classifier_identities(&mut self, names: &HashMap<TypeName, TypeName>) {
         self.remap_identities(&IdentityRemap::classifiers(names));
+    }
+
+    pub(super) fn actualize_classifier_identities(&mut self, names: &HashMap<TypeName, TypeName>) {
+        let mut remap = IdentityRemap::classifiers(names);
+        remap.actualizing_expects = true;
+        self.remap_identities(&remap);
     }
 
     /// Give every occurrence of each type parameter in `carriers` the bound a target selected for
@@ -1347,7 +1519,11 @@ impl super::IrFile {
         for record in self.class_declarations.values_mut().flatten() {
             record.rename_classifiers(&RecordRenaming(names));
         }
-        for parameters in self.fn_params.values_mut() {
+        for parameters in self
+            .function_facts
+            .iter_mut()
+            .filter_map(|facts| facts.params.as_mut())
+        {
             for receiver in &mut parameters.captured_receivers {
                 captured_receiver(receiver, names);
             }
@@ -1394,6 +1570,20 @@ impl super::IrFile {
                 name(&mut annotation.identity, names);
             }
         }
+        // A constructor entry and every calling file read the same declaration carriers.
+        for constructor in self.module_constructions.records.values_mut() {
+            name(&mut constructor.owner, names);
+            constructor
+                .outer
+                .iter_mut()
+                .for_each(|owner| name(owner, names));
+            tys(&mut constructor.parameters, names);
+            for parameter in &mut constructor.owner_type_parameters {
+                for (bound, _) in &mut parameter.bounds {
+                    *bound = ty(*bound, names);
+                }
+            }
+        }
         for property in self.referenced_module_properties.values_mut() {
             name(&mut property.source.package, names);
             property.ty = ty(property.ty, names);
@@ -1424,6 +1614,11 @@ impl super::IrFile {
                 classifier.applied = ty(classifier.applied, names);
             }
         }
+        for chain in self.superclass_chains.values_mut() {
+            for superclass in chain {
+                name(superclass, names);
+            }
+        }
         for overrides in self.property_overrides.values_mut() {
             overrides
                 .iter_mut()
@@ -1451,6 +1646,9 @@ impl super::IrFile {
         }
         for constructor in self.checked_constructor_bodies.values_mut() {
             annotations(&mut constructor.annotations, names);
+            for parameter in &mut constructor.parameter_annotations {
+                annotations(parameter, names);
+            }
             for (_, parameter) in &mut constructor.parameters {
                 *parameter = ty(*parameter, names);
             }
@@ -1486,6 +1684,14 @@ impl super::IrFile {
             function.receiver = function.receiver.map(|value| ty(value, names));
             package_type_parameters(&mut function.type_params, names);
             declared_spellings(&mut function.spellings, names);
+            if let Some(external) = &mut function.external {
+                for annotation in &mut external.annotations {
+                    name(&mut annotation.identity, names);
+                }
+                for annotation in &mut external.file_annotations {
+                    name(annotation, names);
+                }
+            }
         }
         for property in &mut self.package_properties {
             property.ty = ty(property.ty, names);
@@ -1588,7 +1794,7 @@ impl super::IrFile {
             }
         }
         for point in self.intrinsic_suspension_points.values_mut() {
-            point.result = ty(point.result, names);
+            intrinsic_suspension_point(point, names);
         }
         for (classifier, _) in self.jvm_suspend_impl_bodies.values_mut() {
             name(classifier, names);
@@ -1698,8 +1904,9 @@ impl super::IrFile {
         self.lambda_class_names
             .values_mut()
             .for_each(|value| name(value, names));
-        self.fn_declared_spellings
-            .values_mut()
+        self.function_facts
+            .iter_mut()
+            .filter_map(|facts| facts.declared_spellings.as_mut())
             .for_each(|value| declared_spellings(value, names));
         self.class_declared_spellings
             .values_mut()
@@ -1711,6 +1918,7 @@ impl super::IrFile {
 
         remap_keyed(&mut self.referenced_module_classifiers, names);
         remap_keyed(&mut self.classifier_hierarchies, names);
+        remap_keyed(&mut self.superclass_chains, names);
         remap_keyed(&mut self.property_overrides, names);
         remap_keyed(&mut self.function_overrides, names);
         remap_keyed(&mut self.inherited_defaults, names);
@@ -1813,7 +2021,7 @@ fn remap_expression_facts(ir: &mut super::IrFile, expression: ExprId, names: &Id
         operation.carrier = ty(operation.carrier, names);
     }
     if let Some(point) = ir.intrinsic_suspension_points.get_mut(&expression) {
-        point.result = ty(point.result, names);
+        intrinsic_suspension_point(point, names);
     }
     if let Some(splice) = ir.inline_property_access.splices.get_mut(&expression) {
         for substitution in &mut splice.substitutions {
@@ -1956,6 +2164,9 @@ fn physical_name(
 }
 
 fn property_override(edge: &mut super::IrPropertyOverride, names: &IdentityRemap<'_>) {
+    if let super::IrPropertyImplementation::Lexical { owner, .. } = &mut edge.implementation {
+        name(owner, names);
+    }
     name(&mut edge.implementation_owner, names);
     name(&mut edge.overridden_owner, names);
     edge.declared_type = ty(edge.declared_type, names);
@@ -2101,7 +2312,9 @@ mod tests {
                 result_type: resolved(source_ty),
                 suspend_conversion: false,
             })),
+            adapter_input_types: Box::default(),
             reflection_owner: Some(source),
+            reflective_classifiers: None,
         }));
         remap_expression(&mut callable, &IdentityRemap::classifiers(&names));
         let IrExpr::CallableReference(callable) = callable else {
@@ -2128,11 +2341,14 @@ mod tests {
                 result: source_ty,
                 declared_parameters: vec![source_ty],
                 declared_result: source_ty,
+                interface_parameters: vec![source_ty],
+                interface_result: source_ty,
                 context_count: 0,
                 has_receiver: false,
                 suspend: false,
                 source_suspend: false,
                 requires_object_dispatch: true,
+                class_realization: false,
                 overridden_results: vec![source_ty],
                 dispatch_methods: vec![crate::ir::IrSamMethodFrame {
                     method: Some(IrSamMethod::External(
@@ -2182,6 +2398,8 @@ mod tests {
         let mut range = IrCheckedOperation::RangeLoop {
             variable: 0,
             variable_name: None,
+            destructuring_container: false,
+            variable_ty: source_ty,
             counter: source_ty,
             source: IrProgressionSource::Step {
                 nested: Box::new(IrProgressionSource::Literal {
@@ -2307,7 +2525,7 @@ mod tests {
             param_checks: Vec::new(),
         });
         let reachable_inline_body = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -2319,7 +2537,7 @@ mod tests {
             inline_body: Some(reachable_inline_body),
         });
         let other_inline_body = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -2356,11 +2574,11 @@ mod tests {
         assert!(matches!(
             ir.expr(reachable_inline_body),
             IrExpr::Call { callee: call_callee, .. }
-                if matches!(&**call_callee, Callee::Local(function) if *function == detached[0].target)));
+                if matches!(&**call_callee, Callee::Local { function, .. } if *function == detached[0].target)));
         assert!(matches!(
             ir.expr(other_inline_body),
             IrExpr::Call { callee: call_callee, .. }
-                if matches!(&**call_callee, Callee::Local(function) if *function == implementation)));
+                if matches!(&**call_callee, Callee::Local { function, .. } if *function == implementation)));
         assert!(ir.inline_only_fns.contains(&implementation));
         assert!(ir.must_inline_lambdas.contains(&implementation));
         assert!(!ir.inline_only_fns.contains(&detached[0].target));
@@ -2391,7 +2609,7 @@ mod tests {
             param_checks: Vec::new(),
         });
         let reachable_inline_body = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -2403,7 +2621,7 @@ mod tests {
             inline_body: Some(reachable_inline_body),
         });
         let other_inline_body = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -2440,11 +2658,11 @@ mod tests {
         assert!(matches!(
             ir.expr(reachable_inline_body),
             IrExpr::Call { callee: call_callee, .. }
-                if matches!(&**call_callee, Callee::Local(function) if *function == detached[0].target)));
+                if matches!(&**call_callee, Callee::Local { function, .. } if *function == detached[0].target)));
         assert!(matches!(
             ir.expr(other_inline_body),
             IrExpr::Call { callee: call_callee, .. }
-                if matches!(&**call_callee, Callee::Local(function) if *function == implementation)));
+                if matches!(&**call_callee, Callee::Local { function, .. } if *function == implementation)));
         assert!(ir.inline_only_fns.contains(&implementation));
         assert!(ir.must_inline_lambdas.contains(&implementation));
         // A splice consumed the source's body, so the copy is that consumed implementation too.
@@ -2538,16 +2756,17 @@ mod tests {
                 label: None,
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );
         let reachable = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
         let other = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -2566,11 +2785,11 @@ mod tests {
         assert!(matches!(
             ir.expr(reachable),
             IrExpr::Call { callee: call_callee, .. }
-                if matches!(&**call_callee, Callee::Local(function) if *function == detached[0].target)));
+                if matches!(&**call_callee, Callee::Local { function, .. } if *function == detached[0].target)));
         assert!(matches!(
             ir.expr(other),
             IrExpr::Call { callee: call_callee, .. }
-                if matches!(&**call_callee, Callee::Local(function) if *function == implementation)));
+                if matches!(&**call_callee, Callee::Local { function, .. } if *function == implementation)));
         assert_eq!(
             ir.functions[detached[0].target as usize].params,
             vec![Ty::obj_name(target)]
@@ -2610,11 +2829,12 @@ mod tests {
                 label: None,
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );
         let reachable = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -2632,7 +2852,7 @@ mod tests {
         assert!(matches!(
             ir.expr(reachable),
             IrExpr::Call { callee: call_callee, .. }
-                if matches!(&**call_callee, Callee::Local(function) if *function == detached[0].target)));
+                if matches!(&**call_callee, Callee::Local { function, .. } if *function == detached[0].target)));
         assert_eq!(
             ir.functions[detached[0].target as usize].params,
             vec![Ty::obj_name(target)]

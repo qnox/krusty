@@ -17,9 +17,10 @@ use krusty::fir::{
     ResolvedPropertyOverrideTarget,
 };
 use krusty::ir::{
-    Callee, ClassId, CtorDelegateTarget, FunId, IrFile, IrLocalPropertyLayout, IrSuperCallKind,
-    IrTypeOp, IrVirtualTarget,
+    Callee, ClassId, CtorDelegateTarget, FunId, IrExpr, IrFile, IrLocalPropertyLayout,
+    IrSuperCallKind, IrTypeOp, IrVirtualTarget,
 };
+use krusty::kotlin_version::{KotlincPlatform, Quirk};
 use krusty::types::{Ty, TyKind, TypeName};
 
 use super::super::super::encode::{
@@ -38,11 +39,12 @@ use super::{carrier, Body, FileContext, Unsupported, STRING};
 /// The heap type of the runtime's `String`, type 1 (see `STRING`).
 pub(super) const STRING_HEAP: HeapType = HeapType::Concrete(1);
 
+mod annotation_members;
 mod override_bridges;
 mod root_any;
 mod unrealized_members;
 
-pub(super) use unrealized_members::holds_unprinted_values;
+pub(super) use unrealized_members::UnprintedValues;
 
 #[cfg(test)]
 mod tests;
@@ -105,7 +107,9 @@ impl Body<'_> {
             return Ok(());
         }
         let name = field.name.clone();
-        let Some(reference @ ValType::Ref { .. }) = carrier(field.ty)? else {
+        let reference @ ValType::Ref { .. } =
+            super::super::classes::field_carrier(self.module, self.ir, class, index)?
+        else {
             return Err("a `lateinit` read without a reference carrier".to_string());
         };
         self.guard_lateinit(reference, &name)
@@ -122,6 +126,36 @@ impl Body<'_> {
         let (class, field) = super::super::classes::enclosing_field(self.ir, inner, outer)
             .ok_or_else(|| "an enclosing instance without authenticated storage".to_string())?;
         self.field_read(receiver, class, field)
+    }
+
+    /// Whether `id` is a declaration's own initializer store of the value its freshly allocated
+    /// field already holds ([`krusty::ir::IrFile::holds_fresh_value`]), which kotlinc omits from
+    /// 2.5 ([`krusty::kotlin_version::Quirk::WasmKeepsDefaultFieldInitializers`]). Allocation fills
+    /// every field with its default, so the store changes nothing but a value a superclass
+    /// constructor wrote through an override first.
+    pub(super) fn is_elided_initializer_store(&mut self, id: u32) -> Result<bool, Unsupported> {
+        if self
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::WasmKeepsDefaultFieldInitializers)
+            || !self.ir.property_initializer_stores.contains(&id)
+        {
+            return Ok(false);
+        }
+        let IrExpr::SetField {
+            class,
+            index,
+            value,
+            ..
+        } = self.ir.expr(id)
+        else {
+            return Ok(false);
+        };
+        let (class, index, value) = (*class, *index, *value);
+        let carrier = super::super::classes::field_carrier(self.module, self.ir, class, index)?;
+        Ok(self
+            .ir
+            .holds_fresh_value(!matches!(carrier, ValType::Ref { .. }), value))
     }
 
     pub(super) fn field_write(
@@ -142,7 +176,7 @@ impl Body<'_> {
             Some(element) => self.shared_field_value(value, element)?,
             None => {
                 let ty = self.ir.classes[class as usize].fields[index as usize].ty;
-                self.value(value, ty)?;
+                self.argument(value, ty)?;
             }
         }
         let field = self.file_classes()?.field(class, index);
@@ -161,6 +195,9 @@ impl Body<'_> {
         selected: Option<&[Ty]>,
     ) -> Result<(), Unsupported> {
         if let Some(constructed) = self.scalar_value_construction(internal, args, selected) {
+            return constructed;
+        }
+        if let Some(constructed) = self.array_storage_construction(internal, args) {
             return constructed;
         }
         let Some(class) = self.classes.and(self.ir.class_id_by_name(internal)) else {
@@ -211,17 +248,7 @@ impl Body<'_> {
         self.allocate(class)?;
         self.code.local_tee(object);
         for (index, (arg, param)) in args.iter().zip(params).enumerate() {
-            let element = self.ir.classes[class as usize]
-                .ctor_args
-                .get(index)
-                .and_then(|argument| argument.field_index)
-                .and_then(|field| {
-                    self.ir
-                        .shared_class_capture_fields
-                        .get(&(class, field))
-                        .copied()
-                });
-            if let Some(element) = element {
+            if let Some(element) = self.ir.constructor_shared_cell_element(class, index) {
                 self.pass_shared_capture(*arg, element)?;
             } else {
                 self.argument(*arg, param)?;
@@ -244,7 +271,7 @@ impl Body<'_> {
         let constructor = *self.ir.module_constructions.selected.get(&site)?;
         let function = self.calls.instance(
             &krusty::backend::instance_links::InstanceEntry::Constructor {
-                module: self.module_name.into(),
+                module: self.program_module_name.into(),
                 declaration: constructor,
             },
         )?;
@@ -306,11 +333,13 @@ impl Body<'_> {
             None => {
                 self.enum_base_fields(class)?;
                 if exception_rooted {
-                    // A runtime exception's message and cause, which its constructor's delegation
-                    // to the runtime class writes.
-                    self.code
-                        .ref_null(HeapType::Concrete(self.runtime.string))
-                        .ref_null(HeapType::Eq);
+                    crate::exception_transport::ExceptionTransport::push_base_fields(
+                        &mut self.code,
+                        self.runtime.string,
+                        None,
+                        None,
+                        None,
+                    );
                 }
             }
         }
@@ -398,7 +427,12 @@ impl Body<'_> {
             return self.direct_method_call(class, function, receiver, args);
         }
         let tables = &self.file_classes()?.tables;
-        if tables.table(class).direct_methods.contains(&function) {
+        // A private interface member reaches no implementor's table: it is the member itself
+        // that runs.
+        if tables.table(class).direct_methods.contains(&function)
+            || (self.ir.classes[class as usize].is_interface
+                && self.ir.method_visibility(function) == krusty::types::Visibility::Private)
+        {
             return self.direct_method_call(class, function, receiver, args);
         }
         let key = function_key(self.ir, class, function);
@@ -690,28 +724,11 @@ impl Body<'_> {
         let Some(number) = self.numbers.number(key) else {
             return Ok(None);
         };
-        let (context, ty) = match self.ir.local_property_layouts.get(&property) {
-            Some(IrLocalPropertyLayout::Member {
-                ty,
-                context_parameters,
-                ..
-            }) => (context_parameters.as_slice(), *ty),
-            // A member extension of an interface is called through its accessor's dispatch.
-            Some(IrLocalPropertyLayout::MemberExtension { .. }) => return Ok(None),
-            Some(_) => return Err("an interface property with an unrecognized layout".to_string()),
-            None => {
-                let reference = self
-                    .ir
-                    .referenced_module_properties
-                    .get(&property)
-                    .ok_or("an interface property of another file with no module record")?;
-                if reference.extension_receiver.is_some() {
-                    return Ok(None);
-                }
-                (reference.context_parameters.as_slice(), reference.ty)
-            }
-        };
-        let (params, result) = operand_accessor_types(context.iter().copied(), ty, setter);
+        let (operands, ty) = self
+            .numbers
+            .property_carriers(key)
+            .ok_or("an interface property with no carriers")?;
+        let (params, result) = operand_accessor_types(operands.iter().copied(), ty, setter);
         self.numbered_member(number, params, result).map(Some)
     }
 
@@ -937,22 +954,38 @@ impl Body<'_> {
                 ..
             } => {
                 let call = match target {
-                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable)) => {
+                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable))
+                    | IrVirtualTarget::DelegatedFunction {
+                        overridden: ResolvedFunctionOverrideTarget::Module(callable),
+                        ..
+                    } => {
                         if let Some(slot) = self.numbers.fixed_slot(*callable) {
                             return self.any_member_call(slot, *callable, receiver, args);
                         }
                         self.interface_function(*callable)?
                     }
-                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::External(target)) => {
+                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::External(target))
+                    | IrVirtualTarget::DelegatedFunction {
+                        overridden: ResolvedFunctionOverrideTarget::External(target),
+                        ..
+                    } => {
                         let params = params.as_ref().map(|(params, _)| &params[..]);
                         self.dependency_interface_function(*target, params)?
                     }
                     IrVirtualTarget::PropertyGetter(ResolvedPropertyOverrideTarget::Module(
                         property,
-                    )) => self.interface_accessor(*property, false)?,
+                    ))
+                    | IrVirtualTarget::DelegatedPropertyGetter {
+                        overridden: ResolvedPropertyOverrideTarget::Module(property),
+                        ..
+                    } => self.interface_accessor(*property, false)?,
                     IrVirtualTarget::PropertySetter(ResolvedPropertyOverrideTarget::Module(
                         property,
-                    )) => self.interface_accessor(*property, true)?,
+                    ))
+                    | IrVirtualTarget::DelegatedPropertySetter {
+                        overridden: ResolvedPropertyOverrideTarget::Module(property),
+                        ..
+                    } => self.interface_accessor(*property, true)?,
                     _ => None,
                 };
                 if let Some(call) = call {
@@ -960,7 +993,11 @@ impl Body<'_> {
                 }
                 if let (
                     None,
-                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable)),
+                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable))
+                    | IrVirtualTarget::DelegatedFunction {
+                        overridden: ResolvedFunctionOverrideTarget::Module(callable),
+                        ..
+                    },
                     Some((params, _)),
                 ) = (self.ir.class_id_by_name(*owner), target, params)
                 {
@@ -973,7 +1010,11 @@ impl Body<'_> {
                     .and(self.ir.class_id_by_name(*owner))
                     .ok_or("a call to a library member")?;
                 match target {
-                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable)) => {
+                    IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(callable))
+                    | IrVirtualTarget::DelegatedFunction {
+                        overridden: ResolvedFunctionOverrideTarget::Module(callable),
+                        ..
+                    } => {
                         let function = *self
                             .ir
                             .checked_callable_functions
@@ -983,7 +1024,11 @@ impl Body<'_> {
                     }
                     IrVirtualTarget::PropertyGetter(ResolvedPropertyOverrideTarget::Module(
                         property,
-                    )) => match self.ir.local_property_layouts.get(property) {
+                    ))
+                    | IrVirtualTarget::DelegatedPropertyGetter {
+                        overridden: ResolvedPropertyOverrideTarget::Module(property),
+                        ..
+                    } => match self.ir.local_property_layouts.get(property) {
                         Some(IrLocalPropertyLayout::MemberExtension { .. }) => self
                             .dispatch_member_extension_property(
                                 class, *property, false, receiver, args,
@@ -999,7 +1044,11 @@ impl Body<'_> {
                     },
                     IrVirtualTarget::PropertySetter(ResolvedPropertyOverrideTarget::Module(
                         property,
-                    )) => match self.ir.local_property_layouts.get(property) {
+                    ))
+                    | IrVirtualTarget::DelegatedPropertySetter {
+                        overridden: ResolvedPropertyOverrideTarget::Module(property),
+                        ..
+                    } => match self.ir.local_property_layouts.get(property) {
                         Some(IrLocalPropertyLayout::MemberExtension { .. }) => self
                             .dispatch_member_extension_property(
                                 class, *property, true, receiver, args,
@@ -1029,6 +1078,7 @@ impl Body<'_> {
                 None => self.laid_out_super_call(*callable, (params, *ret), receiver, args),
             },
             Callee::Super {
+                owner,
                 kind: IrSuperCallKind::Function,
                 declaration: Some(ResolvedFunctionOverrideTarget::External(target)),
                 params,
@@ -1037,10 +1087,133 @@ impl Body<'_> {
             } => match self.ir.dependency_methods.get(target) {
                 // The dependency member is a method of a class this file materializes.
                 Some(&function) => self.direct_member_call(function, receiver, args),
-                None => self.dependency_super_call(*target, params.len(), *ret, receiver, args),
+                None => match self.runtime_base_member(*owner, *target) {
+                    Some(member) => self.runtime_base_super_call(member, receiver, args, *ret),
+                    None => self.dependency_super_call(*target, params.len(), *ret, receiver, args),
+                },
             },
+            Callee::Super {
+                owner,
+                kind: IrSuperCallKind::PropertyGetter(property),
+                ..
+            } => self.super_property(*owner, *property, false, receiver, args),
+            Callee::Super {
+                owner,
+                kind: IrSuperCallKind::PropertySetter(property),
+                ..
+            } => self.super_property(*owner, *property, true, receiver, args),
             Callee::Super { .. } => Err("a `super` call to a library member".to_string()),
             _ => Err("a member call through this calling convention".to_string()),
+        }
+    }
+
+    /// The `kotlin.Any` member a `super` call to `target` reaches through `owner`, when the runtime
+    /// owns the members of the base declaring `target`: `kotlin.Any` itself, or a runtime exception
+    /// class, whose `toString` is `kotlin.Throwable`'s.
+    fn runtime_base_member(
+        &self,
+        owner: TypeName,
+        target: krusty::fir::ExternalCallableId,
+    ) -> Option<RuntimeBaseMember> {
+        // The call runs the declaration it selected, which `owner` may inherit from such a base
+        // through classes that do not override it.
+        let declaration = self.callables.callable(target)?;
+        let implementer = match declaration.declaration_owner {
+            Some(krusty::types::SemanticCallableOwner::Classifier(implementer)) => implementer,
+            _ => owner,
+        };
+        let throwable = if implementer == krusty::types::wk::any() {
+            false
+        } else if super::super::classes::is_runtime_exception(self.classifiers, implementer) {
+            true
+        } else {
+            return None;
+        };
+        let member = krusty::backend::class_tables::any_member_of_declaration(declaration)?;
+        Some(RuntimeBaseMember { member, throwable })
+    }
+
+    /// `super.equals(other)`, `super.hashCode()` or `super.toString()` to a base the runtime owns:
+    /// that base's own body, which the runtime defines.
+    fn runtime_base_super_call(
+        &mut self,
+        RuntimeBaseMember { member, throwable }: RuntimeBaseMember,
+        receiver: u32,
+        args: &[u32],
+        ret: Ty,
+    ) -> Result<(), Unsupported> {
+        let any = Ty::obj_name(krusty::types::wk::any());
+        self.value(receiver, any)?;
+        let (function, result) = match (member, args) {
+            (AnyMember::Equals, [other]) => {
+                self.value(*other, Ty::nullable(any))?;
+                (self.runtime.objects.identity_equals, Ty::Boolean)
+            }
+            (AnyMember::HashCode, []) => (self.runtime.identity.hash_code, Ty::Int),
+            (AnyMember::ToString, []) => (
+                self.runtime.base_to_string(self.module, throwable),
+                Ty::String,
+            ),
+            _ => {
+                return Err("a `super` call to a `kotlin.Any` member with other operands".into());
+            }
+        };
+        self.code.call(function);
+        self.coerce_emitted_value(result, ret)
+    }
+
+    /// `super.p` and `super.p = v`: the qualifier's own realization of the property. Nothing here
+    /// dispatches, since the override that asks is what the slot reaches: a source accessor of the
+    /// qualifier runs directly, and a default one is the field the qualifier contributes.
+    fn super_property(
+        &mut self,
+        owner: TypeName,
+        target: PropertyId,
+        setter: bool,
+        receiver: u32,
+        args: &[u32],
+    ) -> Result<(), Unsupported> {
+        let (class, index) = self.member_property(None, target)?;
+        if self.ir.class_id_by_name(owner) != Some(class) {
+            return Err("a `super` property target owned by another class".to_string());
+        }
+        let property = self.ir.classes[class as usize].properties[index].clone();
+        let missing = || {
+            format!(
+                "a `super` access to `{}` with neither an accessor nor storage",
+                property.name
+            )
+        };
+        match (setter, args) {
+            (false, []) => match (property.getter, property.backing_field) {
+                (Some(getter), _) => self.direct_member_call(getter, receiver, &[]),
+                (None, Some(field)) => {
+                    self.guarded_field_read(receiver, class, field)?;
+                    let raw = property
+                        .storage_ty
+                        .unwrap_or(self.ir.classes[class as usize].fields[field as usize].ty);
+                    let stored = if raw == Ty::Unit {
+                        Ty::nullable(Ty::Unit)
+                    } else {
+                        raw
+                    };
+                    if stored != property.ty {
+                        self.coerce_emitted_value(stored, property.ty)?;
+                    }
+                    Ok(())
+                }
+                (None, None) => Err(missing()),
+            },
+            (true, [value]) => match (property.setter, property.backing_field) {
+                (Some(setter), _) => self.direct_member_call(setter, receiver, &[*value]),
+                (None, Some(field)) => self.field_write(receiver, class, field, *value),
+                (None, None) => Err(missing()),
+            },
+            _ => Err(format!(
+                "a `super` access to `{}` with {} operands",
+                property.name,
+                args.len()
+            )),
         }
     }
 
@@ -1122,6 +1295,20 @@ impl Body<'_> {
         operation: u32,
         receiver: u32,
     ) -> Result<(), Unsupported> {
+        // A generated member's declaration is recorded on the node: it has no checked property.
+        if let IrExpr::PropertyRead {
+            owner,
+            declaration: Some(declaration),
+            ..
+        } = self.ir.expr(operation)
+        {
+            let class = self
+                .ir
+                .class_id_by_name(*owner)
+                .ok_or_else(|| "a generated property read on an undeclared class".to_string())?;
+            self.read_member_property(class, *declaration as usize, receiver)?;
+            return Ok(());
+        }
         let target = self.realized_property(operation)?;
         self.property_read(Some(operation), target, Some(receiver))
     }
@@ -1149,77 +1336,127 @@ impl Body<'_> {
         target: PropertyId,
         receiver: Option<u32>,
     ) -> Result<(), Unsupported> {
-        if receiver.is_none() {
+        let declared_ty = if let Some(entry) = receiver
+            .is_none()
+            .then(|| self.module_accessor_property(target))
+            .flatten()
+        {
             // Another file's property realized through accessors also has a storage record when
             // its defining file was lowered first; the accessor entry is its access path.
-            if let Some(entry) = self.module_accessor_property(target) {
-                self.code.call(entry.getter);
-                return Ok(());
+            self.initialize_storage_owner(target)?;
+            self.code.call(entry.getter);
+            entry.ty
+        } else if let Some(storage) = receiver
+            .is_none()
+            .then(|| self.top_level_property(target))
+            .transpose()?
+            .flatten()
+        {
+            if !storage.direct_read {
+                return Err("a top-level property read that requires an accessor".to_string());
             }
-            if let Some(storage) = self.top_level_property(target)? {
-                if !storage.direct_read {
-                    return Err("a top-level property read that requires an accessor".to_string());
+            self.initialize_storage_owner(target)?;
+            self.code.global_get(storage.global);
+            // A `lateinit` property's storage is read through its guard, as a read of the
+            // storage in its own file is, unless it is the raw read `isInitialized` makes.
+            if operation.is_none_or(|read| !self.ir.lateinit_initialization_probes.contains(&read))
+            {
+                if let Some(name) = self.lateinit_top_level_name(target) {
+                    let Some(reference @ ValType::Ref { .. }) = carrier(storage.ty)? else {
+                        return Err("a `lateinit` read without a reference carrier".to_string());
+                    };
+                    self.guard_lateinit(reference, &name)?;
                 }
-                self.initialize_storage_owner(target)?;
-                self.code.global_get(storage.global);
-                // A `lateinit` property's storage is read through its guard, as a read of the
-                // storage in its own file is, unless it is the raw read `isInitialized` makes.
-                if operation
-                    .is_none_or(|read| !self.ir.lateinit_initialization_probes.contains(&read))
-                {
-                    if let Some(name) = self.lateinit_top_level_name(target) {
-                        let Some(reference @ ValType::Ref { .. }) = carrier(storage.ty)? else {
-                            return Err("a `lateinit` read without a reference carrier".to_string());
-                        };
-                        self.guard_lateinit(reference, &name)?;
-                    }
+            }
+            storage.ty
+        } else if let Some((receiver_id, call)) = receiver
+            .map(|receiver_id| {
+                Ok::<_, Unsupported>((receiver_id, self.interface_accessor(target, false)?))
+            })
+            .transpose()?
+            .and_then(|(receiver_id, call)| call.map(|call| (receiver_id, call)))
+        {
+            let (_, ty) = self
+                .numbers
+                .property_carriers(PlanKey::Getter(target))
+                .ok_or("an interface property with no carriers")?;
+            self.interface_call(call, receiver_id, &[])?;
+            ty
+        } else if let Some(entry) = (!self.ir.local_property_layouts.contains_key(&target))
+            .then(|| self.module_member_property(target))
+            .transpose()?
+            .flatten()
+        {
+            let receiver = receiver.ok_or_else(|| {
+                "a receiver-less read of a cross-file member property".to_string()
+            })?;
+            self.value(receiver, Ty::obj_name(entry.owner))?;
+            self.code.call(entry.getter);
+            entry.ty
+        } else {
+            let (class, index) = self.member_property(operation, target)?;
+            let receiver = receiver.ok_or_else(|| {
+                format!(
+                    "a receiver-less read of `{}`",
+                    self.ir.classes[class as usize].properties[index].name
+                )
+            })?;
+            self.read_member_property(class, index, receiver)?
+        };
+        if let Some(id) = operation {
+            match self.type_of(id)? {
+                Some(target_ty) => self.coerce_emitted_value(declared_ty, target_ty)?,
+                None if carrier(declared_ty)?.is_some() => {
+                    self.code.drop_();
                 }
-                return Ok(());
+                None => {}
             }
         }
-        if let Some(receiver) = receiver {
-            if let Some(call) = self.interface_accessor(target, false)? {
-                return self.interface_call(call, receiver, &[]);
-            }
-        }
-        if !self.ir.local_property_layouts.contains_key(&target) {
-            if let Some(entry) = self.module_member_property(target)? {
-                let receiver = receiver.ok_or_else(|| {
-                    "a receiver-less read of a cross-file member property".to_string()
-                })?;
-                self.value(receiver, Ty::obj_name(entry.owner))?;
-                self.code.call(entry.getter);
-                return Ok(());
-            }
-        }
-        let (class, index) = self.member_property(operation, target)?;
+        Ok(())
+    }
+
+    /// A member property read of `class`'s property `index` through its getter, dispatch slot or
+    /// field; the type it leaves on the stack is the property's declared type.
+    fn read_member_property(
+        &mut self,
+        class: ClassId,
+        index: usize,
+        receiver: u32,
+    ) -> Result<Ty, Unsupported> {
         let property = self.ir.classes[class as usize].properties[index].clone();
-        let receiver =
-            receiver.ok_or_else(|| format!("a receiver-less read of `{}`", property.name))?;
         match self.member_access(class, index, AccessorRole::Getter) {
             Some(MemberPropertyAccess::Dispatch(slot)) => {
-                self.dispatch(class, slot, receiver, &[], &[], None)
+                self.dispatch(class, slot, receiver, &[], &[], None)?;
             }
             Some(MemberPropertyAccess::Accessor(getter)) => {
-                self.direct_member_call(getter, receiver, &[])
+                self.direct_member_call(getter, receiver, &[])?;
             }
             Some(MemberPropertyAccess::Field(field)) => {
                 self.guarded_field_read(receiver, class, field)?;
-                // The field keeps its storage type. Callers of the read see the public type: the
-                // checker lowers a read of the field itself as a field access, so a property read
-                // that remains is the default getter.
-                match property.storage_ty {
-                    Some(storage) if storage != property.ty => {
-                        self.coerce_emitted_value(storage, property.ty)
-                    }
-                    _ => Ok(()),
+                // The field keeps its storage type (and stores `Unit` fields as a reference).
+                // Callers of the read see the public type: the checker lowers a read of the
+                // field itself as a field access, so a property read that remains is the
+                // default getter.
+                let raw = property
+                    .storage_ty
+                    .unwrap_or(self.ir.classes[class as usize].fields[field as usize].ty);
+                let stored = if raw == Ty::Unit {
+                    Ty::nullable(Ty::Unit)
+                } else {
+                    raw
+                };
+                if stored != property.ty {
+                    self.coerce_emitted_value(stored, property.ty)?;
                 }
             }
-            None => Err(format!(
-                "a property with neither storage nor a getter (`{}`)",
-                property.name
-            )),
+            None => {
+                return Err(format!(
+                    "a property with neither storage nor a getter (`{}`)",
+                    property.name
+                ))
+            }
         }
+        Ok(property.ty)
     }
 
     /// How an access to property `index` of `class` is carried out, through this file's tables.
@@ -1247,6 +1484,7 @@ impl Body<'_> {
                     .setter
                     .ok_or_else(|| "a read-only cross-file property was written".to_string())?;
                 self.value(value, entry.ty)?;
+                self.initialize_storage_owner(target)?;
                 self.code.call(setter);
                 return Ok(());
             }
@@ -1373,6 +1611,9 @@ impl Body<'_> {
                 setter
             }
         };
+        if dispatch_receiver.is_none() {
+            self.initialize_storage_owner(target)?;
+        }
         self.code.call(entry);
         Ok(())
     }
@@ -1446,16 +1687,7 @@ impl Body<'_> {
             .referenced_module_properties
             .get(&target)
             .ok_or_else(|| "a cross-file property with no module record".to_string())?;
-        // A `companion { }` block property's checked receiver is the class that declared the
-        // block, which names its storage's owner rather than an operand of the access.
-        let block_member = matches!(
-            reference.placement,
-            krusty::ir::IrStaticPlacement::CompanionBlock { .. }
-        );
-        if reference.owner.is_some()
-            || (reference.extension_receiver.is_some() && !block_member)
-            || !reference.context_parameters.is_empty()
-        {
+        if !super::super::property_registry::receiverless_storage(reference) {
             return Err("a cross-file property storage with a receiver".to_string());
         }
         if reference.ty != storage.ty || reference.mutable != storage.mutable {
@@ -1554,7 +1786,10 @@ impl Body<'_> {
         matches!(carrier(tested), Ok(Some(ValType::Ref { .. })))
             && tested != Ty::Unit
             && self.classifiers.classifier(name).is_none_or(|fact| {
-                fact.value_declaration.is_none() && fact.value_underlying.is_none()
+                fact.value_declaration.is_none()
+                    && fact.value_underlying.is_none()
+                    // The host owns an external interface's values: `as` leaves them unchecked.
+                    && fact.role != Some(krusty::types::ClassifierRole::ExternalInterface)
             })
     }
 
@@ -1608,15 +1843,11 @@ impl Body<'_> {
     /// `is`, `!is` and `as?`.
     pub(super) fn type_test(
         &mut self,
-        operation: u32,
         op: IrTypeOp,
         arg: u32,
         target: Ty,
     ) -> Result<(), Unsupported> {
-        if self
-            .ir
-            .is_reified_template_operation(self.scope, operation, target)
-        {
+        if self.ir.is_reified_template_operation(self.scope, target) {
             // Only a reified declaration's own template tests its unsubstituted parameter; every
             // executed expansion tests the call's type argument instead. The template keeps the
             // operand's effects and then traps, as the declaration's own unlowerable body does.
@@ -1638,12 +1869,6 @@ impl Body<'_> {
                 .i32_const(i32::from(is == matches!(op, IrTypeOp::InstanceOf)));
             return Ok(());
         }
-        if !matches!(self.carrier_of(arg)?, Some(ValType::Ref { .. }) | None) {
-            return Err(format!(
-                "a type test of a `{}` value",
-                super::describe(self.type_of(arg)?.unwrap_or(Ty::Unit))
-            ));
-        }
         let nullable = matches!(target.kind(), TyKind::Nullable(_)) && op != IrTypeOp::SafeCast;
         let tested = target.non_null();
         // A primitive's or an unsigned number's instances are its boxes, one box type per
@@ -1654,6 +1879,7 @@ impl Body<'_> {
             None
         };
         let value = self.local(REFERENCE);
+        // Box scalar operands to `any` and test their box struct, matching `cast`.
         self.value(arg, any())?;
         self.code.local_tee(value);
         if let Some(form) = scalar_box {
@@ -1862,6 +2088,7 @@ pub(super) fn define_class_functions(
                 ordinal: 0,
             };
             body.enter_constructor(id)?;
+            body.shared_cell_constructor_parameters(id, class.ctor_args.len())?;
             body.primary_constructor(id)?;
             let lowered = body.finish();
             let carriers = constructor_carriers(module, ir, id, &parameters)?;
@@ -1887,6 +2114,7 @@ pub(super) fn define_class_functions(
                 ordinal: ordinal as u32 + 1,
             };
             body.enter_constructor(id)?;
+            body.shared_cell_constructor_parameters(id, secondary.prefix_params.len())?;
             body.secondary_constructor(id, ordinal)?;
             let lowered = body.finish();
             let carriers = constructor_carriers(module, ir, id, &parameters)?;
@@ -1902,6 +2130,11 @@ pub(super) fn define_class_functions(
                     ))
                 }
             };
+            let started = (!ir.reference.has_on(
+                Quirk::WasmReentersSingletonConstruction,
+                KotlincPlatform::WasmJs,
+            ))
+            .then(|| module.global(ValType::I32));
             let mut body = Body::new(
                 context,
                 module,
@@ -1910,10 +2143,6 @@ pub(super) fn define_class_functions(
                 krusty::fx_hash::HashMap::default(),
                 Ty::Unit,
             );
-            body.code
-                .global_get(singleton.global)
-                .ref_is_null()
-                .if_(BlockType::Empty);
             // A companion's getter is its owner's initialization: the owner's superclasses
             // initialize first, then the companion's own superclasses, then the companion. The
             // owner itself is in progress here, so the companion's chain does not re-enter it.
@@ -1926,16 +2155,45 @@ pub(super) fn define_class_functions(
                 })
                 .flatten()
                 .map(|owner| owner as ClassId);
-            for activated in owner.into_iter().chain([id]) {
-                body.activate_class_fully(activated, owner)?;
+            if let Some(owner) = owner {
+                body.check_failed_class_initialization(owner)?;
+                body.return_current_companion_during_statics(owner, singleton.global);
             }
-            body.allocate(id)?;
-            body.code
-                .global_set(singleton.global)
-                .global_get(singleton.global)
-                .call(constructor)
-                .end()
-                .global_get(singleton.global);
+            // A direct use of an enum's companion first runs the enum's guarded initializer.
+            // That initializer reaches this getter again after constructing the constants.
+            let activation_owner = match owner {
+                Some(owner) if body.run_enum_initializer(owner)? => None,
+                owner => owner,
+            };
+            // A recursive getter returns the same slot. Mark activation before it can call a
+            // superclass or superinterface, while that slot is still unpublished.
+            if let Some(started) = started {
+                body.code
+                    .global_get(started)
+                    .op(EQZ32)
+                    .if_(BlockType::Empty);
+                body.code.i32_const(1).global_set(started);
+            } else {
+                body.code
+                    .global_get(singleton.global)
+                    .ref_is_null()
+                    .if_(BlockType::Empty);
+            }
+            body.guard_class_initialization(owner, Some(singleton.global), |body| {
+                for activated in activation_owner.into_iter().chain([id]) {
+                    body.activate_class_fully(activated, activation_owner)?;
+                }
+                body.allocate(id)?;
+                body.code
+                    .global_set(singleton.global)
+                    .global_get(singleton.global)
+                    .call(constructor);
+                if let Some(owner) = activation_owner {
+                    body.initialize_statics_after_companion_of(owner)?;
+                }
+                Ok(())
+            })?;
+            body.code.end().global_get(singleton.global);
             let (code, locals) = body.finish();
             let ty = module.func_type(Vec::new(), vec![REFERENCE]);
             module.define(singleton.getter, Function { ty, locals, code });
@@ -1956,6 +2214,9 @@ pub(super) fn define_class_functions(
             code.local_get(1).struct_set(structure, index);
         } else {
             code.struct_get(structure, index);
+            if super::super::classes::is_unit_field(context.ir, class, field) {
+                code.drop_();
+            }
         }
         module.define(
             function,
@@ -1966,6 +2227,7 @@ pub(super) fn define_class_functions(
             },
         );
     }
+    annotation_members::define_annotation_members(context, classes, module, runtime)?;
     override_bridges::define_override_bridges(context, classes, module, runtime)
 }
 
@@ -2108,7 +2370,15 @@ fn emit_module_property_getter(
         .ref_cast(false, HeapType::Concrete(structure))
         .struct_get(structure, classes.field(class, field));
     let Some(storage) = storage else {
+        if public_ty == Ty::Unit {
+            code.drop_();
+        }
         return Ok(Vec::new());
+    };
+    let stored = if storage == Ty::Unit {
+        Ty::nullable(Ty::Unit)
+    } else {
+        storage
     };
     // The field load leaves the storage carrier. The entry answers the public type.
     let receiver = Ty::obj_name(context.ir.classes[class as usize].fq_name);
@@ -2118,7 +2388,7 @@ fn emit_module_property_getter(
         runtime,
         &[receiver],
         code,
-        storage,
+        stored,
         public_ty,
     )
 }
@@ -2281,17 +2551,18 @@ impl Body<'_> {
     }
 
     /// The constructor a delegation to `class`'s constructor `ordinal` (0 for the primary) reaches,
-    /// and the parameters it takes.
+    /// and the parameters it takes. Lowering records that ordinal, including when the selected
+    /// constructor is a secondary of a class that has no primary.
     fn constructor_of(&self, class: ClassId, ordinal: u32) -> Result<(u32, Vec<Ty>), Unsupported> {
         let declaration = &self.ir.classes[class as usize];
         let form = &self.file_classes()?.forms[class as usize];
         if ordinal == 0 {
-            let constructor = form.constructor.ok_or_else(|| {
-                format!(
+            let Some(constructor) = form.constructor else {
+                return Err(format!(
                     "a delegation to a primary constructor `{}` lacks",
                     declaration.fq_name()
-                )
-            })?;
+                ));
+            };
             return Ok((
                 constructor,
                 declaration.ctor_args.iter().map(|arg| arg.ty).collect(),
@@ -2468,7 +2739,10 @@ impl Body<'_> {
             None if self.file_classes()?.exception_base(class).is_some() => {
                 self.exception_delegation(
                     &name,
-                    &declaration.super_ctor_params,
+                    self.ir
+                        .external_super_constructors
+                        .get(&declaration.fq_name_id())
+                        .map(|edge| edge.declaration),
                     &declaration.super_args,
                 )?;
             }
@@ -2512,44 +2786,23 @@ impl Body<'_> {
 
     /// A delegation to a runtime exception class's constructor, which this module has no body
     /// for: the message and cause it stores are written into the object's exception fields, in
-    /// the place and order the call would run. `params` are the selected constructor's own
-    /// parameters. A message alone or a message with a cause is stored as given; Throwable renders
-    /// a message from a lone cause itself, which is the runtime's and declines here.
+    /// the place and order the call would run. `selected` is the constructor the checker selected
+    /// for the delegation, whose own authenticated parameters say what `args` supply.
     fn exception_delegation(
         &mut self,
         name: &str,
-        params: &[Ty],
+        selected: Option<krusty::fir::ExternalCallableId>,
         args: &[u32],
     ) -> Result<(), Unsupported> {
-        let message_type = Ty::nullable(Ty::String);
-        let cause_type = Ty::nullable(Ty::obj("kotlin/Throwable"));
-        let (message, cause) = match (params, args) {
-            ([], []) => return Ok(()),
-            ([message], [operand]) if *message == message_type => (*operand, None),
-            ([message, cause], [operand, reason])
-                if *message == message_type && *cause == cause_type =>
-            {
-                (*operand, Some(*reason))
-            }
-            _ => {
-                return Err(format!(
-                    "a runtime exception constructor that renders its message (`{name}`)"
-                ))
-            }
-        };
-        let message_local = self.local(STRING);
-        self.value(message, message_type)?;
-        self.code.local_set(message_local);
-        let cause_local = self.local(REFERENCE);
-        match cause {
-            Some(cause) => {
-                self.value(cause, cause_type)?;
-            }
-            None => {
-                self.code.ref_null(HeapType::Eq);
-            }
-        }
-        self.code.local_set(cause_local);
+        let operands = selected
+            .and_then(|target| self.callables.callable(target))
+            .and_then(super::exceptions::ThrowableOperands::of)
+            .ok_or_else(|| {
+                format!(
+                    "a delegation to a runtime exception constructor it did not select (`{name}`)"
+                )
+            })?;
+        let (message_local, cause_local) = self.throwable_fields(operands, args)?;
         self.runtime
             .exceptions
             .store_base(&mut self.code, 0, message_local, cause_local);
@@ -2578,37 +2831,45 @@ impl Body<'_> {
                 let forwarded = secondary.prefix_params.len();
                 self.delegate(constructor, &params, forwarded, &secondary.delegate_args)?;
             }
-            CtorDelegateTarget::Super {
-                target,
-                target_params,
-                ..
-            } => match self.file_classes()?.tables.table(class).superclass {
-                Some(parent) => {
-                    let (constructor, params) = self.constructor_of(parent, target.ordinal)?;
-                    self.delegate(constructor, &params, 0, &secondary.delegate_args)?;
+            CtorDelegateTarget::Super { target, .. } => {
+                match self.file_classes()?.tables.table(class).superclass {
+                    Some(parent) => {
+                        let (constructor, params) = self.constructor_of(parent, target.ordinal)?;
+                        self.delegate(constructor, &params, 0, &secondary.delegate_args)?;
+                    }
+                    None if self.file_classes()?.laid_out_superclass(class).is_some() => {
+                        let (constructor, params) = self.laid_out_constructor(
+                            class,
+                            target.ordinal,
+                            self.ir
+                                .external_secondary_super_constructors
+                                .get(&(
+                                    declaration.fq_name_id(),
+                                    u32::try_from(ordinal).expect("a constructor ordinal fits u32"),
+                                ))
+                                .map(|edge| edge.declaration),
+                        )?;
+                        self.delegate(constructor, &params, 0, &secondary.delegate_args)?;
+                    }
+                    None if self.file_classes()?.exception_base(class).is_some() => {
+                        self.exception_delegation(
+                            &name,
+                            self.ir
+                                .external_secondary_super_constructors
+                                .get(&(
+                                    declaration.fq_name_id(),
+                                    u32::try_from(ordinal).expect("a constructor ordinal fits u32"),
+                                ))
+                                .map(|edge| edge.declaration),
+                            &secondary.delegate_args,
+                        )?;
+                    }
+                    None if !secondary.delegate_args.is_empty() => {
+                        return Err(format!("a superclass constructor call (`{name}`)"));
+                    }
+                    None => {}
                 }
-                None if self.file_classes()?.laid_out_superclass(class).is_some() => {
-                    let (constructor, params) = self.laid_out_constructor(
-                        class,
-                        target.ordinal,
-                        self.ir
-                            .external_secondary_super_constructors
-                            .get(&(
-                                declaration.fq_name_id(),
-                                u32::try_from(ordinal).expect("a constructor ordinal fits u32"),
-                            ))
-                            .map(|edge| edge.declaration),
-                    )?;
-                    self.delegate(constructor, &params, 0, &secondary.delegate_args)?;
-                }
-                None if self.file_classes()?.exception_base(class).is_some() => {
-                    self.exception_delegation(&name, target_params, &secondary.delegate_args)?;
-                }
-                None if !secondary.delegate_args.is_empty() => {
-                    return Err(format!("a superclass constructor call (`{name}`)"));
-                }
-                None => {}
-            },
+            }
             CtorDelegateTarget::ImplicitEnumBase => {
                 return Err(format!("an enum constructor (`{name}`)"));
             }
@@ -2661,4 +2922,12 @@ impl Body<'_> {
         self.code.drop_();
         Ok(())
     }
+}
+
+/// A `kotlin.Any` member of a base the runtime owns, as a `super` call reaches it.
+#[derive(Clone, Copy)]
+struct RuntimeBaseMember {
+    member: AnyMember,
+    /// The base is a runtime exception class, whose `toString` is `kotlin.Throwable`'s.
+    throwable: bool,
 }

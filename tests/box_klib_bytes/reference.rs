@@ -293,26 +293,42 @@ fn live(
         );
 
         command.args(&paths);
-        let arguments = command
-            .get_args()
-            .map(|arg| {
-                arg.to_str()
-                    .map(str::to_owned)
-                    .ok_or("non-UTF8 compiler argument".to_owned())
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let language = configuration
-            .language_version
-            .map(|version| version.to_string());
-        let api = configuration.api_version.map(|version| version.to_string());
-        let (status, diagnostics) =
+        let (status, diagnostics) = if target == TestTarget::Native
+            && configuration.language_version.is_none()
+            && configuration.api_version.is_none()
+        {
+            // Share the executable oracle's Native pool when the compiler can apply its normal
+            // language settings. The typed driver below handles cases that override those settings.
+            let root = super::super::reference_recording_support::kotlin_native_root()
+                .ok_or("no exact Native distribution")?;
+            let arguments = command
+                .get_args()
+                .map(ToOwned::to_owned)
+                .collect::<Vec<_>>();
+            let result =
+                super::super::common::kotlin_native_server::kotlinc_native(&root, &arguments);
+            (result.status, result.stderr)
+        } else {
+            let arguments = command
+                .get_args()
+                .map(|arg| {
+                    arg.to_str()
+                        .map(str::to_owned)
+                        .ok_or("non-UTF8 compiler argument")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let language = configuration
+                .language_version
+                .map(|version| version.to_string());
+            let api = configuration.api_version.map(|version| version.to_string());
             super::super::common::kotlinc_server::kotlinc_compile_for_target(
                 target.compilation_target(),
                 &arguments,
                 language.as_deref(),
                 api.as_deref(),
             )
-            .ok_or("exact-target persistent reference compiler unavailable")?;
+            .ok_or("exact-target persistent reference compiler unavailable")?
+        };
         if status != 0 {
             let message = format!(
                 "reference rejected module {} (status {status}):\n{diagnostics}",

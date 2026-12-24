@@ -1,6 +1,7 @@
 //! The node types: ASM's tree API reduced to what a method body needs.
 
 use crate::kt_string::KtString;
+use std::collections::BTreeSet;
 
 /// A position in a [`MethodNode`]'s instruction list. It is placed by a [`Node::Label`] and named
 /// by jumps, switches, line numbers, try/catch ranges and local-variable ranges. Ids are only
@@ -152,6 +153,14 @@ pub struct LocalVariable {
     pub slot: u16,
 }
 
+/// A structurally spliced lambda's local slots occupy a separate allocation scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct InlineLocalRange {
+    pub start: LabelId,
+    pub end: LabelId,
+    pub first_local: u16,
+}
+
 /// A method: its identity and its body as a node list plus the tables that refer into it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MethodNode {
@@ -162,6 +171,20 @@ pub struct MethodNode {
     /// In exception-table order, which is also handler priority.
     pub try_catch_blocks: Vec<TryCatchBlock>,
     pub local_variables: Vec<LocalVariable>,
+    pub(crate) inline_local_ranges: Vec<InlineLocalRange>,
+    /// The labels standing where a loop ends. kotlinc's closing inline marker
+    /// follows such a label, so a line number that starts at one does not describe an instruction
+    /// a rewrite inserts right after it.
+    pub(crate) marker_ends: Vec<LabelId>,
+    /// Targets of dead jumps recorded during emission, kept as arrivals for temporary cleanup.
+    pub(crate) dead_arrival_labels: Vec<LabelId>,
+    /// The labels standing where the builder dropped no dead instruction. A body without that
+    /// provenance leaves this empty, which keeps every label as one kotlinc may have retained
+    /// from deleted dead code.
+    pub(crate) labels_without_dropped_dead_code: BTreeSet<LabelId>,
+    /// Labels kotlinc's code generator and inliner placed that no table names. They stay out of
+    /// every pattern, but the temporaries pass's first sweep sees them in the raw list.
+    pub(crate) unnamed_labels: Vec<LabelId>,
     pub max_stack: u16,
     pub max_locals: u16,
     pub(super) label_count: u32,
@@ -177,6 +200,11 @@ impl MethodNode {
             nodes: Vec::new(),
             try_catch_blocks: Vec::new(),
             local_variables: Vec::new(),
+            inline_local_ranges: Vec::new(),
+            marker_ends: Vec::new(),
+            dead_arrival_labels: Vec::new(),
+            labels_without_dropped_dead_code: BTreeSet::new(),
+            unnamed_labels: Vec::new(),
             max_stack: 0,
             max_locals: 0,
             label_count: 0,

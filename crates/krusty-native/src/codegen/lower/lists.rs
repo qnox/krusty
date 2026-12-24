@@ -45,12 +45,12 @@ pub(super) fn collection_add_all_symbol(
     }
 }
 
-/// The runtime's `list += elements`, read as [`add_all_grows_first`] says.
-fn list_add_all_symbol(profile: krusty::kotlin_version::ReferenceProfile) -> &'static str {
+/// The runtime's `addAll(index, elements)`, read as [`add_all_grows_first`] says.
+fn list_add_all_at_symbol(profile: krusty::kotlin_version::ReferenceProfile) -> &'static str {
     if add_all_grows_first(profile) {
-        "kt_mutable_list_add_all"
+        "kt_mutable_list_add_all_at"
     } else {
-        "kt_mutable_list_add_all_reading_first"
+        "kt_mutable_list_add_all_at_reading_first"
     }
 }
 
@@ -74,41 +74,6 @@ fn is_collection(file: &FileLowering<'_>, ty: Ty) -> bool {
 /// implementation realizes.
 fn has_standard_identity(ty: Ty, predicate: fn(krusty::types::TypeName) -> bool) -> bool {
     ty.non_null().obj_internal().is_some_and(predicate)
-}
-
-/// The runtime function answering one member of a `Lazy`.
-///
-/// `getValue` is the delegate convention's own name for the same question, and it is an EXTENSION
-/// of the lazy facade rather than a member — so it arrives with the lazy as its receiver and the
-/// delegation's two operands as arguments, neither of which a lazy reads.
-fn lazy_symbol(
-    signature: super::super::super::intrinsics::FunctionSignature<'_>,
-) -> Option<(&'static str, Vec<Ty>, Ty)> {
-    Some(match (signature.name, signature.params, signature.ret) {
-        ("value", [], ret)
-            if super::super::super::intrinsics::classifier_matches(
-                signature.owner.physical(),
-                "kotlin/Lazy",
-            ) && ret.is_reference() =>
-        {
-            ("kt_lazy_value", vec![any()], any())
-        }
-        ("getValue", [_, _], ret)
-            if super::super::super::intrinsics::is_lazy_facade(signature.owner)
-                && ret.is_reference() =>
-        {
-            ("kt_lazy_value", vec![any()], any())
-        }
-        ("isInitialized", [], Ty::Boolean)
-            if super::super::super::intrinsics::classifier_matches(
-                signature.owner.physical(),
-                "kotlin/Lazy",
-            ) =>
-        {
-            ("kt_lazy_is_initialized", vec![any()], Ty::Boolean)
-        }
-        _ => return None,
-    })
 }
 
 /// The runtime function answering one member of a `Pair`.
@@ -268,11 +233,22 @@ fn list_symbol(
             vec![any(), Ty::Int, any()],
             Ty::Unit,
         ),
+        ("addAll", [Ty::Int, elements], Ty::Boolean) if mutates && elements.is_reference() => (
+            list_add_all_at_symbol(profile),
+            vec![any(), Ty::Int, any()],
+            Ty::Boolean,
+        ),
         ("set", [Ty::Int, element], ret)
             if mutates && element.is_reference() && ret.is_reference() =>
         {
             ("kt_mutable_list_set", vec![any(), Ty::Int, any()], any())
         }
+        // `ArrayList.ensureCapacity`: a hint about storage, which the runtime's list sizes itself.
+        ("ensureCapacity", [Ty::Int], Ty::Unit) if mutates => (
+            "kt_mutable_list_ensure_capacity",
+            vec![any(), Ty::Int],
+            Ty::Unit,
+        ),
         ("removeAt", [Ty::Int], ret) if mutates && ret.is_reference() => {
             ("kt_mutable_list_remove_at", vec![any(), Ty::Int], any())
         }
@@ -348,6 +324,9 @@ pub(super) fn collection_runtime_member(
     if let Some(member) = super::maps::set_runtime_member(file, ty, signature) {
         return Some(member);
     }
+    if let Some(member) = super::maps::map_runtime_member(file, ty, signature) {
+        return Some(member);
+    }
     let list = is_list(file, ty);
     if !(list || is_collection(file, ty)) {
         return None;
@@ -395,6 +374,16 @@ fn collection_symbol(
         }
         ("remove", [element], Ty::Boolean) if mutates && element.is_reference() => (
             "kt_mutable_collection_remove",
+            vec![any(), any()],
+            Ty::Boolean,
+        ),
+        ("removeAll", [elements], Ty::Boolean) if mutates && elements.is_reference() => (
+            "kt_mutable_collection_remove_all",
+            vec![any(), any()],
+            Ty::Boolean,
+        ),
+        ("retainAll", [elements], Ty::Boolean) if mutates && elements.is_reference() => (
+            "kt_mutable_collection_retain_all",
             vec![any(), any()],
             Ty::Boolean,
         ),
@@ -454,35 +443,6 @@ impl BodyLowering<'_, '_, '_> {
             return Ok(None);
         }
         self.runtime_call("kt_mutable_list_of", &[any()], any(), &[elements])
-    }
-
-    /// `lazy { … }`, or `None` when the declaration is something else.
-    ///
-    /// Only the one-argument form is realized. The overloads taking a thread-safety mode or a lock
-    /// decline by arity: this target has no threads, and answering one of those as if it were the
-    /// plain form would silently drop what the program asked for.
-    pub(super) fn lazy_construction(
-        &mut self,
-        signature: super::super::super::intrinsics::FunctionSignature<'_>,
-        args: &[u32],
-    ) -> Option<Result<Option<Value>, Unsupported>> {
-        if !super::super::super::intrinsics::is_lazy_facade(signature.owner)
-            || signature.name != "lazy"
-            || !matches!(signature.params, [parameter] if parameter.is_fun())
-            || !signature.ret.is_reference()
-        {
-            return None;
-        }
-        let [initializer] = args else { return None };
-        Some(self.lazy_of(*initializer))
-    }
-
-    fn lazy_of(&mut self, initializer: u32) -> Result<Option<Value>, Unsupported> {
-        let function = self.reference(initializer)?;
-        if self.terminated {
-            return Ok(None);
-        }
-        self.runtime_call("kt_lazy_of", &[any()], any(), &[function])
     }
 
     /// `ReadOnlyProperty.getValue` on a delegate this FILE declares.
@@ -564,25 +524,6 @@ impl BodyLowering<'_, '_, '_> {
             },
         )?;
         Ok(produced)
-    }
-
-    /// `l.value` — a checked read of a dependency property the runtime answers.
-    pub(super) fn lazy_getter(
-        &self,
-        target: krusty::fir::ExternalPropertyId,
-        receiver: u32,
-    ) -> Option<String> {
-        if !self
-            .checked_type(receiver)
-            .is_some_and(|ty| has_standard_identity(ty, super::classifier_shapes::is_lazy))
-        {
-            return None;
-        }
-        let property = self.file.callables.property(target)?;
-        if property.name.as_ref() != "value" || !property.result.is_reference() {
-            return None;
-        }
-        Some(property.name.to_string())
     }
 
     /// `a to b`, or `None` when the declaration is something else.
@@ -752,9 +693,7 @@ impl BodyLowering<'_, '_, '_> {
         ret: Ty,
     ) -> Option<Result<Option<Value>, Unsupported>> {
         let ty = self.checked_type(receiver)?;
-        let (symbol, answer) = if has_standard_identity(ty, super::classifier_shapes::is_lazy) {
-            ("kt_lazy_value", any())
-        } else if has_standard_identity(ty, super::classifier_shapes::is_pair) {
+        let (symbol, answer) = if has_standard_identity(ty, super::classifier_shapes::is_pair) {
             match name {
                 "first" => ("kt_pair_first", any()),
                 "second" => ("kt_pair_second", any()),
@@ -793,42 +732,9 @@ impl BodyLowering<'_, '_, '_> {
         ret: Ty,
         physical: &[Ty],
     ) -> Option<Result<Option<Value>, Unsupported>> {
-        let name = signature.name;
         let ty = self.checked_type(receiver)?;
         // Iteration first: a `List` is iterated through the same dispatch an `Iterable` is, so the
         // one member both spellings share is answered in one place.
-        if has_standard_identity(ty, super::classifier_shapes::is_lazy) {
-            let (symbol, carried, answer) = lazy_symbol(signature)?;
-            // `getValue(thisRef, property)` hands over two operands a lazy has no use for; the
-            // runtime takes the receiver alone, so they are not evaluated here either — the
-            // delegation already evaluated whatever they name.
-            return Some(self.list_call(symbol, &carried, answer, receiver, &[], ret));
-        }
-        // `comparator.compare(a, b)`. A `Comparator` this runtime makes is a function value of two
-        // arguments, so its one member is the invoke every function value answers; the runtime
-        // entry point is that invoke with the boxed answer unwrapped, which keeps the `Int` the
-        // site asked for out of a box it would only be unwrapped from again.
-        if name == "compare"
-            && matches!(signature.params, [_, _])
-            && signature.ret == Ty::Int
-            && super::super::super::intrinsics::classifier_matches(
-                signature.owner.physical(),
-                "kotlin/Comparator",
-            )
-            && ty
-                .non_null()
-                .obj_internal()
-                .is_some_and(super::super::super::intrinsics::is_comparator)
-        {
-            return Some(self.list_call(
-                "kt_comparator_compare",
-                &[any(), any(), any()],
-                Ty::Int,
-                receiver,
-                args,
-                ret,
-            ));
-        }
         if has_standard_identity(ty, super::classifier_shapes::is_pair) {
             let (symbol, carried, answer) = pair_symbol(signature)?;
             return Some(self.list_call(symbol, &carried, answer, receiver, args, ret));
@@ -1035,43 +941,66 @@ impl BodyLowering<'_, '_, '_> {
             CollectionAlgorithm::ToTypedArray if args.is_empty() => {
                 ("kt_iterable_to_typed_array", vec![any()], any(), args)
             }
-            CollectionAlgorithm::SortedWith if args.len() == 1 => {
-                ("kt_iterable_sorted_with", vec![any(), any()], any(), args)
-            }
-            CollectionAlgorithm::SortWith
-                if args.len() == 1
-                    && is_list(self.file, receiver_ty)
-                    && !self.file.implements_collection_of(receiver_ty) =>
-            {
-                ("kt_list_sort_with", vec![any(), any()], Ty::Unit, args)
-            }
-            CollectionAlgorithm::PlusAssignElement
-                if args.len() == 1
-                    && is_list(self.file, receiver_ty)
-                    && !self.file.implements_collection_of(receiver_ty) =>
-            {
-                (
-                    "kt_mutable_list_plus_assign",
-                    vec![any(), any()],
-                    Ty::Unit,
-                    args,
-                )
-            }
-            CollectionAlgorithm::PlusAssignAll
-                if args.len() == 1
-                    && is_list(self.file, receiver_ty)
-                    && !self.file.implements_collection_of(receiver_ty) =>
-            {
-                (
-                    list_add_all_symbol(self.file.ir.reference),
-                    vec![any(), any()],
-                    Ty::Unit,
-                    args,
-                )
-            }
             _ => return None,
         };
         Some(self.list_call(symbol, &carried, answer, receiver, operands, ret))
+    }
+
+    /// The runtime entry point that answers one exact selected iteration declaration on a receiver
+    /// of type `receiver`: the runtime's own iteration protocol, which reaches a program class's
+    /// slots as well as the objects it makes. `None` for a member the protocol does not carry.
+    pub(super) fn iteration_protocol_member(
+        &self,
+        receiver: Ty,
+        signature: super::super::super::intrinsics::FunctionSignature<'_>,
+    ) -> Option<(&'static str, Vec<Ty>, Ty)> {
+        let declaration_shape = signature
+            .owner
+            .semantic_classifier()
+            .and_then(|owner| self.file.iteration_shape_of(Ty::obj_name(owner)))
+            .or_else(|| {
+                signature
+                    .receiver
+                    .and_then(|receiver| self.file.iteration_shape_of(receiver))
+            });
+        let result_shape = self.file.iteration_shape_of(signature.ret);
+        self.file.iteration_shape_of(receiver).and_then(|shape| {
+            super::super::super::intrinsics::iteration_runtime_member(
+                shape,
+                declaration_shape,
+                result_shape,
+                signature,
+            )
+        })
+    }
+
+    /// The runtime entry point that answers one exact declaration on a receiver of type `ty`, which
+    /// is `internal`: the iteration table keyed on the receiver representation and the complete
+    /// declaration signature, then the scalar, map and `Comparable` tables.
+    pub(super) fn runtime_member_entry(
+        &self,
+        internal: krusty::types::TypeName,
+        ty: Ty,
+        signature: super::super::super::intrinsics::FunctionSignature<'_>,
+    ) -> Option<(&'static str, Vec<Ty>, Ty)> {
+        let (name, params) = (signature.name, signature.params);
+        // Which runtime entry point would have answered this. Three tables reach a member of a
+        // runtime-known type: the ITERATION one, keyed on the receiver representation and complete
+        // declaration signature; the SCALAR one, keyed on the owner AND the parameter types, because that is
+        // what tells `s[i]` from a member of the same name over something else; and the map one.
+        let owner = super::super::super::intrinsics::DeclarationOwner::callable(internal, None);
+        let (symbol, carried, answer) = self
+            .iteration_protocol_member(ty, signature)
+            .or_else(|| super::super::super::intrinsics::scalar_member(owner, name, params))
+            .or_else(|| super::maps::runtime_symbol(self.file, internal, signature))
+            // `Comparable.compareTo` is answered from the DESCRIPTOR rather than from a table
+            // keyed on a shape, so it is named here rather than found: one member, one entry
+            // point, both operands references and the answer an `Int`.
+            .or_else(|| {
+                super::super::super::intrinsics::is_comparable_compare_to(signature)
+                    .then(|| ("kt_compare_any", vec![any(), any()], Ty::Int))
+            })?;
+        Some((symbol, carried, answer))
     }
 
     /// A ZERO-ARGUMENT collection member asked of a type this file implements ITSELF.
@@ -1100,7 +1029,6 @@ impl BodyLowering<'_, '_, '_> {
         ret: Ty,
     ) -> Option<Result<Option<Value>, Unsupported>> {
         let name = signature.name;
-        let params = signature.params;
         // A member Kotlin gives a SPECIAL BRIDGE is not this dispatch's to make, except the `Map` reads
         // the runtime's own thunks guard (`KType.map_members`): a call through the
         // wide type answers the member's default rather than reaching the override when the
@@ -1116,53 +1044,48 @@ impl BodyLowering<'_, '_, '_> {
             return None;
         }
         let ty = self.checked_type(receiver)?;
-        // Which runtime entry point would have answered this. Three tables reach a member of a
-        // runtime-known type: the ITERATION one, keyed on the receiver representation and complete
-        // declaration signature; the SCALAR one, keyed on the owner AND the parameter types, because that is
-        // what tells `s[i]` from a member of the same name over something else; and the map one.
-        let owner = super::super::super::intrinsics::DeclarationOwner::callable(internal, None);
-        let declaration_shape = signature
-            .owner
-            .semantic_classifier()
-            .and_then(|owner| self.file.iteration_shape_of(Ty::obj_name(owner)))
-            .or_else(|| {
-                signature
-                    .receiver
-                    .and_then(|receiver| self.file.iteration_shape_of(receiver))
-            });
-        let result_shape = self.file.iteration_shape_of(signature.ret);
-        let (symbol, carried, answer) = self
-            .file
-            .iteration_shape_of(ty)
-            .and_then(|shape| {
-                super::super::super::intrinsics::iteration_runtime_member(
-                    shape,
-                    declaration_shape,
-                    result_shape,
-                    signature,
-                )
-            })
-            .or_else(|| super::super::super::intrinsics::scalar_member(owner, name, params))
-            .or_else(|| super::maps::runtime_symbol(self.file, internal, signature))
-            // `Comparable.compareTo` is answered from the DESCRIPTOR rather than from a table
-            // keyed on a shape, so it is named here rather than found: one member, one entry
-            // point, both operands references and the answer an `Int`.
-            .or_else(|| {
-                super::super::super::intrinsics::is_comparable_compare_to(signature)
-                    .then(|| ("kt_compare_any", vec![any(), any()], Ty::Int))
-            })?;
-        // An operand list the two sides state differently in LENGTH is not something a conversion
-        // reconciles; the runtime entry point leads with the receiver, so one more than the
-        // arguments is what it takes.
+        let (symbol, carried, answer) = self.runtime_member_entry(internal, ty, signature)?;
         if carried.len() != args.len() + 1 {
             return None;
         }
         let declared = self.file.implementors_of(internal);
+        // A `Map` read the runtime's thunks guard goes to the runtime entry point alone: an arm of
+        // this dispatch would hand the override an argument its bridge has not checked, and the
+        // thunk of `KType.map_members` is where the guard lives for a program class, whichever
+        // unit declares it. Each implementor of this file must reach such a table, its own or the
+        // one of a superclass.
+        let guarded = classifier_shapes::mapped_collection(self.file.classifiers, internal)
+            .is_some_and(|collection| {
+                super::super::super::intrinsics::map_thunk_guards_bridge(collection, name)
+            });
+        if guarded {
+            if !declared
+                .iter()
+                .all(|&class| self.file.reaches_map_members(class))
+            {
+                return None;
+            }
+            let runtime = RuntimeEntry {
+                symbol,
+                carried: &carried,
+                answer,
+            };
+            return Some(self.member_by_implementor(&[], runtime, receiver, args, ret));
+        }
         let implementors: Vec<ImplementorArm> = declared
             .iter()
             .filter_map(|&class| self.external_override_slot(class, target, signature.params))
             .collect();
-        if implementors.is_empty() || implementors.len() != declared.len() {
+        if implementors.len() != declared.len() {
+            return None;
+        }
+        // With no class of the program left to tell apart, the runtime's order answers alone. A
+        // `Comparable` another unit of the program declares is not among this file's implementors,
+        // so the table dispatch stays.
+        if implementors.is_empty()
+            && !(super::super::super::intrinsics::is_comparable_compare_to(signature)
+                && !self.file.declares_its_own_comparable)
+        {
             return None;
         }
         let runtime = RuntimeEntry {
@@ -1170,15 +1093,7 @@ impl BodyLowering<'_, '_, '_> {
             carried: &carried,
             answer,
         };
-        // A `Map` read the runtime's thunks guard goes to the runtime entry point alone: an arm of
-        // this dispatch would hand the override an argument its bridge has not checked, and the
-        // thunk of `KType.map_members` is where the guard lives for a program class.
-        let guarded = classifier_shapes::mapped_collection(self.file.classifiers, internal)
-            .is_some_and(|collection| {
-                super::super::super::intrinsics::map_thunk_guards_bridge(collection, name)
-            });
-        let arms: &[ImplementorArm] = if guarded { &[] } else { &implementors };
-        Some(self.member_by_implementor(arms, runtime, receiver, args, ret))
+        Some(self.member_by_implementor(&implementors, runtime, receiver, args, ret))
     }
 
     /// One of those, with the runtime entry point as the last arm.

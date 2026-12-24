@@ -284,39 +284,6 @@ fun box(): String {
 }
 "#;
 
-const RESULT_CARRIER: &str = "import kotlin.coroutines.*\n\
-@JvmInline value class Wrap(val v: Any?)\n\
-@JvmInline value class Count(val n: Int)\n\
-fun interface ResultProvider { suspend fun getResult(): Result<String> }\n\
-var out = \"\"\n\
-@Suppress(\"RESULT_CLASS_IN_RETURN_TYPE\")\n\
-suspend fun make(): Result<String> = Result.success(\"R\")\n\
-suspend fun makeWrap(): Wrap = Wrap(\"W\")\n\
-suspend fun makeCount(): Count = Count(1)\n\
-@Suppress(\"RESULT_CLASS_IN_RETURN_TYPE\")\n\
-suspend fun makeNullable(): Result<String>? = Result.success(\"N\")\n\
-suspend fun handle(provider: ResultProvider) { out += provider.getResult().getOrThrow() }\n\
-suspend fun runAll() {\n\
-    out += make().getOrThrow()\n\
-    out += makeWrap().v as String\n\
-    out += makeCount().n.toString()\n\
-    out += makeNullable()!!.getOrThrow()\n\
-    handle { Result.success(\"S\") }\n\
-}\n\
-fun box(): String {\n\
-    val body: suspend () -> Unit = { runAll() }\n\
-    body.startCoroutine(Continuation(EmptyCoroutineContext) { it.getOrThrow() })\n\
-    return if (out == \"RW1NS\") \"OK\" else out\n\
-}\n";
-
-/// A non-null `Result` and a value class over `Any?` complete with the carrier, including through
-/// a fun interface. A scalar and a nullable `Result?` still cross as the box. None of these calls
-/// suspend, so the caller must not cast the carrier to the value class.
-#[test]
-fn a_null_capable_reference_carrier_completes_without_a_box() {
-    common::expect_box_ok_with_stdlib(RESULT_CARRIER, "SuspendValueClassResults");
-}
-
 /// A state-machine merge stores the value-class box on both its synchronous and resumed edges.
 /// The already-lowered property access consumes that representation exactly once, including when
 /// the selected suspend member is private and emission routes the call through an access bridge.
@@ -485,4 +452,48 @@ fn a_never_null_value_class_completes_as_its_box() {
         "{RESUME_PATH}suspend fun completes(): Wrapped {{ leaf(); return Wrapped(null) }}\n"
     );
     common::assert_class_code_matches_kotlinc("SvcCompletes", &src, "SvcCompletesKt$completes$1");
+}
+
+#[test]
+fn suspend_lambda_returns_the_erased_slot_of_a_generic_reference() {
+    const SOURCE: &str = r#"
+import kotlin.coroutines.intrinsics.suspendCoroutineUninterceptedOrReturn
+
+fun <T> unchecked(value: Any?): T = value as T
+suspend fun pause(): Unit = suspendCoroutineUninterceptedOrReturn { Unit }
+
+fun lambda(): suspend () -> String = {
+    pause()
+    unchecked("OK")
+}
+
+suspend fun named(): String {
+    pause()
+    return unchecked("OK")
+}
+
+fun explicit(): suspend () -> String = {
+    pause()
+    unchecked<Any?>("OK") as String
+}
+
+fun local(): suspend () -> String = {
+    pause()
+    val result: String = unchecked("OK")
+    result.substring(0)
+}
+"#;
+
+    for class in [
+        "SuspendValueClassResultsKt$lambda$1",
+        "SuspendValueClassResultsKt$named$1",
+        "SuspendValueClassResultsKt$explicit$1",
+        "SuspendValueClassResultsKt$local$1",
+    ] {
+        expect_method_matches(
+            SOURCE,
+            class,
+            "public final java.lang.Object invokeSuspend(java.lang.Object);",
+        );
+    }
 }

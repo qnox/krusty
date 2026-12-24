@@ -42,7 +42,7 @@ fn declarations(unit: &DependencyBodyUnit) -> Vec<String> {
                 function.ret,
                 function.is_static,
                 function.dispatch_receiver,
-                ir.fn_params[&id].identities,
+                ir.facts(id).params.as_ref().unwrap().identities,
                 ir.extension_receiver_fns.contains(&id),
                 ir.declared_parameters(id).context_count,
             )
@@ -566,6 +566,7 @@ impl Record {
             crate::libraries::KlibBodyCallableShape {
                 class_contract: None,
                 accessor: None,
+                contract: None,
                 name: self.name,
                 kind: ExternalCallableKind::TopLevel,
                 visibility: crate::types::Visibility::Public,
@@ -679,6 +680,27 @@ fn an_ordinary_generic_header_checks_every_declared_upper_bound() {
 }
 
 #[test]
+fn a_type_use_annotation_on_a_function_type_is_no_part_of_the_type_a_header_checks() {
+    use crate::types::{FnAnnotation, FnAnnotationSite};
+    let plain = Ty::fun(vec![], Ty::Int);
+    let annotated = Ty::fun_annotated(
+        vec![],
+        Ty::Int,
+        0,
+        false,
+        false,
+        vec![FnAnnotation {
+            site: FnAnnotationSite::Type,
+            annotation: crate::types::type_name("androidx/compose/runtime/DisallowComposableCalls"),
+        }],
+    );
+    let same = super::super::function_lowering::same_type_ignoring_type_use_annotations;
+    assert!(same(plain, annotated) && same(annotated, plain));
+    assert!(!same(plain, Ty::fun(vec![], Ty::String)));
+    assert!(!same(annotated, Ty::fun(vec![Ty::Int], Ty::Int)));
+}
+
+#[test]
 fn a_raw_generic_header_does_not_accept_a_prepared_erased_parameter() {
     let (mut arena, mut function, record) = generic_identity_header();
     function.regular_parameters[0].ty = arena.push_type(T::NullableAny.klib());
@@ -755,6 +777,7 @@ fn metadata_parameter(name: &str, id: u64) -> KotlinType {
         name: name.to_owned(),
         id: KotlinTypeParameterId(id),
         nullable: false,
+        type_annotations: Box::default(),
     }
 }
 
@@ -1066,7 +1089,7 @@ fn a_header_declared_function_is_cross_checked_when_selected_later() {
     let b = demo.lower(&mut unit, "b", &[]).expect("the record agrees");
     assert_eq!(unit.ir().functions.len(), functions);
     assert_eq!(unit.ir().exprs.len(), expressions);
-    assert_eq!(unit.ir().fn_source_names[&b], "b");
+    assert_eq!(unit.ir().facts(b).source_name.as_ref().unwrap(), "b");
     validated(unit.ir());
 }
 
@@ -1156,6 +1179,7 @@ fn as_box_member(record: &mut crate::backend::BackendCallableFact) {
     record.kind = ExternalCallableKind::Member;
     record.declaration_owner = Some(crate::types::SemanticCallableOwner::Classifier(classifier));
     record.klib_body_class_contract = Some(crate::libraries::KlibBodyClassContract {
+        struct_type: None,
         module: "demo".into(),
         signature: box_classifier(),
         classifier,
@@ -1170,6 +1194,7 @@ fn as_box_member(record: &mut crate::backend::BackendCallableFact) {
         is_value: false,
         is_inner: false,
         is_expect: false,
+        is_external: false,
         primary_constructor: None,
     });
 }
@@ -1179,6 +1204,7 @@ fn as_box_member(record: &mut crate::backend::BackendCallableFact) {
 fn other_box_contract() -> crate::libraries::KlibBodyClassContract {
     let demo_package = ["demo".to_owned()];
     crate::libraries::KlibBodyClassContract {
+        struct_type: None,
         module: "demo".into(),
         signature: metadata_class_signature(
             MetadataContainer {
@@ -1204,6 +1230,7 @@ fn other_box_contract() -> crate::libraries::KlibBodyClassContract {
         is_value: false,
         is_inner: false,
         is_expect: false,
+        is_external: false,
         primary_constructor: None,
     }
 }
@@ -1551,6 +1578,7 @@ fn stdlib_records(
             let mut ir = crate::ir::IrFile::default();
             ir.add_expr(crate::ir::IrExpr::Call {
                 callee: Box::new(crate::ir::Callee::External {
+                    delegated_forwarder: None,
                     target,
                     default_provider: None,
                     params: function.callable.params.clone(),
@@ -1558,7 +1586,7 @@ fn stdlib_records(
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
-                    relational_operator: false,
+                    operator: None,
                 }),
                 dispatch_receiver: None,
                 args: Vec::new(),
@@ -1623,7 +1651,39 @@ fn stdlib_calls_reach_header_declared_callees() {
         }
     }
     assert_eq!(undeclared, Vec::<String>::new());
-    assert_eq!(lowered_with_callees, Vec::<String>::new());
+    // A callee that is a Native runtime entry (`@GCUnsafeCall`) is declared by the runtime, not
+    // serialized, so a body that reaches only such entries now lowers past them. These are exactly
+    // those bodies, measured on this stdlib; a body that gains or loses a callee changes the list.
+    lowered_with_callees.sort();
+    assert_eq!(
+        lowered_with_callees,
+        [
+            "kotlin.countLeadingZeroBits",
+            "kotlin.countLeadingZeroBits",
+            "kotlin.countTrailingZeroBits",
+            "kotlin.countTrailingZeroBits",
+            "kotlin/math.max",
+            "kotlin/math.max",
+            "kotlin/math.min",
+            "kotlin/math.min",
+            "kotlin/math.pow",
+            "kotlin/math.pow",
+            "kotlin/math.truncate",
+            "kotlin/math.truncate",
+            "kotlin/math.withSign",
+            "kotlin/math.withSign",
+            "kotlin/native/concurrent.WorkerExecuteAfterLaunchpad",
+            "kotlin/native/concurrent.WorkerExecuteLaunchpad",
+            "kotlin/native/concurrent.attachObjectGraphInternal",
+            "kotlin/native/concurrent.consumeFuture",
+            "kotlin/native/concurrent.detachObjectGraphInternal",
+            "kotlin/native/internal.executeAndRelease",
+            "kotlin/test.todo",
+            "kotlinx/cinterop.toKString",
+            "kotlinx/cinterop.toKStringFromUtf8",
+        ]
+        .map(str::to_owned)
+    );
     // Both name the same-library private class `OpaqueNativePointed` and then call
     // `interpretNullablePointed`, an external identity intrinsic. That declaration serializes
     // no body, so each call is unserialized.
@@ -1663,28 +1723,38 @@ fn stdlib_calls_reach_header_declared_callees() {
     // An unsigned constant is serialized as its signed bits, typed unsigned, and now lowers: the
     // six reaches that declined at it go on to decline at a member call or a property accessor
     // signature, where the deeper bodies are counted once per path that reaches them.
+    let archive = crate::klib::KlibArchive::open(&root.join("klib/common/stdlib"))
+        .expect("the selected Native stdlib");
+    let manifest = archive.manifest().expect("the Native stdlib manifest");
+    // Distributions can contain a stdlib built by a development compiler. Key the measured
+    // counts by the producer identity embedded in that archive.
+    let (generics, members, unserialized) = match manifest.compiler_version() {
+        Some("2.4.20-dev-7885") => (168, 103, 10),
+        Some("2.5.0-dev-9169") => (157, 108, 10),
+        producer => panic!("no measured Native stdlib callee counts for {producer:?}"),
+    };
     let expected = vec![
                 ("it calls `kotlin.ArithmeticException.<init>`)", 2),
                 ("it calls `kotlin.NumberFormatException.<init>`)", 4),
                 ("it calls `kotlin.UInt.<init>`)", 4),
-                ("it converts a value implicitly)", 4),
-                ("it declares type parameters)", 168),
+                ("it converts a value implicitly)", 5),
+                ("it declares type parameters)", generics),
                 (
                     "it uses a `for` loop over a progression that is not a range literal)",
-                    4,
+                    5,
                 ),
                 (
                     "it uses a `for` loop over an extension property that is not an array's \
                      indices)",
                     6,
                 ),
-                ("it uses a call of a member function)", 97),
-                ("it uses a call through a property accessor signature)", 47),
+                ("it uses a call of a member function)", members),
+                ("it uses a call through a property accessor signature)", 49),
                 (
                     "it uses an enum value whose class the closure did not read)",
                     1,
                 ),
-                ("its library serializes none)", 100),
+                ("its library serializes none)", unserialized),
                 (
                     "its serialized declaration disagrees with the selected one: an object literal's supertype TypeName(\"kotlinx/cinterop/CValues\") is not a selected classifier)",
                     1,
@@ -1835,4 +1905,68 @@ fn an_unserialized_inherited_member_call_links_to_its_declaration() {
             KlibCalleeOrigin::Exact(serialized) if serialized == linked
         ));
     }
+}
+
+/// `DurationUnit.compareTo(DurationUnit)` is the fake override of `Enum<E>.compareTo(E)` that
+/// `DurationUnit` inherits. kotlinc hashes its id from the parameters as the enum applies them, so
+/// no supertype serializes a declaration with that id. The call links to `Enum`'s own declaration,
+/// whose id hashes `E`.
+#[test]
+fn a_fake_override_whose_parameter_applies_a_type_argument_links_to_its_declaration() {
+    use crate::klib_libraries::KlibCalleeOrigin;
+    use crate::metadata::id_signature::{
+        callable_signature, CallableShape, ClassScope, DeclarationContainer, Placement,
+    };
+    use crate::metadata::semantic::KotlinType;
+    let Some(root) = super::distribution_root() else {
+        return;
+    };
+    let libraries = super::stdlib(&root);
+    let bodies = libraries.declaration_bodies();
+    let package = ["kotlin".to_owned(), "time".to_owned()];
+    let classes = [ClassScope::<KotlinType> {
+        name: "DurationUnit",
+        type_parameters: Vec::new(),
+        expect: false,
+    }];
+    let unit = KotlinType::class("kotlin/time/DurationUnit");
+    let reference = callable_signature(
+        DeclarationContainer {
+            package: &package,
+            classes: &classes,
+            native_interop_library: false,
+        },
+        &CallableShape {
+            name: "compareTo",
+            contexts: Vec::new(),
+            receiver: None,
+            params: vec![&unit],
+            vararg: None,
+            type_parameters: Vec::new(),
+            expect: false,
+            placement: Placement::Ordinary,
+        },
+    )
+    .expect("the fake override's signature");
+    let reference = KlibDeclarationSignature::Public(reference);
+    assert!(matches!(
+        bodies.callee_origin("stdlib", &reference),
+        KlibCalleeOrigin::Missing
+    ));
+    let KlibCalleeOrigin::Exact(linked) = bodies.linked_origin("stdlib", &reference) else {
+        panic!("DurationUnit.compareTo links to no declaration");
+    };
+    let KlibDeclarationSignature::Public(linked_signature) = &linked.declaration else {
+        unreachable!()
+    };
+    assert_eq!(linked.module, "stdlib");
+    assert_eq!(linked_signature.package().segments(), ["kotlin"]);
+    assert_eq!(
+        linked_signature.declaration().segments(),
+        ["Enum", "compareTo"]
+    );
+    assert!(matches!(
+        bodies.callee_origin("stdlib", &linked.declaration),
+        KlibCalleeOrigin::Exact(serialized) if serialized == linked
+    ));
 }

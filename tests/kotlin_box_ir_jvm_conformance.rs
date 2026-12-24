@@ -774,6 +774,182 @@ fun box(): String = Registry.value()\n";
     );
 }
 
+/// `Box.of<Int>(1)` is a Java method's type variable bound to a primitive. That argument is the
+/// boxed platform type, so the call is `Box<Int!>!` and is assignable to `Box<Int?>`.
+#[test]
+fn jvm_calls_a_constructor_with_actualized_unsigned_parameters() {
+    let source =
+        include_str!("box_regressions/multimodule/unsignedConstructorAcrossFragmentFiles.kt");
+    let classpath = common::classpath_jars_for(source);
+    let jdk = common::jdk_modules();
+    let mut language = krusty::language_settings::LanguageSettings::from_environment();
+    language.features = krusty::features::LangFeatures::from_source_in_environment(source);
+    let classes = super::box_lane::with_source_fragments(source, |inputs| {
+        let stems = inputs
+            .iter()
+            .map(|input| {
+                input
+                    .file_stem
+                    .expect("a corpus file has a stem")
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+        common::source_set_compile::compile_inputs(
+            inputs,
+            &stems,
+            &classpath,
+            Some(jdk.as_path()),
+            None,
+            None,
+            &language,
+        )
+    })
+    .expect("the shared program compiles");
+    let box_class = find_box_class(&classes).expect("the shared program defines box()");
+    assert_eq!(
+        common::run_box(&classes, &box_class, &classpath).as_deref(),
+        Some("OK")
+    );
+}
+
+#[test]
+fn local_operator_receiver_assertions_are_byte_identical() {
+    let source = krusty::conformance::prepare_test_source(
+        include_str!("box_regressions/localOperatorReceiverAssertions.kt"),
+        krusty::conformance::TestTarget::Jvm,
+    );
+    let stem = "localOperatorReceiverAssertions";
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let compiled = compile_box_case(&source, stem, &classpath, Some(jdk.as_path()), &|_| {})
+        .unwrap_or_else(|failure| panic!("krusty rejected the box: {failure:?}"));
+    let reference = box_reference_classes::checked_prepared_box(&source, stem)
+        .unwrap_or_else(|error| panic!("kotlinc oracle: {error}"));
+    assert_eq!(
+        compare_qualified_class_sets(
+            &compiled.qualified(),
+            &box_byte_score::qualified_from_reference(&reference),
+        ),
+        Ok(()),
+    );
+    let box_class = compiled
+        .box_class()
+        .expect("the shared program emits box()");
+    assert_eq!(
+        common::run_box(&compiled.flat, &box_class, &classpath).as_deref(),
+        Some("OK"),
+    );
+}
+
+#[test]
+fn java_explicit_primitive_type_argument_box_is_byte_identical() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/box_regressions/javaExplicitPrimitiveTypeArgument.kt");
+    let source = fs::read_to_string(&path).expect("read the owned box");
+    let source =
+        krusty::conformance::prepare_test_source(&source, krusty::conformance::TestTarget::Jvm);
+    let stem = "javaExplicitPrimitiveTypeArgument";
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let compiled = compile_box_case(&source, stem, &classpath, Some(jdk.as_path()), &|_| {})
+        .unwrap_or_else(|failure| panic!("krusty rejected the box: {failure:?}"));
+    let reference = box_reference_classes::checked_prepared_box(&source, stem)
+        .unwrap_or_else(|error| panic!("kotlinc oracle: {error}"));
+    let krusty_classes = compiled.qualified();
+    let reference_classes = box_byte_score::qualified_from_reference(&reference);
+    if let Err(error) = compare_qualified_class_sets(&krusty_classes, &reference_classes) {
+        let dump = Path::new("/tmp/java-primitive-box-diff");
+        let _ = dump_class_sets(dump, stem, &source, &krusty_classes, &reference_classes);
+        panic!("{error} (classes dumped to {})", dump.display());
+    }
+    let box_class = compiled.box_class().expect("the box emits box()");
+    assert_eq!(
+        common::run_box(&compiled.flat, &box_class, &classpath),
+        Some("OK".to_string())
+    );
+}
+
+/// `Optional.ofNullable` of a nullable reference is `Optional<T>`. The value's nullability stays
+/// on the parameter, so both a `String?` and `null` satisfy `Optional<String>`.
+#[test]
+fn java_optional_of_nullable_box_is_byte_identical() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/box_regressions/javaOptionalOfNullable.kt");
+    let source = fs::read_to_string(&path).expect("read the owned box");
+    let source =
+        krusty::conformance::prepare_test_source(&source, krusty::conformance::TestTarget::Jvm);
+    let stem = "javaOptionalOfNullable";
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let compiled = compile_box_case(&source, stem, &classpath, Some(jdk.as_path()), &|_| {})
+        .unwrap_or_else(|failure| panic!("krusty rejected the box: {failure:?}"));
+    let reference = box_reference_classes::checked_prepared_box(&source, stem)
+        .unwrap_or_else(|error| panic!("kotlinc oracle: {error}"));
+    let krusty_classes = compiled.qualified();
+    let reference_classes = box_byte_score::qualified_from_reference(&reference);
+    compare_qualified_class_sets(&krusty_classes, &reference_classes)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let box_class = compiled.box_class().expect("the box emits box()");
+    assert_eq!(
+        common::run_box(&compiled.flat, &box_class, &classpath),
+        Some("OK".to_string())
+    );
+}
+
+/// A Java SAM constructor may name the non-null form of a nullable parameter. `accept` still
+/// receives that value.
+#[test]
+fn java_sam_nullable_parameter_box_is_byte_identical() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/box_regressions/javaSamNullableParameter.kt");
+    let source = fs::read_to_string(&path).expect("read the owned box");
+    let source =
+        krusty::conformance::prepare_test_source(&source, krusty::conformance::TestTarget::Jvm);
+    let stem = "javaSamNullableParameter";
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let compiled = compile_box_case(&source, stem, &classpath, Some(jdk.as_path()), &|_| {})
+        .unwrap_or_else(|failure| panic!("krusty rejected the box: {failure:?}"));
+    let reference = box_reference_classes::checked_prepared_box(&source, stem)
+        .unwrap_or_else(|error| panic!("kotlinc oracle: {error}"));
+    let krusty_classes = compiled.qualified();
+    let reference_classes = box_byte_score::qualified_from_reference(&reference);
+    compare_qualified_class_sets(&krusty_classes, &reference_classes)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let box_class = compiled.box_class().expect("the box emits box()");
+    assert_eq!(
+        common::run_box(&compiled.flat, &box_class, &classpath),
+        Some("OK".to_string())
+    );
+}
+
+/// `completedFuture(null)` expected as `Future<String?>` uses that type argument. The null has no
+/// type of its own, so the call is not `CompletableFuture<Nothing?>`.
+#[test]
+fn java_null_argument_expected_type_box_is_byte_identical() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/box_regressions/javaNullArgumentExpectedType.kt");
+    let source = fs::read_to_string(&path).expect("read the owned box");
+    let source =
+        krusty::conformance::prepare_test_source(&source, krusty::conformance::TestTarget::Jvm);
+    let stem = "javaNullArgumentExpectedType";
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let compiled = compile_box_case(&source, stem, &classpath, Some(jdk.as_path()), &|_| {})
+        .unwrap_or_else(|failure| panic!("krusty rejected the box: {failure:?}"));
+    let reference = box_reference_classes::checked_prepared_box(&source, stem)
+        .unwrap_or_else(|error| panic!("kotlinc oracle: {error}"));
+    let krusty_classes = compiled.qualified();
+    let reference_classes = box_byte_score::qualified_from_reference(&reference);
+    compare_qualified_class_sets(&krusty_classes, &reference_classes)
+        .unwrap_or_else(|error| panic!("{error}"));
+    let box_class = compiled.box_class().expect("the box emits box()");
+    assert_eq!(
+        common::run_box(&compiled.flat, &box_class, &classpath),
+        Some("OK".to_string())
+    );
+}
+
 /// The shared atomicfu regression's JVM classes are kotlinc's and its atomicfu plugin's, byte for
 /// byte.
 #[test]
@@ -781,6 +957,27 @@ fn atomicfu_field_updaters_are_byte_identical_to_kotlinc() {
     assert_plugin_case_matches_kotlinc(
         include_str!("box_regressions/atomicfu/fieldUpdaters.kt"),
         "fieldUpdaters",
+    );
+}
+
+/// The shared atomic-array regression's JVM classes are kotlinc's and its atomicfu plugin's, byte
+/// for byte: `java.util.concurrent.atomic` arrays, their getters, and the element operations, update
+/// functions and extension calls that use them.
+#[test]
+fn atomicfu_atomic_arrays_are_byte_identical_to_kotlinc() {
+    assert_plugin_case_matches_kotlinc(
+        include_str!("box_regressions/atomicfu/atomicArrays.kt"),
+        "atomicArrays",
+    );
+}
+
+/// The shared delegated-atomic regression's JVM classes are kotlinc's and its atomicfu plugin's,
+/// byte for byte: a property delegated to an atomic is the atomic's volatile field.
+#[test]
+fn atomicfu_delegated_property_is_byte_identical_to_kotlinc() {
+    assert_plugin_case_matches_kotlinc(
+        include_str!("box_regressions/multimodule/atomicfuDependencyDelegatedProperty.kt"),
+        "atomicfuDependencyDelegatedProperty",
     );
 }
 
@@ -799,6 +996,11 @@ fn compose_hidden_class_annotation_is_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_if_branches_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("ifBranches");
+}
+
+#[test]
 fn compose_tracked_parameters_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("trackedParameters");
 }
@@ -814,8 +1016,125 @@ fn compose_result_functions_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_result_callbacks_preserve_the_compiled_abi_and_trace_order() {
+    let stem = "resultCallbackParameters";
+    let source = krusty::conformance::prepare_test_source(
+        include_str!("fixtures/compose/resultCallbackParameters.kt"),
+        krusty::conformance::TestTarget::Jvm,
+    );
+    box_reference_classes::checked_prepared_box(&source, stem)
+        .expect("the reference compiler compiles the ABI fixture and its box() returns OK");
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let compiled = compile_box_case(&source, stem, &classpath, Some(jdk.as_path()), &|_| {})
+        .expect("krusty compiles the ABI fixture");
+    let box_class = find_box_class(&compiled.flat).expect("the fixture emits box()");
+    assert_eq!(
+        common::run_box(&compiled.flat, &box_class, &classpath).as_deref(),
+        Some("OK"),
+    );
+}
+
+#[test]
+fn compose_result_callbacks_reject_value_escapes_and_unplanned_invocations() {
+    let source = r#"// WITH_STDLIB
+// WITH_COMPOSE
+import androidx.compose.runtime.Composable
+
+@Composable
+fun returnValue(callback: @Composable () -> String): Any = callback
+
+@Composable
+fun alias(callback: @Composable () -> String): String {
+    val local = callback
+    return local()
+}
+
+private fun ordinary(value: Any): Any = value
+
+@Composable
+fun passValue(callback: @Composable () -> String): Any = ordinary(callback)
+
+@Composable
+fun branch(flag: Boolean, callback: @Composable () -> String): String =
+    if (flag) callback() else "skipped"
+"#;
+    let source =
+        krusty::conformance::prepare_test_source(source, krusty::conformance::TestTarget::Jvm);
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let Err(CompileFailure::Rejected { errors, .. }) = compile_box_case(
+        &source,
+        "resultCallbackUses",
+        &classpath,
+        Some(jdk.as_path()),
+        &|_| {},
+    ) else {
+        panic!("the Compose transform rejects unsupported uses of a result callback");
+    };
+    let value_escape = "krusty's Compose compiler plugin does not support a composable lambda \
+        parameter used other than by calling it or passing it to a composable lambda parameter yet; \
+        compile this module with kotlinc";
+    let unplanned_invocation = "krusty's Compose compiler plugin does not support a composable \
+        callback invocation outside a supported expression yet; compile this module with kotlinc";
+    assert_eq!(
+        errors,
+        [
+            value_escape,
+            value_escape,
+            value_escape,
+            unplanned_invocation
+        ]
+    );
+}
+
+#[test]
+fn compose_result_callbacks_reject_source_arguments() {
+    let source = r#"// WITH_STDLIB
+// WITH_COMPOSE
+import androidx.compose.runtime.Composable
+
+@Composable
+fun evaluate(block: @Composable () -> String): String = block()
+
+@Composable
+fun decorate(prefix: String, block: @Composable (Int) -> String): String = prefix + block(7)
+
+@Composable
+fun screen() {
+    evaluate { "first" }
+    decorate("prefix:") { "second$it" }
+}
+"#;
+    let source =
+        krusty::conformance::prepare_test_source(source, krusty::conformance::TestTarget::Jvm);
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let Err(CompileFailure::Rejected { errors, .. }) = compile_box_case(
+        &source,
+        "resultCallbackSourceArguments",
+        &classpath,
+        Some(jdk.as_path()),
+        &|_| {},
+    ) else {
+        panic!("the Compose transform rejects a source argument for a result callback");
+    };
+    let source_argument =
+        "krusty's Compose compiler plugin does not support a source argument for \
+        a composable callback with a result yet; compile this module with kotlinc";
+    let lambda = "krusty's Compose compiler plugin does not support a lambda in a composable \
+        function yet; compile this module with kotlinc";
+    assert_eq!(errors, [lambda, source_argument, source_argument]);
+}
+
+#[test]
 fn compose_default_arguments_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("defaultArguments");
+}
+
+#[test]
+fn compose_computed_defaults_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("computedDefaults");
 }
 
 #[test]
@@ -836,6 +1155,26 @@ fn compose_singleton_lambdas_are_byte_identical_to_kotlinc() {
 #[test]
 fn compose_remembered_lambdas_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("rememberedLambdas");
+}
+
+#[test]
+fn compose_library_property_reads_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("libraryPropertyReads");
+}
+
+#[test]
+fn compose_library_member_calls_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("libraryMemberCalls");
+}
+
+#[test]
+fn compose_remember_calls_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("rememberCall");
+}
+
+#[test]
+fn compose_state_concatenation_is_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("stateConcatenation");
 }
 
 #[test]
@@ -959,6 +1298,21 @@ fn compose_lambdas_in_member_functions_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_member_functions_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("memberFunctions");
+}
+
+#[test]
+fn compose_abstract_members_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("abstractMembers");
+}
+
+#[test]
+fn compose_member_call_stability_follows_tracked_order_like_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("memberRuntimeStability");
+}
+
+#[test]
 fn compose_layout_calls_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("layoutCalls");
 }
@@ -966,6 +1320,46 @@ fn compose_layout_calls_are_byte_identical_to_kotlinc() {
 #[test]
 fn compose_call_initializers_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("callInitializers");
+}
+
+#[test]
+fn compose_call_arguments_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("callArguments");
+}
+
+#[test]
+fn compose_calls_as_call_arguments_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("callsAsCallArguments");
+}
+
+#[test]
+fn compose_stored_lambdas_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("storedLambdas");
+}
+
+#[test]
+fn compose_root_package_keys_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("rootPackageKeys");
+}
+
+#[test]
+fn compose_captured_call_arguments_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("capturedCallArguments");
+}
+
+#[test]
+fn compose_initializer_stability_arguments_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("initializerStabilityArguments");
+}
+
+#[test]
+fn compose_generic_class_members_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("genericClassMembers");
+}
+
+#[test]
+fn compose_lambda_local_sharing_a_slot_with_an_owner_local_is_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("lambdaLocalSharingASlotWithAnOwnerLocal");
 }
 
 #[test]
@@ -1310,6 +1704,14 @@ fn kotlin_codegen_box_conformance() {
     {
         add_runtime_jar(Some(jar), true);
     }
+    // `// WITH_SERIALIZATION` cases run against the kotlinx.serialization runtime the plugin's
+    // generated code calls.
+    for jar in [
+        krusty::toolchain::serialization_core_jar(),
+        krusty::toolchain::serialization_json_jar(),
+    ] {
+        add_runtime_jar(jar, true);
+    }
     let runtime_classpath = plain_jars.join(":");
     let reflect_runtime_classpath = reflect_jars.join(":");
     eprintln!("box setup: Kotlin runtime jars ready");
@@ -1492,14 +1894,27 @@ fn kotlin_codegen_box_conformance() {
                         .and_then(|stem| stem.to_str())
                         .unwrap_or("File")
                         .to_string();
-                    let owned_reference = owned.then(|| {
+                    // A program naming a key that fixes a JVM kotlinc defect has no `OK` from
+                    // kotlinc to require; the box lane checks that the program without its keys
+                    // fails as kotlinc does, and this lane that the fixed program answers `OK`.
+                    let jvm_defect = owned
+                        && krusty::kotlin_version::QuirkFixes::changes_answer_on(
+                            &src,
+                            krusty::kotlin_version::KotlincPlatform::Jvm,
+                        );
+                    let owned_reference = (owned && !jvm_defect).then(|| {
                         box_reference_classes::checked_prepared_box(&src, &stem)
                             .unwrap_or_else(|error| panic!("required JVM oracle: {error}"))
                     });
                     if !gate_applicable(&src, no_run) {
                         return (
                             file.clone(),
-                            TestResult::NotApplicable,
+                            TestResult::NotApplicable {
+                                excluded_by_target: !krusty::conformance::target_backend_applicable(
+                                    &src,
+                                    krusty::conformance::BACKENDS,
+                                ),
+                            },
                             box_byte_score::CaseScore::NotScored,
                         );
                     }
@@ -1519,6 +1934,33 @@ fn kotlin_codegen_box_conformance() {
                     let modern_jdk_home =
                         modern.and_then(|_| jdk.home().map(|(home, _)| home.to_path_buf()));
                     let jdk_modules = jdk.classpath_root();
+
+                    // A program naming a JVM quirk fix has no `OK` from kotlinc to require. It must
+                    // still be kotlinc that fails, and krusty must fail the same way without the
+                    // keys, so the fix is what makes the program answer `OK`.
+                    if jvm_defect {
+                        assert!(
+                            box_reference_classes::checked_prepared_box(&src, &stem).is_err(),
+                            "{stem} names a JVM quirk fix, but kotlinc answers OK"
+                        );
+                        let unfixed = compile_box_case(
+                            &krusty::kotlin_version::QuirkFixes::without_test_directives(&src),
+                            &stem,
+                            &compile_cp,
+                            jdk_modules,
+                            &|_| {},
+                        );
+                        if let Ok(unfixed) = unfixed {
+                            let entry = unfixed.box_class().unwrap_or_else(|| {
+                                panic!("{stem}: the unfixed program emitted no box()")
+                            });
+                            assert_ne!(
+                                common::run_box(&unfixed.flat, &entry, &compile_cp).as_deref(),
+                                Some("OK"),
+                                "{stem}: without its quirk keys krusty must fail as kotlinc does"
+                            );
+                        }
+                    }
 
                     // Box outcome and krusty's module-qualified classes (`None` when krusty emitted
                     // nothing). The reference compile and scoring run after, so a failed box still
@@ -1541,7 +1983,7 @@ fn kotlin_codegen_box_conformance() {
                                         eprintln!(
                                             "{}: command line refused: {}",
                                             file.display(),
-                                            refusals.join("; ")
+                                            refusals.messages.join("; ")
                                         )
                                     }
                                     Err(CompileFailure::Harness(reason)) => {
@@ -1653,8 +2095,27 @@ fn kotlin_codegen_box_conformance() {
                             })
                             .map(|reference| box_byte_score::qualified_from_reference(&reference))
                     });
+                    // krusty reproduces kotlinc's bytes by default. A program that names a quirk fix
+                    // compares the classes krusty emits without its keys, since the fixed classes
+                    // are meant to differ from kotlinc's broken ones.
+                    let unfixed = (jvm_defect && (score_on || byte_diff_on)).then(|| {
+                        compile_box_case(
+                            &krusty::kotlin_version::QuirkFixes::without_test_directives(&src),
+                            &stem,
+                            &compile_cp,
+                            jdk_modules,
+                            &|_| {},
+                        )
+                        .ok()
+                    });
+                    let byte_classes = if jvm_defect { unfixed.flatten() } else { None };
+                    let byte_classes = if jvm_defect {
+                        byte_classes.as_ref()
+                    } else {
+                        compiled.as_ref()
+                    };
                     if let (true, Some(compiled), Some(reference)) =
-                        (byte_diff_on, compiled.as_ref(), reference.as_ref())
+                        (byte_diff_on, byte_classes, reference.as_ref())
                     {
                         let outcome = byte_diff_classes(
                             &src,
@@ -1667,8 +2128,7 @@ fn kotlin_codegen_box_conformance() {
                     let case_score = match reference.as_ref() {
                         Some(reference) if score_on => {
                             let box_passed = matches!(test_result, TestResult::Pass);
-                            let krusty = compiled
-                                .as_ref()
+                            let krusty = byte_classes
                                 .map(CompiledClasses::qualified)
                                 .unwrap_or_default();
                             box_byte_score::score_case(
@@ -1820,7 +2280,7 @@ fn kotlin_codegen_box_conformance() {
     let mut listing: Vec<String> = Vec::new();
     for (file, r, score) in &results {
         match r {
-            TestResult::NotApplicable => not_applicable += 1,
+            TestResult::NotApplicable { .. } => not_applicable += 1,
             TestResult::Pass => {
                 compiled += 1;
                 passed += 1;
@@ -1832,7 +2292,7 @@ fn kotlin_codegen_box_conformance() {
         }
         match score {
             box_byte_score::CaseScore::NotScored => {
-                if score_on && !matches!(r, TestResult::NotApplicable) {
+                if score_on && !matches!(r, TestResult::NotApplicable { .. }) {
                     unscored_applicable.push(file.display().to_string());
                 }
             }
@@ -1846,7 +2306,7 @@ fn kotlin_codegen_box_conformance() {
         }
         if env("KRUSTY_BOX_LIST").is_some() {
             let tag = match r {
-                TestResult::NotApplicable => "NOT-APPLICABLE",
+                TestResult::NotApplicable { .. } => "NOT-APPLICABLE",
                 TestResult::Pass => "PASS",
                 TestResult::Fail(_) => "FAIL",
             };
@@ -1963,7 +2423,7 @@ fn kotlin_codegen_box_conformance() {
     if env("KRUSTY_BOX_LIST").is_some() {
         for (file, r, _) in &results {
             let tag = match r {
-                TestResult::NotApplicable => "NOT-APPLICABLE",
+                TestResult::NotApplicable { .. } => "NOT-APPLICABLE",
                 TestResult::Pass => "PASS",
                 TestResult::Fail(_) => "FAIL",
             };
@@ -2030,11 +2490,11 @@ fn check_jvm_outcomes(
                 "{}: {reason}",
                 box_ratchet::corpus_key(box_dir, file)
             )),
-            TestResult::NotApplicable if super::box_inventory::owned(file) => Some(format!(
+            TestResult::NotApplicable { .. } if super::box_inventory::owned(file) => Some(format!(
                 "{}: owned portable box case may not be not-applicable",
                 box_ratchet::corpus_key(box_dir, file)
             )),
-            TestResult::Pass | TestResult::NotApplicable => None,
+            TestResult::Pass | TestResult::NotApplicable { .. } => None,
         })
         .collect();
     assert!(
@@ -2049,7 +2509,12 @@ fn check_jvm_outcomes(
             let outcome = match result {
                 TestResult::Pass => Outcome::Pass,
                 TestResult::Fail(_) => Outcome::Fail,
-                TestResult::NotApplicable => Outcome::NotApplicable,
+                TestResult::NotApplicable {
+                    excluded_by_target: true,
+                } => box_ratchet::source_exclusion(version, box_dir, file),
+                TestResult::NotApplicable {
+                    excluded_by_target: false,
+                } => Outcome::NotApplicable,
             };
             (box_ratchet::corpus_key(box_dir, file), outcome)
         })
@@ -2065,12 +2530,9 @@ fn check_jvm_outcomes(
             env("CI").is_none(),
             "KRUSTY_BLESS_BOX_EXPECTATIONS is refused under CI: expectations are blessed locally and reviewed"
         );
-        let not_applicable: BTreeSet<String> = outcomes
-            .iter()
-            .filter(|(_, outcome)| **outcome == Outcome::NotApplicable)
-            .map(|(path, _)| path.clone())
-            .collect();
         let not_applicable_path = box_ratchet::not_applicable_path(Platform::Jvm, version);
+        let existing = box_ratchet::load_path(&not_applicable_path, false);
+        let not_applicable = box_ratchet::recorded_exclusions(&existing, &outcomes);
         box_ratchet::write_not_applicable(Platform::Jvm, version, &not_applicable).unwrap_or_else(
             |err| panic!("failed to replace {}: {err}", not_applicable_path.display()),
         );
@@ -2138,7 +2600,7 @@ fn enforce_byte_identity(
 }
 
 enum TestResult {
-    NotApplicable,
+    NotApplicable { excluded_by_target: bool },
     Pass,
     Fail(String),
 }

@@ -130,7 +130,7 @@ fn lambda_exit(ir: &IrFile, expression: ExprId, loops: &mut Vec<String>) -> Lamb
                 LambdaExit::RETURN.union(lambda_exit(ir, value, loops))
             });
         }
-        IrExpr::Break { label } | IrExpr::Continue { label } => {
+        IrExpr::Break { label, .. } | IrExpr::Continue { label } => {
             return match label {
                 None if loops.is_empty() => LambdaExit::JUMP,
                 Some(label) if !loops.contains(label) => {
@@ -184,6 +184,7 @@ mod tests {
             update: None,
             post_test: false,
             label: label.map(str::to_string),
+            inline_return_frame: false,
         })
     }
 
@@ -199,7 +200,10 @@ mod tests {
     #[test]
     fn a_break_of_a_loop_inside_the_lambda_stays_in_it() {
         let mut ir = IrFile::default();
-        let exit = ir.add_expr(IrExpr::Break { label: None });
+        let exit = ir.add_expr(IrExpr::Break {
+            label: None,
+            inline_return: false,
+        });
         let inner = looping(&mut ir, exit, None);
         let body = block(&mut ir, vec![inner]);
         assert!(!ir.record_lambda_exit(body));
@@ -209,7 +213,10 @@ mod tests {
     #[test]
     fn a_break_or_continue_of_a_loop_outside_the_lambda_leaves_it() {
         let mut ir = IrFile::default();
-        let exit = ir.add_expr(IrExpr::Break { label: None });
+        let exit = ir.add_expr(IrExpr::Break {
+            label: None,
+            inline_return: false,
+        });
         let body = block(&mut ir, vec![exit]);
         assert!(ir.record_lambda_exit(body));
         assert_eq!(ir.lambda_exit(body), Some(LambdaExit::JUMP));
@@ -228,7 +235,10 @@ mod tests {
         for jump_first in [true, false] {
             let mut ir = IrFile::default();
             let exit = ir.add_expr(IrExpr::Return(None));
-            let jump = ir.add_expr(IrExpr::Break { label: None });
+            let jump = ir.add_expr(IrExpr::Break {
+                label: None,
+                inline_return: false,
+            });
             let stmts = if jump_first {
                 vec![jump, exit]
             } else {
@@ -265,7 +275,10 @@ mod tests {
 
         // A loop inside the returned value owns its own `break`.
         let mut ir = IrFile::default();
-        let jump = ir.add_expr(IrExpr::Break { label: None });
+        let jump = ir.add_expr(IrExpr::Break {
+            label: None,
+            inline_return: false,
+        });
         let inner = looping(&mut ir, jump, None);
         let exit = ir.add_expr(IrExpr::Return(Some(inner)));
         let body = block(&mut ir, vec![exit]);
@@ -285,6 +298,7 @@ mod tests {
         assert_eq!(ir.lambda_exit(body), Some(LambdaExit::RETURN));
         ir.exprs[exit as usize] = IrExpr::Break {
             label: Some("$fir_inline_return_0".to_string()),
+            inline_return: true,
         };
         assert_eq!(ir.lambda_exit(body), Some(LambdaExit::FRAME_RETURN));
     }
@@ -298,6 +312,7 @@ mod tests {
                 .insert(result, "$fir_inline_return_0".to_string());
             let frame = ir.add_expr(IrExpr::Break {
                 label: Some("$fir_inline_return_0".to_string()),
+                inline_return: true,
             });
             let jump = ir.add_expr(IrExpr::Continue { label: None });
             let stmts = if jump_first {

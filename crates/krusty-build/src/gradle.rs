@@ -785,15 +785,25 @@ mod tests {
             1,
             "{output}"
         );
-        // kotlin-dsl's `compilePluginsBlocks` is a KotlinJvmCompile without a source set.
-        for expected in [
-            "krusty: task ':buildSrc:compileKotlin' is left to kotlinc: its project applies kotlin-dsl",
-            "krusty: task ':buildSrc:compileTestKotlin' is left to kotlinc: its project applies kotlin-dsl",
-            "krusty: task ':buildSrc:compilePluginsBlocks' is left to kotlinc: it belongs to no source set",
+        // kotlin-dsl's `compilePluginsBlocks` is a KotlinJvmCompile without a source set on Gradle
+        // 8.3+; Gradle 8.2.x does not expose it through `KotlinJvmCompile`.
+        for (expected, count) in [
+            (
+                "krusty: task ':buildSrc:compileKotlin' is left to kotlinc: its project applies kotlin-dsl",
+                1,
+            ),
+            (
+                "krusty: task ':buildSrc:compileTestKotlin' is left to kotlinc: its project applies kotlin-dsl",
+                1,
+            ),
+            (
+                "krusty: task ':buildSrc:compilePluginsBlocks' is left to kotlinc: it belongs to no source set",
+                usize::from(gradle_version_at_least(8, 3)),
+            ),
         ] {
             assert_eq!(
                 output.lines().filter(|line| line.trim() == expected).count(),
-                1,
+                count,
                 "{expected}\n{output}"
             );
         }
@@ -1301,20 +1311,12 @@ tasks.register<JavaExec>("runJvm") {
             .collect::<Vec<_>>();
         assert_eq!(
             reasons,
-            [
-                format!(
-                    "{}/src/main/kotlin/Greeting.kt:5:1: error: krusty's Compose compiler plugin \
-                     does not support a lambda in a composable function yet; compile this module \
-                     with kotlinc",
-                    root.display()
-                ),
-                format!(
-                    "{}/src/main/kotlin/Greeting.kt:6:5: error: krusty's Compose compiler plugin \
-                     does not support a composable call outside the statements of a composable \
-                     body yet; compile this module with kotlinc",
-                    root.display()
-                ),
-            ],
+            [format!(
+                "{}/src/main/kotlin/Greeting.kt:6:24: error: krusty's Compose compiler plugin \
+                     does not support an empty composable lambda yet; compile this module with \
+                     kotlinc",
+                root.display()
+            ),],
             "{output}"
         );
         // krusty ran once, and the classes are the Kotlin task's.
@@ -2486,6 +2488,19 @@ exit "$status"
     /// older maintained line's latest patch.
     pub(super) fn gradle_version() -> String {
         std::env::var("KRUSTY_GRADLE_VERSION").unwrap_or_else(|_| "8.14.8".to_owned())
+    }
+
+    fn gradle_version_at_least(major: u32, minor: u32) -> bool {
+        let version = gradle_version();
+        let mut parts = version.split('.');
+        let actual_major = parts.next().and_then(|part| part.parse::<u32>().ok());
+        let actual_minor = parts.next().and_then(|part| part.parse::<u32>().ok());
+        match (actual_major, actual_minor) {
+            (Some(actual_major), Some(actual_minor)) => {
+                (actual_major, actual_minor) >= (major, minor)
+            }
+            _ => false,
+        }
     }
 
     fn ensure_gradle() -> PathBuf {

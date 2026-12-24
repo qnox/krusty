@@ -53,3 +53,69 @@ fn unsigned_tostring_uses_unsigned_semantics() {
     let out = run(SRC).expect("unsigned toString should compile + run");
     assert_eq!(out, "OK");
 }
+
+#[test]
+fn facade_unsigned_setter_mangling_matches_kotlinc() {
+    const SRC: &str = include_str!("box_regressions/facadeValueClassSetterMangling.kt");
+    let out = run(SRC).expect("facade unsigned setters should compile + run");
+    assert_eq!(out, "OK");
+    common::byte_diff_against_kotlinc_cp(
+        "FacadeUnsignedSetters",
+        SRC,
+        "FacadeUnsignedSettersKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("reference kotlinc is provisioned")
+    .unwrap_or_else(|diff| panic!("facade differs from kotlinc: {diff}"));
+}
+
+#[test]
+fn facade_jvm_name_setter_and_cross_file_unsigned_writes_match_kotlinc() {
+    const SRC: &str = "\
+@set:JvmName(\"customSet\")\n\
+var gj: UInt = 1u\n\
+@JvmInline\n\
+value class BoxedId(val raw: Int)\n\
+var boxed: BoxedId = BoxedId(7)\n\
+fun box(): String {\n\
+    gj = 42u\n\
+    boxed = BoxedId(99)\n\
+    return if (gj == 42u && boxed.raw == 99) \"OK\" else \"fail\"\n\
+}\n";
+    assert_eq!(run(SRC).as_deref(), Some("OK"));
+    common::byte_diff_against_kotlinc_cp(
+        "FacadeJvmNameAndValueSetter",
+        SRC,
+        "FacadeJvmNameAndValueSetterKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("reference kotlinc is provisioned")
+    .unwrap_or_else(|diff| panic!("@set:JvmName/value-class facade differs from kotlinc: {diff}"));
+
+    const LIB: &str = "\
+package lib\n\
+var gi: UInt = 0u\n\
+var gbn: UByte? = null\n\
+var gk: UInt = 1u\n\
+    get() = field\n\
+";
+    const CALLER: &str = "\
+import lib.*\n\
+fun updateAndRead(v: UByte?): String {\n\
+    gi = 12u\n\
+    gbn = v\n\
+    gk = 99u\n\
+    return if (gi == 12u && gk == 99u) \"OK\" else \"fail\"\n\
+}\n";
+    for diff in common::class_bytes_diffs_against_kotlinc(
+        "CrossFileUnsignedSetterCaller",
+        &[("Lib.kt", LIB)],
+        CALLER,
+        "CrossFileUnsignedSetterCallerKt",
+        &["updateAndRead"],
+    )
+    .expect("reference kotlinc is provisioned")
+    {
+        diff.unwrap_or_else(|d| panic!("cross-file unsigned setter caller differs: {d}"));
+    }
+}

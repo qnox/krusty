@@ -1,0 +1,10 @@
+# The kotlinx.coroutines runtime library as a box-case dependency, not a compiler plugin. See
+# src/conformance/plugin_corpus.rs for the format: the directive links the library's jar on the JVM
+# lane and its published KLIB on the Native and Wasm lanes, the same release on every lane. It is
+# named apart from the stock `WITH_COROUTINES` directive, which kotlinc's own box cases use for
+# their coroutine helpers and which links the older jar pinned in `src/toolchain.rs`.
+plugin = kotlinx-coroutines
+directive = WITH_KOTLINX_COROUTINES
+runtime = maven:org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.11.0
+klib-runtime = org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0
+klib-runtime = org.jetbrains.kotlinx:atomicfu:0.32.1

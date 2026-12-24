@@ -1,11 +1,117 @@
 //! Class-supertype validity after the frontend has selected the exact superclass identity.
 
 use super::abstract_obligations::UnimplementedDeclaration;
+use super::checker_module_symbols::CheckerModuleSymbols;
 use super::{class_declaration_label, declaration_rendering, Checker};
-use crate::ast::{ClassDecl, Decl, DeclId};
-use crate::types::TypeName;
+use crate::ast::{ClassDecl, Decl, DeclId, File};
+use crate::diag::Span;
+use crate::fir::{DeclarationFlags, DeclarationId, StreamedModuleSymbols};
+use crate::symbol_source::CompositeSource;
+use crate::types::{Ty, TypeName};
+
+const SUPERTYPE_WITHOUT_PRIMARY: &str =
+    "supertype initialization is impossible without a primary constructor.";
 
 impl Checker<'_> {
+    /// Report the context clause a class declared although `ContextParameters` is on.
+    pub(super) fn check_class_context_clause(&mut self, class: &ClassDecl) {
+        if self.discover_anonymous_captures || self.signature_defaults_only {
+            return;
+        }
+        let Some(clause) = &class.rejected_context else {
+            return;
+        };
+        self.diags.error(
+            clause.span,
+            "context parameters on classes are unsupported.".to_owned(),
+        );
+        for &span in &clause.unnamed {
+            self.diags.error(
+                span,
+                "context parameters must be named. Use '_' to declare an anonymous context parameter."
+                    .to_owned(),
+            );
+        }
+    }
+
+    /// Report mixed function supertypes from the checked types of the written parent references.
+    pub(super) fn check_class_function_supertypes(
+        &mut self,
+        class: &ClassDecl,
+        declaration: Option<DeclarationId>,
+    ) {
+        if self.discover_anonymous_captures || self.signature_defaults_only {
+            return;
+        }
+        let written = class
+            .supertypes
+            .iter()
+            .map(|reference| reference.span)
+            .chain(class.base_class_span);
+        let Some(span) = written
+            .clone()
+            .map(|span| span.lo)
+            .min()
+            .and_then(|anchor| self.file.written_supertype_lists.get(&anchor))
+            .copied()
+        else {
+            return;
+        };
+        let parents = written.filter_map(|span| {
+            let key = (span.lo, span.hi);
+            let ty = self.resolved_type_tys.get(&key).copied()?;
+            (!ty.mentions_error()).then_some(ty)
+        });
+        // Expect declarations keep the common hierarchy. Platform diagnostics on every other
+        // declaration see the leaf's actualized hierarchy, including classes written in common.
+        let mixed = if let (Some(index), CheckerModuleSymbols::Streamed(lexical_module)) =
+            (self.resolved_index, &self.module)
+        {
+            let is_expect = declaration
+                .and_then(|declaration| index.declaration_header(declaration))
+                .is_some_and(|header| header.flags.has(DeclarationFlags::EXPECT));
+            let leaf = index
+                .source_fragments()
+                .compiled_leaf_source()
+                .filter(|_| !is_expect);
+            let leaf_module = leaf
+                .filter(|&source| source != self.file_index)
+                .map(|source| StreamedModuleSymbols::for_file(index, source));
+            let module = leaf_module.as_ref().unwrap_or(lexical_module);
+            let libraries = leaf.map_or(self.libraries, |source| {
+                index
+                    .source_fragments()
+                    .libraries(source, self.compilation_libraries)
+            });
+            let source = CompositeSource::new(vec![module, libraries]);
+            let project = |parent: Ty| {
+                leaf.and_then(|_| parent.kotlin_class_internal())
+                    .and_then(|owner| module.expect_actual_alias(owner))
+                    .and_then(|alias| alias.apply(parent.type_args()))
+                    .unwrap_or(parent)
+            };
+            mixes_function_supertypes(parents.map(project), |applied| {
+                let mut parents = self.body_local_supertypes(applied);
+                let inherited = module
+                    .checked_written_parents(applied)
+                    .unwrap_or_else(|| crate::symbol_resolver::direct_supertypes(&source, applied));
+                parents.extend(inherited);
+                parents.into_iter().map(project).collect()
+            })
+        } else {
+            mixes_function_supertypes(parents, |applied| {
+                crate::assignable::TypeOracle::direct_supertypes(self, applied)
+            })
+        };
+        if mixed {
+            self.diags.error_named(
+                span,
+                crate::diag::names::MIXING_SUSPEND_AND_NON_SUSPEND_SUPERTYPES,
+                "Mixing suspend and non-suspend supertypes is not allowed.",
+            );
+        }
+    }
+
     /// The class's own identity, its selected superclass, and whether that superclass is emitted
     /// in another unit than this file.
     fn selected_superclass(
@@ -38,6 +144,14 @@ impl Checker<'_> {
         current_owner: Option<TypeName>,
         abstract_members_later: bool,
     ) {
+        if !self.discover_anonymous_captures
+            && !self.signature_defaults_only
+            && !self.fragment.is_type_use_annotations()
+        {
+            self.check_local_annotation_class(declaration, class, abstract_members_later);
+            self.check_supertype_projections(class);
+            self.check_uninitialized_and_singleton_supertypes(declaration, class, current_owner);
+        }
         let Some((_, superclass, separate_emission)) =
             self.selected_superclass(class, current_owner)
         else {
@@ -52,16 +166,10 @@ impl Checker<'_> {
             class.name,
             superclass.render(),
         );
-        let cyclic_header = self.diags.diags.iter().any(|diagnostic| {
-            diagnostic.file == self.file_index
-                && class.span.lo <= diagnostic.span.lo
-                && diagnostic.span.hi <= class.span.hi
-                && diagnostic
-                    .msg
-                    .contains("cycle in supertypes and/or containing declarations")
-        });
+        let cyclic_header = self.has_cyclic_supertype_diagnostic(class);
         let diagnostic = match &shape {
             _ if cyclic_header || class.is_enum() => None,
+            Some(shape) if shape.kind == crate::libraries::TypeKind::Object => None,
             Some(shape) if !shape.inheritance.is_extensible => {
                 Some(if shape.kind == crate::libraries::TypeKind::Class {
                     (
@@ -85,6 +193,253 @@ impl Checker<'_> {
         }
         if !abstract_members_later {
             self.check_class_abstract_members(declaration, class, current_owner);
+        }
+    }
+
+    fn has_cyclic_supertype_diagnostic(&self, class: &ClassDecl) -> bool {
+        self.diags.diags.iter().any(|diagnostic| {
+            diagnostic.file == self.file_index
+                && class.span.lo <= diagnostic.span.lo
+                && diagnostic.span.hi <= class.span.hi
+                && diagnostic
+                    .msg
+                    .contains("cycle in supertypes and/or containing declarations")
+        })
+    }
+
+    fn enclosing_classifier(&self, id: DeclId) -> Option<DeclId> {
+        self.file.hoisted_classifier_owner(id).or_else(|| {
+            self.file
+                .local_class_nested
+                .iter()
+                .find(|(_, nested)| nested.contains(&id))
+                .and_then(|(statement, _)| self.file.local_class_decls.get(statement))
+                .copied()
+        })
+    }
+
+    fn is_in_local_classifier_context(&self, declaration: DeclId) -> bool {
+        let mut current = Some(declaration);
+        while let Some(id) = current {
+            if self.file.is_local_declaration(id) || self.file.is_anonymous_object_class(id) {
+                return true;
+            }
+            current = self.enclosing_classifier(id);
+        }
+        false
+    }
+
+    fn is_expect_or_external_classifier_context(
+        &self,
+        declaration: DeclId,
+        current_owner: Option<TypeName>,
+    ) -> bool {
+        if let Some(owner) = current_owner {
+            if let Some(shape) = self.resolver().classifier(owner) {
+                if let Some(stable) = shape.stable_declaration {
+                    if let Some(header) = self
+                        .resolved_index
+                        .and_then(|index| index.declaration_header(stable))
+                    {
+                        if header.flags.has(crate::fir::DeclarationFlags::EXPECT)
+                            || header.flags.has(crate::fir::DeclarationFlags::EXTERNAL)
+                        {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+        let mut current = Some(declaration);
+        while let Some(id) = current {
+            if let Decl::Class(classifier) = self.file.decl(id) {
+                if self
+                    .file
+                    .declaration_prefixes
+                    .at(classifier.name_span.lo)
+                    .is_some_and(|prefix| {
+                        prefix
+                            .modifiers
+                            .contains(crate::ast::ModifierKeyword::Expect)
+                            || prefix
+                                .modifiers
+                                .contains(crate::ast::ModifierKeyword::External)
+                    })
+                {
+                    return true;
+                }
+            }
+            current = self.enclosing_classifier(id);
+        }
+        false
+    }
+
+    fn requires_superclass_initialization(
+        &self,
+        declaration: DeclId,
+        class: &ClassDecl,
+        current_owner: Option<TypeName>,
+    ) -> bool {
+        !class.is_interface()
+            && !class.is_enum()
+            && !class.is_annotation()
+            && !self.is_expect_or_external_classifier_context(declaration, current_owner)
+            && (class.is_singleton()
+                || self.file.is_anonymous_object_class(declaration)
+                || class.primary_ctor_annotations.is_some()
+                || class.secondary_ctors.is_empty())
+    }
+
+    fn check_local_annotation_class(
+        &mut self,
+        declaration: DeclId,
+        class: &ClassDecl,
+        body_local_class: bool,
+    ) {
+        if !class.is_annotation() {
+            return;
+        }
+        if body_local_class || self.is_in_local_classifier_context(declaration) {
+            self.diags.error_named(
+                self.classifier_signature_span(class),
+                crate::diag::names::LOCAL_ANNOTATION_CLASS_ERROR,
+                "Annotation class cannot be local.",
+            );
+        }
+    }
+
+    fn check_supertype_projections(&mut self, class: &ClassDecl) {
+        let mut entries = class
+            .supertypes
+            .iter()
+            .map(|reference| (reference.span, reference.targs.as_slice()))
+            .collect::<Vec<_>>();
+        if let Some(span) = class.base_class_span.filter(|_| class.base_class.is_some()) {
+            entries.push((span, class.base_type_args.as_slice()));
+        }
+        for (span, arguments) in entries {
+            for argument in arguments {
+                if argument.is_star_projection()
+                    || argument.in_projection()
+                    || argument.out_projection()
+                {
+                    let projection_span = if argument.is_star_projection() {
+                        argument.span
+                    } else {
+                        self.file
+                            .type_projection_spans
+                            .get(&argument.span)
+                            .copied()
+                            .unwrap_or(argument.span)
+                    };
+                    self.diags.error_named(
+                        projection_span,
+                        crate::diag::names::PROJECTION_IN_IMMEDIATE_ARGUMENT_TO_SUPERTYPE,
+                        "Projections for immediate arguments of a supertype are prohibited.",
+                    );
+                }
+            }
+            let alias_expansion = self
+                .selected_type_alias_applications
+                .get(&(span.lo, span.hi))
+                .map(|application| application.expansion)
+                .or_else(|| {
+                    self.resolved_declaration_spellings
+                        .get(&(span.lo, span.hi))
+                        .and_then(|spelling| spelling.alias)
+                        .and_then(|identity| self.source_alias_binding(identity))
+                        .map(|binding| binding.expansion)
+                });
+            if let Some(expansion) = alias_expansion {
+                if expansion.non_null().type_args().iter().any(|argument| {
+                    matches!(
+                        argument.kind(),
+                        crate::types::TyKind::StarProjection(_)
+                            | crate::types::TyKind::InProjection(_)
+                            | crate::types::TyKind::OutProjection(_)
+                    )
+                }) {
+                    self.diags.error_named(
+                        span,
+                        crate::diag::names::CONSTRUCTOR_OR_SUPERTYPE_ON_TYPEALIAS_WITH_TYPE_PROJECTION_ERROR,
+                        "Type alias with type projection ('in', 'out' or '*') in expanded type in constructor call or supertype position. See https://youtrack.jetbrains.com/issue/KT-60305.",
+                    );
+                }
+            }
+        }
+    }
+
+    fn check_written_supertype_validity(
+        &mut self,
+        parent: TypeName,
+        span: Span,
+        has_constructor_call: bool,
+        requires_init: bool,
+    ) {
+        let Some(shape) = self.resolver().classifier(parent) else {
+            return;
+        };
+        if shape.kind == crate::libraries::TypeKind::Object {
+            self.diags.error_named(
+                span,
+                crate::diag::names::SINGLETON_IN_SUPERTYPE,
+                "Cannot extend an object.",
+            );
+            return;
+        }
+        if !has_constructor_call
+            && requires_init
+            && shape.kind == crate::libraries::TypeKind::Class
+            && !shape.is_annotation()
+        {
+            self.diags.error_named(
+                span,
+                crate::diag::names::SUPERTYPE_NOT_INITIALIZED,
+                "This type has a constructor, so it must be initialized here.",
+            );
+        }
+    }
+
+    fn check_uninitialized_and_singleton_supertypes(
+        &mut self,
+        declaration: DeclId,
+        class: &ClassDecl,
+        current_owner: Option<TypeName>,
+    ) {
+        if self.has_cyclic_supertype_diagnostic(class) || class.is_enum() {
+            return;
+        }
+        let requires_init =
+            self.requires_superclass_initialization(declaration, class, current_owner);
+        let mut parents = class
+            .supertypes
+            .iter()
+            .filter_map(|reference| {
+                let ty = self
+                    .resolved_type_tys
+                    .get(&(reference.span.lo, reference.span.hi))
+                    .copied()?;
+                if ty.mentions_error() {
+                    return None;
+                }
+                let owner = ty.non_null().kotlin_class_internal()?;
+                Some((owner, reference.span, false))
+            })
+            .collect::<Vec<_>>();
+        if let Some((_, superclass, _)) = self.selected_superclass(class, current_owner) {
+            let span = class.base_class_span.unwrap_or(class.span);
+            let has_constructor_call = class
+                .base_class_span
+                .is_none_or(|span| self.file.base_class_callee_spans.contains_key(&span.lo));
+            parents.push((superclass, span, has_constructor_call));
+        }
+        for (parent, span, has_constructor_call) in parents {
+            self.check_written_supertype_validity(
+                parent,
+                span,
+                has_constructor_call,
+                requires_init,
+            );
         }
     }
 
@@ -114,7 +469,10 @@ impl Checker<'_> {
         if !checks_abstract_members {
             return;
         }
-        let unimplemented = self.unimplemented_abstract_members(owner);
+        let (invisible, unimplemented): (Vec<_>, Vec<_>) = self
+            .unimplemented_abstract_members(owner)
+            .into_iter()
+            .partition(|member| member.is_invisible_from(owner));
         let source = self.fed_source();
         // kotlinc reports the members a class declares, then those an interface declares.
         let rendered = [(false, "abstract base class "), (true, "abstract ")]
@@ -135,11 +493,43 @@ impl Checker<'_> {
                 (!members.is_empty()).then_some((kind, members))
             })
             .collect::<Vec<_>>();
+        // kotlinc reports an abstract member no class of this package can implement as inherited
+        // but invisible, instead of as unimplemented.
+        let invisible = invisible
+            .iter()
+            .map(|member| match &member.declaration {
+                UnimplementedDeclaration::Function(function) => {
+                    declaration_rendering::declared_function(&source, function)
+                }
+                UnimplementedDeclaration::Property(property) => {
+                    declaration_rendering::declared_property(&source, property)
+                }
+            })
+            .collect::<Vec<_>>();
         drop(source);
         let label = self.abstract_obligation_label(declaration, class);
+        let span = if self.file.is_anonymous_object_class(declaration) {
+            class.span
+        } else {
+            self.classifier_signature_span(class)
+        };
+        if !invisible.is_empty() {
+            self.diags.error(
+                span,
+                format!(
+                    "'{label}' inherits invisible abstract {}:\n{}",
+                    if invisible.len() == 1 {
+                        "member"
+                    } else {
+                        "members"
+                    },
+                    invisible.join("\n")
+                ),
+            );
+        }
         for (kind, members) in rendered {
             self.diags.error(
-                class.span,
+                span,
                 format!(
                     "class '{label}' is not abstract and does not implement {kind}{}:\n{}",
                     if members.len() == 1 {
@@ -199,4 +589,180 @@ impl Checker<'_> {
             .collect::<Vec<_>>()
             .join(".")
     }
+
+    /// A secondary `this` or `super` call on a class whose header already invoked a constructor
+    /// without declaring a primary. That diagnostic is emitted when the header is collected, before
+    /// the unresolved supertype. Kotlinc does not also diagnose the delegation.
+    pub(super) fn note_supertype_initialization_without_primary(&mut self, class: DeclId) -> bool {
+        let Decl::Class(classifier) = self.file.decl(class) else {
+            return false;
+        };
+        header_constructor_call_without_primary(self.file, classifier).is_some()
+    }
+
+    /// An omitted superclass call selected the error constructor an illegal header introduces.
+    /// That conflict replaces the delegation, so the caller does not record one.
+    pub(super) fn omitted_superclass_selects_error_constructor(
+        &mut self,
+        class: DeclId,
+        secondary: usize,
+    ) -> bool {
+        if !self.header_introduced_error_constructor(class) {
+            return false;
+        }
+        self.report_zero_arg_error_constructor_conflict(class, secondary);
+        true
+    }
+
+    /// The header wrote a superclass constructor call and declared no primary constructor.
+    fn header_introduced_error_constructor(&self, class: DeclId) -> bool {
+        let key = match self.file.decl(class) {
+            Decl::Class(classifier) => header_constructor_call_key(classifier),
+            _ => None,
+        };
+        key.is_some_and(|key| self.file.base_class_callee_spans.contains_key(&key))
+    }
+
+    /// A zero-argument secondary conflicts with the error constructor of an illegal header call.
+    /// kotlinc lists that error constructor, then every other zero-argument secondary.
+    pub(super) fn report_zero_arg_error_constructor_conflict(
+        &mut self,
+        class: DeclId,
+        secondary: usize,
+    ) {
+        if !self.header_introduced_error_constructor(class) {
+            return;
+        }
+        let report = match self.file.decl(class) {
+            Decl::Class(classifier) => zero_arg_error_constructor_conflict(classifier, secondary),
+            _ => None,
+        };
+        if let Some((span, message)) = report {
+            self.diags.report_error(span, message);
+        }
+    }
+}
+
+/// Report a header constructor call on a class that has a secondary constructor and no primary.
+/// Kotlinc reports this only once a secondary constructor exists, at the callee, and an unresolved
+/// callee name follows it. A header with no secondary constructor is only the unresolved name.
+pub(in crate::resolve) fn report_header_constructor_without_primary(
+    file: &File,
+    class: &ClassDecl,
+    diags: &mut crate::diag::DiagSink,
+) {
+    if class.secondary_ctors.is_empty() {
+        return;
+    }
+    let Some(span) = header_constructor_call_without_primary(file, class) else {
+        return;
+    };
+    if let Some((name, message)) = class_name_error_constructor_conflict(class) {
+        diags.report_error(name, message);
+    }
+    diags.error(span, SUPERTYPE_WITHOUT_PRIMARY);
+}
+
+/// The callee of a written superclass constructor call (`: Missing()`) when the class has no
+/// primary constructor. A parenless supertype is not a constructor call.
+fn header_constructor_call_without_primary(file: &File, class: &ClassDecl) -> Option<Span> {
+    let header = header_constructor_call_key(class)?;
+    file.base_class_callee_spans.get(&header).copied()
+}
+
+fn header_constructor_call_key(class: &ClassDecl) -> Option<u32> {
+    if class.primary_ctor_annotations.is_some() {
+        return None;
+    }
+    Some(class.base_class_span?.lo)
+}
+
+/// The error constructor is anchored at the class name and lists every zero-argument secondary.
+fn class_name_error_constructor_conflict(
+    class: &ClassDecl,
+) -> Option<(Span, crate::diag::NamedMessage)> {
+    let secondaries = class
+        .secondary_ctors
+        .iter()
+        .filter(|constructor| constructor.params.is_empty())
+        .count();
+    if secondaries == 0 {
+        return None;
+    }
+    let displays = (0..secondaries).map(|_| constructor_conflict_display(class, "constructor"));
+    Some((
+        class.name_span,
+        crate::diagnostic_wording::conflicting_overloads(displays),
+    ))
+}
+
+/// One zero-argument secondary, listing the error constructor and the other zero-argument
+/// secondaries.
+fn zero_arg_error_constructor_conflict(
+    class: &ClassDecl,
+    secondary: usize,
+) -> Option<(Span, crate::diag::NamedMessage)> {
+    let constructor = class.secondary_ctors.get(secondary)?;
+    if !constructor.params.is_empty() {
+        return None;
+    }
+    let mut displays = vec![constructor_conflict_display(class, "error_constructor")];
+    displays.extend(
+        class
+            .secondary_ctors
+            .iter()
+            .enumerate()
+            .filter(|(index, constructor)| *index != secondary && constructor.params.is_empty())
+            .map(|_| constructor_conflict_display(class, "constructor")),
+    );
+    Some((
+        constructor.signature_span,
+        crate::diagnostic_wording::conflicting_overloads(displays),
+    ))
+}
+
+/// `constructor(): Child`, `error_constructor<T>(): Box<T>`, or `Outer.constructor(): Outer.Inner`.
+fn constructor_conflict_display(class: &ClassDecl, keyword: &str) -> String {
+    let names = class.type_parameters.type_params();
+    let type_parameters = if names.is_empty() {
+        String::new()
+    } else {
+        format!("<{}>", names.join(", "))
+    };
+    let (receiver, rendered) = match class.inner_of.as_deref() {
+        Some(outer) => (
+            format!("{outer}."),
+            format!("{outer}.{}{type_parameters}", class.name),
+        ),
+        None => (String::new(), format!("{}{type_parameters}", class.name)),
+    };
+    format!("{receiver}{keyword}{type_parameters}(): {rendered}")
+}
+
+/// Whether the checked supertypes inherit both suspend and non-suspend function classifiers.
+/// Nominal parents and expanded type aliases contribute through the same hierarchy.
+fn mixes_function_supertypes(
+    parents: impl Iterator<Item = Ty>,
+    direct_supertypes: impl Fn(Ty) -> Vec<Ty>,
+) -> bool {
+    use crate::libraries::function_classifiers::{classifier, supertype_classifier};
+
+    let mut kinds = [false; 2];
+    for parent in parents {
+        let root = supertype_classifier(parent.non_null());
+        for (identity, _, _) in crate::assignable::applied_hierarchy_through(root, |_, applied| {
+            direct_supertypes(applied)
+                .into_iter()
+                .map(|parent| supertype_classifier(parent.non_null()))
+                .collect()
+        }) {
+            if let Some(function) = classifier(identity) {
+                kinds[usize::from(function.is_suspend())] = true;
+                if kinds == [true, true] {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }

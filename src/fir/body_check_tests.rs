@@ -1650,7 +1650,7 @@ fn uniform_open_end_double_membership_calls_contains() {
     if crate::toolchain::stdlib_jar().is_none() {
         return;
     }
-    let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+    let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
         crate::toolchain::stdlib_and_jdk_classpath(),
     ))
     .expect("stdlib provider");
@@ -1682,7 +1682,6 @@ fn uniform_open_end_double_membership_calls_contains() {
         .resolved_operator_call(in_range, "rangeUntil")
         .is_some());
     assert!(info.resolved_operator_call(in_range, "contains").is_some());
-    assert!(!info.resolved_in_range_comparisons.contains_key(&in_range));
 
     let function = file
         .decls
@@ -1753,7 +1752,6 @@ fn uniform_open_end_double_range_until_can_be_shadowed() {
         .is_some());
     assert!(info.resolved_operator_call(in_range, "rangeTo").is_none());
     assert!(info.resolved_operator_call(in_range, "contains").is_some());
-    assert!(!info.resolved_in_range_comparisons.contains_key(&in_range));
 
     let function = file
         .decls
@@ -1841,14 +1839,14 @@ fn membership_uses_the_operator_named_by_range_syntax() {
 }
 
 #[test]
-fn exact_selected_floating_range_role_carries_its_checked_comparison_type() {
+fn exact_selected_floating_range_membership_is_its_contains_call() {
     let (Some(stdlib), Some(jdk)) = (
         crate::toolchain::stdlib_jar(),
         crate::toolchain::jdk_modules(),
     ) else {
         return;
     };
-    let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+    let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
         crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
     ))
     .expect("stdlib provider");
@@ -1904,7 +1902,7 @@ fn exact_selected_floating_range_role_carries_its_checked_comparison_type() {
     };
     assert!(matches!(
         &body.expr(root).unwrap().kind,
-        FirExprKind::InRange { comparison, .. } if comparison.get() == Ty::Double
+        FirExprKind::ContainmentCall { negated: false, .. }
     ));
 }
 
@@ -2072,7 +2070,7 @@ suspend fun inspect(): Boolean {
 }
 "#;
     let mut diagnostics = DiagSink::new();
-    let platform = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+    let platform = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
         crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
             "// WITH_REFLECT",
         )),
@@ -2132,7 +2130,7 @@ fun invokeRaw(
 ): Any? = (block as Function1<Continuation<Unit>, Any?>)(continuation)
 "#;
     let mut diagnostics = DiagSink::new();
-    let platform = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+    let platform = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
         crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for("")),
     ))
     .expect("JVM provider initialization");
@@ -2174,7 +2172,7 @@ fun box(): String {
 }
 "#;
     let mut diagnostics = DiagSink::new();
-    let platform = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+    let platform = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
         crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
             "// WITH_REFLECT",
         )),

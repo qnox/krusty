@@ -1,8 +1,8 @@
 //! Declaration-owned result recovery from an evaluated compact signature graph.
 
 use super::{
-    not_null_operator_result, result_abbreviation, DiagnosticId, HashMap, ResolvedTy,
-    ResolvedTypeAbbreviation, SigExpr, SigExprId, SignatureGraph, SignatureSemantics,
+    call_abbreviations, not_null_operator_result, result_abbreviation, DiagnosticId, HashMap,
+    ResolvedTy, ResolvedTypeAbbreviations, SigExpr, SigExprId, SignatureGraph, SignatureSemantics,
 };
 
 /// Recover the declaration-owned type of a mutable local without changing ordinary flow
@@ -13,7 +13,7 @@ pub(super) fn result<S: SignatureSemantics>(
     expression: SigExprId,
     graph: &SignatureGraph,
     memo: &HashMap<SigExprId, ResolvedTy>,
-) -> Result<(ResolvedTy, bool, Option<ResolvedTypeAbbreviation>), DiagnosticId> {
+) -> Result<(ResolvedTy, bool, Option<ResolvedTypeAbbreviations>), DiagnosticId> {
     let current = *memo
         .get(&expression)
         .expect("the signature result must be evaluated before publication");
@@ -33,7 +33,7 @@ fn recover<S: SignatureSemantics>(
     expression: SigExprId,
     graph: &SignatureGraph,
     memo: &HashMap<SigExprId, ResolvedTy>,
-) -> Result<Option<(ResolvedTy, bool, Option<ResolvedTypeAbbreviation>)>, DiagnosticId> {
+) -> Result<Option<(ResolvedTy, bool, Option<ResolvedTypeAbbreviations>)>, DiagnosticId> {
     let Some(&current) = memo.get(&expression) else {
         return Ok(None);
     };
@@ -93,7 +93,13 @@ fn recover<S: SignatureSemantics>(
             Ok(Some((
                 published,
                 published != current,
-                semantics.published_call_result_abbreviation(selection.origin, published),
+                call_abbreviations(
+                    semantics,
+                    graph,
+                    selection.origin,
+                    selection.type_arguments,
+                    Some(published),
+                ),
             )))
         }
         Some(SigExpr::MemberCall {

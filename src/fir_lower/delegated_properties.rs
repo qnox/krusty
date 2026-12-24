@@ -88,17 +88,20 @@ pub(super) fn materialize_top_level_delegate(
     // Every operand is its own reference to the one declaration; the JVM backend decides where the
     // reflected value lives (kotlinc's per-class `$$delegatedProperties`).
     let flags = property.flags;
-    let unbound = extension_receiver.is_some();
     // Not this lowering's to decide: the checked plan publishes the type resolution selected the
     // conventions against, and every operand built from it carries that one answer.
     let property_reference_ty = plan.property_reference_type.get();
-    let reference = move |ir: &mut IrFile| {
-        delegated_property_reference(ir, property_id, unbound, flags, property_reference_ty)
-    };
-    let owner = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
+    let metadata = MetadataReference::of(&plan);
+    let delegate_line = ir
+        .initializer_store_line(initializer)
+        .unwrap_or(property.decl_line);
+    let reference =
+        move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
     let storage_initializer = if let Some(provide) = &plan.provide_delegate {
+        let owner = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
+        let provide_first = ir.exprs.len();
         let property_reference = reference(ir);
-        delegated_call(
+        let call = delegated_call(
             index,
             ir,
             templates,
@@ -109,7 +112,9 @@ pub(super) fn materialize_top_level_delegate(
                 (owner, Ty::Null),
                 (property_reference, property_reference_ty),
             ],
-        )?
+        )?;
+        at_property_line(ir, provide_first, call, delegate_line);
+        call
     } else {
         initializer
     };
@@ -120,6 +125,7 @@ pub(super) fn materialize_top_level_delegate(
         storage_initializer,
         static_owner,
         source_order,
+        delegate_line,
     )?;
     if block_owner.is_some() {
         ir.companion_blocks.mark_storage(delegate_static);
@@ -149,7 +155,7 @@ pub(super) fn materialize_top_level_delegate(
             (property_reference, property_reference_ty),
         ],
     )?;
-    at_property_line(ir, getter_body, read, property.decl_line);
+    at_property_line(ir, getter_body, read, delegate_line);
     let getter = add_accessor_function(
         ir,
         AccessorFunctionInput::getter(
@@ -190,7 +196,7 @@ pub(super) fn materialize_top_level_delegate(
                     (value, property.ty),
                 ],
             )?;
-            at_property_line(ir, setter_body, write, property.decl_line);
+            at_property_line(ir, setter_body, write, delegate_line);
             Ok(add_accessor_function(
                 ir,
                 AccessorFunctionInput::delegated_setter(
@@ -216,9 +222,9 @@ pub(super) fn materialize_top_level_delegate(
         setter,
         ir,
     );
-    ir.fn_source_order.insert(getter, source_order);
+    ir.facts_mut(getter).source_order = Some(source_order);
     if let Some(setter) = setter {
-        ir.fn_source_order.insert(setter, source_order);
+        ir.facts_mut(setter).source_order = Some(source_order);
     }
     let type_params = declaration_type_parameters(index, property.declaration);
     for function in std::iter::once(getter).chain(setter) {
@@ -300,6 +306,9 @@ pub(super) fn materialize_member_delegate(
     let owner_type = ir.classes[class_id as usize].fq_name;
     let delegate_field = u32::try_from(ir.classes[class_id as usize].fields.len())
         .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
+    let delegate_line = ir
+        .initializer_store_line(initializer)
+        .unwrap_or(property.decl_line);
     let mut storage = IrField::new(
         format!("{}$delegate", property.name),
         plan.storage_type.get(),
@@ -307,7 +316,8 @@ pub(super) fn materialize_member_delegate(
     .with_is_final(true)
     .with_is_private(true)
     .with_property_delegate(true);
-    storage.constructor_store_line = property.decl_line;
+    storage.constructor_store_line = delegate_line;
+    storage.source_order = Some(property.source_order);
     ir.classes[class_id as usize].fields.push(storage);
     let flags = property.flags;
     // A script's property has no dispatch receiver: its delegate sees `null` and a reference that
@@ -316,9 +326,9 @@ pub(super) fn materialize_member_delegate(
     // Not this lowering's to decide: the checked plan publishes the type resolution selected the
     // conventions against, and every operand built from it carries that one answer.
     let property_reference_ty = plan.property_reference_type.get();
-    let reference = move |ir: &mut IrFile| {
-        delegated_property_reference(ir, property_id, !script, flags, property_reference_ty)
-    };
+    let metadata = MetadataReference::of(&plan);
+    let reference =
+        move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
     let thisref_argument = move |ir: &mut IrFile| {
         if script {
             (
@@ -330,9 +340,11 @@ pub(super) fn materialize_member_delegate(
         }
     };
     let storage_initializer = if let Some(provide) = &plan.provide_delegate {
-        let this_ref = thisref_argument(ir);
+        let script_this_ref = script.then(|| thisref_argument(ir));
+        let provide_first = ir.exprs.len();
+        let this_ref = script_this_ref.unwrap_or_else(|| thisref_argument(ir));
         let property_reference = reference(ir);
-        delegated_call(
+        let call = delegated_call(
             index,
             ir,
             templates,
@@ -340,7 +352,9 @@ pub(super) fn materialize_member_delegate(
             provide,
             initializer,
             vec![this_ref, (property_reference, property_reference_ty)],
-        )?
+        )?;
+        at_property_line(ir, provide_first, call, delegate_line);
+        call
     } else {
         initializer
     };
@@ -383,7 +397,7 @@ pub(super) fn materialize_member_delegate(
         receiver,
         vec![this_ref, (property_reference, property_reference_ty)],
     )?;
-    at_property_line(ir, getter_body, read, property.decl_line);
+    at_property_line(ir, getter_body, read, delegate_line);
     let getter = add_accessor_function(
         ir,
         AccessorFunctionInput::getter(
@@ -426,7 +440,7 @@ pub(super) fn materialize_member_delegate(
                     (value, property.ty),
                 ],
             )?;
-            at_property_line(ir, setter_body, write, property.decl_line);
+            at_property_line(ir, setter_body, write, delegate_line);
             Ok(add_accessor_function(
                 ir,
                 AccessorFunctionInput::delegated_setter(
@@ -456,7 +470,7 @@ pub(super) fn materialize_member_delegate(
     }
     let type_params = declaration_type_parameters(index, property.declaration);
     for function in std::iter::once(getter).chain(setter) {
-        ir.fn_source_order.insert(function, source_order);
+        ir.facts_mut(function).source_order = Some(source_order);
         if property.flags.has(DeclarationFlags::OPEN) {
             ir.open_methods.insert(function);
         }
@@ -469,9 +483,13 @@ pub(super) fn materialize_member_delegate(
         attach_accessor_type_parameters(ir, function, &type_params);
     }
     let property_index = ir.classes[class_id as usize].properties.len() as u32;
+    let dispatched =
+        super::properties::member_property_modifiers(property.flags, property.visibility, false)
+            .dispatches(ir.classes[class_id as usize].is_value, property.visibility);
     ir.classes[class_id as usize].properties.push(IrProperty {
         origin: crate::ir::IrPropertyOrigin::Declaration,
         name: property.name.clone(),
+        declaration_span: property.declaration_source.map(|source| source.declaration),
         diagnostic_span: property.diagnostic_span,
         getter_diagnostic_span: property.getter_diagnostic_span,
         setter_diagnostic_span: property.setter_diagnostic_span,
@@ -489,7 +507,12 @@ pub(super) fn materialize_member_delegate(
         backing_field: None,
         is_var: property.flags.has(DeclarationFlags::MUTABLE),
         is_open: property.flags.has(DeclarationFlags::OPEN),
-        modifiers: super::properties::member_property_modifiers(property.flags, false),
+        dispatched,
+        modifiers: super::properties::member_property_modifiers(
+            property.flags,
+            property.visibility,
+            false,
+        ),
         delegate_field: Some(delegate_field),
         has_constant_initializer: false,
         is_private: property.visibility.is_private(),
@@ -577,6 +600,9 @@ pub(super) fn materialize_member_extension_delegate(
     let owner = ir.classes[class_id as usize].fq_name;
     let delegate_field = u32::try_from(ir.classes[class_id as usize].fields.len())
         .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
+    let delegate_line = ir
+        .initializer_store_line(initializer)
+        .unwrap_or(property.decl_line);
     let mut storage = IrField::new(
         format!("{}$delegate", property.name),
         plan.storage_type.get(),
@@ -584,7 +610,8 @@ pub(super) fn materialize_member_extension_delegate(
     .with_is_final(true)
     .with_is_private(true)
     .with_property_delegate(true);
-    storage.constructor_store_line = property.decl_line;
+    storage.constructor_store_line = delegate_line;
+    storage.source_order = Some(property.source_order);
     ir.classes[class_id as usize].fields.push(storage);
 
     // A member extension property has two semantic receivers. Its declaration reference is the
@@ -594,13 +621,14 @@ pub(super) fn materialize_member_extension_delegate(
     // Not this lowering's to decide: the checked plan publishes the type resolution selected the
     // conventions against, and every operand built from it carries that one answer.
     let property_reference_ty = plan.property_reference_type.get();
-    let reference = move |ir: &mut IrFile| {
-        delegated_property_reference(ir, property_id, true, flags, property_reference_ty)
-    };
+    let metadata = MetadataReference::of(&plan);
+    let reference =
+        move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
     let storage_initializer = if let Some(provide) = &plan.provide_delegate {
+        let provide_first = ir.exprs.len();
         let dispatch = ir.add_expr(IrExpr::GetValue(0));
         let property_reference = reference(ir);
-        delegated_call(
+        let call = delegated_call(
             index,
             ir,
             templates,
@@ -611,7 +639,9 @@ pub(super) fn materialize_member_extension_delegate(
                 (dispatch, Ty::obj_name(owner)),
                 (property_reference, property_reference_ty),
             ],
-        )?
+        )?;
+        at_property_line(ir, provide_first, call, delegate_line);
+        call
     } else {
         initializer
     };
@@ -657,7 +687,7 @@ pub(super) fn materialize_member_extension_delegate(
             (property_reference, property_reference_ty),
         ],
     )?;
-    at_property_line(ir, getter_body, read, property.decl_line);
+    at_property_line(ir, getter_body, read, delegate_line);
     let getter = add_accessor_function(
         ir,
         AccessorFunctionInput::getter(
@@ -700,7 +730,7 @@ pub(super) fn materialize_member_extension_delegate(
                     (value, property.ty),
                 ],
             )?;
-            at_property_line(ir, setter_body, write, property.decl_line);
+            at_property_line(ir, setter_body, write, delegate_line);
             Ok(add_accessor_function(
                 ir,
                 AccessorFunctionInput::delegated_setter(
@@ -727,7 +757,7 @@ pub(super) fn materialize_member_extension_delegate(
 
     let type_params = declaration_type_parameters(index, property.declaration);
     for function in std::iter::once(getter).chain(setter) {
-        ir.fn_source_order.insert(function, source_order);
+        ir.facts_mut(function).source_order = Some(source_order);
         ir.fresh_method_decls.push(function);
         if property.flags.has(DeclarationFlags::OPEN) {
             ir.open_methods.insert(function);
@@ -756,6 +786,7 @@ pub(super) fn materialize_member_extension_delegate(
         .or_default()
         .push(crate::ir::MemberExtProp {
             name: property.name.clone(),
+            declaration_span: property.declaration_source.map(|source| source.declaration),
             diagnostic_span: property.diagnostic_span,
             getter_diagnostic_span: property.getter_diagnostic_span,
             setter_diagnostic_span: property.setter_diagnostic_span,
@@ -766,7 +797,11 @@ pub(super) fn materialize_member_extension_delegate(
             context_params: Vec::new(),
             is_var: property.flags.has(DeclarationFlags::MUTABLE),
             is_abstract: false,
-            modifiers: super::properties::member_property_modifiers(property.flags, false),
+            modifiers: super::properties::member_property_modifiers(
+                property.flags,
+                property.visibility,
+                false,
+            ),
             delegate_field: Some(delegate_field),
             getter,
             setter,
@@ -795,6 +830,12 @@ pub(super) fn materialize_member_extension_delegate(
             receiver: extension_receiver,
             ty: property.ty,
             context_parameters,
+            dispatched: super::properties::member_property_modifiers(
+                property.flags,
+                property.visibility,
+                false,
+            )
+            .dispatches(ir.classes[class_id as usize].is_value, property.visibility),
         },
     );
     stamp_generated_property_nodes(ir, first_generated, cause);
@@ -812,13 +853,32 @@ fn stamp_generated_delegate_owner(ir: &mut IrFile, first: usize, owner: TypeName
     }
 }
 
+/// The checked function type and exact `KPropertyN` a delegated property's metadata is.
+#[derive(Clone, Copy)]
+struct MetadataReference {
+    function_type: Ty,
+    ty: Ty,
+}
+
+impl MetadataReference {
+    fn of(plan: &crate::fir::FirPropertyDelegatePlan) -> Self {
+        Self {
+            function_type: plan.metadata_function_type.get(),
+            ty: plan.metadata_type.get(),
+        }
+    }
+}
+
 fn delegated_property_reference(
     ir: &mut IrFile,
     property: crate::fir::PropertyId,
-    unbound: bool,
     flags: DeclarationFlags,
-    ty: Ty,
+    metadata: MetadataReference,
 ) -> ExprId {
+    let unbound = matches!(
+        metadata.function_type.kind(),
+        crate::types::TyKind::Fun(signature) if !signature.params.is_empty()
+    );
     let expression = ir.add_expr(IrExpr::Checked(Box::new(
         IrCheckedOperation::PropertyReference {
             target: FirPropertyReferenceTarget::Module(property),
@@ -834,13 +894,13 @@ fn delegated_property_reference(
             mutable: flags.has(DeclarationFlags::MUTABLE),
             substitutions: Vec::new(),
             adaptation: None,
-            function_type: None,
+            function_type: Some(metadata.function_type),
         },
     )));
     // The node is the value passed to `getValue`/`setValue`/`provideDelegate`. A backend reads
-    // that value's checked type from the expression; the argument list beside the call is not a
-    // second copy of it.
-    ir.set_logical_type(expression, ty);
+    // that value's type from the expression; the argument list beside the call is not a second
+    // copy of it.
+    ir.set_logical_type(expression, metadata.ty);
     expression
 }
 
@@ -851,6 +911,7 @@ fn push_delegate_static(
     init: ExprId,
     owner: Option<TypeName>,
     source_order: u32,
+    line: u32,
 ) -> Result<u32, FirFileLoweringFailure> {
     let index = u32::try_from(ir.statics.len())
         .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
@@ -865,11 +926,12 @@ fn push_delegate_static(
         visibility: crate::types::Visibility::Private,
         erased_declared_ty: None,
         accessors: crate::ir::IrStaticAccessors::ABSENT,
-        line: 0,
+        line,
         accessor_lines: crate::ir::IrAccessorLines::default(),
         source_order,
         property_delegate: true,
         deferred: false,
+        phase: crate::ir::IrStaticPhases::default(),
     });
     Ok(index)
 }
@@ -961,6 +1023,44 @@ pub(super) fn delegated_call_with_dispatch(
             let signature = index.signature(callable.declaration).ok_or(
                 FirFileLoweringFailure::MissingCallable(callable.declaration),
             )?;
+            if callable.is_inline() {
+                let dispatch = convention_dispatch(ir, call, selected_dispatch, property)?;
+                let body =
+                    crate::fir::FirBody::new(crate::fir::BodyOwnerId::from_raw(property.raw()));
+                let next_temporary = crate::inline_expansion::fresh_value_base(ir);
+                let mut lowering = super::BodyLowering::new(
+                    &body,
+                    index,
+                    ir,
+                    false,
+                    super::BodyScopes {
+                        capture_slots: Default::default(),
+                        local_callable_scopes: vec![Default::default()],
+                        published_local_callables: Default::default(),
+                    },
+                    templates,
+                );
+                lowering.next_temporary = next_temporary;
+                let expression = lowering
+                    .inline_module_delegate_call(
+                        *target, call, receiver, dispatch, &arguments, None,
+                    )
+                    .map_err(|_| FirFileLoweringFailure::UnsupportedPropertyShape(property))?;
+                if lowering.ir.inline_regions.contains(&expression) {
+                    return Ok(lowering.declaration_result(
+                        expression,
+                        Some(signature.result.get()),
+                        call.result.get(),
+                        0,
+                    ));
+                }
+                return Ok(materialize_delegated_result(
+                    ir,
+                    expression,
+                    signature.result.get(),
+                    call.result.get(),
+                ));
+            }
             let arguments =
                 materialize_delegated_arguments(ir, arguments, &call.declared_parameters)?;
             let owner = index.enclosing_classifier(callable.declaration);
@@ -987,11 +1087,19 @@ pub(super) fn delegated_call_with_dispatch(
                     ))? as u32;
                 let mut arguments = arguments;
                 arguments.insert(callable.shape.context_parameter_count as usize, receiver);
+                let type_arguments = super::source_calls::checked_local_call_type_arguments(
+                    ir,
+                    index,
+                    function,
+                    &call.substitutions,
+                )
+                .map_err(FirFileLoweringFailure::Body)?;
                 let expression = ir.add_expr(IrExpr::MethodCall {
                     class,
                     index: method,
                     receiver: dispatch,
                     args: arguments.into_iter().map(Some).collect(),
+                    type_arguments,
                 });
                 let mut selected_parameters = call
                     .parameters
@@ -1002,7 +1110,7 @@ pub(super) fn delegated_call_with_dispatch(
                     callable.shape.context_parameter_count as usize,
                     call.receiver.get(),
                 );
-                record_delegated_member_access(ir, expression, *target, selected_parameters);
+                record_delegated_member_access(ir, expression, call, *target, selected_parameters);
                 return Ok(materialize_delegated_result(
                     ir,
                     expression,
@@ -1025,15 +1133,25 @@ pub(super) fn delegated_call_with_dispatch(
                             .ok_or(FirFileLoweringFailure::MissingCallable(
                                 callable.declaration,
                             ))? as u32;
+                        let type_arguments =
+                            super::source_calls::checked_local_call_type_arguments(
+                                ir,
+                                index,
+                                function,
+                                &call.substitutions,
+                            )
+                            .map_err(FirFileLoweringFailure::Body)?;
                         let expression = ir.add_expr(IrExpr::MethodCall {
                             class,
                             index: method,
                             receiver,
                             args: arguments.into_iter().map(Some).collect(),
+                            type_arguments,
                         });
                         record_delegated_member_access(
                             ir,
                             expression,
+                            call,
                             *target,
                             call.parameters
                                 .iter()
@@ -1084,6 +1202,7 @@ pub(super) fn delegated_call_with_dispatch(
                     record_delegated_member_access(
                         ir,
                         expression,
+                        call,
                         *target,
                         call.parameters
                             .iter()
@@ -1136,7 +1255,16 @@ pub(super) fn delegated_call_with_dispatch(
             let function = ir.checked_callable_functions.get(target).copied();
             let declared_parameters = parameters.clone().into_boxed_slice();
             let callee = match function {
-                Some(function) => Callee::Local(function),
+                Some(function) => Callee::Local {
+                    function,
+                    type_arguments: super::source_calls::checked_local_call_type_arguments(
+                        ir,
+                        index,
+                        function,
+                        &call.substitutions,
+                    )
+                    .map_err(FirFileLoweringFailure::Body)?,
+                },
                 None => Callee::Module {
                     target: *target,
                     name: index
@@ -1225,6 +1353,22 @@ fn convention_dispatch(
     }
 }
 
+/// Static classifier of the dispatch receiver for a delegated convention call, matching
+/// [`super::member_dispatch::static_class`]: only a direct classifier type, never a type
+/// parameter's upper bound.
+pub(super) fn delegate_dispatch_class(call: &FirDelegateCall) -> Option<TypeName> {
+    let ty = if call.extension {
+        match call.dispatch_receiver.as_ref()? {
+            FirDelegateDispatchReceiver::Scoped { ty, .. }
+            | FirDelegateDispatchReceiver::ContextBinding { ty, .. } => *ty,
+            FirDelegateDispatchReceiver::Singleton { classifier, .. } => return Some(*classifier),
+        }
+    } else {
+        call.receiver
+    };
+    super::member_dispatch::static_class(Some(ty))
+}
+
 /// Publish a generated delegate convention through the same selected-member boundary as an
 /// ordinary checked call. The backend needs the stable declaration identity and its applied
 /// parameter shape to realize representation and access bridges; reconstructing either from the
@@ -1232,9 +1376,13 @@ fn convention_dispatch(
 fn record_delegated_member_access(
     ir: &mut IrFile,
     expression: ExprId,
+    call: &FirDelegateCall,
     target: crate::fir::CallableId,
     selected_parameters: Vec<Ty>,
 ) {
+    if let Some(class) = delegate_dispatch_class(call) {
+        ir.dispatch_classes.insert(expression, class);
+    }
     ir.module_member_accesses.insert(
         expression,
         crate::ir::IrModuleMemberAccess::Callable {
@@ -1345,7 +1493,9 @@ fn materialize_delegated_result(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fir_lower::tests::{lower_single_source, lower_source_from_set};
+    use crate::fir_lower::tests::{
+        lower_single_source, lower_source_from_set, lower_source_from_set_with_inlining,
+    };
     use crate::ir::IrTypeOp;
 
     #[test]
@@ -1511,7 +1661,7 @@ mod tests {
 
     #[test]
     fn sibling_extension_provide_delegate_keeps_receiver_in_module_call_shape() {
-        let ir = lower_source_from_set(
+        let ir = lower_source_from_set_with_inlining(
             &[
                 (
                     "inline operator fun String.provideDelegate(owner: Any?, property: Any): String = this",
@@ -1524,6 +1674,7 @@ mod tests {
                 ),
             ],
             1,
+            crate::ir::SameModuleInlining::CompiledBodies,
         );
 
         let (parameters, arguments) = ir
@@ -1551,6 +1702,45 @@ mod tests {
             ]
         );
         assert_eq!(arguments.len(), parameters.len());
+    }
+
+    #[test]
+    fn sibling_extension_inline_provide_delegate_expands_under_ir_inlining() {
+        let ir = lower_source_from_set(
+            &[
+                (
+                    "inline operator fun String.provideDelegate(owner: Any?, property: Any): String = this",
+                    "Delegate",
+                ),
+                (
+                    "operator fun String.getValue(owner: Any?, property: Any): String = this\n\
+                     val value by \"OK\"",
+                    "Consumer",
+                ),
+            ],
+            1,
+        );
+
+        assert!(
+            !ir.inline_regions.is_empty(),
+            "IR inlining expands sibling inline provideDelegate into the property initializer"
+        );
+    }
+
+    #[test]
+    fn inline_member_get_value_coerces_expanded_generic_result_under_ir_inlining() {
+        let ir = lower_single_source(
+            "class BoxDelegate<T>(val value: T) {\n\
+                 inline operator fun getValue(thisRef: Any?, prop: Any): T = value\n\
+             }\n\
+             val text by BoxDelegate(\"OK\")",
+            "InlineMemberGetValue",
+        );
+
+        assert!(
+            !ir.declaration_result_coercions.is_empty(),
+            "IR inlining wraps expanded generic getValue() result in a declaration result coercion"
+        );
     }
 
     fn resolved(ty: Ty) -> crate::fir::ResolvedTy {
@@ -1650,6 +1840,67 @@ mod tests {
                     type_operand, .. } if *arg == value && *type_operand == Ty::nullable(Ty::obj("kotlin/Any"))
             ),
             "the written value crosses into the slot the operator declares"
+        );
+    }
+
+    #[test]
+    fn delegate_conventions_record_static_dispatch_class() {
+        let ir = lower_single_source(
+            "interface PropDel {\n\
+                 operator fun getValue(thisRef: Any?, prop: Any?): Int = 1\n\
+                 operator fun setValue(thisRef: Any?, prop: Any?, value: Int) {}\n\
+             }\n\
+             class ImplDel : PropDel\n\
+             open class BaseHost {\n\
+                 operator fun String.getValue(thisRef: Any?, prop: Any?): String = this\n\
+             }\n\
+             class SubHost : BaseHost() {\n\
+                 var member: Int by ImplDel()\n\
+                 val anon: Int by object : PropDel {}\n\
+                 val ext: String by \"OK\"\n\
+             }\n\
+             class ParamDel<T : PropDel>(val d: T) {\n\
+                 val v: Int by d\n\
+             }\n",
+            "DelegateDispatchClasses",
+        );
+
+        let recorded = |name: &str| -> Option<TypeName> {
+            let function = ir
+                .functions
+                .iter()
+                .find(|function| function.name == name)
+                .unwrap_or_else(|| panic!("expected function {name}"));
+            let mut pending = vec![function.body.expect("body")];
+            while let Some(current) = pending.pop() {
+                if let Some(&class) = ir.dispatch_classes.get(&current) {
+                    return Some(class);
+                }
+                crate::ir::for_each_child(&ir.exprs, current, &mut |child| pending.push(child));
+            }
+            None
+        };
+
+        assert_eq!(
+            recorded("getMember"),
+            Some(crate::types::type_name("ImplDel"))
+        );
+        assert_eq!(
+            recorded("setMember"),
+            Some(crate::types::type_name("ImplDel"))
+        );
+        let anon_class = recorded("getAnon").expect("expected dispatch class in getAnon");
+        assert!(
+            ir.classes
+                .iter()
+                .any(|c| c.fq_name == anon_class && c.is_anonymous_object),
+            "anonymous delegate should record its anonymous IrClass, got {anon_class}"
+        );
+        assert_eq!(recorded("getExt"), Some(crate::types::type_name("SubHost")));
+        assert_eq!(
+            recorded("getV"),
+            None,
+            "type-parameter delegate must not record its bound as dispatch class"
         );
     }
 }

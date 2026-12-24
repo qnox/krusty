@@ -144,7 +144,10 @@ pub(crate) fn realize(
             })
             .transpose()?;
         let inline_delegate = plan.inline_declaration.is_some();
-        let exported = inline_delegate && lambda_path.is_none();
+        let exported = plan
+            .inline_declaration
+            .is_some_and(|inline| !inline.visibility.is_private())
+            && lambda_path.is_none();
         let getter = realize_accessor(
             ir,
             &plan.storage_name,
@@ -211,11 +214,11 @@ pub(crate) fn realize(
         let callee = if helper_access.foreign_owner(function).is_some() {
             // A typed prototype participates in ABI transforms but is emitted by its declaration
             // file. The private-static boundary consumes its exact physical owner at emission.
-            Callee::Local(function)
+            Callee::local(function)
         } else {
             realization
                 .owner
-                .map_or(Callee::Local(function), |owner| Callee::ClassStatic {
+                .map_or(Callee::local(function), |owner| Callee::ClassStatic {
                     owner,
                     function,
                 })
@@ -257,8 +260,9 @@ fn emitted_expressions(ir: &IrFile) -> HashSet<ExprId> {
         if !ir.inline_only_fns.contains(&function) {
             roots.extend(declaration.body);
             if let Some(defaults) = ir
-                .fn_params
-                .get(&function)
+                .facts(function)
+                .params
+                .as_ref()
                 .and_then(|parameters| parameters.defaults.as_ref())
             {
                 roots.extend(defaults.iter().flatten().copied());
@@ -389,10 +393,10 @@ fn realize_accessor(
             },
         );
     }
-    ir.fn_source_names.insert(function, source_name.to_owned());
+    ir.facts_mut(function).source_name = Some(source_name.to_owned());
     let mut parameters = FnParamInfo::identities(accessor.parameter_identities);
     parameters.captured_receivers = accessor.captured_receivers;
-    ir.fn_params.insert(function, parameters);
+    ir.facts_mut(function).params = Some(parameters);
     ir.set_method_visibility(function, Visibility::Private);
     if accessor.line != 0 {
         ir.function_position_mut(function).decl_line = Some(accessor.line);
@@ -470,5 +474,45 @@ mod tests {
         ir.inline_only_fns.insert(function);
 
         assert_eq!(emitted_expressions(&ir), HashSet::default());
+    }
+
+    #[test]
+    fn private_inline_local_delegate_does_not_export_helper_accessor() {
+        let mut ir = krusty::fir_lower::single_source_lowering::lower_single_source_with_jvm_stdlib(
+            "package p\n\
+             class Box {\n\
+                 operator fun getValue(thisRef: Any?, prop: Any): Int = 1\n\
+             }\n\
+             private inline fun secret(): Int {\n\
+                 val x by Box()\n\
+                 return x\n\
+             }\n\
+             inline fun open(): Int {\n\
+                 val y by Box()\n\
+                 return y\n\
+             }\n",
+            "LocalDelegateExport",
+        );
+        assert_eq!(ir.local_delegate_plans.len(), 2);
+        let current_source = ir.local_delegate_plans[0].reference.source;
+        let module = krusty::backend::BackendModuleFacts::from_classifiers([], [])
+            .expect("empty module facts");
+        let classifiers = krusty::backend::CheckedBackendClassifiers::new(
+            &module,
+            &krusty::libraries::EmptySymbolSource,
+        );
+        let access = realize(
+            &mut ir,
+            current_source,
+            &[],
+            &classifiers,
+            &crate::property_reference_delegates::PropertyReferenceDelegates::default(),
+        )
+        .expect("local delegate helper realization");
+        let exported_names: Vec<_> = access
+            .exported()
+            .map(|(function, _)| ir.functions[function as usize].name.as_str())
+            .collect();
+        assert_eq!(exported_names, vec!["y$delegate$jvm_delegate"]);
     }
 }

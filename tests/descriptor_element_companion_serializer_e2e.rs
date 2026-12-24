@@ -219,7 +219,7 @@ fn a_lookalike_companion_serializer_is_not_the_accessor() {
         assert_eq!(
             backend_outcome_in_process(&src, stem, &classpath, None),
             Some(BackendOutcome::Rejected(vec![
-                "krusty: this construct is not yet supported by the IR backend".to_owned()
+                "krusty: JVM emission declined the file: an unspecialized `serialization` plugin placeholder `typeSerializer`".to_owned()
             ])),
             "{element}: a lookalike companion `serializer` must not be selected"
         );
@@ -333,7 +333,7 @@ fn an_inaccessible_companion_serializer_accessor_is_not_selected() {
             None,
         ),
         Some(BackendOutcome::Rejected(vec![
-            "krusty: this construct is not yet supported by the IR backend".to_owned()
+            "krusty: JVM emission declined the file: an unspecialized `serialization` plugin placeholder `typeSerializer`".to_owned()
         ])),
     );
 }

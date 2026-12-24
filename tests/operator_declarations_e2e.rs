@@ -6,3 +6,5 @@ pub(super) use super::common;
 mod equals;
 #[path = "operator_declarations_e2e/inc_dec.rs"]
 mod inc_dec;
+#[path = "operator_declarations_e2e/set.rs"]
+mod set;

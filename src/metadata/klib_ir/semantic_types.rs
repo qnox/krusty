@@ -43,6 +43,10 @@ pub(crate) struct KlibTypeParameters {
     /// The non-public classes of the declaring library its signature names, each by the identity
     /// that library's bodies give it.
     classifiers: HashMap<KlibIrSignature, TypeName>,
+    /// A named bound's exact classifier from the serialized declaration's type table.
+    bound_classifiers: HashMap<TypeName, KlibIrSignature>,
+    /// The type parameters of another declaration a body names, each bound to its erasure.
+    erasures: HashSet<KlibIrSymbol>,
 }
 
 impl KlibTypeParameters {
@@ -50,6 +54,24 @@ impl KlibTypeParameters {
     /// declaration.
     pub(crate) fn bind(&mut self, symbol: &KlibIrSymbol, semantic: Ty) -> bool {
         self.bindings.insert(symbol.clone(), semantic).is_none()
+    }
+
+    /// Bind the type parameter `symbol` of another declaration to its `erasure`, which every use
+    /// of a value of it is adapted from. A repeated symbol is a malformed declaration.
+    pub(crate) fn bind_erasure(&mut self, symbol: &KlibIrSymbol, erasure: Ty) -> bool {
+        self.erasures.insert(symbol.clone());
+        self.bind(symbol, erasure)
+    }
+
+    /// Whether the serialized type parameter `symbol` is another declaration's, bound to its
+    /// erasure.
+    pub(crate) fn binds_erasure(&self, symbol: &KlibIrSymbol) -> bool {
+        self.erasures.contains(symbol)
+    }
+
+    /// Whether any type parameter of another declaration is bound to its erasure.
+    pub(crate) fn binds_any_erasure(&self) -> bool {
+        !self.erasures.is_empty()
     }
 
     /// Record the bound formal `semantic` as declared `reified`.
@@ -83,6 +105,32 @@ impl KlibTypeParameters {
 
     pub(crate) fn declared_bounds(&self, name: &str) -> Option<&[Ty]> {
         self.bounds.get(name).map(Vec::as_slice)
+    }
+
+    /// Retain the identity of a directly named bound before its type is normalized.
+    pub(crate) fn record_bound_classifier(
+        &mut self,
+        arena: &KlibIrArena,
+        id: KlibIrTypeId,
+        ty: Ty,
+    ) {
+        let Some(name) = ty.non_null().kotlin_class_internal() else {
+            return;
+        };
+        let mut bound = arena.ty(id);
+        while let KlibIrType::DefinitelyNotNull(inner) = bound {
+            bound = arena.ty(*inner);
+        }
+        if let KlibIrType::Simple { classifier, .. } = bound {
+            if classifier.kind == KlibIrSymbolKind::Class {
+                self.bound_classifiers
+                    .insert(name, classifier.signature.clone());
+            }
+        }
+    }
+
+    pub(crate) fn bound_classifier(&self, name: TypeName) -> Option<&KlibIrSignature> {
+        self.bound_classifiers.get(&name)
     }
 
     /// Record the declared variance of the class formal `formal`.
@@ -129,8 +177,14 @@ fn class_type<E: From<KlibTypeError>>(
         .iter()
         .map(|argument| type_argument(arena, parameters, *argument, local_class))
         .collect::<Result<Vec<_>, _>>()?;
+    let mut receiver = receiver;
     if let Some(function) = function_shape(name, arguments.len())? {
-        if !function.is_reflective() {
+        if function.is_reflective() {
+            // The type of a reference to an extension function carries `@ExtensionFunctionType`:
+            // the receiver is its first argument, and the type is still the reflective class
+            // applied to its arguments.
+            receiver = false;
+        } else {
             let ret = arguments.pop().expect("a function type has its result");
             let receiver = receiver && !arguments.is_empty();
             return Ok(Ty::fun_with_shape(
@@ -350,9 +404,13 @@ pub(crate) fn suspend_function_invocation_arity(member: &KlibPublicIdSignature) 
 }
 
 /// A reflective function's inherited invocation, authenticated against the same builtins
-/// declaration as its ordinary function supertype. This grants no reflection-operation support.
-pub(crate) fn reference_invocation_arity(member: &KlibPublicIdSignature) -> Option<usize> {
-    invocation_arity(member, true, false)
+/// declaration as its ordinary function supertype, `suspend` for a `KSuspendFunctionN`. This
+/// grants no reflection-operation support.
+pub(crate) fn reference_invocation_arity(
+    member: &KlibPublicIdSignature,
+    suspend: bool,
+) -> Option<usize> {
+    invocation_arity(member, true, suspend)
 }
 
 /// Whether `member` is declared by a builtin function classifier (`FunctionN`, `KFunctionN`,
@@ -364,6 +422,28 @@ pub(crate) fn is_function_classifier_member(member: &KlibPublicIdSignature) -> b
     };
     declaration_name(member.package().segments(), class)
         .is_ok_and(|owner| function_classifiers::classifier(owner).is_some())
+}
+
+/// The declared supertypes of the builtin function classifier that owns `member`, as the class
+/// identities a member of that classifier is inherited through. Empty when `member` belongs to no
+/// builtin function classifier.
+pub(crate) fn function_classifier_supertypes(
+    member: &KlibPublicIdSignature,
+) -> Vec<KlibPublicIdSignature> {
+    let Some((_, class)) = member.declaration().segments().split_last() else {
+        return Vec::new();
+    };
+    let Some(function) = declaration_name(member.package().segments(), class)
+        .ok()
+        .and_then(function_classifiers::classifier)
+    else {
+        return Vec::new();
+    };
+    function_classifiers::synthetic(function)
+        .supertypes
+        .iter()
+        .map(KlibPublicIdSignature::classifier)
+        .collect()
 }
 
 fn invocation_arity(
@@ -604,6 +684,63 @@ mod tests {
             annotations: Vec::new(),
             abbreviation: None,
         })
+    }
+
+    /// The type of a reference to an extension function, `SerializersModule::serializerFor`, is
+    /// the reflective `KFunction1<SerializersModule, Serializer>` and kotlinc serializes it marked
+    /// `@ExtensionFunctionType`, as it does a function type with a receiver. The mark leaves the
+    /// type the reflective class applied to its arguments, receiver first.
+    #[test]
+    fn a_reflective_function_type_marked_extension_function_type_is_the_reflective_class() {
+        let mut arena = KlibIrArena::default();
+        let module = class_application(&mut arena, "sample/Module", &[]);
+        let string = class_application(&mut arena, "kotlin/String", &[]);
+        let constructor = KlibPublicIdSignature::classifier(wk::extension_function_type())
+            .member_function("<init>", "");
+        let mark = KlibIrAnnotation {
+            access: crate::metadata::klib_ir::tree::KlibIrMemberAccess {
+                symbol: KlibIrSymbol {
+                    kind: KlibIrSymbolKind::Constructor,
+                    signature: KlibIrSignature::Public(constructor),
+                },
+                arguments: crate::metadata::klib_ir::tree::KlibIrArguments::Flat(Vec::new()),
+                type_arguments: Vec::new(),
+                origin: None,
+            },
+            constructor_type_arguments: 0,
+        };
+        let reflective = |arena: &mut KlibIrArena, annotations: Vec<KlibIrAnnotation>| {
+            arena.push_type(KlibIrType::Simple {
+                classifier: KlibIrSymbol {
+                    kind: KlibIrSymbolKind::Class,
+                    signature: KlibIrSignature::Public(KlibPublicIdSignature::classifier(
+                        crate::types::type_name("kotlin/reflect/KFunction1"),
+                    )),
+                },
+                nullability: KlibIrNullability::NotSpecified,
+                arguments: [module, string]
+                    .into_iter()
+                    .map(|ty| KlibIrTypeArgument::Type {
+                        variance: KlibIrVariance::Invariant,
+                        ty,
+                    })
+                    .collect(),
+                annotations,
+                abbreviation: None,
+            })
+        };
+        let plain = reflective(&mut arena, Vec::new());
+        let marked = reflective(&mut arena, vec![mark]);
+        let parameters = KlibTypeParameters::default();
+        let expected = semantic_type(&arena, &parameters, plain).expect("a reflective reference");
+        assert_eq!(
+            expected,
+            Ty::obj_args_name(
+                crate::types::type_name("kotlin/reflect/KFunction1"),
+                &[Ty::obj("sample/Module"), Ty::obj("kotlin/String")]
+            )
+        );
+        assert_eq!(semantic_type(&arena, &parameters, marked), Ok(expected));
     }
 
     /// kotlinc serializes the receiver of `startCoroutine`, `suspend () -> T`, as

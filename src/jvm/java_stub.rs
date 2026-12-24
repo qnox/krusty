@@ -20,19 +20,23 @@
 //! signatures, fields, constructors, and methods.
 
 use super::classfile::{
-    ClassWriter, CodeBuilder, InnerClassSpec, ACC_ABSTRACT, ACC_ANNOTATION, ACC_ENUM, ACC_FINAL,
-    ACC_INTERFACE, ACC_PRIVATE, ACC_PROTECTED, ACC_PUBLIC, ACC_STATIC, ACC_SUPER,
+    ClassWriter, CodeBuilder, InnerClassSpec, TypeAnnotation, TypeAnnotationStep,
+    TypeAnnotationTarget, ACC_ABSTRACT, ACC_ANNOTATION, ACC_ENUM, ACC_FINAL, ACC_INTERFACE,
+    ACC_PRIVATE, ACC_PROTECTED, ACC_PUBLIC, ACC_STATIC, ACC_SUPER,
 };
 use crate::fx_hash::{HashMap, HashSet};
 use crate::java_source::{
     lex_java, parse_raw_file, primitive_desc, resolve_internal_name_with_depth, DeclKind, FileCtx,
-    Member, RawDecl, ResolvedJavaName, SrcType, SrcWildcard, STUB_DEFAULT,
+    JavaFieldInitializer, Member, RawDecl, ResolvedJavaName, SrcType, SrcWildcard, STUB_DEFAULT,
 };
 
 #[cfg(test)]
 use crate::java_source::parse_source_file;
 
+mod constant_links;
 mod member_types;
+
+pub(crate) use constant_links::{JavaConstantReference, JavaSourceConstantLink};
 
 pub use member_types::{
     EmittedClassesHeaderWorld, JavaHeaderWorld, JavaMemberType, SourceModuleHeaderWorld,
@@ -103,12 +107,34 @@ enum JavaTypeLookup {
     Ambiguous,
 }
 
+pub(crate) struct JavaStubHeaders {
+    pub(crate) classes: Vec<(String, Vec<u8>)>,
+    pub(crate) constant_links: Vec<JavaSourceConstantLink>,
+}
+
 /// Generate stub classes for Java sources.
 pub fn stub_classes(
     sources: &[(String, String)],
     mode: StubMode,
     world: &dyn JavaHeaderWorld,
 ) -> Option<Vec<(String, Vec<u8>)>> {
+    build_stub_headers(sources, mode, world, false).map(|headers| headers.classes)
+}
+
+pub(crate) fn stub_classes_with_constants(
+    sources: &[(String, String)],
+    mode: StubMode,
+    world: &dyn JavaHeaderWorld,
+) -> Option<JavaStubHeaders> {
+    build_stub_headers(sources, mode, world, true)
+}
+
+fn build_stub_headers(
+    sources: &[(String, String)],
+    mode: StubMode,
+    world: &dyn JavaHeaderWorld,
+    collect_constant_links: bool,
+) -> Option<JavaStubHeaders> {
     // Two passes: collect every declared type's internal name first, so same-compilation Java
     // types resolve against each other regardless of file order.
     let mut parsed: Vec<(FileCtx, Vec<RawDecl>)> = Vec::new();
@@ -170,6 +196,7 @@ pub fn stub_classes(
             }),
     );
     let mut out = Vec::new();
+    let mut constant_links = Vec::new();
     let mut emitted: HashSet<&str> = HashSet::default();
     for (ctx, decls) in &parsed {
         for raw in decls {
@@ -189,13 +216,21 @@ pub fn stub_classes(
             };
             let type_variables = TypeVariables::for_declaration(raw, &declarations_by_internal);
             match r.emit(raw, &type_variables) {
-                Some(bytes) => out.push((raw.internal.clone(), bytes)),
+                Some(bytes) => {
+                    out.push((raw.internal.clone(), bytes));
+                    if collect_constant_links {
+                        constant_links.extend(r.constant_links(raw, &type_variables));
+                    }
+                }
                 None if mode.is_lenient() => continue,
                 None => return None,
             }
         }
     }
-    Some(out)
+    Some(JavaStubHeaders {
+        classes: out,
+        constant_links,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -376,6 +411,93 @@ impl Resolver<'_> {
                 self.resolved_nullability_annotation(spelling)
                     .map(|(_, descriptor)| descriptor)
             })
+    }
+
+    /// The nullability qualifiers on the types written inside `ty`'s type arguments, as the type
+    /// annotations a classfile states them with: `Holder<@Nullable String, ? extends @NonNull T>`
+    /// qualifies `[Argument(0)]` and `[Argument(1), WildcardBound]`. A classifier a qualifying type
+    /// encloses (`Outer<A>.Inner<B>`) and an array element are addressed by path steps the stub does
+    /// not write, so their arguments stay unqualified.
+    fn argument_type_annotations(
+        &self,
+        ty: &SrcType,
+        target: TypeAnnotationTarget,
+    ) -> Vec<TypeAnnotation> {
+        let mut annotations = Vec::new();
+        self.collect_argument_type_annotations(ty, target, &mut Vec::new(), &mut annotations);
+        annotations
+    }
+
+    fn collect_argument_type_annotations(
+        &self,
+        ty: &SrcType,
+        target: TypeAnnotationTarget,
+        path: &mut Vec<TypeAnnotationStep>,
+        out: &mut Vec<TypeAnnotation>,
+    ) {
+        // The arguments belong to the last written segment; a package-qualified spelling
+        // (`java.util.List<...>`) has segments before it. A nested classifier or an enclosing
+        // type with arguments of its own is addressed by path steps the stub does not write.
+        let (Some((segment, enclosing)), 0, true) = (
+            ty.segments.split_last(),
+            ty.array,
+            self.written_through_static_members(&ty.name),
+        ) else {
+            return;
+        };
+        if enclosing.iter().any(|segment| !segment.args.is_empty()) {
+            return;
+        }
+        for (index, argument) in segment.args.iter().enumerate() {
+            let Ok(index) = u8::try_from(index) else {
+                return;
+            };
+            let depth = path.len();
+            path.push(TypeAnnotationStep::Argument(index));
+            if argument.wildcard.is_some() {
+                path.push(TypeAnnotationStep::WildcardBound);
+            }
+            let nested_depth = self
+                .internal_of_with_depth(&argument.name)
+                .map_or(0, |resolved| resolved.nested_depth);
+            if let Some((_, descriptor)) = argument
+                .outer_type_annotations(nested_depth)
+                .find_map(|spelling| self.resolved_nullability_annotation(spelling))
+            {
+                out.push(TypeAnnotation {
+                    target,
+                    path: path.clone(),
+                    annotation: descriptor,
+                });
+            }
+            self.collect_argument_type_annotations(argument, target, path, out);
+            path.truncate(depth);
+        }
+    }
+
+    /// Whether `name` reaches its classifier through static member classes only (`Api.Holder`,
+    /// not `Outer<A>.Inner`). A static member contributes no `type_path` step, so the arguments of
+    /// `Api.Holder<@Nullable String>` are addressed exactly like those of a top-level class; an
+    /// inner class would need an inner-type step the stub does not write. A classifier outside this
+    /// source set is not known to be static.
+    fn written_through_static_members(&self, name: &str) -> bool {
+        let Some(resolved) = self.internal_of_with_depth(name) else {
+            return true;
+        };
+        let mut internal = resolved.internal.as_str();
+        for _ in 0..resolved.nested_depth {
+            let Some(declaration) = self.declarations_by_internal.get(internal) else {
+                return false;
+            };
+            if semantic_declaration_access(declaration) & ACC_STATIC == 0 {
+                return false;
+            }
+            let Some(outer) = declaration.outer_internal.as_deref() else {
+                return false;
+            };
+            internal = outer;
+        }
+        true
     }
 
     fn resolved_nullability_annotation(
@@ -841,7 +963,7 @@ impl Resolver<'_> {
             );
         }
 
-        for (name, ty, acc, constant) in &d.fields {
+        for (name, ty, acc, initializer) in &d.fields {
             let desc = self.desc(ty, tp)?;
             let fsig = if ty.has_type_arguments() || tp.contains(&ty.name) {
                 match self.sig(ty, tp) {
@@ -861,9 +983,12 @@ impl Resolver<'_> {
                 } else {
                     0
                 };
-            let constant = (acc & (ACC_STATIC | ACC_FINAL) == (ACC_STATIC | ACC_FINAL))
-                .then_some(constant.as_ref())
-                .flatten()
+            // A name-free initializer is evaluated here; one that reads other fields becomes a
+            // constant link, evaluated once every field it reads has a value.
+            let constant = initializer
+                .as_ref()
+                .filter(|_| acc & (ACC_STATIC | ACC_FINAL) == (ACC_STATIC | ACC_FINAL))
+                .and_then(|JavaFieldInitializer(expression)| expression.evaluate(&mut |_| None))
                 .and_then(|constant| constant.field_constant(&desc));
             let nullability = self.nullability_annotation(ty);
             w.add_field_late_sig(
@@ -873,6 +998,11 @@ impl Resolver<'_> {
                 fsig.as_deref(),
                 constant,
                 nullability.as_deref(),
+            );
+            w.set_member_type_annotations(
+                name,
+                &desc,
+                &self.argument_type_annotations(ty, TypeAnnotationTarget::Field),
             );
         }
 
@@ -889,6 +1019,7 @@ impl Resolver<'_> {
                     None
                 };
                 w.add_field_sig(ACC_PRIVATE | ACC_FINAL, name, &desc, fsig.as_deref());
+                w.add_record_component(name, &desc, fsig.as_deref(), Vec::new(), Vec::new());
             }
         }
 
@@ -900,7 +1031,7 @@ impl Resolver<'_> {
             ret: None,
             throws: Vec::new(),
             access: ACC_PUBLIC,
-            has_annotation_default: false,
+            annotation_default: None,
         };
         let enum_default_ctor = Member {
             name: "<init>".into(),
@@ -910,7 +1041,7 @@ impl Resolver<'_> {
             ret: None,
             throws: Vec::new(),
             access: ACC_PRIVATE,
-            has_annotation_default: false,
+            annotation_default: None,
         };
         let record_canonical_ctor = Member {
             name: "<init>".into(),
@@ -925,7 +1056,7 @@ impl Resolver<'_> {
                 } else {
                     0
                 },
-            has_annotation_default: false,
+            annotation_default: None,
         };
         let ctors: Vec<&Member> = if is_record {
             let canonical_descriptor = self.erased_parameters(&record_canonical_ctor.params, tp)?;
@@ -966,7 +1097,7 @@ impl Resolver<'_> {
                         ret: Some(ty.clone()),
                         throws: Vec::new(),
                         access: ACC_PUBLIC,
-                        has_annotation_default: false,
+                        annotation_default: None,
                     });
                 }
             }
@@ -1069,8 +1200,31 @@ impl Resolver<'_> {
                 &synthetic.chain(declared).collect::<Vec<_>>(),
             );
         }
-        if m.has_annotation_default {
-            w.mark_unevaluated_annotation_default(&m.name, &desc);
+        if let Some(default) = &m.annotation_default {
+            let recorded = match default {
+                crate::java_source::JavaAnnotationDefault::Literal(literal) => {
+                    let value = desc
+                        .strip_prefix("()")
+                        .and_then(|ty| literal.field_constant(ty));
+                    if let Some(value) = value {
+                        w.set_last_method_annotation_default(&crate::ir::AnnoValue::Const(value));
+                        true
+                    } else {
+                        false
+                    }
+                }
+                crate::java_source::JavaAnnotationDefault::ClassLiteral(ty) => {
+                    let descriptor = self.desc(ty, &scope);
+                    if let Some(descriptor) = &descriptor {
+                        w.set_last_method_annotation_class_default(descriptor);
+                    }
+                    descriptor.is_some()
+                }
+                crate::java_source::JavaAnnotationDefault::Unevaluated => false,
+            };
+            if !recorded {
+                w.mark_unevaluated_annotation_default(&m.name, &desc);
+            }
         }
         let result = m
             .ret
@@ -1082,6 +1236,20 @@ impl Resolver<'_> {
         if result.is_some() || parameters.iter().any(Option::is_some) {
             let parameters = parameters.iter().map(Option::as_deref).collect::<Vec<_>>();
             w.set_method_nullability(&m.name, &desc, result.as_deref(), &parameters);
+        }
+        if !enum_constructor {
+            let annotations = m
+                .ret
+                .iter()
+                .flat_map(|ty| self.argument_type_annotations(ty, TypeAnnotationTarget::Return))
+                .chain(m.params.iter().enumerate().flat_map(|(index, ty)| {
+                    let target = u8::try_from(index).map(TypeAnnotationTarget::Parameter);
+                    target
+                        .into_iter()
+                        .flat_map(|target| self.argument_type_annotations(ty, target))
+                }))
+                .collect::<Vec<_>>();
+            w.set_member_type_annotations(&m.name, &desc, &annotations);
         }
         Some(())
     }
@@ -1146,8 +1314,56 @@ mod tests {
         assert!(ci.method("<init>", "()V").is_some());
     }
 
+    /// A Java constructor parameter written as a same-package Kotlin classifier is that classifier.
+    /// Leaving it unresolved makes a Kotlin call report a type mismatch against the written name.
     #[test]
-    fn annotation_element_defaults_survive_source_header_stubs() {
+    fn a_same_package_kotlin_classifier_is_the_java_parameter_type() {
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let module = crate::fir::stream_file_stub_inventory(
+            &[crate::frontend::SourceInput::kotlin(
+                "package p\ninterface Item\n",
+            )],
+            &crate::features::LangFeatures::new(),
+            &mut diagnostics,
+            |_, _, _| {},
+        );
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let classifiers = module
+            .source_classifiers()
+            .into_iter()
+            .collect::<HashMap<_, _>>();
+        let classpath = crate::jvm::classpath::Classpath::empty();
+        let world = SourceModuleHeaderWorld {
+            source_classifiers: &classifiers,
+            classpath: &classpath,
+        };
+        let java = [(
+            "Box.java".to_string(),
+            "package p;\nimport missing.Absent;\nimport org.jetbrains.annotations.NotNull;\n\
+             public class Box {\n  public Box(@NotNull Item item) {}\n  \
+             public Item item() { return null; }\n  public Absent gone() { return null; }\n}\n"
+                .to_string(),
+        )];
+        let out = stub_classes(&java, StubMode::Lenient, &world).expect("stubs");
+        let bytes = &out
+            .iter()
+            .find(|(name, _)| name == "p/Box")
+            .expect("Box stub")
+            .1;
+        let ci = parse_class(bytes).expect("parse Box");
+        assert!(
+            ci.method("<init>", "(Lp/Item;)V").is_some(),
+            "constructor parameter must be p.Item, methods: {:?}",
+            ci.methods
+                .iter()
+                .map(|method| format!("{}{}", method.name, method.descriptor))
+                .collect::<Vec<_>>()
+        );
+        assert!(ci.method("item", "()Lp/Item;").is_some());
+    }
+
+    #[test]
+    fn annotation_element_literal_defaults_survive_source_header_stubs() {
         let out = stubs(
             "public @interface State { String name(); boolean reloadable() default true; }",
             &["java/lang/String", "java/lang/Object"],
@@ -1167,12 +1383,13 @@ mod tests {
                 .unwrap()
                 .has_annotation_default
         );
-        // The header does not evaluate `true`: the stub states that a default exists, not a value.
         assert_eq!(
             class.annotation_element_defaults,
             [(
                 Box::from("reloadable"),
-                crate::libraries::AnnotationElementDefault::Unevaluated
+                crate::libraries::AnnotationElementDefault::Evaluated(
+                    crate::types::AnnotationValue::Boolean(true),
+                ),
             )]
         );
     }
@@ -1589,6 +1806,13 @@ mod tests {
         assert!(
             ci.method("y", "()Ljava/lang/String;").is_some(),
             "component accessor y()"
+        );
+        assert_eq!(
+            ci.record_components
+                .as_ref()
+                .map(|names| names.iter().map(Box::as_ref).collect::<Vec<_>>()),
+            Some(vec!["x", "y"]),
+            "the Record attribute names the components"
         );
         let constructor = ci
             .method("<init>", "(ILjava/lang/String;)V")

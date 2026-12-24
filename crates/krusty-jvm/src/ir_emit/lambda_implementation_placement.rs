@@ -19,7 +19,7 @@ fn implementation_edge(ir: &IrFile, expression: ExprId) -> Option<FunId> {
         IrExpr::Call {
             callee: call_callee,
             ..
-        } if let Callee::Local(function) = &**call_callee
+        } if let Callee::Local { function, .. } = &**call_callee
             && ir.specialized_functions.contains_key(function) =>
         {
             Some(*function)
@@ -192,11 +192,13 @@ pub(crate) fn reparent_lambda_impls(ir: &mut IrFile) {
 
 /// Whether this common-IR function has no standalone JVM declaration.
 ///
-/// Both sets are explicit lowering/discovery decisions. In particular, `body == None` is not enough:
+/// The sets are explicit lowering/discovery decisions. In particular, `body == None` is not enough:
 /// it also represents real abstract declarations, while an inline-splice implementation loses its
-/// body only after the body has been consumed into its call site.
+/// body only after the body has been consumed into its call site. A must-inline implementation the
+/// discovery emit found a real closure for is rescued: that closure calls it.
 pub(super) fn standalone_method_is_elided(ir: &IrFile, fid: u32, env: &super::EmitEnv) -> bool {
-    ir.inline_only_fns.contains(&fid) || env.run.dead_lambdas.borrow().contains(&fid)
+    (ir.inline_only_fns.contains(&fid) && !env.run.rescued_lambdas.borrow().contains(&fid))
+        || env.run.dead_lambdas.borrow().contains(&fid)
 }
 
 #[cfg(test)]
@@ -232,6 +234,7 @@ mod tests {
                 label: None,
                 form: IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );
@@ -255,13 +258,14 @@ mod tests {
                     krusty::fir::CallableId::from_raw(0),
                 ),
                 inline_callee_source_name: "inlineCall".to_string(),
+                inline_callee_default_entry: false,
                 parent: None,
                 consumed_inline_capture: false,
             },
         );
 
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -289,7 +293,7 @@ mod tests {
         source_lambda(&mut ir, implementation);
 
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -324,12 +328,13 @@ mod tests {
                     krusty::fir::CallableId::from_raw(0),
                 ),
                 inline_callee_source_name: "inlineCall".to_string(),
+                inline_callee_default_entry: false,
                 parent: None,
                 consumed_inline_capture: false,
             },
         );
         let direct = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -426,13 +431,14 @@ mod tests {
                     krusty::fir::CallableId::from_raw(0),
                 ),
                 inline_callee_source_name: "inlineCall".to_string(),
+                inline_callee_default_entry: false,
                 parent: None,
                 consumed_inline_capture: false,
             },
         );
 
         let direct = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -503,7 +509,7 @@ mod tests {
         ir.lambda_own_params_from.insert(adapter, 0);
 
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(adapter)),
+            callee: Box::new(Callee::local(adapter)),
             dispatch_receiver: None,
             args: Vec::new(),
         });

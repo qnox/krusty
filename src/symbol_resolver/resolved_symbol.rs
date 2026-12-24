@@ -238,6 +238,14 @@ pub struct ResolvedPropertySetter {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AmbiguousExtensionProperty;
 
+/// What equally specific extension properties of one name are: a conflict, or a choice of the
+/// first declared in the scope tower's order.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum EqualCandidates {
+    Ambiguous,
+    FirstDeclared,
+}
+
 /// Binding result for a name on the compiler's error receiver.
 pub(crate) enum ErrorReceiverSelection<T> {
     Absent,

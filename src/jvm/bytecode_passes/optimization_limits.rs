@@ -3,12 +3,9 @@
 //! much, and leaves it as it is.
 //!
 //! The gates keep kotlinc's formulas: a frame weighs `max_locals + max_stack` values, and a
-//! method's weight is in MiB (`getTotalFramesWeight`). They count frames as krusty's analyzer
-//! retains them, though, which is one per node of the method, label, line number and `nop`
-//! included, plus the entry frame. kotlinc counts only the nodes its analyzer keeps a frame for
-//! (`countInsnsWithFramesUntil`), so the count here is never lower and the gate is a hard bound on
-//! the analysis it guards; a method close to kotlinc's limit may be declined where kotlinc still
-//! optimizes it.
+//! method's weight is in MiB (`getTotalFramesWeight`). The whole-method gate bounds passes
+//! that can retain every node's frame. Pop propagation uses sparse frame retention, so its
+//! source-interpreter gate follows kotlinc's `countInsnsWithFramesUntil`.
 //!
 //! kotlinc multiplies the counts as a 32-bit `Int`, so a product past `Int.MAX_VALUE` wraps. Here
 //! every product is checked instead, and a method whose weight does not fit is declined.
@@ -16,7 +13,8 @@
 use crate::fx_hash::HashMap;
 use std::collections::BTreeSet;
 
-use crate::jvm::method_node::{LabelId, MethodNode, Node};
+use super::opcodes::NOP;
+use crate::jvm::method_node::{Insn, LabelId, MethodNode, Node};
 
 /// `MEMORY_LIMIT_BY_METHOD_MB`.
 const MEMORY_LIMIT_MB: u64 = 50;
@@ -63,13 +61,29 @@ fn optimization_fits(
 /// interpreter may run. Such an analysis holds, per frame and value, a set of the instructions
 /// that can have pushed it, so its weight counts the frames squared.
 pub(crate) fn fits_source_interpreter(method: &MethodNode) -> bool {
-    source_interpreter_fits(
-        retained_frames(method),
-        method.try_catch_blocks.len(),
-        handler_range_frames(method),
-        usize::from(method.max_locals),
-        usize::from(method.max_stack),
-    )
+    let max_locals = usize::from(method.max_locals);
+    let max_stack = usize::from(method.max_stack);
+    if method.try_catch_blocks.len() > TRY_CATCH_BLOCKS_SOFT_LIMIT
+        && !source_handler_coverage_fits(
+            retained_frames(method),
+            handler_range_frames(method),
+            max_locals,
+            max_stack,
+        )
+    {
+        return false;
+    }
+    let frames = (0..method.nodes.len())
+        .filter(|&index| counts_as_source_frame(&method.nodes, index))
+        .count();
+    source_interpreter_fits(frames, max_locals, max_stack)
+}
+
+/// Source analysis counts every instruction except NOP. A NOP or metadata node counts
+/// only when its immediate successor is a label, including an exclusive handler end.
+fn counts_as_source_frame(nodes: &[Node], index: usize) -> bool {
+    matches!(&nodes[index], Node::Insn(insn) if !matches!(insn, Insn::Op(NOP)))
+        || matches!(nodes.get(index + 1), Some(Node::Label(_)))
 }
 
 /// The frames the analyzer retains for `method`: one per node, and the entry frame.
@@ -110,25 +124,19 @@ fn handler_range_frames(method: &MethodNode) -> Option<usize> {
         })
 }
 
-/// The gate over its counts: `frames` in the method, `handlers` try/catch blocks whose ranges hold
-/// `handler_frames` frames together (`None` when that sum does not fit), and a frame's width.
-fn source_interpreter_fits(
+/// The analyzer still indexes the raw protected ranges. That coverage bounds the Kotlin
+/// frame count, so checking the raw product keeps the existing limit for handler-heavy methods.
+fn source_handler_coverage_fits(
     frames: usize,
-    handlers: usize,
     handler_frames: Option<usize>,
     max_locals: usize,
     max_stack: usize,
 ) -> bool {
-    if handlers > TRY_CATCH_BLOCKS_SOFT_LIMIT {
-        let handler_weight = weight(
-            handler_frames.and_then(|size| size.checked_mul(frames)),
-            max_locals,
-            max_stack,
-        );
-        if handler_weight.is_none_or(|weight| weight > MEMORY_LIMIT_MB) {
-            return false;
-        }
-    }
+    let handler_cells = handler_frames.and_then(|size| size.checked_mul(frames));
+    weight(handler_cells, max_locals, max_stack).is_some_and(|weight| weight <= MEMORY_LIMIT_MB)
+}
+
+fn source_interpreter_fits(frames: usize, max_locals: usize, max_stack: usize) -> bool {
     weight(frames.checked_mul(frames), max_locals, max_stack)
         .is_some_and(|weight| weight < MEMORY_LIMIT_MB)
 }
@@ -148,7 +156,6 @@ mod tests {
     use super::*;
     use crate::jvm::method_node::{Insn, TryCatchBlock};
 
-    const NOP: u8 = 0x00;
     const ICONST_0: u8 = 0x03;
     const RETURN: u8 = 0xb1;
 
@@ -174,6 +181,31 @@ mod tests {
             op(RETURN),
         ];
         assert_eq!(retained_frames(&method), 6);
+    }
+
+    #[test]
+    fn source_frames_use_the_immediate_label_lookahead() {
+        let mut method = MethodNode::new(0x0009, "f", "()V");
+        let first = method.new_label();
+        let second = method.new_label();
+        let third = method.new_label();
+        method.nodes = vec![
+            Node::Label(first),
+            Node::Line {
+                line: 1,
+                start: first,
+            },
+            op(NOP),
+            Node::Label(second),
+            Node::Label(third),
+            op(NOP),
+            op(RETURN),
+            op(NOP),
+        ];
+        let counted: Vec<_> = (0..method.nodes.len())
+            .filter(|&index| counts_as_source_frame(&method.nodes, index))
+            .collect();
+        assert_eq!(counted, [2, 3, 6]);
     }
 
     #[test]
@@ -203,20 +235,19 @@ mod tests {
     #[test]
     fn the_weight_is_the_frames_squared_times_the_width_in_mib() {
         // 1,001 frames: 1,002,001 cells per unit of width; 52 wide is 49.7 MiB, 53 wide 50.6 MiB.
-        assert!(source_interpreter_fits(1_001, 0, Some(0), 51, 1));
-        assert!(!source_interpreter_fits(1_001, 0, Some(0), 52, 1));
+        assert!(source_interpreter_fits(1_001, 51, 1));
+        assert!(!source_interpreter_fits(1_001, 52, 1));
         // The width counts the operand stack as much as the locals.
-        assert!(!source_interpreter_fits(1_001, 0, Some(0), 1, 52));
+        assert!(!source_interpreter_fits(1_001, 1, 52));
     }
 
     #[test]
     fn many_handlers_count_their_ranges() {
         // Past 16 handlers, handler frames times the method's frames must weigh at most 50 MiB.
-        assert!(source_interpreter_fits(100, 16, None, 1, 1));
-        assert!(!source_interpreter_fits(100, 17, None, 1, 1));
+        assert!(!source_handler_coverage_fits(100, None, 1, 1));
         // 26,738 * 1,000 * 2 is 50.99 MiB, 26,739 * 1,000 * 2 is 51.00.
-        assert!(source_interpreter_fits(1_000, 17, Some(26_738), 1, 1));
-        assert!(!source_interpreter_fits(1_000, 17, Some(26_739), 1, 1));
+        assert!(source_handler_coverage_fits(1_000, Some(26_738), 1, 1));
+        assert!(!source_handler_coverage_fits(1_000, Some(26_739), 1, 1));
     }
 
     #[test]
@@ -254,9 +285,9 @@ mod tests {
 
     #[test]
     fn a_weight_that_does_not_fit_declines() {
-        assert!(!source_interpreter_fits(usize::MAX, 0, Some(0), 1, 1));
-        assert!(!source_interpreter_fits(3, 0, Some(0), usize::MAX, 1));
-        assert!(!source_interpreter_fits(3, 0, Some(0), 1, usize::MAX));
-        assert!(!source_interpreter_fits(2, 17, Some(usize::MAX), 1, 1));
+        assert!(!source_interpreter_fits(usize::MAX, 1, 1));
+        assert!(!source_interpreter_fits(3, usize::MAX, 1));
+        assert!(!source_interpreter_fits(3, 1, usize::MAX));
+        assert!(!source_handler_coverage_fits(2, Some(usize::MAX), 1, 1));
     }
 }

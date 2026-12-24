@@ -12,6 +12,7 @@
 //! and of a cast is discarded with the operand it wraps, so the callable inside is checked.
 
 use super::*;
+use crate::contracts::{Effect, ParamRef};
 use crate::features::ReturnValueCheckerMode;
 use crate::types::ReturnValueStatus;
 
@@ -33,27 +34,42 @@ impl Checker<'_> {
             self.return_value_suppressed.insert(expression);
         }
         if self.discarded_exprs.contains(&expression) {
-            self.check_unused_return_value(expression, ty);
+            self.check_unused_return_value(expression, ty, None);
         }
     }
 
     /// Report the unused return values of the discarded expression `expression`, whose type is
     /// `ty`. An operand of a wrapper keeps the suppression its own annotations opened, which is
     /// no longer active once its wrapper is checked.
-    fn check_unused_return_value(&mut self, expression: ExprId, ty: Ty) {
+    fn check_unused_return_value(
+        &mut self,
+        expression: ExprId,
+        ty: Ty,
+        outer_result: Option<Span>,
+    ) -> bool {
         if self.discover_anonymous_captures || self.return_value_suppressed.contains(&expression) {
-            return;
+            return false;
         }
         match self.file.expr(expression).clone() {
             Expr::NotNull { operand } | Expr::As { operand, .. } => {
                 let ty = self.expr_types[operand.0 as usize];
-                self.check_unused_return_value(operand, ty);
+                self.check_unused_return_value(operand, ty, outer_result)
             }
+            Expr::Binary {
+                op: BinOp::And | BinOp::Or,
+                rhs,
+                ..
+            } if ignorable_type(self.expr_types[rhs.0 as usize]) => false,
             Expr::Elvis { lhs, rhs } => {
+                let mut warned = false;
                 for operand in [lhs, rhs] {
                     let ty = self.expr_types[operand.0 as usize];
-                    self.check_unused_return_value(operand, ty);
+                    warned |= self.check_unused_return_value(operand, ty, outer_result);
+                    if warned && outer_result.is_some() {
+                        break;
+                    }
                 }
+                warned
             }
             _ => {
                 // A safe call's value is its selector's made nullable; whether nobody can use it
@@ -62,25 +78,217 @@ impl Checker<'_> {
                 let ty = match self.file.expr(expression) {
                     Expr::SafeCall { .. } => match self.safe_call_selector_types.get(&expression) {
                         Some(selector) => *selector,
-                        None => return,
+                        None => return false,
                     },
                     _ => ty,
                 };
                 if ignorable_type(ty) {
-                    return;
+                    return false;
                 }
-                let Some(discarded) = self.discarded_callee(expression) else {
-                    return;
-                };
-                if discarded.status == ReturnValueStatus::MustUse {
-                    self.diags.warning_named(
-                        discarded.span,
-                        crate::diag::names::RETURN_VALUE_NOT_USED,
-                        format!("Unused return value of '{}'.", discarded.name),
-                    );
+                if let Some(warned) = self.check_forwarded_value(expression, outer_result) {
+                    return warned;
+                }
+                if let Some(warned) = self.report_discarded_callable(expression, outer_result) {
+                    return warned;
+                }
+                if let Some(span) = outer_result {
+                    if !matches!(
+                        self.file.expr(expression),
+                        Expr::Name(_)
+                            | Expr::Member { .. }
+                            | Expr::Call { .. }
+                            | Expr::SafeCall { .. }
+                            | Expr::CallableRef { .. }
+                    ) {
+                        self.report_unused_at(span, None);
+                        return true;
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    fn report_discarded_callable(
+        &mut self,
+        expression: ExprId,
+        outer_result: Option<Span>,
+    ) -> Option<bool> {
+        let discarded = self.discarded_callee(expression)?;
+        let warned = discarded.status == ReturnValueStatus::MustUse;
+        if warned {
+            self.report_unused_at(
+                outer_result.unwrap_or(discarded.span),
+                Some(&discarded.name),
+            );
+        }
+        Some(warned)
+    }
+
+    fn report_unused_at(&mut self, span: Span, name: Option<&str>) {
+        let message = name.map_or_else(
+            || "Unused return value.".to_owned(),
+            |name| format!("Unused return value of '{name}'."),
+        );
+        self.diags
+            .warning_named(span, crate::diag::names::RETURN_VALUE_NOT_USED, message);
+    }
+
+    /// Forward discard through the selected contract. A forwarded argument is checked at its own
+    /// site. A lambda result reports the returned value's name at the outermost call.
+    fn check_forwarded_value(&mut self, call: ExprId, outer_result: Option<Span>) -> Option<bool> {
+        let contract = self.contract_for_call(call)?;
+        let mut parameters = Vec::new();
+        let mut lambdas = Vec::new();
+        let mut forwards_parameter = false;
+        let mut forwards_known_function = false;
+        let mut forwards_unknown_function = false;
+        for effect in &contract.effects {
+            match *effect {
+                Effect::ReturnsParameter { param } => {
+                    forwards_parameter = true;
+                    let argument = match (param, self.file.expr(call)) {
+                        (ParamRef::Receiver, Expr::SafeCall { receiver, .. }) => Some(*receiver),
+                        _ => self.contract_arg_expr(call, param),
+                    };
+                    if let Some(argument) = argument {
+                        parameters.push(argument);
+                    }
+                }
+                Effect::ReturnsResultOf { lambda } if !forwards_unknown_function => {
+                    if let Some(argument) = self.contract_arg_expr(call, lambda) {
+                        match self.file.expr(argument) {
+                            Expr::Lambda { body, .. } => {
+                                forwards_known_function = true;
+                                lambdas.push((argument, *body));
+                            }
+                            Expr::CallableRef { .. }
+                                if self.returning_reference_can_be_ignored(argument) =>
+                            {
+                                forwards_known_function = true;
+                            }
+                            _ => forwards_unknown_function = true,
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !forwards_parameter && !forwards_known_function {
+            return None;
+        }
+        // Earlier known lambda arguments still contribute their exits when a later argument
+        // is unknown and the call itself remains responsible for its result.
+        let mut warned = !forwards_parameter
+            && forwards_unknown_function
+            && self
+                .report_discarded_callable(call, outer_result)
+                .unwrap_or(false);
+        if warned && outer_result.is_some() {
+            return Some(true);
+        }
+        let mut values = Vec::new();
+        for argument in parameters {
+            super::conditional_branch::terminal_value_expressions(
+                self.file,
+                argument,
+                &|expression| self.exhaustive_whens.contains(&expression),
+                &mut values,
+            );
+        }
+        values.sort_by_key(|&value| self.span(value).lo);
+        values.dedup();
+        for value in values.drain(..) {
+            warned |= self.check_unused_return_value(
+                value,
+                self.expr_types[value.0 as usize],
+                outer_result,
+            );
+            if warned && outer_result.is_some() {
+                return Some(true);
+            }
+        }
+        let span = outer_result.unwrap_or_else(|| match self.file.expr(call) {
+            Expr::Call { callee, .. } => self.callee_name_span(*callee),
+            Expr::SafeCall { name, .. } => self.member_name_span(call, name),
+            _ => self.span(call),
+        });
+        for (lambda, body) in lambdas {
+            self.lambda_return_values(lambda, body, &mut values);
+        }
+        values.sort_by_key(|&value| self.span(value).lo);
+        let warned_from_lambda = values.into_iter().any(|value| {
+            self.check_unused_return_value(value, self.expr_types[value.0 as usize], Some(span))
+        });
+        Some(warned || warned_from_lambda)
+    }
+
+    fn lambda_return_values(&self, lambda: ExprId, body: ExprId, out: &mut Vec<ExprId>) {
+        use super::conditional_branch::terminal_value_expressions;
+
+        let is_exhaustive = |expression| self.exhaustive_whens.contains(&expression);
+        terminal_value_expressions(self.file, body, &is_exhaustive, out);
+        for (&expression, &target) in &self.expr_return_targets {
+            if target == ReturnTarget::Lambda(lambda) {
+                if let Expr::Return {
+                    value: Some(value), ..
+                } = self.file.expr(expression)
+                {
+                    terminal_value_expressions(self.file, *value, &is_exhaustive, out);
                 }
             }
         }
+        for (&statement, &target) in &self.stmt_return_targets {
+            if target == ReturnTarget::Lambda(lambda) {
+                if let Stmt::Return(Some(value), _) = self.file.stmt(statement) {
+                    terminal_value_expressions(self.file, *value, &is_exhaustive, out);
+                }
+            }
+        }
+    }
+
+    /// A known callable reference carries the status of the declaration it invokes. Unknown
+    /// function values leave the original call responsible for its result.
+    fn returning_reference_can_be_ignored(&self, reference: ExprId) -> bool {
+        if self.expr_types[reference.0 as usize]
+            .fun_ret()
+            .is_some_and(ignorable_type)
+        {
+            return true;
+        }
+        let Some(lowering) = self.expr_lowers.get(&reference) else {
+            return false;
+        };
+        let index = self.resolved_index;
+        let status_of = |declaration: Option<crate::fir::DeclarationId>, library| {
+            declaration
+                .and_then(|declaration| {
+                    let index = index?;
+                    let callable = index.callable_for_declaration(declaration)?;
+                    Some(index.callable_inherited_status(callable.id).return_value)
+                })
+                .or(library)
+        };
+        let status = match lowering {
+            ExprLowering::TopLevelFunctionRef(reference) => status_of(
+                reference.stable_declaration,
+                reference.target.return_value_status,
+            ),
+            ExprLowering::CallableReference { target, .. }
+            | ExprLowering::AdaptedCallableReference { target, .. } => match target {
+                CallableReferenceTarget::Extension {
+                    callable,
+                    stable_declaration,
+                } => status_of(*stable_declaration, callable.return_value_status),
+                CallableReferenceTarget::Member { member, .. }
+                | CallableReferenceTarget::Classifier(member) => member.return_value_status,
+                CallableReferenceTarget::Property(property) => property.getter.return_value_status,
+                CallableReferenceTarget::TopLevelProperty(property) => property.return_value_status,
+                CallableReferenceTarget::ClassifierProperty { .. } => None,
+            },
+            _ => None,
+        };
+        status.is_some_and(|status| status != ReturnValueStatus::MustUse)
     }
 
     /// The callable `expression` calls, or the property it reads, with its status and the span of
@@ -159,6 +367,9 @@ impl Checker<'_> {
         index: &crate::fir::ResolvedModuleIndex,
         expression: ExprId,
     ) -> Option<(String, ReturnValueStatus)> {
+        if let Some(entry) = self.resolved_enum_entries.get(&expression) {
+            return Some((entry.name.clone(), ReturnValueStatus::MustUse));
+        }
         let lowering = self.expr_lowers.get(&expression)?;
         let (declaration, getter, name) = match lowering {
             ExprLowering::MemberPropertyRead {

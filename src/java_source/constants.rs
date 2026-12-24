@@ -9,11 +9,13 @@
 
 use crate::ir::IrConst;
 use crate::kt_string::KtString;
+use crate::libraries::{LibConst, LibraryConst};
+use crate::types::Ty;
 
 /// The value of a field initializer that is one literal, before the field's type converts it.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum JavaConstant {
-    String(String),
+    String(KtString),
     Boolean(bool),
     /// An `int` literal, already wrapped to its 32-bit value.
     Int(i32),
@@ -24,6 +26,36 @@ pub(crate) enum JavaConstant {
 }
 
 impl JavaConstant {
+    pub(crate) fn from_library_constant(constant: &LibraryConst) -> Option<Self> {
+        Some(
+            match (constant.ty.non_null().canonical_semantic(), &constant.value) {
+                (Ty::String, LibConst::Str(value)) => Self::String(value.clone()),
+                (Ty::Boolean, LibConst::Int(value)) => Self::Boolean(*value != 0),
+                (Ty::Char, LibConst::Int(value)) => Self::Char(u16::try_from(*value).ok()?),
+                (Ty::Byte | Ty::Short | Ty::Int, LibConst::Int(value)) => Self::Int(*value),
+                (Ty::Long, LibConst::Long(value)) => Self::Long(*value),
+                (Ty::Float, LibConst::Float(value)) => Self::Float(*value),
+                (Ty::Double, LibConst::Double(value)) => Self::Double(*value),
+                _ => return None,
+            },
+        )
+    }
+
+    pub(crate) fn library_value(value: IrConst) -> Option<LibConst> {
+        Some(match value {
+            IrConst::String(value) => LibConst::Str(value),
+            IrConst::Boolean(value) => LibConst::Int(i32::from(value)),
+            IrConst::Byte(value) => LibConst::Int(i32::from(value)),
+            IrConst::Short(value) => LibConst::Int(i32::from(value)),
+            IrConst::Char(value) => LibConst::Int(i32::from(value)),
+            IrConst::Int(value) => LibConst::Int(value),
+            IrConst::Long(value) => LibConst::Long(value),
+            IrConst::Float(value) => LibConst::Float(value),
+            IrConst::Double(value) => LibConst::Double(value),
+            _ => return None,
+        })
+    }
+
     /// The constant a field with JVM descriptor `descriptor` holds when initialized by this
     /// literal, under assignment conversion (JLS §5.2): widening, and the narrowing of an `int`
     /// constant to `byte`, `short` or `char` when it fits. `None` where javac rejects the
@@ -36,9 +68,7 @@ impl JavaConstant {
             _ => None,
         };
         Some(match (descriptor, self) {
-            ("Ljava/lang/String;", C::String(value)) => {
-                IrConst::String(KtString::from(value.clone()))
-            }
+            ("Ljava/lang/String;", C::String(value)) => IrConst::String(value.clone()),
             ("Z", C::Boolean(value)) => IrConst::Boolean(*value),
             ("I", _) => IrConst::Int(i32::try_from(integral?).ok()?),
             ("B", _) => IrConst::Byte(i8::try_from(integral?).ok()?),

@@ -59,7 +59,7 @@ fn host() -> Option<NativeTarget> {
 /// Compile one program with the native code generator for the host.
 fn compile(source: &str) -> (Vec<Artifact>, Vec<String>) {
     let target = host().expect("checked by the caller");
-    let classpath = std::rc::Rc::new(krusty::toolchain::stdlib_and_jdk_classpath());
+    let classpath = std::sync::Arc::new(krusty::toolchain::stdlib_and_jdk_classpath());
     let platform = Box::new(
         krusty::jvm::jvm_libraries::JvmLibraries::new(classpath)
             .expect("JVM provider initialization"),
@@ -75,13 +75,8 @@ fn compile(source: &str) -> (Vec<Artifact>, Vec<String>) {
         &krusty::features::Session::from(features.clone()),
         &mut diags,
     );
-    let artifacts = krusty::compiler::emit_analyzed(
-        analysis,
-        &["Main".to_string()],
-        &backend,
-        "main",
-        &mut diags,
-    );
+    let artifacts =
+        krusty::compiler::emit_analyzed(analysis, &["Main".to_string()], &backend, &mut diags);
     (artifacts, diags.diags.into_iter().map(|d| d.msg).collect())
 }
 

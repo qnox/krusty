@@ -33,11 +33,13 @@ pub(crate) struct CheckedEmitFacts<'a> {
     pub(crate) source_member_annotations: &'a krusty::backend::SourceMemberAnnotations,
     pub(crate) dependency_callables: &'a krusty::backend::CheckedBackendCallables,
     pub(crate) property_realizations: &'a crate::property_realizations::PropertyRealizations,
+    pub(crate) super_accessors: &'a crate::module_calls::SuperAccessors,
     pub(crate) property_reference_realizations:
         &'a crate::property_references::PropertyReferenceRealizations,
     pub(crate) default_call_operands: &'a crate::default_call_operands::DefaultCallOperands,
     pub(crate) sam_wrapper_realizations: &'a crate::sam_wrappers::SamWrapperRealizations,
     pub(crate) local_delegate_access: &'a crate::local_delegate_accessors::HelperAccess,
+    pub(crate) generated_members: &'a crate::generated_members::GeneratedMembers,
 }
 
 impl<'a> CheckedEmitFacts<'a> {
@@ -48,7 +50,14 @@ impl<'a> CheckedEmitFacts<'a> {
         bodies: &'a dyn krusty::jvm::inline::MethodBodies,
         opts: &'a super::EmitOptions,
         run: &'a super::EmitRun,
+        class_lambda_methods: &'a super::ClassLambdaMethods,
     ) -> super::EmitEnv<'a> {
+        let inner_classes = crate::inner_classes::InnerClasses::new(
+            ir,
+            self.metadata.override_results,
+            facade,
+            super::LambdaClassLookup::Finalized(class_lambda_methods),
+        );
         super::EmitEnv {
             facade_class,
             multifile_facade: opts.multifile_facade.as_deref(),
@@ -70,22 +79,51 @@ impl<'a> CheckedEmitFacts<'a> {
                 crate::member_dispatch::CheckedDispatchClassifiers::new(ir, self.signature_symbols),
             ),
             jvm_default: opts.jvm_default,
+            module_name: opts.module_name.as_deref().unwrap_or("main"),
             lambda_modes: opts.lambda_modes,
             java_parameters: opts.java_parameters,
-            string_concat: opts.string_concat,
+            expression_modes: super::emit_options::ExpressionModes {
+                string_concat: opts.string_concat,
+                type_switches: opts.when_expressions.uses_type_switch(opts.class_major),
+            },
             inline_scopes_numbers: opts.inline_scopes_numbers,
             metadata_stamp: opts.metadata_stamp(),
             property_realizations: self.property_realizations,
+            super_accessors: self.super_accessors,
             property_reference_realizations: self.property_reference_realizations,
             sam_wrapper_realizations: self.sam_wrapper_realizations,
             local_delegate_access: self.local_delegate_access,
             default_call_operands: self.default_call_operands,
-            inner_classes: crate::inner_classes::InnerClasses::new(
-                ir,
-                self.metadata.override_results,
-                facade,
-                opts.lambda_modes,
-            ),
+            generated_members: self.generated_members,
+            nested_classifiers:
+                krusty::metadata::class_declarations::NestedClassifierInventory::new(ir),
+            inner_classes,
+            class_lambda_methods,
         }
     }
+}
+
+/// Emit a whole IR file: the facade class of top-level `static` functions, plus one `.class` per
+/// `IrClass`. Returns `(internal_name, bytes)` for each, or `None` when the IR uses a construct the
+/// JVM backend can't represent (so every emission path skips it rather than miscompiling).
+pub(crate) fn emit_all_with_checked_classifiers(
+    ir: &krusty::ir::IrFile,
+    (facade_class, facade): (krusty::types::TypeName, &str),
+    bodies: &dyn krusty::jvm::inline::MethodBodies,
+    facts: CheckedEmitFacts<'_>,
+    opts: &super::EmitOptions,
+    run: &super::EmitRun,
+) -> Option<Vec<(String, Vec<u8>)>> {
+    let metadata = facts.metadata.facade;
+    let bodies = super::bytecode_inline_call::ModuleClassBodies::new(bodies, run, ir.reference);
+    let class_lambda_methods = super::ClassLambdaMethods::new(ir, opts.lambda_modes);
+    let env = facts.environment(
+        ir,
+        (facade_class, facade),
+        &bodies,
+        opts,
+        run,
+        &class_lambda_methods,
+    );
+    super::emit_all_with_class_meta(ir, facade, &env, metadata, opts, &|_| None)
 }

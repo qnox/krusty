@@ -1,6 +1,126 @@
 use super::*;
 
 #[test]
+fn initializer_lambdas_capture_the_constructor_operand() {
+    for (modifier, parameter, result, stored) in [
+        ("inline ", "crossinline ", "callback()()", false),
+        ("inline ", "noinline ", "callback()()", false),
+        ("", "", "callback()() + text(9)", true),
+    ] {
+        let source = format!(
+            r#"
+            interface Reader {{ fun read(): String }}
+            {modifier}fun create({parameter}text: (Int) -> String): Reader = object : Reader {{
+                private val callback: () -> (() -> String) = {{ {{ text(5) }} }}
+                override fun read(): String = {result}
+            }}
+            "#
+        );
+        let (index, bodies) = if modifier.is_empty() {
+            checked_streamed_bodies(&source)
+        } else {
+            retained_initializer_bodies(&source)
+        };
+        let maker = bodies
+            .iter()
+            .find(|body| {
+                index.declaration_name(DeclarationId::from_raw(body.owner().raw()))
+                    == Some("create")
+            })
+            .expect("one object construction body");
+        let object = (0..maker.expression_count())
+            .find_map(
+                |raw| match &maker.expr(FirExprId::from_raw(raw as u32))?.kind {
+                    FirExprKind::AnonymousObject(object) => Some(object),
+                    _ => None,
+                },
+            )
+            .expect("the construction returns an anonymous object");
+        let [capture] = object.captures.as_ref() else {
+            panic!("the object constructor takes one lexical value");
+        };
+        assert_eq!(capture.stored, stored, "{source}");
+        assert_eq!(
+            capture.source,
+            FirLocalClassCaptureSource::Value(maker.parameters()[0].value)
+        );
+        let initializer = bodies
+            .iter()
+            .find(|body| {
+                let declaration = DeclarationId::from_raw(body.owner().raw());
+                index.declaration_name(declaration) == Some("callback")
+                    && index
+                        .declaration_anchor(declaration)
+                        .and_then(|anchor| anchor.owner)
+                        == Some(object.declaration)
+            })
+            .expect("the object's callback initializer");
+        let FirExprKind::Lambda { body: outer, .. } =
+            &initializer.expr(root_expression(initializer)).unwrap().kind
+        else {
+            panic!("the initializer constructs the outer lambda");
+        };
+        let outer_result = outer
+            .expr(root_expression(outer))
+            .expect("the outer lambda body");
+        let FirExprKind::Block {
+            result: Some(returned),
+            ..
+        } = outer_result.kind
+        else {
+            panic!("the outer lambda returns its checked block result: {outer_result:?}");
+        };
+        let FirExprKind::Lambda { body: inner, .. } = &outer
+            .expr(returned)
+            .expect("the outer lambda's returned expression")
+            .kind
+        else {
+            panic!("the outer lambda constructs the inner lambda");
+        };
+        for (enclosing_depth, body) in [(0, outer), (1, inner)] {
+            let [capture] = body.captures() else {
+                panic!("each lambda forwards one constructor capture");
+            };
+            assert_eq!(capture.enclosing_depth, enclosing_depth);
+            assert_eq!(
+                capture.source,
+                crate::fir::FirCaptureSource::ConstructorPrefix {
+                    owner: object.declaration,
+                    field: 0,
+                }
+            );
+            assert_eq!(body.implicit_receiver_captures(), []);
+        }
+    }
+}
+
+fn retained_initializer_bodies(source: &str) -> (ResolvedModuleIndex, Vec<FirBody>) {
+    let input = crate::source::SourceInput::kotlin(source).with_file_stem("FirLocalCapture");
+    let mut diagnostics = crate::diag::DiagSink::new();
+    let analysis = crate::frontend::analyze_source_set_streaming(
+        &[input],
+        crate::frontend::PlatformProvider::jvm(Box::new(crate::libraries::EmptySymbolSource)),
+        &Session::default(),
+        &mut diagnostics,
+    );
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+    let module = analysis
+        .streamed
+        .expect("Pass 1 retains the inline body")
+        .module;
+    let (index, inline_bodies, _, _) = module.into_parts();
+    let retained = inline_bodies
+        .retained_bodies_for_source(&index, crate::fir::SourceFileId::from_raw(0))
+        .collect::<Vec<_>>();
+    let [maker] = retained.as_slice() else {
+        panic!("one inline maker and its nested declarations are retained");
+    };
+    let mut bodies = maker.inline_nested_declaration_bodies().to_vec();
+    bodies.push((**maker).clone());
+    (index, bodies)
+}
+
+#[test]
 fn forwarded_nested_object_reads_the_actual_enclosing_capture_owner() {
     let source =
         include_str!("../../../../tests/box_regressions/captureStorageForwardedNestedObject.kt");
@@ -836,13 +956,13 @@ fn an_inner_same_typed_receiver_keeps_its_own_constructor_source() {
                 .expect("selected receiver operand");
             assert_eq!(selected.ty.get(), Ty::obj("Context"));
             match selected.kind {
-                FirExprKind::CapturedClassStorageRead {
+                // The lambda holding the construction captured the host's stored receiver.
+                FirExprKind::ClassStorageCaptureRead {
                     owner,
                     field: 0,
                     shared_cell: false,
-                    ref path,
                     ..
-                } if path.is_empty() => class_sources.push((owner, target)),
+                } => class_sources.push((owner, target)),
                 FirExprKind::CapturedImplicitReceiver {
                     enclosing_depth: 0,
                     current: true,
@@ -956,5 +1076,281 @@ fn a_local_superclass_closure_keeps_its_selected_outer_class_role() {
                 kind: crate::fir::EnclosingInstanceKind::Classifier,
             }),
         })
+    );
+}
+
+#[test]
+fn member_lambdas_capture_the_class_field_values_not_the_instance() {
+    let source = r#"
+        class Text { fun append(value: Int) {} }
+        inline fun twice(step: () -> Unit) { step(); step() }
+        fun make(): Any {
+            val text = Text()
+            var count = 0
+            return object {
+                fun update() { twice { text.append(count); count += 1 } }
+            }
+        }
+    "#;
+    let (index, bodies) = checked_streamed_bodies(source);
+    let update = bodies
+        .iter()
+        .find(|body| {
+            index.declaration_name(DeclarationId::from_raw(body.owner().raw())) == Some("update")
+        })
+        .expect("the object's member body");
+    let object = index
+        .declaration_anchor(DeclarationId::from_raw(update.owner().raw()))
+        .and_then(|anchor| anchor.owner)
+        .expect("the member belongs to the anonymous object");
+    let lambda = (0..update.expression_count())
+        .find_map(
+            |raw| match &update.expr(FirExprId::from_raw(raw as u32))?.kind {
+                FirExprKind::Lambda { body, .. } => Some(body),
+                _ => None,
+            },
+        )
+        .expect("the member passes a lambda");
+    let captures = lambda
+        .captures()
+        .iter()
+        .map(|capture| (capture.enclosing_depth, capture.source, capture.shared_cell))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        captures,
+        [
+            (
+                0,
+                crate::fir::FirCaptureSource::ClassStorage {
+                    owner: object,
+                    field: 1,
+                },
+                false,
+            ),
+            (
+                0,
+                crate::fir::FirCaptureSource::ClassStorage {
+                    owner: object,
+                    field: 0,
+                },
+                true,
+            ),
+        ]
+    );
+    assert_eq!(lambda.implicit_receiver_captures(), []);
+}
+
+#[test]
+fn nested_anonymous_object_in_delegated_property_drops_provisional_receiver_overlay() {
+    let source = r#"
+        // WITH_STDLIB
+        interface Item { fun f(): Int }
+        interface Holder { fun read(): Item; fun readAny(): Any }
+        class Factory {
+            fun make(): Holder = object : Holder {
+                val item: Item by lazy { object : Item { override fun f(): Int = 1 } }
+                val anyItem: Any by lazy { object : Item { override fun f(): Int = 2 } }
+                override fun read(): Item = item
+                override fun readAny(): Any = anyItem
+            }
+        }
+    "#;
+    let inputs = [crate::source::SourceInput::kotlin(source).with_file_stem("FirLocalCapture")];
+    let mut prepared = super::super::test_support::prepare_fir_source(
+        &inputs,
+        0,
+        super::super::test_support::jvm_stdlib_semantics(),
+        &crate::features::LangFeatures::new(),
+    );
+    let mut sink = StreamedBodySink::default();
+    prepared
+        .check_all_bodies(&mut sink)
+        .expect("delegated nested anonymous object must type-check and build clean FIR");
+    let index = prepared.index;
+    let bodies: Vec<FirBody> = sink.0.into_iter().map(|(_, body)| body).collect();
+    let find_object = |property_name: &str| {
+        let property = bodies
+            .iter()
+            .find(|body| {
+                index.declaration_name(DeclarationId::from_raw(body.owner().raw()))
+                    == Some(property_name)
+            })
+            .unwrap_or_else(|| panic!("checked delegate body for {property_name}"));
+        let lambda = (0..property.expression_count())
+            .find_map(
+                |raw| match &property.expr(FirExprId::from_raw(raw as u32))?.kind {
+                    FirExprKind::Lambda { body, .. } => Some(body),
+                    _ => None,
+                },
+            )
+            .expect("lazy initializer lambda");
+        let object = (0..lambda.expression_count())
+            .find_map(
+                |raw| match &lambda.expr(FirExprId::from_raw(raw as u32))?.kind {
+                    FirExprKind::AnonymousObject(object) => Some(object),
+                    _ => None,
+                },
+            )
+            .expect("nested anonymous object inside delegate initializer");
+        (lambda.captures().to_vec(), object.captures.clone())
+    };
+    let (item_lambda_captures, item_object_captures) = find_object("item");
+    assert!(
+        item_lambda_captures.is_empty(),
+        "lazy lambda should not capture unused enclosing receivers: {item_lambda_captures:?}"
+    );
+    assert!(
+        item_object_captures.is_empty(),
+        "nested anonymous object should not conserve provisional overlay captures: {item_object_captures:?}"
+    );
+    let (any_lambda_captures, any_object_captures) = find_object("anyItem");
+    assert!(
+        any_lambda_captures.is_empty(),
+        "retried delegate lazy lambda should not capture unused receivers: {any_lambda_captures:?}"
+    );
+    assert!(
+        any_object_captures.is_empty(),
+        "retried delegate nested object should not conserve provisional overlay captures: {any_object_captures:?}"
+    );
+}
+
+#[test]
+fn local_superclass_forwarded_captures_stay_unstored_unless_read_by_members() {
+    fn local_capture_lists(source: &str) -> Vec<Vec<(String, bool)>> {
+        let (index, bodies) = checked_streamed_bodies(source);
+        let box_body = bodies
+            .iter()
+            .find(|body| {
+                index.declaration_name(DeclarationId::from_raw(body.owner().raw())) == Some("box")
+            })
+            .expect("box body");
+        let FirExprKind::Block { statements, .. } = &box_body
+            .expr(root_expression(box_body))
+            .expect("box block")
+            .kind
+        else {
+            panic!("expected block body");
+        };
+        statements
+            .iter()
+            .filter_map(|statement| box_body.statement(*statement))
+            .filter_map(|statement| match &statement.kind {
+                FirStatementKind::LocalDeclaration {
+                    captures,
+                    capture_order,
+                    ..
+                } => Some(
+                    capture_order
+                        .iter()
+                        .map(|&index| {
+                            let capture = &captures[index as usize];
+                            (capture.name.to_string(), capture.stored)
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
+    let subclass_only = r#"
+        fun box(): String {
+            val forwarded = "O"
+            val storedToo = "K"
+            open class Base {
+                open fun first(): String = forwarded
+                open fun second(): String = storedToo
+            }
+            class Derived : Base() {
+                fun readStoredToo(): String = storedToo
+            }
+            return Derived().first() + Derived().readStoredToo()
+        }
+    "#;
+    let subclass_captures = local_capture_lists(subclass_only);
+    assert_eq!(
+        subclass_captures.as_slice(),
+        [
+            vec![
+                ("forwarded".to_string(), true),
+                ("storedToo".to_string(), true),
+            ],
+            vec![
+                ("forwarded".to_string(), false),
+                ("storedToo".to_string(), true),
+            ],
+        ]
+    );
+
+    let anon_source = r#"
+        fun box(): String {
+            val forwarded = "OK"
+            open class Base {
+                open fun result(): String = forwarded
+            }
+            val obj = object : Base() {}
+            return obj.result()
+        }
+    "#;
+    let (_, anon_bodies) = checked_streamed_bodies(anon_source);
+    let anon_box = anon_bodies
+        .iter()
+        .find_map(|body| {
+            (0..body.expression_count()).find_map(|raw| {
+                match &body.expr(FirExprId::from_raw(raw as u32))?.kind {
+                    FirExprKind::AnonymousObject(object) => Some(
+                        object
+                            .captures
+                            .iter()
+                            .map(|capture| (capture.name.to_string(), capture.stored))
+                            .collect::<Vec<_>>(),
+                    ),
+                    _ => None,
+                }
+            })
+        })
+        .expect("anonymous object");
+    assert_eq!(anon_box, vec![("forwarded".to_string(), false)]);
+
+    let constructed_in_member = r#"
+        fun box(): String {
+            val value = "OK"
+            open class Base {
+                open fun result(): String = value
+            }
+            class Derived : Base() {
+                fun make(): Base = Base()
+            }
+            return Derived().make().result()
+        }
+    "#;
+    let constructed_captures = local_capture_lists(constructed_in_member);
+    assert_eq!(
+        constructed_captures.as_slice(),
+        [
+            vec![("value".to_string(), true)],
+            vec![("value".to_string(), true)],
+        ]
+    );
+
+    let three_level = r#"
+        fun box(): String {
+            val value = "OK"
+            open class Base {
+                open fun result(): String = value
+            }
+            open class Mid : Base()
+            class Sub : Mid()
+            return Sub().result()
+        }
+    "#;
+    let three_level_captures = local_capture_lists(three_level);
+    assert_eq!(
+        three_level_captures.as_slice(),
+        [
+            vec![("value".to_string(), true)],
+            vec![("value".to_string(), false)],
+            vec![("value".to_string(), false)],
+        ]
     );
 }

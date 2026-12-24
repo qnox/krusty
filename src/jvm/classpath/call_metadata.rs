@@ -2,13 +2,21 @@
 
 use crate::language_version::LanguageVersion;
 use crate::libraries::{CallSig, ReturnInfo};
-use crate::types::{Ty, TypeName, Visibility};
+use crate::types::{type_name, ReturnValueStatus, Ty, TypeName, Visibility};
 
+use super::metadata_alignment::DescriptorShape;
 use super::value_class_erasure::{value_class_param_types, value_class_return_type};
 use super::{
     aligned_meta_callable, metadata_declared_params, metadata_declared_return,
     metadata_return_info, Classpath,
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CallMetadataMode {
+    TopLevel,
+    Extension,
+    DefaultBridge,
+}
 
 #[derive(Clone)]
 pub struct MetadataCallFacts {
@@ -53,6 +61,8 @@ pub struct MetadataCallFacts {
     /// which annotations affect resolution/emission; the classpath layer only records their
     /// qualified identities.
     pub annotations: Vec<TypeName>,
+    /// The selected Kotlin declaration's return-value checking policy.
+    pub return_value_status: Option<ReturnValueStatus>,
     /// The callable's declared contract, decoded from `@Metadata` (`None` when it has none).
     pub contract: Option<std::sync::Arc<crate::contracts::Contract>>,
     /// Leading context parameters (supplied implicitly by the caller, not positionally).
@@ -85,6 +95,17 @@ pub struct MetadataCallFacts {
     /// a nullable value class stays boxed; a nullable value class erased to a reference carrier is
     /// recorded here as its nullable source type.
     pub value_class_ret: Option<Ty>,
+    /// For a written `companion fun C.name`, the classifier `C` it is reached through. The
+    /// declaration is a facade static with no receiver parameter.
+    pub associated_classifier: Option<TypeName>,
+}
+
+impl MetadataCallFacts {
+    /// The declared parameter types a library callable publishes: the metadata's, or, for a
+    /// declaration without them, the callable's own already-resolved `params`.
+    pub fn declared_or(&self, params: &[Ty]) -> Box<[Ty]> {
+        self.declared_params.as_deref().unwrap_or(params).into()
+    }
 }
 
 impl MetadataCallFacts {
@@ -105,6 +126,7 @@ impl MetadataCallFacts {
             is_operator: false,
             is_infix: false,
             annotations: Vec::new(),
+            return_value_status: None,
             contract: None,
             context_count: 0,
             deprecated_hidden: false,
@@ -113,6 +135,7 @@ impl MetadataCallFacts {
             deprecation: None,
             value_class_params: Vec::new(),
             value_class_ret: None,
+            associated_classifier: None,
         }
     }
 }
@@ -125,17 +148,22 @@ pub(super) fn for_callable(
     fn_name: &str,
     desc_params: &[Ty],
     desc_ret: &Ty,
-    extension: bool,
+    mode: CallMetadataMode,
     value_underlying: &dyn Fn(TypeName) -> Option<Ty>,
 ) -> MetadataCallFacts {
+    let shape = match mode {
+        CallMetadataMode::DefaultBridge => DescriptorShape::DefaultBridge,
+        CallMetadataMode::TopLevel | CallMetadataMode::Extension => DescriptorShape::Direct,
+    };
+    let extension = mode == CallMetadataMode::Extension;
     let meta = classpath.class_meta_name(internal);
     let Some((end, callable)) = aligned_meta_callable(
         &meta,
         fn_name,
         desc_params,
         desc_ret,
+        shape,
         value_underlying,
-        &|ty| classpath.function_classifier_arity(ty),
         &|name| {
             classpath
                 .find_name(name)
@@ -165,6 +193,7 @@ pub(super) fn for_callable(
         is_operator: callable.is_operator(),
         is_infix: callable.is_infix(),
         annotations: callable.annotations.clone(),
+        return_value_status: Some(callable.return_value_status),
         contract: callable.contract.clone(),
         context_count: callable.context_count(),
         deprecated_hidden: callable.deprecated_hidden(),
@@ -181,5 +210,80 @@ pub(super) fn for_callable(
             value_underlying,
         ),
         value_class_ret: value_class_return_type(callable, desc_ret, value_underlying),
+        associated_classifier: callable
+            .is_companion_extension()
+            .then_some(callable.receiver_class)
+            .flatten(),
+    }
+}
+
+impl Classpath {
+    /// The descriptor-aligned source call facts for top-level/static `internal.fn_name`: kept
+    /// source arity, named/default call shape, receiver-lambda annotations, materialization flags,
+    /// and return metadata. Everything is projected from ONE `@Metadata` callable, so overloads
+    /// cannot drift across parallel lookups.
+    pub fn metadata_call_facts(
+        &self,
+        internal: &str,
+        fn_name: &str,
+        desc_params: &[Ty],
+        desc_ret: &Ty,
+        extension: bool,
+        value_underlying: &dyn Fn(TypeName) -> Option<Ty>,
+    ) -> MetadataCallFacts {
+        self.metadata_call_facts_name(
+            type_name(internal),
+            fn_name,
+            desc_params,
+            desc_ret,
+            extension,
+            value_underlying,
+        )
+    }
+
+    pub fn metadata_call_facts_name(
+        &self,
+        internal: TypeName,
+        fn_name: &str,
+        desc_params: &[Ty],
+        desc_ret: &Ty,
+        extension: bool,
+        value_underlying: &dyn Fn(TypeName) -> Option<Ty>,
+    ) -> MetadataCallFacts {
+        let mode = if extension {
+            CallMetadataMode::Extension
+        } else {
+            CallMetadataMode::TopLevel
+        };
+        for_callable(
+            self,
+            internal,
+            fn_name,
+            desc_params,
+            desc_ret,
+            mode,
+            value_underlying,
+        )
+    }
+
+    /// Descriptor-aligned call facts for a top-level `$default` bridge (`fn_name` with `$default`
+    /// already stripped) carrying its full mask/marker tail.
+    pub fn metadata_default_call_facts_name(
+        &self,
+        internal: TypeName,
+        fn_name: &str,
+        desc_params: &[Ty],
+        desc_ret: &Ty,
+        value_underlying: &dyn Fn(TypeName) -> Option<Ty>,
+    ) -> MetadataCallFacts {
+        for_callable(
+            self,
+            internal,
+            fn_name,
+            desc_params,
+            desc_ret,
+            CallMetadataMode::DefaultBridge,
+            value_underlying,
+        )
     }
 }

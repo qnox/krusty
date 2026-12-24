@@ -1,18 +1,39 @@
-//! Immutable lexical values become the existing common-IR closure capture prefix.
+//! Lexical values a closure or local function reads become the capture parameters of its
+//! lifted implementation.
 
-use super::super::function_lowering::{closure_header, declare_function, CaptureParameter};
+use super::super::function_lowering::{
+    closure_header, declare_function, CaptureParameter, FunctionHeader,
+};
 use super::*;
 use crate::ir::type_reflection::type_parameters_named_by;
-use crate::ir::{IrCapturedDeclaration, IrParameterIdentity, IrTypeParameter, IrValueCapture};
-use crate::metadata::klib_ir::tree::{KlibIrBody, KlibIrFunctionId};
+use crate::ir::{
+    FunId, IrCapturedDeclaration, IrCapturingCallable, IrParameterIdentity, IrTypeParameter,
+    IrValueCapture,
+};
+use crate::metadata::klib_ir::tree::{
+    KlibIrBody, KlibIrExprId, KlibIrFunction, KlibIrFunctionId, KlibIrStatement,
+};
+use crate::metadata::klib_ir::KlibIrSymbol;
 use crate::types::TyKind;
 
-impl BodyLowering<'_> {
+/// The enclosing values a lifted closure or local function captures, as its capture parameters
+/// take them.
+#[derive(Default)]
+pub(super) struct ClosureInputs {
+    pub(super) captures: Vec<CaptureParameter>,
+    /// The captured receivers, by the ordinal their capture identities name.
+    receivers: Vec<crate::ir::IrCapturedReceiver>,
+    /// The element type of the shared cell each capture holds, for a captured `var`.
+    pub(super) cells: Vec<Option<Ty>>,
+}
+
+impl<'a> BodyLowering<'a> {
     pub(super) fn closure(
         &mut self,
         function: KlibIrFunctionId,
         ty: Ty,
         source_form: Option<&str>,
+        bound_values: &[KlibIrExprId],
     ) -> Lowered<ExprId> {
         let TyKind::Fun(signature) = ty.kind() else {
             return unsupported("a closure of a non-function type");
@@ -29,55 +50,41 @@ impl BodyLowering<'_> {
             Some(KlibIrBody::Synthetic(_)) => return Err(KlibBodyDeclineReason::SyntheticBody),
             None => return Err(KlibBodyDeclineReason::NoBody),
         };
-        let mut captures = Vec::new();
-        let mut operands = Vec::new();
-        let mut receivers = Vec::new();
-        let mut seen = HashSet::default();
-        for symbol in self.arena.lexical_value_symbols(function) {
-            if !seen.insert(symbol.clone()) {
-                continue;
+        let mut inputs = self.closure_inputs(function, capturer)?;
+        // A bound reference's leading parameters take the values it binds, each evaluated once
+        // where the reference is built and held by the closure like a captured value.
+        let mut operands = Vec::with_capacity(bound_values.len() + inputs.captures.len());
+        let mut bound_function = None;
+        if !bound_values.is_empty() {
+            if !inputs.captures.is_empty() {
+                return unsupported("a bound adapted reference that captures enclosing values");
             }
-            let ordinal = u32::try_from(captures.len()).expect("a capture list fits u32");
-            let mut capture = if let Some(local) = self.locals.get(symbol) {
-                if local.mutable {
-                    return unsupported("a mutable closure capture");
-                }
-                CaptureParameter {
-                    symbol: symbol.clone(),
-                    ty: local.ty,
-                    identity: IrParameterIdentity::captured_value(
-                        self.locals.name(symbol),
-                        ordinal,
-                        IrValueCapture {
-                            declaration: IrCapturedDeclaration::Variable,
-                            capturer,
-                            crossinline_parameter: None,
-                        },
-                    ),
-                    receiver: None,
-                }
-            } else if let Some(parameter) = self.header.capture_parameter(
-                symbol,
-                ordinal,
-                capturer,
-                &self
-                    .ir
-                    .fn_params
-                    .get(&self.function.function)
-                    .expect("a body publishes its parameters")
-                    .captured_receivers,
-                self.ir
-                    .lambda_own_params_from
-                    .contains_key(&self.function.function),
-            )? {
-                parameter
-            } else if let Some(alias) = self.compiler_aliases.get(symbol) {
-                CaptureParameter {
-                    symbol: symbol.clone(),
-                    ty: self.ty(self.arena.expr(*alias), "capture")?,
+            // A bound reference's adapter takes the bound values first: its extension receiver,
+            // when it declares one, then its regular parameters.
+            let leading = function
+                .extension_receiver
+                .iter()
+                .chain(&function.regular_parameters)
+                .collect::<Vec<_>>();
+            if leading.len() < bound_values.len() {
+                return Err(mismatch(
+                    "a bound reference has more bound values than parameters",
+                ));
+            }
+            for (ordinal, (parameter, value)) in leading.iter().zip(bound_values).enumerate() {
+                let expected = self.semantic(parameter.ty)?;
+                let actual = self.ty(self.arena.expr(*value), "bound reference value")?;
+                let lowered = self.expression(*value)?;
+                let lowered = self
+                    .upcast(lowered, actual, expected)
+                    .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+                operands.push(self.typed(lowered, expected));
+                inputs.captures.push(CaptureParameter {
+                    symbol: parameter.base.symbol.clone(),
+                    ty: expected,
                     identity: IrParameterIdentity::captured_value(
                         None,
-                        ordinal,
+                        u32::try_from(ordinal).expect("a capture list fits u32"),
                         IrValueCapture {
                             declaration: IrCapturedDeclaration::Variable,
                             capturer,
@@ -85,27 +92,26 @@ impl BodyLowering<'_> {
                         },
                     ),
                     receiver: None,
-                }
-            } else {
-                // The symbol belongs to this closure or one of its nested declarations. Its own
-                // frame authenticates the read; it is not an input from the enclosing frame.
-                continue;
-            };
-            if let Some(receiver) = capture.receiver.take() {
-                capture.identity = IrParameterIdentity::captured_receiver(
-                    u32::try_from(receivers.len()).expect("a receiver list fits u32"),
-                );
-                receivers.push(receiver);
+                });
+                inputs.cells.push(None);
             }
-            let read = self.read(symbol)?;
-            // A prepared enclosing body may read an erased carrier. The closure stores the
-            // declaration's value, using the ordinary conversion back to that declared type.
-            let read = match self.header.value(symbol) {
-                Some(value) if value.erased.is_some() => self.coercion(read, capture.ty),
-                _ => read,
+            let mut remaining = function.clone();
+            let bound_regular = if remaining.extension_receiver.take().is_some() {
+                bound_values.len() - 1
+            } else {
+                bound_values.len()
             };
-            operands.push(self.typed(read, capture.ty));
-            captures.push(capture);
+            remaining.regular_parameters.drain(..bound_regular);
+            bound_function = Some(remaining);
+        }
+        for (capture, cell) in inputs
+            .captures
+            .iter()
+            .zip(&inputs.cells)
+            .skip(operands.len())
+        {
+            let symbol = capture.symbol.clone();
+            operands.push(self.capture_operand(&symbol, cell.is_some(), capture.ty)?);
         }
         // The closure's parameters and result may name a class private to the body's library,
         // as the body's own expressions do.
@@ -116,8 +122,25 @@ impl BodyLowering<'_> {
             function,
             &|signature| self.linker.local_class(signature),
         )?;
-        let header = closure_header(self.arena, function, types, &captures)?;
-        if header.params()[captures.len()..] != *signature.params
+        let header = closure_header(
+            self.arena,
+            bound_function.as_ref().unwrap_or(function),
+            types,
+            &inputs.captures,
+        )?;
+        // The closure is invoked with the function type's arguments, so each declared parameter
+        // takes a supertype of the type's: Compose declares `$composer` as `Composer?` for the
+        // function type's `Composer`.
+        let declared = &header.params()[inputs.captures.len()..];
+        if declared.len() != signature.params.len()
+            || !declared
+                .iter()
+                .zip(signature.params.iter())
+                .all(|(declared, invoked)| {
+                    declared == invoked
+                        || *declared == crate::types::Ty::nullable(*invoked)
+                        || self.is_supertype_of(*declared, *invoked)
+                })
             || header.result() != signature.ret
         {
             return Err(mismatch(
@@ -141,44 +164,31 @@ impl BodyLowering<'_> {
         }
         self.ir.lambda_own_params_from.insert(
             implementation,
-            u32::try_from(captures.len()).expect("a capture list fits u32"),
+            u32::try_from(inputs.captures.len()).expect("a capture list fits u32"),
         );
         self.ir
             .set_method_visibility(implementation, crate::types::Visibility::Private);
-        self.ir
-            .fn_params
-            .get_mut(&implementation)
-            .expect("a closure publishes its parameters")
-            .captured_receivers = receivers;
-        // The body may return from this declaration when the closure is inlined into it. An
-        // inline function's own body is expanded before the closures it passes, so a return from
-        // it stays unsupported; so does one from an object literal's member, or from a body whose
-        // result is not its declared one.
+        self.publish_capture_facts(implementation, inputs, 0);
+        // The body may return from this declaration when the closure is inlined into it, an
+        // inline function included: its own inline calls are expanded in its body before any call
+        // of it is. A return from an object literal's member, or from a body whose result is not
+        // its declared one, stays unsupported.
         let mut enclosing_returns = self.enclosing_returns.clone();
         if self.member_return.is_none()
-            && !self.ir.inline_only_fns.contains(&self.function.function)
             && !self.header.erases_result()
             && self.header.body_result() == self.header.result()
         {
             enclosing_returns.push((self.function.symbol.clone(), self.header.result()));
         }
-        let mut lowering = BodyLowering::new(
-            self.arena,
+        let body = self.lower_nested_body(
             LoweredFunction {
                 symbol: &function.base.symbol,
                 function: implementation,
             },
             &header,
-            self.builtins,
-            self.ir,
-            self.linker,
-        );
-        lowering.instance_storage = self
-            .instance_storage
-            .as_ref()
-            .and_then(super::instance_storage::InstanceStorageFrame::nested);
-        lowering.enclosing_returns = enclosing_returns;
-        let body = lowering.body(statements)?;
+            statements,
+            enclosing_returns,
+        )?;
         self.ir.functions[implementation as usize].body = Some(body);
         Ok(self.ir.add_expr(IrExpr::Lambda {
             impl_fn: implementation,
@@ -187,6 +197,216 @@ impl BodyLowering<'_> {
             sam: None,
             inline_body: None,
         }))
+    }
+
+    /// The enclosing values the lifted closure or local function `function` captures, in the
+    /// order its capture parameters take them: what its body and nested closures read from this
+    /// frame, and what each local function or class they call or construct captures in turn.
+    pub(super) fn closure_inputs(
+        &mut self,
+        function: &'a KlibIrFunction,
+        capturer: IrCapturingCallable,
+    ) -> Lowered<ClosureInputs> {
+        let mut inputs = ClosureInputs::default();
+        let mut seen = HashSet::default();
+        let return_value = self
+            .constructed_return
+            .as_ref()
+            .map(|returned| (&returned.target, &returned.instance));
+        let references = self
+            .arena
+            .lexical_references_with_return_value(function, return_value);
+        for symbol in self.lexical_inputs(references) {
+            if !seen.insert(symbol.clone()) {
+                continue;
+            }
+            let ordinal = u32::try_from(inputs.captures.len()).expect("a capture list fits u32");
+            let cell = match self.locals.get(&symbol) {
+                Some(local) if local.shared => Some(local.ty),
+                Some(_) => None,
+                None => self.captured_cell(&symbol).map(|(_, element)| element),
+            };
+            let mut capture = if let Some(local) = self.locals.get(&symbol) {
+                if local.mutable && !local.shared {
+                    return unsupported("a mutable closure capture");
+                }
+                CaptureParameter {
+                    symbol: symbol.clone(),
+                    ty: local.ty,
+                    identity: IrParameterIdentity::captured_value(
+                        self.locals.name(&symbol),
+                        ordinal,
+                        IrValueCapture {
+                            declaration: IrCapturedDeclaration::Variable,
+                            capturer,
+                            crossinline_parameter: None,
+                        },
+                    ),
+                    receiver: None,
+                }
+            } else if let Some(parameter) = self.header.capture_parameter(
+                &symbol,
+                ordinal,
+                capturer,
+                &self
+                    .ir
+                    .facts(self.function.function)
+                    .params
+                    .as_ref()
+                    .expect("a body publishes its parameters")
+                    .captured_receivers,
+                self.ir
+                    .lambda_own_params_from
+                    .contains_key(&self.function.function),
+            )? {
+                parameter
+            } else if let Some((ty, receiver)) = self.outer_instance_capture(&symbol)? {
+                // An inner class's member reads its outer class's `this` from a field; a closure
+                // in it captures that instance as the enclosing class's receiver.
+                CaptureParameter {
+                    symbol: symbol.clone(),
+                    ty,
+                    identity: IrParameterIdentity::captured_receiver(0),
+                    receiver: Some(receiver),
+                }
+            } else if let Some((_, initializer)) = self.compiler_alias(&symbol) {
+                CaptureParameter {
+                    symbol: symbol.clone(),
+                    ty: self.ty(self.arena.expr(initializer), "capture")?,
+                    identity: IrParameterIdentity::captured_value(
+                        None,
+                        ordinal,
+                        IrValueCapture {
+                            declaration: IrCapturedDeclaration::Variable,
+                            capturer,
+                            crossinline_parameter: None,
+                        },
+                    ),
+                    receiver: None,
+                }
+            } else {
+                // The symbol belongs to this closure or one of its nested declarations. Its own
+                // frame authenticates the read; it is not an input from the enclosing frame.
+                continue;
+            };
+            if let Some(receiver) = capture.receiver.take() {
+                capture.identity = IrParameterIdentity::captured_receiver(
+                    u32::try_from(inputs.receivers.len()).expect("a receiver list fits u32"),
+                );
+                inputs.receivers.push(receiver);
+            }
+            inputs.captures.push(capture);
+            inputs.cells.push(cell);
+        }
+        Ok(inputs)
+    }
+
+    /// The symbols a body's lexical references make inputs of it: the values each local
+    /// function or class among the `callees` captures, then the values it reads.
+    pub(super) fn lexical_inputs(
+        &self,
+        (values, callees): (Vec<&KlibIrSymbol>, Vec<&KlibIrSymbol>),
+    ) -> Vec<KlibIrSymbol> {
+        let mut inputs = Vec::new();
+        for callee in callees {
+            if let Some(local) = self.local_classes.get(&callee.signature) {
+                inputs.extend(local.captured_symbols().cloned());
+            }
+            if let Some(local) = self.local_functions.get(&callee.signature) {
+                inputs.extend(local.captured_symbols().cloned());
+            }
+        }
+        inputs.extend(values.into_iter().cloned());
+        inputs
+    }
+
+    /// The value one capture of a lifted closure or local function passes from this frame:
+    /// the shared `cell` of a captured `var`, which the callee reads and writes through, or the
+    /// captured value at its type `ty`.
+    pub(super) fn capture_operand(
+        &mut self,
+        symbol: &KlibIrSymbol,
+        cell: bool,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        let read = if cell {
+            self.cell_holder(symbol)
+                .ok_or_else(|| mismatch("a captured `var` has no shared cell in its frame"))?
+                .0
+        } else {
+            let read = self.read(symbol)?;
+            // A prepared enclosing body may read an erased carrier. The callee stores the
+            // declaration's value, using the ordinary conversion back to that declared type.
+            match self.header.value(symbol) {
+                Some(value) if value.erased.is_some() => self.coercion(read, ty),
+                _ => read,
+            }
+        };
+        Ok(self.typed(read, ty))
+    }
+
+    /// Publishes the capture facts of the lifted `implementation`, whose captures `inputs` take
+    /// the parameters from `start`: the cells of captured `var`s and the captured receivers.
+    pub(super) fn publish_capture_facts(
+        &mut self,
+        implementation: FunId,
+        inputs: ClosureInputs,
+        start: usize,
+    ) {
+        for (ordinal, cell) in inputs.cells.iter().enumerate() {
+            if let Some(element) = cell {
+                let position = u32::try_from(start + ordinal).expect("a parameter fits u32");
+                self.ir
+                    .shared_capture_parameters
+                    .insert((implementation, position), *element);
+            }
+        }
+        self.ir
+            .facts_mut(implementation)
+            .params
+            .as_mut()
+            .expect("a lifted function publishes its parameters")
+            .captured_receivers = inputs.receivers;
+    }
+
+    /// Lowers the `statements` of a closure or local function nested in this body into
+    /// `function`. The nested body calls the members of the local classes and the local
+    /// functions this body declares, and constructs those classes, as this body does.
+    pub(super) fn lower_nested_body(
+        &mut self,
+        function: LoweredFunction<'_>,
+        header: &FunctionHeader,
+        statements: &[KlibIrStatement],
+        enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
+    ) -> Lowered<ExprId> {
+        let inherited = self.inherited_null_proofs();
+        let mut lowering = BodyLowering::new(
+            self.arena,
+            function,
+            header,
+            self.builtins,
+            self.ir,
+            self.linker,
+        )?;
+        lowering.instance_storage = self
+            .instance_storage
+            .as_ref()
+            .and_then(super::instance_storage::InstanceStorageFrame::nested);
+        lowering.constructed_return = self
+            .constructed_return
+            .as_ref()
+            .filter(|constructed| {
+                enclosing_returns
+                    .iter()
+                    .any(|(target, _)| target == &constructed.target)
+            })
+            .cloned();
+        lowering.enclosing_returns = enclosing_returns;
+        lowering.null_proven = inherited;
+        lowering.object_members = self.object_members.clone();
+        lowering.local_classes = self.local_classes.clone();
+        lowering.local_functions = self.local_functions.clone();
+        lowering.body(statements)
     }
 
     /// The declaration-owned formals the closure's function type `ty` names, closed over their

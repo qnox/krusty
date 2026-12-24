@@ -43,7 +43,7 @@ pub(super) enum BodyStage {
 }
 
 impl CodeBuilder {
-    /// Keep this body as written for an inlining caller: kotlinc writes it unoptimized.
+    /// Record that the body retains the suspension markers an inlining caller reads.
     pub fn keep_for_inlining(&mut self) {
         self.kept_for_inlining = true;
     }
@@ -232,7 +232,13 @@ impl ClassWriter {
                 None => self.rewrite_interning(index, &source).0,
             };
             let Some(rewritten) = rewritten else {
-                self.methods[index].drop_empty_locals();
+                let method = &mut self.methods[index];
+                method.drop_empty_locals();
+                if source.builder.has_copied_line_starts(&method.lnt)
+                    && method.code.as_deref() == Some(source.builder.bytes.as_slice())
+                {
+                    source.builder.write_copied_line_starts(&mut method.lnt);
+                }
                 // ASM's `MethodWriter` interns a method's catch types before its code, while
                 // krusty interns one when it emits the handler; and it never interns the
                 // constants of dead code krusty dropped as it emitted. Lay out such a method like
@@ -470,6 +476,7 @@ impl ClassWriter {
         let entry = expand_slots(&entry);
         let context = PassContext {
             value_classes: &*self.value_classes,
+            quirks: self.optimizer_quirks,
             parameter_slots: u16::try_from(entry.len()).ok()?,
             post_coroutine: stage == BodyStage::Transformed,
             kept_for_inlining: stage == BodyStage::KeptForInlining,

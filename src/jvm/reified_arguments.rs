@@ -8,6 +8,8 @@ use crate::fx_hash::HashMap;
 /// Reified arguments at one inline call site, in the forms the body's markers consume.
 #[derive(Clone, Debug, Default)]
 pub struct ReifiedArguments {
+    /// The reference profile of the host where the specialized code will run.
+    pub reference: crate::kotlin_version::ReferenceProfile,
     pub classes: HashMap<String, ReifiedArgument>,
     pub type_of: HashMap<String, Vec<crate::jvm::type_of::TypeOfInsn>>,
 }

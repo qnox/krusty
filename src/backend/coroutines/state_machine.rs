@@ -1,6 +1,6 @@
 //! A target-neutral continuation object for a suspend function whose body can suspend.
 
-use crate::fx_hash::HashSet;
+use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{
     Callee, ClassId, ExprId, IrCatch, IrClass, IrCtorArg, IrCtorParameterProvenance, IrEnclosure,
     IrExpr, IrField, IrFile, IrFunction, IrFunctionOverride, IrGeneratedParameterRole,
@@ -38,15 +38,35 @@ pub(super) fn realize(
     };
     let runtime = ir
         .coroutine_runtime
-        .ok_or(ReentryDecline::UnsupportedCallShape)?;
+        .ok_or_else(|| ReentryDecline::unsupported_call_shape())?;
     let (source_parameters, function_result) = ir
         .suspend_declared_sigs
         .get(&function)
         .cloned()
-        .ok_or(ReentryDecline::UnsupportedCallShape)?;
-    super::machine_normalization::normalize(ir, function, body, function_result, suspend_functions);
+        .ok_or_else(|| ReentryDecline::unsupported_call_shape())?;
+    let pre_values = super::value_namespace::function_value_types(ir, function, body);
+    let mut type_parameters = machine_type_parameters(ir, function);
+    adopt_value_type_parameters(
+        &mut type_parameters,
+        &source_parameters,
+        function_result,
+        &pre_values,
+    );
+    super::machine_normalization::normalize(
+        ir,
+        function,
+        body,
+        function_result,
+        suspend_functions,
+        &type_parameters,
+    );
     let source_values = super::value_namespace::function_value_types(ir, function, body);
-    let type_parameters = machine_type_parameters(ir, function);
+    adopt_value_type_parameters(
+        &mut type_parameters,
+        &source_parameters,
+        function_result,
+        &source_values,
+    );
     let parameter_names = type_parameters
         .iter()
         .map(|parameter| parameter.semantic_name.clone())
@@ -63,7 +83,7 @@ pub(super) fn realize(
             })
         });
     if has_unowned_type_parameter {
-        return Err(ReentryDecline::UnsupportedCallShape);
+        return Err(ReentryDecline::unsupported_call_shape());
     }
     let source_receiver = ir.functions[function as usize]
         .dispatch_receiver
@@ -83,7 +103,7 @@ pub(super) fn realize(
         // Every shared capture parameter must have the matching semantic element type in the
         // source value namespace. Its frame field is then emitted as the existing target-owned
         // shared-cell carrier.
-        return Err(ReentryDecline::UnsupportedCallShape);
+        return Err(ReentryDecline::unsupported_call_shape());
     }
     let receiver = source_receiver;
     let receiver_slots = u32::from(receiver.is_some());
@@ -92,6 +112,11 @@ pub(super) fn realize(
     let machine_result_ty = Ty::obj_args_name(type_name("kotlin/Result"), &[any]);
     let completion_result_ty = Ty::obj_args_name(type_name("kotlin/Result"), &[function_result]);
     let class_name = machine_name(ir, function);
+    // A target whose coroutine base class takes each resumed value as an `invokeSuspend` argument
+    // lets the machine inherit the resume protocol from it.
+    let inherited_base = runtime
+        .base
+        .filter(|base| base.resume_entry_parameter.is_some() || base.inbox.is_some());
     let type_arguments = type_parameters
         .iter()
         .map(IrTypeParameter::ty)
@@ -106,12 +131,24 @@ pub(super) fn realize(
         let machine = &mut ir.classes[class as usize];
         machine.is_compiler_generated = true;
         machine.is_local_class = true;
-        machine.is_source_declared = ir.source_debug.current().is_some();
+        // A serialized body's machine is declared by that body, as its object literals are.
+        machine.is_source_declared = true;
         machine.declaration_context = Some(crate::ir::IrClassDeclarationContext::Executable);
         machine.enclosure = Some(IrEnclosure::Function(function));
-        machine.superclass = wk::any();
-        machine.interfaces = vec![wk::continuation()].into();
-        machine.supertypes = vec![Ty::obj_args_name(wk::continuation(), &[any])];
+        match inherited_base {
+            Some(base) => {
+                // The base class implements `Continuation`: it owns `resumeWith`, `context` and
+                // `intercepted()`, and hands the machine each resumed value to `invokeSuspend`.
+                machine.superclass = base.class;
+                machine.interfaces = Vec::<TypeName>::new().into();
+                machine.supertypes = vec![Ty::obj_name(base.class)];
+            }
+            None => {
+                machine.superclass = wk::any();
+                machine.interfaces = vec![wk::continuation()].into();
+                machine.supertypes = vec![Ty::obj_args_name(wk::continuation(), &[any])];
+            }
+        }
     }
     if !type_parameters.is_empty() {
         ir.insert_class_signature_name(
@@ -120,7 +157,10 @@ pub(super) fn realize(
                 type_params: type_parameters.clone(),
                 params: Vec::new(),
                 ret: None,
-                supers: vec![Ty::obj_args_name(wk::continuation(), &[any])],
+                supers: vec![match inherited_base {
+                    Some(base) => Ty::obj_name(base.class),
+                    None => Ty::obj_args_name(wk::continuation(), &[any]),
+                }],
             },
         );
     }
@@ -140,7 +180,7 @@ pub(super) fn realize(
     let completion_field = *frame
         .slots
         .get(&completion_slot)
-        .ok_or(ReentryDecline::UnsupportedCallShape)?;
+        .ok_or_else(|| ReentryDecline::unsupported_call_shape())?;
     let storage = ContinuationFields {
         class,
         machine_ty,
@@ -152,7 +192,7 @@ pub(super) fn realize(
     let next_value = max_value_index(ir).saturating_add(1);
     let labels = split_at_suspensions(ir, body, suspend_functions, &storage, next_value)?;
     if labels == 0 {
-        return Err(ReentryDecline::UnsupportedCallShape);
+        return Err(ReentryDecline::unsupported_call_shape());
     }
     realize_frame_values(ir, &frame, class, machine_ty);
 
@@ -168,34 +208,50 @@ pub(super) fn realize(
     ir.synthetic_methods.insert(run);
     ir.note_class_method(class, run);
 
-    let resume = build_resume_with(
-        ir,
-        ResumeContract {
+    if let Some(base) = inherited_base {
+        let entry = build_resume_entry(
+            ir,
             class,
             runtime,
+            base,
             machine_result_ty,
-            completion_result_ty,
             any,
-            completion_field,
             result_field,
-        },
-    )?;
-    ir.synthetic_methods.insert(resume);
-    ir.note_class_method(class, resume);
-    let context = build_context_getter(ir, class, runtime, completion_field)?;
-    ir.synthetic_methods.insert(context);
-    ir.note_class_method(class, context);
-    ir.classes[class as usize].methods = vec![run, resume, context];
-    publish_resume_with(
-        ir,
-        class,
-        resume,
-        runtime.resume_with,
-        runtime.resume_with_declared_parameter,
-        runtime.resume_with_declared_result,
-        machine_result_ty,
-    );
-    publish_context_override(ir, class, context, runtime);
+        )?;
+        ir.synthetic_methods.insert(entry);
+        ir.note_class_method(class, entry);
+        ir.classes[class as usize].methods = vec![run, entry];
+        publish_resume_entry(ir, class, entry, base, machine_result_ty, any);
+    } else {
+        let resume = build_resume_with(
+            ir,
+            ResumeContract {
+                class,
+                runtime,
+                machine_result_ty,
+                completion_result_ty,
+                any,
+                completion_field,
+                result_field,
+            },
+        )?;
+        ir.synthetic_methods.insert(resume);
+        ir.note_class_method(class, resume);
+        let context = build_context_getter(ir, class, runtime, completion_field)?;
+        ir.synthetic_methods.insert(context);
+        ir.note_class_method(class, context);
+        ir.classes[class as usize].methods = vec![run, resume, context];
+        publish_resume_with(
+            ir,
+            class,
+            resume,
+            runtime.resume_with,
+            runtime.resume_with_declared_parameter,
+            runtime.resume_with_declared_result,
+            machine_result_ty,
+        );
+        publish_context_override(ir, class, context, runtime);
+    }
 
     let constructor_args = (0..constructor_value_count)
         .map(|slot| {
@@ -217,7 +273,7 @@ pub(super) fn realize(
         let field_index = *frame
             .slots
             .get(&frame_slot)
-            .ok_or(ReentryDecline::UnsupportedCallShape)?;
+            .ok_or_else(|| ReentryDecline::unsupported_call_shape())?;
         let ty = if slot == completion_slot {
             ir.functions[function as usize].params[slot as usize - receiver_slots as usize]
         } else if receiver.is_some() && slot == 0 {
@@ -225,6 +281,9 @@ pub(super) fn realize(
         } else {
             source_parameters[(slot - receiver_slots) as usize]
         };
+        // A `Unit` parameter is a value the machine keeps like any other: its frame field is the
+        // `kotlin/Unit` object, so the constructor takes that object too.
+        let ty = crate::types::stored_value_ty(ty);
         ctor_args.push(IrCtorArg {
             name: None,
             context_kind: crate::types::ContextParameterKind::None,
@@ -251,6 +310,58 @@ pub(super) fn realize(
         machine.ctor_param_count = constructor_value_count;
         machine.ctor_args = ctor_args;
     }
+    if let Some(base) = inherited_base {
+        // The base class receives the completion; the machine keeps its own copy as a frame value.
+        let completion_ty = ir.functions[function as usize].params
+            [completion_slot as usize - receiver_slots as usize];
+        let completion_ref = |ir: &mut IrFile| {
+            let value = ir.add_expr(IrExpr::GetValue(completion_slot + 1));
+            ir.set_logical_type(value, completion_ty);
+            value
+        };
+        let mut super_args = vec![completion_ref(ir)];
+        let mut super_params = vec![Ty::nullable(Ty::obj_args_name(wk::continuation(), &[any]))];
+        if base.constructor_takes_context {
+            // `completion?.context`, which the base's completion-only constructor derives.
+            let nullable_context = Ty::nullable(runtime.context_ty);
+            let subject = completion_ref(ir);
+            let null = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
+            let absent = ir.add_expr(IrExpr::primitive_bin_op(
+                crate::ir::IrBinOp::RefEq,
+                subject,
+                null,
+            ));
+            let none = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
+            ir.set_logical_type(none, nullable_context);
+            let receiver = completion_ref(ir);
+            let context = ir.add_expr(IrExpr::Checked(Box::new(
+                crate::ir::IrCheckedOperation::ExternalPropertyRead {
+                    target: runtime.context,
+                    dispatch: crate::ir::IrPropertyDispatch::Ordinary,
+                    receiver: Some(receiver),
+                    arguments: Vec::new(),
+                    parameters: Vec::new(),
+                    result: runtime.context_ty,
+                    substitutions: Vec::new(),
+                    source_receiver: Some(runtime.context_receiver_ty),
+                },
+            )));
+            let derived = ir.add_expr(IrExpr::When {
+                branches: vec![(Some(absent), none), (None, context)],
+                origin: crate::ir::IrWhenOrigin::Synthesized,
+            });
+            ir.set_logical_type(derived, nullable_context);
+            super_args.push(derived);
+            super_params.push(nullable_context);
+        }
+        let machine = &mut ir.classes[class as usize];
+        machine.super_args = super_args;
+        machine.super_ctor_params = super_params;
+        ir.external_super_constructors.insert(
+            class_name,
+            crate::ir::IrExternalConstructorTarget::unresolved(base.constructor),
+        );
+    }
     let construct = ir.add_expr(IrExpr::New {
         internal: class_name,
         args: constructor_args,
@@ -274,6 +385,7 @@ pub(super) fn realize(
         index: 0,
         receiver: construct,
         args: Vec::new(),
+        type_arguments: Box::default(),
     });
     ir.set_logical_type(invoke, any);
     let returned = ir.add_expr(IrExpr::Return(Some(invoke)));
@@ -282,21 +394,29 @@ pub(super) fn realize(
         value: None,
     });
     ir.functions[function as usize].body = Some(wrapper);
-    // A source function's machine is a local class of its file; a serialized body's has no source
-    // naming provenance.
-    if let Some(source) = ir.source_debug.current() {
-        let package = type_name(&ir.package.as_deref().unwrap_or("").replace('.', "/"));
-        ir.local_class_name_provenance.insert(
-            class,
-            IrLocalClassNameProvenance {
-                source: crate::ir::IrLocalClassNameRoot::Source(IrModuleSource { source, package }),
-                lexical_owner: None,
-                segments: vec![format!("Continuation${}${function}", source.raw())].into(),
-                ordinal: None,
-                parents: Box::default(),
-            },
-        );
-    }
+    // A source function's machine is a local class of its file; a serialized body's is one of its
+    // dependency file's package, named like the class `machine_name` declares.
+    let package = type_name(&ir.package.as_deref().unwrap_or("").replace('.', "/"));
+    let (source, segment) = match ir.source_debug.current() {
+        Some(source) => (
+            crate::ir::IrLocalClassNameRoot::Source(IrModuleSource { source, package }),
+            format!("Continuation${}${function}", source.raw()),
+        ),
+        None => (
+            crate::ir::IrLocalClassNameRoot::Dependency { package },
+            format!("Continuation${function}"),
+        ),
+    };
+    ir.local_class_name_provenance.insert(
+        class,
+        IrLocalClassNameProvenance {
+            source,
+            lexical_owner: None,
+            segments: vec![segment].into(),
+            ordinal: None,
+            parents: Box::default(),
+        },
+    );
     Ok(())
 }
 
@@ -326,11 +446,12 @@ fn build_context_getter(
             source_receiver: Some(runtime.context_receiver_ty),
         },
     )));
+    let returned = ir.add_expr(IrExpr::Return(Some(context)));
     let function = ir.add_fun(IrFunction {
         name: "getContext".to_string(),
         params: Vec::new(),
         ret: runtime.context_ty,
-        body: Some(context),
+        body: Some(returned),
         is_static: false,
         dispatch_receiver: Some(owner),
         param_checks: Vec::new(),
@@ -350,7 +471,7 @@ fn publish_context_override(
         .entry(owner)
         .or_default()
         .push(IrPropertyOverride {
-            implementation: target,
+            implementation: target.into(),
             implementation_getter: Some(function),
             implementation_setter: None,
             implementation_owner: owner,
@@ -406,7 +527,7 @@ fn body_contains_unplanned_shared_cell(ir: &IrFile, body: ExprId) -> bool {
 /// continuation class is its own generic declaration, so parameters captured from the source
 /// callable or enclosing class become parameters of this generated class while keeping their
 /// original semantic names and bounds.
-fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeParameter> {
+pub(super) fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeParameter> {
     let mut candidates = Vec::new();
     if let Some(owner) = ir.functions[function as usize].dispatch_receiver {
         if let Some(signature) = ir.class_signature_name(owner) {
@@ -418,6 +539,13 @@ fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeParameter> {
     }
     candidates.extend(
         ir.recorded_lambda_type_parameters(function)
+            .into_iter()
+            .flatten()
+            .cloned(),
+    );
+    // A parameter only the lambda's captured values name is still the frame's to declare.
+    candidates.extend(
+        ir.recorded_lambda_closure_type_parameters(function)
             .into_iter()
             .flatten()
             .cloned(),
@@ -434,6 +562,68 @@ fn machine_type_parameters(ir: &IrFile, function: u32) -> Vec<IrTypeParameter> {
             Some(parameter)
         })
         .collect()
+}
+
+fn adopt_value_type_parameters(
+    type_parameters: &mut Vec<IrTypeParameter>,
+    source_parameters: &[Ty],
+    function_result: Ty,
+    source_values: &HashMap<u32, Ty>,
+) {
+    let mut slots: Vec<(u32, Ty)> = source_values
+        .iter()
+        .map(|(&slot, &ty)| (slot, ty))
+        .collect();
+    slots.sort_by_key(|&(slot, _)| slot);
+    adopt_captured_type_parameters(
+        type_parameters,
+        source_parameters
+            .iter()
+            .copied()
+            .chain(std::iter::once(function_result))
+            .chain(slots.into_iter().map(|(_, ty)| ty)),
+    );
+}
+
+/// A lambda implementation names the type parameters of the callable around it in its frame values
+/// (`var listener: Listener<E>?` in a lambda of a generic inline function) without declaring them.
+/// The machine is a generic class of its own, so each such parameter becomes one of its parameters,
+/// keeping its identity and bound. A bound that names yet another parameter brings that one in too.
+fn adopt_captured_type_parameters(
+    type_parameters: &mut Vec<IrTypeParameter>,
+    values: impl Iterator<Item = Ty>,
+) {
+    let mut captured = Vec::new();
+    let mut declared = type_parameters
+        .iter()
+        .map(|parameter| parameter.semantic_name.clone())
+        .collect::<Vec<_>>();
+    for ty in values {
+        crate::types::undeclared_type_parameters(ty, &declared, &mut captured);
+    }
+    let mut cursor = 0;
+    while let Some(&parameter) = captured.get(cursor) {
+        cursor += 1;
+        let (Some(name), Some(bound)) = (parameter.ty_param_name(), parameter.ty_param_bound())
+        else {
+            continue;
+        };
+        if crate::types::declares_formal(&declared, name) {
+            continue;
+        }
+        declared.push(name.to_string());
+        crate::types::undeclared_type_parameters(bound, &declared, &mut captured);
+        let bounds = vec![(bound, false)];
+        type_parameters.push(IrTypeParameter {
+            name: crate::types::type_parameter_source_name(name).to_string(),
+            semantic_name: name.to_string(),
+            erased_upper_bound: crate::ir::erased_upper_bound(&bounds),
+            bounds,
+            variance: crate::types::TypeVariance::Invariant,
+            reified: false,
+            captured_from_enclosing: false,
+        });
+    }
 }
 
 /// The machine's classifier: `$Continuation$<file>$<function>` in the unit's package. A function
@@ -489,6 +679,7 @@ fn build_resume_with(ir: &mut IrFile, contract: ResumeContract) -> Result<u32, R
         index: 0,
         receiver: self_value,
         args: Vec::new(),
+        type_arguments: Box::default(),
     });
     ir.set_logical_type(run_call, any);
     let save_return = ir.add_expr(IrExpr::SetValue {
@@ -582,14 +773,189 @@ fn build_resume_with(ir: &mut IrFile, contract: ResumeContract) -> Result<u32, R
         dispatch_receiver: Some(owner),
         param_checks: vec![None],
     });
-    ir.fn_params.insert(
-        resume,
-        crate::ir::FnParamInfo::identities(vec![IrParameterIdentity::generated(
-            IrGeneratedParameterRole::ContinuationResult,
-            None,
-        )]),
-    );
+    ir.facts_mut(resume).params = Some(crate::ir::FnParamInfo::identities(vec![
+        IrParameterIdentity::generated(IrGeneratedParameterRole::ContinuationResult, None),
+    ]));
     Ok(resume)
+}
+
+/// The machine's override of the base class's `invokeSuspend(result)`: record the resumed value
+/// where the step reads it, then run the step. The base's `resumeWith` owns the completion
+/// protocol around it.
+fn build_resume_entry(
+    ir: &mut IrFile,
+    class: ClassId,
+    runtime: crate::ir::IrCoroutineRuntime,
+    base: crate::ir::IrCoroutineBase,
+    machine_result_ty: Ty,
+    any: Ty,
+    result_field: u32,
+) -> Result<u32, ReentryDecline> {
+    let owner = ir.classes[class as usize].fq_name_id();
+    let receiver = ir.add_expr(IrExpr::GetValue(0));
+    ir.set_logical_type(receiver, Ty::obj_name(owner));
+    let mut statements = Vec::new();
+    let takes_result = match base.inbox {
+        // The base's `resumeWith` stored the value or the failure in its own slots.
+        Some(inbox) => {
+            let inbox_read = |ir: &mut IrFile, target, ty| {
+                let this = ir.add_expr(IrExpr::GetValue(0));
+                ir.set_logical_type(this, Ty::obj_name(owner));
+                let read = ir.add_expr(IrExpr::Checked(Box::new(
+                    crate::ir::IrCheckedOperation::ExternalPropertyRead {
+                        target,
+                        dispatch: crate::ir::IrPropertyDispatch::Ordinary,
+                        receiver: Some(this),
+                        arguments: Vec::new(),
+                        parameters: Vec::new(),
+                        result: ty,
+                        substitutions: Vec::new(),
+                        source_receiver: Some(Ty::obj_name(base.class)),
+                    },
+                )));
+                ir.set_logical_type(read, ty);
+                read
+            };
+            let failure = inbox_read(ir, inbox.exception, inbox.exception_ty);
+            let absent = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
+            let succeeded = ir.add_expr(IrExpr::primitive_bin_op(
+                crate::ir::IrBinOp::RefEq,
+                failure,
+                absent,
+            ));
+            let value = inbox_read(ir, inbox.result, inbox.result_ty);
+            let success = result_holding(ir, runtime, machine_result_ty, value);
+            let thrown = inbox_read(ir, inbox.exception, inbox.exception_ty);
+            let failure = failure_result(ir, runtime, machine_result_ty, thrown);
+            let resumed = ir.add_expr(IrExpr::When {
+                branches: vec![(Some(succeeded), success), (None, failure)],
+                origin: crate::ir::IrWhenOrigin::Synthesized,
+            });
+            ir.set_logical_type(resumed, machine_result_ty);
+            // The failure is consumed: a later success must not see it again.
+            let this = ir.add_expr(IrExpr::GetValue(0));
+            ir.set_logical_type(this, Ty::obj_name(owner));
+            let cleared = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Null));
+            ir.set_logical_type(cleared, inbox.exception_ty);
+            let clear = ir.add_expr(IrExpr::Checked(Box::new(
+                crate::ir::IrCheckedOperation::ExternalPropertyWrite {
+                    target: inbox.exception,
+                    dispatch: crate::ir::IrPropertyDispatch::Ordinary,
+                    receiver: Some(this),
+                    arguments: vec![cleared],
+                    parameters: vec![inbox.exception_ty],
+                    result: Ty::Unit,
+                    substitutions: Vec::new(),
+                    source_receiver: Some(Ty::obj_name(base.class)),
+                },
+            )));
+            ir.set_logical_type(clear, Ty::Unit);
+            let store = ir.add_expr(IrExpr::SetField {
+                receiver,
+                class,
+                index: result_field,
+                value: resumed,
+            });
+            statements.push(store);
+            statements.push(clear);
+            false
+        }
+        None => {
+            let resumed = ir.add_expr(IrExpr::GetValue(1));
+            let store = ir.add_expr(IrExpr::SetField {
+                receiver,
+                class,
+                index: result_field,
+                value: resumed,
+            });
+            statements.push(store);
+            true
+        }
+    };
+    let step_receiver = ir.add_expr(IrExpr::GetValue(0));
+    ir.set_logical_type(step_receiver, Ty::obj_name(owner));
+    let step = ir.add_expr(IrExpr::MethodCall {
+        class,
+        index: 0,
+        receiver: step_receiver,
+        args: Vec::new(),
+        type_arguments: Box::default(),
+    });
+    ir.set_logical_type(step, any);
+    let returned = ir.add_expr(IrExpr::Return(Some(step)));
+    statements.push(returned);
+    let body = ir.add_expr(IrExpr::Block {
+        stmts: statements,
+        value: None,
+    });
+    let entry = ir.add_fun(IrFunction {
+        name: base.resume_entry_name.to_string(),
+        params: if takes_result {
+            vec![machine_result_ty]
+        } else {
+            Vec::new()
+        },
+        ret: any,
+        body: Some(body),
+        is_static: false,
+        dispatch_receiver: Some(owner),
+        param_checks: if takes_result { vec![None] } else { Vec::new() },
+    });
+    if takes_result {
+        ir.facts_mut(entry).params = Some(crate::ir::FnParamInfo::identities(vec![
+            IrParameterIdentity::generated(IrGeneratedParameterRole::ContinuationResult, None),
+        ]));
+    }
+    Ok(entry)
+}
+
+fn publish_resume_entry(
+    ir: &mut IrFile,
+    class: ClassId,
+    function: u32,
+    base: crate::ir::IrCoroutineBase,
+    machine_result_ty: Ty,
+    any: Ty,
+) {
+    let owner = ir.classes[class as usize].fq_name_id();
+    let target = crate::fir::ResolvedFunctionOverrideTarget::External(base.resume_entry);
+    let takes_result = base.resume_entry_parameter.is_some();
+    let declared_parameters = base.resume_entry_parameter.into_iter().collect::<Vec<_>>();
+    let applied_parameters = if takes_result {
+        vec![machine_result_ty]
+    } else {
+        Vec::new()
+    };
+    let identities = if takes_result {
+        vec![crate::fir::ResolvedParameterIdentity::Unnamed { ordinal: 0 }]
+    } else {
+        Vec::new()
+    };
+    ir.function_overrides
+        .entry(owner)
+        .or_default()
+        .push(IrFunctionOverride {
+            implementation: target,
+            implementation_function: Some(function),
+            implementation_owner: owner,
+            overridden: target,
+            overridden_owner: base.resume_entry_owner,
+            overridden_semantic_role: None,
+            collection_barrier: None,
+            overridden_is_interface: false,
+            name: base.resume_entry_name.to_string(),
+            declared_parameters,
+            declared_result: any,
+            applied_parameters: applied_parameters.clone(),
+            applied_result: any,
+            implementation_parameters: applied_parameters,
+            implementation_parameter_identities: identities.clone(),
+            overridden_parameter_identities: identities,
+            implementation_result: any,
+            suspend: false,
+            has_kotlin_superclass_override: false,
+            depth: 1,
+        });
 }
 
 /// `Result(createFailure(exception))`: the stdlib's inline `Result.failure`.
@@ -601,6 +967,7 @@ fn failure_result(
 ) -> ExprId {
     let failure = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target: runtime.create_failure,
             default_provider: None,
             params: vec![Ty::obj_name(type_name("kotlin/Throwable"))],
@@ -608,7 +975,7 @@ fn failure_result(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         }),
         dispatch_receiver: None,
         args: vec![exception],
@@ -662,6 +1029,7 @@ fn notify_completion(
     ir.set_logical_type(completion, completion_ty);
     let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target: resume_with,
             default_provider: None,
             params: vec![result_ty],
@@ -669,7 +1037,7 @@ fn notify_completion(
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         }),
         dispatch_receiver: Some(completion),
         args: vec![result],

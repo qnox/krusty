@@ -82,17 +82,7 @@ fn a_declared_generic_slot_converts_int_long_and_value_class_arguments_and_resul
     let source = work.join("Slot.kt");
     std::fs::write(&source, &producer.files[0].1).unwrap();
     let library = work.join("interface_abi");
-    let output = std::process::Command::new(root.join("bin/kotlinc-native"))
-        .args(["-p", "library", "-nopack", "-o"])
-        .arg(&library)
-        .arg(source)
-        .output()
-        .expect("DependencyInterfaceAppliedAbi: run exact Native KLIB producer");
-    assert!(
-        output.status.success(),
-        "DependencyInterfaceAppliedAbi: Native KLIB producer failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    common::kotlinc_native_library(&[&source], &[], &library);
     let (libraries, imports) = krusty_native::NativeKlibInputs::open(
         &[
             KlibLibraryInput::dependency(library),
@@ -121,14 +111,16 @@ fn a_declared_generic_slot_converts_int_long_and_value_class_arguments_and_resul
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries),
         ),
-        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
+        &krusty::features::Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            "consumer",
+        ),
         &mut diags,
     );
     let backend = krusty_native::CraneliftBackend::new(target)
         .with_entry(krusty_native::Entry::Box)
         .verified();
-    let artifacts =
-        krusty::compiler::emit_analyzed(analysis, &stems, &backend, "consumer", &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     assert_eq!(
         diags
             .diags

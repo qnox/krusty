@@ -212,6 +212,7 @@ pub(crate) fn protected_companion_accessor_access(
         return access;
     }
     PropertyAccess::Accessor {
+        is_private: false,
         owner: outer.fq_name,
         name: name.clone(),
         descriptor: descriptor.clone(),
@@ -319,7 +320,7 @@ pub(crate) fn companion_bridges(ir: &IrFile, outer: &IrClass) -> Vec<CompanionBr
                 }))
     };
     let mut bridges = Vec::new();
-    for member in super::member_schedule::source_ordered_members(ir, companion, None) {
+    for member in super::member_schedule::source_ordered_members(ir, companion, None, None) {
         match member {
             SourceOrderedMember::Function(function) if bridged_function(function) => {
                 bridges.push(CompanionBridgeTarget::Function(function));
@@ -394,7 +395,8 @@ pub(crate) fn companion_default_accessor_bridge_signature(
 }
 
 /// Where a clash of `outer`'s static bridge for companion member `function` is reported: the
-/// member's signature, or for a property accessor the accessor, else its property.
+/// member's signature, or for a property accessor the accessor, else its property. The bridge
+/// retains that source anchor even in releases that prefer declaration starts for written members.
 pub(crate) fn companion_bridge_diagnostic_offset(
     ir: &IrFile,
     outer: &IrClass,
@@ -712,17 +714,10 @@ fn default_accessor_bridge_shape(
         }
         PropertyAccessorSide::Setter => (vec![accessor], Ty::Unit),
     };
-    let nullability = parameters
-        .first()
-        .copied()
-        .unwrap_or(result)
-        .is_reference()
-        .then(|| {
-            nullability_annotation(
-                crate::declared_type_nullability::declared_reference_nullability(declared.ty),
-            )
-        })
-        .flatten();
+    let nullability = crate::declared_type_nullability::declared_annotation(
+        declared.ty,
+        parameters.first().copied().unwrap_or(result),
+    );
     let (annotations, parameter_annotations, generic, visibility, local_names) = match side {
         PropertyAccessorSide::Getter => (
             declared.accessor_annotations.getter.clone(),
@@ -920,6 +915,21 @@ impl Emitter<'_> {
             IrExpr::GetValue(value) => self.singleton_receiver_value(*value).is_some(),
             // Naming the instance is loading it, as kotlinc does for the `this` it stands for.
             IrExpr::SingletonValue { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// Whether `expression` loads `owner`'s own published singleton instance (after `module_calls`
+    /// may have lowered `SingletonValue` to `ExternalStaticInstance`).
+    pub(super) fn reads_own_singleton_instance(&self, expression: ExprId, owner: TypeName) -> bool {
+        match self.ir.expr(expression) {
+            IrExpr::SingletonValue { classifier } => *classifier == owner,
+            IrExpr::ExternalStaticInstance { ty, .. } => *ty == owner,
+            IrExpr::StaticInstance { ty, .. } => self
+                .ir
+                .classes
+                .get(*ty as usize)
+                .is_some_and(|class| class.fq_name == owner),
             _ => false,
         }
     }

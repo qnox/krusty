@@ -16,83 +16,7 @@
 
 use super::common;
 
-const SOURCE: &str = "fun measure(): Int {\n\
-\x20   fun scale(): Int {\n\
-\x20       fun unit() = 3\n\
-\x20       return unit()\n\
-\x20   }\n\
-\x20   val first = { 4 }\n\
-\x20   run {\n\
-\x20       fun inner() = 5\n\
-\x20       inner()\n\
-\x20   }\n\
-\x20   if (first() > 0) {\n\
-\x20       fun pick() = 1\n\
-\x20       pick()\n\
-\x20   }\n\
-\x20   if (first() > 0) {\n\
-\x20       fun pick() = 2\n\
-\x20       pick()\n\
-\x20   }\n\
-\x20   val last = { 6 }\n\
-\x20   return scale() + first() + last()\n\
-}\n\
-fun measure(label: String): Int {\n\
-\x20   val size = { label.length }\n\
-\x20   if (size() > 0) {\n\
-\x20       fun pick() = 3\n\
-\x20       pick()\n\
-\x20   }\n\
-\x20   return size()\n\
-}\n\
-class Gauge(val base: Int) {\n\
-\x20   val offset: () -> Int = { 10 }\n\
-\x20   init {\n\
-\x20       val probe = { 1 }\n\
-\x20       probe()\n\
-\x20   }\n\
-\x20   constructor(text: String) : this(text.length) {\n\
-\x20       val probe = { 2 }\n\
-\x20       probe()\n\
-\x20   }\n\
-\x20   val reading: Int\n\
-\x20       get() {\n\
-\x20           fun twice(x: Int) = x * 2\n\
-\x20           return twice(base)\n\
-\x20       }\n\
-\x20   fun read(): Int {\n\
-\x20       fun pick() = base\n\
-\x20       return pick()\n\
-\x20   }\n\
-}\n\
-val total by lazy { 7 }\n\
-fun holder(): Int {\n\
-\x20   class Local {\n\
-\x20       fun value(): Int {\n\
-\x20           val v = { 8 }\n\
-\x20           return v()\n\
-\x20       }\n\
-\x20   }\n\
-\x20   val anon = object {\n\
-\x20       fun value(): Int {\n\
-\x20           val v = { 9 }\n\
-\x20           return v()\n\
-\x20       }\n\
-\x20   }\n\
-\x20   return Local().value() + anon.value()\n\
-}\n\
-class Deferred {\n\
-\x20   fun values(): Int {\n\
-\x20       val later: suspend () -> Int = { 1 }\n\
-\x20       val now = { 2 }\n\
-\x20       return now()\n\
-\x20   }\n\
-}\n\
-fun box(): String {\n\
-\x20   val sum = measure() + measure(\"ab\") + Gauge(\"abc\").offset() + Gauge(1).reading +\n\
-\x20       Gauge(2).read() + total + holder() + Deferred().values()\n\
-\x20   return if (sum == 55) \"OK\" else \"fail: $sum\"\n\
-}\n";
+const SOURCE: &str = include_str!("box_regressions/liftedCallablesRun.kt");
 
 /// Classes whose lifted methods match kotlinc's one for one.
 const CLASSES: &[&str] = &[
@@ -252,8 +176,22 @@ fn sam_adapters_share_the_enclosing_lambda_sequence() {
 }
 
 #[test]
-fn lifted_callables_run() {
-    common::expect_box_same_as_kotlinc(SOURCE, "LiftedNamesRun");
+fn projected_sam_literal_uses_the_method_result_convention() {
+    let source = r#"fun accept(xs: java.util.stream.Stream<String>, seen: (String) -> Unit) {
+    xs.forEach { seen(it) }
+}
+
+fun box(): String {
+    var seen = ""
+    accept(java.util.stream.Stream.of("O", "K")) { seen += it }
+    return seen
+}
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("ProjectedSamResult.kt", source)]);
+    let (reference, krusty) = classes
+        .method_declarations("ProjectedSamResultKt")
+        .expect("both compilers write ProjectedSamResultKt");
+    assert_eq!(krusty, reference);
 }
 
 #[test]

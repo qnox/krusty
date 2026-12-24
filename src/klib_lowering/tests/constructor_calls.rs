@@ -487,6 +487,7 @@ fn klib_generic_constructor_ordinary_body_retains_class_formals() {
     let mut selections = IrFile::default();
     selections.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target: to_target,
             default_provider: None,
             params: to.callable.params.clone(),
@@ -494,7 +495,7 @@ fn klib_generic_constructor_ordinary_body_retains_class_formals() {
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: Some(0),
-            relational_operator: false,
+            operator: None,
         }),
         dispatch_receiver: None,
         args: Vec::new(),

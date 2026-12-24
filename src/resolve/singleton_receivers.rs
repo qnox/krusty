@@ -1,3 +1,4 @@
+use super::{Checker, ImplicitReceiver};
 use crate::symbol_resolver::{ClassifierCompanionInstance, SymbolResolver};
 use crate::types::{Ty, TypeName};
 
@@ -31,6 +32,62 @@ pub(super) fn classifier_singleton_value(
         classifier: companion,
         companion_owner: Some(internal),
     })
+}
+
+impl Checker<'_> {
+    /// Whether this resolved class receiver belongs to a named `object` or `companion object`.
+    pub(super) fn is_singleton_class_receiver(&self, receiver: &ImplicitReceiver) -> bool {
+        receiver.class_receiver
+            && receiver
+                .declared_ty
+                .non_null()
+                .obj_internal()
+                .is_some_and(|classifier| self.classifier_is_object(classifier))
+    }
+
+    /// The object value a class receiver of a named `object` or `companion object` denotes.
+    pub(super) fn named_object_receiver(
+        &self,
+        receiver: &ImplicitReceiver,
+    ) -> Option<SingletonValue> {
+        if !self.is_singleton_class_receiver(receiver) {
+            return None;
+        }
+        let classifier = receiver.declared_ty.non_null().obj_internal()?;
+        self.classifier_singleton_value(classifier)
+            .filter(|singleton| singleton.classifier == classifier)
+    }
+
+    /// Singleton value denoted by `receiver` when selected as a scoped `this`, or `None` when
+    /// it must be loaded from its runtime slot (such as an extension/lambda receiver parameter).
+    pub(super) fn selected_implicit_singleton(
+        &self,
+        receiver: &ImplicitReceiver,
+        ty: Ty,
+        current: bool,
+    ) -> Option<SingletonValue> {
+        if !receiver.class_receiver && receiver.receiver_depth != usize::MAX {
+            return None;
+        }
+        self.implicit_singleton_value(ty, current || self.object_method_dispatch_this(receiver))
+    }
+
+    /// The class receiver is the instance method's `this`, not the object's `INSTANCE` field.
+    ///
+    /// An extension member is still that method: the extension receiver is current, and the
+    /// object's own dispatch receiver stays `aload_0`. A class nested in the object does not own
+    /// that label, so its use of the object keeps `INSTANCE`. Nested callables inside the object
+    /// carry the resolved `classifier` identity and materialize it as a singleton directly in
+    /// checked FIR.
+    pub(super) fn object_method_dispatch_this(&self, receiver: &ImplicitReceiver) -> bool {
+        receiver.class_receiver
+            && self
+                .this_labels
+                .iter()
+                .rev()
+                .find(|(_, _, class_label, _)| *class_label)
+                .is_some_and(|(_, ty, _, _)| *ty == receiver.declared_ty)
+    }
 }
 
 /// Preserve the exact runtime identity of a singleton selected from the implicit receiver tower.

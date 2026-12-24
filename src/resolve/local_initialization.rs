@@ -155,9 +155,11 @@ impl Checker<'_> {
     /// Type-check an `init` block. It has no function to return from, so a `return` in it is
     /// prohibited.
     pub(super) fn check_initializer_block(&mut self, scope: &CheckerScope<'_>, body: ExprId) {
-        self.check_initializer_annotation_applications(scope, body);
-        self.with_ret_allowed(Ty::Unit, false, |checker| {
-            checker.check_executable_body(scope, body);
+        self.with_scoped_capture_identities(|checker| {
+            checker.check_initializer_annotation_applications(scope, body);
+            checker.with_ret_allowed(Ty::Unit, false, |checker| {
+                checker.check_executable_body(scope, body);
+            });
         });
     }
 
@@ -177,8 +179,10 @@ impl Checker<'_> {
                     Stmt::Return(..) | Stmt::For { .. } | Stmt::ForEach { .. }
                 )
         });
-        self.with_ret_allowed(Ty::Unit, !result_position, |checker| {
-            checker.check_executable_body(scope, body);
+        self.with_scoped_capture_identities(|checker| {
+            checker.with_ret_allowed(Ty::Unit, !result_position, |checker| {
+                checker.check_executable_body(scope, body);
+            });
         });
     }
 
@@ -540,7 +544,7 @@ impl Analysis<'_, '_> {
                 }
                 self.flow = then_flow.join(self.flow.clone());
             }
-            Expr::When { subject, arms } => self.when(expression, *subject, arms),
+            Expr::When { subject, arms, .. } => self.when(expression, *subject, arms),
             Expr::Block { stmts, trailing } => {
                 for &statement in stmts {
                     self.stmt(statement);

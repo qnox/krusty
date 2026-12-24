@@ -56,6 +56,7 @@ impl CoreRegistry {
         callable: &LibraryCallable,
         kind: ExternalCallableKind,
         declaration_owner: Option<SemanticCallableOwner>,
+        parameter_identities: Box<[crate::fir::ResolvedParameterIdentity]>,
         declares_parameter_defaults: bool,
     ) -> ExternalCallableId {
         let key = CoreCallableKey {
@@ -80,10 +81,11 @@ impl CoreRegistry {
             callable: stored,
             kind,
             declaration_owner,
-            parameter_identities: Box::new([]),
+            parameter_identities,
             declaration_signature: None,
             dependency_callable: None,
             direct_c_function: None,
+            struct_member: None,
             klib_body_companion_receiver: None,
             klib_body_type_parameters: Box::new([]),
             klib_body_declaration_modifiers: None,
@@ -92,7 +94,10 @@ impl CoreRegistry {
             klib_body_vararg_index: None,
             klib_body_parameter_defaults: None,
             declares_parameter_defaults,
+            default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
+            target_scheme: None,
         });
         self.callable_ids.insert(key, identity);
         identity
@@ -154,11 +159,19 @@ fn register_property(
 ) {
     let kind = property_kind(property.kind);
     let owner = Some(declaration_owner);
-    let getter = registry.callable(&property.getter, kind, owner, false);
+    let getter_identities = property.physical_getter_parameter_identities();
+    let setter_identities = property.physical_setter_parameter_identities();
+    let getter = registry.callable(&property.getter, kind, owner, getter_identities, false);
     property.getter.external_identity = Some(getter);
     property.getter.declaration_owner = owner;
     let setter = property.setter.as_mut().map(|setter| {
-        let identity = registry.callable(setter, kind, owner, false);
+        let identity = registry.callable(
+            setter,
+            kind,
+            owner,
+            setter_identities.unwrap_or_default(),
+            false,
+        );
         setter.external_identity = Some(identity);
         setter.declaration_owner = owner;
         identity
@@ -187,6 +200,7 @@ fn register_callables(
             &function.callable,
             callable_kind(function.kind),
             owner,
+            function.physical_parameter_identities().unwrap_or_default(),
             function.call_sig.param_defaults.contains(&true),
         );
         function.callable.external_identity = Some(identity);
@@ -270,6 +284,54 @@ mod tests {
                 registry.callables[identity.raw() as usize].declares_parameter_defaults,
                 declares_default
             );
+            assert_eq!(
+                &*registry.callables[identity.raw() as usize].parameter_identities,
+                &[
+                    crate::fir::ResolvedParameterIdentity::Unnamed { ordinal: 0 },
+                    crate::fir::ResolvedParameterIdentity::Unnamed { ordinal: 1 },
+                ]
+            );
         }
+    }
+
+    #[test]
+    fn core_callable_realization_retains_named_parameter_identities() {
+        let mut registry = CoreRegistry::default();
+        let mut function = super::super::FunctionInfo::plain(
+            FnKind::Member,
+            Some(Ty::obj("kotlin/CharSequence")),
+            LibraryCallable::library(
+                "kotlin/CharSequence",
+                "subSequence",
+                vec![Ty::Int, Ty::Int],
+                Ty::obj("kotlin/CharSequence"),
+                Ty::obj("kotlin/CharSequence"),
+                "(II)Ljava/lang/CharSequence;",
+            ),
+        );
+        function.call_sig = super::super::CallSig::metadata_member(
+            2,
+            vec!["startIndex".to_string(), "endIndex".to_string()],
+            Vec::new(),
+            None,
+        );
+        let declarations = register_callables(
+            &mut registry,
+            Callables::Functions(super::super::FunctionSet {
+                overloads: vec![function],
+            }),
+            SemanticCallableOwner::Classifier(crate::types::type_name("kotlin/CharSequence")),
+        );
+        let identity = declarations.functions()[0]
+            .callable
+            .external_identity
+            .unwrap();
+        assert_eq!(
+            &*registry.callables[identity.raw() as usize].parameter_identities,
+            &[
+                crate::fir::ResolvedParameterIdentity::Source("startIndex".into()),
+                crate::fir::ResolvedParameterIdentity::Source("endIndex".into()),
+            ]
+        );
     }
 }

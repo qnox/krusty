@@ -12,6 +12,12 @@ pub(super) fn member_operation(
 ) -> Option<IrIntrinsic> {
     match operation {
         krusty::libraries::CompilerIntrinsic::StringGet => Some(IrIntrinsic::StringGet),
+        // `toString` of a primitive or `Any?` is the string a template makes of its operand.
+        krusty::libraries::CompilerIntrinsic::NullableAnyToString => {
+            Some(IrIntrinsic::NullableAnyToString {
+                inline_dependency: None,
+            })
+        }
         // The stdlib's comparison over the carrier of an unsigned class orders the unsigned
         // values those carriers hold.
         krusty::libraries::CompilerIntrinsic::UnsignedCompare { carrier } => {
@@ -49,6 +55,15 @@ pub(super) fn call_frame(
                 Ok(())
             } else {
                 Err("an authenticated unsigned comparison with a mismatched call frame".into())
+            }
+        }
+        IrIntrinsic::NullableAnyToString { .. } => {
+            let member = params.is_empty() && extension.is_none();
+            let extension_form = params.len() == 1 && extension == Some(0);
+            if (member || extension_form) && ret == Ty::String && defaults.is_empty() {
+                Ok(())
+            } else {
+                Err("an authenticated `toString` with a mismatched call frame".into())
             }
         }
         _ => string_get_frame(params, ret, defaults, extension),
@@ -146,7 +161,7 @@ impl Body<'_> {
                 self.unsigned_string_of(receiver, source)
             }
             // `Any?.toString()` is the string a template makes of its operand.
-            IrIntrinsic::NullableAnyToString => {
+            IrIntrinsic::NullableAnyToString { .. } => {
                 let value = match (receiver, args) {
                     (None, [value]) => *value,
                     (Some(value), []) => value,
@@ -158,19 +173,23 @@ impl Body<'_> {
                 let (None, [value]) = (receiver, args) else {
                     return Err("a malformed generated property hash".to_string());
                 };
-                self.generated_property_hash(*value, ty)
+                self.generated_property_hash(Operand::Expression(*value), ty)
             }
             IrIntrinsic::GeneratedPropertyEquals { ty } => {
                 let (None, [left, right]) = (receiver, args) else {
                     return Err("a malformed generated property comparison".to_string());
                 };
-                self.generated_property_equals(*left, *right, ty)
+                self.generated_property_equals(
+                    Operand::Expression(*left),
+                    Operand::Expression(*right),
+                    ty,
+                )
             }
             IrIntrinsic::GeneratedPropertyArrayToString { ty } => {
                 let (None, [value]) = (receiver, args) else {
                     return Err("a malformed generated array rendering".to_string());
                 };
-                self.generated_array_to_string(*value, ty)
+                self.generated_array_to_string(Operand::Expression(*value), ty)
             }
             IrIntrinsic::Ieee754Equals { operand } => {
                 let (None, [left, right]) = (receiver, args) else {
@@ -197,7 +216,7 @@ impl Body<'_> {
     }
 
     /// Leave the selected String receiver's UTF-16 storage array on the stack.
-    fn string_storage(&mut self, receiver: u32) -> Result<(), Unsupported> {
+    pub(super) fn string_storage(&mut self, receiver: u32) -> Result<(), Unsupported> {
         self.value(receiver, Ty::String)?;
         self.code
             .ref_as_non_null()
@@ -229,25 +248,15 @@ impl Body<'_> {
 
     /// The normalized selected `UInt`/`ULong` ordering, as `-1`, `0`, or `1`.
     fn unsigned_compare(&mut self, operand: Ty, lhs: u32, rhs: u32) -> Result<(), Unsupported> {
-        let (value, greater, less) = match operand {
-            Ty::UInt => (ValType::I32, 0x4b, 0x49),
-            Ty::ULong => (ValType::I64, 0x56, 0x54),
-            _ => return Err(format!("an unsigned comparison of `{}`", describe(operand))),
-        };
+        let value = crate::builtin_order::unsigned_carrier(operand)
+            .ok_or_else(|| format!("an unsigned comparison of `{}`", describe(operand)))?;
         let left = self.local(value);
         let right = self.local(value);
         self.value(lhs, operand)?;
         self.code.local_set(left);
         self.value(rhs, operand)?;
         self.code.local_set(right);
-        self.code
-            .local_get(left)
-            .local_get(right)
-            .op(greater)
-            .local_get(left)
-            .local_get(right)
-            .op(less)
-            .op(SUB32);
+        crate::builtin_order::emit_unsigned_order(&mut self.code, value, left, right);
         Ok(())
     }
 }

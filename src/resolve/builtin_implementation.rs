@@ -22,24 +22,7 @@ pub(super) fn for_checked_unit(checker: &Checker<'_>) -> Result<Facts, ExternalC
         match selected {
             SelectedExternal::Callable(identity) => record_member(&mut facts, source, identity)?,
             SelectedExternal::DefaultProvider(identity) => {
-                // The provider is realized as its own declaration, which may be the default
-                // holder of the selected one rather than an identity-carrying declaration.
-                if let Some(realization) = source.external_callable(identity) {
-                    if let (
-                        crate::libraries::ExternalCallableKind::Member,
-                        Some(SemanticCallableOwner::Classifier(owner)),
-                    ) = (realization.kind, realization.declaration_owner)
-                    {
-                        facts.entry(identity).or_insert_with(|| {
-                            builtin_implementation_facts(
-                                source,
-                                owner,
-                                &realization.callable.name,
-                                identity,
-                            )
-                        });
-                    }
-                }
+                record_default_provider(&mut facts, source, identity);
             }
             SelectedExternal::Property(identity) => {
                 let Some(property) = source.external_property(identity) else {
@@ -53,13 +36,48 @@ pub(super) fn for_checked_unit(checker: &Checker<'_>) -> Result<Facts, ExternalC
         }
     }
 
+    // Range realization calls `Comparable.compareTo` on its own for a membership in a range the
+    // `Comparable` `rangeTo` builds (`IrRangeRuntime`); no source call need select it.
+    if let Some(compare_to) = super::range_runtime::comparable_compare_to(source) {
+        record_member(&mut facts, source, compare_to.function)?;
+    }
+
+    // Range realization also widens a narrower unsigned operand with the member `toUInt()` or
+    // `toULong()` of its class.
+    for widening in super::range_runtime::unsigned_widenings(source) {
+        record_member(&mut facts, source, widening.function.function)?;
+    }
+
     if let Some(index) = checker.resolved_index {
         record_override_edges(&mut facts, index, source, checker.file_index)?;
     }
     Ok(facts)
 }
 
-fn record_member(
+/// Record checker-computed builtin implementation facts for a default provider (e.g. a `$default`
+/// bridge or interface default holder).
+pub(crate) fn record_default_provider(
+    facts: &mut Facts,
+    source: &dyn crate::symbol_source::SymbolSource,
+    identity: ExternalCallableId,
+) {
+    // The provider is realized as its own declaration, which may be the default holder of the
+    // selected one rather than an identity-carrying declaration.
+    if let Some(realization) = source.external_callable(identity) {
+        if let (
+            crate::libraries::ExternalCallableKind::Member,
+            Some(SemanticCallableOwner::Classifier(owner)),
+        ) = (realization.kind, realization.declaration_owner)
+        {
+            facts.entry(identity).or_insert_with(|| {
+                builtin_implementation_facts(source, owner, &realization.callable.name, identity)
+            });
+        }
+    }
+}
+
+/// Record checker-computed builtin implementation facts for one selected external member.
+pub(crate) fn record_member(
     facts: &mut Facts,
     source: &dyn crate::symbol_source::SymbolSource,
     identity: ExternalCallableId,
@@ -91,14 +109,7 @@ pub(crate) fn record_override_edges(
     file_index: u32,
 ) -> Result<(), ExternalCallableId> {
     let file = crate::fir::SourceFileId::from_raw(file_index);
-    for raw in 0..index.declaration_count() {
-        let declaration = crate::fir::DeclarationId::from_raw(raw as u32);
-        if !index
-            .declaration_anchor(declaration)
-            .is_some_and(|anchor| anchor.source == file)
-        {
-            continue;
-        }
+    for &declaration in index.declarations_in_source(file) {
         for edge in index.function_overrides(declaration) {
             for target in [edge.implementation, edge.overridden] {
                 if let crate::fir::ResolvedFunctionOverrideTarget::External(identity) = target {

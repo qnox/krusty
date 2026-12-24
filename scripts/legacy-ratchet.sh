@@ -6,6 +6,17 @@
 #   uses   <identifier>  whole-word occurrences of the identifier in tracked src/ files
 #   fns    <prefix>      `fn` definitions in tracked src/ files whose name starts with the prefix
 #   lines  <pathspec>    lines of the tracked files the git pathspec matches
+#   matches <regex> TAB <pathspec> [TAB <pathspec>...]
+#                        occurrences of the extended regex in non-test tracked files the
+#                        pathspecs match
+#   files  <regex> TAB <pathspec> [TAB <pathspec>...]
+#                        non-test tracked files the pathspecs match that contain the regex
+#   fields <file> TAB <struct>
+#                        fields of `struct <name> {` in the tracked file: lines at one indent
+#                        level of the struct body that read `[pub[(..)]] name:`
+#
+# `matches` and `files` skip test files (`tests.rs`, `*_tests.rs`, anything under a `tests/`
+# directory); a `#[cfg(test)]` module inside a production file still counts.
 #
 # Lines starting with `#` and blank lines are kept as they are.
 #
@@ -50,14 +61,52 @@ inventory() {
     esac
 }
 
+# Test files that `matches` and `files` rows leave out of the measurement.
+test_excludes=(':(exclude)**/tests.rs' ':(exclude)**/*_tests.rs' ':(exclude)**/tests/**')
+
+# Split a `<regex> TAB <pathspec>...` subject into `pattern` and `pathspecs`.
+split_subject() {
+    local fields
+    IFS=$'\t' read -r -a fields <<<"$1"
+    if [ "${#fields[@]}" -lt 2 ]; then
+        echo "legacy-ratchet: row needs '<regex> TAB <pathspec>': $1" >&2
+        return 1
+    fi
+    pattern=${fields[0]}
+    pathspecs=("${fields[@]:1}")
+}
+
 measure() {
-    local kind=$1 subject=$2
+    local kind=$1 subject=$2 pattern pathspecs
     case "$kind" in
+    matches)
+        split_subject "$subject" || return 1
+        inventory -h -o -E -e "$pattern" -- "${pathspecs[@]}" "${test_excludes[@]}" | wc -l | tr -d ' '
+        ;;
+    files)
+        split_subject "$subject" || return 1
+        inventory -l -E -e "$pattern" -- "${pathspecs[@]}" "${test_excludes[@]}" | wc -l | tr -d ' '
+        ;;
+    fields)
+        split_subject "$subject" || return 1
+        git ls-files --error-unmatch -- "$pattern" >/dev/null || return 1
+        local count
+        count=$(awk -v name="${pathspecs[0]}" '
+            index($0, "struct " name " {") && /^(pub(\([a-z]+\))? )?struct / { inside = 1; next }
+            inside && /^\}/ { exit }
+            inside && /^    (pub(\([a-z]+\))? )?[A-Za-z_][A-Za-z0-9_]*:/ { n++ }
+            END { print n + 0 }' "$pattern")
+        if [ "$count" -eq 0 ]; then
+            echo "legacy-ratchet: no fields found for struct ${pathspecs[0]} in $pattern" >&2
+            return 1
+        fi
+        printf '%s\n' "$count"
+        ;;
     uses)
         inventory -h -o -w -F -e "$subject" -- src | wc -l | tr -d ' '
         ;;
     fns)
-        inventory -h -o -E -e "\\bfn ${subject}[A-Za-z0-9_]*" -- src | wc -l | tr -d ' '
+        inventory -h -o -E -e "(^|[^[:alnum:]_])fn ${subject}[A-Za-z0-9_]*" -- src | wc -l | tr -d ' '
         ;;
     lines)
         inventory -h -c -e '' -- "$subject" | awk '{ total += $1 } END { print total + 0 }'

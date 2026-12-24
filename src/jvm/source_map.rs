@@ -42,18 +42,23 @@
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct RangeMapping {
     source: u16,
-    dest: u16,
+    dest: u32,
     range: u16,
     call_site: Option<u16>,
 }
 
 impl RangeMapping {
-    fn covers_dest(&self, line: u16) -> bool {
-        line >= self.dest && line - self.dest < self.range
+    fn covers_dest(&self, line: u32) -> bool {
+        line >= self.dest && line - self.dest < u32::from(self.range)
     }
 
-    fn max_dest(&self) -> Option<u16> {
-        self.dest.checked_add(self.range.checked_sub(1)?)
+    /// The source position of an output line this range covers.
+    fn source_of(&self, line: u32) -> u16 {
+        self.source + (line - self.dest) as u16
+    }
+
+    fn max_dest(&self) -> Option<u32> {
+        self.dest.checked_add(u32::from(self.range.checked_sub(1)?))
     }
 }
 
@@ -84,37 +89,43 @@ pub struct SourceMap {
     files: Vec<FileMapping>,
     /// The highest output line handed out. Output lines above the file's own line count are what
     /// identify inlined code.
-    max_used: u16,
+    max_used: u32,
     /// Whether the map is written even when it names only the owning file: kotlinc writes a
     /// regenerated class's map whatever it holds (`visitSMAP(…, intoInline = true, …)`).
     keep_trivial: bool,
 }
 
-/// The state of one method's [`SourceMap::copy_method_lines`]: the lines it has mapped and the
-/// range it read last.
+/// Copies the ordered line visits of one method or inline lambda into another source map.
 #[derive(Default)]
-struct LineCopier {
-    visited: crate::fx_hash::HashMap<u16, u16>,
+pub struct LineCopier {
+    visited: crate::fx_hash::HashMap<u16, u32>,
     last: Option<(usize, usize)>,
 }
 
 impl LineCopier {
     /// The class-map line of method-map line `line`, or `None` when `method` does not cover it.
-    fn map(&mut self, class: &mut SourceMap, method: &SourceMap, line: u16) -> Option<u16> {
+    pub fn map(&mut self, class: &mut SourceMap, method: &SourceMap, line: u16) -> Option<u32> {
         if let Some(&mapped) = self.visited.get(&line) {
             return Some(mapped);
         }
+        let input = u32::from(line);
         let covers =
-            |(file, range): (usize, usize)| method.files[file].ranges[range].covers_dest(line);
+            |(file, range): (usize, usize)| method.files[file].ranges[range].covers_dest(input);
         let found = self
             .last
             .filter(|&at| covers(at))
-            .or_else(|| method.find_range(line))?;
+            .or_else(|| method.find_range(input))?;
         self.last = Some(found);
         let file = &method.files[found.0];
         let range = file.ranges[found.1];
-        let source = range.source + (line - range.dest);
-        let mapped = class.map_new_line(&file.name, &file.path, source, range.call_site)?;
+        let source = range.source_of(input);
+        let mapped = class.map_new_line(
+            &file.name,
+            &file.path,
+            source,
+            range.call_site,
+            i32::MAX as u32,
+        )?;
         self.visited.insert(line, mapped);
         Some(mapped)
     }
@@ -141,7 +152,7 @@ impl SourceMap {
                     call_site: None,
                 }],
             }],
-            max_used: lines,
+            max_used: u32::from(lines),
             keep_trivial: false,
         }
     }
@@ -179,7 +190,14 @@ impl SourceMap {
     /// its end — and otherwise opens a new range at the next free output line. So a body whose lines are 1739 and 1814..=1816 takes two rows, not one
     /// row spanning the whole distance between them.
     pub fn map_line(&mut self, name: &str, path: &str, source: u16, call_line: u16) -> Option<u16> {
-        self.map_new_line(name, path, source, Some(call_line))
+        u16::try_from(self.map_new_line(
+            name,
+            path,
+            source,
+            Some(call_line),
+            u32::from(u16::MAX),
+        )?)
+        .ok()
     }
 
     /// The output line of synthetic line `id` (`mapSyntheticLineNumber`): a line of kotlinc's fake
@@ -206,6 +224,7 @@ impl SourceMap {
     /// What a line this map handed out stands for (`SMAP.findRange`, then `mapDestToSource`): its
     /// file's name and path, its line there, and the call that expanded it, if any.
     pub fn resolve(&self, line: u16) -> Option<(&str, &str, u16, Option<u16>)> {
+        let line = u32::from(line);
         self.files.iter().find_map(|file| {
             file.ranges
                 .iter()
@@ -214,7 +233,7 @@ impl SourceMap {
                     (
                         file.name.as_str(),
                         file.path.as_str(),
-                        range.source + (line - range.dest),
+                        range.source_of(line),
                         range.call_site,
                     )
                 })
@@ -260,7 +279,8 @@ impl SourceMap {
         }
         for (_, line) in lines {
             if let Some(mapped) = copier.map(self, method, *line) {
-                *line = mapped;
+                // The SMAP keeps the full number. The JVM line table writes only its low 16 bits.
+                *line = mapped as u16;
             }
         }
     }
@@ -274,19 +294,19 @@ impl SourceMap {
         method: &SourceMap,
         written: &[u16],
         queries: &[u16],
-    ) -> Vec<u16> {
+    ) -> Vec<u32> {
         let mut copier = LineCopier::default();
         for &line in written {
             copier.map(self, method, line);
         }
         queries
             .iter()
-            .map(|&line| copier.map(self, method, line).unwrap_or(line))
+            .map(|&line| copier.map(self, method, line).unwrap_or(u32::from(line)))
             .collect()
     }
 
     /// The file and range covering output `line` (`SMAP.findRange`).
-    fn find_range(&self, line: u16) -> Option<(usize, usize)> {
+    fn find_range(&self, line: u32) -> Option<(usize, usize)> {
         self.files.iter().enumerate().find_map(|(file, mapping)| {
             let range = mapping
                 .ranges
@@ -307,11 +327,14 @@ impl SourceMap {
         path: &str,
         source: u16,
         call_site: Option<u16>,
-    ) -> Option<u16> {
+        output_limit: u32,
+    ) -> Option<u32> {
         let global_max = self.max_used;
         // Compute the fallible next output line before registering a file, so an exhausted line
         // space leaves no empty file behind.
-        let next = global_max.checked_add(1);
+        let next = global_max
+            .checked_add(1)
+            .filter(|&line| line <= output_limit);
         let file = match self
             .files
             .iter()
@@ -354,7 +377,10 @@ impl SourceMap {
         };
         let range = &mut ranges[at];
         let offset = source - range.source;
-        let output = range.dest.checked_add(offset)?;
+        let output = range
+            .dest
+            .checked_add(u32::from(offset))
+            .filter(|&line| line <= output_limit)?;
         range.range = range.range.max(offset + 1);
         self.max_used = self.max_used.max(output);
         Some(output)
@@ -384,17 +410,19 @@ impl SourceMap {
             if let Some(at) = covering.or_else(stretched) {
                 let range = &mut ranges[at];
                 let offset = source.checked_sub(range.source)?;
-                let output = range.dest.checked_add(offset)?;
+                let output = range.dest.checked_add(u32::from(offset))?;
+                let physical_line = u16::try_from(output).ok()?;
                 let expanded = offset.checked_add(1)?;
                 range.range = range.range.max(expanded);
                 self.max_used = self.max_used.max(output);
-                return Some(output);
+                return Some(physical_line);
             }
         }
 
         // Compute every fallible value before changing the map. Exhausting the class-file line
         // space declines this mark without leaving an empty file or an overflowing range behind.
         let output = global_max.checked_add(1)?;
+        let physical_line = u16::try_from(output).ok()?;
         let range = RangeMapping {
             source,
             dest: output,
@@ -410,7 +438,7 @@ impl SourceMap {
             }),
         }
         self.max_used = self.max_used.max(output);
-        Some(output)
+        Some(physical_line)
     }
 
     /// The `SourceDebugExtension` payload, or `None` when nothing was inlined.
@@ -655,7 +683,7 @@ fn line_row(
     input_start: u16,
     file: u16,
     repeat_count: u16,
-    output_start: u16,
+    output_start: u32,
     output_increment: u16,
 ) -> String {
     let repeat_count = match repeat_count {
@@ -835,6 +863,20 @@ mod tests {
     }
 
     #[test]
+    fn class_map_keeps_full_destinations_and_wraps_only_the_line_table() {
+        let mut class = SourceMap::new("Main.kt", "MainKt", u16::MAX - 1);
+        let mut method = SourceMap::new("Main.kt", "MainKt", 1);
+        assert_eq!(method.map_line("Lib.kt", "LibKt", 1, 1), Some(2));
+        assert_eq!(method.map_line("Lib.kt", "LibKt", 2, 1), Some(3));
+
+        let mut lines = [(0, 2), (1, 3)];
+        class.copy_method_lines(&method, &[2, 3], &mut lines);
+        assert_eq!(lines, [(0, u16::MAX), (1, 0)]);
+        let rendered = class.render().expect("the dependency adds a mapping");
+        assert!(rendered.lines().any(|row| row == "1#2,2:65535"));
+    }
+
+    #[test]
     fn exhausting_output_lines_does_not_mutate_a_range() {
         let mut map = SourceMap::new("Main.kt", "MainKt", u16::MAX - 1);
         assert_eq!(
@@ -848,6 +890,24 @@ mod tests {
             map.map_line("Lib.kt", "LibKt", 1, u16::MAX - 1),
             Some(u16::MAX)
         );
+    }
+
+    #[test]
+    fn copied_inline_marker_lines_keep_the_full_class_map_output() {
+        let mut class = SourceMap::new("Main.kt", "MainKt", u16::MAX - 1);
+        let mut first = class.for_method().unwrap();
+        let mut second = class.for_method().unwrap();
+        let first_line = first.map_line("Lib.kt", "LibKt", 1, 1).unwrap();
+        let second_line = second.map_line("Lib.kt", "LibKt", 1, 2).unwrap();
+
+        class.copy_method_lines(&first, &[first_line], &mut []);
+        assert_eq!(
+            class.copied_lines(&second, &[second_line], &[second_line]),
+            vec![u32::from(u16::MAX) + 1],
+        );
+        let mut table = [(0, second_line)];
+        class.copy_method_lines(&second, &[second_line], &mut table);
+        assert_eq!(table, [(0, 0)]);
     }
 
     /// A second expansion from ANOTHER call line cannot share a range: the debug stratum reports

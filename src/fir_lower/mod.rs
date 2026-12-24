@@ -23,6 +23,7 @@ mod builtin_operation_tests;
 mod call_result_tests;
 #[cfg(test)]
 mod call_target_tests;
+mod callable_reference_adapters;
 mod char_sequence_loops;
 mod checked;
 mod checked_arguments;
@@ -30,11 +31,11 @@ mod class_activation;
 mod classifier_references;
 mod companion_blocks;
 mod constant_evaluation;
-mod constant_folding;
 #[cfg(test)]
 mod construction_target_tests;
 mod constructors;
 mod data_classes;
+mod delegated_calls;
 mod delegated_properties;
 mod dependency_templates;
 #[cfg(test)]
@@ -52,6 +53,7 @@ mod floating_equality;
 mod function_references;
 mod function_value_conversions;
 mod generics;
+mod inherited_superclass_members;
 mod initialization;
 mod inline_body;
 #[cfg(test)]
@@ -60,6 +62,11 @@ mod inline_returns;
 mod inlining;
 mod interface_delegation;
 mod local_callables;
+pub(crate) use local_callables::{
+    captured_value_parameter_identity, create_lambda_expression, finalize_lambda_bodies,
+    next_local_class_name_ordinal, record_lambda_origin, record_lambda_provenance, LambdaBodySpec,
+    LambdaExprSpec, LambdaOriginSpec,
+};
 mod local_delegates;
 #[cfg(test)]
 mod local_property_reference_tests;
@@ -69,32 +76,44 @@ mod loops;
 mod member_dispatch;
 mod metadata_constants;
 mod module_declarations;
+pub(crate) use module_declarations::{module_callable_record, publish_module_classifier};
 mod node_positions;
 mod package_declarations;
 mod properties;
+#[cfg(test)]
+mod property_dispatch_tests;
 mod property_references;
-mod ranges;
 mod safe_call_equality;
 mod sam_conversions;
 #[cfg(test)]
 mod sam_target_tests;
+mod shared_cells;
 mod sink;
 mod source_calls;
 mod statement;
 mod string_concatenation;
 mod tailrec;
 mod type_operations;
+mod version_wrappers;
 mod when_expressions;
+use when_expressions::CheckedWhen;
 #[cfg(test)]
 mod when_result_type_tests;
 mod with_index_loops;
 
+pub(crate) use dependency_templates::DependencyTemplateCache;
 pub use dependency_templates::{DependencyInlineTemplate, DependencyInlineTemplates};
 pub use error::*;
 pub use sink::*;
+pub(crate) use source_calls::{
+    lower_plugin_binary, lower_plugin_external_call, lower_plugin_external_property_access,
+    lower_plugin_module_call, lower_plugin_numeric_conversion, lower_plugin_primitive_compare,
+    lower_plugin_string_plus, lower_plugin_unary, DispatchOperand, ExternalCallRequest,
+    ExternalPropertyRequest, ModuleCallRequest, PluginBinaryRequest,
+};
 
 use crate::fir::{BodyOwnerId, FirBody, FirExprId, FirStatementId, ResolvedModuleIndex};
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{ExprId, IrExpr, IrFile, IrNodeOrigin, IrTypeOp};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -245,7 +264,7 @@ pub(crate) fn lower_body_with_context(
 ) -> Result<LoweredFirBody, FirLoweringFailure> {
     let owner = body.owner();
     ir.source_line_count = ir.source_line_count.max(body.source_line_count());
-    local_callables::record_lifting_sites(&body, index, ir);
+    local_callables::record_lifting_sites(&body, index, ir)?;
     interface_delegation::record_delegate_calls(&body, ir);
     #[cfg(feature = "trace")]
     body_trace::trace_checked_body(&body, index);
@@ -267,8 +286,16 @@ pub(crate) fn lower_body_with_context(
         },
         &mut local_callables.dependency_templates,
     );
+    // A `const val` initializer is evaluated by kotlinc's frontend, which renders every constant
+    // as text on every target and folds NaN results.
+    if index
+        .declaration_header(declaration)
+        .is_some_and(|header| header.flags.has(crate::fir::DeclarationFlags::CONST))
+    {
+        lowering.constants = constant_evaluation::ConstantEvaluation::for_const_initializer();
+    }
     let root_is_default = body.is_default_fragment();
-    lowering.expansion_enclosure = root_enclosure(index, lowering.ir, declaration);
+    lowering.expansion_enclosure = root_enclosure(index, lowering.ir, declaration)?;
     lowering.allows_empty_inline_caller_name = matches!(
         lowering.expansion_enclosure,
         Some(
@@ -290,13 +317,18 @@ pub(crate) fn lower_body_with_context(
         lowering.inline_parameter_values =
             source_calls::InlineParameterValues::of_inline_function(&body);
     }
-    if !root_is_default {
+    if root_is_default {
+        lowering.enclosure = default_enclosure(lowering.expansion_enclosure);
+    } else {
         lowering.enclosure = lowering.expansion_enclosure;
     }
     lowering.prepare_local_delegate_plans()?;
     lowering.prepare_local_functions()?;
     lowering.realize_local_functions()?;
     lowering.in_default_argument = true;
+    if !root_is_default && !body.default_values().is_empty() {
+        lowering.enclosure = default_enclosure(lowering.expansion_enclosure);
+    }
     let defaults = body
         .default_values()
         .iter()
@@ -320,6 +352,8 @@ pub(crate) fn lower_body_with_context(
                     value,
                     target,
                 ));
+                lowering.ir.copy_position(value, converted);
+                lowering.ir.copy_inline_copy_mark(value, converted);
                 lowering.ir.set_logical_type(converted, target);
                 converted
             } else {
@@ -328,6 +362,11 @@ pub(crate) fn lower_body_with_context(
             Ok((default.parameter, value))
         })
         .collect::<Result<Vec<_>, FirLoweringFailure>>()?;
+    lowering.enclosure = if root_is_default {
+        default_enclosure(lowering.expansion_enclosure)
+    } else {
+        lowering.expansion_enclosure
+    };
     lowering.in_default_argument = root_is_default;
     let mut roots = lowering.equality_bound_prologue(declaration)?;
     for root in body.roots().iter().copied() {
@@ -400,6 +439,10 @@ struct BodyLowering<'a> {
     context_value_count: u32,
     context_value_ordinals: Vec<u32>,
     has_extension_receiver: bool,
+    /// Where the lifted capture parameters start: after the context parameters and extension
+    /// receiver of a local function, which take the leading slots (see
+    /// [`crate::fir::FirBody::capture_parameter_start`]), and at zero for every other body.
+    capture_start: u32,
     capture_count: u32,
     class_constructor_capture_count: u32,
     class_constructor_context_count: u32,
@@ -409,6 +452,7 @@ struct BodyLowering<'a> {
     /// so an argument keeps its provenance however an inline expansion stages it.
     crossinline_reads: HashMap<ExprId, u32>,
     implicit_receiver_capture_slots: Vec<(crate::fir::FirImplicitReceiverCapture, u32)>,
+    direct_inlined_lambdas: HashSet<FirExprId>,
     shared_locals: HashMap<crate::fir::LocalValueId, crate::fir::ResolvedTy>,
     /// Checked source-binding reassignment facts, inventoried before expression lowering so every
     /// declaration form has the same answer independent of lowering order.
@@ -438,11 +482,12 @@ struct BodyLowering<'a> {
     inline_declaration: Option<crate::ir::IrInlineDeclaration>,
     /// The values of this body that hold an inline parameter of that declaration.
     inline_parameter_values: source_calls::InlineParameterValues,
-    /// The lambdas and local functions written in this body that read one of those values.
-    callables_reading_inline_parameters: crate::fx_hash::HashSet<crate::ir::FunId>,
     declaration_lambda: Option<crate::ir::FunId>,
     /// Whether the expression currently being lowered belongs to a default-argument fragment.
     in_default_argument: bool,
+    /// Interface-delegation field initializers run after `super(...)`, once `this` and `this$0`
+    /// are initialized.
+    in_interface_delegation_initializer: bool,
     /// The checked block this body's root evaluates, when it is one, and the block it lowered to.
     /// A callable body publishes the lowered block as its own scope (see
     /// [`crate::ir::IrFile::callable_scopes`]).
@@ -457,6 +502,10 @@ struct BodyLowering<'a> {
     /// `Unit`: its implementation returns nothing, as the interface method does, rather than the
     /// `Unit` value a function type's `invoke` returns.
     unit_method_lambda: Option<FirExprId>,
+    /// Unnamed compiler temporaries whose constant initializers fold into their reads.
+    folded_constant_temporaries: HashMap<crate::fir::LocalValueId, ExprId>,
+    /// Statement identities of those folded temporaries, omitted from their enclosing block.
+    folded_temporary_statements: HashSet<FirStatementId>,
 }
 
 /// The block a body's executable root evaluates, through the implicit conversions checking put on
@@ -524,15 +573,17 @@ fn is_declared_when_subject_block(
 }
 
 /// The declaration whose executable scope owns a root body or default-argument fragment.
-fn root_enclosure(
+pub(super) fn root_enclosure(
     index: &ResolvedModuleIndex,
     ir: &IrFile,
     declaration: crate::fir::DeclarationId,
-) -> Option<crate::ir::IrEnclosure> {
+) -> Result<Option<crate::ir::IrEnclosure>, FirLoweringFailure> {
     use crate::fir::DeclarationKind;
     let classifier = || initialized_class(index, ir, declaration);
-    let anchor = index.declaration_anchor(declaration)?;
-    match anchor.kind {
+    let Some(anchor) = index.declaration_anchor(declaration) else {
+        return Ok(None);
+    };
+    Ok(match anchor.kind {
         DeclarationKind::Function => index
             .callable_for_declaration(declaration)
             .and_then(|callable| ir.checked_callable_functions.get(&callable.id))
@@ -543,8 +594,12 @@ fn root_enclosure(
             }),
         ),
         DeclarationKind::Accessor => {
-            let property_declaration = anchor.owner?;
-            let property = index.property_for_declaration(property_declaration)?;
+            let Some(property_declaration) = anchor.owner else {
+                return Ok(None);
+            };
+            let Some(property) = index.property_for_declaration(property_declaration) else {
+                return Ok(None);
+            };
             match anchor.sibling {
                 0 => Some(crate::ir::IrEnclosure::PropertyAccessor {
                     property,
@@ -557,12 +612,41 @@ fn root_enclosure(
                 _ => None,
             }
         }
-        DeclarationKind::Constructor => Some(crate::ir::IrEnclosure::Constructor {
-            class: classifier()?,
-            ordinal: anchor.sibling,
-        }),
+        DeclarationKind::Constructor => {
+            classifier().map(|class| crate::ir::IrEnclosure::Constructor {
+                class,
+                ordinal: anchor.sibling,
+            })
+        }
         DeclarationKind::Initializer => classifier().map(crate::ir::IrEnclosure::ClassInitializer),
+        DeclarationKind::EnumEntry => {
+            if index.enum_entry_has_body(declaration) {
+                let class = ir
+                    .checked_enum_entry_classes
+                    .get(&declaration)
+                    .copied()
+                    .ok_or(FirLoweringFailure::MissingEnumEntryClass(declaration))?;
+                Some(crate::ir::IrEnclosure::ClassInitializer(class))
+            } else {
+                anchor
+                    .owner
+                    .and_then(|owner| initialized_class(index, ir, owner))
+                    .map(crate::ir::IrEnclosure::Classifier)
+            }
+        }
         _ => None,
+    })
+}
+
+fn default_enclosure(enclosure: Option<crate::ir::IrEnclosure>) -> Option<crate::ir::IrEnclosure> {
+    match enclosure {
+        Some(crate::ir::IrEnclosure::Function(function)) => {
+            Some(crate::ir::IrEnclosure::DefaultFunction(function))
+        }
+        Some(crate::ir::IrEnclosure::Constructor { class, ordinal }) => {
+            Some(crate::ir::IrEnclosure::DefaultConstructor { class, ordinal })
+        }
+        other => other,
     }
 }
 
@@ -597,6 +681,9 @@ pub(crate) struct LocalCallableRealization {
     implicit_receiver_captures: Vec<crate::fir::FirImplicitReceiverCapture>,
     /// The physical order of `captures` and `implicit_receiver_captures`.
     capture_parameters: Vec<crate::fir::FirCaptureParameter>,
+    /// The physical position of the first capture (see
+    /// [`crate::fir::FirBody::capture_parameter_start`]).
+    capture_start: u32,
     context_parameter_count: u32,
     has_extension_receiver: bool,
     /// The type parameters the callable's closure captures (see `local_type_parameters`).
@@ -612,6 +699,46 @@ impl LocalCallableRealization {
     fn in_capture_order<T>(&self, items: Vec<T>) -> Vec<T> {
         in_capture_order(&self.capture_parameters, items, self.captures.len())
     }
+
+    /// The physical position of the logical parameter `logical`: the callable's own context
+    /// parameters, extension receiver and value parameters, which the captures interrupt.
+    fn physical_parameter(&self, logical: usize) -> usize {
+        lifted_physical_parameter(self.capture_start as usize, self.capture_count(), logical)
+    }
+
+    /// The physical parameter list of a call whose captures are `captures`, in physical order,
+    /// and whose logical arguments are `logical`.
+    fn physical_arguments<T>(&self, captures: Vec<T>, logical: Vec<T>) -> Vec<T> {
+        with_lifted_captures(self.capture_start as usize, captures, logical)
+    }
+
+    /// The callable's logical parameters among its `physical` ones.
+    fn logical_parameters<T: Copy>(&self, physical: &[T]) -> Vec<T> {
+        let start = self.capture_start as usize;
+        physical[..start]
+            .iter()
+            .chain(&physical[start + self.capture_count()..])
+            .copied()
+            .collect()
+    }
+}
+
+/// See [`LocalCallableRealization::physical_parameter`].
+fn lifted_physical_parameter(capture_start: usize, captures: usize, logical: usize) -> usize {
+    if logical < capture_start {
+        logical
+    } else {
+        logical + captures
+    }
+}
+
+/// `logical`, a lifted callable's own parameters, with `captures` placed at `capture_start`.
+fn with_lifted_captures<T>(capture_start: usize, captures: Vec<T>, logical: Vec<T>) -> Vec<T> {
+    let mut logical = logical.into_iter();
+    let mut physical = logical.by_ref().take(capture_start).collect::<Vec<_>>();
+    physical.extend(captures);
+    physical.extend(logical);
+    physical
 }
 
 /// `items`, a lifted callable's captures given as its `values` captured values then its captured
@@ -641,6 +768,9 @@ struct CaptureSlot {
     slot: u32,
     ty: crate::fir::ResolvedTy,
     shared_cell: bool,
+    /// The capture belongs to a directly-inlined lambda whose enclosing body kept this mutable
+    /// binding out of a shared cell, so writes update `slot` directly instead of `Ref$*`.
+    direct_mutable: bool,
     /// The captured declaration is a `val` or a parameter, which no code can reassign.
     stable: bool,
     /// When the captured declaration is a `crossinline` parameter: its value slot in the inline
@@ -681,6 +811,8 @@ impl<'a> BodyLowering<'a> {
             published_local_callables,
         } = scopes;
         let first_expression = ir.exprs.len();
+        let direct_inlined_lambdas = shared_cells::direct_inlined_lambdas(body);
+        let shared_locals = shared_cells::shared_locals_for_body(body, &direct_inlined_lambdas);
         let context_parameter_count = u32::try_from(body.context_receiver_types().len())
             .expect("too many FIR context parameters");
         let context_value_count = body.context_value_count();
@@ -716,7 +848,7 @@ impl<'a> BodyLowering<'a> {
             .and_then(|count| count.checked_add(u32::from(has_extension_receiver)))
             .expect("too many FIR value slots");
         Self {
-            constants: constant_evaluation::ConstantEvaluation::default(),
+            constants: constant_evaluation::ConstantEvaluation::for_body(ir),
             expression_states: vec![LoweringState::Uncomputed; body.expression_count()],
             statement_states: vec![LoweringState::Uncomputed; body.statement_count()],
             body,
@@ -728,13 +860,15 @@ impl<'a> BodyLowering<'a> {
             context_value_count,
             context_value_ordinals,
             has_extension_receiver,
+            capture_start: body.capture_parameter_start(),
             capture_count,
             class_constructor_capture_count,
             class_constructor_context_count,
             capture_slots,
             crossinline_reads: HashMap::default(),
             implicit_receiver_capture_slots,
-            shared_locals: directly_shared_locals(body),
+            direct_inlined_lambdas,
+            shared_locals,
             binding_stability: binding_stability::inventory(body),
             local_class_captures: HashMap::default(),
             local_callable_scopes,
@@ -746,9 +880,9 @@ impl<'a> BodyLowering<'a> {
             allows_empty_inline_caller_name: false,
             inline_declaration: None,
             inline_parameter_values: Default::default(),
-            callables_reading_inline_parameters: Default::default(),
             declaration_lambda: None,
             in_default_argument: body.is_default_fragment(),
+            in_interface_delegation_initializer: false,
             expression_depth: 0,
             elvis_chain_start: None,
             root_block: root_scope_block(body),
@@ -756,6 +890,8 @@ impl<'a> BodyLowering<'a> {
             operand_bound_calls: HashMap::default(),
             first_expression,
             unit_method_lambda: None,
+            folded_constant_temporaries: HashMap::default(),
+            folded_temporary_statements: HashSet::default(),
         }
     }
 
@@ -859,18 +995,31 @@ impl<'a> BodyLowering<'a> {
     }
 
     fn value_slot(&self, value: crate::fir::LocalValueId) -> u32 {
-        let parameter_start = self.capture_count
+        if value.raw() < self.context_value_count {
+            return self.context_parameter_start()
+                + self.context_value_ordinals[value.raw() as usize];
+        }
+        self.capture_count
             + self.class_constructor_capture_count
             + self.class_constructor_context_count
-            + u32::from(self.has_dispatch_receiver);
-        if value.raw() < self.context_value_count {
-            return parameter_start + self.context_value_ordinals[value.raw() as usize];
-        }
-        parameter_start
+            + u32::from(self.has_dispatch_receiver)
             + self.context_parameter_count
             + u32::from(self.has_extension_receiver)
             + value.raw()
             - self.context_value_count
+    }
+
+    /// The slot of this body's first context parameter, which its extension receiver follows. A
+    /// local function's own receivers lead its captures; every other body's follow them, its
+    /// dispatch receiver and a local class's constructor prefix.
+    fn context_parameter_start(&self) -> u32 {
+        if self.capture_start != 0 {
+            return 0;
+        }
+        self.capture_count
+            + u32::from(self.has_dispatch_receiver)
+            + self.class_constructor_capture_count
+            + self.class_constructor_context_count
     }
 
     fn implicit_receiver_slot(&self, current: bool, depth: u32) -> Option<u32> {
@@ -885,10 +1034,7 @@ impl<'a> BodyLowering<'a> {
     /// The slots of this body's own implicit receivers, innermost first: the extension receiver,
     /// the context receivers, then the dispatch receiver.
     fn receiver_slots(&self) -> impl Iterator<Item = u32> + '_ {
-        let context_start = self.capture_count
-            + u32::from(self.has_dispatch_receiver)
-            + self.class_constructor_capture_count
-            + self.class_constructor_context_count;
+        let context_start = self.context_parameter_start();
         let extension = self
             .has_extension_receiver
             .then_some(context_start + self.context_parameter_count);
@@ -943,6 +1089,11 @@ impl<'a> BodyLowering<'a> {
         root: ExprId,
         cause: crate::fir::OriginId,
     ) {
+        let generated_kind = if self.body.is_plugin_operand_origin(cause) {
+            crate::fir::SyntheticOriginKind::PluginOperand
+        } else {
+            crate::fir::SyntheticOriginKind::GeneratedControlFlow
+        };
         for raw in first..self.ir.exprs.len() {
             let expression = u32::try_from(raw).expect("too many common IR expressions");
             self.ir
@@ -950,19 +1101,29 @@ impl<'a> BodyLowering<'a> {
                 .entry(expression)
                 .or_insert(IrNodeOrigin::Synthetic {
                     cause,
-                    kind: crate::fir::SyntheticOriginKind::GeneratedControlFlow,
+                    kind: generated_kind,
                 });
         }
-        // A statement whose root is an expression that ends an inlined call (`d.code;`) keeps that
-        // provenance: the JVM still forgets the caller's line after the discarded root.
+        // A statement whose root is an expression that ends an inlined call (`d.code;`), a
+        // directly invoked lambda/reference, or a plugin-synthesized operand keeps that provenance.
         if !matches!(
             self.ir.fir_origins.get(&root),
             Some(IrNodeOrigin::Synthetic {
-                kind: crate::fir::SyntheticOriginKind::InlinedCall,
+                kind: crate::fir::SyntheticOriginKind::InlinedCall
+                    | crate::fir::SyntheticOriginKind::DirectInvokeBlock
+                    | crate::fir::SyntheticOriginKind::PluginOperand,
                 ..
             })
         ) {
-            self.ir.fir_origins.insert(root, IrNodeOrigin::Fir(cause));
+            let root_origin = if self.body.is_plugin_operand_origin(cause) {
+                IrNodeOrigin::Synthetic {
+                    cause,
+                    kind: crate::fir::SyntheticOriginKind::PluginOperand,
+                }
+            } else {
+                IrNodeOrigin::Fir(cause)
+            };
+            self.ir.fir_origins.insert(root, root_origin);
         }
     }
 }
@@ -1001,58 +1162,21 @@ fn lower_captured_receiver(
     }
 }
 
-fn directly_shared_locals(
-    body: &FirBody,
-) -> HashMap<crate::fir::LocalValueId, crate::fir::ResolvedTy> {
-    let mut shared = HashMap::default();
-    let add = |shared: &mut HashMap<_, _>, nested: &FirBody| {
-        for capture in nested
-            .captures()
-            .iter()
-            .filter(|capture| capture.enclosing_depth == 0 && capture.shared_cell)
-        {
-            if let Some(source) = capture.source.value() {
-                shared.insert(source, capture.ty);
-            }
-        }
+/// How a callable's body is returned, beyond its checked result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CallableBodyShape {
+    /// The body's `Unit` result is a value the callable returns.
+    pub(super) unit_as_value: bool,
+    /// The body is a lambda's, which completes a `Nothing` tail without a result.
+    pub(super) lambda_body: bool,
+}
+
+impl CallableBodyShape {
+    /// A declared or local function, which returns the value its body produces.
+    pub(super) const DECLARED: Self = Self {
+        unit_as_value: false,
+        lambda_body: false,
     };
-    let add_class = |shared: &mut HashMap<_, _>, captures: &[crate::fir::FirLocalClassCapture]| {
-        for capture in captures.iter().filter(|capture| capture.shared_cell) {
-            if let crate::fir::FirLocalClassCaptureSource::Value(source) = &capture.source {
-                shared.insert(*source, capture.ty);
-            }
-        }
-    };
-    for raw in 0..body.statement_count() {
-        let statement = crate::fir::FirStatementId::from_raw(
-            u32::try_from(raw).expect("too many FIR statements"),
-        );
-        if let Some(crate::fir::FirStatementKind::LocalFunction { body, .. }) =
-            body.statement(statement).map(|statement| &statement.kind)
-        {
-            add(&mut shared, body);
-        }
-        if let Some(crate::fir::FirStatementKind::LocalDeclaration { captures, .. }) =
-            body.statement(statement).map(|statement| &statement.kind)
-        {
-            add_class(&mut shared, captures);
-        }
-    }
-    for raw in 0..body.expression_count() {
-        let expression =
-            crate::fir::FirExprId::from_raw(u32::try_from(raw).expect("too many FIR expressions"));
-        if let Some(crate::fir::FirExprKind::Lambda { body, .. }) =
-            body.expr(expression).map(|expression| &expression.kind)
-        {
-            add(&mut shared, body);
-        }
-        if let Some(crate::fir::FirExprKind::AnonymousObject(object)) =
-            body.expr(expression).map(|expression| &expression.kind)
-        {
-            add_class(&mut shared, &object.captures);
-        }
-    }
-    shared
 }
 
 /// The source line an implicit `Unit` return carries, which depends on the body's shape.
@@ -1079,7 +1203,19 @@ pub(super) fn implicit_return_end(ir: &IrFile, value: ExprId) -> Option<u32> {
     let mut end = ir.end_line(value);
     // The outermost inline expansion owns the call's end line. A region nested inside it, and the
     // value that region returns, keep their own ends for SMAP and do not replace the call.
-    let mut inline_call_end = ir.inline_regions.contains(&value);
+    // `suspendCoroutineUninterceptedOrReturn` is an inline call too, whose block is its body.
+    let is_inline_call = |expression| {
+        ir.inline_regions.contains(&expression)
+            || ir.is_unintercepted_suspension(expression)
+            || matches!(
+                ir.fir_origins.get(&expression),
+                Some(crate::ir::IrNodeOrigin::Synthetic {
+                    kind: crate::fir::SyntheticOriginKind::DirectInvokeBlock,
+                    ..
+                })
+            )
+    };
+    let mut inline_call_end = is_inline_call(value);
     let mut returned = value;
     while let crate::ir::IrExpr::Block {
         value: Some(inner), ..
@@ -1087,7 +1223,7 @@ pub(super) fn implicit_return_end(ir: &IrFile, value: ExprId) -> Option<u32> {
     {
         returned = *inner;
         let inner_end = ir.end_line(returned);
-        if ir.inline_regions.contains(&returned) {
+        if is_inline_call(returned) {
             if !inline_call_end {
                 inline_call_end = true;
                 end = inner_end.or(end);
@@ -1108,10 +1244,14 @@ fn finish_callable_body(
     mut roots: Vec<ExprId>,
     result: crate::types::Ty,
     implicit_return: bool,
-    unit_as_value: bool,
+    shape: CallableBodyShape,
     unit_return_line: Option<UnitReturnLine>,
     origin: crate::fir::OriginId,
 ) -> Result<ExprId, FirLoweringFailure> {
+    let CallableBodyShape {
+        unit_as_value,
+        lambda_body,
+    } = shape;
     let first_generated = ir.exprs.len();
     if unit_as_value {
         inline_returns::materialize_unit_callable_returns(ir, &roots);
@@ -1153,8 +1293,22 @@ fn finish_callable_body(
         let value = roots
             .pop()
             .ok_or(FirLoweringFailure::MissingBodyResult { origin })?;
+        // A lambda that ends by reading a `Nothing` value produces no result: kotlinc drops the read
+        // and the backend completes the return with its own default for the physical type.
+        let implicit_end = implicit_return_end(ir, value);
+        let reads_nothing = lambda_body
+            && result.non_null() != crate::types::Ty::Nothing
+            && reads_value_only(ir, value)
+            && ir
+                .logical_type(value)
+                .is_some_and(|ty| !ty.is_nullable() && ty.non_null() == crate::types::Ty::Nothing);
+        let value = if reads_nothing {
+            ir.add_expr(crate::ir::IrExpr::NoResult)
+        } else {
+            value
+        };
         let return_value = ir.add_expr(crate::ir::IrExpr::Return(Some(value)));
-        if let Some(end) = implicit_return_end(ir, value) {
+        if let Some(end) = implicit_end {
             ir.mark_implicit_return_end_line(return_value, end);
         }
         roots.push(return_value);
@@ -1178,6 +1332,20 @@ fn finish_callable_body(
         );
     }
     Ok(body)
+}
+
+/// Whether `expression` is a plain local read, possibly in blocks that hold nothing else.
+fn reads_value_only(ir: &IrFile, mut expression: ExprId) -> bool {
+    loop {
+        match ir.expr(expression) {
+            crate::ir::IrExpr::GetValue(_) => return true,
+            crate::ir::IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } if stmts.is_empty() => expression = *value,
+            _ => return false,
+        }
+    }
 }
 
 /// The end line of a `Unit` expression body's trailing root. A checked `CoerceToUnit` wraps the

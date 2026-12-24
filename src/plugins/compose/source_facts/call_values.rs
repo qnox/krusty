@@ -1,6 +1,6 @@
 //! The values a composable call's arguments read, and kotlinc's `argumentMetaOf` verdict on each:
 //! a function's parameters, or the captures of a lambda, classified against the caller's frame.
-use crate::ir::{ExprId, FunId, IrExpr, IrFile};
+use crate::ir::{ExprId, FunId, IrExpr, IrFile, IrTypeOp};
 
 use super::ArgumentState;
 
@@ -9,6 +9,9 @@ use super::ArgumentState;
 pub(super) enum CallValues<'a> {
     /// A function with this many value parameters.
     Parameters(u32),
+    /// A member function whose tracked values are this many: its parameters, then its dispatch
+    /// receiver, which is the first value of its frame.
+    Member(u32),
     /// A lambda's captures, each flagged when it captures a local variable, not a parameter, and
     /// the number of values it is itself called with, which follow them.
     Captures(&'a [CaptureKind], u32),
@@ -28,7 +31,7 @@ pub(super) enum CaptureKind {
 impl CallValues<'_> {
     fn count(self) -> u32 {
         match self {
-            CallValues::Parameters(count) => count,
+            CallValues::Parameters(count) | CallValues::Member(count) => count,
             CallValues::Captures(locals, parameters) => locals.len() as u32 + parameters,
         }
     }
@@ -38,6 +41,10 @@ impl CallValues<'_> {
     fn tracked(self, index: u32) -> Option<u32> {
         match self {
             CallValues::Parameters(count) => (index < count).then_some(index),
+            CallValues::Member(count) => match index {
+                0 => count.checked_sub(1),
+                _ => (index < count).then(|| index - 1),
+            },
             CallValues::Captures(locals, parameters) => {
                 let captures = locals.len() as u32;
                 (captures..captures + parameters)
@@ -66,6 +73,47 @@ impl CallValues<'_> {
     }
 }
 
+/// How the local `index` of a function is declared: the initializer of each declaration, and
+/// whether anything assigns it again.
+struct LocalDeclarations {
+    initializers: Vec<Option<ExprId>>,
+    reassigned: bool,
+}
+
+fn local_declarations(ir: &IrFile, function: FunId, index: u32) -> LocalDeclarations {
+    let mut declarations = LocalDeclarations {
+        initializers: Vec::new(),
+        reassigned: false,
+    };
+    let mut pending = ir.functions[function as usize]
+        .body
+        .into_iter()
+        .collect::<Vec<_>>();
+    while let Some(expression) = pending.pop() {
+        match ir.exprs[expression as usize] {
+            IrExpr::Variable {
+                index: declared,
+                init,
+                ..
+            } if declared == index => declarations.initializers.push(init),
+            IrExpr::SetValue { var, .. } if var == index => declarations.reassigned = true,
+            _ => {}
+        }
+        // A lambda's inlined copy is the lambda's own frame, whose locals number from its own
+        // parameters: a declaration there is not one of `function`'s.
+        let inlined = match &ir.exprs[expression as usize] {
+            IrExpr::Lambda { inline_body, .. } => *inline_body,
+            _ => None,
+        };
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+            if Some(child) != inlined {
+                pending.push(child);
+            }
+        });
+    }
+    declarations
+}
+
 /// What the value `index` of `caller`'s frame is to a lambda that captures it: a parameter, or a
 /// local declared once, whose initializer a constant makes static.
 pub(super) fn capture_kind(ir: &IrFile, caller: FunId, index: u32) -> CaptureKind {
@@ -74,30 +122,32 @@ pub(super) fn capture_kind(ir: &IrFile, caller: FunId, index: u32) -> CaptureKin
     if (index as usize) < frame {
         return CaptureKind::Parameter;
     }
-    let mut initializers = Vec::new();
-    let mut reassigned = false;
-    let mut pending = function.body.into_iter().collect::<Vec<_>>();
-    while let Some(expression) = pending.pop() {
-        match ir.exprs[expression as usize] {
-            IrExpr::Variable {
-                index: declared,
-                init: Some(init),
-                ..
-            } if declared == index => initializers.push(init),
-            IrExpr::SetValue { var, .. } if var == index => reassigned = true,
-            _ => {}
-        }
-        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
-    }
+    let declarations = local_declarations(ir, caller, index);
+    let initializers = declarations
+        .initializers
+        .iter()
+        .flatten()
+        .collect::<Vec<_>>();
     match initializers.as_slice() {
-        [_] if reassigned => CaptureKind::Opaque,
-        [initializer] if matches!(ir.exprs[*initializer as usize], IrExpr::Const(_)) => {
+        [_] if declarations.reassigned => CaptureKind::Opaque,
+        [initializer] if matches!(ir.exprs[**initializer as usize], IrExpr::Const(_)) => {
             CaptureKind::Static
         }
-        [initializer] if reads_any_parameter(ir, *initializer, frame as u32) => {
+        [initializer] if reads_any_parameter(ir, **initializer, frame as u32) => {
             CaptureKind::Parameter
         }
         _ => CaptureKind::Opaque,
+    }
+}
+
+/// The initializer of the local `index` of `function` when it is declared once.
+pub(super) fn local_initializer(ir: &IrFile, function: FunId, index: u32) -> Option<ExprId> {
+    match local_declarations(ir, function, index)
+        .initializers
+        .as_slice()
+    {
+        [Some(initializer)] => Some(*initializer),
+        _ => None,
     }
 }
 
@@ -120,8 +170,18 @@ pub(super) fn argument_state(
     argument: ExprId,
     values: CallValues<'_>,
 ) -> Option<ArgumentState> {
+    // An implicit coercion changes the value's static type, not whether it is static.
+    let mut argument = argument;
+    while let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg,
+        ..
+    } = ir.exprs[argument as usize]
+    {
+        argument = arg;
+    }
     match ir.exprs[argument as usize] {
-        IrExpr::Const(_) => Some(ArgumentState::Static),
+        _ if is_static_value(ir, argument) => Some(ArgumentState::Static),
         // A captured value is not a parameter: its callee compares it itself.
         IrExpr::GetValue(index)
             if matches!(values, CallValues::Captures(kinds, _)
@@ -134,18 +194,29 @@ pub(super) fn argument_state(
                 .tracked(index)
                 .map_or(ArgumentState::Uncertain, ArgumentState::Forwarded),
         ),
-        _ => reads_parameter(ir, argument, values.count()).then_some(ArgumentState::Uncertain),
+        _ => Some(ArgumentState::Uncertain),
     }
+}
+
+/// kotlinc's `isStatic` for a value that is not an operation: a constant, or an object, which is
+/// one value for the whole run and which no recomposition changes.
+pub(super) fn is_static_value(ir: &IrFile, expression: ExprId) -> bool {
+    matches!(
+        ir.exprs[expression as usize],
+        IrExpr::Const(_) | IrExpr::SingletonValue { .. }
+    )
 }
 
 /// Whether `expression` is an operation over a value parameter. `isStatic` asks every operand of
 /// a call, an operator or a conversion to be static, and a parameter never is, so such an
 /// expression is never static whatever the operation.
-fn reads_parameter(ir: &IrFile, expression: ExprId, parameters: u32) -> bool {
+pub(super) fn reads_parameter(ir: &IrFile, expression: ExprId, parameters: u32) -> bool {
     match &ir.exprs[expression as usize] {
         IrExpr::GetValue(index) => *index < parameters,
         IrExpr::Call { .. }
         | IrExpr::MethodCall { .. }
+        | IrExpr::PropertyRead { .. }
+        | IrExpr::Checked(..)
         | IrExpr::PrimitiveBinOp { .. }
         | IrExpr::PrimitiveNeg { .. }
         | IrExpr::Equality { .. }

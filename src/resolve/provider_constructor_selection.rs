@@ -87,19 +87,21 @@ pub(super) enum ConstructorPreselection<'a> {
 impl Checker<'_> {
     /// The constructor path's view of one checked argument expression: its call-argument kind,
     /// with an integer literal typed by its semantic (not runtime) type.
-    fn constructor_argument_kind(&self, argument: ExprId) -> CallArgKind {
-        let nominal = self.expr_types[argument.0 as usize];
-        match call_arg_kind(self.file, argument, nominal) {
-            CallArgKind::IntegerLiteral { ty, constant } => {
-                CallArgKind::integer_constant(self.integer_literal_semantic_type(ty), constant)
-            }
-            kind => kind,
-        }
+    fn constructor_argument_kind(&self, scope: &CheckerScope<'_>, argument: ExprId) -> CallArgKind {
+        self.constructor_argument_kind_with_actual(
+            scope,
+            argument,
+            self.expr_types[argument.0 as usize],
+        )
     }
 
     /// The inference input `kind` contributes to `declared`: an integer literal adapts to the
-    /// first scalar bound along the declared type-parameter chain that can hold it.
+    /// first scalar bound along the declared type-parameter chain that can hold it, and callable
+    /// references contribute their function shape to functional and SAM parameters.
     fn constructor_inference_input(&self, kind: &CallArgKind, declared: Ty) -> Ty {
+        if matches!(kind, CallArgKind::FunctionValue { .. }) {
+            return kind.inference_type(&self.fed_source(), declared);
+        }
         let mut bounded = declared.non_null();
         while let TyKind::TyParam(_, bound) | TyKind::Var(_, bound) = bounded.kind() {
             let value_bound = self.integer_literal_semantic_type(bound);
@@ -156,11 +158,7 @@ impl Checker<'_> {
         let names = arg_names
             .map(<[Option<String>]>::to_vec)
             .unwrap_or_else(|| vec![None; args.len()]);
-        let arguments = CtorDelegationCall {
-            args: args.to_vec(),
-            names,
-            trailing_lambda,
-        };
+        let arguments = CtorDelegationCall::new(args.to_vec(), names, trailing_lambda);
         let applied_classifier = self.alias_constructor_fixed_application(call, applied_classifier);
         let explicit_type_arguments = applied_classifier
             .filter(|applied| {
@@ -276,6 +274,20 @@ impl Checker<'_> {
                 .as_ref()
                 .filter(|signature| signature.params.len() == parameter_count)
             {
+                // A constructor takes no more type arguments than its class has type parameters. (A local
+                // class's list also carries the enclosing parameters it captures, so a shorter list is
+                // not judged here.)
+                if applied_classifier.is_none()
+                    && !explicit_type_arguments.is_empty()
+                    && explicit_type_arguments.len() > signature.formals.len()
+                {
+                    self.report_call_type_argument_count(
+                        call,
+                        signature.formals.len(),
+                        &Self::generic_constructor_display(signature, &member),
+                    );
+                    return Ok(LibraryConstructorSelection::Rejected(Ty::Error));
+                }
                 // Explicit type arguments are fixed before any argument is inferred: one outside
                 // its bound rejects the constructor whatever its arguments are (`Box<String>("")`).
                 if let Some(failure) = self.explicit_constructor_bound_violation(
@@ -338,65 +350,132 @@ impl Checker<'_> {
                     );
                     return Ok(LibraryConstructorSelection::Rejected(Ty::Error));
                 }
+                let explicit_bindings =
+                    crate::symbol_resolver::seeded_gsig_binds(signature, &explicit_type_arguments);
                 let mut enclosing_context_formals = crate::fx_hash::HashSet::default();
-                let actuals = args
-                    .iter()
-                    .zip(&argument_slots)
-                    .enumerate()
-                    .filter_map(|(source, (&argument, &parameter))| {
-                        let expression = self.file.expr(argument);
-                        let symbolic = signature.params[parameter];
-                        // Lambdas remain postponed until their selected function shape is
-                        // known. A callable reference, however, already has an exact nominal
-                        // expression type; use it for nominal parameters such as `KClass<T>`.
-                        // Function-parameter references still need adaptation and therefore
-                        // remain postponed with lambdas.
-                        let whole_array = self.file.is_spread_arg(argument)
-                            || (call_sig.vararg_index == Some(parameter)
-                                && arg_names
-                                    .and_then(|names| names.get(source))
-                                    .is_some_and(Option::is_some));
-                        let checked_lambda = matches!(expression, Expr::Lambda { .. })
-                            && self.lambda_parameters_are_contextual(argument)
-                            && !self.expr_types[argument.0 as usize].mentions_error()
-                            && !self.expr_types[argument.0 as usize].mentions_pending();
-                        if (matches!(expression, Expr::Lambda { .. }) && !checked_lambda)
-                            || (matches!(expression, Expr::CallableRef { .. })
-                                && symbolic.non_null().is_fun())
+                let mut postponed_inputs = Vec::new();
+                // Formals a postponed lambda or callable reference still has to constrain: its
+                // result is evidence a producer's result cannot pre-empt.
+                let mut deferred_lambda_formals = crate::fx_hash::HashSet::default();
+                let mut actuals = Vec::with_capacity(args.len());
+                for (source, (&argument, &parameter)) in
+                    args.iter().zip(&argument_slots).enumerate()
+                {
+                    let is_lambda = matches!(self.file.expr(argument), Expr::Lambda { .. });
+                    let is_callable_ref =
+                        matches!(self.file.expr(argument), Expr::CallableRef { .. });
+                    let symbolic = signature.params[parameter];
+                    let whole_array = self.file.is_spread_arg(argument)
+                        || (call_sig.vararg_index == Some(parameter)
+                            && arg_names
+                                .and_then(|names| names.get(source))
+                                .is_some_and(Option::is_some));
+                    let checked_lambda = is_lambda
+                        && self.lambda_parameters_are_contextual(argument)
+                        && !self.expr_types[argument.0 as usize].mentions_error()
+                        && !self.expr_types[argument.0 as usize].mentions_pending();
+                    let element = if call_sig.vararg_index == Some(parameter) && !whole_array {
+                        symbolic.array_read_elem().unwrap_or(symbolic)
+                    } else {
+                        symbolic
+                    };
+                    let unshaped_lambda = is_lambda
+                        && !checked_lambda
+                        && !self.is_call_argument(call)
+                        && matches!(
+                            element.non_null().kind(),
+                            TyKind::TyParam(..) | TyKind::Var(..)
+                        )
+                        && super::lambda_call_shapes::unfixed_parameter(
+                            element,
+                            &explicit_bindings,
+                        )
+                        .is_some_and(|element| {
+                            self.lambda_awaits_unshaped_analysis(argument, element)
+                        });
+                    // A lambda that writes every parameter type has its function shape in its
+                    // own syntax: `Pair(1, { it: Int -> it.toString() })` is `(Int) -> String`
+                    // evidence for the constructor's variables, as it is for a function call.
+                    let explicit_lambda = self.lambda_syntax_fixes_function_shape(
+                        argument,
+                        self.functional_parameter_shape(element),
+                    );
+                    if unshaped_lambda || explicit_lambda {
+                        let natural = self.check_unshaped_argument(
+                            scope,
+                            argument,
+                            call_implicit_lambda_label(self.file, call),
+                        );
+                        actuals.push((source, parameter, natural, whole_array));
+                        continue;
+                    }
+                    if is_lambda && !checked_lambda {
+                        for formal in &signature.formals {
+                            if ty_mentions_param(symbolic, std::slice::from_ref(formal)) {
+                                deferred_lambda_formals.insert(*formal);
+                            }
+                        }
+                        continue;
+                    }
+                    let mut declared = symbolic;
+                    if call_sig.vararg_index == Some(parameter) && !whole_array {
+                        declared = declared.array_read_elem().unwrap_or(declared);
+                    }
+                    if is_callable_ref {
+                        let current = self.expr_types[argument.0 as usize];
+                        if current == Ty::Error
+                            || self
+                                .expression_function_type(scope, argument, current)
+                                .is_none()
                         {
-                            return None;
-                        }
-                        let kind = self.constructor_argument_kind(argument);
-                        let mut declared = symbolic;
-                        if call_sig.vararg_index == Some(parameter) && !whole_array {
-                            declared = declared.array_read_elem().unwrap_or(declared);
-                        }
-                        // A nested generic producer whose result variable is carried by a
-                        // lambda input has only a provisional argument type at this point. The
-                        // enclosing constructor parameter is part of the same constraint
-                        // system: freezing that probe would make `Holder(build { set(X()) })`
-                        // infer `Holder<X>` even when `Holder<T : Bound>` must complete the
-                        // postponed builder as `Buildee<Bound>`. Provider-backed constructors
-                        // are the Pass-2 view of the same source declaration, so they must defer
-                        // this evidence exactly like the direct source-constructor path.
-                        let postponed = self.call_result_has_postponed_input_formal(argument)
-                            || self.unbound_contextual_result_signature(argument).is_some();
-                        if postponed {
-                            let mut carries_enclosing_context = false;
-                            for formal in &signature.formals {
-                                if ty_mentions_param(declared, std::slice::from_ref(formal)) {
-                                    enclosing_context_formals.insert(*formal);
-                                    carries_enclosing_context = true;
-                                }
-                            }
-                            if carries_enclosing_context {
-                                return None;
+                            let open_formals = signature
+                                .formals
+                                .iter()
+                                .filter(|formal| {
+                                    !explicit_bindings.contains_key((*formal).as_str())
+                                })
+                                .cloned()
+                                .collect::<Vec<_>>();
+                            let expected = crate::types::ty_subst_keep_unbound_closed(
+                                declared,
+                                &explicit_bindings,
+                            );
+                            if let Some(expected_callable) = self
+                                .functional_parameter_shape(expected)
+                                .filter(|ty| ty.is_fun())
+                            {
+                                self.probe_postponed_callable_reference(
+                                    scope,
+                                    call,
+                                    argument,
+                                    &open_formals,
+                                    expected_callable,
+                                );
                             }
                         }
-                        let actual = self.constructor_inference_input(&kind, declared);
-                        Some((source, parameter, actual, whole_array))
-                    })
-                    .collect::<Vec<_>>();
+                    }
+                    let kind = self.constructor_argument_kind(scope, argument);
+                    if is_callable_ref && kind.ty() == Ty::Error {
+                        continue;
+                    }
+                    let postponed = self.call_result_has_postponed_input_formal(argument)
+                        || self.unbound_contextual_result_signature(argument).is_some();
+                    if postponed {
+                        let mut carries_enclosing_context = false;
+                        for formal in &signature.formals {
+                            if ty_mentions_param(declared, std::slice::from_ref(formal)) {
+                                enclosing_context_formals.insert(*formal);
+                                carries_enclosing_context = true;
+                            }
+                        }
+                        if carries_enclosing_context {
+                            postponed_inputs.push((argument, parameter, whole_array));
+                            continue;
+                        }
+                    }
+                    let actual = self.constructor_inference_input(&kind, declared);
+                    actuals.push((source, parameter, actual, whole_array));
+                }
                 // The call infers its own `T`, distinct from the class's `T` when that is in
                 // scope as a fixed type (inside the class or an inner class).
                 let source = self.fed_source();
@@ -420,7 +499,7 @@ impl Checker<'_> {
                                     .into_iter()
                                     .map(|branch| {
                                         self.constructor_inference_input(
-                                            &self.constructor_argument_kind(branch),
+                                            &self.constructor_argument_kind(scope, branch),
                                             declared,
                                         )
                                     })
@@ -500,12 +579,13 @@ impl Checker<'_> {
                             },
                             &mut bindings,
                         );
-                        // A caller-owned lexical variable cannot ordinarily be constructed from
-                        // its upper bound. Integer constants are the exception when contextual
-                        // literal typing can publish that exact symbolic type (`T : Int`, then
-                        // `IntBox(-1)` in an `IntBox<T>` position). Prove the complete parameter
-                        // substitution before committing this equality; an ordinary `Int` value
-                        // still cannot masquerade as an arbitrary lexical `T`.
+                        // An invariant occurrence of a class variable in the constructed result is an
+                        // equality constraint from the expected type, the same rule an ordinary
+                        // generic call applies. Argument evidence is only a bound on the variable
+                        // (a `Strategy<in K>` argument bounds `K` from above), so the equality
+                        // replaces it once the complete parameter substitution admits every
+                        // argument and the declared bounds. An ordinary `Int` value still cannot
+                        // masquerade as an arbitrary lexical `T`: it does not fit `T`.
                         let invariant = crate::symbol_resolver::expected_result_equality_formals(
                             &source,
                             signature,
@@ -526,52 +606,53 @@ impl Checker<'_> {
                             {
                                 continue;
                             }
-                            let Some(&fixed) =
-                                expected_bindings.get(formal.as_str()).filter(|&&fixed| {
-                                    fixed.non_null().is_ty_param()
-                                        && Self::type_is_lexically_fixed(scope, fixed)
-                                })
-                            else {
+                            let Some(&fixed) = expected_bindings.get(formal.as_str()) else {
                                 continue;
                             };
-                            let mut trial = bindings.clone();
-                            trial.insert(crate::types::TyParamName::new(&formal), fixed);
-                            if !crate::symbol_resolver::generic_bindings_satisfy_bounds(
-                                signature,
-                                &trial,
-                                |actual, bound| self.generic_bound_admits(actual, bound),
-                            ) {
+                            if bindings.get(formal.as_str()).copied() == Some(fixed) {
                                 continue;
                             }
                             let mut contributed = false;
-                            let arguments_fit = actuals.iter().all(
-                                |&(source_argument, parameter_index, _, whole_array)| {
-                                    let symbolic = signature.params[parameter_index];
-                                    if !ty_mentions_param(symbolic, std::slice::from_ref(&formal)) {
-                                        return true;
-                                    }
-                                    contributed = true;
-                                    let mut parameter =
-                                        crate::symbol_resolver::ty_subst_keep_unbound(
-                                            symbolic, &trial,
-                                        );
-                                    if call_sig.vararg_index == Some(parameter_index)
-                                        && !whole_array
-                                    {
-                                        parameter =
-                                            parameter.array_read_elem().unwrap_or(parameter);
-                                    }
-                                    let expression = args[source_argument];
-                                    let nominal = self.expr_types[expression.0 as usize];
-                                    let contextual = self.argument_type_for_expected(
-                                        scope, expression, nominal, parameter,
+                            crate::symbol_resolver::commit_expected_result_equality(
+                                signature,
+                                &mut bindings,
+                                crate::types::TyParamName::new(&formal),
+                                fixed,
+                                |actual, bound| self.generic_bound_admits(actual, bound),
+                                |trial| {
+                                    let fits = actuals.iter().all(
+                                        |&(source_argument, parameter_index, _, whole_array)| {
+                                            let symbolic = signature.params[parameter_index];
+                                            if !ty_mentions_param(
+                                                symbolic,
+                                                std::slice::from_ref(&formal),
+                                            ) {
+                                                return true;
+                                            }
+                                            contributed = true;
+                                            let mut parameter =
+                                                crate::symbol_resolver::ty_subst_keep_unbound(
+                                                    symbolic, trial,
+                                                );
+                                            if call_sig.vararg_index == Some(parameter_index)
+                                                && !whole_array
+                                            {
+                                                parameter = parameter
+                                                    .array_read_elem()
+                                                    .unwrap_or(parameter);
+                                            }
+                                            let expression = args[source_argument];
+                                            self.argument_fits_equality_substitution(
+                                                scope,
+                                                expression,
+                                                self.expr_types[expression.0 as usize],
+                                                parameter,
+                                            )
+                                        },
                                     );
-                                    self.receiver_is_assignable(contextual, parameter)
+                                    contributed && fits
                                 },
                             );
-                            if contributed && arguments_fit {
-                                bindings = trial;
-                            }
                         }
                         // An invariant constructor result is an equality constraint on its class
                         // variables, but only when every argument still fits after applying that
@@ -588,6 +669,39 @@ impl Checker<'_> {
                             expected,
                             |actual, bound| self.receiver_is_assignable(actual, bound),
                         );
+                    }
+                }
+                // A postponed producer's result constrains the constructor's open variables
+                // exactly as it does for a function call: the same round solves it against the
+                // parameter's expectation and joins lower bounds into a common supertype.
+                let postponed_producers = postponed_inputs
+                    .iter()
+                    .map(|&(argument, parameter, whole_array)| {
+                        super::postponed_producer_round::PostponedProducerInput {
+                            argument,
+                            parameter,
+                            whole_array,
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let before_producers = bindings.clone();
+                self.apply_postponed_producers(
+                    &super::postponed_producer_round::PostponedProducerContext {
+                        call,
+                        signature,
+                        type_args: &explicit_type_arguments,
+                        receiver_bindings: &crate::symbol_resolver::GSigBinds::default(),
+                        expected_result_bindings: None,
+                        vararg_index: call_sig.vararg_index,
+                    },
+                    &postponed_producers,
+                    &mut bindings,
+                );
+                // A producer's result must not fix a variable a postponed lambda still has to
+                // constrain; that variable completes after the lambda is analysed.
+                for formal in &deferred_lambda_formals {
+                    if !before_producers.contains_key(formal.as_str()) {
+                        bindings.remove(formal.as_str());
                     }
                 }
                 // Without independent evidence, a constructor variable that supplies context to a
@@ -653,6 +767,14 @@ impl Checker<'_> {
                 // binding (`C<T : Bound>` expected as `I<Unrelated>` through `C<T> : I<T>`).
                 // Revalidate the completed classifier bindings here; validating only the earlier
                 // argument constraints lets an impossible expected type construct C<Unrelated>.
+                // A formal that only another formal's bound mentions (`D : Data<E>`) is solved by
+                // reading the applied supertype of the formal's binding, as for a call.
+                crate::symbol_resolver::resolve_bound_violating_bindings(
+                    Some(&source),
+                    signature,
+                    &mut bindings,
+                    explicit_type_arguments.as_slice(),
+                );
                 let violated_bound = crate::symbol_resolver::generic_binding_bound_violation(
                     signature,
                     &bindings,
@@ -727,7 +849,7 @@ impl Checker<'_> {
         }
 
         let (candidate_index, selected) =
-            match self.select_source_constructor(scope, &arguments, &candidates) {
+            match self.select_source_constructor(scope, &arguments, &candidates, false) {
                 SourceConstructorSelection::Selected {
                     candidate_index,
                     resolved,
@@ -802,7 +924,7 @@ impl Checker<'_> {
                     });
                     return Ok(LibraryConstructorSelection::NoMatch(rejections));
                 }
-                SourceConstructorSelection::Ambiguous => {
+                SourceConstructorSelection::Ambiguous { .. } => {
                     return Ok(LibraryConstructorSelection::NoMatch(None));
                 }
             };
@@ -848,12 +970,6 @@ impl Checker<'_> {
                 },
             )));
         }
-        let mut slots = vec![None; member.params.len()];
-        for (&argument, &slot) in args.iter().zip(&selected.argument_slots) {
-            if let Some(target) = slots.get_mut(slot) {
-                target.get_or_insert(argument);
-            }
-        }
         let target = if (!selected.omitted.is_empty()
             || (member.descriptor.is_empty() && member.default_realization.is_some()))
             && member.default_realization.is_some()
@@ -873,6 +989,8 @@ impl Checker<'_> {
                 },
                 annotation,
                 context_args: selected.context_args.clone(),
+                argument_slots: selected.argument_slots.clone(),
+                omitted: selected.omitted.clone(),
                 args: args.to_vec(),
             }
         } else if selected.argument_slots == (0..args.len()).collect::<Vec<_>>()
@@ -900,9 +1018,15 @@ impl Checker<'_> {
                 member: member.clone(),
                 annotation,
                 context_args: selected.context_args.clone(),
-                slots,
+                argument_slots: selected.argument_slots.clone(),
+                omitted: selected.omitted.clone(),
             }
         };
+        self.recheck_selected_constructor_callable_references(
+            scope,
+            args,
+            &selected.argument_types,
+        );
         if !self.expect_selected_constructor_args(scope, call, args, arg_names, &target) {
             return Ok(LibraryConstructorSelection::NoMatch(None));
         }

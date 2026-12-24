@@ -11,7 +11,7 @@ fn lower(source: &str, stem: &str) -> crate::ir::IrFile {
 mod stdlib {
     pub(super) fn lower(source: &str, stem: &str) -> crate::ir::IrFile {
         let platform: Box<dyn crate::libraries::SemanticPlatform> = Box::new(
-            crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+            crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
                 crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                     "// WITH_STDLIB",
                 )),
@@ -157,8 +157,8 @@ fn an_inlined_reified_check_specializes_only_the_call_site_lambda() {
 fn assert_copy_contract(ir: &crate::ir::IrFile, source: u32, copy: u32) {
     assert_eq!(ir.lambda_origins.get(&source), ir.lambda_origins.get(&copy));
     assert_eq!(
-        ir.fn_source_names.get(&source),
-        ir.fn_source_names.get(&copy)
+        ir.facts(source).source_name.as_ref(),
+        ir.facts(copy).source_name.as_ref()
     );
     assert_eq!(
         ir.method_visibility(source),
@@ -627,7 +627,7 @@ fn a_reified_sibling_does_not_reify_an_ordinary_parameter() {
         "the reified check becomes Token: {call_operands:?}"
     );
     assert!(
-        call_operands.iter().any(|ty| ty.is_ty_param()),
+        call_operands.iter().any(|ty| ty.non_null().is_ty_param()),
         "the ordinary cast stays a type parameter: {call_operands:?}"
     );
     assert!(
@@ -915,7 +915,7 @@ fn a_lambda_returned_from_an_escaping_reified_lambda_is_a_template() {
             } => *classifier,
             other => panic!("{other:?}"),
         };
-        assert!(ir.is_reified_template_operation(scope, literal, parameter));
+        assert!(ir.is_reified_template_operation(scope, parameter));
     }
     assert!(
         parameter_class_literals(&ir, &call).is_empty(),

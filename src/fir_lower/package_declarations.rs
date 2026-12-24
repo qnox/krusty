@@ -182,9 +182,22 @@ pub(super) fn publish(
                         .unwrap_or_default(),
                     source_order,
                     signature_span: package_function_signature_span(
-                        index.package_function_signature_span(declaration),
+                        index.callable_signature_span(declaration),
                         declaration,
                     )?,
+                    external: header.flags.has(DeclarationFlags::EXTERNAL).then(|| {
+                        crate::ir::IrExternalDeclaration {
+                            annotations: super::module_declarations::header_annotations(
+                                index,
+                                declaration,
+                            ),
+                            file_annotations: index
+                                .file_applied_annotations(source)
+                                .iter()
+                                .map(|annotation| annotation.annotation)
+                                .collect(),
+                        }
+                    }),
                 });
             }
             DeclarationKind::Property => {
@@ -264,10 +277,15 @@ pub(super) fn publish(
                                 .flags
                                 .has(DeclarationFlags::GETTER_READS_BACKING_FIELD)),
                     modifiers: {
-                        let mut modifiers =
-                            super::properties::member_property_modifiers(header.flags, false);
+                        let mut modifiers = super::properties::member_property_modifiers(
+                            header.flags,
+                            header.visibility,
+                            false,
+                        );
                         // An extension property's getter is always declared.
                         modifiers.declared_getter |= value_receiver.is_some();
+                        modifiers.getter_inline = property.getter_inline;
+                        modifiers.setter_inline = property.setter_inline;
                         modifiers
                     },
                     setter_visibility: super::properties::setter_visibility(

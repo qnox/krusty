@@ -5,9 +5,7 @@ use crate::token::TokenKind;
 impl crate::parser::Parser<'_> {
     /// `return`, `return expr`, `return@label`, `return@label expr`.
     ///
-    /// The `@` token's span is captured as it is consumed and recorded against the finished
-    /// statement: the label reaches the AST as a bare name, so this is the only point at which the
-    /// reference compiler's diagnostic position is still knowable.
+    /// Capture the label span before reducing it to a name in the return statement.
     pub(super) fn parse_return_statement(&mut self, start: crate::diag::Span) -> StmtId {
         self.bump();
         let (label, label_span) = self.parse_return_label();
@@ -24,7 +22,7 @@ impl crate::parser::Parser<'_> {
         statement
     }
 
-    /// The `@label` of a `return@label`, with the `@` token's own span.
+    /// The name and complete source span of the `@label` of a `return@label`.
     ///
     /// `return@` with no name following is accepted here and left unlabelled; the missing name is a
     /// parse-level concern reported elsewhere, and inventing a label would hide it.
@@ -38,8 +36,9 @@ impl crate::parser::Parser<'_> {
             return (None, Some(span));
         }
         let label = self.text().to_string();
+        let label_span = Span::new(span.lo, self.tok().span.hi);
         self.bump();
-        (Some(label), Some(span))
+        (Some(label), Some(label_span))
     }
 
     /// `return` in EXPRESSION position (`x ?: return@label null`).

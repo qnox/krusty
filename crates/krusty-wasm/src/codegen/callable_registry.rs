@@ -10,11 +10,11 @@ use krusty::fx_hash::{HashMap, HashSet};
 use krusty::backend::instance_links::InstanceEntry;
 use krusty::backend::module_links::ModuleLinks;
 use krusty::backend::{
-    CheckedBackendCallables, DependencyExportSignatures, DependencyFunctionSignature,
-    DependencyMemberReceiver, KlibDependencyCallable, SingletonExtensionUnreadReceiver,
-    SingletonMemberReceiver,
+    CheckedBackendCallables, DependencyClassifier, DependencyExportSignatures,
+    DependencyFunctionSignature, DependencyMemberReceiver, KlibDependencyCallable,
+    SingletonExtensionUnreadReceiver, SingletonMemberReceiver,
 };
-use krusty::fir::{CallableId, ExternalCallableId, ResolvedFunctionOverrideTarget};
+use krusty::fir::{CallableId, ExternalCallableId, PropertyId, ResolvedFunctionOverrideTarget};
 use krusty::ir::{Callee, ExprId, IrExpr, IrFile, IrSuperCallKind};
 
 use super::super::encode::Module;
@@ -37,10 +37,15 @@ pub(super) fn authenticated_singleton_member_call(
 pub(super) struct CallableRegistry {
     source_module: Option<String>,
     module: HashMap<CallableId, u32>,
+    /// The body of each interface property accessor of the module, by property and whether it is
+    /// the setter.
+    module_accessors: HashMap<(PropertyId, bool), u32>,
     module_defaults: HashMap<CallableId, u32>,
     dependencies: HashMap<KlibDependencyCallable, u32>,
     /// The default entry of each published declaration that declares a default.
     dependency_defaults: HashMap<KlibDependencyCallable, u32>,
+    /// The published declarations with no body, whose default entry is all a module defines.
+    dependency_entry_only: HashSet<KlibDependencyCallable>,
     /// The dispatching entry of each published overridable member.
     dependency_dispatches: HashMap<KlibDependencyCallable, u32>,
     signatures: HashMap<KlibDependencyCallable, DependencyFunctionSignature>,
@@ -55,6 +60,9 @@ pub(super) struct CallableRegistry {
 
 pub(super) struct FileCallTargets {
     module: HashMap<CallableId, u32>,
+    /// The interface property accessor bodies of other files that a lambda converted to a
+    /// functional interface of this file answers.
+    module_accessors: HashMap<(PropertyId, bool), u32>,
     module_defaults: HashMap<CallableId, u32>,
     external: HashMap<ExternalCallableId, u32>,
     external_defaults: HashMap<ExternalCallableId, u32>,
@@ -80,6 +88,7 @@ impl CallableRegistry {
         if self.source_module.as_deref() != Some(module_name) {
             self.source_module = Some(module_name.to_owned());
             self.module.clear();
+            self.module_accessors.clear();
             self.module_defaults.clear();
         }
     }
@@ -127,6 +136,9 @@ impl CallableRegistry {
                 "a type test against a class (`{}`) without its declaring file's entry",
                 classifier.render().replace('/', ".")
             )),
+            Some(InstanceEntry::DependencySupport(_)) => {
+                Err("a dependency support entry without its declaring unit's entry".to_owned())
+            }
             None => Ok(()),
         }
     }
@@ -149,6 +161,12 @@ impl CallableRegistry {
             };
             targets.push(callable);
         }
+        let mut accessor_identities = vec![None; ir.functions.len()];
+        for (function, property, setter) in
+            krusty::backend::class_tables::planned_itable::interface_accessor_bodies(ir)
+        {
+            accessor_identities[function as usize] = Some((property, setter));
+        }
         let mut default_identities = vec![Vec::new(); ir.functions.len()];
         for (&declaration, &entry) in &ir.default_entries {
             let Some(targets) = default_identities.get_mut(entry as usize) else {
@@ -161,8 +179,9 @@ impl CallableRegistry {
         identities
             .into_iter()
             .zip(default_identities)
+            .zip(accessor_identities)
             .enumerate()
-            .map(|(function, (targets, default_targets))| {
+            .map(|(function, ((targets, default_targets), accessor))| {
                 if ir
                     .inline_only_fns
                     .contains(&(function as krusty::ir::FunId))
@@ -212,7 +231,8 @@ impl CallableRegistry {
                         default_targets
                             .iter()
                             .filter_map(|target| self.module_defaults.get(target).copied()),
-                    );
+                    )
+                    .chain(accessor.and_then(|key| self.module_accessors.get(&key).copied()));
                 let index = reserved.next().unwrap_or_else(|| wasm.declare());
                 if reserved.any(|other| other != index) {
                     return Err(
@@ -228,6 +248,9 @@ impl CallableRegistry {
                 }
                 for target in default_targets {
                     self.module_defaults.insert(target, index);
+                }
+                if let Some(key) = accessor {
+                    self.module_accessors.insert(key, index);
                 }
                 Ok(Some(index))
             })
@@ -248,6 +271,7 @@ impl CallableRegistry {
     ) -> Result<FileCallTargets, Unsupported> {
         let mut targets = FileCallTargets {
             module: HashMap::default(),
+            module_accessors: HashMap::default(),
             module_defaults: HashMap::default(),
             external: HashMap::default(),
             external_defaults: HashMap::default(),
@@ -334,10 +358,24 @@ impl CallableRegistry {
                     sam: Some(target), ..
                 } => {
                     for frame in &target.default_methods {
-                        if let Some(krusty::ir::IrSamMethod::Module(callable)) = frame.method {
-                            targets
-                                .module
-                                .insert(callable, self.module_index(callable, wasm));
+                        match frame.method {
+                            Some(krusty::ir::IrSamMethod::Module(callable)) => {
+                                targets
+                                    .module
+                                    .insert(callable, self.module_index(callable, wasm));
+                            }
+                            // A dependency interface's default runs through the body its module
+                            // published.
+                            Some(krusty::ir::IrSamMethod::External(declaration)) => {
+                                if let Some(&index) = callables
+                                    .sam_declaration(declaration)
+                                    .and_then(|fact| fact.dependency_callable.as_ref())
+                                    .and_then(|identity| self.dependencies.get(identity))
+                                {
+                                    targets.external.insert(declaration, index);
+                                }
+                            }
+                            _ => {}
                         }
                     }
                     continue;
@@ -365,6 +403,7 @@ impl CallableRegistry {
                             access.callable,
                             role,
                             || access.callee().map_err(str::to_owned),
+                            (ir, expression),
                             classifiers,
                             classes,
                             wasm,
@@ -467,19 +506,29 @@ impl CallableRegistry {
                         // during both dependency prewalking and body emission.
                         continue;
                     }
+                    if super::lower::function_values::is_function_value_invocation(
+                        ir, callables, expression,
+                    ) {
+                        // A function value's invocation is the protocol call emission makes.
+                        continue;
+                    }
                     if super::lower::any_members::call_member(ir, callables, expression).is_some() {
                         // `kotlin.Any`'s members, and the declarations overriding them, are
                         // realized through the receiver's own representation.
                         continue;
                     }
-                    if dispatch_receiver.is_some()
-                        && extension_receiver_parameter.is_none()
+                    let has_member_receiver = dispatch_receiver.is_some()
                         && defaults.is_empty()
-                    {
+                        && super::lower::library_members::has_library_member_receiver(
+                            callable,
+                            *extension_receiver_parameter,
+                        );
+                    if has_member_receiver {
                         if let Some(member) = super::lower::library_members::published_class::select(
                             callable,
                             super::lower::library_members::MemberRole::Function,
                             || Ok(callee.clone()),
+                            (ir, expression),
                             classifiers,
                             classes,
                             wasm,
@@ -495,9 +544,7 @@ impl CallableRegistry {
                         .dependency_callable
                         .as_ref()
                         .is_some_and(|identity| self.dependencies.contains_key(identity));
-                    if dispatch_receiver.is_some()
-                        && extension_receiver_parameter.is_none()
-                        && defaults.is_empty()
+                    if has_member_receiver
                         && super::lower::library_members::dispatches_through_library_member(
                             ir, callables, expression, callable, published,
                         )
@@ -581,7 +628,12 @@ impl CallableRegistry {
                             callable.name
                         )));
                     }
-                    let index = self.dependencies.get(identity).copied().ok_or_else(|| {
+                    // A bodyless member has no code to name: the call goes through its entry.
+                    let bodyless_entry = default_entry.filter(|_| {
+                        self.dependency_entry_only.contains(identity)
+                            && provider_identity == Some(identity)
+                    });
+                    let index = self.dependencies.get(identity).copied().or(bodyless_entry).ok_or_else(|| {
                         krusty::trace_compiler!(
                             "lower",
                             "wasm dependency target not emitted: expression={expression} target={target:?} identity={identity:?} dispatch={dispatch_receiver:?} checked_receiver={:?} receiver_node={:?} selected_source_receiver={:?} operation={:?} semantic_role={:?} call_edge_semantic_role={:?} declaration_owner={:?} kind={:?} declaration_receiver={:?} params={:?} ret={:?} call_params={params:?} overridden={:?}",
@@ -742,7 +794,92 @@ impl CallableRegistry {
                 }
             }
         }
+        self.publish_bodyless_default_entries(ir, exports, functions)
+    }
+
+    /// A bodyless member, such as an abstract interface function, exports no code of its own. When
+    /// it declares a default its entry is still published: a call leaving the argument out
+    /// evaluates the default there and dispatches on the receiver.
+    fn publish_bodyless_default_entries(
+        &mut self,
+        ir: &IrFile,
+        exports: &DependencyExportSignatures,
+        functions: &[Option<u32>],
+    ) -> Result<(), Unsupported> {
+        for (function, identity) in exports.entry_only_callables() {
+            let Some(&entry) = ir.default_entries.get(&function) else {
+                return Err("a bodyless member without its default-argument entry".to_string());
+            };
+            let entry = functions
+                .get(entry as usize)
+                .copied()
+                .flatten()
+                .ok_or_else(|| "a default-argument entry without its function".to_string())?;
+            let signature = DependencyFunctionSignature::from_ir(
+                ir,
+                function,
+                exports.member_receiver(function),
+            )
+            .map_err(str::to_owned)?;
+            self.dependency_defaults.insert(identity.clone(), entry);
+            self.dependency_entry_only.insert(identity.clone());
+            self.signatures.insert(identity.clone(), signature);
+            if let Some(receiver) = exports.member_receiver(function) {
+                self.member_receivers.insert(identity.clone(), receiver);
+            }
+        }
         Ok(())
+    }
+
+    /// Reserve the interface property accessor bodies of other files that a lambda of `ir`
+    /// converted to a functional interface answers, which its object's table holds. Only a lambda in
+    /// an emitted body is lowered to an object, so only those reserve an index.
+    pub(super) fn reserve_lambda_accessors(
+        &mut self,
+        ir: &IrFile,
+        numbers: &krusty::backend::class_tables::module_interfaces::ModuleInterfaces,
+        wasm: &mut Module,
+        targets: &mut FileCallTargets,
+    ) {
+        use krusty::backend::class_tables::lambda_object::{lambda_object, LambdaEntry};
+        for expression in krusty::ir::emitted_body_roots(ir)
+            .into_iter()
+            .flat_map(|root| krusty::ir::value_namespace_expressions(ir, root))
+        {
+            let IrExpr::Lambda {
+                sam: Some(target), ..
+            } = ir.expr(expression)
+            else {
+                continue;
+            };
+            // A target that has no object is reported where its lambda is lowered.
+            let Ok(object) = lambda_object(ir, numbers, target) else {
+                continue;
+            };
+            for (_, entry) in object.entries {
+                if let LambdaEntry::ModuleAccessor { property, setter } = entry {
+                    targets.module_accessors.insert(
+                        (property, setter),
+                        self.module_accessor_index(property, setter, wasm),
+                    );
+                }
+            }
+        }
+    }
+
+    /// The body of the interface property accessor `property` (its setter when `setter`) of this
+    /// source module, reserving its index when the file that declares it has not been lowered
+    /// yet.
+    pub(super) fn module_accessor_index(
+        &mut self,
+        property: PropertyId,
+        setter: bool,
+        wasm: &mut Module,
+    ) -> u32 {
+        *self
+            .module_accessors
+            .entry((property, setter))
+            .or_insert_with(|| wasm.declare())
     }
 
     /// The function `target` of this source module is, reserving its index when the file that
@@ -756,6 +893,11 @@ impl CallableRegistry {
         self.dependencies.get(identity).copied()
     }
 
+    /// The entry that returns the instance of an already emitted dependency object.
+    pub(super) fn dependency_object(&self, classifier: DependencyClassifier) -> Option<u32> {
+        self.instances.defined(&InstanceEntry::Object(classifier))
+    }
+
     fn module_default_index(&mut self, target: CallableId, wasm: &mut Module) -> u32 {
         *self
             .module_defaults
@@ -767,6 +909,10 @@ impl CallableRegistry {
 impl FileCallTargets {
     pub(super) fn module(&self, target: CallableId) -> Option<u32> {
         self.module.get(&target).copied()
+    }
+
+    pub(super) fn module_accessor(&self, property: PropertyId, setter: bool) -> Option<u32> {
+        self.module_accessors.get(&(property, setter)).copied()
     }
 
     /// The entry answering `instance`, an object, enum constant or enum member another file
@@ -949,6 +1095,7 @@ mod tests {
             compiler_intrinsic: None,
             semantic_role: None,
             overridden_declarations: Box::new([]),
+            overridden_interface_slots: Box::new([]),
             builtin_implementations: Box::new([]),
             member_realization: MemberRealization::Dispatch,
             params: vec![Ty::String, Ty::Int],
@@ -972,6 +1119,7 @@ mod tests {
             declaration_signature: None,
             dependency_callable: None,
             direct_c_function: None,
+            struct_member: None,
             klib_body_companion_receiver: Some(KlibBodyCompanionReceiver::new(type_name(
                 "kotlin/Float",
             ))),
@@ -982,9 +1130,13 @@ mod tests {
             klib_body_vararg_index: None,
             klib_body_parameter_defaults: None,
             declares_parameter_defaults: false,
+            default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
+            target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
+            contract: None,
         }
     }
 
@@ -1395,7 +1547,7 @@ mod tests {
         parameters.inherited_default_provider = Some(
             krusty::fir::ResolvedFunctionOverrideTarget::Module(provider),
         );
-        declaration.fn_params.insert(function, parameters);
+        declaration.facts_mut(function).params = Some(parameters);
 
         krusty::backend::default_arguments::realize(
             &mut declaration,
@@ -1425,7 +1577,7 @@ mod tests {
         assert!(matches!(
             declaration.expr(*forward),
             IrExpr::Call { callee, dispatch_receiver: None, .. }
-                if **callee == Callee::Local(function)
+                if matches!(&**callee, Callee::Local { function: target, .. } if *target == function)
         ));
     }
 
@@ -1454,6 +1606,7 @@ mod tests {
                 visibility: krusty::types::Visibility::Public,
                 flags: Default::default(),
                 parameters: vec![Ty::String].into_boxed_slice(),
+                vararg_parameter: None,
                 default_parameters: vec![0].into_boxed_slice(),
                 type_parameters: Box::default(),
                 owner_type_parameters: Box::default(),
@@ -1549,7 +1702,7 @@ mod tests {
             .insert(provider, function);
         let parameters =
             krusty::ir::FnParamInfo::source_defaults(vec!["value".to_owned()], vec![Some(default)]);
-        declaration.fn_params.insert(function, parameters);
+        declaration.facts_mut(function).params = Some(parameters);
 
         krusty::backend::default_arguments::realize(
             &mut declaration,

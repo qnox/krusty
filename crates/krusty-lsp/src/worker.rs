@@ -8,8 +8,8 @@
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
-use std::rc::Rc;
 use std::sync::mpsc::RecvTimeoutError;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use krusty::diag::{Diagnostic, DiagnosticKind, Severity, Span};
@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::compiler_analysis::{
     self, CompletionSymbols, DefinitionSymbols, HighlightSymbols, LibraryRef, SignatureHelpSymbols,
 };
+use crate::jvm_analysis::JavaStubMemo;
 use crate::worker_resident::{WorkerResidentPolicy, DEFAULT_WORKER_RSS_BYTES};
 use crate::{
     finalize_navigation, read_framed, write_framed, AnalysisBudgets, CompletionIndex,
@@ -34,9 +35,6 @@ use crate::{
 };
 
 mod deadline;
-mod java_stub_memo;
-
-use java_stub_memo::JavaStubMemo;
 
 pub const DEFAULT_ANALYSES_PER_WORKER: usize = 64;
 const MAX_WORKER_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
@@ -381,6 +379,8 @@ impl From<DocumentAnalysis> for AnalysisResponse {
                         DiagnosticKind::ValReassignment => 3,
                         DiagnosticKind::Actualization => 4,
                         DiagnosticKind::PluginRefusal => 5,
+                        DiagnosticKind::InternalInvariant => 6,
+                        DiagnosticKind::Lowering => 7,
                     },
                     message: diagnostic.msg,
                 })
@@ -427,10 +427,13 @@ impl AnalysisResponse {
                         3 => DiagnosticKind::ValReassignment,
                         4 => DiagnosticKind::Actualization,
                         5 => DiagnosticKind::PluginRefusal,
+                        6 => DiagnosticKind::InternalInvariant,
+                        7 => DiagnosticKind::Lowering,
                         _ => DiagnosticKind::Compiler,
                     },
                     msg: diagnostic.message,
                     file: 0,
+                    notes: Vec::new(),
                 })
                 .collect(),
             hover: self.hover,
@@ -1163,42 +1166,47 @@ fn retain_implementation_relations_for_response(
 /// classpath and an explicit empty one are different.
 struct PreparedClasspath {
     launch_paths: Vec<PathBuf>,
-    launch: Rc<Classpath>,
+    launch: Arc<Classpath>,
     recent_paths: Vec<PathBuf>,
-    recent: Rc<Classpath>,
+    recent: Arc<Classpath>,
 }
 
 impl PreparedClasspath {
     fn launch(paths: Vec<PathBuf>) -> Self {
-        let classpath = Rc::new(Classpath::new(paths.clone()));
+        let classpath = Arc::new(Classpath::new(paths.clone()));
         classpath.prepare_for_source_analysis();
         Self {
             recent_paths: paths.clone(),
-            recent: Rc::clone(&classpath),
+            recent: Arc::clone(&classpath),
             launch_paths: paths,
             launch: classpath,
         }
     }
 
-    fn launch_classpath(&self) -> Rc<Classpath> {
-        Rc::clone(&self.launch)
+    fn launch_classpath(&self) -> Arc<Classpath> {
+        Arc::clone(&self.launch)
     }
 
-    fn for_request(&mut self, requested: Option<&[PathBuf]>) -> Rc<Classpath> {
+    /// The paths [`Self::for_request`] builds its classpath from.
+    fn paths_for_request(&self, requested: Option<&[PathBuf]>) -> Vec<PathBuf> {
+        requested.map_or_else(|| self.launch_paths.clone(), <[PathBuf]>::to_vec)
+    }
+
+    fn for_request(&mut self, requested: Option<&[PathBuf]>) -> Arc<Classpath> {
         let Some(requested) = requested else {
-            return Rc::clone(&self.launch);
+            return Arc::clone(&self.launch);
         };
         if requested == self.launch_paths.as_slice() {
-            return Rc::clone(&self.launch);
+            return Arc::clone(&self.launch);
         }
         if requested == self.recent_paths.as_slice() {
-            return Rc::clone(&self.recent);
+            return Arc::clone(&self.recent);
         }
         let paths = requested.to_vec();
-        let classpath = Rc::new(Classpath::new(paths.clone()));
+        let classpath = Arc::new(Classpath::new(paths.clone()));
         classpath.prepare_for_source_analysis();
         self.recent_paths = paths;
-        self.recent = Rc::clone(&classpath);
+        self.recent = Arc::clone(&classpath);
         classpath
     }
 }
@@ -1309,8 +1317,14 @@ pub fn run_analysis_worker<R: BufRead, W: Write>(
             .collect::<Vec<_>>();
         let language = WireLanguage::settings(request.language.as_ref())?;
         let classpath = prepared.for_request(request.classpath.as_deref());
-        let stub_overlay_set = java_stubs.install(&classpath, &request.java_sources);
-        let platform = JvmLibraries::new(classpath.clone());
+        let analysis_classpath = java_stubs.classpath(
+            &classpath,
+            &prepared.paths_for_request(request.classpath.as_deref()),
+            &request.java_sources,
+            &inputs,
+            &language.features,
+        );
+        let platform = JvmLibraries::new(analysis_classpath);
         let source_set = compiler_analysis::analyze_source_inputs_prefix_with_features(
             &inputs,
             request.result_count,
@@ -1414,9 +1428,6 @@ pub fn run_analysis_worker<R: BufRead, W: Write>(
             crate::analysis::MAX_SOURCE_SET_NAVIGATION_ENTRIES,
             MAX_WORKER_MESSAGE_BYTES,
         )?;
-        if stub_overlay_set {
-            classpath.clear_stub_overlay();
-        }
         let response = encode_response(&analyses)?;
         // A clean EOF makes the supervisor retry the request in a fresh worker.
         if !classpath.snapshot_is_current() {
@@ -1459,7 +1470,7 @@ fn render_dump_request(
     prepared: &mut PreparedClasspath,
     java_stubs: &mut JavaStubMemo,
     request: OwnedDumpRequest,
-) -> (Option<UnpublishedDump>, Option<Rc<Classpath>>) {
+) -> (Option<UnpublishedDump>, Option<Arc<Classpath>>) {
     let sources = request.analysis.sources;
     if request.target >= sources.len() {
         return (None, None);
@@ -1509,8 +1520,14 @@ fn render_dump_request(
         .unwrap_or(sources.len())
         .max(result_count)
         .min(sources.len());
-    let stub_overlay_set = java_stubs.install(&classpath, &request.analysis.java_sources);
-    let platform = JvmLibraries::new(classpath.clone());
+    let analysis_classpath = java_stubs.classpath(
+        &classpath,
+        &prepared.paths_for_request(request.analysis.classpath.as_deref()),
+        &request.analysis.java_sources,
+        &inputs,
+        &language.features,
+    );
+    let platform = JvmLibraries::new(analysis_classpath);
     let analysis = compiler_analysis::analyze_source_inputs_prefix_with_features(
         &inputs,
         result_count,
@@ -1524,9 +1541,6 @@ fn render_dump_request(
         request.target,
         &request.label,
     );
-    if stub_overlay_set {
-        classpath.clear_stub_overlay();
-    }
     let dump = text.map(|text| UnpublishedDump {
         text,
         cache_key: request.cache_key,
@@ -1593,6 +1607,7 @@ mod tests {
             msg: msg.to_string(),
             identity: None,
             file: 0,
+            notes: Vec::new(),
         };
         let analysis = DocumentAnalysis::with_diagnostics(vec![
             diagnostic(krusty::diag::names::DEPRECATION, "deprecated"),
@@ -2710,19 +2725,19 @@ mod tests {
         let launch = prepared.launch_classpath();
 
         let same_as_launch = prepared.for_request(Some(&[]));
-        assert!(Rc::ptr_eq(&launch, &same_as_launch));
+        assert!(Arc::ptr_eq(&launch, &same_as_launch));
         let built = prepared.for_request(Some(&module_paths));
-        assert!(!Rc::ptr_eq(&launch, &built));
+        assert!(!Arc::ptr_eq(&launch, &built));
         let reused = prepared.for_request(Some(&module_paths));
-        assert!(Rc::ptr_eq(&built, &reused));
+        assert!(Arc::ptr_eq(&built, &reused));
         let omitted = prepared.for_request(None);
         assert!(
-            Rc::ptr_eq(&launch, &omitted),
+            Arc::ptr_eq(&launch, &omitted),
             "an omitted classpath is the launch classpath"
         );
         let module_again = prepared.for_request(Some(&module_paths));
         assert!(
-            Rc::ptr_eq(&built, &module_again),
+            Arc::ptr_eq(&built, &module_again),
             "visiting the launch classpath must keep the module index"
         );
         std::fs::remove_dir_all(module).unwrap();

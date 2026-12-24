@@ -40,7 +40,11 @@ impl Parser<'_> {
         parse: impl FnOnce(&mut Self) -> T,
     ) -> T {
         let outer = std::mem::replace(&mut self.newlines_insignificant, insignificant);
+        // A bracketed or braced region ends a surrounding `no_trailing_lambda` guard: the guard
+        // protects only the outer postfix chain of a delegate expression (`by (make { … }) { body }`).
+        let outer_guard = std::mem::replace(&mut self.no_trailing_lambda, false);
         let result = parse(self);
+        self.no_trailing_lambda = outer_guard;
         self.newlines_insignificant = outer;
         result
     }

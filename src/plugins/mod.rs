@@ -32,12 +32,25 @@ use crate::fx_hash::HashMap;
 use crate::ir::{ClassId, IrFile};
 use crate::types::{Ty, TyKind, TypeName};
 
-/// A closed expression operation selected by a frontend plugin after ordinary name and overload
-/// resolution. Core lowering copies this payload into an [`crate::ir::IrExpr::PluginPlaceholder`];
-/// only the named plugin interprets the operation and data. This keeps plugin API recognition and
-/// target realization out of the lowerer.
+/// A closed expression plan selected by a frontend plugin after ordinary name and overload
+/// resolution. Core lowering either copies a plugin-owned operation payload into an
+/// [`crate::ir::IrExpr::PluginPlaceholder`] (`Operation`), or directly materializes a
+/// frontend-composed operand (`Synthesized`). This keeps plugin API recognition and target
+/// realization out of the lowerer.
 #[derive(Clone, Debug)]
-pub struct PluginExpressionPlan {
+pub enum PluginExpressionPlan {
+    /// Lower the source expression into a plugin-owned placeholder operation over source and
+    /// synthesized operands.
+    Operation(PluginOperationPlan),
+    /// Replace the source expression directly with a frontend-composed synthesized operand
+    /// (such as a singleton accessor call or nested plugin operation), keeping the source
+    /// expression's origin and checked type.
+    Synthesized(PluginSynthesizedOperand),
+}
+
+/// Payload for a plugin-owned expression operation over source and synthesized operands.
+#[derive(Clone, Debug)]
+pub struct PluginOperationPlan {
     pub plugin: &'static str,
     pub operation: &'static str,
     pub data: Vec<TypeName>,
@@ -128,6 +141,9 @@ pub struct FrontendSelectedCall {
     /// source receiver. Its stable scope coordinate remains keyed by `expression` in `TypeInfo`.
     pub implicit_receiver: Option<Ty>,
     pub owner: TypeName,
+    /// Declaring package of a top-level or package-level extension callable, target-neutrally
+    /// without JVM file-facade class names; `None` for member and companion callables.
+    pub top_level_package: Option<TypeName>,
     pub name: String,
     pub params: Vec<Ty>,
     pub ret: Ty,
@@ -250,6 +266,8 @@ pub struct FrontendDeclaredFunction {
 pub struct FrontendClassCheckContext<'a> {
     pub kind: crate::libraries::TypeKind,
     pub annotations: &'a [TypeName],
+    /// The span of the class's name.
+    pub name_span: crate::diag::Span,
     /// Explicit class-literal arguments grouped by the ordinal of the annotation occurrence, as in
     /// [`FrontendClassifierHeader::annotation_class_arguments`].
     pub annotation_class_arguments: &'a [(u32, TypeName)],
@@ -381,6 +399,9 @@ pub struct PluginContext {
     /// `@SerialInfo` meta-annotation.
     serial_info_annotations: crate::fx_hash::HashSet<TypeName>,
     target_type_descriptor: fn(Ty) -> Option<String>,
+    /// The target names the getters a plugin calls by the property they are bound to, so no JVM
+    /// descriptor is spelled for them.
+    property_bound_getters: bool,
     /// Types this compilation does NOT declare, mapped to the serializer that already exists for
     /// them: the one a class names for itself with `@Serializable(with = …)`, or the one another
     /// file's or a dependency's compilation generated for its kind. A plugin can only DERIVE a
@@ -410,6 +431,7 @@ impl Default for PluginContext {
             class_annotations: HashMap::default(),
             serial_info_annotations: crate::fx_hash::HashSet::default(),
             target_type_descriptor: no_target_type_descriptor,
+            property_bound_getters: false,
             external_serializers: crate::fx_hash::HashMap::default(),
             runtime_serializers: crate::fx_hash::HashSet::default(),
             external_serializer_objects: crate::fx_hash::HashMap::default(),
@@ -425,6 +447,7 @@ impl Clone for PluginContext {
             class_annotations: self.class_annotations.clone(),
             serial_info_annotations: self.serial_info_annotations.clone(),
             target_type_descriptor: self.target_type_descriptor,
+            property_bound_getters: self.property_bound_getters,
             external_serializers: self.external_serializers.clone(),
             runtime_serializers: self.runtime_serializers.clone(),
             external_serializer_objects: self.external_serializer_objects.clone(),
@@ -450,6 +473,15 @@ impl PluginContext {
     pub fn with_target_type_descriptor(mut self, f: fn(Ty) -> Option<String>) -> Self {
         self.target_type_descriptor = f;
         self
+    }
+
+    pub fn with_property_bound_getters(mut self) -> Self {
+        self.property_bound_getters = true;
+        self
+    }
+
+    pub fn property_bound_getters(&self) -> bool {
+        self.property_bound_getters
     }
 
     pub fn target_type_descriptor(&self, ty: Ty) -> Option<String> {
@@ -746,7 +778,7 @@ fn annotation_value_mentions_class(value: &crate::ir::AnnoValue, canonical_type:
         crate::ir::AnnoValue::Array(values) => values
             .iter()
             .any(|value| annotation_value_mentions_class(value, canonical_type)),
-        crate::ir::AnnoValue::Const(_) | crate::ir::AnnoValue::Enum(_, _) => false,
+        crate::ir::AnnoValue::Const(_) | crate::ir::AnnoValue::Enum { .. } => false,
     }
 }
 
@@ -756,7 +788,7 @@ fn no_target_type_descriptor(_ty: Ty) -> Option<String> {
 
 /// A native IR plugin with explicit hooks for supertype generation, declaration generation, and IR
 /// body transformation.
-pub trait IrPlugin {
+pub trait IrPlugin: Send + Sync {
     fn name(&self) -> &str;
 
     /// Contribute declarations that source code may reference. These declarations are published
@@ -858,6 +890,25 @@ pub trait IrPlugin {
         false
     }
 
+    /// Whether this plugin replaces the calls of the dependency declarations `owner` declares.
+    /// kotlinc runs such a plugin before its inliner, so common lowering keeps these calls for the
+    /// plugin instead of expanding an inline declaration from its serialized body.
+    fn replaces_dependency_calls_of(&self, _owner: crate::types::SemanticCallableOwner) -> bool {
+        false
+    }
+
+    /// Whether this plugin lowers the calls of the inline dependency functions `owner` declares
+    /// before they are serialized. A compilation that writes a library keeps other inline calls
+    /// for the program that links it, but these it expands from their serialized bodies, so the
+    /// plugin lowers what they do with its declarations, as kotlinc's plugin lowers them before
+    /// serialization.
+    fn expands_dependency_inline_calls_of(
+        &self,
+        _owner: crate::types::SemanticCallableOwner,
+    ) -> bool {
+        false
+    }
+
     /// Add interfaces or superclasses to existing classes.
     fn generate_supertypes(&self, _ir: &mut IrFile, _ctx: &PluginContext) {}
 
@@ -943,6 +994,9 @@ impl PluginSourceView<'_> {
 
 /// The checked facts behind a file's common IR that only the frontend/backend handoff holds.
 pub trait CheckedSourceFacts {
+    /// Each named source value or context parameter, with its checked declaration type.
+    fn value_parameters(&self) -> &[(crate::diag::Span, Ty)];
+
     /// The span in this file that `expression` was lowered from, when it has one.
     fn expression_span(
         &self,
@@ -972,17 +1026,28 @@ pub trait CheckedSourceFacts {
         &self,
         property: crate::ir::ExternalPropertyId,
     ) -> Option<DependencyDeclaration<'_>>;
-    /// The getter of the dependency property a read selected by `property`, the declaration a
-    /// read calls and whose annotations say what role it has.
+    /// The getter a dependency property read calls, as the call of it the backend makes: the
+    /// declaration whose annotations say what role the read has, and the callee that names it with
+    /// the checked receiver slot and substitutions. `None` when `operation` is no such read.
     fn dependency_property_getter(
         &self,
-        property: crate::ir::ExternalPropertyId,
-    ) -> Option<crate::ir::ExternalCallableId>;
+        operation: &crate::ir::IrCheckedOperation,
+    ) -> Option<DependencyGetter>;
     /// The declaration shape of the dependency function a call selected by `callable`.
     fn dependency_shape(
         &self,
         callable: crate::ir::ExternalCallableId,
     ) -> Option<DependencyCallableShape>;
+}
+
+/// The getter a dependency property read calls.
+pub struct DependencyGetter {
+    /// The getter's declaration.
+    pub getter: crate::ir::ExternalCallableId,
+    /// The callee that calls it, or why the read is no ordinary call of it.
+    pub callee: Result<crate::ir::Callee, &'static str>,
+    /// The receiver the read evaluates, which the call takes in the slot the callee names.
+    pub receiver: Option<crate::ir::ExprId>,
 }
 
 /// A dependency declaration a checked call or property access selected: the package or classifier
@@ -1015,12 +1080,17 @@ pub struct DependencyCallableShape {
     pub context_parameters: bool,
     /// A source parameter declares a default value.
     pub defaults: bool,
+    /// Per value parameter, whether it declares a default value. An inline function's body
+    /// stores that default into the parameter, so a lambda passed for it is not spliced.
+    pub default_parameters: crate::libraries::ParamFlags,
     /// The parameters the declaration's compiled entry takes after its source parameters, which
     /// a plugin's transformation appended (Compose's composer, `$changed` and `$default`). Empty
     /// when it takes none, or when its entry does not begin with the source parameters.
     pub synthetic_parameters: Box<[Ty]>,
     /// Per logical parameter, whether its declared type is a `@Composable` function type.
     pub composable_parameters: crate::libraries::ParamFlags,
+    /// The applier scheme the compiled declaration records, when it records one.
+    pub target_scheme: Option<Box<str>>,
     /// Per value parameter, context parameters included and the extension receiver excluded, the
     /// `noinline`/`crossinline` modifier the declaration wrote. An inline function's call splices
     /// the lambda of a parameter that is not `noinline`.
@@ -1095,6 +1165,28 @@ pub fn complete_enabled(
     classifiers: &dyn crate::types::ClassifierFactSource,
 ) {
     let ctx = PluginContext::from_ir(ir).with_target_type_descriptor(target_type_descriptor);
+    complete_in(ir, plugins, module_name, ctx, classifiers);
+}
+
+/// [`complete_enabled`] for a KLIB target, which spells no JVM descriptor: a getter a plugin calls
+/// is named by the property it is bound to.
+pub fn complete_enabled_for_klib(
+    ir: &mut IrFile,
+    plugins: &registry::NativePlugins,
+    module_name: &str,
+    classifiers: &dyn crate::types::ClassifierFactSource,
+) {
+    let ctx = PluginContext::from_ir(ir).with_property_bound_getters();
+    complete_in(ir, plugins, module_name, ctx, classifiers);
+}
+
+fn complete_in(
+    ir: &mut IrFile,
+    plugins: &registry::NativePlugins,
+    module_name: &str,
+    ctx: PluginContext,
+    classifiers: &dyn crate::types::ClassifierFactSource,
+) {
     if !triggered(ir, plugins, &ctx) {
         return;
     }
@@ -1554,6 +1646,25 @@ impl PluginHost {
         self.plugins
             .iter()
             .any(|plugin| plugin.passes_transformed_entry_defaults(entry))
+    }
+
+    /// Whether a registered plugin [replaces the calls of `owner`'s dependency
+    /// declarations](IrPlugin::replaces_dependency_calls_of).
+    pub fn replaces_dependency_calls_of(&self, owner: crate::types::SemanticCallableOwner) -> bool {
+        self.plugins
+            .iter()
+            .any(|plugin| plugin.replaces_dependency_calls_of(owner))
+    }
+
+    /// Whether a registered plugin [lowers the inline calls of `owner`'s dependency
+    /// functions](IrPlugin::expands_dependency_inline_calls_of).
+    pub fn expands_dependency_inline_calls_of(
+        &self,
+        owner: crate::types::SemanticCallableOwner,
+    ) -> bool {
+        self.plugins
+            .iter()
+            .any(|plugin| plugin.expands_dependency_inline_calls_of(owner))
     }
 
     /// Every registered plugin's [`IrPlugin::sam_with_receiver_annotations`].

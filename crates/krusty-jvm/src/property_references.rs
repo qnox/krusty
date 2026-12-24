@@ -10,7 +10,7 @@ pub(crate) use inline_getters::SplicedGetters;
 pub(crate) use delegated_arrays::DelegatedPropertyArrays;
 
 pub(crate) use realization::{
-    PropertyAccessorRole, PropertyFieldAccess, PropertyReferenceRealization,
+    ObjectStaticAccessors, PropertyAccessorRole, PropertyFieldAccess, PropertyReferenceRealization,
     PropertyReferenceRealizations, ProtectedReferenceBridgeMethod,
 };
 
@@ -100,6 +100,9 @@ pub(super) enum PropertyReferenceRealizationTarget {
     Module(PropertyId),
     External(krusty::fir::ExternalCallableId),
     ExternalProperty(krusty::fir::ExternalPropertyId),
+    /// kotlinc's JVM lowering fails on this reference
+    /// ([`super::function_references::kotlinc_cannot_lower_bound_values`]).
+    KotlincLoweringFails,
     Invalid,
 }
 
@@ -157,6 +160,13 @@ pub(super) fn realize(
             return Err(PropertyReferenceRealizationTarget::Invalid);
         }
         let receiver = dispatch_receiver.or(extension_receiver);
+        if super::function_references::kotlinc_cannot_lower_bound_values(
+            ir,
+            context_arguments.len(),
+            receiver.is_some(),
+        ) {
+            return Err(PropertyReferenceRealizationTarget::KotlincLoweringFails);
+        }
         let reference_owner = u32::try_from(raw)
             .ok()
             .and_then(|expression| ir.expression_owners.get(&expression))
@@ -166,7 +176,8 @@ pub(super) fn realize(
                 FirPropertyReferenceTarget::Module(target) => Some(*target),
                 FirPropertyReferenceTarget::SpecializedModule { .. }
                 | FirPropertyReferenceTarget::Classifier { .. }
-                | FirPropertyReferenceTarget::External { .. } => {
+                | FirPropertyReferenceTarget::External { .. }
+                | FirPropertyReferenceTarget::Emitted { .. } => {
                     return Err(PropertyReferenceRealizationTarget::Invalid);
                 }
             }
@@ -211,6 +222,13 @@ pub(super) fn realize(
                     ModulePropertySite {
                         caller: reference_owner,
                         dispatch: None,
+                        object_static: object_static_accessors(ir, target),
+                        boxed_getter_return:
+                            crate::override_results::boxed_property_override_result(
+                                ir, callables, target,
+                            )
+                            .map_err(|_| PropertyReferenceRealizationTarget::Module(target))?
+                            .map(Ty::nullable),
                     },
                 )?
             }
@@ -254,6 +272,13 @@ pub(super) fn realize(
                                 .and_then(|property| property.owner),
                         )
                         .map_err(|()| PropertyReferenceRealizationTarget::Module(property))?,
+                        object_static: object_static_accessors(ir, property),
+                        boxed_getter_return:
+                            crate::override_results::boxed_property_override_result(
+                                ir, callables, property,
+                            )
+                            .map_err(|_| failure)?
+                            .map(Ty::nullable),
                     },
                 )?;
                 realization.module_suffix_getter &= !written_getter;
@@ -265,12 +290,17 @@ pub(super) fn realize(
                 property,
                 property_type,
             } => classifier_property(owner, property, property_type.get()),
+            // Only a KLIB body lowering records an emitted property, and no JVM unit lowers one.
+            FirPropertyReferenceTarget::Emitted { .. } => {
+                return Err(PropertyReferenceRealizationTarget::Invalid);
+            }
             FirPropertyReferenceTarget::External {
                 reflection_owner,
                 getter,
                 setter,
                 extension_receiver,
                 property_type,
+                setter_substitutions: _,
             } => external_property(
                 callables,
                 reflection_owner.map(krusty::fir::ResolvedTy::get),
@@ -338,7 +368,7 @@ pub(super) fn realize(
                 &declaration,
                 property,
                 mutable,
-                receiver,
+                DelegateSite::InPlace { bound: receiver },
             )?;
             // A getter this file declares publishes its final name once naming has run; another
             // declaration's default getter is already named as the lowering selected it.
@@ -366,8 +396,15 @@ pub(super) fn realize(
             let getter = declared_accessors(ir, target)
                 .getter
                 .ok_or(PropertyReferenceRealizationTarget::Module(target))?;
-            let (owner, element, signature) =
-                synthesize_delegated(ir, facades, target, &declaration, property, mutable, None)?;
+            let (owner, element, signature) = synthesize_delegated(
+                ir,
+                facades,
+                target,
+                &declaration,
+                property,
+                mutable,
+                DelegateSite::Array,
+            )?;
             realizations.record_delegated_getter_signature(signature, getter);
             delegated_operands.push(delegated_arrays::DelegatedOperand {
                 operand: raw as u32,
@@ -382,6 +419,14 @@ pub(super) fn realize(
         // node, and a lambda keeps a template beside its implementation): one class, which each
         // copy instantiates with its own receiver. A copy has no carrier of its own to take a
         // spliced getter's body.
+        let operands = BoundOperands {
+            receiver,
+            contexts: &context_arguments,
+            static_getter_owner: realization
+                .object_static
+                .getter
+                .filter(|_| dispatch_receiver.is_some()),
+        };
         let named = u32::try_from(raw)
             .ok()
             .and_then(|raw| crate::local_class_names::callable_reference_name(ir, raw));
@@ -391,15 +436,7 @@ pub(super) fn realize(
                 .map(|&class| (name, class))
         }) {
             let _ = spliced_getters.take(raw as u32);
-            let carrier = carrier_expression(
-                ir,
-                name,
-                class,
-                BoundOperands {
-                    receiver,
-                    contexts: &context_arguments,
-                },
-            );
+            let carrier = carrier_expression(ir, name, class, operands);
             ir.exprs[raw] = carrier;
             continue;
         }
@@ -410,10 +447,7 @@ pub(super) fn realize(
             raw,
             property,
             realization,
-            BoundOperands {
-                receiver,
-                contexts: &context_arguments,
-            },
+            operands,
             &mut realizations,
         );
         if let Some(adapter) = spliced_getters.take(raw as u32) {
@@ -443,6 +477,20 @@ fn is_script_class(ir: &IrFile, owner: TypeName) -> bool {
         .any(|class| class.is_script && class.fq_name == owner)
 }
 
+/// A Kotlin 2.5 script property reference captures the script as its own typed outer field.
+pub(crate) fn script_receiver_capture(ir: &IrFile, property: &PropRef) -> Option<TypeName> {
+    if !property.bound
+        || !ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::ScriptPropertyReferenceUsesTypedReceiver)
+    {
+        return None;
+    }
+    property
+        .owner_internal
+        .filter(|&owner| is_script_class(ir, owner))
+}
+
 /// Choose each class's `$$delegatedProperties` for the delegated operands [`realize`] found, once
 /// dependency calls and companion storage are realized: an operand an inline operator never reads
 /// is `null` instead and takes no slot. Waiting for companion storage makes the owner's complete
@@ -462,6 +510,15 @@ pub(crate) fn place_delegated_arrays(
 /// runtime provides concrete `PropertyReferenceNImpl` classes for precisely this declaration-only
 /// shape. The selected property, receiver arity, name, and signature all come from checked common
 /// IR; this function chooses only their JVM representation.
+/// Where a synthesized delegate reference is used.
+#[derive(Clone, Copy)]
+enum DelegateSite {
+    /// An element of the declaring class's delegated-properties array.
+    Array,
+    /// Realized in place over its bound receiver, if any.
+    InPlace { bound: Option<krusty::ir::ExprId> },
+}
+
 fn synthesize_delegated(
     ir: &mut IrFile,
     facades: &[crate::file_facades::FacadeClass],
@@ -469,7 +526,7 @@ fn synthesize_delegated(
     declaration: &IrModuleProperty,
     property: PropRef,
     mutable: bool,
-    bound: Option<krusty::ir::ExprId>,
+    site: DelegateSite,
 ) -> Result<(TypeName, IrExpr, krusty::ir::ExprId), PropertyReferenceRealizationTarget> {
     let failure = PropertyReferenceRealizationTarget::Module(target);
     if !declaration.context_parameters.is_empty() {
@@ -486,6 +543,10 @@ fn synthesize_delegated(
     } else {
         usize::from(declaration.owner.is_some())
             + usize::from(declaration.extension_receiver.is_some())
+    };
+    let (bound, reflected_in_place) = match site {
+        DelegateSite::Array => (None, false),
+        DelegateSite::InPlace { bound } => (bound, true),
     };
     // A bound receiver is the reference's own: the class takes one receiver fewer.
     let receiver_arity = if bound.is_some() {
@@ -507,8 +568,17 @@ fn synthesize_delegated(
         Some(owner) => owner,
         None => super::module_calls::facade_for(declaration.source, facades).ok_or(failure)?,
     };
+    // A reference reflecting in place names the class it was written on, as kotlinc's fake
+    // override of an inherited member does; the array a delegate's metadata lives in is the
+    // declaring class's.
+    let named = match (reflected_in_place, declaration.placement) {
+        (true, krusty::ir::IrStaticPlacement::Package) if declaration.owner.is_some() => {
+            property.owner_internal.unwrap_or(container)
+        }
+        _ => container,
+    };
     let owner = ir.add_expr(IrExpr::ClassConst {
-        internal: Some(container),
+        internal: Some(named),
     });
     let name = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::String(
         declaration.name.clone().into(),
@@ -659,6 +729,7 @@ fn classifier_property(
             getter_bridge_owner: None,
             setter_bridge_owner: None,
             reflection_getter: None,
+            object_static: Default::default(),
             protected_bridge: None,
             protected_getter_bridge: None,
             protected_setter_bridge: None,
@@ -856,6 +927,7 @@ fn external_property(
             getter_bridge_owner: None,
             setter_bridge_owner: None,
             reflection_getter: None,
+            object_static: Default::default(),
             protected_bridge: None,
             protected_getter_bridge: None,
             protected_setter_bridge: None,
@@ -922,12 +994,27 @@ fn callable_descriptor(callable: &krusty::backend::BackendCallableFact) -> Strin
 }
 
 /// Where a source property reference sits, beyond the declaration it selected.
+fn object_static_accessors(ir: &IrFile, target: PropertyId) -> ObjectStaticAccessors {
+    let side = |side| {
+        super::ir_emit::jvm_static_members::module_singleton_static_accessor(ir, target, side)
+    };
+    ObjectStaticAccessors {
+        getter: side(super::ir_emit::PropertyAccessorSide::Getter),
+        setter: side(super::ir_emit::PropertyAccessorSide::Setter),
+    }
+}
+
 struct ModulePropertySite {
     /// Lexical class containing the reference. A protected member uses it as the bridge owner.
     caller: Option<TypeName>,
     /// Instance member written on a classifier (`A::parent` while `parent` is declared on a
     /// supertype). `None` for a delegated metadata reference, which names the declaration.
     dispatch: Option<ReferencedMemberDispatch>,
+    /// The named object whose static accessors the reference calls, per side.
+    object_static: ObjectStaticAccessors,
+    /// Wrapper return type when the target property's scalar getter overrides a reference-returning
+    /// slot, computed once before realization builds descriptors.
+    boxed_getter_return: Option<Ty>,
 }
 
 /// The classifier an instance property reference was written on, and whether calls through it
@@ -1104,26 +1191,6 @@ fn module_property(
         parameters.extend(value);
         parameters
     };
-    let getter_descriptor = if access_bridge {
-        Some(krusty::jvm::names::method_descriptor(
-            &[Ty::obj_name(owner)],
-            property.ty,
-        ))
-    } else if property.extension_receiver.is_some() || !contexts.is_empty() {
-        Some(krusty::jvm::names::method_descriptor(
-            &accessor_parameters(None),
-            property.ty,
-        ))
-    } else {
-        None
-    };
-    let reflection_getter = access_bridge.then(|| {
-        let params = property.extension_receiver.into_iter().collect::<Vec<_>>();
-        (
-            declared_getter_name.clone(),
-            krusty::jvm::names::method_descriptor(&params, property.ty),
-        )
-    });
     // `@JvmField` makes the declaration's storage its JVM surface. A compile-time constant instead
     // returns its semantic payload directly, matching kotlinc without choosing a field owner.
     let field = (getter_constant.is_none() && !access_bridge)
@@ -1137,12 +1204,45 @@ fn module_property(
         });
     let getter_field = field.clone();
     let setter_field = reference_mutable.then_some(field).flatten();
+    let object_static = site.object_static;
+    let boxed_getter_ret = (getter_constant.is_none() && getter_field.is_none() && !access_bridge)
+        .then_some(site.boxed_getter_return)
+        .flatten();
+    let getter_ret = boxed_getter_ret.unwrap_or(property.ty);
+    let getter_descriptor = if access_bridge {
+        Some(krusty::jvm::names::method_descriptor(
+            &[Ty::obj_name(owner)],
+            property.ty,
+        ))
+    } else if boxed_getter_ret.is_some()
+        || property.extension_receiver.is_some()
+        || !contexts.is_empty()
+        || object_static.getter.is_some()
+    {
+        Some(krusty::jvm::names::method_descriptor(
+            &accessor_parameters(None),
+            getter_ret,
+        ))
+    } else {
+        None
+    };
+    let reflection_getter = access_bridge.then(|| {
+        let params = property.extension_receiver.into_iter().collect::<Vec<_>>();
+        (
+            declared_getter_name.clone(),
+            krusty::jvm::names::method_descriptor(&params, getter_ret),
+        )
+    });
     let setter_descriptor = if access_bridge && reference_mutable {
         Some(krusty::jvm::names::method_descriptor(
             &[Ty::obj_name(owner), property.ty],
             Ty::Unit,
         ))
-    } else if reference_mutable && (property.extension_receiver.is_some() || !contexts.is_empty()) {
+    } else if reference_mutable
+        && (property.extension_receiver.is_some()
+            || !contexts.is_empty()
+            || object_static.setter.is_some())
+    {
         Some(krusty::jvm::names::method_descriptor(
             &accessor_parameters(Some(property.ty)),
             Ty::Unit,
@@ -1196,9 +1296,9 @@ fn module_property(
             module_suffix_getter: super::internal_names::module_getter_is_mangled(property),
             module_suffix_setter: reference_mutable
                 && super::internal_names::module_setter_is_mangled(property),
-            // The accessor's physical return is the property's own type: this module writes no
-            // descriptor of its own for one, and the synthesized ones above are built from it.
-            physical_getter_ret: getter_descriptor.is_some().then_some(property.ty),
+            // The accessor's physical return is the property's own type (or its wrapper when
+            // overriding a reference slot): synthesized and boxed-override descriptors match it.
+            physical_getter_ret: getter_descriptor.is_some().then_some(getter_ret),
             physical_setter_value,
             getter_constant,
             getter_field,
@@ -1211,6 +1311,7 @@ fn module_property(
             getter_bridge_owner: None,
             setter_bridge_owner: None,
             reflection_getter,
+            object_static,
             protected_bridge,
             protected_getter_bridge: None,
             protected_setter_bridge: None,
@@ -1226,6 +1327,7 @@ fn module_property(
 struct BoundOperands<'a> {
     receiver: Option<krusty::ir::ExprId>,
     contexts: &'a [krusty::ir::ExprId],
+    static_getter_owner: Option<TypeName>,
 }
 
 fn synthesize(
@@ -1237,11 +1339,7 @@ fn synthesize(
     operands: BoundOperands<'_>,
     realizations: &mut PropertyReferenceRealizations,
 ) -> (krusty::ir::ClassId, IrExpr) {
-    let BoundOperands {
-        receiver,
-        contexts: context_arguments,
-    } = operands;
-    let bound = receiver.is_some();
+    let bound = operands.receiver.is_some();
     property.bound = bound;
     let arity = usize::from(!bound && !property.static_dispatch);
     let superclass = match (arity, property.mutable) {
@@ -1265,18 +1363,7 @@ fn synthesize(
     class.prop_ref = Some(property);
     realizations.record(internal, realization);
     let class = ir.add_class(class);
-    (
-        class,
-        carrier_expression(
-            ir,
-            internal,
-            class,
-            BoundOperands {
-                receiver,
-                contexts: context_arguments,
-            },
-        ),
-    )
+    (class, carrier_expression(ir, internal, class, operands))
 }
 
 /// The value of a property reference: a new carrier bound to its context arguments and receiver,
@@ -1289,7 +1376,25 @@ fn carrier_expression(
     class: krusty::ir::ClassId,
     operands: BoundOperands<'_>,
 ) -> IrExpr {
-    let BoundOperands { receiver, contexts } = operands;
+    let BoundOperands {
+        mut receiver,
+        contexts,
+        static_getter_owner,
+    } = operands;
+    // A reference to an object's static getter binds that singleton. Preserve evaluation
+    // of an explicit receiver before the carrier and its context arguments are constructed.
+    let receiver_effect = match (receiver, static_getter_owner) {
+        (Some(operand), Some(owner))
+            if !matches!(
+                ir.expr(operand),
+                IrExpr::SingletonValue { classifier } if *classifier == owner
+            ) =>
+        {
+            receiver = Some(ir.add_expr(IrExpr::SingletonValue { classifier: owner }));
+            Some(operand)
+        }
+        _ => None,
+    };
     let any = Ty::obj("kotlin/Any");
     let contexts = (!contexts.is_empty()).then(|| {
         // Each context is adapted to the `Any` slot it is stored in, as a call argument would be.
@@ -1310,17 +1415,22 @@ fn carrier_expression(
             spreads_read_when_filled: Default::default(),
         })
     });
-    match (contexts, receiver) {
+    let carrier = match (contexts, receiver) {
         (None, None) => IrExpr::StaticInstance {
             owner: class,
             ty: class,
             field: "INSTANCE",
         },
         (contexts, receiver) => {
+            let receiver_type = ir.classes[class as usize]
+                .prop_ref
+                .as_ref()
+                .and_then(|property| script_receiver_capture(ir, property))
+                .map_or(any, Ty::obj_name);
             let (args, ctor_params) = contexts
                 .into_iter()
                 .map(|contexts| (contexts, Ty::array(any)))
-                .chain(receiver.map(|receiver| (receiver, any)))
+                .chain(receiver.map(|receiver| (receiver, receiver_type)))
                 .unzip();
             IrExpr::New {
                 internal,
@@ -1333,6 +1443,13 @@ fn carrier_expression(
                 default_prefix_count: 0,
             }
         }
+    };
+    match receiver_effect {
+        Some(operand) => IrExpr::Block {
+            stmts: vec![operand],
+            value: Some(ir.add_expr(carrier)),
+        },
+        None => carrier,
     }
 }
 

@@ -13,10 +13,9 @@ use crate::fx_hash::{HashMap, HashSet};
 use crate::fir::{CallableId, ResolvedFunctionOverrideTarget, ResolvedPropertyOverrideTarget};
 use crate::types::{Ty, TypeName};
 
-use super::members::any_slot;
 use super::module_classes::{ModuleClasses, ModuleInterface, ModuleInterfaceMember};
 use super::module_slots::PlanKey;
-use super::{Representation, Unsupported};
+use super::{AnyMember, Representation, Unsupported};
 
 /// One numbered interface member: every spelling of it, and every interface that declares it.
 #[derive(Clone, Debug)]
@@ -66,8 +65,14 @@ pub struct ModuleInterfaces {
 /// A member's parameters and result, or a property accessor's value type.
 #[derive(Clone, Debug)]
 pub(crate) enum Carriers {
-    Function { parameters: Box<[Ty]>, result: Ty },
-    Property,
+    Function {
+        parameters: Box<[Ty]>,
+        result: Ty,
+    },
+    Property {
+        accessor_parameters: Box<[Ty]>,
+        value: Ty,
+    },
 }
 
 impl NumberedInterface {
@@ -88,9 +93,9 @@ impl ModuleInterfaces {
                 .interfaces()
                 .flat_map(|(_, interface)| interface.members.iter())
                 .filter_map(|member| match member {
-                    ModuleInterfaceMember::Property { property, mutable } => {
-                        Some((*property, *mutable))
-                    }
+                    ModuleInterfaceMember::Property {
+                        property, mutable, ..
+                    } => Some((*property, *mutable)),
                     ModuleInterfaceMember::Function { .. } => None,
                 })
                 .collect(),
@@ -119,7 +124,7 @@ impl ModuleInterfaces {
         for (_, interface) in classes.interfaces() {
             for edge in interface.function_overrides.iter() {
                 if let (Some(slot), ResolvedFunctionOverrideTarget::Module(implementation)) =
-                    (any_slot(edge.overridden_role), edge.implementation)
+                    (edge.any_member.map(AnyMember::slot), edge.implementation)
                 {
                     result.fixed.insert(implementation, slot);
                 }
@@ -146,13 +151,21 @@ impl ModuleInterfaces {
                             },
                         );
                     }
-                    ModuleInterfaceMember::Property { property, .. } => {
-                        result
-                            .carriers
-                            .insert(PlanKey::Getter(*property), Carriers::Property);
-                        result
-                            .carriers
-                            .insert(PlanKey::Setter(*property), Carriers::Property);
+                    ModuleInterfaceMember::Property {
+                        property,
+                        accessor_parameters,
+                        value,
+                        ..
+                    } => {
+                        for key in [PlanKey::Getter(*property), PlanKey::Setter(*property)] {
+                            result.carriers.insert(
+                                key,
+                                Carriers::Property {
+                                    accessor_parameters: accessor_parameters.clone(),
+                                    value: *value,
+                                },
+                            );
+                        }
                     }
                 }
             }
@@ -167,7 +180,7 @@ impl ModuleInterfaces {
     /// every number follows the module's own, so a call through one never reads a module
     /// member's. An installed interface that extends another numbered interface is refused,
     /// whichever of the two the IR declares first: its members would have to share that
-    /// interface's numbers.
+    /// interface's numbers. One that declares no member is no such interface.
     pub(crate) fn with_installed(
         &self,
         ir: &crate::ir::IrFile,
@@ -188,11 +201,16 @@ impl ModuleInterfaces {
             }
             let name = class.fq_name;
             let qualified = || name.render().replace('/', ".");
-            if class
-                .interfaces
-                .iter()
-                .any(|base| self.interfaces.contains_key(&base) || installed.contains(&base))
-            {
+            // An interface that declares no member has no number to share.
+            let numbered_base = |base: &crate::types::TypeName| {
+                self.interfaces.contains_key(base)
+                    || ir
+                        .classes
+                        .iter()
+                        .any(|other| other.fq_name == *base && !other.methods.is_empty())
+                        && installed.contains(base)
+            };
+            if class.interfaces.iter().any(|base| numbered_base(&base)) {
                 return Err(format!(
                     "an installed interface extending one with module-wide numbers (`{}`)",
                     qualified()
@@ -269,7 +287,19 @@ impl ModuleInterfaces {
     pub fn function_carriers(&self, key: PlanKey) -> Option<(&[Ty], Ty)> {
         match self.carriers.get(&key)? {
             Carriers::Function { parameters, result } => Some((parameters, *result)),
-            Carriers::Property => None,
+            Carriers::Property { .. } => None,
+        }
+    }
+
+    /// What a numbered property member's accessors take after the dispatch receiver (its context
+    /// parameters, then a member extension's receiver), and the value type they carry.
+    pub fn property_carriers(&self, key: PlanKey) -> Option<(&[Ty], Ty)> {
+        match self.carriers.get(&key)? {
+            Carriers::Property {
+                accessor_parameters,
+                value,
+            } => Some((accessor_parameters, *value)),
+            Carriers::Function { .. } => None,
         }
     }
 
@@ -424,10 +454,7 @@ impl Numbering<'_> {
                     .collect::<Vec<_>>();
                 // A member standing in one of `kotlin.Any`'s fixed slots is numbered there, the
                 // same way for every object.
-                if edges
-                    .iter()
-                    .any(|edge| any_slot(edge.overridden_role).is_some())
-                {
+                if edges.iter().any(|edge| edge.any_member.is_some()) {
                     return Ok(Vec::new());
                 }
                 let mut group = vec![(PlanKey::Callable(*callable), false)];
@@ -448,7 +475,9 @@ impl Numbering<'_> {
                 }
                 Ok(vec![group])
             }
-            ModuleInterfaceMember::Property { property, mutable } => {
+            ModuleInterfaceMember::Property {
+                property, mutable, ..
+            } => {
                 let accessors: &[bool] = if *mutable { &[false, true] } else { &[false] };
                 let mut groups = Vec::new();
                 for &setter in accessors {

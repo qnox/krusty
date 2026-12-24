@@ -85,7 +85,7 @@ fn available() -> bool {
 /// Compile a single-file program with the code generator for the host.
 fn compile(source: &str) -> (Vec<Artifact>, Vec<String>) {
     let target = host().expect("checked by `available`");
-    let classpath = std::rc::Rc::new(krusty::toolchain::stdlib_and_jdk_classpath());
+    let classpath = std::sync::Arc::new(krusty::toolchain::stdlib_and_jdk_classpath());
     let platform = Box::new(
         krusty::jvm::jvm_libraries::JvmLibraries::new(classpath)
             .expect("JVM provider initialization"),
@@ -102,7 +102,7 @@ fn compile(source: &str) -> (Vec<Artifact>, Vec<String>) {
         &krusty::features::Session::from(features.clone()),
         &mut diags,
     );
-    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, "main", &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     (
         artifacts,
         diags

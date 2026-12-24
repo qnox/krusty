@@ -35,6 +35,8 @@ fn a_jvmfield_property_keeps_its_declared_type() {
 
 #[test]
 fn a_nullable_jvmfield_property_stays_nullable() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
     let Some(library) = common::kotlinc_library(LIB) else {
         return;
     };
@@ -48,10 +50,15 @@ fn a_nullable_jvmfield_property_stays_nullable() {
         &[("Main.kt", SOURCE)],
         &[library, common::stdlib_jar(), common::jdk_modules()],
     );
+    let initializer_column = if environment_release() >= KotlinVersion::V2_5_0 {
+        35
+    } else {
+        25
+    };
     let expected = [common::CompilerError {
         file: "Main.kt".to_string(),
         line: 4,
-        column: 25,
+        column: initializer_column,
         message: "initializer type mismatch: expected 'String', actual 'String?'.".to_string(),
     }];
     let mut krusty = common::compiler_errors(&result.krusty_stdout);

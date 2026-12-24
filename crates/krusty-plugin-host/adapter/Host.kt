@@ -13,6 +13,8 @@ import org.jetbrains.kotlin.compiler.plugin.CommandLineProcessor
 import org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar
 import org.jetbrains.kotlin.config.CompilerConfiguration
 import org.jetbrains.kotlin.config.KotlinCompilerVersion
+import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
+import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrarAdapter
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
@@ -32,7 +34,7 @@ import kotlin.system.exitProcess
  * the real stdout for frames. The protocol is `crates/krusty-plugin-host/src/protocol.rs`; keep the
  * two in step and bump [PROTOCOL] on any change.
  */
-const val PROTOCOL = 6
+const val PROTOCOL = 11
 
 private const val HELLO = 0
 private const val LOAD = 1
@@ -51,6 +53,8 @@ private const val GENERATE = 13
 private const val GENERATED = 14
 private const val SCRIPT_DEFINITION = 15
 internal const val SCRIPT_DEFINED = 16
+private const val FIR_STATUS = 17
+private const val FIR_STATUSES = 18
 
 /**
  * Serves requests until krusty asks it to stop or closes stdin. Either way the JVM exits at once:
@@ -94,8 +98,9 @@ private fun serve() {
         when (val tag = request.readByte().toInt()) {
             LOAD -> {
                 val entries = request.readList { readString() }
+                val registrars = request.readList { readString() }
                 val options = request.readList { readString() }
-                val reply = answer { load(entries, options) }
+                val reply = answer { load(entries, registrars, options) }
                 send(frames) { reply.write(this) }
             }
             UNLOAD -> {
@@ -126,6 +131,12 @@ private fun serve() {
             }
             GENERATE -> {
                 val reply = answer { Generated(generate(request, current?.irGenerationExtensions ?: emptyList())) }
+                send(frames) { reply.write(this) }
+            }
+            FIR_STATUS -> {
+                val reply = answer {
+                    FirStatuses(firStatuses(request.readClassHeaders(), current?.firRegistrars ?: emptyList()))
+                }
                 send(frames) { reply.write(this) }
             }
             SCRIPT_DEFINITION -> {
@@ -187,6 +198,14 @@ private class Generated(val module: ByteArray) : Reply {
     }
 }
 
+/** The statuses the plugins' FIR status transformers left, framed by [firStatuses]. */
+private class FirStatuses(val statuses: ByteArray) : Reply {
+    override fun write(out: DataOutputStream) {
+        out.writeByte(FIR_STATUSES)
+        out.write(statuses)
+    }
+}
+
 /** Each requested declaration, rendered as kotlinc renders IR, in request order. */
 private class Resolved(val declarations: List<String>) : Reply {
     override fun write(out: DataOutputStream) {
@@ -216,6 +235,11 @@ private class Loaded(val plugins: List<LoadedPlugin>) : Reply {
                 out.writeString(point)
                 out.writeInt(count)
             }
+            out.writeInt(plugin.firExtensions.size)
+            for ((extension, count) in plugin.firExtensions) {
+                out.writeString(extension)
+                out.writeInt(count)
+            }
         }
     }
 }
@@ -226,6 +250,11 @@ private class LoadedPlugin(
     val supportsK2: Boolean,
     /** Each extension point the plugin registered extensions for, by name, in registration order. */
     val extensions: List<Pair<String, Int>>,
+    /**
+     * Each FIR extension the plugin's FIR registrars configure, by the name of the extension class
+     * kotlinc registers it under, with how many factories, in registration order.
+     */
+    val firExtensions: List<Pair<String, Int>>,
 )
 
 /**
@@ -235,6 +264,9 @@ private class LoadedPlugin(
 private class PluginSet(private val loader: URLClassLoader, private val resources: Disposable) {
     /** The IR generation extensions the registrars registered, in registration order. */
     var irGenerationExtensions: List<IrGenerationExtension> = emptyList()
+
+    /** The FIR registrars the plugins registered, in registration order. */
+    var firRegistrars: List<FirExtensionRegistrar> = emptyList()
 
     /** Disposes the registrars' resources the way kotlinc's `Disposer` does, then closes the jars. */
     fun close() {
@@ -254,13 +286,15 @@ private var current: PluginSet? = null
  * before: one class loader for the classpath, and one configuration, made the way kotlinc makes it,
  * whose extension storage every registrar shares, so a registrar sees what those before it
  * registered. The command-line processors the classpath declares read [options] (each a `-P` value,
- * `plugin:<id>:<key>=<value>`) into the configuration first. Each registrar is reported with what
- * it added to the storage.
+ * `plugin:<id>:<key>=<value>`) into the configuration first. When [registrars] is non-empty, only
+ * registrars whose class name appears in [registrars] are registered (and any missing name is
+ * refused); otherwise every `CompilerPluginRegistrar` declared on the classpath is registered. Each
+ * registrar is reported with what it added to the storage.
  *
  * The resources registrars register belong to the loaded set and are disposed, and the class loader
  * closed, when the set is unloaded or replaced, when the host stops, or at once when loading fails.
  */
-private fun load(entries: List<String>, options: List<String>): Reply {
+private fun load(entries: List<String>, registrars: List<String>, options: List<String>): Reply {
     unload()
     for (entry in entries) checkEntry(File(entry))
     val loader = URLClassLoader(
@@ -277,8 +311,22 @@ private fun load(entries: List<String>, options: List<String>): Reply {
         refuseLegacyRegistrars(loader)
         val processors = ServiceLoader.load(CommandLineProcessor::class.java, loader).toList()
         processCompilerPluginsOptions(configuration, options, processors)
-        val plugins = ServiceLoader.load(CompilerPluginRegistrar::class.java, loader).map { registrar ->
+        val available = ServiceLoader.load(CompilerPluginRegistrar::class.java, loader).toList()
+        val selected = if (registrars.isEmpty()) {
+            available
+        } else {
+            val allowed = registrars.toSet()
+            val matched = available.filter { it.javaClass.name in allowed }
+            val found = matched.map { it.javaClass.name }.toSet()
+            val missing = registrars.filter { it !in found }
+            if (missing.isNotEmpty()) {
+                throw Refused("the plugin classpath does not declare the requested registrar(s): ${missing.joinToString(", ")}")
+            }
+            matched
+        }
+        val plugins = selected.map { registrar ->
             val before = counts(shared)
+            val firBefore = shared.registeredExtensions[FirExtensionRegistrarAdapter].orEmpty().size
             with(registrar) { shared.registerExtensions(configuration) }
             LoadedPlugin(
                 registrar = registrar.javaClass.name,
@@ -288,11 +336,14 @@ private fun load(entries: List<String>, options: List<String>): Reply {
                     val added = count - (before[point] ?: 0)
                     if (added > 0) point to added else null
                 },
+                firExtensions = firExtensions(shared, firBefore),
             )
         }
         own(resources, shared)
         set.irGenerationExtensions =
             shared.registeredExtensions[IrGenerationExtension].orEmpty().map { it as IrGenerationExtension }
+        set.firRegistrars = shared.registeredExtensions[FirExtensionRegistrarAdapter].orEmpty()
+            .filterIsInstance<FirExtensionRegistrar>()
         current = set
         return Loaded(plugins)
     } catch (error: Throwable) {
@@ -304,6 +355,27 @@ private fun load(entries: List<String>, options: List<String>): Reply {
         }
         throw error
     }
+}
+
+/**
+ * The FIR extensions the FIR registrars added to [storage] after the first [skipped] of them
+ * configure, as `configure()` records them: the extension class's name and the number of
+ * factories. A registrar that is not a [FirExtensionRegistrar] configures nothing through it.
+ */
+private fun firExtensions(
+    storage: CompilerPluginRegistrar.ExtensionStorage,
+    skipped: Int,
+): List<Pair<String, Int>> {
+    val configured = LinkedHashMap<String, Int>()
+    for (adapter in storage.registeredExtensions[FirExtensionRegistrarAdapter].orEmpty().drop(skipped)) {
+        val registrar = adapter as? FirExtensionRegistrar ?: continue
+        for ((extension, factories) in registrar.configure().extensions) {
+            if (factories.isEmpty()) continue
+            val name = extension.qualifiedName ?: extension.toString()
+            configured[name] = (configured[name] ?: 0) + factories.size
+        }
+    }
+    return configured.toList()
 }
 
 /**

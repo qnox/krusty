@@ -8,10 +8,82 @@ use super::super::callable_reference_selection::{self as reference_selection, Ad
 use super::super::extension_reference_selection::{
     select_extension_reference, ExtensionReferenceChoice, ExtensionReferenceRules,
 };
+use super::super::reference_context_arguments::bound_reference_contexts;
 use super::*;
 use crate::types::TyKind;
 
+pub(super) type ValueReferenceCandidates = (
+    crate::fir::ResolvedTy,
+    bool,
+    Option<crate::symbol_resolver::ResolvedPropertyRef>,
+    Vec<crate::libraries::FunctionInfo>,
+    Vec<crate::libraries::FunctionInfo>,
+);
+
 impl ProductionSignatureSemantics<'_> {
+    /// Candidate sets for a value reference's lookup steps in shared classifier-reference order.
+    pub(super) fn value_reference_candidate_steps(
+        &self,
+        scope: crate::fir::SignatureScope,
+        receiver: crate::fir::ResolvedTy,
+        unbound: bool,
+        expects_function: bool,
+        spelling: &str,
+    ) -> Result<Vec<ValueReferenceCandidates>, crate::fir::DiagnosticId> {
+        self.with_resolver(scope, |resolver| {
+            let steps: Vec<_> = resolver
+                .value_reference_candidate_steps(
+                    receiver.get(),
+                    unbound,
+                    expects_function,
+                    spelling,
+                )?
+                .into_iter()
+                .filter_map(|step| {
+                    let step_receiver = crate::fir::ResolvedTy::new(step.receiver).ok()?;
+                    Some((
+                        step_receiver,
+                        step.unbound,
+                        step.property,
+                        step.overloads,
+                        step.inaccessible_extensions,
+                    ))
+                })
+                .collect();
+            (!steps.is_empty()).then_some(steps)
+        })
+    }
+
+    /// Binding contexts does not erase a standalone reference's reflective type. Its published
+    /// signature has only the unbound value parameters, the same as the checked expression.
+    pub(super) fn inferred_function_reference_type(
+        &self,
+        selected: &crate::libraries::FunctionInfo,
+        mut parameters: Vec<Ty>,
+        result: Ty,
+        binds_contexts: bool,
+    ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
+        let contexts =
+            bound_reference_contexts(binds_contexts, selected.context_count).min(parameters.len());
+        drop(parameters.drain(..contexts));
+        let function = Ty::fun_with_shape(
+            parameters,
+            result,
+            selected.context_count - contexts,
+            selected.is_extension(),
+            selected.callable.suspend,
+        );
+        let published = if contexts > 0 {
+            self.table
+                .libraries
+                .function_reference_type(function)
+                .unwrap_or(function)
+        } else {
+            function
+        };
+        crate::fir::ResolvedTy::new(published).map_err(|_| Self::failure())
+    }
+
     /// Select, against the expected function type, the extension among `candidates` that a reference
     /// on `receiver` names, through the same extension-reference selection as checked bodies. Each
     /// extension's inferred result is demanded first; it can legitimately depend on other
@@ -28,7 +100,7 @@ impl ProductionSignatureSemantics<'_> {
         candidates.retain(|candidate| candidate.kind == crate::libraries::FnKind::Extension);
         for candidate in &mut candidates {
             if let Some(signature) =
-                self.demanded_source_signature(None, candidate.stable_declaration, demand)?
+                self.demanded_source_signature(candidate.stable_declaration, demand)?
             {
                 let result = signature.result.get();
                 match candidate.generic_sig.as_mut() {
@@ -50,7 +122,7 @@ impl ProductionSignatureSemantics<'_> {
             receiver.get(),
             unbound,
             Some(expected),
-            self.table.reference,
+            self.table.reference(),
             &rules,
         ) else {
             return Err(Self::failure());
@@ -99,14 +171,11 @@ impl ProductionSignatureSemantics<'_> {
     ) -> Result<Vec<Ty>, crate::fir::DiagnosticId> {
         let mut candidates_with_finalized_signatures = Vec::with_capacity(candidates.len());
         for mut candidate in candidates {
-            let signature = match self.demanded_source_signature(
-                Some(scope),
-                candidate.stable_declaration,
-                demand,
-            )? {
-                Some(signature) => Some(signature),
-                None => self.demanded_member_signature(candidate.stable_declaration, demand)?,
-            };
+            let signature =
+                match self.demanded_source_signature(candidate.stable_declaration, demand)? {
+                    Some(signature) => Some(signature),
+                    None => self.demanded_member_signature(candidate.stable_declaration, demand)?,
+                };
             if let Some(signature) = signature {
                 let parameters = signature
                     .parameters
@@ -136,7 +205,7 @@ impl ProductionSignatureSemantics<'_> {
             .filter_map(|mut candidate| {
                 let bound_contexts = candidate.context_count * usize::from(binds_contexts);
                 let specialized = reference_selection::specialize_candidate(
-                    reference_selection::ReferenceSource::new(&source, self.table.reference),
+                    reference_selection::ReferenceSource::new(&source, self.table.reference()),
                     &mut candidate,
                     bound_contexts,
                     None,
@@ -177,13 +246,7 @@ impl ProductionSignatureSemantics<'_> {
                 };
                 Some((
                     crate::symbol_resolver::scope_level(&candidate),
-                    Ty::fun_with_shape(
-                        parameters,
-                        result,
-                        expected.context_count,
-                        expected.has_receiver,
-                        expected.suspend,
-                    ),
+                    expected.with_components(parameters, result),
                 ))
             })
             .collect::<Vec<_>>();
@@ -306,6 +369,8 @@ impl ProductionSignatureSemantics<'_> {
         let TyKind::Fun(expected_function) = expected.get().non_null().kind() else {
             return None;
         };
+        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+        let source = self.source_over(&module);
         let alias = self.applied_source_alias_expansion(scope, spelling, &[]);
         crate::trace_compiler!(
             "signature",
@@ -326,26 +391,29 @@ impl ProductionSignatureSemantics<'_> {
                         }
                     })
                     .ok()?;
-                let declaration = self.table.class_by_type_name(classifier);
-                let formals = declaration
-                    .map(|declaration| declaration.type_params.clone())
-                    .unwrap_or_default();
-                let arguments = declaration
-                    .into_iter()
-                    .flat_map(|declaration| {
-                        declaration
-                            .type_params
-                            .iter()
-                            .zip(&declaration.type_param_bounds)
-                            .map(|(name, bound)| Ty::ty_param(name, *bound))
+                let declaration =
+                    crate::symbol_source::SymbolSource::classifier(&source, classifier)?;
+                let parameters = &declaration.type_parameters;
+                let formals = parameters.type_params.clone();
+                let arguments = formals
+                    .iter()
+                    .enumerate()
+                    .map(|(index, name)| {
+                        let bound = parameters
+                            .type_param_bounds
+                            .get(index)
+                            .filter(|bounds| !bounds.is_empty())
+                            .map_or_else(
+                                || Ty::nullable(Ty::obj("kotlin/Any")),
+                                |bounds| Ty::intersection(bounds),
+                            );
+                        Ty::ty_param(name, bound)
                     })
                     .collect::<Vec<_>>();
                 (formals, Ty::obj_args_name(classifier, &arguments))
             }
         };
         let classifier = expansion.obj_internal()?;
-        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-        let source = self.source_over(&module);
         let oracle = crate::symbol_resolver::SourceOracle(&source);
         let context = crate::assignable::TyCtx::new();
         let assignable =
@@ -391,8 +459,8 @@ impl ProductionSignatureSemantics<'_> {
                     )
                 })
                 .ok()?;
-            let class = self.table.class_by_type_name(classifier)?;
-            let class_bindings = class
+            let class_bindings = selected
+                .type_parameters
                 .type_params
                 .iter()
                 .map(crate::types::TyParamName::from)
@@ -605,7 +673,7 @@ impl super::super::access_control::SourceMemberSite for SignatureMemberSite<'_, 
             .table
             .libraries
             .dependency_access_policy()
-            .internal_callable_accessible(callable, owner)
+            .internal_callable_accessible_in(Some(self.scope.source.raw()), callable, owner)
     }
 
     fn access_classes(&self) -> Vec<crate::types::TypeName> {
@@ -731,6 +799,62 @@ impl ProductionSignatureSemantics<'_> {
                 .record_abbreviation(origin, abbreviation);
         }
         Ok(result)
+    }
+
+    pub(super) fn with_scope_subtype<R>(
+        &self,
+        scope: crate::fir::SignatureScope,
+        f: impl FnOnce(&mut dyn FnMut(Ty, Ty) -> bool) -> R,
+    ) -> R {
+        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+        let (source, context) = (self.source_over(&module), crate::assignable::TyCtx::new());
+        let oracle = crate::symbol_resolver::SourceOracle(&source);
+        f(&mut |actual, target| crate::assignable::is_subtype(&context, &oracle, actual, target))
+    }
+
+    pub(super) fn contextual_callable_reference_type(
+        &self,
+        scope: crate::fir::SignatureScope,
+        natural_parameters: &[Ty],
+        result: Ty,
+        expected: Option<crate::fir::ResolvedTy>,
+        reject_incompatible: bool,
+    ) -> Result<Option<crate::fir::ResolvedTy>, crate::fir::DiagnosticId> {
+        let Some(expected) = expected else {
+            return Ok(None);
+        };
+        let incompatible = if reject_incompatible {
+            Err(Self::failure())
+        } else {
+            Ok(None)
+        };
+        let TyKind::Fun(expected) = expected.get().non_null().kind() else {
+            return incompatible;
+        };
+        if !self.with_scope_subtype(scope, |subtype| {
+            reference_selection::is_compatible(
+                natural_parameters,
+                result,
+                false,
+                expected,
+                true,
+                subtype,
+            )
+        }) {
+            return incompatible;
+        }
+        let plan: Vec<_> = (0..natural_parameters.len())
+            .map(AdaptedRefArgument::Value)
+            .collect();
+        let contextual = reference_selection::realize_expected_shape(
+            expected,
+            natural_parameters,
+            result,
+            &plan,
+        );
+        crate::fir::ResolvedTy::new(contextual)
+            .map(Some)
+            .map_err(|_| Self::failure())
     }
 }
 

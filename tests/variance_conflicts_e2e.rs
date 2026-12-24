@@ -4,6 +4,8 @@
 //! argument of a type written through a typealias. Definitely-non-null and flexible types are
 //! walked only with `ReportTypeVarianceConflictsInDnnAndFlexible`.
 
+use krusty::kotlin_version::{environment_release, KotlinVersion};
+
 use super::common;
 
 const DNN_AND_FLEXIBLE: &str = "-XXLanguage:+ReportTypeVarianceConflictsInDnnAndFlexible";
@@ -125,7 +127,8 @@ fn members_errors(dnn: bool) -> Vec<String> {
 
 #[test]
 fn member_positions_match_kotlinc() {
-    assert_matches_kotlinc(MEMBERS, &[], &members_errors(false));
+    let report_dnn = environment_release() >= KotlinVersion::V2_5_0;
+    assert_matches_kotlinc(MEMBERS, &[], &members_errors(report_dnn));
 }
 
 #[test]
@@ -141,21 +144,23 @@ class A<in U> {
 ";
 
 /// A Java result is flexible; its lower bound is the mutable collection, whose argument is
-/// invariant. kotlinc walks it only with the feature.
+/// invariant. Kotlin 2.5 checks the flexible type by default.
 #[test]
-fn flexible_types_are_walked_only_with_the_feature() {
-    assert_matches_kotlinc(FLEXIBLE, &[], &[]);
-    assert_matches_kotlinc(
-        FLEXIBLE,
-        &[DNN_AND_FLEXIBLE],
-        &[conflict(
-            "3:5",
-            "U",
-            "in",
-            "invariant",
-            "(Mutable)List<U! (of class A<in U>)>!",
-        )],
-    );
+fn flexible_types_are_walked_when_the_feature_is_enabled() {
+    let errors = [conflict(
+        "3:5",
+        "U",
+        "in",
+        "invariant",
+        "(Mutable)List<U! (of class A<in U>)>!",
+    )];
+    let default_errors = if environment_release() >= KotlinVersion::V2_5_0 {
+        errors.as_slice()
+    } else {
+        &[]
+    };
+    assert_matches_kotlinc(FLEXIBLE, &[], default_errors);
+    assert_matches_kotlinc(FLEXIBLE, &[DNN_AND_FLEXIBLE], &errors);
 }
 
 const DECLARATIONS: &str = "\
@@ -424,4 +429,85 @@ fn nested_classifiers_match_kotlinc() {
             ),
         ],
     );
+}
+
+#[test]
+fn initializing_lateinit_values_constrains_class_variance() {
+    let source = "\
+class Invariant<T> { lateinit val value: T }
+class Covariant<out T> { lateinit val value: T }
+class Contravariant<in T> { lateinit val value: T }
+class OrdinaryCovariant<out T>(val value: T)
+class PrivateCovariant<out T> { private lateinit val value: T }
+";
+    let mut features = krusty::features::LangFeatures::for_release_default(KotlinVersion::V2_5_0);
+    features.apply_directive("+LateinitVals");
+    let records = common::front_end_diagnostic_records_with_features_for(
+        krusty::compilation_target::CompilationTarget::Jvm,
+        source,
+        &[common::stdlib_jar()],
+        Some(common::jdk_modules().as_path()),
+        &features,
+    );
+    // 2.4.21 does not recognize LateinitVals, so both jobs use the released 2.5.0 oracle.
+    let work = common::scratch_dir().expect("create lateinit variance fixture");
+    let file = work.join("LateinitVariance.kt");
+    std::fs::write(&file, source).expect("write lateinit variance fixture");
+    let args = [
+        file.to_string_lossy().into_owned(),
+        "-d".into(),
+        work.join("out").to_string_lossy().into_owned(),
+        "-Dkotlinc.test.allow.testonly.language.features=true".into(),
+        "-XXLanguage:+LateinitVals".into(),
+        "-Xrender-internal-diagnostic-names".into(),
+    ];
+    let (code, stderr) = common::byte_dump::with_recorded_diagnostics(|| {
+        common::kotlinc_server::kotlinc_compile_for_release(
+            &KotlinVersion::V2_5_0.to_string(),
+            &args,
+        )
+        .expect("Kotlin 2.5.0 reference compiler")
+    });
+    let _ = std::fs::remove_dir_all(work);
+    assert_eq!(code, 1, "{stderr}");
+    assert!(common::compiler_warnings(&stderr).is_empty(), "{stderr}");
+    let references = common::compiler_errors(&stderr);
+
+    let declaration = [
+        ("class Covariant", "out", "Covariant<out T>"),
+        ("class Contravariant", "in", "Contravariant<in T>"),
+    ];
+    assert_eq!(records.len(), declaration.len(), "{records:#?}");
+    assert_eq!(references.len(), records.len(), "{stderr}");
+    for ((record, reference), (class, variance, owner)) in
+        records.iter().zip(references).zip(declaration)
+    {
+        let start = source.find(class).unwrap();
+        let type_start = start + source[start..].find("value: T").unwrap() + "value: ".len();
+        let prefix = &source[..type_start];
+        let (preceding_lines, line_prefix) = prefix.rsplit_once('\n').unwrap();
+        assert_eq!(reference.file, "LateinitVariance.kt");
+        assert_eq!(reference.line, preceding_lines.lines().count() + 1);
+        assert_eq!(reference.column, line_prefix.len() + 1);
+        assert_eq!(
+            reference.message,
+            format!("[TYPE_VARIANCE_CONFLICT_ERROR] {}", record.msg)
+        );
+        let type_start = u32::try_from(type_start).unwrap();
+        assert_eq!(
+            record.name,
+            Some(krusty::diag::names::TYPE_VARIANCE_CONFLICT_ERROR)
+        );
+        assert_eq!(record.severity, krusty::diag::Severity::Error);
+        assert_eq!(
+            record.span,
+            krusty::diag::Span::new(type_start, type_start + 1)
+        );
+        assert_eq!(
+            record.msg,
+            format!(
+                "Type parameter 'T' is declared as '{variance}' but occurs in 'invariant' position in type 'T (of class {owner})'."
+            ),
+        );
+    }
 }

@@ -31,6 +31,7 @@ fn committing_a_selection_records_every_declaration_it_names() {
         ExprLowering::AssociatedPropertyRead {
             stable_declaration: None,
             external_identity: Some(ExternalPropertyId::from_raw(3)),
+            mutable: false,
             singleton_dispatch: None,
             owner: crate::types::type_name("lib/Id"),
             name: "v".to_owned(),

@@ -27,6 +27,8 @@ pub(super) struct NestedObjects<'r, 'a> {
     pub descriptor: &'r str,
     /// Each nested original with its copy, in the order they were regenerated.
     pub renamed: Vec<(String, String)>,
+    /// The originals among them that were singletons, loaded through `INSTANCE`.
+    pub singletons: Vec<String>,
     /// The nested copies, and the classes they regenerated in turn.
     pub classes: Vec<(String, Vec<u8>)>,
     /// The SAM wrappers the method and the nested copies construct.
@@ -67,7 +69,9 @@ impl AnonymousObjects for NestedObjects<'_, '_> {
             .0
             .desc
             .clone();
-        self.regenerate(class, &constructor, &[], &[], prior_classes)
+        let regenerated = self.regenerate(class, &constructor, &[], &[], prior_classes)?;
+        self.singletons.push(class.to_string());
+        Ok(regenerated)
     }
 
     fn regenerate(
@@ -86,6 +90,7 @@ impl AnonymousObjects for NestedObjects<'_, '_> {
             return Ok(RegeneratedObject {
                 name: class.to_string(),
                 constructor_desc: self.own_constructor.to_string(),
+                lambda_order: (0..lambdas.len()).collect(),
                 reified_parameters_remain: false,
             });
         }
@@ -110,6 +115,7 @@ impl AnonymousObjects for NestedObjects<'_, '_> {
             return Ok(RegeneratedObject {
                 name,
                 constructor_desc: constructor_desc.to_string(),
+                lambda_order: (0..lambdas.len()).collect(),
                 reified_parameters_remain: false,
             });
         }
@@ -149,6 +155,7 @@ impl AnonymousObjects for NestedObjects<'_, '_> {
         Ok(RegeneratedObject {
             name: new_class,
             constructor_desc: regenerated.constructor_desc,
+            lambda_order: regenerated.lambda_order,
             reified_parameters_remain: regenerated.reified_parameters_remain,
         })
     }

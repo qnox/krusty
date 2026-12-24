@@ -3,9 +3,12 @@
 mod applied_formal_bounds;
 mod bound_inner_aliases;
 mod bound_inner_constructors;
+#[cfg(test)]
+mod family_memo_tests;
 mod java_accessor_overrides;
 mod parameter_enhancement;
 mod receiver_parameter_overrides;
+pub(crate) use receiver_parameter_overrides::extension_overrides_receiver_parameter;
 mod result_enhancement;
 
 pub(crate) use bound_inner_aliases::{
@@ -21,13 +24,27 @@ use super::{
     TypePosition,
 };
 use crate::libraries::{Callables, FnKind, FunctionInfo, FunctionSet, PropKind, PropertySet};
-use crate::symbol_source::{SymbolNamespace, SymbolSource};
+use crate::symbol_source::{HierarchyMemberView, SymbolNamespace, SymbolSource};
 use crate::types::{Ty, TyKind, TypeName};
+use std::sync::Arc;
 
 /// Whether a declaration participates in a subtype's member family. Accessibility is checked at
 /// the use site; private declarations are different because they are not inherited at all.
 pub(crate) fn member_is_inheritable(visibility: crate::types::Visibility) -> bool {
     visibility != crate::types::Visibility::Private
+}
+
+/// Whether `inheritor` inherits a member of `declaring` with `visibility`: it is inheritable
+/// ([`member_is_inheritable`]), and a Java package-private member stays in its declaring package,
+/// so a class of another package inherits it nowhere (kotlinc's `isVisibleForOverriding`).
+pub(crate) fn member_is_inherited_by(
+    visibility: crate::types::Visibility,
+    declaring: crate::types::TypeName,
+    inheritor: crate::types::TypeName,
+) -> bool {
+    member_is_inheritable(visibility)
+        && (visibility != crate::types::Visibility::PackagePrivate
+            || declaring.namespace() == inheritor.namespace())
 }
 
 /// Whether an overriding declaration's value-parameter types match one inherited declaration.
@@ -58,6 +75,7 @@ pub(crate) fn override_parameter_types_match(
                 inherited == implementation
                     || resolution_subtype(source, inherited, implementation)
                         && resolution_subtype(source, implementation, inherited)
+                        && crate::assignable::parameter_faces_agree(inherited, implementation)
             })
 }
 
@@ -180,6 +198,24 @@ pub(crate) fn inherited_override_inputs(inherited: &FunctionInfo) -> std::borrow
     }
 }
 
+/// The result of an inherited declaration as an override slot sees it: its receiver-specialized
+/// result, with the Java flexibility of a type variable written as a classifier argument retained.
+/// `T[] make(int)` is `Array<T!>!`, so `Array<P?>` overrides it for `T = P`.
+pub(crate) fn inherited_override_result(inherited: &FunctionInfo) -> Ty {
+    let specialized = inherited
+        .ret
+        .apply(inherited.callable.ret)
+        .canonical_semantic();
+    match inherited.source_inputs.as_deref() {
+        Some(declaration) => super::member_specialization::retain_flexible_type_arguments(
+            declaration.signature.ret,
+            specialized,
+            super::member_specialization::BoundTypeParameters::Rigid,
+        ),
+        None => specialized,
+    }
+}
+
 /// Whether two declarations occupy the same semantic or provider-normalized override input slot.
 ///
 /// Dependency providers may publish an opaque slot when their source-language view cannot express
@@ -204,6 +240,13 @@ pub(crate) fn function_override_input_slots_match(
             inherited,
             implementation,
         )
+        || implementation.kind == FnKind::Extension
+            && receiver_parameter_overrides::extension_overrides_receiver_parameter(
+                source,
+                inherited,
+                implementation.callable.owner,
+                function_override_input_shape(implementation, &implementation.semantic_params()),
+            )
 }
 
 /// Whether `implementation` overrides `inherited` through its own override inputs
@@ -257,7 +300,9 @@ fn override_formal_bounds_match(
             None | Some([]) => vec![Ty::nullable(Ty::obj("kotlin/Any"))],
             Some(declared) => declared
                 .iter()
-                .map(|bound| crate::types::ty_canonicalize_params(*bound, shape.formals))
+                .map(|bound| {
+                    crate::types::ty_canonicalize_params(bound.canonical_semantic(), shape.formals)
+                })
                 .collect(),
         }
     };
@@ -623,7 +668,7 @@ pub(crate) fn has_hidden_deprecated_member(
         if !seen.insert(internal) {
             continue;
         }
-        let Some(classifier) = source.classifier(internal) else {
+        let Some(classifier) = source.classifier_for_hierarchy(internal) else {
             continue;
         };
         if classifier.hidden_deprecated_callables.contains(name)
@@ -659,7 +704,7 @@ pub(crate) fn has_hidden_deprecated_property_accessor(
         if !seen.insert(internal) {
             continue;
         }
-        let Some(classifier) = source.classifier(internal) else {
+        let Some(classifier) = source.classifier_for_hierarchy(internal) else {
             continue;
         };
         let (_, properties) = declared_callables(source, &classifier, current, name).into_parts();
@@ -713,7 +758,17 @@ pub(crate) fn members_in_hierarchy(
     receiver: Ty,
     name: &str,
 ) -> Callables {
-    members_in_hierarchy_for(source, receiver, name, HierarchyMemberView::CallCandidates)
+    owned_family(members_in_hierarchy_shared(source, receiver, name))
+}
+
+/// [`members_in_hierarchy`] without copying a family a stable source already holds: the shared
+/// family is read in place, and a caller clones only the declarations it keeps.
+pub(crate) fn members_in_hierarchy_shared(
+    source: &dyn SymbolSource,
+    receiver: Ty,
+    name: &str,
+) -> Arc<Callables> {
+    hierarchy_family(source, receiver, name, HierarchyMemberView::CallCandidates)
 }
 
 /// All declarations in an applied receiver hierarchy, including HIDDEN-deprecated callables.
@@ -723,13 +778,43 @@ pub(crate) fn member_declarations_in_hierarchy(
     receiver: Ty,
     name: &str,
 ) -> Callables {
-    members_in_hierarchy_for(source, receiver, name, HierarchyMemberView::Declarations)
+    owned_family(member_declarations_in_hierarchy_shared(
+        source, receiver, name,
+    ))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HierarchyMemberView {
-    CallCandidates,
-    Declarations,
+/// [`member_declarations_in_hierarchy`] read in place; see [`members_in_hierarchy_shared`].
+pub(crate) fn member_declarations_in_hierarchy_shared(
+    source: &dyn SymbolSource,
+    receiver: Ty,
+    name: &str,
+) -> Arc<Callables> {
+    hierarchy_family(source, receiver, name, HierarchyMemberView::Declarations)
+}
+
+fn owned_family(family: Arc<Callables>) -> Callables {
+    Arc::try_unwrap(family).unwrap_or_else(|shared| (*shared).clone())
+}
+
+/// The family of `name` in `receiver`'s hierarchy: read once from a source that publishes a memo
+/// (a stable source unit), computed on every request from one that does not.
+fn hierarchy_family(
+    source: &dyn SymbolSource,
+    receiver: Ty,
+    name: &str,
+    view: HierarchyMemberView,
+) -> Arc<Callables> {
+    let compute = || members_in_hierarchy_for(source, receiver, name, view);
+    match source.hierarchy_member_memo() {
+        Some(memo) => memo.get_or_compute(
+            receiver,
+            view,
+            source.precise_flexible_lower_constraint(),
+            name,
+            compute,
+        ),
+        None => Arc::new(compute()),
+    }
 }
 
 fn members_in_hierarchy_for(
@@ -754,6 +839,8 @@ fn members_in_hierarchy_for(
     };
     let mut functions = FunctionSet::default();
     let mut properties = PropertySet::default();
+    let root_internal = receiver.non_null().kotlin_class_internal();
+    let mut root_hides_property = false;
     let mut queue = std::collections::VecDeque::from([(receiver, 0)]);
     let mut seen = crate::fx_hash::HashSet::default();
     while let Some((current, depth)) = queue.pop_front() {
@@ -770,9 +857,14 @@ fn members_in_hierarchy_for(
         if !seen.insert(current) {
             continue;
         }
-        let Some(classifier) = source.classifier(internal) else {
+        let Some(classifier) = source.classifier_for_hierarchy(internal) else {
             continue;
         };
+        // This is the classifier the walk just loaded. Whether the root hides `name` is read
+        // from it here, so the call-candidate filter does not look that classifier up again.
+        if depth == 0 && Some(internal) == root_internal {
+            root_hides_property = classifier.hidden_member_properties.contains(name);
+        }
         let (mut current_functions, mut current_properties) =
             declared_callables(source, &classifier, current, name).into_parts();
         current_functions.overloads.retain(|function| {
@@ -843,12 +935,21 @@ fn members_in_hierarchy_for(
             // Private declarations belong only to their declaring classifier. They are not an
             // inaccessible inherited candidate: omitting them lets the scope tower continue to a
             // lexical outer receiver that may legally own the same name.
+            // Override validation reads every declaration, and an abstract member the class
+            // cannot see is still one it must implement (kotlinc reports it as inherited but
+            // invisible); only the members a call can reach follow package-private inheritance.
+            let inherited = |visibility| match root_internal {
+                Some(root) if view == HierarchyMemberView::CallCandidates => {
+                    member_is_inherited_by(visibility, internal, root)
+                }
+                _ => member_is_inheritable(visibility),
+            };
             current_functions
                 .overloads
-                .retain(|function| member_is_inheritable(function.visibility));
+                .retain(|function| inherited(function.visibility));
             current_properties
                 .overloads
-                .retain(|property| member_is_inheritable(property.visibility));
+                .retain(|property| inherited(property.visibility));
         }
         crate::trace_compiler!(
             "resolve",
@@ -879,6 +980,22 @@ fn members_in_hierarchy_for(
 
     normalize_inherited_member_functions_with_family(source, &mut functions, intersection_parts);
     record_overridden_property_declarations(source, &mut properties, intersection_parts);
+    if view == HierarchyMemberView::CallCandidates {
+        // The JVM provider records when a member function realizes the Kotlin property of this
+        // name. The method stays callable where the Java face hides the property
+        // (`java.util.Map.size()`). Where that property is visible (`List.size`, `HashMap.size`),
+        // a call is an attempt to invoke the property value. Java-bean properties such as
+        // `isEmpty` are not this relationship, so they stay callable.
+        let kotlin_property_visible = properties.overloads.iter().any(|property| {
+            property.kind == PropKind::Member
+                && property.producer == crate::libraries::PropertyProducer::KotlinAccessor
+        });
+        if !root_hides_property && kotlin_property_visible {
+            functions
+                .overloads
+                .retain(|function| !function.flags.realizes_kotlin_property);
+        }
+    }
     if intersection_parts.is_some() {
         // Component order is not a hierarchy distance. A member inherited by the earliest
         // component and a member declared on a later component are one slot; flattening the
@@ -931,12 +1048,18 @@ fn normalize_inherited_member_functions_with_family(
             function.flags.operator = true;
         }
     }
-    inherit_overridden_semantic_roles(source, functions, intersection_parts);
-    record_overridden_declarations(source, functions, intersection_parts);
+    // Every override edge of the family is decided once, before any pass rewrites a declaration;
+    // the role and identity passes read the same edges instead of asking each pair again.
+    let edges = OverrideEdges::of_family(source, &functions.overloads, intersection_parts);
+    inherit_overridden_semantic_roles(functions, &edges);
+    record_overridden_declarations(functions, &edges);
     result_enhancement::enhance_overriding_flexible_results(source, functions);
     parameter_enhancement::enhance_overriding_flexible_parameters(source, functions);
-    inherit_overridden_default_arguments(source, functions);
-    inherit_overridden_results(source, functions);
+    // The default and result passes read one relation of the enhanced family: the declarations
+    // whose slot each implementation occupies.
+    let inherited = InheritedDeclarations::of_family(source, &functions.overloads);
+    inherit_overridden_default_arguments(source, functions, &inherited);
+    inherit_overridden_results(source, functions, &inherited);
     retain_covariant_inherited_overrides(source, functions, intersection_parts);
 }
 
@@ -946,25 +1069,19 @@ fn normalize_inherited_member_functions_with_family(
 /// the authority for override relationships, so this is where a nearer declaration inherits that
 /// role. Matching only the callable spelling would misclassify an unrelated same-named member;
 /// matching the complete override input shape keeps the role attached to one semantic slot.
-fn inherit_overridden_semantic_roles(
-    source: &dyn SymbolSource,
-    functions: &mut FunctionSet,
-    intersection_parts: Option<&[Ty]>,
-) {
-    let declarations = functions.overloads.clone();
-    for implementation in &mut functions.overloads {
+fn inherit_overridden_semantic_roles(functions: &mut FunctionSet, edges: &OverrideEdges) {
+    let roles = functions
+        .overloads
+        .iter()
+        .map(|declaration| declaration.callable.semantic_role)
+        .collect::<Vec<_>>();
+    for (implementation, overridden) in functions.overloads.iter_mut().zip(&edges.overridden_by) {
         if implementation.callable.semantic_role.is_some() {
             continue;
         }
         let mut inherited_role = None;
         let mut conflicting = false;
-        for inherited in &declarations {
-            let Some(role) = inherited.callable.semantic_role else {
-                continue;
-            };
-            if !overrides_in_family(source, inherited, implementation, intersection_parts) {
-                continue;
-            }
+        for role in overridden.iter().filter_map(|inherited| roles[*inherited]) {
             match inherited_role {
                 None => inherited_role = Some(role),
                 Some(existing) if existing == role => {}
@@ -974,6 +1091,37 @@ fn inherit_overridden_semantic_roles(
         if !conflicting {
             implementation.callable.semantic_role = inherited_role;
         }
+    }
+}
+
+/// The override edges of one member family, each pair decided once: `overridden_by[j]` lists, in
+/// family order, the declarations `functions[j]` overrides within the family
+/// ([`overrides_in_family`]). Roles and identities are read off the same edges; neither changes
+/// what an edge depends on.
+struct OverrideEdges {
+    overridden_by: Vec<Vec<usize>>,
+}
+
+impl OverrideEdges {
+    fn of_family(
+        source: &dyn SymbolSource,
+        declarations: &[FunctionInfo],
+        intersection_parts: Option<&[Ty]>,
+    ) -> Self {
+        let overridden_by = declarations
+            .iter()
+            .map(|implementation| {
+                declarations
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, inherited)| {
+                        overrides_in_family(source, inherited, implementation, intersection_parts)
+                    })
+                    .map(|(index, _)| index)
+                    .collect()
+            })
+            .collect();
+        Self { overridden_by }
     }
 }
 
@@ -1025,6 +1173,11 @@ pub(crate) fn checked_function_result_refines(
     (implementation, result): (&FunctionInfo, Ty),
     (inherited, inherited_result): (&FunctionInfo, Ty),
 ) -> bool {
+    let result = if source.precise_flexible_lower_constraint() {
+        result.platform_lower_bound()
+    } else {
+        result
+    };
     resolution_subtype(
         source,
         normalized_function_result(implementation, result),
@@ -1040,7 +1193,7 @@ fn normalized_function_result(function: &FunctionInfo, result: Ty) -> Ty {
     let Some(signature) = function.generic_sig.as_ref() else {
         return result;
     };
-    let default_bound = Ty::nullable(Ty::obj("kotlin/Any"));
+    let default_bound = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
     let bounds = signature
         .formals
         .iter()
@@ -1065,30 +1218,20 @@ fn normalized_function_result(function: &FunctionInfo, result: Ty) -> Ty {
     )
 }
 
-/// Freeze on each dependency declaration the exact identities of the declarations it overrides.
+/// Freeze on each declaration the exact identities of the declarations it overrides.
 ///
 /// The override edges are the ones this hierarchy proves (see [`overrides_in_family`]); providers
 /// still publish only direct declarations. A target that implements a language declaration
 /// specially (`kotlin/Any.toString(): String`) asks whether the selected declaration is that one
 /// or overrides it, rather than classifying a member by its spelling or shape.
-fn record_overridden_declarations(
-    source: &dyn SymbolSource,
-    functions: &mut FunctionSet,
-    intersection_parts: Option<&[Ty]>,
-) {
-    let declarations = &functions.overloads;
-    let recorded = declarations
+fn record_overridden_declarations(functions: &mut FunctionSet, edges: &OverrideEdges) {
+    let recorded = edges
+        .overridden_by
         .iter()
-        .map(|implementation| {
+        .map(|inherited| {
             let mut overridden = Vec::<crate::types::OverriddenDeclaration>::new();
-            if implementation.callable.external_identity.is_none() {
-                return overridden.into_boxed_slice();
-            }
-            for inherited in declarations {
-                if !overrides_in_family(source, inherited, implementation, intersection_parts) {
-                    continue;
-                }
-                let identity = function_declaration_identity(inherited);
+            for inherited in inherited {
+                let identity = function_declaration_identity(&functions.overloads[*inherited]);
                 if !overridden.contains(&identity) {
                     overridden.push(identity);
                 }
@@ -1224,6 +1367,20 @@ fn property_overrides_in_family(
         && resolution_subtype(source, implementation.ty, inherited.ty)
 }
 
+/// Whether two property declarations occupy the same semantic override input slot.
+pub(crate) fn property_override_input_slots_match(
+    source: &dyn SymbolSource,
+    inherited: &crate::libraries::PropertyInfo,
+    implementation: &crate::libraries::PropertyInfo,
+) -> bool {
+    inherited.kind == implementation.kind
+        && override_input_shapes_match(
+            source,
+            property_override_input_shape(inherited),
+            property_override_input_shape(implementation),
+        )
+}
+
 /// Freeze exact property override edges while the complete applied hierarchy is available.
 /// Provider-normalized realizations may have distinct identities for the same semantic property;
 /// downstream diagnostics consume this edge instead of comparing spellings or target shapes.
@@ -1324,54 +1481,128 @@ fn leftmost_default_supplier<'a>(
         })
 }
 
+/// Whether a concrete class declaration implements an abstract interface declaration in a combined
+/// member hierarchy, even when the interface is reached at a shallower depth. Returns false when
+/// the interface itself overrides the class (for example, an interface declaring a `kotlin/Any`
+/// member).
+fn concrete_class_implements_abstract_interface(
+    source: &dyn SymbolSource,
+    class_fn: &FunctionInfo,
+    iface_fn: &FunctionInfo,
+) -> bool {
+    let owner_is_interface = |function: &FunctionInfo| {
+        source
+            .classifier(function.callable.owner)
+            .is_some_and(|owner| owner.is_interface())
+    };
+    !class_fn.flags.is_abstract
+        && iface_fn.flags.is_abstract
+        && !owner_is_interface(class_fn)
+        && owner_is_interface(iface_fn)
+        && !resolution_subtype(
+            source,
+            Ty::obj_name(iface_fn.callable.owner),
+            Ty::obj_name(class_fn.callable.owner),
+        )
+}
+
 /// Publish inherited default-argument availability on the overriding declaration that remains the
 /// semantic call target. Kotlin forbids repeating defaults on an override: a call through the
 /// derived receiver selects the override's covariant result and parameter contract, while omitted
 /// slots obtain their expressions from an overridden declaration. The provider coordinate is kept
 /// as realization data; it must never replace the selected callable during overload resolution.
-/// The declarations of one receiver-ranked member family whose slot `implementation` occupies:
-/// those it overrides, and an abstract sibling it implements as one fake override.
-fn inherited_declarations<'a>(
-    source: &dyn SymbolSource,
-    implementation: &FunctionInfo,
-    declarations: &'a [FunctionInfo],
-) -> Vec<&'a FunctionInfo> {
-    let implementation_result = implementation.ret.apply(implementation.callable.ret);
-    let implementation_parameters = implementation.semantic_params();
-    declarations
-        .iter()
-        .filter(|candidate| {
-            let owner_override = implementation.callable.owner != candidate.callable.owner
+/// The declarations of one receiver-ranked member family whose slot each implementation
+/// occupies: those it overrides, an abstract sibling it implements as one fake override, and a
+/// shallower abstract interface implemented by a deeper concrete class. `of_family` decides each
+/// pair once; the default-argument and suspend-result passes read it.
+struct InheritedDeclarations {
+    slot_of: Vec<Vec<usize>>,
+}
+
+impl InheritedDeclarations {
+    fn of_family(source: &dyn SymbolSource, declarations: &[FunctionInfo]) -> Self {
+        let parameters = declarations
+            .iter()
+            .map(FunctionInfo::semantic_params)
+            .collect::<Vec<_>>();
+        let slot_of = declarations
+            .iter()
+            .enumerate()
+            .map(|(implementation_index, implementation)| {
+                let implementation_result = implementation.ret.apply(implementation.callable.ret);
+                declarations
+                    .iter()
+                    .enumerate()
+                    .filter(|(candidate_index, candidate)| {
+                        // The exact parameter and context shape of the slot is the cheapest
+                        // fact and rules out almost every sibling before any subtype question.
+                        candidate.flags.suspend == implementation.flags.suspend
+                            && candidate.context_count == implementation.context_count
+                            && parameters[*candidate_index] == parameters[implementation_index]
+                            && Self::occupies_slot(
+                                source,
+                                implementation,
+                                implementation_result,
+                                candidate,
+                            )
+                    })
+                    .map(|(index, _)| index)
+                    .collect()
+            })
+            .collect();
+        Self { slot_of }
+    }
+
+    fn occupies_slot(
+        source: &dyn SymbolSource,
+        implementation: &FunctionInfo,
+        implementation_result: Ty,
+        candidate: &FunctionInfo,
+    ) -> bool {
+        // Unrelated inherited declarations can still contribute one fake-override slot.
+        // In particular, a concrete/delegated implementation from one interface or from a deeper
+        // concrete superclass inherits default availability declared by an abstract interface.
+        // Two unrelated concrete bodies remain a conflict and are deliberately not joined here.
+        let same_rank_fake_override = candidate.receiver_rank == implementation.receiver_rank
+            && (candidate.flags.is_abstract || implementation.flags.is_abstract);
+        let owner_override = || {
+            implementation.callable.owner != candidate.callable.owner
                 && resolution_subtype(
                     source,
                     Ty::obj_name(implementation.callable.owner),
                     Ty::obj_name(candidate.callable.owner),
-                );
-            // Unrelated inherited declarations can still contribute one fake-override slot.
-            // In particular, a concrete/delegated implementation from one interface inherits
-            // default availability declared by an abstract sibling interface.  Two unrelated
-            // concrete bodies remain a conflict and are deliberately not joined here.
-            let same_rank_fake_override = candidate.receiver_rank == implementation.receiver_rank
-                && (candidate.flags.is_abstract || implementation.flags.is_abstract);
-            (candidate.receiver_rank > implementation.receiver_rank
-                || owner_override
-                || same_rank_fake_override)
-                && candidate.context_count == implementation.context_count
-                && candidate.semantic_params() == implementation_parameters
-                && resolution_subtype(
-                    source,
-                    implementation_result,
-                    candidate.ret.apply(candidate.callable.ret),
                 )
-        })
-        .collect()
+        };
+        (candidate.receiver_rank > implementation.receiver_rank
+            || same_rank_fake_override
+            || concrete_class_implements_abstract_interface(source, implementation, candidate)
+            || owner_override())
+            && resolution_subtype(
+                source,
+                implementation_result,
+                candidate.ret.apply(candidate.callable.ret),
+            )
+    }
+
+    fn of<'a>(
+        &self,
+        declarations: &'a [FunctionInfo],
+        implementation: usize,
+    ) -> Vec<&'a FunctionInfo> {
+        self.slot_of[implementation]
+            .iter()
+            .map(|index| &declarations[*index])
+            .collect()
+    }
 }
 
 /// The normalizer records a non-null classifier or a declared type parameter. Anything else
 /// (`Unit`, a function type) has no carrier to publish, and a nullable result is left unrecorded
 /// because the box is what crosses the continuation.
 fn expects_recorded_suspend_result(candidate: &FunctionInfo) -> bool {
-    if candidate.ret.nullable {
+    // A type parameter's nullable use (`E?`) carries its nullability in the callable's type, not in
+    // the return info, so both are read through the one operation that joins them.
+    if candidate.ret.apply(candidate.callable.ret).is_nullable() {
         return false;
     }
     matches!(
@@ -1384,15 +1615,32 @@ fn expects_recorded_suspend_result(candidate: &FunctionInfo) -> bool {
 /// overrides (a current-module override's are the checked override graph's). A declared result is
 /// the overridden declaration's own, before its owner's type arguments apply: `Base<T>.value(): T`
 /// is recorded as `T` whatever the receiver binds it to.
-fn inherit_overridden_results(source: &dyn SymbolSource, functions: &mut FunctionSet) {
+fn inherit_overridden_results(
+    source: &dyn SymbolSource,
+    functions: &mut FunctionSet,
+    inherited: &InheritedDeclarations,
+) {
     let declarations = functions.overloads.clone();
-    for implementation in &mut functions.overloads {
+    for (index, implementation) in functions.overloads.iter_mut().enumerate() {
         if !implementation.flags.suspend || implementation.callable.external_identity.is_none() {
             continue;
         }
-        let results = inherited_declarations(source, implementation, &declarations)
+        let results = inherited
+            .of(&declarations, index)
             .into_iter()
-            .filter(|candidate| candidate.callable.owner != implementation.callable.owner)
+            // A compiled dependency declaration's continuation carrier depends only on `suspend`
+            // declarations its own owner overrides, never on non-suspend declarations in the same
+            // slot or sibling interfaces joined into a downstream class's fake-override slot (which
+            // may include current-module declarations or unrelated dependencies).
+            .filter(|candidate| {
+                candidate.flags.suspend
+                    && candidate.callable.owner != implementation.callable.owner
+                    && resolution_subtype(
+                        source,
+                        Ty::obj_name(implementation.callable.owner),
+                        Ty::obj_name(candidate.callable.owner),
+                    )
+            })
             .filter_map(|candidate| match candidate.callable.declared_ret {
                 Some(result) => Some(result),
                 // Nullable results, and results that are not a classifier or a type parameter,
@@ -1409,10 +1657,14 @@ fn inherit_overridden_results(source: &dyn SymbolSource, functions: &mut Functio
     }
 }
 
-fn inherit_overridden_default_arguments(source: &dyn SymbolSource, functions: &mut FunctionSet) {
+fn inherit_overridden_default_arguments(
+    source: &dyn SymbolSource,
+    functions: &mut FunctionSet,
+    slots: &InheritedDeclarations,
+) {
     let declarations = functions.overloads.clone();
-    for implementation in &mut functions.overloads {
-        let inherited = inherited_declarations(source, implementation, &declarations);
+    for (index, implementation) in functions.overloads.iter_mut().enumerate() {
+        let inherited = slots.of(&declarations, index);
         if inherited.is_empty() {
             continue;
         }
@@ -1498,7 +1750,7 @@ pub(crate) fn imported_object_member_symbols(
     source: &dyn SymbolSource,
     owner: TypeName,
     name: &str,
-) -> Option<std::rc::Rc<crate::libraries::ResolvedSymbols>> {
+) -> Option<std::sync::Arc<crate::libraries::ResolvedSymbols>> {
     let classifier = source.classifier(owner)?;
     if !classifier.is_object() {
         return None;
@@ -1666,7 +1918,7 @@ pub(crate) fn imported_object_member_symbols(
 
     let callables = Callables::from_parts(functions, properties);
     (!matches!(callables, Callables::None)).then(|| {
-        std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+        std::sync::Arc::new(crate::libraries::ResolvedSymbols {
             callables,
             ..(*declared).clone()
         })
@@ -1694,31 +1946,28 @@ fn retain_covariant_inherited_overrides(
                 .as_ref()
                 .zip(candidate.provider_override_slot.as_ref())
                 .is_some_and(|(existing, candidate)| existing.same_key(candidate));
-            let owner_is_interface = |function: &FunctionInfo| {
-                source
-                    .classifier(function.callable.owner)
-                    .is_some_and(|owner| owner.is_interface())
-            };
+            // Result covariance is asked only where an edge needs it: most pairs of a family
+            // occupy different slots and never reach a result comparison.
             let candidate_result_refines_existing =
-                function_result_refines(source, &candidate, existing);
+                std::cell::LazyCell::new(|| function_result_refines(source, &candidate, existing));
             let existing_result_refines_candidate =
-                function_result_refines(source, existing, &candidate);
-            // A provider-normalized concrete class slot implements the matching abstract interface
-            // slot even when the interface is reached at a shallower receiver depth. Keep the
-            // ordinary rank rule for two classes so a nearer abstract class can still re-abstract
-            // a concrete superclass member.
-            let candidate_class_implements_interface = same_provider_slot
-                && candidate_result_refines_existing
-                && !candidate.flags.is_abstract
-                && existing.flags.is_abstract
-                && !owner_is_interface(&candidate)
-                && owner_is_interface(existing);
-            let existing_class_implements_interface = same_provider_slot
-                && existing_result_refines_candidate
-                && !existing.flags.is_abstract
-                && candidate.flags.is_abstract
-                && !owner_is_interface(existing)
-                && owner_is_interface(&candidate);
+                std::cell::LazyCell::new(|| function_result_refines(source, existing, &candidate));
+            // A concrete class member implements a matching abstract interface member even when
+            // the interface is reached at a shallower receiver depth, provided the interface does
+            // not itself override that class (e.g., an interface declaring a `kotlin/Any` member).
+            // Keep the ordinary rank rule for two classes so a nearer abstract class can still
+            // re-abstract a concrete superclass member.
+            let class_implements_interface = |class_fn: &FunctionInfo, iface_fn: &FunctionInfo| {
+                concrete_class_implements_abstract_interface(source, class_fn, iface_fn)
+                    && (same_provider_slot
+                        || function_input_shapes_match(source, iface_fn, class_fn))
+            };
+            let candidate_class_implements_interface =
+                class_implements_interface(&candidate, existing)
+                    && *candidate_result_refines_existing;
+            let existing_class_implements_interface =
+                class_implements_interface(existing, &candidate)
+                    && *existing_result_refines_candidate;
             if candidate_class_implements_interface {
                 shadowed.push(index);
                 continue;
@@ -1732,6 +1981,7 @@ fn retain_covariant_inherited_overrides(
             let declared_input_override =
                 |inherited: &FunctionInfo, implementation: &FunctionInfo| {
                     implementation.callable.owner != inherited.callable.owner
+                        && implementation.override_inputs.is_some()
                         && resolution_subtype(
                             source,
                             Ty::obj_name(implementation.callable.owner),
@@ -1745,8 +1995,8 @@ fn retain_covariant_inherited_overrides(
             {
                 continue;
             }
-            let candidate_is_subtype = candidate_result_refines_existing;
-            let existing_is_subtype = existing_result_refines_candidate;
+            let candidate_is_subtype = *candidate_result_refines_existing;
+            let existing_is_subtype = *existing_result_refines_candidate;
             let candidate_owner_overrides = candidate.callable.owner != existing.callable.owner
                 && resolution_subtype(
                     source,
@@ -1941,6 +2191,46 @@ pub(crate) fn inherited_nested_classifier_name(
     InheritedNestedClassifier::NotFound
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum InheritedNestedClassifierPath {
+    Found(TypeName),
+    Ambiguous,
+    /// Root matched an inherited nested classifier, but this suffix segment is not a direct
+    /// nested classifier of the preceding owner.
+    MissingSegment(String),
+    NotFound,
+}
+
+/// Resolve a bare or qualified classifier path (`Dir` or `Dir.Sub`) whose root is inherited along
+/// the superclass chain of `roots`. Trailing segments match direct nested classifiers only (Kotlin
+/// does not inherit nested classifiers through a qualified type segment).
+pub(crate) fn inherited_nested_classifier_path(
+    spelling: &str,
+    roots: Vec<TypeName>,
+    direct_supertypes: impl FnMut(TypeName) -> Vec<TypeName>,
+    root_exists: impl FnMut(TypeName) -> bool,
+    source: &dyn SymbolSource,
+) -> InheritedNestedClassifierPath {
+    let mut segments = spelling
+        .split(['.', '/'])
+        .filter(|segment| !segment.is_empty());
+    let Some(first) = segments.next() else {
+        return InheritedNestedClassifierPath::NotFound;
+    };
+    match inherited_nested_classifier_name(first, roots, direct_supertypes, root_exists) {
+        InheritedNestedClassifier::Found(root) => {
+            match super::qualified_classifiers::direct_nested_classifier_suffix(
+                source, root, segments,
+            ) {
+                Ok(classifier) => InheritedNestedClassifierPath::Found(classifier),
+                Err(segment) => InheritedNestedClassifierPath::MissingSegment(segment),
+            }
+        }
+        InheritedNestedClassifier::Ambiguous => InheritedNestedClassifierPath::Ambiguous,
+        InheritedNestedClassifier::NotFound => InheritedNestedClassifierPath::NotFound,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1979,11 +2269,12 @@ mod tests {
                 member("kotlin/Any", 1, Vec::new(), Some(KotlinAnyToString)),
             ],
         };
-        inherit_overridden_semantic_roles(
+        let edges = OverrideEdges::of_family(
             &crate::libraries::EmptySymbolSource,
-            &mut functions,
+            &functions.overloads,
             None,
         );
+        inherit_overridden_semantic_roles(&mut functions, &edges);
 
         assert_eq!(
             functions.overloads[0].callable.semantic_role,
@@ -2012,7 +2303,12 @@ mod tests {
                 dependency("kotlin/Any", 2, Vec::new(), 2),
             ],
         };
-        record_overridden_declarations(&crate::libraries::EmptySymbolSource, &mut functions, None);
+        let edges = OverrideEdges::of_family(
+            &crate::libraries::EmptySymbolSource,
+            &functions.overloads,
+            None,
+        );
+        record_overridden_declarations(&mut functions, &edges);
 
         let identity = |owner: &str| crate::types::OverriddenDeclaration {
             owner: crate::types::type_name(owner),
@@ -2046,7 +2342,12 @@ mod tests {
                 dependency("kotlin/Any", 1, Vec::new(), 1),
             ],
         };
-        record_overridden_declarations(&crate::libraries::EmptySymbolSource, &mut functions, None);
+        let edges = OverrideEdges::of_family(
+            &crate::libraries::EmptySymbolSource,
+            &functions.overloads,
+            None,
+        );
+        record_overridden_declarations(&mut functions, &edges);
 
         assert!(functions.overloads[0]
             .callable
@@ -2064,11 +2365,12 @@ mod tests {
                 member("kotlin/Any", 1, Vec::new(), Some(KotlinAnyToString)),
             ],
         };
-        inherit_overridden_semantic_roles(
+        let edges = OverrideEdges::of_family(
             &crate::libraries::EmptySymbolSource,
-            &mut functions,
+            &functions.overloads,
             None,
         );
+        inherit_overridden_semantic_roles(&mut functions, &edges);
 
         assert_eq!(functions.overloads[0].callable.semantic_role, None);
     }
@@ -2256,6 +2558,600 @@ mod tests {
             &source,
             shape(&implicit),
             shape(&explicit_top),
+        ));
+    }
+
+    struct HierarchyClassifiers {
+        classifiers: crate::fx_hash::HashMap<TypeName, Arc<crate::libraries::LibraryType>>,
+    }
+
+    impl SymbolSource for HierarchyClassifiers {
+        fn classifier(&self, internal: TypeName) -> Option<Arc<crate::libraries::LibraryType>> {
+            self.classifiers.get(&internal).cloned()
+        }
+    }
+
+    fn suspend_candidate(
+        owner: &str,
+        rank: u32,
+        is_abstract: bool,
+        external_identity: Option<u32>,
+        declared_ret: Option<Ty>,
+    ) -> crate::libraries::FunctionInfo {
+        let mut function = member(owner, rank, Vec::new(), None);
+        function.flags.suspend = true;
+        function.flags.is_abstract = is_abstract;
+        function.callable.suspend = true;
+        function.callable.is_abstract = is_abstract;
+        function.callable.external_identity =
+            external_identity.map(crate::fir::ExternalCallableId::from_raw);
+        function.callable.declared_ret = declared_ret;
+        function
+    }
+
+    fn hierarchy_type(supertypes: Vec<&str>) -> Arc<crate::libraries::LibraryType> {
+        let mut classifier = crate::libraries::LibraryType::declaration_header();
+        classifier.is_kotlin = true;
+        classifier.supertypes = supertypes
+            .into_iter()
+            .map(crate::types::type_name)
+            .collect::<Vec<_>>()
+            .into();
+        Arc::new(classifier)
+    }
+
+    #[test]
+    fn dependency_suspend_ignores_unrelated_sibling_without_declared_ret() {
+        let source = HierarchyClassifiers {
+            classifiers: [
+                (
+                    crate::types::type_name("sample/CurrentClass"),
+                    hierarchy_type(vec!["dep/Base", "current/SiblingInterface"]),
+                ),
+                (crate::types::type_name("dep/Base"), hierarchy_type(vec![])),
+                (
+                    crate::types::type_name("current/SiblingInterface"),
+                    hierarchy_type(vec![]),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let mut functions = FunctionSet {
+            overloads: vec![
+                suspend_candidate("dep/Base", 1, false, Some(1), Some(Ty::String)),
+                suspend_candidate("current/SiblingInterface", 1, true, None, None),
+            ],
+        };
+        let inherited = InheritedDeclarations::of_family(&source, &functions.overloads);
+        inherit_overridden_results(&source, &mut functions, &inherited);
+
+        assert!(functions.overloads[0]
+            .callable
+            .overridden_results
+            .is_empty());
+    }
+
+    #[test]
+    fn dependency_suspend_inherits_declared_ret_only_from_declared_supertypes() {
+        let super_ret = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let source = HierarchyClassifiers {
+            classifiers: [
+                (
+                    crate::types::type_name("dep/Impl"),
+                    hierarchy_type(vec!["dep/Super"]),
+                ),
+                (crate::types::type_name("dep/Super"), hierarchy_type(vec![])),
+                (
+                    crate::types::type_name("current/SiblingInterface"),
+                    hierarchy_type(vec![]),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let mut functions = FunctionSet {
+            overloads: vec![
+                suspend_candidate("dep/Impl", 1, false, Some(1), Some(Ty::String)),
+                suspend_candidate("dep/Super", 1, true, Some(2), Some(super_ret)),
+                suspend_candidate("current/SiblingInterface", 1, true, None, None),
+            ],
+        };
+        let inherited = InheritedDeclarations::of_family(&source, &functions.overloads);
+        inherit_overridden_results(&source, &mut functions, &inherited);
+
+        assert_eq!(
+            &*functions.overloads[0].callable.overridden_results,
+            &[super_ret]
+        );
+        assert!(functions.overloads[1]
+            .callable
+            .overridden_results
+            .is_empty());
+    }
+
+    #[test]
+    fn dependency_suspend_ignores_non_suspend_candidate_in_same_slot() {
+        let source = HierarchyClassifiers {
+            classifiers: [
+                (
+                    crate::types::type_name("dep/Derived"),
+                    hierarchy_type(vec!["dep/Base"]),
+                ),
+                (crate::types::type_name("dep/Base"), hierarchy_type(vec![])),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        let mut non_suspend = member("dep/Base", 1, vec![Ty::Int], None);
+        non_suspend.default_values = vec![Some(crate::libraries::DefaultValue::Int(1))];
+        let mut suspend_override =
+            suspend_candidate("dep/Derived", 0, false, Some(1), Some(Ty::String));
+        suspend_override.callable.params = vec![Ty::Int];
+        suspend_override.callable.declared_ret = Some(Ty::String);
+
+        let mut functions = FunctionSet {
+            overloads: vec![suspend_override, non_suspend],
+        };
+        let inherited = InheritedDeclarations::of_family(&source, &functions.overloads);
+        inherit_overridden_results(&source, &mut functions, &inherited);
+
+        assert!(functions.overloads[0]
+            .callable
+            .overridden_results
+            .is_empty());
+    }
+
+    #[test]
+    fn suspend_and_nonsuspend_members_do_not_share_inherited_slots() {
+        let source = HierarchyClassifiers {
+            classifiers: ["sample/Iface", "sample/BaseClass"]
+                .into_iter()
+                .map(|name| (crate::types::type_name(name), hierarchy_type(vec![])))
+                .collect(),
+        };
+
+        let mut non_suspend_iface = member("sample/Iface", 1, vec![Ty::Int], None);
+        non_suspend_iface.flags.is_abstract = true;
+        non_suspend_iface.callable.ret = Ty::obj("sample/ResultSuper");
+        non_suspend_iface.call_sig.param_defaults = vec![true].into();
+        non_suspend_iface.call_sig.required = 0;
+        non_suspend_iface.default_values = vec![Some(crate::libraries::DefaultValue::Int(7))];
+
+        let mut dep_suspend = member("sample/BaseClass", 2, vec![Ty::Int], None);
+        dep_suspend.flags.is_abstract = false;
+        dep_suspend.flags.suspend = true;
+        dep_suspend.callable.suspend = true;
+        dep_suspend.callable.ret = Ty::obj("sample/ResultSub");
+        dep_suspend.callable.external_identity = Some(crate::fir::ExternalCallableId::from_raw(2));
+        dep_suspend.callable.declared_ret = Some(Ty::obj("sample/ResultSub"));
+        dep_suspend.call_sig.param_defaults = Vec::new().into();
+        dep_suspend.call_sig.required = 1;
+        dep_suspend.default_values = vec![None];
+
+        let mut set = FunctionSet {
+            overloads: vec![non_suspend_iface, dep_suspend],
+        };
+        normalize_inherited_member_functions_with_family(&source, &mut set, None);
+        assert_eq!(set.overloads.len(), 2);
+        let suspend_member = set
+            .overloads
+            .iter()
+            .find(|function| function.flags.suspend)
+            .expect("suspend member kept separate");
+        assert!(suspend_member.callable.overridden_results.is_empty());
+        assert_eq!(suspend_member.call_sig.required, 1);
+    }
+
+    #[test]
+    fn dependency_suspend_override_inherits_suspend_function_declared_result() {
+        let suspend_fn1 = crate::types::type_name("kotlin/coroutines/SuspendFunction1");
+        let mut action_ty = crate::libraries::LibraryType::declaration_header();
+        action_ty.kind = crate::libraries::TypeKind::Class;
+        action_ty.supertypes = vec!["kotlin/coroutines/SuspendFunction1".to_string()].into();
+
+        let mut suspend_fn_ty = crate::libraries::LibraryType::declaration_header();
+        suspend_fn_ty.kind = crate::libraries::TypeKind::Interface;
+
+        let mut classifiers = crate::fx_hash::HashMap::default();
+        classifiers.insert(
+            crate::types::type_name("sample/DepAction"),
+            std::sync::Arc::new(action_ty),
+        );
+        classifiers.insert(suspend_fn1, std::sync::Arc::new(suspend_fn_ty));
+        let source = HierarchyClassifiers { classifiers };
+
+        let r_param = Ty::ty_param("R", Ty::nullable(Ty::obj("kotlin/Any")));
+        let mut synthetic_invoke = member(
+            "kotlin/coroutines/SuspendFunction1",
+            1,
+            vec![Ty::String],
+            None,
+        );
+        synthetic_invoke.flags.is_abstract = true;
+        synthetic_invoke.flags.suspend = true;
+        synthetic_invoke.callable.suspend = true;
+        synthetic_invoke.callable.ret = Ty::obj("sample/ResultSub");
+        synthetic_invoke.callable.declared_ret = Some(r_param);
+
+        let mut dep_invoke = member("sample/DepAction", 0, vec![Ty::String], None);
+        dep_invoke.flags.is_abstract = false;
+        dep_invoke.flags.suspend = true;
+        dep_invoke.callable.suspend = true;
+        dep_invoke.callable.ret = Ty::obj("sample/ResultSub");
+        dep_invoke.callable.external_identity = Some(crate::fir::ExternalCallableId::from_raw(3));
+        dep_invoke.callable.declared_ret = Some(Ty::obj("sample/ResultSub"));
+
+        let mut set = FunctionSet {
+            overloads: vec![dep_invoke, synthetic_invoke],
+        };
+        normalize_inherited_member_functions_with_family(&source, &mut set, None);
+        assert_eq!(set.overloads.len(), 1);
+        assert_eq!(
+            set.overloads[0].callable.overridden_results.as_ref(),
+            [r_param]
+        );
+    }
+
+    struct HierarchyTestSource(
+        crate::fx_hash::HashMap<TypeName, std::sync::Arc<crate::libraries::LibraryType>>,
+    );
+
+    impl SymbolSource for HierarchyTestSource {
+        fn classifier(
+            &self,
+            owner: TypeName,
+        ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+            self.0.get(&owner).cloned()
+        }
+    }
+
+    fn hierarchy_test_source() -> HierarchyTestSource {
+        let mut classifiers = crate::fx_hash::HashMap::default();
+        for (name, kind, superclass) in [
+            ("sample/Iface", crate::libraries::TypeKind::Interface, None),
+            ("sample/BaseClass", crate::libraries::TypeKind::Class, None),
+            (
+                "sample/MidAbstractClass",
+                crate::libraries::TypeKind::Class,
+                Some("sample/BaseClass"),
+            ),
+            (
+                "sample/ResultSuper",
+                crate::libraries::TypeKind::Interface,
+                None,
+            ),
+            (
+                "sample/ResultSub",
+                crate::libraries::TypeKind::Class,
+                Some("sample/ResultSuper"),
+            ),
+        ] {
+            let mut ty = crate::libraries::LibraryType::declaration_header();
+            ty.kind = kind;
+            if let Some(superclass) = superclass {
+                ty.supertypes = vec![superclass.to_string()].into();
+            }
+            classifiers.insert(crate::types::type_name(name), std::sync::Arc::new(ty));
+        }
+        HierarchyTestSource(classifiers)
+    }
+
+    #[test]
+    fn inherited_concrete_class_member_implements_shallower_abstract_interface_member() {
+        let source = hierarchy_test_source();
+
+        let typed_member = |owner: &str, rank: u32, ret: Ty, is_abstract: bool| {
+            let mut fn_info = member(owner, rank, Vec::new(), None);
+            fn_info.callable.ret = ret;
+            fn_info.flags.is_abstract = is_abstract;
+            fn_info
+        };
+
+        let interface_member = typed_member("sample/Iface", 1, Ty::obj("sample/ResultSuper"), true);
+        let concrete_super =
+            typed_member("sample/BaseClass", 2, Ty::obj("sample/ResultSub"), false);
+
+        // Concrete superclass member shadows shallower abstract interface member regardless of
+        // collection order, without requiring a provider override slot.
+        let mut forward = FunctionSet {
+            overloads: vec![interface_member.clone(), concrete_super.clone()],
+        };
+        retain_covariant_inherited_overrides(&source, &mut forward, None);
+        assert_eq!(forward.overloads.len(), 1);
+        assert_eq!(
+            forward.overloads[0].callable.owner,
+            crate::types::type_name("sample/BaseClass")
+        );
+
+        let mut reverse = FunctionSet {
+            overloads: vec![concrete_super.clone(), interface_member.clone()],
+        };
+        retain_covariant_inherited_overrides(&source, &mut reverse, None);
+        assert_eq!(reverse.overloads.len(), 1);
+        assert_eq!(
+            reverse.overloads[0].callable.owner,
+            crate::types::type_name("sample/BaseClass")
+        );
+
+        // A shallower abstract class still re-abstracts a deeper concrete superclass member.
+        let abstract_mid = typed_member(
+            "sample/MidAbstractClass",
+            1,
+            Ty::obj("sample/ResultSub"),
+            true,
+        );
+        let mut reabstracted = FunctionSet {
+            overloads: vec![abstract_mid, concrete_super],
+        };
+        retain_covariant_inherited_overrides(&source, &mut reabstracted, None);
+        assert_eq!(reabstracted.overloads.len(), 1);
+        assert_eq!(
+            reabstracted.overloads[0].callable.owner,
+            crate::types::type_name("sample/MidAbstractClass")
+        );
+
+        // A concrete superclass member with a non-refining return type must not shadow a narrower
+        // abstract interface member.
+        let wide_concrete = typed_member("sample/BaseClass", 2, Ty::obj("kotlin/Any"), false);
+        let mut interface_wins = FunctionSet {
+            overloads: vec![interface_member.clone(), wide_concrete],
+        };
+        retain_covariant_inherited_overrides(&source, &mut interface_wins, None);
+        assert_eq!(interface_wins.overloads.len(), 1);
+        assert_eq!(
+            interface_wins.overloads[0].callable.owner,
+            crate::types::type_name("sample/Iface")
+        );
+
+        let unrelated_concrete =
+            typed_member("sample/BaseClass", 2, Ty::obj("sample/OtherResult"), false);
+        let mut incomparable = FunctionSet {
+            overloads: vec![interface_member, unrelated_concrete],
+        };
+        retain_covariant_inherited_overrides(&source, &mut incomparable, None);
+        assert_eq!(incomparable.overloads.len(), 2);
+
+        // When the interface overrides a class (such as `kotlin/Any`), the interface override wins
+        // rather than being shadowed by the deeper concrete superclass method.
+        let any_member = typed_member("kotlin/Any", 1, Ty::Boolean, false);
+        let iface_overriding_any = typed_member("sample/Iface", 0, Ty::Boolean, true);
+        for overloads in [
+            vec![iface_overriding_any.clone(), any_member.clone()],
+            vec![any_member, iface_overriding_any],
+        ] {
+            let mut set = FunctionSet { overloads };
+            retain_covariant_inherited_overrides(&source, &mut set, None);
+            assert_eq!(set.overloads.len(), 1);
+            assert_eq!(
+                set.overloads[0].callable.owner,
+                crate::types::type_name("sample/Iface")
+            );
+        }
+    }
+
+    #[test]
+    fn inherited_concrete_class_member_keeps_shallower_interface_defaults() {
+        let source = hierarchy_test_source();
+
+        let mut interface_member = member("sample/Iface", 1, vec![Ty::Int], None);
+        interface_member.callable.ret = Ty::obj("sample/ResultSuper");
+        interface_member.flags.is_abstract = true;
+        interface_member.call_sig.param_defaults = vec![true].into();
+        interface_member.call_sig.required = 0;
+        interface_member.default_values = vec![Some(crate::libraries::DefaultValue::Int(1))];
+
+        // Match metadata-provider compaction (empty default bitmap on the concrete override).
+        let mut concrete_super = member("sample/BaseClass", 2, vec![Ty::Int], None);
+        concrete_super.callable.ret = Ty::obj("sample/ResultSub");
+        concrete_super.flags.is_abstract = false;
+        concrete_super.call_sig.param_defaults = Vec::new().into();
+        concrete_super.call_sig.required = 1;
+        concrete_super.default_values = vec![None];
+
+        for overloads in [
+            vec![interface_member.clone(), concrete_super.clone()],
+            vec![concrete_super, interface_member],
+        ] {
+            let mut set = FunctionSet { overloads };
+            normalize_inherited_member_functions_with_family(&source, &mut set, None);
+            assert_eq!(set.overloads.len(), 1);
+            assert_eq!(
+                set.overloads[0].callable.owner,
+                crate::types::type_name("sample/BaseClass")
+            );
+            assert_eq!(set.overloads[0].call_sig.param_defaults.as_slice(), [true]);
+            assert_eq!(set.overloads[0].call_sig.required, 0);
+        }
+    }
+
+    #[test]
+    fn inherited_nested_classifier_path_resolves_direct_suffixes_and_stops_at_missing_segments() {
+        use crate::types::type_name;
+
+        let child = type_name("test/Child");
+        let base = type_name("test/Base");
+        let dir_base = type_name("test/DirBase");
+        let base_dir = type_name("test/Base$Dir");
+        let base_dir_sub = type_name("test/Base$Dir$Sub");
+        let base_dir_sub_deep = type_name("test/Base$Dir$Sub$Deep");
+        let left = type_name("test/Left");
+        let right = type_name("test/Right");
+
+        struct SuffixSource {
+            base_dir: TypeName,
+            base_dir_sub: TypeName,
+            base_dir_sub_deep: TypeName,
+            dir_base: TypeName,
+        }
+
+        impl SymbolSource for SuffixSource {
+            fn classifier_symbols(
+                &self,
+                namespace: crate::symbol_source::SymbolNamespace,
+                name: &str,
+            ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
+                let classifier_name = match (namespace, name) {
+                    (crate::symbol_source::SymbolNamespace::Classifier(owner), "Sub")
+                        if owner == self.base_dir =>
+                    {
+                        Some(self.base_dir_sub)
+                    }
+                    (crate::symbol_source::SymbolNamespace::Classifier(owner), "Deep")
+                        if owner == self.base_dir_sub =>
+                    {
+                        Some(self.base_dir_sub_deep)
+                    }
+                    (crate::symbol_source::SymbolNamespace::Classifier(owner), "OnlyInDirBase")
+                        if owner == self.dir_base =>
+                    {
+                        Some(type_name("test/DirBase$OnlyInDirBase"))
+                    }
+                    _ => None,
+                };
+                std::sync::Arc::new(crate::libraries::ClassifierFacet {
+                    classifier_name,
+                    ..Default::default()
+                })
+            }
+        }
+
+        let suffix_source = SuffixSource {
+            base_dir,
+            base_dir_sub,
+            base_dir_sub_deep,
+            dir_base,
+        };
+
+        let resolve = |spelling: &str, root: TypeName| {
+            inherited_nested_classifier_path(
+                spelling,
+                vec![root],
+                |owner| {
+                    if owner == child {
+                        vec![base]
+                    } else if owner == base_dir {
+                        vec![dir_base]
+                    } else {
+                        Vec::new()
+                    }
+                },
+                |candidate| {
+                    matches!(
+                        candidate,
+                        c if c == base_dir
+                            || c == type_name("test/Left$Clash")
+                            || c == type_name("test/Right$Clash")
+                    )
+                },
+                &suffix_source,
+            )
+        };
+
+        assert_eq!(
+            resolve("Dir", child),
+            InheritedNestedClassifierPath::Found(base_dir)
+        );
+        assert_eq!(
+            resolve("Dir.Sub", child),
+            InheritedNestedClassifierPath::Found(base_dir_sub)
+        );
+        assert_eq!(
+            resolve("Dir.Sub.Deep", child),
+            InheritedNestedClassifierPath::Found(base_dir_sub_deep)
+        );
+        assert_eq!(
+            resolve("Dir.OnlyInDirBase", child),
+            InheritedNestedClassifierPath::MissingSegment("OnlyInDirBase".to_string())
+        );
+        assert_eq!(
+            resolve("Missing.Sub", child),
+            InheritedNestedClassifierPath::NotFound
+        );
+        assert_eq!(
+            inherited_nested_classifier_path(
+                "Clash.Sub",
+                vec![left, right],
+                |_| Vec::new(),
+                |candidate| {
+                    candidate == type_name("test/Left$Clash")
+                        || candidate == type_name("test/Right$Clash")
+                },
+                &suffix_source,
+            ),
+            InheritedNestedClassifierPath::Ambiguous
+        );
+    }
+
+    #[test]
+    fn property_override_input_slots_match_distinguishes_extension_receivers() {
+        let source = crate::libraries::EmptySymbolSource;
+        let member_ext = |owner: &str, receiver: Ty| -> crate::libraries::PropertyInfo {
+            let owner_name = crate::types::type_name(owner);
+            crate::libraries::PropertyInfo {
+                name: "tag".to_string(),
+                kind: crate::libraries::PropKind::MemberExtension,
+                receiver: Some(receiver),
+                associated_classifier: None,
+                associated_access_owner: None,
+                companion_associated: false,
+                formals: Vec::new(),
+                ty: Ty::String,
+                context_count: 0,
+                context_param_names: Vec::new(),
+                context_parameter_identities: Vec::new(),
+                getter: crate::libraries::LibraryCallable::library(
+                    owner_name,
+                    "getTag",
+                    vec![receiver],
+                    Ty::String,
+                    Ty::String,
+                    "(Ljava/lang/Object;)Ljava/lang/String;",
+                ),
+                setter: None,
+                setter_visibility: crate::types::Visibility::Public,
+                setter_parameter_name: None,
+                is_const: false,
+                implicit_integer_coercion: false,
+                compile_time_constant: None,
+                metadata_constant_read: false,
+                deprecated_hidden: false,
+                accessor_availability: Default::default(),
+                is_final: false,
+                visibility: crate::types::Visibility::Public,
+                owner: owner_name,
+                receiver_rank: 0,
+                source_key: None,
+                stable_declaration: None,
+                source_visible: true,
+                getter_declaration: None,
+                setter_declaration: None,
+                source_member: None,
+                producer: crate::libraries::PropertyProducer::KotlinAccessor,
+                read_stability: Default::default(),
+                stores_backing_field: false,
+                return_value_status: None,
+            }
+        };
+        let on_int = member_ext("sample/Base", Ty::Int);
+        let impl_int = member_ext("sample/Impl", Ty::Int);
+        let impl_string = member_ext("sample/Impl", Ty::String);
+        let mut plain_member = impl_int.clone();
+        plain_member.kind = crate::libraries::PropKind::Member;
+        plain_member.receiver = Some(Ty::obj("sample/Impl"));
+
+        assert!(property_override_input_slots_match(
+            &source, &on_int, &impl_int
+        ));
+        assert!(!property_override_input_slots_match(
+            &source,
+            &on_int,
+            &impl_string
+        ));
+        assert!(!property_override_input_slots_match(
+            &source,
+            &on_int,
+            &plain_member
         ));
     }
 }

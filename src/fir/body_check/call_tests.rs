@@ -19,15 +19,11 @@ impl crate::symbol_source::SymbolSource for DependencyDefaultSource {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         let matches = namespace
             == crate::symbol_source::SymbolNamespace::Package(crate::types::TypeName::ROOT)
             && name == self.name;
-        std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-            builtin_classifier: false,
-            classifier_name: None,
-            classifier_declaration: None,
-            classifier: None,
+        std::sync::Arc::new(crate::libraries::ResolvedSymbols {
             callables: if matches {
                 crate::libraries::Callables::Functions(crate::libraries::FunctionSet {
                     overloads: vec![self.callable.clone()],
@@ -36,6 +32,7 @@ impl crate::symbol_source::SymbolSource for DependencyDefaultSource {
                 crate::libraries::Callables::None
             },
             importable_declaration: matches,
+            ..Default::default()
         })
     }
 }
@@ -1186,7 +1183,7 @@ fn builtin_scalar_compare_to_publishes_its_selected_common_operand() {
         panic!("primitive compareTo must become an intrinsic checked call")
     };
     let FirCallTarget::Intrinsic {
-        operation: FirIntrinsic::PrimitiveCompare { operand },
+        operation: FirIntrinsic::PrimitiveCompare { operand, .. },
         receiver: Some(receiver),
         parameters,
         result,
@@ -1409,7 +1406,7 @@ fn builtin_scalar_relational_operator_compares_the_intrinsic_result_to_zero() {
     assert!(matches!(
         call.target,
         FirCallTarget::Intrinsic {
-            operation: FirIntrinsic::PrimitiveCompare { operand },
+            operation: FirIntrinsic::PrimitiveCompare { operand, .. },
             ..
         } if operand.get() == Ty::Int
     ));
@@ -1522,7 +1519,7 @@ fn smartcast_primitive_binary_receiver_keeps_its_unbox_boundary() {
         body.expr(lhs).expect("converted left operand").kind,
         FirExprKind::ImplicitConversion {
             conversion: FirConversion {
-                kind: FirConversionKind::SmartCast { to },
+                kind: FirConversionKind::SmartCast { to, .. },
                 ..
             },
             ..
@@ -1601,7 +1598,7 @@ fn generic_call_solves_mixed_lower_constraints_with_its_declared_bound() {
         value,
         conversion:
             FirConversion {
-                kind: FirConversionKind::SmartCast { to },
+                kind: FirConversionKind::SmartCast { to, .. },
                 ..
             },
     } = &root.kind
@@ -2178,7 +2175,8 @@ fn top_level_extension_call_keeps_its_stable_target_and_extension_receiver() {
 #[test]
 fn companion_extension_calls_keep_associated_targets_without_runtime_receivers() {
     let (body, index) = checked_function_body(
-        "class C\n\
+        "// LANGUAGE: +CompanionBlocksAndExtensions\n\
+         class C\n\
          companion fun C.func(value: String): String = value\n\
          companion fun C.getOk(): String = \"OK\"\n\
          fun box(): String = C.func(C.getOk())\n",
@@ -2621,7 +2619,7 @@ fn java_static_classifier_call_keeps_external_identity_without_a_receiver() {
     let mut classpath = crate::toolchain::classpath_jars_for("");
     classpath.push(jdk);
     let platform = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ))
         .expect("JVM provider initialization"),
@@ -2704,7 +2702,9 @@ fn nested_inline_break_keeps_its_enclosing_loop_coordinate_through_lowering() {
         .expect("lowered outer while label");
     assert!(ir.exprs.iter().any(|expression| matches!(
         expression,
-        crate::ir::IrExpr::Break { label: Some(label) } if label == &outer_label
+        crate::ir::IrExpr::Break {
+            label: Some(label), ..
+        } if label == &outer_label
     )));
 }
 
@@ -3255,7 +3255,7 @@ fn smart_casted_implicit_receiver_call_retains_its_conversion() {
         .dispatch_receiver
         .and_then(|receiver| receiver.conversion)
         .expect("narrowed implicit receiver must publish a conversion");
-    let FirConversionKind::SmartCast { to } = conversion.kind else {
+    let FirConversionKind::SmartCast { to, .. } = conversion.kind else {
         panic!("narrowed implicit receiver must use a smart-cast conversion")
     };
     assert_eq!(to.get(), Ty::obj("Create"));
@@ -4075,7 +4075,6 @@ fn java_sam_platform_number_is_explicitly_narrowed_before_primitive_operator() {
         "test",
         jvm_stdlib_semantics(),
     );
-
     let lambda = (0..body.expression_count())
         .find_map(|raw| {
             let expression = body.expr(FirExprId::from_raw(raw as u32))?;
@@ -4101,7 +4100,7 @@ fn java_sam_platform_number_is_explicitly_narrowed_before_primitive_operator() {
                 value,
                 conversion:
                     FirConversion {
-                        kind: FirConversionKind::SmartCast { to },
+                        kind: FirConversionKind::SmartCast { to, .. },
                         ..
                     },
             } = converted.kind
@@ -4111,6 +4110,8 @@ fn java_sam_platform_number_is_explicitly_narrowed_before_primitive_operator() {
             Some((lambda.expr(value)?.ty.get(), to.get()))
         })
         .expect("the selected primitive plus must own its platform-value conversion");
+    // A Java type variable's occurrence is flexible after the Kotlin argument is substituted; the
+    // callback input is that platform type, which diagnostics spell `Int` as kotlinc does.
     assert_eq!(source, Ty::platform_nullable(Ty::Int));
     assert_eq!(target, Ty::Int);
 }

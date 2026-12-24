@@ -11,11 +11,22 @@ use crate::metadata::type_encoder::{
 };
 use crate::metadata::version_requirements::{
     needs_definitely_non_null_type, needs_inline_parameter_null_check,
-    spelling_contains_definitely_non_null_type, VersionRequirementTable, DEFINITELY_NON_NULL_TYPE,
+    spelling_contains_definitely_non_null_type, VersionRequirementTable,
     INLINE_PARAMETER_NULL_CHECK,
 };
 use crate::metadata::{property_flags, protobuf::Pb};
 use crate::types::{Ty, TyKind, TypeName, Visibility};
+
+/// kotlinc's interface-delegation generator substitutes the default `kotlin/Any?` upper bound
+/// onto every unbounded type parameter of a delegated member, so `@Metadata` writes it explicitly
+/// on `MEMBER_KIND_DELEGATION` methods and properties while keeping source declarations omitted.
+fn member_type_parameter_upper_bounds(delegated: bool, bounds: Vec<Ty>) -> Vec<Ty> {
+    if delegated && bounds.is_empty() {
+        vec![Ty::nullable(Ty::obj("kotlin/Any"))]
+    } else {
+        bounds
+    }
+}
 
 /// Append a value parameter's `annotation` records (f7) — one per applied annotation, in DECLARATION
 /// order. `ValueParameter.flags` serializes BEFORE these and already carries `HAS_ANNOTATIONS` from
@@ -319,13 +330,13 @@ fn build_ctor(
     for annotation in &annotations {
         ctor.repeated_message(annotation_field, annotation);
     }
-    if shape
-        .param_spellings
-        .iter()
-        .any(spelling_contains_definitely_non_null_type)
-    {
-        ctor.field_varint(31, requirements.index(DEFINITELY_NON_NULL_TYPE));
-    }
+    requirements.write_definitely_non_null(
+        &mut ctor,
+        shape
+            .param_spellings
+            .iter()
+            .any(spelling_contains_definitely_non_null_type),
+    );
     ctor.append(&extensions);
     ctor
 }
@@ -362,9 +373,9 @@ pub struct ClassDeclaration<'a> {
 }
 
 /// The `Class` message for `declaration`, its strings interned into `st` in kotlinc's order.
-pub(crate) fn class_message(
-    st: &mut StringTable<'_>,
-    declaration: &ClassDeclaration<'_>,
+pub(crate) fn class_message<'a>(
+    st: &mut StringTable<'a>,
+    declaration: &ClassDeclaration<'a>,
     carrier: &dyn ClassCarrier,
 ) -> Result<Pb, crate::metadata::class_id::ClassIdError> {
     let &ClassDeclaration {
@@ -381,6 +392,9 @@ pub(crate) fn class_message(
     let companion_name = tail.companion;
     let nested_class_names = tail.nested;
     let annotations_in_metadata = tail.annotations_in_metadata;
+    if tail.declaration_names.is_some() {
+        st.declaration_names = tail.declaration_names;
+    }
     // A KLIB class keeps its types in its own `TypeTable`, referenced by id.
     st.open_type_table();
 
@@ -516,7 +530,7 @@ pub(crate) fn class_message(
 
     // Constructors are serialized before members, so their requirements take the first table
     // indices too.
-    let mut requirements = VersionRequirementTable::default();
+    let mut requirements = VersionRequirementTable::for_reference(tail.reference);
 
     // f8 = constructors: the primary, then any secondary constructors — each interning in
     // order (kotlinc emits the ctor JVM name `<init>` explicitly, not omitted).
@@ -561,7 +575,7 @@ pub(crate) fn class_message(
                 param_defaults: sc.param_defaults,
                 annotation_param_defaults: None,
                 param_tparams: &[],
-                param_annotations: &[],
+                param_annotations: sc.parameter_annotations,
                 vararg_index: sc.vararg_index,
                 annotations: sc.annotations,
                 annotations_in_metadata,
@@ -640,6 +654,7 @@ pub(crate) fn class_message(
         prop.field_varint(2, st.local(&p.name) as u64); // Property.name = 2
         let ty = return_type(st, &property_type_parameters);
         st.put_type(&mut prop, 3, 9, &ty); // Property.return_type(_id) = 3 / 9
+        let delegated = p.modifiers.member_kind == crate::ir::IrMemberKind::Delegation;
         for (index, parameter) in p.type_params.iter().enumerate() {
             let id = first_own as usize + index;
             let parameter = encode_metadata_type_parameter(
@@ -649,7 +664,10 @@ pub(crate) fn class_message(
                     name: parameter.name.clone(),
                     reified: false,
                     variance: parameter.variance,
-                    upper_bounds: parameter.bounds.iter().map(|(bound, _)| *bound).collect(),
+                    upper_bounds: member_type_parameter_upper_bounds(
+                        delegated,
+                        parameter.bounds.iter().map(|(bound, _)| *bound).collect(),
+                    ),
                     upper_bound_spellings: p
                         .spellings
                         .type_param_bounds
@@ -661,15 +679,6 @@ pub(crate) fn class_message(
             )
             .unwrap_or_else(|error| panic!("invalid emitted property type parameter: {error}"));
             prop.repeated_message(4, &parameter);
-        }
-        if let Some(recv) = p.receiver {
-            // Property.receiver_type = 5 — a member EXTENSION property's declared receiver;
-            // its presence is what makes the record an extension.
-            let rt = type_pb_declared(st, recv, &p.spellings.receiver, &property_type_parameters);
-            st.put_type(&mut prop, 5, 10, &rt); // Property.receiver_type(_id) = 5 / 10
-        }
-        if let Some(parameter) = &setter_parameter {
-            prop.field_message(6, parameter); // Property.setter_value_parameter = 6
         }
         let mut context_receiver_ids = Vec::new();
         for (index, (name, kind, ty)) in p.context_params.iter().enumerate() {
@@ -683,15 +692,22 @@ pub(crate) fn class_message(
             if *kind == crate::types::ContextParameterKind::LegacyReceiver {
                 continue;
             }
-            let name = if *kind == crate::types::ContextParameterKind::Anonymous {
-                "<unused var>"
-            } else {
-                name
-            };
+            let name = crate::metadata::declaration_records::context_parameter_name(*kind, name);
             let mut parameter = Pb::new();
             parameter.field_varint(2, st.local(name) as u64); // ValueParameter.name = 2
             st.put_type(&mut parameter, 3, 5, &ty); // ValueParameter.type(_id) = 3 / 5
             prop.repeated_message(17, &parameter); // Property.context_parameter = 17
+        }
+        // kotlinc interns the context parameters' strings before the extension receiver's while
+        // `Pb::canonical()` preserves ascending protobuf field order when embedding the property.
+        if let Some(recv) = p.receiver {
+            // Property.receiver_type = 5 — a member EXTENSION property's declared receiver;
+            // its presence is what makes the record an extension.
+            let rt = type_pb_declared(st, recv, &p.spellings.receiver, &property_type_parameters);
+            st.put_type(&mut prop, 5, 10, &rt); // Property.receiver_type(_id) = 5 / 10
+        }
+        if let Some(parameter) = &setter_parameter {
+            prop.field_message(6, parameter); // Property.setter_value_parameter = 6
         }
         // Property.context_receiver_type_id = 13, packed.
         prop.field_packed_varints(13, &context_receiver_ids);
@@ -788,9 +804,8 @@ pub(crate) fn class_message(
                 prop.repeated_message(field, annotation);
             }
         }
-        if needs_definitely_non_null_type(&p.spellings) {
-            prop.field_varint(31, requirements.index(DEFINITELY_NON_NULL_TYPE));
-        }
+        requirements
+            .write_definitely_non_null(&mut prop, needs_definitely_non_null_type(&p.spellings));
         prop.append(&extensions);
         let trailer = carrier.property_trailer(st, index);
         prop.append(&trailer);
@@ -831,6 +846,8 @@ pub(crate) fn class_message(
             )
         });
         st.put_type(&mut func, 3, 7, &ret); // Function.return_type(_id) = 3 / 7
+        let delegated = (m.flags & crate::metadata::function_flags::MEMBER_KIND_MASK)
+            == crate::metadata::function_flags::MEMBER_KIND_DELEGATION;
         for (index, (name, reified)) in m.type_params.iter().enumerate() {
             let id = first_own as usize + index;
             let parameter = encode_metadata_type_parameter(
@@ -840,7 +857,10 @@ pub(crate) fn class_message(
                     name: name.clone(),
                     reified: *reified,
                     variance: crate::types::TypeVariance::Invariant,
-                    upper_bounds: m.type_param_bounds.get(index).cloned().unwrap_or_default(),
+                    upper_bounds: member_type_parameter_upper_bounds(
+                        delegated,
+                        m.type_param_bounds.get(index).cloned().unwrap_or_default(),
+                    ),
                     upper_bound_spellings: m
                         .spellings
                         .type_param_bounds
@@ -853,23 +873,28 @@ pub(crate) fn class_message(
             .unwrap_or_else(|error| panic!("invalid emitted metadata type parameter: {error}"));
             func.repeated_message(4, &parameter);
         }
-        if let Some(recv) = m.receiver {
-            // Function.receiver_type = 5 — a MEMBER EXTENSION's receiver, restored from the
-            // physical `params[0]` realization so consumers see the LOGICAL shape.
-            let rt = crate::metadata::type_encoder::encode_declared_type(
-                st,
-                recv,
-                &m.spellings.receiver,
-                &function_type_parameters,
-            )
-            .unwrap_or_else(|error| {
-                panic!(
-                    "invalid emitted metadata receiver for '{class_internal}.{}': {error}",
-                    m.name
+        // kotlinc interns the context parameters' strings before the extension receiver's while
+        // `Pb::canonical()` preserves ascending protobuf field order when embedding the function.
+        let mut receiver_done = false;
+        let encode_receiver = |st: &mut StringTable<'_>, func: &mut Pb| {
+            if let Some(recv) = m.receiver {
+                // Function.receiver_type = 5 — a MEMBER EXTENSION's receiver, restored from the
+                // physical `params[0]` realization so consumers see the LOGICAL shape.
+                let rt = crate::metadata::type_encoder::encode_declared_type(
+                    st,
+                    recv,
+                    &m.spellings.receiver,
+                    &function_type_parameters,
                 )
-            });
-            st.put_type(&mut func, 5, 8, &rt); // Function.receiver_type(_id) = 5 / 8
-        }
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "invalid emitted metadata receiver for '{class_internal}.{}': {error}",
+                        m.name
+                    )
+                });
+                st.put_type(func, 5, 8, &rt); // Function.receiver_type(_id) = 5 / 8
+            }
+        };
         assert_eq!(
             m.context_parameter_kinds.len(),
             m.context_count,
@@ -877,6 +902,10 @@ pub(crate) fn class_message(
         );
         let mut context_receiver_ids = Vec::new();
         for (i, (pname, pty)) in m.params.iter().enumerate() {
+            if i == m.context_count && !receiver_done {
+                encode_receiver(st, &mut func);
+                receiver_done = true;
+            }
             let context_kind = m.context_parameter_kinds.get(i);
             if context_kind.is_some() {
                 // Kotlin keeps the type-only compatibility list for named context parameters too.
@@ -905,7 +934,10 @@ pub(crate) fn class_message(
             if flags != 0 {
                 vp.field_varint(1, flags); // ValueParameter.flags = 1
             }
-            vp.field_varint(2, st.local(pname) as u64);
+            let recorded_name = context_kind.map_or(pname.as_str(), |&kind| {
+                crate::metadata::declaration_records::context_parameter_name(kind, pname)
+            });
+            vp.field_varint(2, st.local(recorded_name) as u64);
             // A `vararg` parameter is SPELLED as its element but RECORDED as the array; see the
             // package-function writer for why the spelling is lifted rather than applied.
             let (declared_ty, declared_spelling) = if m.vararg_index == Some(i) {
@@ -971,6 +1003,9 @@ pub(crate) fn class_message(
                 func.repeated_message(6, &vp); // Function.value_parameter = 6
             }
         }
+        if !receiver_done {
+            encode_receiver(st, &mut func);
+        }
         // Function.context_receiver_type_id = 11, packed.
         func.field_packed_varints(11, &context_receiver_ids);
         // An annotated declaration sets `HAS_ANNOTATIONS` (bit 0) on top of whatever the caller
@@ -1032,9 +1067,8 @@ pub(crate) fn class_message(
         ) {
             func.field_varint(31, requirements.index(INLINE_PARAMETER_NULL_CHECK));
         }
-        if needs_definitely_non_null_type(&m.spellings) {
-            func.field_varint(31, requirements.index(DEFINITELY_NON_NULL_TYPE));
-        }
+        requirements
+            .write_definitely_non_null(&mut func, needs_definitely_non_null_type(&m.spellings));
         if let Some(contract) = &contract {
             func.field_message(32, contract); // Function.contract = 32
         }
@@ -1052,6 +1086,12 @@ pub(crate) fn class_message(
     let mut built = 0..;
     let mut prop_msgs: Vec<Option<(usize, Pb)>> = (0..props.len()).map(|_| None).collect();
     let mut func_msgs: Vec<Option<(usize, Pb)>> = (0..methods.len()).map(|_| None).collect();
+    let build_alias = |st: &mut StringTable<'_>,
+                       alias: &crate::metadata::builder::TypeAliasMeta,
+                       requirements: &mut VersionRequirementTable| {
+        let (_, first_own) = class_type_parameters.member(alias.formals.len());
+        crate::metadata::builder::type_alias_pb(st, alias, first_own as usize, requirements)
+    };
     let mut alias_msgs: Vec<Option<(usize, Pb)>> =
         (0..tail.type_aliases.len()).map(|_| None).collect();
     let mut enum_msgs: Vec<Option<Pb>> = (0..enum_entries.len()).map(|_| None).collect();
@@ -1071,18 +1111,6 @@ pub(crate) fn class_message(
                 func_msgs[index] = Some((
                     built.next().expect("unbounded"),
                     build_func(st, &mut requirements, &mut contract_types, index),
-                ));
-            }
-            ClassMemberOrder::TypeAlias(index)
-                if index < tail.type_aliases.len() && alias_msgs[index].is_none() =>
-            {
-                alias_msgs[index] = Some((
-                    built.next().expect("unbounded"),
-                    crate::metadata::builder::type_alias_pb(
-                        st,
-                        &tail.type_aliases[index],
-                        &mut requirements,
-                    ),
                 ));
             }
             ClassMemberOrder::EnumEntry(index)
@@ -1116,17 +1144,8 @@ pub(crate) fn class_message(
             ));
         }
     }
-    for (index, alias) in tail.type_aliases.iter().enumerate() {
-        if alias_msgs[index].is_none() {
-            alias_msgs[index] = Some((
-                built.next().expect("unbounded"),
-                crate::metadata::builder::type_alias_pb(st, alias, &mut requirements),
-            ));
-        }
-    }
     let prop_msgs = in_build_order(prop_msgs, "property");
     let func_msgs = in_build_order(func_msgs, "function");
-    let alias_msgs = in_build_order(alias_msgs, "type-alias");
 
     // Entries the caller did not schedule among the members intern after them, in entry order.
     let enum_msgs: Vec<Pb> = enum_msgs
@@ -1161,7 +1180,45 @@ pub(crate) fn class_message(
     // Nested + companion class names intern LAST (kotlinc's d2 places them after all members) —
     // NESTED names first, then the companion's, even though the companionObjectName FIELD serializes
     // before the nested list (kotlinc registers the strings in that order).
-    let nested_idxs: Vec<u32> = nested_class_names.iter().map(|n| st.local(n)).collect();
+    // kotlinc visits the class's nested classifiers in declaration order, a typealias among them: it
+    // interns a nested class's name or builds the alias record (interning its name) at that point.
+    // A name no source declaration spells (a plugin's, or a companion) follows every declared one.
+    let nested_orders = |index: usize| {
+        tail.nested_source_orders
+            .get(index)
+            .copied()
+            .flatten()
+            .unwrap_or(u32::MAX)
+    };
+    let mut nested_idxs: Vec<u32> = vec![0; nested_class_names.len()];
+    let mut pending_names = (0..nested_class_names.len()).collect::<Vec<_>>();
+    pending_names.sort_by_key(|&index| nested_orders(index));
+    let mut pending_aliases = (0..tail.type_aliases.len()).collect::<Vec<_>>();
+    pending_aliases.sort_by_key(|&index| tail.type_aliases[index].decl_order);
+    let mut pending_names = pending_names.into_iter().peekable();
+    let mut pending_aliases = pending_aliases.into_iter().peekable();
+    loop {
+        let next_name = pending_names.peek().map(|&index| nested_orders(index));
+        let next_alias = pending_aliases
+            .peek()
+            .map(|&index| u32::try_from(tail.type_aliases[index].decl_order).unwrap_or(u32::MAX));
+        match (next_name, next_alias) {
+            (Some(name), Some(alias)) if alias < name => {}
+            (Some(_), _) => {
+                let index = pending_names.next().expect("peeked");
+                nested_idxs[index] = st.local(nested_class_names[index]);
+                continue;
+            }
+            (None, None) => break,
+            (None, Some(_)) => {}
+        }
+        let index = pending_aliases.next().expect("an alias is pending");
+        alias_msgs[index] = Some((
+            built.next().expect("unbounded"),
+            build_alias(st, &tail.type_aliases[index], &mut requirements),
+        ));
+    }
+    let alias_msgs = in_build_order(alias_msgs, "type-alias");
     let companion_idx = companion_name.map(|c| st.local(c));
     // Sealed subclass IDs precede the module name in kotlinc's string table.
     let sealed_idxs: Vec<u32> = tail
@@ -1261,9 +1318,7 @@ pub(crate) fn class_message(
             .inline_underlying
             .and_then(|(_, underlying)| underlying)
             .is_some_and(|(_, spelling)| spelling_contains_definitely_non_null_type(spelling));
-    if class_header_uses_definitely_non_null {
-        class.field_varint(31, requirements.index(DEFINITELY_NON_NULL_TYPE));
-    }
+    requirements.write_definitely_non_null(&mut class, class_header_uses_definitely_non_null);
     // Class.type_table = 30: a KLIB class's own types, or the types `@Metadata` contracts name.
     if let Some(table) = st.close_type_table().or_else(|| contract_types.encode()) {
         class.field_message(30, &table);

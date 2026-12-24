@@ -14,6 +14,8 @@ use super::{ClassId, FunId, IrPackageProperty, Ty, TypeName};
 pub struct IrCompanionBlocks {
     /// Function → the class whose block declared it (listed in that class's `methods`).
     functions: HashMap<FunId, ClassId>,
+    /// Another file's inline template function → the class whose `companion { … }` block declared it.
+    foreign_functions: HashMap<FunId, TypeName>,
     /// Static storage of block properties; its `IrStatic::owner` is the declaring class.
     storage: HashSet<u32>,
     properties: Vec<IrCompanionBlockProperty>,
@@ -27,7 +29,9 @@ pub struct IrCompanionBlocks {
 pub struct IrCompanionBlockProperty {
     pub class: TypeName,
     pub name: String,
-    /// Exact source name span for representation-level declaration-clash diagnostics.
+    /// Written declaration including annotations and modifiers.
+    pub declaration_span: Option<crate::diag::Span>,
+    /// Span beginning at `val` or `var` for representation-level declaration-clash diagnostics.
     pub diagnostic_span: Option<crate::diag::Span>,
     /// Exact accessor declaration spans, beginning at the first accessor annotation when present.
     pub getter_diagnostic_span: Option<crate::diag::Span>,
@@ -63,6 +67,9 @@ impl IrCompanionBlocks {
         names: &HashMap<TypeName, TypeName>,
         mut remap_ty: impl FnMut(Ty) -> Ty,
     ) {
+        for owner in self.foreign_functions.values_mut() {
+            *owner = names.get(owner).copied().unwrap_or(*owner);
+        }
         for property in &mut self.properties {
             property.class = names
                 .get(&property.class)
@@ -75,6 +82,17 @@ impl IrCompanionBlocks {
     /// Record that `function`, listed among `owner`'s methods, was declared by `owner`'s block.
     pub fn place_function(&mut self, function: FunId, owner: ClassId) {
         self.functions.insert(function, owner);
+    }
+
+    /// Record that foreign inline template `function` was declared inside `declaring_class`'s
+    /// `companion { … }` block.
+    pub fn place_foreign_function(&mut self, function: FunId, declaring_class: TypeName) {
+        self.foreign_functions.insert(function, declaring_class);
+    }
+
+    /// The class whose `companion { … }` block declared the foreign inline template `function`.
+    pub fn foreign_declaring_class(&self, function: FunId) -> Option<TypeName> {
+        self.foreign_functions.get(&function).copied()
     }
 
     /// The class whose block declared `function`: the static owner a same-file call names.

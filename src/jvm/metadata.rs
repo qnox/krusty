@@ -25,6 +25,7 @@ pub use serialization_program_order::SerialElementName;
 mod since_kotlin;
 mod string_table;
 mod type_aliases;
+mod type_decoding;
 mod type_facts;
 mod type_parameter_bodies;
 mod value_parameter;
@@ -45,8 +46,10 @@ use string_table::{
     decode_d1, parse_string_table, resolve_class_name, resolve_string, split_d1, Rec,
 };
 use type_aliases::decode_type_aliases;
+use type_decoding::{decode_metadata_type, MetadataTypeSource};
 #[cfg(test)]
 use type_facts::ParsedTypeFacts;
+pub(in crate::jvm) use type_facts::COMPOSABLE_ANNOTATION;
 use type_facts::{parse_type_facts, parse_type_nullable};
 
 pub use enclosing_type_parameters::{RawMetadata, ScopedTypeParameter};
@@ -403,6 +406,7 @@ fn parse_function(body: &[u8]) -> MetadataResult<ParsedFunction> {
     let mut name_id = 0u64;
     let mut jvm_sig = None;
     let mut has_receiver = false;
+    let mut has_companion_receiver = false;
     let mut value_params: Vec<ParsedValueParam> = Vec::new();
     let mut type_params: Vec<ParsedTypeParam> = Vec::new();
     let mut return_body: Option<Vec<u8>> = None;
@@ -469,17 +473,24 @@ fn parse_function(body: &[u8]) -> MetadataResult<ParsedFunction> {
                 let tbody = pb.bytes(n).ok_or(MetadataDecodeError::MalformedWire)?;
                 return_body = Some(tbody.to_vec());
             }
-            (5, 2) => {
-                // receiver_type (inline Type message) — PRESENCE marks an extension, even when the
-                // receiver is a type parameter (`fun <T> T.takeIf`) whose `class_name` is absent.
+            (field @ (5 | 14), 2) => {
+                // Field 14 names the associated classifier, with no physical value parameter.
+                if has_receiver && has_companion_receiver != (field == 14) {
+                    return Err(MetadataDecodeError::MalformedWire);
+                }
                 has_receiver = true;
+                has_companion_receiver = field == 14;
                 let n = pb.varint().ok_or(MetadataDecodeError::MalformedWire)? as usize;
                 let tbody = pb.bytes(n).ok_or(MetadataDecodeError::MalformedWire)?;
                 receiver_body = Some(tbody.to_vec());
             }
             (7, 0) => return_type_id = Some(pb.varint().ok_or(MetadataDecodeError::MalformedWire)?),
-            (8, 0) => {
+            (field @ (8 | 15), 0) => {
+                if has_receiver && has_companion_receiver != (field == 15) {
+                    return Err(MetadataDecodeError::MalformedWire);
+                }
                 has_receiver = true;
+                has_companion_receiver = field == 15;
                 receiver_type_id = Some(pb.varint().ok_or(MetadataDecodeError::MalformedWire)?);
             }
             (10, 2) => {
@@ -545,9 +556,9 @@ fn parse_function(body: &[u8]) -> MetadataResult<ParsedFunction> {
         is_operator: flags & IS_OPERATOR_BIT != 0,
         is_infix: flags & IS_INFIX_BIT != 0,
         return_value_status,
-        // The static bit exists only in the modern flag layout.
-        is_companion: modern_flags
-            .is_some_and(|flags| flags & crate::metadata::function_flags::IS_STATIC != 0),
+        is_companion: has_companion_receiver
+            || modern_flags
+                .is_some_and(|flags| flags & crate::metadata::function_flags::IS_STATIC != 0),
         visibility: crate::types::Visibility::from_metadata(flags_visibility(flags)),
         name_id,
         jvm_sig,
@@ -736,6 +747,54 @@ fn decode_value_parameter_types(
     (declared, receiver_shape)
 }
 
+/// For each declared parameter, the declared parameters (by position) in a dependency cycle with it,
+/// itself included when it is in one: `E` in `E : Enum<E>`, and `A` and `B` in `A : Node<B>`,
+/// `B : Node<A>`. `names` are the declared parameters' names and `bounds` their decoded bounds.
+fn cyclic_parameters(names: &[String], bounds: &[Vec<Ty>]) -> Vec<Vec<usize>> {
+    fn mentioned(ty: Ty, names: &[String], out: &mut Vec<usize>) {
+        let ty = ty.non_null();
+        if let TyKind::TyParam(name, _) = ty.kind() {
+            if let Some(position) = names
+                .iter()
+                .position(|candidate| candidate == name.as_str())
+            {
+                out.push(position);
+            }
+        }
+        for argument in ty.type_args() {
+            mentioned(*argument, names, out);
+        }
+    }
+    let direct = bounds
+        .iter()
+        .map(|parameter_bounds| {
+            let mut out = Vec::new();
+            for bound in parameter_bounds {
+                mentioned(*bound, names, &mut out);
+            }
+            out
+        })
+        .collect::<Vec<_>>();
+    let reachable = |from: usize| {
+        let mut seen = vec![false; direct.len()];
+        let mut pending = direct[from].clone();
+        while let Some(next) = pending.pop() {
+            if !std::mem::replace(&mut seen[next], true) {
+                pending.extend(direct[next].iter().copied());
+            }
+        }
+        seen
+    };
+    let reach = (0..direct.len()).map(reachable).collect::<Vec<_>>();
+    (0..direct.len())
+        .map(|from| {
+            (0..direct.len())
+                .filter(|to| reach[from][*to] && reach[*to][from])
+                .collect()
+        })
+        .collect()
+}
+
 fn type_parameter_context(
     inherited: &[(u64, String)],
     inherited_bounds: &[Vec<Ty>],
@@ -758,27 +817,61 @@ fn type_parameter_context(
     }
     let mut formal_bounds = inherited_bounds.to_vec();
     formal_bounds.resize(inherited.len(), Vec::new());
-    // Upper bounds are decoded before the erasure map exists, so they see an empty bound table.
-    let bounds = HashMap::default();
-    let source = MetadataTypeSource {
-        type_table,
-        records,
-        d2,
-        tparams: &names,
-        bounds: &bounds,
-    };
-    formal_bounds.extend(resolved.into_iter().map(|parameter| {
-        let inline = parameter
-            .upper_bound_bodies
+    // A bound can name another parameter (`E : T?` with `T : Any`), whose own declared bound the
+    // decoded occurrence must carry. The first pass has no erasure table, so it sees every
+    // parameter as unbounded; each further pass decodes against the table of the one before, until
+    // the bounds stop changing (a chain of dependent parameters settles in as many passes as it is
+    // long). A parameter in a dependency cycle with another (`E : Enum<E>`, or `A : Node<B>` with
+    // `B : Node<A>`) never sees the bound of a parameter in its own cycle, which would nest one more
+    // bound into every pass: inside the cycle an occurrence stays the bare parameter, as the
+    // declaration spells it.
+    let inherited_count = inherited.len();
+    let decode_bounds = |bounds: &HashMap<String, Ty>, hidden: &[Vec<usize>]| {
+        resolved
             .iter()
-            .filter_map(|body| decode_metadata_type(body, &source, false, 0));
-        let indexed = parameter.upper_bound_ids.iter().filter_map(|id| {
-            let (body, nullable) = type_table_entry(type_table?, *id as usize)?;
-            decode_metadata_type(body, &source, nullable, 0)
-        });
-        inline.chain(indexed).collect()
-    }));
-    let erasure_bounds = primary_erasure_bounds(&formals, &formal_bounds);
+            .enumerate()
+            .map(|(position, parameter)| {
+                let mut visible = bounds.clone();
+                for cyclic in &hidden[position] {
+                    visible.remove(formals[inherited_count + cyclic].as_str());
+                }
+                let source = MetadataTypeSource {
+                    type_table,
+                    records,
+                    d2,
+                    tparams: &names,
+                    bounds: &visible,
+                };
+                let inline = parameter
+                    .upper_bound_bodies
+                    .iter()
+                    .filter_map(|body| decode_metadata_type(body, &source, false, 0));
+                let indexed = parameter.upper_bound_ids.iter().filter_map(|id| {
+                    let (body, nullable) = type_table_entry(type_table?, *id as usize)?;
+                    decode_metadata_type(body, &source, nullable, 0)
+                });
+                inline.chain(indexed).collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut bounds = HashMap::default();
+    let no_hidden = vec![Vec::new(); resolved.len()];
+    let first_pass = decode_bounds(&bounds, &no_hidden);
+    let hidden = cyclic_parameters(&formals[inherited_count..], &first_pass);
+    let mut erasure_bounds;
+    let mut passes = 0;
+    let mut declared_bounds = first_pass;
+    loop {
+        formal_bounds.truncate(inherited_count);
+        formal_bounds.extend(declared_bounds);
+        erasure_bounds = primary_erasure_bounds(&formals, &formal_bounds);
+        passes += 1;
+        if erasure_bounds == bounds || passes > formals.len() {
+            break;
+        }
+        bounds = erasure_bounds.clone();
+        declared_bounds = decode_bounds(&bounds, &hidden);
+    }
     Some(TypeParameterContext {
         names,
         formals,
@@ -821,8 +914,12 @@ fn build_generic_sig(
         tparams: &context.names,
         bounds: &context.erasure_bounds,
     };
-    let receiver_ref =
-        metadata_type_ref(pf.receiver_body.as_deref(), pf.receiver_type_id, type_table);
+    // A written `companion fun C.name` has no receiver operand: `take_companion_extension` took
+    // it out of the signature shape, so it is not the generic signature's receiver either.
+    let receiver_ref = pf
+        .has_receiver
+        .then(|| metadata_type_ref(pf.receiver_body.as_deref(), pf.receiver_type_id, type_table))
+        .flatten();
     let receiver = if let Some((body, table_nullable)) = receiver_ref {
         // An EXTENSION: its `receiver_type` is the receiver gsig node (`T`, `Ch`, `List<T>`, …).
         Some(decode_metadata_type(body, &source, table_nullable, 0)?)
@@ -930,6 +1027,19 @@ pub struct MetaConstructor {
 }
 
 impl MetaProp {
+    /// The property-target intrinsic marker applies to reads through its getter.
+    pub(crate) fn with_intrinsic_getter_annotation(
+        &self,
+        mut getter: crate::libraries::LibraryCallable,
+    ) -> crate::libraries::LibraryCallable {
+        if self.intrinsic_const_evaluation {
+            getter
+                .annotations
+                .push(crate::types::wk::intrinsic_const_evaluation());
+        }
+        getter
+    }
+
     pub fn context_parameter_identities(&self) -> Vec<crate::fir::ResolvedParameterIdentity> {
         assert_eq!(
             self.context_params.len(),
@@ -988,6 +1098,7 @@ pub struct KotlinMeta {
     pub is_companion_object: bool,
     /// `Flags.IS_DATA` from the Kotlin `Class.flags` word: a `data class` or `data object`.
     pub is_data: bool,
+    pub is_value: bool,
     /// `Class.type_parameter` and `Class.supertype`/`supertype_id`, decoded in source terms. These
     /// define the semantic class graph for a Kotlin class; the classfile's superclass/interfaces are
     /// only its JVM realization and must never be unioned into this list.
@@ -1079,7 +1190,7 @@ pub fn decode_metadata(
             k,
             package_name: package_name.map(str::to_owned),
         },
-        this_class,
+        type_name(this_class),
         &[],
     )
 }
@@ -1088,7 +1199,7 @@ pub fn decode_metadata(
 /// inner class's outer classes' parameters (see [`ScopedTypeParameter`]).
 pub fn decode_metadata_within(
     raw: &RawMetadata,
-    this_class: &str,
+    this_class: TypeName,
     enclosing: &[ScopedTypeParameter],
 ) -> MetadataResult<KotlinMeta> {
     let (d1, d2, k, package_name) = (
@@ -1184,6 +1295,7 @@ pub fn decode_metadata_within(
         is_fun_interface: class_flags.is_some_and(|flags| flags & (1u64 << 14) != 0),
         is_companion_object: class_flags.is_some_and(|flags| (flags >> 6) & 0x7 == 6),
         is_data: class_flags.is_some_and(crate::metadata::semantic::class_is_data),
+        is_value: class_flags.is_some_and(crate::metadata::semantic::class_is_value),
         class_type_parameters: crate::types::TypeParameters::new(
             class_type_params,
             class_type_param_bounds,
@@ -1314,144 +1426,6 @@ fn decode_class_signature(ctx: &MetaCtx<'_>) -> MetadataResult<ClassSignature> {
     ))
 }
 
-/// The type table, string table, and type-parameter bindings one metadata `Type` is decoded
-/// against. Nested types share this source; each occurrence supplies its own body, table
-/// nullability, and depth.
-#[derive(Clone, Copy)]
-struct MetadataTypeSource<'a> {
-    type_table: Option<&'a [u8]>,
-    records: &'a [Rec],
-    d2: &'a [String],
-    tparams: &'a HashMap<u64, String>,
-    bounds: &'a HashMap<String, Ty>,
-}
-
-fn decode_metadata_type(
-    body: &[u8],
-    source: &MetadataTypeSource<'_>,
-    table_nullable: bool,
-    depth: u32,
-) -> Option<Ty> {
-    let MetadataTypeSource {
-        type_table,
-        records,
-        d2,
-        tparams,
-        bounds,
-    } = *source;
-    if depth > BUILTIN_TYPE_DEPTH_LIMIT {
-        return None;
-    }
-    let node = parse_type_node(body)?;
-    let mut args = node
-        .arguments
-        .into_iter()
-        .map(|argument| match argument {
-            ParsedTypeArgument::Inline(body, projection) => {
-                decode_metadata_type(body, source, false, depth + 1)
-                    .map(|ty| project_ty(projection, ty))
-            }
-            ParsedTypeArgument::Table(id, projection) => {
-                let (body, nullable) = type_table_entry(type_table?, id as usize)?;
-                decode_metadata_type(body, source, nullable, depth + 1)
-                    .map(|ty| project_ty(projection, ty))
-            }
-            ParsedTypeArgument::Star => {
-                Some(Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any"))))
-            }
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let outer = match (node.outer_type, node.outer_type_id) {
-        (Some(body), _) => Some(decode_metadata_type(body, source, false, depth + 1)?),
-        (None, Some(id)) => {
-            let (body, nullable) = type_table_entry(type_table?, id as usize)?;
-            Some(decode_metadata_type(body, source, nullable, depth + 1)?)
-        }
-        (None, None) => None,
-    };
-    if let Some(outer) = outer {
-        let TyKind::Obj(_, outer_arguments) = outer.non_null().kind() else {
-            return None;
-        };
-        args.extend_from_slice(outer_arguments.as_slice());
-    }
-    let flexible_upper_bound = node.flexible_upper_bound;
-    let flexible_upper_bound_id = node.flexible_upper_bound_id;
-    let definitely_non_null = node.definitely_non_null;
-    let nullable = node.nullable || table_nullable;
-    let receiver_fun = node.annotations.iter().any(|annotation| {
-        annotation
-            .class_id()
-            .and_then(|id| resolve_class_name(records, d2, id as usize))
-            .is_some_and(|name| name == "kotlin/ExtensionFunctionType")
-    });
-    let context_annotation = node.annotations.iter().find(|annotation| {
-        annotation
-            .class_id()
-            .and_then(|id| resolve_class_name(records, d2, id as usize))
-            .is_some_and(|name| name == "kotlin/ContextFunctionTypeParams")
-    });
-    let context_count = if let Some(annotation) = context_annotation {
-        let count = annotation.int_arguments().find_map(|(name_id, value)| {
-            (resolve_string(records, d2, name_id as usize).as_deref() == Some("count"))
-                .then_some(value)
-        })?;
-        usize::try_from(count).ok()?
-    } else {
-        0
-    };
-    let suspend_fun = parse_type_facts(body).suspend_fun;
-    let ty = if let Some(id) = node.class_id.or(node.type_alias_id) {
-        let internal = resolve_class_name(records, d2, id as usize)?;
-        if is_kotlin_function_classifier(&internal) {
-            let parameter_count = args.len().checked_sub(1)?;
-            if context_count + usize::from(receiver_fun) > parameter_count {
-                return None;
-            }
-        }
-        let decoded = gsig_from_kotlin_class(&internal, args, receiver_fun, context_count);
-        if suspend_fun {
-            source_suspend_function_type(decoded)
-        } else {
-            decoded
-        }
-    } else {
-        let name = node
-            .type_parameter_id
-            .and_then(|id| tparams.get(&id).cloned())
-            .or_else(|| {
-                node.type_parameter_name_id
-                    .and_then(|id| resolve_string(records, d2, id as usize))
-            })?;
-        Ty::ty_param(
-            &name,
-            bounds
-                .get(&name)
-                .copied()
-                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any"))),
-        )
-    };
-    let ty = if definitely_non_null {
-        ty.definitely_non_null()
-    } else if nullable {
-        Ty::nullable(ty)
-    } else {
-        ty
-    };
-    let flexible_upper = flexible_upper_bound
-        .and_then(|body| decode_metadata_type(body, source, false, depth + 1))
-        .or_else(|| {
-            let (body, nullable) =
-                type_table_entry(type_table?, flexible_upper_bound_id? as usize)?;
-            decode_metadata_type(body, source, nullable, depth + 1)
-        });
-    Some(if flexible_upper.is_some_and(Ty::is_nullable) {
-        Ty::platform_nullable(ty.non_null())
-    } else {
-        ty
-    })
-}
-
 /// Decode every `Function` (proto field `fn_field`: 9 in a `Class`, 3 in a `Package`) of this class's
 /// `@Metadata` message into [`MetaFn`]s. The single metadata-primary function reader.
 fn decode_functions(
@@ -1501,7 +1475,8 @@ fn decode_functions(
                     break;
                 };
                 {
-                    let pf = parse_function(fbody)?;
+                    let mut pf = parse_function(fbody)?;
+                    let companion_extension = pf.take_companion_extension();
                     let Some(kotlin_name) = d2.get(pf.name_id as usize).cloned() else {
                         continue;
                     };
@@ -1751,13 +1726,8 @@ fn decode_functions(
                             .with_is_suspend(pf.is_suspend)
                             .with_is_abstract(pf.is_abstract)
                             .with_is_final(pf.is_final)
-                            .with_is_extension(pf.has_receiver)
                             .with_ret_nullable(ret_ty.is_some_and(Ty::is_nullable))
-                            .with_is_operator(pf.is_operator)
-                            .with_is_infix(pf.is_infix)
-                            .with_is_companion_block_member(pf.is_companion && !pf.has_receiver)
-                            .with_is_synthesized(pf.is_synthesized)
-                            .with_annotations_on_realization(pf.annotations_on_realization)
+                            .with_declaration_markers(&pf, companion_extension)
                             .with_has_reified_type_params(
                                 pf.type_params.iter().any(|parameter| parameter.reified),
                             ),
@@ -1801,6 +1771,11 @@ fn decode_functions(
                         context_params,
                         context_parameter_kinds,
                         annotations: since_kotlin::annotation_names(
+                            &pf.annotation_bodies,
+                            records,
+                            d2,
+                        ),
+                        annotation_applications: since_kotlin::annotation_applications(
                             &pf.annotation_bodies,
                             records,
                             d2,
@@ -2077,13 +2052,7 @@ const TYPE_ALIAS_TYPE_PARAMETER_FIELD: u64 = 3;
 pub use crate::metadata::decode::PackageFragmentDecodeError;
 
 pub fn parse_builtins(data: &[u8]) -> Result<BuiltinPackage, PackageFragmentDecodeError> {
-    let pf = crate::metadata::decode::strip_builtins_header(data).ok_or_else(|| {
-        PackageFragmentDecodeError {
-            offset: 0,
-            detail: "truncated Kotlin builtins version header".to_string(),
-        }
-    })?;
-    builtin_bridge::parse_package_fragment_checked(pf)
+    builtin_bridge::parse_builtins(data)
 }
 
 /// The JVM class access flags a `.kotlin_builtins` `Class.flags` word describes.
@@ -2251,7 +2220,7 @@ mod vararg_signature_tests;
 #[cfg(test)]
 mod module_reader_tests {
     use super::{
-        builtin_bridge, decode_metadata_type, decode_properties, parse_function, parse_type_facts,
+        decode_metadata_type, decode_properties, parse_function, parse_type_facts,
         primary_erasure_bounds, read_kotlin_module, value_parameter_type, MetaCtx,
         ParsedValueParam,
     };
@@ -2567,6 +2536,51 @@ mod module_reader_tests {
     }
 
     #[test]
+    fn an_annotated_receiver_argument_annotates_the_function_parameter() {
+        // `(@TypeUseMarker String).() -> Unit`: the receiver argument's own `Type` carries the
+        // marker, the function type carries only `@ExtensionFunctionType`.
+        let body = [
+            0x30, 0x00, // Function1
+            0x12, 0x09, 0x12, 0x07, 0x30, 0x01, 0xa2, 0x06, 0x02, 0x08,
+            0x04, // @Marker String
+            0x12, 0x04, 0x12, 0x02, 0x30, 0x02, // Unit return
+            0xa2, 0x06, 0x02, 0x08, 0x03, // @ExtensionFunctionType
+        ];
+        let d2 = [
+            "kotlin/Function1".to_string(),
+            "kotlin/String".to_string(),
+            "kotlin/Unit".to_string(),
+            "kotlin/ExtensionFunctionType".to_string(),
+            "sample/TypeUseMarker".to_string(),
+        ];
+        assert_eq!(
+            decode_metadata_type(
+                &body,
+                &super::MetadataTypeSource {
+                    type_table: None,
+                    records: &[],
+                    d2: &d2,
+                    tparams: &HashMap::default(),
+                    bounds: &HashMap::default(),
+                },
+                false,
+                0,
+            ),
+            Some(Ty::fun_annotated(
+                vec![Ty::String],
+                Ty::Unit,
+                0,
+                true,
+                false,
+                vec![crate::types::FnAnnotation {
+                    site: crate::types::FnAnnotationSite::Parameter(0),
+                    annotation: crate::types::type_name("sample/TypeUseMarker"),
+                }],
+            ))
+        );
+    }
+
+    #[test]
     fn receiver_function_mark_is_independent_of_type_annotation_order() {
         // Type.class_name = d2[0] (`Function1`), followed by its receiver and return type arguments.
         // Type.annotation is extension field 100 (tag varint `a2 06`); each nested Annotation stores its
@@ -2586,7 +2600,19 @@ mod module_reader_tests {
             "kotlin/ExtensionFunctionType".to_string(),
             "sample/TypeUseMarker".to_string(),
         ];
-        let expected = Ty::fun_with_shape(vec![Ty::String], Ty::Unit, 0, true, false);
+        // The marker is a type-use annotation of the function type itself; the function-type shape
+        // annotation is not.
+        let expected = Ty::fun_annotated(
+            vec![Ty::String],
+            Ty::Unit,
+            0,
+            true,
+            false,
+            vec![crate::types::FnAnnotation {
+                site: crate::types::FnAnnotationSite::Type,
+                annotation: crate::types::type_name("sample/TypeUseMarker"),
+            }],
+        );
         for annotations in [
             [extension_annotation, unrelated_annotation],
             [unrelated_annotation, extension_annotation],
@@ -2974,7 +3000,7 @@ mod module_reader_tests {
         // Exact bytes from Kotlin's checked-in `unpackedExampleKlib` fixture. Keeping them here
         // makes semantic KLIB decoding independent of an installed Kotlin distribution.
         let bytes = b"\x0a\x1d\x0a\x04main\x0a\x06kotlin\x0a\x04Unit\x0a\x07main.kt\x12\x0c\x0a\x02\x10\x01\x0a\x06\x08\x00\x10\x02\x18\x00\x1a\x1c\x1a\x07\x10\x00\x38\x00\xe0\x0a\x03\xf2\x01\x04\x0a\x02\x30\x01\xd8\x0a\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01\xe0\x0a\x00\xea\x0a\x00";
-        let package = builtin_bridge::parse_package_fragment_checked(bytes)
+        let package = crate::metadata::semantic::parse_package_fragment_checked(bytes)
             .expect("repository-owned semantic KLIB fragment");
         assert!(package.classes.is_empty());
         assert_eq!(package.functions.len(), 1);
@@ -2986,6 +3012,54 @@ mod module_reader_tests {
         assert_eq!(
             package.functions[0].ret,
             crate::metadata::semantic::KotlinType::class("kotlin/Unit")
+        );
+    }
+}
+
+#[cfg(test)]
+mod cyclic_parameter_tests {
+    use super::cyclic_parameters;
+    use crate::types::Ty;
+
+    fn parameter(name: &str) -> Ty {
+        Ty::ty_param(name, Ty::nullable(Ty::obj("kotlin/Any")))
+    }
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn a_parameter_bounded_by_itself_is_its_own_cycle() {
+        // E : Enum<E>
+        let bounds = vec![vec![Ty::obj_args("kotlin/Enum", &[parameter("E")])]];
+        assert_eq!(cyclic_parameters(&names(&["E"]), &bounds), vec![vec![0]]);
+    }
+
+    #[test]
+    fn mutually_bounded_parameters_share_one_cycle() {
+        // A : Node<B>, B : Node<A>, C : Node<A>
+        let bounds = vec![
+            vec![Ty::obj_args("Node", &[parameter("B")])],
+            vec![Ty::obj_args("Node", &[parameter("A")])],
+            vec![Ty::obj_args("Node", &[parameter("A")])],
+        ];
+        assert_eq!(
+            cyclic_parameters(&names(&["A", "B", "C"]), &bounds),
+            vec![vec![0, 1], vec![0, 1], vec![]]
+        );
+    }
+
+    #[test]
+    fn a_chain_of_dependent_parameters_has_no_cycle() {
+        // E : T?, T : Any
+        let bounds = vec![
+            vec![Ty::nullable(parameter("T"))],
+            vec![Ty::obj("kotlin/Any")],
+        ];
+        assert_eq!(
+            cyclic_parameters(&names(&["E", "T"]), &bounds),
+            vec![Vec::<usize>::new(), Vec::new()]
         );
     }
 }

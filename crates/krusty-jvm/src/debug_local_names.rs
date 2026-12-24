@@ -15,6 +15,7 @@ pub(super) fn lambda_implementation_names(
     modes: crate::ir_emit::LambdaModes,
     specialized_suspend_classes: &crate::suspend::SpecializedLambdaClasses,
 ) -> Vec<(u32, String)> {
+    let lambda_classes = crate::ir_emit::LambdaClassLookup::Lowering(modes);
     ir.functions
         .iter()
         .enumerate()
@@ -26,14 +27,18 @@ pub(super) fn lambda_implementation_names(
             let specialization = ir.specialized_functions.get(&id)?;
             let origin = ir.lambda_origins.get(&id);
             let mut name = origin.map_or_else(|| function.name.clone(), lambda_implementation_name);
-            let ordinal =
-                crate::ir_emit::lambda_class_names::specialization_ordinal(ir, id, facade, modes)
-                    .expect("a specialized implementation retains its sibling position");
+            let ordinal = crate::ir_emit::lambda_class_names::specialization_ordinal(
+                ir,
+                id,
+                facade,
+                lambda_classes,
+            )
+            .expect("a specialized implementation retains its sibling position");
             let (_, caller) = crate::ir_emit::lambda_class_names::specialization_location(
                 ir,
                 specialization,
                 facade,
-                modes,
+                lambda_classes,
             )
             .expect("a specialized implementation retains its JVM caller location");
             name = format!("{name}${caller}${ordinal}");
@@ -54,6 +59,48 @@ pub(crate) fn realize_source_lambda_implementation_names(ir: &mut IrFile) {
         .collect::<Vec<_>>();
     for (function, name) in names {
         ir.functions[function as usize].name = name;
+    }
+}
+
+/// Spell the frame marker of each inline version wrapper's expansion after the JVM name of the
+/// function the wrapper expands, as kotlinc's inliner names a frame after the method it inlines:
+/// `@JvmName` and a value class mangle apply to it, while the common expansion carries the
+/// function's source name.
+pub(crate) fn realize_version_wrapper_frame_names(ir: &mut IrFile) {
+    let mut renames = Vec::new();
+    for function in 0..ir.functions.len() as FunId {
+        let facts = ir.facts(function);
+        let Some(source) = facts.source_name.as_deref() else {
+            continue;
+        };
+        let physical = ir.name_before_part_suffix(function);
+        if physical == source {
+            continue;
+        }
+        let mut pending = facts
+            .version_wrappers
+            .iter()
+            .map(|wrapper| wrapper.body)
+            .collect::<Vec<_>>();
+        let mut seen = std::collections::HashSet::new();
+        while let Some(expression) = pending.pop() {
+            if !seen.insert(expression) {
+                continue;
+            }
+            if matches!(ir.expr(expression), krusty::ir::IrExpr::InlineFrameMarker)
+                && matches!(
+                    ir.debug_local_provenance(expression),
+                    Some(IrDebugLocalProvenance::FunctionFrameMarker)
+                )
+                && ir.value_names.get(&expression).map(String::as_str) == Some(source)
+            {
+                renames.push((expression, physical.to_owned()));
+            }
+            krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+        }
+    }
+    for (marker, name) in renames {
+        ir.value_names.insert(marker, name);
     }
 }
 
@@ -129,22 +176,48 @@ fn marker_name(ir: &IrFile, declaration: ExprId) -> Option<String> {
     let callee = ir.value_names.get(&declaration)?;
     match ir.debug_local_provenance(declaration)? {
         IrDebugLocalProvenance::FunctionFrameMarker => Some(format!("$i$f${callee}")),
+        IrDebugLocalProvenance::AccessorFrameMarker { accessor } => {
+            // A written `@JvmName` is the accessor's whole JVM name; otherwise follow the
+            // realized JVM name so internal `$<module>` and value-class mangling stay in sync.
+            let written =
+                crate::module_calls::applied_jvm_name(ir.function_annotations.get(&accessor))
+                    .ok()
+                    .flatten();
+            let realized = ir
+                .functions
+                .get(accessor as usize)
+                .map(|_| ir.name_before_part_suffix(accessor))
+                .filter(|name| !name.is_empty());
+            Some(format!("$i$f${}", written.or(realized).unwrap_or(callee)))
+        }
         IrDebugLocalProvenance::LambdaFrameMarker {
             implementation,
             depth,
+            default_entry,
         } => {
-            let mut name = spliced_lambda_marker_name(ir, callee, implementation)?;
+            // kotlinc inlines a call that omits arguments through the callee's `$default` entry
+            // and names the lambda frames of that expansion after it.
+            let callee = if default_entry {
+                format!("{callee}$default")
+            } else {
+                callee.clone()
+            };
+            let mut name = spliced_lambda_marker_name(ir, &callee, implementation)?;
             for _ in 0..depth {
                 name.push_str("$iv");
             }
             Some(name)
         }
-        IrDebugLocalProvenance::InlineValue { .. }
+        IrDebugLocalProvenance::DestructuredParameterComponent { .. }
+        | IrDebugLocalProvenance::InlineValue { .. }
         | IrDebugLocalProvenance::InlineLambdaReceiver { .. }
         | IrDebugLocalProvenance::InlineLambdaParameter { .. }
+        | IrDebugLocalProvenance::InlineLambdaContextParameter { .. }
         | IrDebugLocalProvenance::InlineLambdaContinuation { .. }
         | IrDebugLocalProvenance::InlineCallableReferenceParameter { .. }
-        | IrDebugLocalProvenance::DeadDefaultBranch => None,
+        | IrDebugLocalProvenance::DeadDefaultBranch
+        | IrDebugLocalProvenance::DefaultLambdaBranch
+        | IrDebugLocalProvenance::DefaultLambdaParameter { .. } => None,
     }
 }
 
@@ -198,18 +271,23 @@ pub(super) fn render(
         // `$iv` per expansion, without mangling it (`a b$iv`, `p$q$iv`, `<unused var>$iv`); only
         // a receiver name built from a callable is mangled for a JVM local.
         Some(IrDebugLocalProvenance::InlineValue { role, depth }) => {
-            let source = source?;
             let mut rendered = match role {
-                IrInlineLocalRole::Value | IrInlineLocalRole::DefaultedValue => source.to_owned(),
+                // The receiver is spelled by its role, so a use that records no source name for
+                // it (a property accessor's) still names it.
+                IrInlineLocalRole::DispatchReceiver => "this_".to_string(),
+                IrInlineLocalRole::Value | IrInlineLocalRole::DefaultedValue => source?.to_owned(),
                 // kotlinc spells the expanded callable's own `this` `this_`, and the receiver it
                 // extends `$this$<callable>` — the source name is the callable's in the second case
                 // and unused in the first.
-                IrInlineLocalRole::DispatchReceiver => "this_".to_string(),
-                IrInlineLocalRole::ExtensionReceiver => format!("$this${}", escaped(source)),
+                IrInlineLocalRole::ExtensionReceiver => format!("$this${}", escaped(source?)),
                 // kotlinc inlines the callable's `$default` stub, which names the receiver after it.
                 IrInlineLocalRole::DefaultBodyExtensionReceiver => {
-                    format!("$this${}", escaped(&format!("{source}$default")))
+                    format!("$this${}", escaped(&format!("{}$default", source?)))
                 }
+                // A member's `$default` stub is static: it takes the dispatch receiver as `$this`
+                // and the receiver it extends as `$receiver`.
+                IrInlineLocalRole::DefaultBodyDispatchReceiver => "$this".to_string(),
+                IrInlineLocalRole::DefaultBodyMemberExtensionReceiver => "$receiver".to_string(),
             };
             for _ in 0..depth {
                 rendered.push_str("$iv");
@@ -228,12 +306,31 @@ pub(super) fn render(
         }
         // A spliced lambda's value parameter keeps its source spelling; only cloning the splice
         // into a further expansion suffixes it, one `$iv` per enclosing expansion.
-        Some(IrDebugLocalProvenance::InlineLambdaParameter { depth }) => {
+        Some(
+            IrDebugLocalProvenance::InlineLambdaParameter { depth }
+            | IrDebugLocalProvenance::DefaultLambdaParameter { depth }
+            | IrDebugLocalProvenance::DestructuredParameterComponent { depth },
+        ) => {
             let mut rendered = source?.to_owned();
             for _ in 0..depth {
                 rendered.push_str("$iv");
             }
             Some(rendered)
+        }
+        Some(IrDebugLocalProvenance::InlineLambdaContextParameter {
+            implementation,
+            parameter,
+            depth,
+        }) => {
+            let types = &ir.functions.get(implementation as usize)?.params;
+            let mut name =
+                super::parameter_names::anonymous_context_local_names(ir, implementation, types)?
+                    .get(parameter as usize)?
+                    .clone()?;
+            for _ in 0..depth {
+                name.push_str("$iv");
+            }
+            Some(name)
         }
         // kotlinc names it as it names every suspend function's continuation parameter.
         Some(IrDebugLocalProvenance::InlineLambdaContinuation { depth }) => {
@@ -249,11 +346,23 @@ pub(super) fn render(
         // A marker is named by [`marker_name`], which knows the class it is emitted into.
         Some(
             IrDebugLocalProvenance::DeadDefaultBranch
+            | IrDebugLocalProvenance::DefaultLambdaBranch
             | IrDebugLocalProvenance::FunctionFrameMarker
+            | IrDebugLocalProvenance::AccessorFrameMarker { .. }
             | IrDebugLocalProvenance::LambdaFrameMarker { .. },
         ) => None,
         None => source.map(str::to_owned),
     }
+}
+
+/// Whether the lambda declares a destructured value parameter, including all-ignored components.
+pub(super) fn destructures_parameter(ir: &IrFile, implementation: u32) -> bool {
+    ir.function_parameter_identities(implementation)
+        .is_some_and(|parameters| {
+            parameters
+                .iter()
+                .any(|parameter| parameter.role == krusty::ir::IrParameterRole::DestructuredValue)
+        })
 }
 
 #[cfg(test)]
@@ -330,6 +439,20 @@ mod tests {
         assert_eq!(name(&ir, declaration).as_deref(), Some("this_$iv"));
     }
 
+    /// A property accessor's expansion records no source name for its dispatch receiver; the role
+    /// alone spells it.
+    #[test]
+    fn inline_dispatch_receiver_needs_no_source_name() {
+        let mut ir = IrFile::default();
+        let declaration = local(&mut ir, "unused");
+        ir.value_names.remove(&declaration);
+        ir.set_debug_local_provenance(
+            declaration,
+            IrDebugLocalProvenance::inline_value(IrInlineLocalRole::DispatchReceiver, 1),
+        );
+        assert_eq!(name(&ir, declaration).as_deref(), Some("this_$iv"));
+    }
+
     fn lambda(ir: &mut IrFile, class_name: Option<&str>) -> FunId {
         let implementation = ir.add_fun(IrFunction {
             name: "$fir_lambda".into(),
@@ -354,6 +477,7 @@ mod tests {
                 label: None,
                 form: krusty::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );
@@ -402,6 +526,7 @@ mod tests {
             IrDebugLocalProvenance::LambdaFrameMarker {
                 implementation,
                 depth: 0,
+                default_entry: false,
             }
             .nested_inline(),
         );
@@ -409,6 +534,27 @@ mod tests {
         assert_eq!(
             marker_name(&ir, spliced).as_deref(),
             Some("$i$a$-twice-LpKt$g$1$iv")
+        );
+    }
+
+    /// A lambda a call supplies to a callee it leaves arguments to the defaults of runs inside the
+    /// callee's `$default` entry, which kotlinc names its frame after.
+    #[test]
+    fn a_lambda_marker_of_a_defaulted_call_names_the_default_entry() {
+        let mut ir = IrFile::default();
+        let implementation = lambda(&mut ir, Some("LpKt$g$1"));
+        let spliced = marker(
+            &mut ir,
+            "scaled",
+            IrDebugLocalProvenance::LambdaFrameMarker {
+                implementation,
+                depth: 0,
+                default_entry: true,
+            },
+        );
+        assert_eq!(
+            marker_name(&ir, spliced).as_deref(),
+            Some("$i$a$-scaled$default-LpKt$g$1")
         );
     }
 
@@ -456,6 +602,7 @@ mod tests {
                 label: None,
                 form: krusty::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );
@@ -492,6 +639,7 @@ mod tests {
                     krusty::fir::CallableId::from_raw(0),
                 ),
                 inline_callee_source_name: "define".to_string(),
+                inline_callee_default_entry: false,
                 parent: None,
                 consumed_inline_capture: false,
             },
@@ -530,6 +678,69 @@ mod tests {
         assert_eq!(
             ir.functions[implementation as usize].name,
             "outer$nested$lambda$0"
+        );
+    }
+
+    #[test]
+    fn accessor_frame_marker_uses_realized_jvm_name_unless_jvm_name_is_written() {
+        let mut ir = IrFile::default();
+        let internal_getter = ir.add_fun(IrFunction {
+            name: "getMutableItems$main".into(),
+            param_checks: Vec::new(),
+            params: Vec::new(),
+            ret: Ty::String,
+            body: None,
+            is_static: false,
+            dispatch_receiver: None,
+        });
+        let internal_marker = marker(
+            &mut ir,
+            "getMutableItems",
+            IrDebugLocalProvenance::AccessorFrameMarker {
+                accessor: internal_getter,
+            },
+        );
+        assert_eq!(
+            marker_name(&ir, internal_marker).as_deref(),
+            Some("$i$f$getMutableItems$main")
+        );
+
+        let named_getter = ir.add_fun(IrFunction {
+            name: "getMutableItems$main".into(),
+            param_checks: Vec::new(),
+            params: Vec::new(),
+            ret: Ty::String,
+            body: None,
+            is_static: false,
+            dispatch_receiver: None,
+        });
+        ir.function_annotations.insert(
+            named_getter,
+            krusty::ir::DeclarationAnnotations::new(vec![krusty::ir::RetainedAnnotation {
+                retention: krusty::ir::AnnoRetention::Binary,
+                annotation: krusty::ir::AppliedAnnotation {
+                    internal: krusty::types::wk::jvm_name(),
+                    values: vec![(
+                        "name".into(),
+                        krusty::ir::AnnoValue::Const(krusty::ir::IrConst::String(
+                            "customGet".into(),
+                        )),
+                    )],
+                    written_order: None,
+                },
+                facts: krusty::types::AnnotationSemanticFacts::default(),
+            }]),
+        );
+        let named_marker = marker(
+            &mut ir,
+            "getMutableItems",
+            IrDebugLocalProvenance::AccessorFrameMarker {
+                accessor: named_getter,
+            },
+        );
+        assert_eq!(
+            marker_name(&ir, named_marker).as_deref(),
+            Some("$i$f$customGet")
         );
     }
 }

@@ -279,3 +279,35 @@ fn a_resolved_generic_outer_type_keeps_its_unresolved_argument() {
         result.krusty_stderr, result.reference_stderr
     );
 }
+
+const UNRESOLVED_RECEIVER: &str = "\
+class UserDataProperty<R, T> {
+    fun getValue(thisRef: R, property: Any?): T? = null
+    fun setValue(thisRef: R, property: Any?, value: T?) {}
+}
+
+var Missing.name: String? by UserDataProperty<Any, String>()
+";
+
+#[test]
+fn an_unresolved_delegate_receiver_does_not_panic() {
+    let stdlib = common::stdlib_jar();
+    let result = common::compiler_diagnostics(
+        &[("UnresolvedReceiver.kt", UNRESOLVED_RECEIVER)],
+        std::slice::from_ref(&stdlib),
+    );
+    assert_ne!(result.reference_code, 0, "kotlinc accepted the delegate");
+    assert!(
+        !result.krusty_stderr.contains("panicked"),
+        "krusty panicked:\n{}",
+        result.krusty_stderr
+    );
+    assert_ne!(result.krusty_code, 0, "krusty accepted the delegate");
+    let observed = complete_errors(&result.krusty_stderr, true);
+    let expected = complete_errors(&result.reference_stderr, true);
+    assert_eq!(
+        observed, expected,
+        "inspection diagnostics differ from kotlinc.\nkrusty:\n{}\nkotlinc:\n{}",
+        result.krusty_stderr, result.reference_stderr
+    );
+}

@@ -1526,7 +1526,7 @@ fn utf16_len(value: &str) -> u32 {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
-    use std::rc::Rc;
+    use std::sync::Arc;
 
     use krusty::jvm::classpath::Classpath;
     use krusty::jvm::jvm_libraries::JvmLibraries;
@@ -1538,7 +1538,7 @@ mod tests {
     fn jvm_builtin_constraints_come_from_the_platform_type_oracle() {
         let analysis = super::super::analyze_source_set(
             &[""],
-            krusty::frontend::PlatformProvider::jvm(JvmLibraries::new(Rc::new(Classpath::new(
+            krusty::frontend::PlatformProvider::jvm(JvmLibraries::new(Arc::new(Classpath::new(
                 Vec::new(),
             )))),
         );
@@ -1584,7 +1584,7 @@ mod tests {
         let source = "fun <T> identity(value: T): T = value\n";
         let analysis = super::super::analyze_source_set(
             &[source],
-            krusty::frontend::PlatformProvider::jvm(JvmLibraries::new(Rc::new(Classpath::new(
+            krusty::frontend::PlatformProvider::jvm(JvmLibraries::new(Arc::new(Classpath::new(
                 Vec::new(),
             )))),
         );

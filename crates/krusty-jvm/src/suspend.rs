@@ -30,24 +30,29 @@ mod bytecode_machine;
 mod continuation_class;
 mod coroutine_context;
 mod resume_coercion;
-use continuation_class::{build_continuation_class, physical_parameters, suspend_parameter_ty};
+use continuation_class::{
+    adopt_cps_signature, build_continuation_class, physical_parameters, suspend_parameter_ty,
+};
 use coroutine_context::realize_coroutine_context;
 use resume_coercion::unbox;
 mod call_operand_realization;
 mod cps_bridges;
 pub(crate) use cps_bridges::finalize_suspend_bridges;
 mod cps_returns;
-use cps_returns::{box_returns, ensure_tail_return};
+use cps_returns::{box_returns, ensure_fallthrough_return, ensure_tail_return};
 pub(crate) mod cps;
 pub(crate) use cps::{EmitTimeMachines, SuspendLambdaClass, TransformedMachine};
 mod debug_metadata;
 mod finally_linearization;
+mod function_continuation_bindings;
 use finally_linearization::{
     linearize_finally_returns, linearize_suspending_finally, separate_catches_from_finally,
 };
 mod emission_facts;
 pub(crate) use emission_facts::SuspendLoweringFacts;
-pub use emission_facts::{ContinuationMetadata, ContinuationMetadataMap};
+pub use emission_facts::{
+    ContinuationEnclosingMethod, ContinuationMetadata, ContinuationMetadataMap,
+};
 pub(crate) use emission_facts::{
     IntrinsicProbeContinuations, ProbedContinuation, SuspendedResultReturn, SuspendedResultReturns,
 };
@@ -72,11 +77,12 @@ pub(crate) use specialized_lambda_classes::SpecializedLambdaClasses;
 pub(crate) mod suspend_lambda;
 mod tail_forward;
 mod value_class_results;
-pub(crate) use value_class_results::{box_may_be_null, completion_box};
+pub(crate) use value_class_results::{box_may_be_null, completion_box, unboxed_carrier};
 use value_class_results::{boxed_carrier, boxed_on_resume, resumed_box, resumed_carrier};
 mod value_liveness;
 
 use call_operand_realization::append_continuation;
+pub(crate) use call_operand_realization::cps_descriptor;
 use debug_metadata::capture_suspension_lines;
 use get_or_create::build_get_or_create;
 use krusty::backend::coroutines::desugar_value_try;
@@ -113,8 +119,8 @@ const I32_MIN: i32 = i32::MIN;
 struct JvmCoroutineRepresentation;
 
 impl CoroutineRepresentation for JvmCoroutineRepresentation {
-    fn zero(&self, ty: &Ty) -> IrConst {
-        IrConst::zero_for_value_type(krusty::jvm::physical_type::ir_ty_to_jvm(ty))
+    fn temporary_initializer(&self, ty: &Ty) -> Option<IrConst> {
+        Some(jvm_zero(ty))
     }
 }
 
@@ -130,7 +136,11 @@ fn jvm_typing(orig_rets: &[Ty]) -> SuspensionTyping<'_> {
 /// restored from the continuation field at the loop top, so this placeholder is immediately
 /// overwritten (kotlinc passes `iconst_0`).
 pub fn zero_value(ir: &mut IrFile, ty: &Ty) -> ExprId {
-    krusty::backend::coroutines::zero_value(ir, &JvmCoroutineRepresentation, ty)
+    ir.add_expr(IrExpr::Const(jvm_zero(ty)))
+}
+
+fn jvm_zero(ty: &Ty) -> IrConst {
+    IrConst::zero_for_value_type(krusty::jvm::physical_type::ir_ty_to_jvm(ty))
 }
 /// `when` branches: each `(condition, body)` (an `else` branch has `condition = None`).
 type Branches = Vec<(Option<ExprId>, ExprId)>;
@@ -210,6 +220,15 @@ pub(crate) fn lower_suspend(
         "lower_suspend facade={facade} suspend_funs={fids:?}"
     );
     for fid in fids {
+        // A foreign inline template belongs to another file in this module: common lowering
+        // retained its IR only to expand inline calls in this file, and its declaring file owns
+        // its JVM method, state machine, and continuation class. Only keep a template that a
+        // compiled inline call in this file invokes so it keeps the CPS signature needed to splice it.
+        if ir.foreign_inline_templates.contains(&fid)
+            && !ir.compiled_inline_calls().any(|(_, callee)| callee == fid)
+        {
+            continue;
+        }
         let body = ir.functions[fid as usize].body;
         // A pure TAIL-CALL forward (`suspend fun f(…) = g(…)` where `g` is the sole suspension) needs NO
         // state machine — kotlinc forwards `$completion` to the callee and returns its result. Detect it on
@@ -571,9 +590,17 @@ pub(crate) fn lower_suspend(
             // resolves it to `$completion`) allocates exactly the slots the emitting pass will.
             let b = body.expect("a spliced-inline suspension implies a body");
             let mut recorded = Vec::new();
+            let bound = function_continuation_bindings::bound_continuation_slots(
+                ir,
+                b,
+                &spliced_suspensions,
+            );
             for &call in &spliced_suspensions {
                 let resumed_box = boxed_on_resume(ir, call, &suspend_set);
-                let cont = ir.add_expr(IrExpr::CurrentContinuation);
+                let cont = match bound.get(&call) {
+                    Some(&slot) => ir.add_expr(IrExpr::GetValue(slot)),
+                    None => ir.add_expr(IrExpr::CurrentContinuation),
+                };
                 if !append_continuation(ir, call, cont, outputs.default_call_operands) {
                     return false;
                 }
@@ -587,7 +614,7 @@ pub(crate) fn lower_suspend(
             if !box_returns(ir, b) {
                 return false;
             }
-            let _ = ensure_tail_return(ir, b, orig_rets[fid as usize] == Ty::Unit);
+            ensure_fallthrough_return(ir, fid, b, orig_rets[fid as usize] == Ty::Unit);
             // The standalone `invoke` of each such lambda is not emitted: it has no continuation of
             // its own to pass, and every call to it is spliced.
             for implementation in cps::spliced_suspension_lambda_impls(ir, b, &suspend_set) {
@@ -603,8 +630,15 @@ pub(crate) fn lower_suspend(
                     return false;
                 }
                 let unit_ret = orig_rets[fid as usize] == Ty::Unit;
-                let _ = ensure_tail_return(ir, b, unit_ret);
+                ensure_fallthrough_return(ir, fid, b, unit_ret);
             }
+        } else if ir.foreign_inline_templates.contains(&fid) {
+            krusty::trace_compiler!(
+                "suspend",
+                "lower_suspend refuse foreign inline template fid={fid} name={}",
+                ir.functions[fid as usize].name
+            );
+            return false;
         } else {
             let unit_ret = orig_rets[fid as usize] == Ty::Unit;
             let subject = MachineSubject {
@@ -630,41 +664,6 @@ pub(crate) fn lower_suspend(
         return false;
     }
     outputs.default_call_operands.synchronize(ir)
-}
-
-/// Give suspend function `fid` its CPS signature: a trailing `Continuation` parameter and an erased
-/// `Object` return. Returns the continuation parameter's value-index (`params + (this ? 1 : 0)`).
-fn adopt_cps_signature(ir: &mut IrFile, fid: u32) -> u32 {
-    // Keep the declared signature before it is consumed — the class's `@Metadata` and the method's
-    // generic `Signature` both describe the function as Kotlin declared it.
-    {
-        let f = &ir.functions[fid as usize];
-        let declared = (f.params.clone(), f.ret);
-        ir.suspend_declared_sigs.insert(fid, declared);
-    }
-    // CPS signature: append the continuation parameter, erase the return to Object.
-    let f = &mut ir.functions[fid as usize];
-    f.params.push(continuation_ty());
-    f.param_checks.push(None);
-    f.ret = object_ty();
-    // Preserve the synthesized continuation's ROLE in the physical parameter contract. The JVM
-    // debug boundary formats it `$completion`; Kotlin metadata describes the declared function
-    // and therefore reads only the leading declaration identities.
-    if let Some(info) = ir.fn_params.get_mut(&fid) {
-        info.identities
-            .push(krusty::ir::IrParameterIdentity::generated(
-                krusty::ir::IrGeneratedParameterRole::Continuation,
-                None,
-            ));
-    }
-    // kotlinc emits NO `checkNotNullParameter` on a suspend fn: the state-machine RE-ENTRY call
-    // (`foo(null, continuation)`) passes null for every value parameter (the real values live in
-    // the continuation's spill fields), so an entry null-check would throw on resume.
-    for chk in f.param_checks.iter_mut() {
-        *chk = None;
-    }
-    let f = &ir.functions[fid as usize];
-    f.params.len() as u32 - 1 + u32::from(!f.is_static)
 }
 
 /// Rewrite each `return <suspend call>` in `b` into `val tmp = <suspend call>; return tmp` (a fresh
@@ -1346,12 +1345,11 @@ fn build_state_machine(
             c: cont_owner.replace('/', "."),
             v: 2,
             enclosing_class: cont_owner.clone(),
-            enclosing_method: fname.clone(),
+            enclosing_method: ContinuationEnclosingMethod::Function(fid),
             enclosing_descriptor: krusty::jvm::method_descriptors::ir_method_desc(
                 &physical_parameters(ir, fid, &ir.functions[fid as usize].params),
                 &ir.functions[fid as usize].ret,
             ),
-            enclosing_function: Some(fid),
         };
         continuation_metadata.insert(krusty::types::type_name(&cont_internal), metadata);
     }
@@ -1525,17 +1523,7 @@ fn build_state_machine(
             value: None,
         },
     );
-    let cond_true = k(ir, IrExpr::Const(IrConst::Boolean(true)));
-    let while_loop = k(
-        ir,
-        IrExpr::While {
-            cond: cond_true,
-            body: loop_body,
-            update: None,
-            post_test: false,
-            label: None,
-        },
-    );
+    let while_loop = ir.add_endless_loop(loop_body, None);
     let mut body_stmts = vec![var_cont, var_suspended];
     body_stmts.extend(prologue_decls);
     body_stmts.push(while_loop);
@@ -1975,7 +1963,7 @@ impl Flat<'_> {
     /// a branch carrying such a jump gets its own state (where the jump becomes a tail `goto`).
     fn expr_has_loop_jump(&self, e: ExprId) -> bool {
         match &self.ir.exprs[e as usize] {
-            IrExpr::Break { label } | IrExpr::Continue { label } => match label {
+            IrExpr::Break { label, .. } | IrExpr::Continue { label } => match label {
                 None => true,
                 Some(l) => self
                     .loop_targets
@@ -2002,11 +1990,11 @@ impl Flat<'_> {
     /// so the buried jump reaches its `goto` instead of dangling at a dissolved loop label.
     fn expr_jumps_to_active_frame(&self, e: ExprId) -> bool {
         match &self.ir.exprs[e as usize] {
-            IrExpr::Break { label: Some(l) } | IrExpr::Continue { label: Some(l) } => self
+            IrExpr::Break { label: Some(l), .. } | IrExpr::Continue { label: Some(l) } => self
                 .loop_targets
                 .iter()
                 .any(|(fl, _, _)| fl.as_deref() == Some(l.as_str())),
-            IrExpr::Break { label: None } | IrExpr::Continue { label: None } => false,
+            IrExpr::Break { label: None, .. } | IrExpr::Continue { label: None } => false,
             IrExpr::Lambda { .. } => false,
             _ => {
                 let mut found = false;
@@ -2201,7 +2189,7 @@ impl Flat<'_> {
         for (cond, value) in branches {
             let mut bb: Vec<ExprId> = Vec::new();
             let jump = match &self.ir.exprs[*value as usize] {
-                IrExpr::Break { label } => Some((label.clone(), true)),
+                IrExpr::Break { label, .. } => Some((label.clone(), true)),
                 IrExpr::Continue { label } => Some((label.clone(), false)),
                 _ => None,
             };
@@ -2422,7 +2410,7 @@ impl Flat<'_> {
                     }
                 }
             }
-            if let IrExpr::Break { label } | IrExpr::Continue { label } =
+            if let IrExpr::Break { label, .. } | IrExpr::Continue { label } =
                 self.ir.exprs[stmt as usize].clone()
             {
                 let is_break = matches!(self.ir.exprs[stmt as usize], IrExpr::Break { .. });
@@ -2509,7 +2497,7 @@ impl Flat<'_> {
                             self.split_when_statement(branches, out, cur, &stmts[i + 1..], after);
                             return;
                         }
-                        IrExpr::Break { label } | IrExpr::Continue { label } => {
+                        IrExpr::Break { label, .. } | IrExpr::Continue { label } => {
                             let is_break =
                                 matches!(self.ir.exprs[control as usize], IrExpr::Break { .. });
                             if self.emit_loop_jump(&mut out, control, label.as_deref(), is_break) {
@@ -2546,6 +2534,7 @@ impl Flat<'_> {
                 update,
                 post_test,
                 label,
+                ..
             } = &self.ir.exprs[stmt as usize]
             {
                 if expr_calls_suspend(self.ir, *cond, self.suspend)
@@ -3427,7 +3416,7 @@ fn typed_suspension_operands(
             args,
         } => {
             let params: Vec<Ty> = match &**callee {
-                Callee::Local(fid) => {
+                Callee::Local { function: fid, .. } => {
                     dispatch_receiver.is_none().then_some(())?;
                     ir.functions[*fid as usize].params.clone()
                 }
@@ -3482,14 +3471,14 @@ fn typed_suspension_operands(
                     out.push((dispatch_receiver.as_ref().copied()?, Ty::obj_name(*owner)));
                     crate::ir_emit::parse_physical_method_desc(descriptor)?.0
                 }
-                Callee::Intrinsic { .. }
-                | Callee::LocalWithDefaults { .. }
-                | Callee::LocalDefault(_)
+                Callee::Intrinsic { .. } | Callee::LocalDefault(_) => return None,
+                Callee::LocalWithDefaults { .. }
                 | Callee::ClassStaticWithDefaults { .. }
-                | Callee::ClassStaticDefault { .. } => return None,
-                Callee::ModuleWithDefaults { .. }
+                | Callee::ClassStaticDefault { .. }
+                | Callee::ModuleWithDefaults { .. }
                 | Callee::ModuleDefaultEntry { .. }
-                | Callee::ModuleConstructorDefaultEntry { .. } => return None,
+                | Callee::ModuleConstructorDefaultEntry { .. }
+                | Callee::DependencySupportEntry { .. } => return None,
             };
             zip(args, &params, &mut out)?;
         }
@@ -3498,12 +3487,12 @@ fn typed_suspension_operands(
             index,
             receiver,
             args,
+            ..
         } => {
-            let c = &ir.classes[*class as usize];
-            let f = &ir.functions[*c.methods.get(*index as usize)? as usize];
-            out.push((*receiver, Ty::obj_name(c.fq_name)));
-            let args: Vec<ExprId> = args.iter().copied().collect::<Option<Vec<_>>>()?;
-            zip(&args, &f.params, &mut out)?;
+            let m = *ir.classes[*class as usize].methods.get(*index as usize)? as usize;
+            out.push((*receiver, Ty::obj_name(ir.classes[*class as usize].fq_name)));
+            let args = args.iter().copied().collect::<Option<Vec<_>>>()?;
+            zip(&args, &ir.functions[m].params, &mut out)?;
         }
         _ => return None,
     }

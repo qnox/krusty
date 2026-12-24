@@ -157,6 +157,15 @@ pub enum AtomicOperation {
 }
 
 impl AtomicOperation {
+    /// The result of operating on a field or array element of `value` type.
+    pub const fn result_type(self, value: crate::types::Ty) -> crate::types::Ty {
+        match self {
+            Self::CompareAndSet => crate::types::Ty::Boolean,
+            Self::Store => crate::types::Ty::Unit,
+            Self::Load | Self::Exchange | Self::CompareAndExchange | Self::FetchAndAdd => value,
+        }
+    }
+
     /// The operands after the storage location.
     pub const fn operands(self) -> usize {
         match self {
@@ -172,11 +181,12 @@ impl AtomicOperation {
 /// grants intrinsic behavior from a coincidental source name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CompilerIntrinsic {
-    /// An authenticated platform-stdlib exception constructor with no arguments or one `String?`.
-    /// The target owns storage for this exact declaring kind, including the nullable message.
+    /// An authenticated platform-stdlib exception constructor: `()`, `(message: String?)`,
+    /// `(cause: Throwable?)` or `(message: String?, cause: Throwable?)`, which the selected
+    /// declaration's own parameters name. The target owns storage for this exact declaring kind,
+    /// including the nullable message and cause.
     ThrowableConstructor {
         kind: super::RuntimeExceptionKind,
-        message: bool,
     },
     /// The authenticated `Throwable.message: String?` getter, not a same-named user property.
     ThrowableMessage,
@@ -368,10 +378,6 @@ pub enum CompilerIntrinsic {
     /// kotlinc's `RangeContainsLowering` compares against the bounds of a range literal it is
     /// called on instead of calling it; a user extension of the same shape is called.
     ClosedRangeContains,
-    /// The `kotlin.ranges` `rangeTo` extension of a `Comparable` value (kotlinc's
-    /// `ComparableRangeToHandler`). Membership in the closed range it builds compares the value
-    /// with both bounds through `Comparable.compareTo` instead of building the range.
-    ComparableRangeTo,
     /// `kotlin.ranges` progression builders a counted `for` loop reads through instead of calling
     /// (kotlinc's `ForLoopsLowering` handlers). Outside a loop header they are ordinary calls.
     RangeDownTo,
@@ -420,6 +426,17 @@ pub enum CompilerIntrinsic {
     /// `@GCUnsafeCall` external without a body). It checks both ranges itself and copies as if
     /// through a temporary buffer, so the two ranges may overlap within one array.
     ArrayCopy {
+        array: crate::types::Ty,
+    },
+    /// Native's runtime read of one element of a specialized primitive array without a bounds
+    /// check (`kotlin.internal.dtoa.intArrayGetUnsafe`, a `@GCUnsafeCall` external without a body).
+    /// The array is the first operand and the index the second; the caller guarantees the index is
+    /// inside the array.
+    UncheckedArrayGet {
+        array: crate::types::Ty,
+    },
+    /// The matching store without a bounds check: the array, the index, then the element.
+    UncheckedArraySet {
         array: crate::types::Ty,
     },
     /// A fully normalized `Result` helper reached from an expanded library inline body.

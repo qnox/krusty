@@ -22,13 +22,14 @@ use krusty::fx_hash::HashMap;
 use krusty::backend::class_tables::module_interfaces::ModuleInterfaces;
 use krusty::backend::class_tables::module_slots::{carried, PlanKey};
 use krusty::backend::class_tables::planned_itable::InterfaceEntry;
-use krusty::backend::class_tables::{function_key, Slot, SlotKey};
+use krusty::backend::class_tables::{function_key, Slot};
 use krusty::backend::interface_identity::{member_identity, property_member_identity};
 use krusty::backend::{BackendCallableFact, CheckedBackendCallables, DependencyExportSignatures};
 use krusty::fir::{
     InheritedDefaultBody, InheritedMemberName, ResolvedFunctionOverrideTarget,
     ResolvedPropertyOverrideTarget,
 };
+use krusty::ir::function_bridge_parameters::BridgeArgumentCheck;
 use krusty::ir::{ClassId, IrFile, IrLocalPropertyLayout};
 use krusty::types::{SemanticCallRole, Ty};
 
@@ -38,9 +39,12 @@ use super::super::interface_dispatch::{ClassRef, InterfaceDispatch, MemberRef};
 use super::super::objects::REFERENCE;
 use super::super::runtime::Runtime;
 use super::callable_registry::CallableRegistry;
-use super::classes::{accessor_function, field_carrier, Accessor, FileClasses};
+use super::classes::{
+    accessor_function, field_carrier, field_getter_results, Accessor, BridgedMember, FileClasses,
+    OverrideBridge,
+};
 use super::laid_out_classes::{
-    BridgeRejection, DependencyImplementation, ResultAdapter, SignatureAdapters,
+    BridgeRejection, DependencyImplementation, ParameterAdapter, ResultAdapter, SignatureAdapters,
 };
 use super::lower::library_members::{
     is_abstract_class_member, library_member_identity, library_member_owner,
@@ -57,7 +61,12 @@ pub(super) fn member_signature(params: &[Ty], result: Ty) -> Result<Signature, U
     for param in params {
         carriers.push(parameter_carrier_of(*param)?);
     }
-    Ok((carriers, carrier(result)?.into_iter().collect()))
+    Ok((carriers, result_signature(result)?))
+}
+
+/// The Wasm result vector for a member return type `result`.
+pub(super) fn result_signature(result: Ty) -> Result<Vec<ValType>, Unsupported> {
+    Ok(carrier(result)?.into_iter().collect())
 }
 
 /// The parameters and result of a property accessor of a value of type `ty`.
@@ -445,6 +454,24 @@ impl FileRecorder<'_, '_, '_> {
                 )
                 .map(Some)
             }
+            InterfaceEntry::Slot(Slot::DeclaredBridge {
+                parameters,
+                result,
+                target_slot,
+                target,
+            }) => {
+                let implementation = match target_slot {
+                    Some(slot) => self.slot_function(*slot)?,
+                    None => self.slot_entry(&Slot::Function(*target))?,
+                };
+                let target = &ir.functions[*target as usize];
+                self.thunk(
+                    (parameters, *result),
+                    (&target.params, target.ret),
+                    implementation,
+                )
+                .map(Some)
+            }
             InterfaceEntry::Slot(Slot::AccessorBridge {
                 declared,
                 implemented,
@@ -470,7 +497,42 @@ impl FileRecorder<'_, '_, '_> {
                 )
                 .map(Some)
             }
+            InterfaceEntry::Slot(Slot::LaidOutBridge {
+                declared,
+                declared_result,
+                implemented,
+                implemented_result,
+                target_slot,
+            }) => {
+                let implementation = self.slot_function(*target_slot)?;
+                self.thunk(
+                    (declared, *declared_result),
+                    (implemented, *implemented_result),
+                    implementation,
+                )
+                .map(Some)
+            }
             InterfaceEntry::Slot(slot) => self.slot_entry(slot).map(Some),
+            InterfaceEntry::ModuleAccessor { property, setter } => {
+                let (operands, value) = self
+                    .recording
+                    .numbers
+                    .property_carriers(if *setter {
+                        PlanKey::Setter(*property)
+                    } else {
+                        PlanKey::Getter(*property)
+                    })
+                    .ok_or("an interface property default of another file with no carriers")?;
+                let (params, result) =
+                    operand_accessor_types(operands.iter().copied(), value, *setter);
+                let signature = member_signature(&params, result)?;
+                let function = self.program.callables.module_accessor_index(
+                    *property,
+                    *setter,
+                    self.program.module,
+                );
+                Ok(Some((function, signature)))
+            }
             InterfaceEntry::ModuleFunction(callable) => {
                 let (params, result) = self
                     .recording
@@ -539,6 +601,19 @@ impl FileRecorder<'_, '_, '_> {
                     self.declined("an inherited slot with no function of another file")
                 })
             }
+            // A runtime exception's own `message` or `cause`: the reader of its storage, which
+            // the class table holds at the slot every such table shares.
+            Slot::ThrowableMember(member) => {
+                let function = self.program.runtime.exceptions.reader(*member);
+                let ty = self.program.runtime.objects.throwable_slot_types
+                    [(member.slot() - krusty::backend::class_tables::ANY_SLOTS) as usize];
+                let signature = self
+                    .program
+                    .module
+                    .func_signature(ty)
+                    .ok_or("a runtime exception reader with no signature")?;
+                Ok((function, signature))
+            }
             Slot::Function(function) => {
                 let index = self
                     .recording
@@ -555,11 +630,12 @@ impl FileRecorder<'_, '_, '_> {
             }
             Slot::FieldGetter { class, field } | Slot::FieldSetter { class, field } => {
                 let setter = matches!(slot, Slot::FieldSetter { .. });
-                let value = field_carrier(self.program.module, ir, *class, *field)?;
                 let signature = if setter {
+                    let value = field_carrier(self.program.module, ir, *class, *field)?;
                     (vec![REFERENCE, value], Vec::new())
                 } else {
-                    (vec![REFERENCE], vec![value])
+                    let results = field_getter_results(self.program.module, ir, *class, *field)?;
+                    (vec![REFERENCE], results)
                 };
                 let ty = self
                     .program
@@ -608,7 +684,7 @@ impl FileRecorder<'_, '_, '_> {
             &signature,
             &implementation_signature,
             &placed,
-            false,
+            &[],
         )?;
         self.emit_thunk(signature, implementation_signature, adapters, placed)
     }
@@ -621,7 +697,7 @@ impl FileRecorder<'_, '_, '_> {
         implemented: (&[Ty], Ty),
         signature: &Signature,
         implemented_signature: &Signature,
-        special_bridge: bool,
+        special_checks: &[BridgeArgumentCheck],
     ) -> Result<SignatureAdapters, Unsupported> {
         if declared.0.len() != implemented.0.len()
             || signature.0.len() != implemented_signature.0.len()
@@ -629,12 +705,20 @@ impl FileRecorder<'_, '_, '_> {
             return Err(self.declined("an interface member with incompatible adaptation arity"));
         }
         let mut adapters = SignatureAdapters::none(signature.0.len());
-        adapters.rejection = special_bridge
+        adapters.rejection = special_checks
+            .iter()
+            .any(|check| matches!(check, BridgeArgumentCheck::SpecialReject { .. }))
             .then(|| collection_bridge_rejection(declared, signature))
             .flatten();
         if adapters.rejection.is_some() {
-            for (local, ty) in implemented.0.iter().enumerate() {
-                adapters.rejects_null[local + 1] = !ty.upper_bound_admits_null();
+            for (local, check) in special_checks.iter().enumerate() {
+                adapters.rejects_null[local + 1] = matches!(
+                    check,
+                    BridgeArgumentCheck::SpecialReject {
+                        rejects_null: true,
+                        ..
+                    }
+                );
             }
         }
         let class = self.recording.ir.classes[self.id as usize].fq_name();
@@ -645,11 +729,21 @@ impl FileRecorder<'_, '_, '_> {
             match (wide, narrow) {
                 (ValType::Ref { .. }, scalar) if !matches!(scalar, ValType::Ref { .. }) => {
                     let ty = *implemented.0.get(local - 1).ok_or_else(unadapted)?;
-                    adapters.parameters[local] =
-                        Some(self.box_of(ty, *scalar)?.ok_or_else(unadapted)?.adapter());
+                    adapters.parameters[local] = Some(ParameterAdapter::Unbox(
+                        self.box_of(ty, *scalar)?.ok_or_else(unadapted)?.adapter(),
+                    ));
                 }
                 (ValType::Ref { .. }, ValType::Ref { .. }) => {}
                 (left, right) if left == right => {}
+                // The member declares a scalar where the implementation takes a reference (a
+                // `T : Comparable<T>` parameter that the interface narrows to `Int`): the
+                // implementation reads the declared value's box.
+                (scalar, narrow) if *narrow == REFERENCE => {
+                    let ty = *declared.0.get(local - 1).ok_or_else(unadapted)?;
+                    adapters.parameters[local] = Some(ParameterAdapter::Box(
+                        self.box_of(ty, *scalar)?.ok_or_else(unadapted)?.adapter(),
+                    ));
+                }
                 _ => return Err(unadapted()),
             }
         }
@@ -667,7 +761,9 @@ impl FileRecorder<'_, '_, '_> {
                     self.program.runtime.unit_object(self.program.module),
                 ));
             }
-            ([ValType::Ref { .. }], []) if implemented.1 == Ty::Nothing => adapters.diverges = true,
+            // An override returning `Nothing` never returns, so whatever carrier the declared result has
+            // is never produced.
+            ([_], []) if implemented.1 == Ty::Nothing => adapters.diverges = true,
             (declared, implementation) if declared == implementation => {}
             _ => return Err(unadapted()),
         }
@@ -683,13 +779,20 @@ impl FileRecorder<'_, '_, '_> {
         signature: &Signature,
         implemented_signature: &Signature,
         placed: &Placed,
-        special_bridge: bool,
+        special_checks: &[BridgeArgumentCheck],
     ) -> Result<SignatureAdapters, Unsupported> {
         // A bridge whose override excludes `null` stands behind a thunk even where both carry the
         // same references: the thunk is what rejects the `null`.
-        let guards_null = special_bridge
-            && collection_bridge_rejection(declared, signature).is_some()
-            && implemented.0.iter().any(|ty| !ty.upper_bound_admits_null());
+        let guards_null = collection_bridge_rejection(declared, signature).is_some()
+            && special_checks.iter().any(|check| {
+                matches!(
+                    check,
+                    BridgeArgumentCheck::SpecialReject {
+                        rejects_null: true,
+                        ..
+                    }
+                )
+            });
         if signature == &placed.1 && !guards_null {
             return Ok(SignatureAdapters::none(signature.0.len()));
         }
@@ -701,7 +804,7 @@ impl FileRecorder<'_, '_, '_> {
             implemented,
             signature,
             implemented_signature,
-            special_bridge,
+            special_checks,
         )
     }
 
@@ -757,7 +860,9 @@ impl FileRecorder<'_, '_, '_> {
                     code.ref_cast(*nullable, *heap);
                 }
                 (ValType::Ref { .. }, _) => {
-                    let unbox = adapters.parameters[local].ok_or_else(unadapted)?;
+                    let Some(ParameterAdapter::Unbox(unbox)) = adapters.parameters[local] else {
+                        return Err(unadapted());
+                    };
                     if let Some(rejected) = adapters.rejection {
                         // A box of another type is not an element either: the bridge answers
                         // its rejection instead of trapping on the cast to this box.
@@ -768,6 +873,16 @@ impl FileRecorder<'_, '_, '_> {
                         code.local_get(local as u32);
                     }
                     unbox.emit_unbox(&mut code);
+                }
+                (scalar, ValType::Ref { .. }) => {
+                    let Some(ParameterAdapter::Box(form)) = adapters.parameters[local] else {
+                        return Err(unadapted());
+                    };
+                    let scratch = form.needs_scratch().then(|| {
+                        locals.push(*scalar);
+                        (signature.0.len() + locals.len() - 1) as u32
+                    });
+                    form.emit_box(&mut code, scratch);
                 }
                 _ => return Err(unadapted()),
             }
@@ -789,11 +904,11 @@ impl FileRecorder<'_, '_, '_> {
                 };
                 let scratch = form.needs_scratch().then(|| {
                     locals.push(*scalar);
-                    signature.0.len() as u32
+                    (signature.0.len() + locals.len() - 1) as u32
                 });
                 form.emit_box(&mut code, scratch);
             }
-            ([ValType::Ref { .. }], []) if adapters.diverges => {
+            ([_], []) if adapters.diverges => {
                 code.unreachable();
             }
             ([wide], []) if *wide == REFERENCE => {
@@ -933,11 +1048,16 @@ impl FileRecorder<'_, '_, '_> {
                 } else if let Some(default) = self.inherited_interface_default(edge) {
                     self.dependency_default_implementation(member, default, None)
                 } else {
+                    let (parameters, result) = carried(
+                        &edge.declared_parameters,
+                        edge.declared_result,
+                        edge.suspend,
+                    );
                     match self.function_edge_implementation(
                         owner,
                         edge,
                         numbered,
-                        (&edge.declared_parameters, edge.declared_result),
+                        (&parameters, result),
                     ) {
                         Ok(Some(carried)) => self.implement_carried(member.member, carried),
                         // An abstract class's abstract override implements nothing; each concrete
@@ -1112,12 +1232,17 @@ impl FileRecorder<'_, '_, '_> {
                                     }),
                             })
                     }
+                };
+                match slot {
+                    Some(slot) if self.slot_is_abstract(slot) => return Ok(None),
+                    Some(slot) => (self.slot_function(slot)?, Some(slot)),
+                    None => {
+                        let function = self.represented_inherited_body(edge).ok_or_else(|| {
+                            self.declined("a dependency's interface member with no slot")
+                        })?;
+                        (self.slot_entry(&Slot::Function(function))?, None)
+                    }
                 }
-                .ok_or_else(|| self.declined("a dependency's interface member with no slot"))?;
-                if self.slot_is_abstract(slot) {
-                    return Ok(None);
-                }
-                (self.slot_function(slot)?, Some(slot))
             }
         };
         let declared = member_signature(declaration.0, declaration.1)?;
@@ -1129,25 +1254,71 @@ impl FileRecorder<'_, '_, '_> {
             edge.suspend,
         );
         let implemented = member_signature(&implemented_parameters, implemented_result)?;
-        let special_bridge = self
-            .recording
-            .classifiers
-            .classifier(edge.overridden_owner)
-            .and_then(|fact| fact.role)
-            .is_some_and(|role| {
-                matches!(
-                    role,
-                    krusty::types::ClassifierRole::MappedCollection(collection)
-                        if collection.has_special_bridge(&edge.name)
-                )
-            });
+        let rejection = collection_bridge_rejection(declaration, &declared);
+        // Runtime-carried declarations (such as unsigned arrays) carry the base object table
+        // rather than a class vtable and are final, so their bridges call the target directly.
+        let form = &self.classes.forms[self.id as usize];
+        let dispatch_slot = slot.filter(|_| form.table.is_some() || form.record.is_none());
+        let implementation_function = edge.implementation_function.or_else(|| {
+            implementation
+                .and_then(|callable| ir.checked_callable_functions.get(&callable).copied())
+        });
+        let checks =
+            ir.override_bridge_checks(self.recording.classifiers, edge, implementation_function);
+        // An override whose parameter erases differently from the member's is entered through a
+        // bridge that checks the argument, as kotlinc's casts or collection-rejects it.
+        let checked = implementation_function.filter(|&function| {
+            let has_cast = checks
+                .iter()
+                .any(|check| matches!(check, BridgeArgumentCheck::Cast(_)));
+            let has_special_type_test = rejection.is_some()
+                && placed.1 == implemented
+                && (dispatch_slot.is_some()
+                    || self
+                        .recording
+                        .functions
+                        .get(function as usize)
+                        .copied()
+                        .flatten()
+                        .is_some())
+                && checks.iter().any(|check| {
+                    matches!(
+                        check,
+                        BridgeArgumentCheck::SpecialReject {
+                            tested: Some(_),
+                            ..
+                        }
+                    )
+                });
+            has_cast || has_special_type_test
+        });
+        if let Some(target) = checked {
+            let member = BridgedMember::CheckedDependencyMethod {
+                parameters: declaration.0.into(),
+                checks: checks.into(),
+                rejection,
+                result: declaration.1,
+                target_slot: dispatch_slot,
+                target,
+            };
+            let placed = (self.checked_bridge(member, &declared), declared.clone());
+            // A subclass inherits the bridge itself: it dispatches through the override's slot,
+            // whose function takes the override's own carriers rather than the member's.
+            return Ok(Some(Carried {
+                placed,
+                slot: None,
+                adapters: SignatureAdapters::none(declared.0.len()),
+                implemented: declared.clone(),
+                declared,
+            }));
+        }
         let adapters = self.adapters_for_placed(
             declaration,
             (&implemented_parameters, implemented_result),
             &declared,
             &implemented,
             &placed,
-            special_bridge,
+            &checks,
         )?;
         Ok(Some(Carried {
             placed,
@@ -1156,6 +1327,50 @@ impl FileRecorder<'_, '_, '_> {
             implemented,
             adapters,
         }))
+    }
+
+    /// The function of the bridge `member` of this class, declared once; the lowering of the
+    /// file's bridges defines its body.
+    fn checked_bridge(&mut self, member: BridgedMember, signature: &Signature) -> u32 {
+        let bridge = OverrideBridge {
+            class: self.id,
+            member,
+        };
+        if let Some((_, function, _)) = self
+            .classes
+            .bridges
+            .iter()
+            .find(|(known, ..)| *known == bridge)
+        {
+            return *function;
+        }
+        let module = &mut *self.program.module;
+        let ty = module.func_type(signature.0.clone(), signature.1.clone());
+        let function = module.declare();
+        self.classes.bridges.push((bridge, function, ty));
+        function
+    }
+
+    /// A final member of a superclass whose layout the runtime owns is emitted as a function
+    /// of its receiver. Its subclasses inherit the body without a slot in their tables.
+    fn represented_inherited_body(
+        &self,
+        edge: &krusty::ir::IrFunctionOverride,
+    ) -> Option<krusty::ir::FunId> {
+        let ResolvedFunctionOverrideTarget::External(target) = edge.implementation else {
+            return None;
+        };
+        let function = edge.implementation_function?;
+        let fact = self.recording.callables.callable(target)?;
+        let modifiers = fact.klib_body_declaration_modifiers?;
+        let krusty::types::SemanticCallableOwner::Classifier(owner) = fact.declaration_owner?
+        else {
+            return None;
+        };
+        (!modifiers.is_overridable()
+            && super::represents_dependency_classifier(owner)
+            && self.recording.ir.functions[function as usize].dispatch_receiver == Some(owner))
+        .then_some(function)
     }
 
     /// The getter and setter `owner` implements each property of a dependency's interface with.
@@ -1208,24 +1423,27 @@ impl FileRecorder<'_, '_, '_> {
         setter: bool,
         numbered: &HashMap<u32, Placed>,
     ) -> Result<Carried, Unsupported> {
-        let interface_number = match edge.implementation {
-            ResolvedPropertyOverrideTarget::Module(property) => {
+        let interface_number = match edge.implementation.checked() {
+            Some(ResolvedPropertyOverrideTarget::Module(property)) => {
                 self.recording.numbers.number(if setter {
                     PlanKey::Setter(property)
                 } else {
                     PlanKey::Getter(property)
                 })
             }
-            ResolvedPropertyOverrideTarget::External(_) => None,
+            _ => None,
         };
         let (placed, slot) = match interface_number {
             Some(number) => (numbered.get(&number).cloned(), None),
             None => {
-                let key = if setter {
-                    SlotKey::Setter(edge.overridden)
+                // The slot is the one of the declaration the accessor realizes, which an edge
+                // for each further declaration it overrides shares.
+                let role = if setter {
+                    krusty::backend::class_tables::AccessorRole::Setter
                 } else {
-                    SlotKey::Getter(edge.overridden)
+                    krusty::backend::class_tables::AccessorRole::Getter
                 };
+                let key = role.key(edge.implementation);
                 match self.classes.tables.slot(owner, &key) {
                     Some(slot) => (Some(self.slot_function(slot)?), Some(slot)),
                     None => (None, None),
@@ -1258,7 +1476,7 @@ impl FileRecorder<'_, '_, '_> {
             &declared,
             &implemented,
             &placed,
-            false,
+            &[],
         )?;
         Ok(Carried {
             placed,
@@ -1431,7 +1649,11 @@ impl FileRecorder<'_, '_, '_> {
 }
 
 /// Leave the thunk with the bridge's rejection as its answer.
-fn emit_rejection(code: &mut Code, rejected: BridgeRejection, result: &[ValType]) -> Option<()> {
+pub(super) fn emit_rejection(
+    code: &mut Code,
+    rejected: BridgeRejection,
+    result: &[ValType],
+) -> Option<()> {
     match (rejected, result) {
         (BridgeRejection::Value(value), _) => {
             code.i32_const(value);

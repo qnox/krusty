@@ -53,6 +53,9 @@ struct PropertyCallTarget<'a> {
     field_access: Option<&'a crate::property_references::PropertyFieldAccess>,
     /// The carrier and the declared types of the context arguments it holds.
     contexts: BoundContexts<'a>,
+    /// The accessor is a static of a named object: the receiver is not an argument.
+    receiverless: bool,
+    typed_receiver: bool,
 }
 
 /// The context arguments a carrier holds in `boundContextArguments`, read back at each accessor
@@ -67,6 +70,7 @@ struct BoundContexts<'a> {
 
 impl BoundContexts<'_> {
     /// Push each context from `this.boundContextArguments`, cast or unboxed to its declared type.
+    /// A nullable value-class context's bound `null` reaches its (nullable) carrier unchanged.
     fn emit(&self, cw: &mut ClassWriter, code: &mut CodeBuilder) {
         for (index, ty) in self.types.iter().enumerate() {
             code.aload(0);
@@ -76,13 +80,20 @@ impl BoundContexts<'_> {
             code.array_load(0x32, 1);
             emit_object_as(cw, code, *ty);
             if let Some((value_class, carrier)) = self.carrier_of(index) {
-                let owner = value_class.render();
-                let unbox = cw.methodref(
-                    &owner,
-                    "unbox-impl",
-                    &format!("(){}", type_descriptor(ir_ty_to_jvm(&carrier))),
+                property_reference_values::value_class_boundary_conversion(
+                    cw,
+                    code,
+                    ty.is_nullable(),
+                    |cw, code| {
+                        let owner = value_class.render();
+                        let unbox = cw.methodref(
+                            &owner,
+                            "unbox-impl",
+                            &format!("(){}", type_descriptor(ir_ty_to_jvm(&carrier))),
+                        );
+                        code.invokevirtual(unbox, 0, slot_words(ir_ty_to_jvm(&carrier)) as i32);
+                    },
                 );
-                code.invokevirtual(unbox, 0, slot_words(ir_ty_to_jvm(&carrier)) as i32);
             }
         }
     }
@@ -126,10 +137,15 @@ struct PropertyReferenceTarget {
     /// For each bound context, the value class and erased carrier its accessor takes.
     context_carriers: Vec<Option<(TypeName, Ty)>>,
     carrier: String,
+    /// The accessor is a static of a named object and takes no receiver.
+    getter_receiverless: bool,
+    setter_receiverless: bool,
+    script_receiver_descriptor: Option<String>,
 }
 
 impl PropertyReferenceTarget {
     fn new(
+        ir: &IrFile,
         property: &krusty::ir::PropRef,
         realization: &crate::property_references::PropertyReferenceRealization,
         facade: &str,
@@ -157,10 +173,12 @@ impl PropertyReferenceTarget {
             .flatten();
         let getter_facade = realization
             .getter_bridge_owner
+            .or(realization.object_static.getter)
             .map(TypeName::render)
             .or_else(|| physical_facade.clone());
         let setter_facade = realization
             .setter_bridge_owner
+            .or(realization.object_static.setter)
             .map(TypeName::render)
             .or(physical_facade);
         let getter_descriptor = property_getter_descriptor(property, getter_facade.is_some());
@@ -191,6 +209,12 @@ impl PropertyReferenceTarget {
             unboxed_receiver_value_class: realization.unboxed_receiver_value_class,
             context_carriers: realization.unboxed_context_value_classes.clone(),
             carrier: carrier.to_owned(),
+            getter_receiverless: realization.object_static.getter.is_some(),
+            setter_receiverless: realization.object_static.setter.is_some(),
+            script_receiver_descriptor: crate::property_references::script_receiver_capture(
+                ir, property,
+            )
+            .map(|script| type_descriptor(Ty::obj_name(script))),
         }
     }
 
@@ -215,6 +239,8 @@ impl PropertyReferenceTarget {
                 types: &property.context_types,
                 value_class_carriers: &self.context_carriers,
             },
+            receiverless: self.getter_receiverless,
+            typed_receiver: self.script_receiver_descriptor.is_some(),
         }
     }
 
@@ -241,35 +267,74 @@ impl PropertyReferenceTarget {
                 types: &property.context_types,
                 value_class_carriers: &self.context_carriers,
             },
+            receiverless: self.setter_receiverless,
+            typed_receiver: self.script_receiver_descriptor.is_some(),
         }
     }
+
+    fn emit_bound_receiver(&self, cw: &mut ClassWriter, code: &mut CodeBuilder) {
+        let (field, descriptor) = self
+            .script_receiver_descriptor
+            .as_deref()
+            .map_or(("receiver", "Ljava/lang/Object;"), |descriptor| {
+                ("this$0", descriptor)
+            });
+        code.aload(0);
+        let reference = cw.fieldref(&self.carrier, field, descriptor);
+        code.getfield(reference, 1);
+    }
+}
+
+struct PropertyReferenceConstructorHost<'a> {
+    run: &'a EmitRun,
+    class: &'a str,
+    superclass: &'a str,
 }
 
 fn emit_property_reference_constructor(
     cw: &mut ClassWriter,
-    class: &str,
-    superclass: &str,
+    host: PropertyReferenceConstructorHost<'_>,
     property: &krusty::ir::PropRef,
     target: &PropertyReferenceTarget,
     bound: bool,
     public: bool,
 ) {
+    let PropertyReferenceConstructorHost {
+        run,
+        class,
+        superclass,
+    } = host;
     let contextual = !property.context_types.is_empty();
     let object_array = if contextual {
         "[Ljava/lang/Object;"
     } else {
         ""
     };
-    let object = if bound { "Ljava/lang/Object;" } else { "" };
-    let own_descriptor = format!("({object_array}{object})V");
+    let reflect_receiver = bound && target.script_receiver_descriptor.is_none();
+    let object = if reflect_receiver {
+        "Ljava/lang/Object;"
+    } else {
+        ""
+    };
+    let receiver = target
+        .script_receiver_descriptor
+        .as_deref()
+        .unwrap_or(object);
+    let own_descriptor = format!("({object_array}{receiver})V");
     let own_slots = u16::from(contextual) + u16::from(bound) + 1;
     seed_method_header(cw, "<init>", &own_descriptor);
     let mut code = CodeBuilder::new(own_slots);
+    if let Some(descriptor) = target.script_receiver_descriptor.as_deref() {
+        code.aload(0);
+        code.aload(own_slots - 1);
+        let field = cw.fieldref(class, "this$0", descriptor);
+        code.putfield(field, 1);
+    }
     code.aload(0);
     if contextual {
         code.aload(1);
     }
-    if bound {
+    if reflect_receiver {
         code.aload(own_slots - 1);
     }
     code.ldc_class(
@@ -282,19 +347,28 @@ fn emit_property_reference_constructor(
     let descriptor =
         format!("({object_array}{object}Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;I)V");
     let constructor = cw.methodref(superclass, "<init>", &descriptor);
-    code.invokespecial(constructor, 4 + i32::from(contextual) + i32::from(bound), 0);
+    code.invokespecial(
+        constructor,
+        4 + i32::from(contextual) + i32::from(reflect_receiver),
+        0,
+    );
     code.ret_void();
     // Public in an inline function's scope, whose callers construct the class from anywhere.
     if public {
-        finish_code::<0x0001>(cw, "<init>", &own_descriptor, &mut code, own_slots);
+        run.finish_code::<0x0001>(cw, "<init>", &own_descriptor, &mut code, own_slots);
     } else {
-        finish_code::<0x0000>(cw, "<init>", &own_descriptor, &mut code, own_slots);
+        run.finish_code::<0x0000>(cw, "<init>", &own_descriptor, &mut code, own_slots);
     }
     let mut receiver: Vec<(&str, &str)> = Vec::new();
     if contextual {
-        receiver.push(("boundContextArguments", "[Ljava/lang/Object;"));
+        receiver.push((
+            function_reference_invoke::CONTEXT_ARGUMENTS_PARAMETER_NAME,
+            "[Ljava/lang/Object;",
+        ));
     }
-    if bound {
+    if let Some(descriptor) = target.script_receiver_descriptor.as_deref() {
+        receiver.push(("$receiver", descriptor));
+    } else if bound {
         receiver.push(("receiver", "Ljava/lang/Object;"));
     }
     let receiver = &receiver[..];
@@ -321,6 +395,10 @@ impl PropertyCallTarget<'_> {
             let class = cw.class_ref(self.owner);
             code.checkcast(class);
             code.arraylength();
+        } else if let Some(facade) = self.facade.filter(|_| self.receiverless) {
+            // A named object's static accessor takes the contexts alone.
+            let method = cw.methodref(facade, self.name, self.descriptor);
+            code.invokestatic(method, self.contexts.words(), slot_words(ret) as i32);
         } else if let Some(facade) = self.facade {
             // `access$getX$cp()` takes no receiver. The bound reference still captured the
             // companion instance for reflection; the read itself does not use it.
@@ -355,7 +433,9 @@ impl PropertyCallTarget<'_> {
                 slot_words(ret) as i32,
             );
         } else {
-            emit_object_as(cw, code, Ty::obj(self.owner));
+            if !self.typed_receiver {
+                emit_object_as(cw, code, Ty::obj(self.owner));
+            }
             self.contexts.emit(cw, code);
             if self.owner_is_interface {
                 let method = cw.interface_methodref(self.owner, self.name, self.descriptor);
@@ -386,7 +466,19 @@ impl PropertyCallTarget<'_> {
             }
             return;
         }
-        if let Some(facade) = self.facade {
+        if let Some(facade) = self.facade.filter(|_| self.receiverless) {
+            // A named object's static accessor takes the contexts and the value.
+            code.aload(value_local);
+            let value = self.contexts.types.len();
+            self.emit_property_value(cw, code, self.params[value]);
+            let arg_words = self
+                .params
+                .iter()
+                .map(|param| slot_words(ir_ty_to_jvm(param)) as i32)
+                .sum();
+            let method = cw.methodref(facade, self.name, self.descriptor);
+            code.invokestatic(method, arg_words, 0);
+        } else if let Some(facade) = self.facade {
             // A hoisted companion bridge is static and takes only the value. The bound
             // reference still captured the companion instance; the write does not pass it.
             if self.params.len() == 1 {
@@ -423,7 +515,9 @@ impl PropertyCallTarget<'_> {
             let method = cw.methodref(self.owner, self.name, self.descriptor);
             code.invokestatic(method, arg_words, 0);
         } else {
-            emit_object_as(cw, code, Ty::obj(self.owner));
+            if !self.typed_receiver {
+                emit_object_as(cw, code, Ty::obj(self.owner));
+            }
             self.contexts.emit(cw, code);
             let value = self.contexts.types.len();
             code.aload(value_local);
@@ -490,13 +584,16 @@ pub(super) fn emit_prop_ref_class(
     }
     let fq = c.fq_name();
     let superclass = c.superclass();
-    let mut cw = property_reference_writer(ir, c, facade, env, opts);
+    let mut cw = property_reference_writer(ir, c, env, opts);
 
-    let target = PropertyReferenceTarget::new(pr, realization, facade, &fq);
+    let target = PropertyReferenceTarget::new(ir, pr, realization, facade, &fq);
     emit_property_reference_constructor(
         &mut cw,
-        &fq,
-        &superclass,
+        PropertyReferenceConstructorHost {
+            run: env.run,
+            class: &fq,
+            superclass: &superclass,
+        },
         pr,
         &target,
         false,
@@ -532,7 +629,9 @@ pub(super) fn emit_prop_ref_class(
                 }
                 .emit(&mut cw, &mut get);
             }
-            get.aload(1);
+            if !target.getter_receiverless {
+                get.aload(1);
+            }
             target
                 .getter(pr)
                 .emit_get(&mut cw, &mut get, target.getter_ret);
@@ -545,7 +644,7 @@ pub(super) fn emit_prop_ref_class(
             target.getter_ret,
         );
         get.areturn();
-        finish_code::<0x0001>(
+        env.run.finish_code::<0x0001>(
             &mut cw,
             "get",
             "(Ljava/lang/Object;)Ljava/lang/Object;",
@@ -575,12 +674,14 @@ pub(super) fn emit_prop_ref_class(
             }
             .emit(&mut cw, &mut set);
         }
-        set.aload(1);
+        if !target.setter_receiverless {
+            set.aload(1);
+        }
         target
             .setter(pr, &setter, &setter_desc, &setter_params)
             .emit_set(&mut cw, &mut set, 2);
         set.ret_void();
-        finish_code::<0x0001>(
+        env.run.finish_code::<0x0001>(
             &mut cw,
             "set",
             "(Ljava/lang/Object;Ljava/lang/Object;)V",
@@ -598,7 +699,7 @@ pub(super) fn emit_prop_ref_class(
 
     // A carrier with bound contexts is constructed per use; it has no singleton.
     if pr.context_types.is_empty() {
-        emit_singleton_instance_clinit(&mut cw, &fq);
+        emit_singleton_instance_clinit(env.run, &mut cw, &fq);
         // kotlinc visits a carrier's fields after its methods.
         add_singleton_instance_field(&mut cw, &fq);
     }
@@ -619,17 +720,20 @@ fn emit_bound_prop_ref_class(
 ) -> Vec<u8> {
     let fq = c.fq_name();
     let superclass = c.superclass();
-    let mut cw = property_reference_writer(ir, c, facade, env, opts);
+    let mut cw = property_reference_writer(ir, c, env, opts);
 
     let realization = env
         .property_reference_realizations
         .get(c.fq_name_id())
         .expect("a synthesized property reference must retain its JVM realization");
-    let target = PropertyReferenceTarget::new(pr, realization, facade, &fq);
+    let target = PropertyReferenceTarget::new(ir, pr, realization, facade, &fq);
     emit_property_reference_constructor(
         &mut cw,
-        &fq,
-        &superclass,
+        PropertyReferenceConstructorHost {
+            run: env.run,
+            class: &fq,
+            superclass: &superclass,
+        },
         pr,
         &target,
         true,
@@ -666,10 +770,10 @@ fn emit_bound_prop_ref_class(
                 }
                 .emit(&mut cw, &mut get);
             }
-            get.aload(0);
             // kotlinc names the inherited field through the carrier itself.
-            let recv_f = cw.fieldref(&fq, "receiver", "Ljava/lang/Object;");
-            get.getfield(recv_f, 1);
+            if !target.getter_receiverless {
+                target.emit_bound_receiver(&mut cw, &mut get);
+            }
             target
                 .getter(pr)
                 .emit_get(&mut cw, &mut get, target.getter_ret);
@@ -682,7 +786,8 @@ fn emit_bound_prop_ref_class(
             target.getter_ret,
         );
         get.areturn();
-        finish_code::<0x0001>(&mut cw, "get", "()Ljava/lang/Object;", &mut get, 1);
+        env.run
+            .finish_code::<0x0001>(&mut cw, "get", "()Ljava/lang/Object;", &mut get, 1);
         attach_accessor_debug(&mut cw, c, "get", "()Ljava/lang/Object;", &[]);
     }
 
@@ -702,15 +807,19 @@ fn emit_bound_prop_ref_class(
             }
             .emit(&mut cw, &mut set);
         }
-        set.aload(0);
-        let recv_f = cw.fieldref(&fq, "receiver", "Ljava/lang/Object;");
-        set.getfield(recv_f, 1);
+        if !target.setter_receiverless {
+            target.emit_bound_receiver(&mut cw, &mut set);
+        }
         target
             .setter(pr, &setter, &setter_desc, &setter_params)
             .emit_set(&mut cw, &mut set, 1);
         set.ret_void();
-        finish_code::<0x0001>(&mut cw, "set", "(Ljava/lang/Object;)V", &mut set, 2);
+        env.run
+            .finish_code::<0x0001>(&mut cw, "set", "(Ljava/lang/Object;)V", &mut set, 2);
         attach_accessor_debug(&mut cw, c, "set", "(Ljava/lang/Object;)V", &["value"]);
+    }
+    if let Some(descriptor) = target.script_receiver_descriptor.as_deref() {
+        cw.add_field(0x1010, "this$0", descriptor);
     }
     super::metadata_policy::finish_reference_class(cw, env, ir, c)
 }
@@ -735,7 +844,7 @@ fn emit_toplevel_prop_ref_class(
     let call_owner_is_interface = StaticOwner::of(pr.call_owner_internal).is_interface(ir);
     let fq = c.fq_name();
     let superclass = c.superclass();
-    let mut cw = property_reference_writer(ir, c, facade, env, opts);
+    let mut cw = property_reference_writer(ir, c, env, opts);
 
     let prop_jvm = ir_ty_to_jvm(&pr.prop_ty);
     let prop_desc = type_descriptor(prop_jvm);
@@ -809,12 +918,17 @@ fn emit_toplevel_prop_ref_class(
     ctor.ret_void();
     // Public in an inline function's scope, whose callers construct the class from anywhere.
     if super::enclosure::in_inline_function_scope(ir, c) {
-        finish_code::<0x0001>(&mut cw, "<init>", own_descriptor, &mut ctor, own_slots);
+        env.run
+            .finish_code::<0x0001>(&mut cw, "<init>", own_descriptor, &mut ctor, own_slots);
     } else {
-        finish_code::<0x0000>(&mut cw, "<init>", own_descriptor, &mut ctor, own_slots);
+        env.run
+            .finish_code::<0x0000>(&mut cw, "<init>", own_descriptor, &mut ctor, own_slots);
     }
     let bound_contexts: &[(&str, &str)] = if contextual {
-        &[("boundContextArguments", "[Ljava/lang/Object;")]
+        &[(
+            function_reference_invoke::CONTEXT_ARGUMENTS_PARAMETER_NAME,
+            "[Ljava/lang/Object;",
+        )]
     } else {
         &[]
     };
@@ -868,7 +982,8 @@ fn emit_toplevel_prop_ref_class(
             );
         }
         get.areturn();
-        finish_code::<0x0001>(&mut cw, "get", "()Ljava/lang/Object;", &mut get, 1);
+        env.run
+            .finish_code::<0x0001>(&mut cw, "get", "()Ljava/lang/Object;", &mut get, 1);
         attach_accessor_debug(&mut cw, c, "get", "()Ljava/lang/Object;", &[]);
     }
 
@@ -934,13 +1049,14 @@ fn emit_toplevel_prop_ref_class(
         };
         set.invokestatic(sref, contexts.words() + slot_words(setter_jvm) as i32, 0);
         set.ret_void();
-        finish_code::<0x0001>(&mut cw, "set", "(Ljava/lang/Object;)V", &mut set, 2);
+        env.run
+            .finish_code::<0x0001>(&mut cw, "set", "(Ljava/lang/Object;)V", &mut set, 2);
         attach_accessor_debug(&mut cw, c, "set", "(Ljava/lang/Object;)V", &["value"]);
     }
 
     // A carrier with bound contexts is constructed per use; it has no singleton.
     if pr.context_types.is_empty() {
-        emit_singleton_instance_clinit(&mut cw, &fq);
+        emit_singleton_instance_clinit(env.run, &mut cw, &fq);
         // kotlinc visits a carrier's fields after its methods.
         add_singleton_instance_field(&mut cw, &fq);
     }
@@ -953,25 +1069,17 @@ fn emit_toplevel_prop_ref_class(
 fn property_reference_writer(
     ir: &IrFile,
     c: &krusty::ir::IrClass,
-    facade: &str,
     env: &EmitEnv,
     opts: &EmitOptions,
 ) -> ClassWriter {
-    let mut cw = new_writer(&c.fq_name(), &c.superclass(), opts);
-    // kotlinc makes a class in an inline function's scope public (`inInlineFunctionScope`).
-    let public = if super::enclosure::in_inline_function_scope(ir, c) {
-        0x0001
-    } else {
-        0
-    };
+    let mut cw = new_registered_writer(env, &c.fq_name(), &c.superclass(), opts);
+    let public = u16::from(super::inline_class_is_public(
+        ir,
+        c.enclosure,
+        super::enclosure::in_inline_function_scope(ir, c),
+    ));
     cw.set_access(0x1000 | 0x0010 | 0x0020 | public); // SYNTHETIC | FINAL | SUPER
-    if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
-        match method {
-            Some((name, descriptor)) => cw.set_enclosing_method(&owner, &name, &descriptor),
-            None => cw.set_enclosing_class(&owner),
-        }
-    }
-    env.inner_classes.register(&mut cw);
+    super::enclosure::enclose_class(env, c, &mut cw);
     cw
 }
 

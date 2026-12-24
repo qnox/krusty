@@ -13,8 +13,12 @@
 //! even when a concrete member also has an executable export, preserving virtual overrides.
 
 use crate::callable_references::{AccessorShape, PropertyAccess};
+use krusty::backend::class_tables::module_slots::carried;
 use krusty::backend::interface_identity::property_member_identity;
-use krusty::backend::{BackendCallableFact, BackendPropertyFact, CheckedBackendCallables};
+use krusty::backend::{
+    published_dependency_member_frame, BackendCallableFact, BackendPropertyFact,
+    CheckedBackendCallables, PublishedDependencyMemberFrame,
+};
 use krusty::libraries::ExternalCallableKind;
 use krusty::libraries::MemberRealization;
 use krusty::types::{SemanticCallRole, SemanticCallableOwner, TypeName};
@@ -33,6 +37,15 @@ pub(in crate::codegen) fn target_owns_call(
     fact: &BackendCallableFact,
 ) -> bool {
     super::declared_by_string_builder(fact)
+        || super::array_storage::calls::call_of(fact).is_some()
+        || super::js_references::call_of(fact).is_some()
+        || fact
+            .declared_signature()
+            .and_then(krusty::backend::throwable_storage::SuppressionAccessor::from_declaration)
+            .is_some()
+        || fact
+            .declared_signature()
+            .is_some_and(krusty::backend::throwable_storage::is_stack_getter)
         || super::any_members::call_member(ir, callables, expression).is_some()
 }
 
@@ -66,24 +79,39 @@ pub(in crate::codegen) fn library_member_owner(fact: &BackendCallableFact) -> Op
     }
 }
 
-/// The signature the member `fact` declares is carried as in `role`, from its declared parameter
-/// and result types (a type parameter's value is a reference); a setter's from its property's
-/// getter, which `fact` is then.
+/// The Wasm signature of the declared member. A serialized accessor supplies its own parameters
+/// and result. A checked property override can name a setter through the property's getter.
 pub(in crate::codegen) fn library_member_signature(
     fact: &BackendCallableFact,
     role: MemberRole,
 ) -> Result<Signature, Unsupported> {
     let params = fact.declared_params.as_deref().unwrap_or(&fact.params);
     let result = fact.declared_ret.unwrap_or(fact.ret);
-    match role {
-        MemberRole::Function | MemberRole::Getter => member_signature(params, result),
-        MemberRole::Setter => {
-            // The getter's declared parameters are its extension receiver, if it has one, which
-            // the setter takes before the value.
+    let setter = fact
+        .klib_body_accessor
+        .as_ref()
+        .map(|accessor| accessor.is_setter());
+    match (role, setter) {
+        (MemberRole::Function, _) => {
+            let (params, result) = carried(params, result, is_suspend_member(fact));
+            member_signature(&params, result)
+        }
+        (MemberRole::Getter, Some(false)) | (MemberRole::Setter, Some(true)) => {
+            member_signature(params, result)
+        }
+        (MemberRole::Setter, Some(false)) => {
+            // A property override's getter supplies its declared context and extension operands
+            // and the property value type. The setter takes those operands and the value.
             let (value, result) = accessor_types(result, true);
             member_signature(&[params, value.as_slice()].concat(), result)
         }
+        _ => Err("a library property member without the matching accessor declaration".into()),
     }
+}
+
+fn is_suspend_member(fact: &BackendCallableFact) -> bool {
+    fact.klib_body_declaration_modifiers
+        .is_some_and(|modifiers| modifiers.is_suspend())
 }
 
 /// Whether a call of `fact` with a dispatch receiver at `expression` goes through its library
@@ -112,13 +140,20 @@ pub(in crate::codegen) fn dispatches_through_library_member(
         && any_members::call_member(ir, callables, expression).is_none()
 }
 
+/// Instance dispatch uses the declaration frame, since a checked call may specialize the
+/// extension receiver along with the other operands before returning to the erased dispatch ABI.
+pub(in crate::codegen) fn has_library_member_receiver(
+    fact: &BackendCallableFact,
+    extension_receiver_parameter: Option<u32>,
+) -> bool {
+    fact.is_member_function()
+        && fact.matches_dependency_body_call(&fact.params, extension_receiver_parameter, true)
+}
+
 /// The library member a call goes through: its KLIB identity, how the call reaches it, and the
 /// Kotlin name of the declaration its overrides share.
 struct LibraryMember {
     identity: Vec<u8>,
-    /// The declaration the member's signature is read from: the called function, or for a setter
-    /// its property's getter.
-    declaration: BackendCallableFact,
     role: MemberRole,
     name: String,
     /// Whether the member is `KCallable.name`, which every callable-reference object answers.
@@ -172,13 +207,16 @@ impl Body<'_> {
                     let Callee::External {
                         target,
                         defaults,
-                        extension_receiver_parameter: None,
+                        extension_receiver_parameter,
                         ..
                     } = &**callee
                     else {
                         return None;
                     };
-                    if !defaults.is_empty() {
+                    let fact = self.callables.callable(*target)?;
+                    if !defaults.is_empty()
+                        || !has_library_member_receiver(fact, *extension_receiver_parameter)
+                    {
                         return None;
                     }
                     (
@@ -260,15 +298,13 @@ impl Body<'_> {
             fact,
             role,
             application,
+            (self.ir, id),
             self.classifiers,
             self.laid_out_classes,
             self.module,
         ) {
-            let fact = fact.clone();
             return Some(
-                member.and_then(|member| {
-                    self.published_class_call(id, &fact, member, receiver, args)
-                }),
+                member.and_then(|member| self.published_class_call(id, member, receiver, args)),
             );
         }
         let published = self.calls.external(target).is_some();
@@ -283,21 +319,20 @@ impl Body<'_> {
             Some(property) => property.name.to_string(),
             None => fact.name.clone(),
         };
-        // A setter's member is named, and carried, as its property's getter declares it: the
-        // getter's declared parameters (its context and extension receivers) lead the value, the
-        // way an implementing class records it (`super::super::interface_members`).
-        let declaration = match (role, property) {
-            (MemberRole::Setter, Some(property)) => {
-                self.callables.callable(property.getter)?.clone()
+        let frame = match node {
+            IrExpr::Call { callee, .. } if is_suspend_member(fact) => {
+                match published_dependency_member_frame(self.ir, id, fact, callee) {
+                    Ok(frame) => Some(frame),
+                    Err(reason) => return Some(Err(reason.into())),
+                }
             }
-            _ => fact.clone(),
+            _ => None,
         };
         Some(self.library_member_call(
             id,
             fact.clone(),
             LibraryMember {
                 identity,
-                declaration,
                 role,
                 name,
                 reference_name: property.is_some_and(is_reference_name),
@@ -305,48 +340,58 @@ impl Body<'_> {
             },
             receiver,
             args,
+            frame,
         ))
     }
 
     fn published_class_call(
         &mut self,
         id: u32,
-        fact: &BackendCallableFact,
         member: published_class::PublishedMember,
         receiver: u32,
         args: &[u32],
     ) -> Result<(), Unsupported> {
-        let params = fact.declared_params.as_deref().unwrap_or(&fact.params);
-        let result = fact.declared_ret.unwrap_or(fact.ret);
+        let frame = member.frame;
+        let params = &frame.declared_parameters;
+        let result = frame.declared_result;
         if params.len() != args.len() {
             return Err("a class member call whose arguments do not match its parameters".into());
         }
         let this = self.local(REFERENCE);
         self.value(receiver, objects::any())?;
         self.code.local_tee(this);
-        for ((&argument, &applied), &parameter) in args
-            .iter()
-            .zip(member.applied_parameters.iter())
-            .zip(params)
-        {
-            self.value(argument, applied)?;
-            self.coerce_emitted_value(applied, parameter)?;
-            self.unit_argument(parameter);
-        }
+        self.published_member_arguments(args, &frame)?;
         self.code.local_get(this);
         self.table_of_object();
         self.code
             .ref_cast(false, HeapType::Concrete(member.table))
             .struct_get(member.table, slot_field(member.slot))
             .call_ref(member.signature);
-        self.coerce_emitted_value(result, member.applied_result)?;
+        self.coerce_emitted_value(result, frame.applied_result)?;
         match self.type_of(id)? {
-            Some(ty) => self.coerce_emitted_value(member.applied_result, ty),
+            Some(ty) => self.coerce_emitted_value(frame.applied_result, ty),
             None => {
                 self.code.unreachable();
                 Ok(())
             }
         }
+    }
+
+    fn published_member_arguments(
+        &mut self,
+        args: &[u32],
+        frame: &PublishedDependencyMemberFrame,
+    ) -> Result<(), Unsupported> {
+        for ((&argument, &applied), &parameter) in args
+            .iter()
+            .zip(frame.applied_parameters.iter())
+            .zip(frame.declared_parameters.iter())
+        {
+            self.value(argument, applied)?;
+            self.coerce_emitted_value(applied, parameter)?;
+            self.unit_argument(parameter);
+        }
+        Ok(())
     }
 
     /// A call through the library member `fact` declares, in `member`'s role: the getter or setter
@@ -358,17 +403,22 @@ impl Body<'_> {
         member: LibraryMember,
         receiver: u32,
         args: &[u32],
+        frame: Option<PublishedDependencyMemberFrame>,
     ) -> Result<(), Unsupported> {
         let LibraryMember {
             identity,
-            declaration,
             role,
             name,
             reference_name,
             interface_default,
         } = member;
-        let params = fact.declared_params.as_deref().unwrap_or(&fact.params);
-        let result = fact.declared_ret.unwrap_or(fact.ret);
+        let (params, result) = match &frame {
+            Some(frame) => (frame.declared_parameters.as_ref(), frame.declared_result),
+            None => (
+                fact.declared_params.as_deref().unwrap_or(&fact.params),
+                fact.declared_ret.unwrap_or(fact.ret),
+            ),
+        };
         if params.len() != args.len() {
             return Err("a call whose arguments do not match its parameters".into());
         }
@@ -379,7 +429,7 @@ impl Body<'_> {
         }) {
             self.record_char_sequence_reads(false)?;
         }
-        let member = self.library_member_of(&declaration, identity, role, &name)?;
+        let member = self.library_member_of(&fact, identity, role, &name)?;
         if let Some(function) = interface_default {
             self.runtime
                 .objects
@@ -417,11 +467,21 @@ impl Body<'_> {
                 .null_receiver_throws(self.module, self.classifiers)?;
         }
         self.value(receiver, objects::any())?;
-        for (&arg, &param) in args.iter().zip(params) {
-            self.argument(arg, param)?;
+        if let Some(frame) = &frame {
+            self.published_member_arguments(args, frame)?;
+        } else {
+            for (&arg, &param) in args.iter().zip(params) {
+                self.argument(arg, param)?;
+            }
         }
         let stub = self.runtime.objects.interfaces.stub(self.module, member);
         self.code.call(stub);
+        let result = if let Some(frame) = &frame {
+            self.coerce_emitted_value(result, frame.applied_result)?;
+            frame.applied_result
+        } else {
+            result
+        };
         match self.type_of(id)? {
             Some(ty) => self.coerce_emitted_value(result, ty),
             None => {

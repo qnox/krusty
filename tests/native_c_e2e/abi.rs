@@ -50,7 +50,7 @@ fn host() -> Option<NativeTarget> {
 }
 
 fn compile(sources: &[(&str, &str)], module: &str) -> (Vec<Artifact>, Vec<String>) {
-    let classpath = std::rc::Rc::new(krusty::toolchain::stdlib_and_jdk_classpath());
+    let classpath = std::sync::Arc::new(krusty::toolchain::stdlib_and_jdk_classpath());
     let platform = Box::new(
         krusty::jvm::jvm_libraries::JvmLibraries::new(classpath)
             .expect("JVM provider initialization"),
@@ -82,10 +82,10 @@ fn compile(sources: &[(&str, &str)], module: &str) -> (Vec<Artifact>, Vec<String
     let analysis = krusty::frontend::analyze_source_set_streaming(
         &inputs,
         krusty::frontend::PlatformProvider::new(backend.compilation_target(), platform),
-        &krusty::features::Session::from(features.clone()),
+        &krusty::features::Session::new(features.clone(), module),
         &mut diags,
     );
-    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, module, &mut diags);
+    let artifacts = krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags);
     (artifacts, diags.diags.into_iter().map(|d| d.msg).collect())
 }
 

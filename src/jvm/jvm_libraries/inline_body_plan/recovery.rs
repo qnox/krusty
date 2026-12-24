@@ -347,9 +347,9 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             panic!("runCatching decoder regression requires kotlin-stdlib")
         };
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib],
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib]),
+        ))
         .expect("JVM provider initialization");
         let symbols =
             libraries.symbols(SymbolNamespace::Package(type_name("kotlin")), "runCatching");
@@ -492,7 +492,7 @@ mod tests {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             panic!("runCatching plan regression requires kotlin-stdlib")
         };
-        let warm = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
+        let warm = JvmLibraries::new(std::sync::Arc::new(crate::jvm::classpath::Classpath::new(
             vec![stdlib.clone()],
         )))
         .expect("JVM provider initialization");
@@ -504,9 +504,9 @@ mod tests {
             .iter()
             .any(|function| function.callable.inline_body_plan.is_some()));
 
-        let libraries = JvmLibraries::new(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-            vec![stdlib],
-        )))
+        let libraries = JvmLibraries::new(std::sync::Arc::new(
+            crate::jvm::classpath::Classpath::new(vec![stdlib]),
+        ))
         .expect("JVM provider initialization");
         let symbols =
             libraries.symbols(SymbolNamespace::Package(type_name("kotlin")), "runCatching");

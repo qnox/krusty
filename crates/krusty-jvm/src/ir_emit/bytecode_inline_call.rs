@@ -31,7 +31,7 @@ use krusty::jvm::inliner::{self, Binding, InlineError, Parameter, Parameters};
 use krusty::jvm::method_node::{
     encode_instruction, is_terminal, stack_shapes, word_delta, Category, Insn, MethodNode, Node,
 };
-use krusty::jvm::source_map::SourceMap;
+use krusty::jvm::source_map::{LineCopier, SourceMap};
 pub(super) use lambda_route::LambdaCallRoute;
 pub(super) use regenerated_objects::{RegeneratedObjectNames, RegenerationSite};
 
@@ -108,6 +108,10 @@ pub(super) fn ensure_no_unexpanded_default_masks(
 enum Supply {
     /// Evaluated and stored to its temporary before the body.
     Stored,
+    /// Stored like [`Supply::Stored`], but its temporary is entered before the argument is
+    /// evaluated: an extension receiver the body reads twice (`also`, `apply`, `takeIf`) keeps its
+    /// slot below the temporaries the receiver expression allocates.
+    StoredAhead,
     /// Evaluated where the body first loads its temporary.
     InPlace,
     /// Read from the caller local the argument lives in.
@@ -396,7 +400,7 @@ impl Emitter<'_> {
         if !body_invokes_lambda {
             return self.inline_value_used_lambda_call(inline_call, code);
         }
-        let reason = match self.lambda_call_route(inline_call) {
+        let (reason, normalized) = match self.lambda_call_route(inline_call) {
             Ok(LambdaCallRoute::MethodInliner(callee, default_lambdas)) => {
                 return match self.inline_classpath_lambda_call(
                     inline_call,
@@ -412,14 +416,50 @@ impl Emitter<'_> {
                     }
                 };
             }
-            Ok(LambdaCallRoute::Splice(reason)) => reason,
+            Ok(LambdaCallRoute::Splice(reason, normalized)) => (reason, normalized),
             Err(reason) => {
                 self.run.set_inline_bail(reason);
                 return InlineCallOutcome::HandledWithError;
             }
         };
         krusty::trace_compiler!("splice", "literal-lambda call spliced: {reason:?}");
-        self.splice_selected_literals(inline_call, &positions, base, code)
+        let Some(node) = normalized else {
+            return self.splice_selected_literals(inline_call, &positions, None, base, code);
+        };
+        let Some(parameters) = parse_descriptor_params(&node.desc) else {
+            self.run
+                .set_inline_bail("a normalized default bridge has an invalid descriptor");
+            return InlineCallOutcome::HandledWithError;
+        };
+        let Some(args) = args.get(..parameters.len()) else {
+            self.run
+                .set_inline_bail("a normalized default bridge has too few arguments");
+            return InlineCallOutcome::HandledWithError;
+        };
+        let omitted: Vec<_> = (0..args.len())
+            .filter(|&index| {
+                self.default_bridge_supply(call_expression, inline_call.args, index)
+                    == Some(Supply::Omitted)
+            })
+            .collect();
+        let mut scratch = ClassWriter::new(&body.defining_class, "java/lang/Object");
+        let Some(body) = scratch.reassemble_inline_method(&node, body, Some(&omitted)) else {
+            self.run
+                .set_inline_bail("cannot assemble a normalized default bridge");
+            return InlineCallOutcome::HandledWithError;
+        };
+        let target = InlineStaticTarget {
+            splice_desc: &node.desc,
+            ..*inline_call.target
+        };
+        let normalized_call = ClasspathInlineCall {
+            target: &target,
+            body: &body,
+            args,
+            defaults: None,
+            ..*inline_call
+        };
+        self.splice_selected_literals(&normalized_call, &positions, Some(&omitted), base, code)
     }
 
     /// A call whose literal lambdas the callee's body uses only as values: each is passed to the
@@ -456,7 +496,7 @@ impl Emitter<'_> {
             Ok(LambdaCallRoute::MethodInliner(..)) => {
                 krusty::trace_compiler!("splice", "value-used lambda bridged: no object");
             }
-            Ok(LambdaCallRoute::Splice(reason)) => {
+            Ok(LambdaCallRoute::Splice(reason, _)) => {
                 krusty::trace_compiler!("splice", "value-used lambda bridged: {reason:?}");
             }
             Err(reason) => {
@@ -616,10 +656,13 @@ impl Emitter<'_> {
     /// call has handed its slots back, and the inlined body reuses them as kotlinc's does.
     fn inline_splice_base(&self, frame_size: u16) -> u16 {
         self.temporaries
-            .live()
+            .live_to_clear()
             .into_iter()
             .map(|(slot, ty)| slot + slot_words(ty))
-            .fold(frame_size, u16::max)
+            .fold(
+                frame_size + self.inside_folded_elvis_safe_call.unwrap_or(0),
+                u16::max,
+            )
     }
 
     /// Inline `target`, a call without literal lambda arguments its body invokes, through the
@@ -746,16 +789,15 @@ impl Emitter<'_> {
         let supplies = self
             .parameter_supplies(call, &physical, callee, &declared)
             .ok_or("a function-typed argument has no published crossinline/noinline modifier")?;
-        let callee_suspends = self.ir.suspend_calls.contains_key(&call_expression)
-            || self
-                .ir
-                .compiled_inline_call(call_expression)
-                .is_some_and(|function| self.ir.suspend_funs.contains(&function));
         let mut lambdas = Vec::new();
         let mut captured = Vec::new();
         let mut captures = Vec::new();
         let mut lambda_bindings = HashMap::default();
         let checkpoint = self.cw.checkpoint();
+        if matches!(placement, LambdaPlacement::Invokes) {
+            self.cw
+                .start_inline_lambda_source_map(self.claimable_lines());
+        }
         for (index, &argument) in args.iter().enumerate() {
             if !self.is_inlined_literal(
                 call_expression,
@@ -775,8 +817,7 @@ impl Emitter<'_> {
                     )
                 })
                 .ok_or("an inlined lambda's parameter published no modifier")?;
-            let argument =
-                self.inline_lambda_node(argument, target.name, callee_suspends, crossinline)?;
+            let argument = self.inline_lambda_node(argument, target.name, crossinline)?;
             let start = captured.len();
             for &(capture, ty) in &argument.captures {
                 captured.push(Parameter {
@@ -849,6 +890,7 @@ impl Emitter<'_> {
         self.emit_inlined_call(&inlined_call, callee, &parameters, inlined, base, code)
             .map_err(|error| {
                 krusty::trace_compiler!("splice", "the inliner rejected a planned call: {error:?}");
+                self.run.inline_failure.record_detail(format!("{error:?}"));
                 "the inliner rejected a call its route planning gave it"
             })
     }
@@ -891,7 +933,10 @@ impl Emitter<'_> {
                 (Some(&lambda), _) => Binding::Lambda(lambda),
                 (None, Supply::CallerLocal) => self.caller_local_binding(argument, ty),
                 (None, Supply::Unread) => Binding::Unread,
-                (None, Supply::Stored | Supply::InPlace | Supply::Omitted) => Binding::Temporary,
+                (
+                    None,
+                    Supply::Stored | Supply::StoredAhead | Supply::InPlace | Supply::Omitted,
+                ) => Binding::Temporary,
             };
             let suspend_value = !matches!(binding, Binding::Lambda(_) | Binding::DefaultLambda(_))
                 && index
@@ -949,6 +994,7 @@ impl Emitter<'_> {
             physical,
             supplies,
         } = *call;
+        self.cw.map_inline_callee_signature(target.descriptor);
         let temporaries = parameters.temporaries();
 
         // Arguments, in order: each is stored right after it is evaluated.
@@ -1032,6 +1078,10 @@ impl Emitter<'_> {
                 continue;
             }
             let operand_frame = self.frame.mark();
+            if supplies[index] == Supply::StoredAhead {
+                self.frame
+                    .reserve_through(slot + slot_words(physical[index]));
+            }
             self.mark_synthesized_operand_run(
                 Some((call_expression, &origins)),
                 index,
@@ -1091,8 +1141,27 @@ impl Emitter<'_> {
         let bodies = self.bodies;
         // The body is numbered from the method's scopes so far, its own scope at the call's line
         // (`currentCallSiteLineNumber = lastLineNumber`).
+        let mapped_default_line = self.inline_scopes.is_some_and(|scopes| {
+            self.copied_frames
+                .open
+                .iter()
+                .rfind(|frame| frame.default.is_some())
+                .is_some_and(|frame| {
+                    frame.default_body_scope.is_some()
+                        || frame
+                            .scopes_numbered
+                            .is_some_and(|before| scopes.inlined > before)
+                })
+        });
+        let marker_line = if mapped_default_line {
+            // A previously numbered scope keeps the stub's mapped call line. Earlier releases
+            // use the first marker's line for the outer call, even if it is in a default body.
+            caller_line.or(outermost_call_line)
+        } else {
+            outermost_call_line.or(caller_line)
+        };
         let mut scopes = self.inline_scopes.take().map(|mut scopes| {
-            scopes.call_site_line = outermost_call_line.or(caller_line).map_or(-1, i32::from);
+            scopes.call_site_line = marker_line.map_or(-1, i32::from);
             scopes
         });
         let mut lines = CallLines {
@@ -1103,17 +1172,18 @@ impl Emitter<'_> {
             claimable,
             visited: HashMap::default(),
             lambda_lines: &lambda_lines,
-            lambda_visited: HashMap::default(),
+            lambda_line_copier: LineCopier::default(),
             default_lambda_visited: HashMap::default(),
         };
         let mut objects =
             lines
                 .emitter
                 .call_objects(call_expression, target.name, lambda_lines.clone());
-        let (classifiers, run, owner) = (
+        let (classifiers, run, owner, keep_finally_markers) = (
             lines.emitter.classifiers,
             lines.emitter.run,
             lines.emitter.owner.clone(),
+            lines.emitter.finally_markers,
         );
         let mut enum_entries = entries_mappings::CallEnumEntries {
             classifiers,
@@ -1133,6 +1203,7 @@ impl Emitter<'_> {
                 objects: &mut objects,
                 enum_entries: &mut enum_entries,
                 scopes: scopes.as_mut(),
+                keep_finally_markers,
             },
         );
         self.inline_scopes = scopes;
@@ -1179,20 +1250,32 @@ impl Emitter<'_> {
         // Inside the bracket the body runs over the empty stack FixStack leaves.
         let saved = code.stack_height();
         if spills_operands {
-            code.set_stack_height(0);
+            code.save_inline_stack_prefix();
         }
+        let started_live = code.can_fall_through();
         self.write_inlined_node(&inlined, placement, code);
         if let (Some((index, pc)), Some(line)) = (in_place_mark, call_mark) {
             code.mark_in_place_call_line(index, pc, line);
         }
         if spills_operands {
             code.inline_call_marker(false);
-            code.set_stack_height(saved + code.stack_height());
+            code.restore_inline_stack_prefix(saved);
         }
         // kotlinc's `markLineNumberAfterInlineIfNeeded`: inside a condition the caller's line is
         // marked again for the jump that follows; elsewhere it is forgotten, so the next mark of
         // any line is written.
-        code.line_after_inline(self.inside_condition);
+        let restores_line = self.restores_line_after_inline();
+        // KotlinNothingValueExceptionLowering gives the synthetic throw the call's offsets.
+        // An inlined Nothing body can make the throw unreachable while its line still survives.
+        if let Some(line) = call_mark.filter(|_| {
+            started_live
+                && !code.can_fall_through()
+                && self.value_ty(call_expression) == Ty::Nothing
+        }) {
+            code.line_after_inlined_bottom(restores_line, line);
+        } else {
+            code.line_after_inline(restores_line);
+        }
 
         for lease in leases {
             self.release_temporary(lease);
@@ -1310,6 +1393,8 @@ impl Emitter<'_> {
             }
             let evaluated = if in_place {
                 Supply::InPlace
+            } else if self.receiver_read_twice(call, physical, callee, index) {
+                Supply::StoredAhead
             } else {
                 Supply::Stored
             };
@@ -1401,6 +1486,34 @@ impl Emitter<'_> {
             supplies.push(Supply::CallerLocal);
         }
         Some(supplies)
+    }
+
+    /// Whether argument `index` is the extension receiver of an `@InlineOnly` body that reads it
+    /// more than once, over an expression that asserts a Java value not null: kotlinc's inliner
+    /// keeps the checked value's temporary below what the expression allocates.
+    fn receiver_read_twice(
+        &self,
+        call: &ClasspathInlineCall<'_, '_>,
+        physical: &[Ty],
+        callee: &MethodNode,
+        index: usize,
+    ) -> bool {
+        let ClasspathInlineCall {
+            call_expression,
+            target,
+            leading_non_argument_operands,
+            ..
+        } = *call;
+        let extension_receiver = self
+            .ir
+            .static_extension_receivers
+            .get(&call_expression)
+            .is_some_and(|&position| position as usize + leading_non_argument_operands == index);
+        let parameter_slot = physical.iter().take(index).map(|ty| slot_words(*ty)).sum();
+        target.inline_only
+            && extension_receiver
+            && krusty::ir::contains_extension_receiver_assertion(&self.ir.exprs, call.args[index])
+            && inliner::loads_local_repeatedly(callee, parameter_slot)
     }
 
     /// The caller local an argument reads, through coercions that keep the reference as it is.
@@ -1511,7 +1624,11 @@ impl Emitter<'_> {
         let (slot, local) = self.slots[value];
         let category = Category::of_descriptor(&type_descriptor(local));
         let checkcast = (category == Category::Reference
-            && !krusty::jvm::names::same_type_descriptor(local, parameter))
+            && !krusty::jvm::names::same_type_descriptor(local, parameter)
+            && !super::operand_representation::is_array_widening_to_object_elements(
+                &type_descriptor(local),
+                &type_descriptor(parameter),
+            ))
         .then(|| checkcast_internal(parameter))
         .flatten();
         Binding::CallerLocal {
@@ -1547,9 +1664,25 @@ impl Emitter<'_> {
         index: usize,
         code: &mut CodeBuilder,
     ) {
-        let expression = args[index];
-        self.emit_value(expression, code);
-        let source = self.value_ty(expression);
+        // A smart cast on an argument is kotlinc's implicit cast: the argument is materialized at
+        // the parameter's own slot, which writes the only `checkcast` and none for an `Object` one.
+        // The leading receivers keep theirs, as for an ordinary call.
+        let expression = if index < leading_non_argument_operands {
+            args[index]
+        } else {
+            self.slot_operand(args[index])
+        };
+        // A generic call's result stays in its declaration's erased slot until the parameter's
+        // own slot narrows it, as for an ordinary call's operand.
+        let source = if ir_ty_to_jvm(&physical[index]).is_jvm_scalar() {
+            self.emit_consumed_operand(expression, code)
+        } else if let Some(wrapper) = self.emit_retained_array_element(expression, code) {
+            wrapper
+        } else if let Some(wrapper) = self.emit_retained_wrapper(expression, code) {
+            wrapper
+        } else {
+            self.emit_consumed_operand(expression, code)
+        };
         match index.checked_sub(leading_non_argument_operands) {
             Some(argument_index) => self.adapt_physical_call_operand_for(
                 call_expression,
@@ -1603,9 +1736,10 @@ impl Emitter<'_> {
         // the lambda pushes, as `stack_shapes` follows it.
         let mut brackets: Vec<bool> = Vec::new();
         // A marked return is being written: the protected regions reopen after it.
-        let mut returning = false;
+        let mut returning = None;
         // A marked return that leaves a loop was written as the jump to it: the return goes.
         let mut jumped = false;
+        let baseline_snapshot = code.stack_snapshot();
         let under = |brackets: &[bool]| {
             if brackets.contains(&true) {
                 0
@@ -1613,6 +1747,16 @@ impl Emitter<'_> {
                 baseline
             }
         };
+        let restore_stack_shape =
+            |brackets: &[bool], stack: &[Category], code: &mut CodeBuilder| {
+                let suffix = stack.iter().map(|category| category.words() as u8);
+                if brackets.contains(&true) {
+                    code.set_stack_widths(suffix);
+                } else {
+                    code.restore_stack_with_widths(&baseline_snapshot, suffix);
+                }
+            };
+        let prev_kept_dead_lines = code.set_kept_dead_lines(true);
         for (at, node) in inlined.nodes.iter().enumerate() {
             match node {
                 Node::Label(label) => {
@@ -1620,17 +1764,18 @@ impl Emitter<'_> {
                     match &shapes[at] {
                         Some(stack) if code.is_dead() => {
                             code.bind_external_target(caller);
-                            code.set_stack_height(under(&brackets) + words(stack));
+                            restore_stack_shape(&brackets, stack, code);
                         }
                         Some(stack) => {
                             code.bind(caller);
-                            code.set_stack_height(under(&brackets) + words(stack));
+                            restore_stack_shape(&brackets, stack, code);
                         }
                         None => code.bind(caller),
                     }
                     bound_at[label.index()] = Some(code.bytes.len());
+                    code.mark_unnamed_label();
                 }
-                Node::Line { line, .. } => code.inlined_line(*line),
+                Node::Line { line, start } => code.copy_inlined_line(*line, labels[start.index()]),
                 Node::Insn(_) if is_before_inline_marker(node) => {
                     let saves = shapes[at]
                         .as_ref()
@@ -1661,8 +1806,7 @@ impl Emitter<'_> {
                             jumped = true;
                         }
                         None => {
-                            self.emit_finalizers_before_return(code);
-                            returning = true;
+                            returning = Some(self.emit_finalizers_before_return(code));
                         }
                     }
                     self.frame.rewind_to(mark);
@@ -1672,7 +1816,7 @@ impl Emitter<'_> {
                     if brackets.pop().unwrap_or(false) {
                         code.inline_call_marker(false);
                         if let Some(stack) = shapes.get(at + 1).cloned().flatten() {
-                            code.set_stack_height(under(&brackets) + words(&stack));
+                            restore_stack_shape(&brackets, &stack, code);
                         }
                     }
                 }
@@ -1699,20 +1843,23 @@ impl Emitter<'_> {
                     if let Insn::Iinc { slot, .. } = insn {
                         top_local = top_local.max(slot + 1);
                     }
-                    // In a method the coroutine transformer owns, a suspension's `mark` stays
-                    // the stand-in instruction it was read from, without interning
-                    // `InlineMarker`. Any other machine reads the marker call itself.
-                    if self.transformer_owns_method() && is_inline_marker(node, Some("mark")) {
+                    // In a method the local coroutine transformer will rewrite, a suspension's `mark`
+                    // stays the stand-in instruction it was read from, without interning
+                    // `InlineMarker`. A body kept for inlining keeps the real call for the caller.
+                    if self.uses_suspend_marker_stand_ins() && is_inline_marker(node, Some("mark"))
+                    {
                         code.suspend_marker_call();
                         continue;
                     }
                     self.write_inlined_instruction(insn, &labels, code);
-                    if std::mem::take(&mut returning) {
+                    if let Some(transfer) = returning.take() {
+                        transfer.finish(code);
                         self.reopen_finally_segments(code);
                     }
                 }
             }
         }
+        code.set_kept_dead_lines(prev_kept_dead_lines);
         code.ensure_locals(top_local);
         if !self.record_locals {
             return;
@@ -1851,8 +1998,8 @@ struct CallLines<'e, 'a, 'b, 'l> {
     visited: HashMap<u16, u16>,
     /// Source map produced while compiling the call's literal lambdas into scratch methods.
     lambda_lines: &'l SourceMap,
-    /// One `SourceMapCopier` for those lambda lines: each old output line is imported once.
-    lambda_visited: HashMap<u16, u16>,
+    /// Each scratch output line is copied once, in the order the inline lambda visits it.
+    lambda_line_copier: LineCopier,
     /// One `SourceMapCopier` per default lambda class, over that class's own lines.
     default_lambda_visited: HashMap<(String, u16), u16>,
 }
@@ -1883,17 +2030,9 @@ impl inliner::SourceLines for CallLines<'_, '_, '_, '_> {
     }
 
     fn lambda(&mut self, line: u16) -> Option<u16> {
-        if let Some(&mapped) = self.lambda_visited.get(&line) {
-            return Some(mapped);
-        }
-        let (name, path, source, call_site) = self.lambda_lines.resolve(line)?;
-        let mapped = self
-            .emitter
-            .cw
-            .source_map_for_inlining(self.claimable)?
-            .map_copied_line(name, path, source, call_site)?;
-        self.lambda_visited.insert(line, mapped);
-        Some(mapped)
+        let map = self.emitter.cw.source_map_for_inlining(self.claimable)?;
+        let mapped = self.lambda_line_copier.map(map, self.lambda_lines, line)?;
+        u16::try_from(mapped).ok()
     }
 
     fn default_lambda(&mut self, class: &str, invoke_desc: &str, line: u16) -> Option<u16> {
@@ -2057,6 +2196,8 @@ mod tests {
             defining_class: "Test".to_string(),
             dependency_source_map: None,
             bootstrap_methods: Vec::new(),
+            jumps_after_line: Vec::new(),
+            dead_lines: Vec::new(),
         }
     }
 

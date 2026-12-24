@@ -7,6 +7,8 @@
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum LiftingCallableKind {
     Lambda,
+    /// The named implementation of a callable reference lowered directly to a SAM method.
+    SamReference,
     LocalFunction,
     LocalDelegatedPropertyAccessor,
 }

@@ -313,8 +313,12 @@ impl Checker<'_> {
             statement,
             signature,
             context_args,
+            bindings,
         } = selected;
+        let type_arguments =
+            super::local_call_applicability::bound_local_type_arguments(&signature, &bindings);
         let context_count = signature.context_count.min(signature.params.len());
+        self.clear_retained_member_extension_rejection(call);
         self.expect_call_args(
             scope,
             &signature.params[context_count..],
@@ -325,11 +329,14 @@ impl Checker<'_> {
         let ret = signature.ret;
         self.mark_local_function_call(
             call,
-            statement,
-            signature,
-            args.len(),
-            context_args,
-            Some(receiver_expression),
+            super::ResolvedLocalFunctionCall {
+                stmt_id: statement,
+                sig: signature,
+                provided_arg_count: args.len(),
+                context_args,
+                receiver: Some(receiver_expression),
+                type_arguments,
+            },
         );
         ret
     }

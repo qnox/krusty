@@ -11,8 +11,13 @@ use super::*;
 /// The line facts of the parsed expression at `span`, keyed the way checked FIR carries it.
 fn expression_lines(file: &crate::ast::File, span: Span) -> Option<FirExpressionDebugLines> {
     let raw = file.expression_at_span(span)? as usize;
-    // A qualified call is the selector's call in kotlinc: its own syntax starts at the name.
+    // A qualified call, or a qualified property read, is the selector's call in kotlinc: its own
+    // syntax starts at the name.
     let selector_offset = match file.expr(crate::ast::ExprId(raw as u32)) {
+        crate::ast::Expr::Member { name, .. } => Some(
+            file.member_name_span(crate::ast::ExprId(raw as u32), name)
+                .lo,
+        ),
         crate::ast::Expr::Call { callee, .. } => match file.expr(*callee) {
             crate::ast::Expr::Member { name, .. } => Some(file.member_name_span(*callee, name).lo),
             _ => None,
@@ -72,6 +77,17 @@ pub struct FirStatementDebugLines {
     pub target: u32,
 }
 
+/// Byte offsets retained only for an actualized default copied between files. Backends can
+/// choose how to interpret them without changing the preserved source origins.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct CopiedDefaultDebugOffsets {
+    source: SourceFileId,
+    target: SourceFileId,
+    expressions: Vec<(usize, [Option<u32>; 3])>,
+    statements: Vec<(usize, [Option<u32>; 2])>,
+    destructure_entries: Vec<(FirStatementId, usize, u32)>,
+}
+
 /// A body's line-only source metadata: one entry per expression and statement, the file's line
 /// count, and a local callable's closing line.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -80,8 +96,13 @@ pub(super) struct FirBodyDebugLines {
     source_line_count: u32,
     expressions: Vec<FirExpressionDebugLines>,
     statements: Vec<FirStatementDebugLines>,
+    destructure_entries: crate::fx_hash::HashMap<FirStatementId, Box<[u32]>>,
+    copied_default: Option<Box<CopiedDefaultDebugOffsets>>,
     /// 1-based line of a block body's closing `}` (0 = unknown).
     close_line: u32,
+    /// 1-based line of the declaration's header, where kotlinc maps code it generates for the
+    /// declaration itself ahead of the body (0 = unknown).
+    header_line: u32,
 }
 
 impl FirBodyDebugLines {
@@ -96,6 +117,18 @@ impl FirBodyDebugLines {
     pub(super) fn payload_bytes(&self) -> usize {
         self.expressions.len() * std::mem::size_of::<FirExpressionDebugLines>()
             + self.statements.len() * std::mem::size_of::<FirStatementDebugLines>()
+            + self
+                .destructure_entries
+                .values()
+                .map(|entries| std::mem::size_of_val(entries.as_ref()))
+                .sum::<usize>()
+            + self.copied_default.as_ref().map_or(0, |copied| {
+                std::mem::size_of::<CopiedDefaultDebugOffsets>()
+                    + copied.expressions.len() * std::mem::size_of::<(usize, [Option<u32>; 3])>()
+                    + copied.statements.len() * std::mem::size_of::<(usize, [Option<u32>; 2])>()
+                    + copied.destructure_entries.len()
+                        * std::mem::size_of::<(FirStatementId, usize, u32)>()
+            })
     }
 }
 
@@ -126,6 +159,16 @@ impl FirBody {
             .unwrap_or_default()
     }
 
+    /// The 1-based line recorded for destructuring entry `index` of `statement`, or 0 when none.
+    pub fn destructure_entry_line(&self, statement: FirStatementId, index: usize) -> u32 {
+        self.debug_lines
+            .destructure_entries
+            .get(&statement)
+            .and_then(|entries| entries.get(index))
+            .copied()
+            .unwrap_or(0)
+    }
+
     pub const fn source_line_count(&self) -> u32 {
         self.debug_lines.source_line_count
     }
@@ -136,8 +179,162 @@ impl FirBody {
         self.debug_lines.close_line
     }
 
+    /// The line of the declaration's header, where kotlinc maps the code it generates for the
+    /// declaration ahead of its body; 0 when there is none.
+    pub const fn header_line(&self) -> u32 {
+        self.debug_lines.header_line
+    }
+
+    pub(crate) fn set_header_line(&mut self, line: u32) {
+        self.debug_lines.header_line = line;
+    }
+
     pub(crate) fn set_close_line(&mut self, line: u32) {
         self.debug_lines.close_line = line;
+    }
+
+    pub(crate) fn record_copied_debug_offsets(
+        &mut self,
+        file: &crate::ast::File,
+        source: SourceFileId,
+        target: SourceFileId,
+        origins: &OriginStore,
+    ) {
+        let written_span = |origin| {
+            origins
+                .source_span(origin)
+                .and_then(|(owner, span)| (owner == source).then_some(span))
+        };
+        let mut copied = CopiedDefaultDebugOffsets {
+            source,
+            target,
+            expressions: Vec::new(),
+            statements: Vec::new(),
+            destructure_entries: Vec::new(),
+        };
+        for (index, (expression, lines)) in self
+            .expressions
+            .iter()
+            .zip(&self.debug_lines.expressions)
+            .enumerate()
+        {
+            if let Some(span) = written_span(expression.origin) {
+                let offsets = [
+                    (lines.start != 0).then_some(span.lo),
+                    (lines.source != 0).then(|| {
+                        file.expression_at_span(span).map_or(span.lo, |raw| {
+                            file.expression_source_span(crate::ast::ExprId(raw)).lo
+                        })
+                    }),
+                    (lines.end != 0).then_some(span.hi),
+                ];
+                if offsets.iter().any(Option::is_some) {
+                    copied.expressions.push((index, offsets));
+                }
+            }
+        }
+        for (index, (statement, lines)) in self
+            .statements
+            .iter()
+            .zip(&self.debug_lines.statements)
+            .enumerate()
+        {
+            if let Some(span) = written_span(statement.origin) {
+                let source = (lines.source != 0).then_some(span.lo);
+                let target = (lines.target != 0)
+                    .then(|| file.statement_at_span(span))
+                    .flatten()
+                    .and_then(|id| file.assignment_target_spans.get(&id))
+                    .map(|span| span.lo);
+                if source.is_some() || target.is_some() {
+                    copied.statements.push((index, [source, target]));
+                }
+            }
+            if let FirStatementKind::Destructure { entries, .. } = &statement.kind {
+                let stmt_id = FirStatementId::from_raw(index as u32);
+                if let Some(entry_lines) = self.debug_lines.destructure_entries.get(&stmt_id) {
+                    for (entry_idx, (entry, &line)) in
+                        entries.iter().zip(entry_lines.iter()).enumerate()
+                    {
+                        if line == 0 {
+                            continue;
+                        }
+                        let binding_origin = match *entry {
+                            FirDestructureEntry::Binding { origin, .. }
+                            | FirDestructureEntry::Ignored { origin, .. } => origin,
+                        };
+                        if let Some(span) = written_span(binding_origin) {
+                            copied
+                                .destructure_entries
+                                .push((stmt_id, entry_idx, span.lo));
+                        }
+                    }
+                }
+            }
+        }
+        self.debug_lines.copied_default = Some(Box::new(copied));
+        self.for_each_nested_debug_body(|body| {
+            body.record_copied_debug_offsets(file, source, target, origins);
+        });
+    }
+
+    pub(crate) fn place_copied_debug_lines(
+        &mut self,
+        line_at: &mut impl FnMut(SourceFileId, SourceFileId, u32) -> u32,
+    ) {
+        let Some(copied) = self.debug_lines.copied_default.take() else {
+            return;
+        };
+        let CopiedDefaultDebugOffsets {
+            source,
+            target,
+            expressions,
+            statements,
+            destructure_entries,
+        } = *copied;
+        let mut place = |line: &mut u32, offset| {
+            if let Some(offset) = offset {
+                *line = line_at(source, target, offset);
+            }
+        };
+        for (id, [start, source, end]) in expressions {
+            let lines = &mut self.debug_lines.expressions[id];
+            place(&mut lines.start, start);
+            place(&mut lines.source, source);
+            place(&mut lines.end, end);
+        }
+        for (id, [source, target]) in statements {
+            let lines = &mut self.debug_lines.statements[id];
+            place(&mut lines.source, source);
+            place(&mut lines.target, target);
+        }
+        for (stmt_id, entry_idx, offset) in destructure_entries {
+            if let Some(line) = self
+                .debug_lines
+                .destructure_entries
+                .get_mut(&stmt_id)
+                .and_then(|entries| entries.get_mut(entry_idx))
+            {
+                place(line, Some(offset));
+            }
+        }
+        self.for_each_nested_debug_body(|body| body.place_copied_debug_lines(line_at));
+    }
+
+    fn for_each_nested_debug_body(&mut self, mut visit: impl FnMut(&mut FirBody)) {
+        for expression in &mut self.expressions {
+            if let FirExprKind::Lambda { body, .. } = &mut expression.kind {
+                visit(body);
+            }
+        }
+        for statement in &mut self.statements {
+            if let FirStatementKind::LocalFunction { body, .. } = &mut statement.kind {
+                visit(body);
+            }
+        }
+        for body in &mut self.inline_nested_declaration_bodies {
+            visit(body);
+        }
     }
 
     pub(crate) fn attach_debug_lines(
@@ -158,19 +355,102 @@ impl FirBody {
                     }
                     Some(Origin::Synthetic {
                         kind:
-                            SyntheticOriginKind::ContextArgument | SyntheticOriginKind::ScriptReceiver,
+                            SyntheticOriginKind::ContextArgument
+                            | SyntheticOriginKind::ScriptReceiver
+                            | SyntheticOriginKind::DelegateNullThisRef,
                         ..
                     }) => return Err(()),
                     Some(Origin::Synthetic { cause, .. }) => current = cause,
                 }
             }
         };
+        self.debug_lines.destructure_entries.clear();
+        let mut destructure_spans: crate::fx_hash::HashMap<Span, (u32, u32)> =
+            crate::fx_hash::HashMap::default();
+        for (stmt_idx, statement) in self.statements.iter().enumerate() {
+            let FirStatementKind::Destructure { entries, .. } = &statement.kind else {
+                continue;
+            };
+            let Some(stmt_span) = source_span(statement.origin).ok().flatten() else {
+                continue;
+            };
+            let Some(raw) = file.statement_at_span(stmt_span) else {
+                continue;
+            };
+            let crate::ast::Stmt::Destructure {
+                entries: ast_entries,
+                ..
+            } = file.stmt(crate::ast::StmtId(raw))
+            else {
+                continue;
+            };
+            if ast_entries.len() != entries.len() {
+                continue;
+            }
+            let mut entry_lines = Vec::with_capacity(entries.len());
+            for (fir_entry, ast_entry) in entries.iter().zip(ast_entries) {
+                let binding_origin = match *fir_entry {
+                    FirDestructureEntry::Binding { origin, .. }
+                    | FirDestructureEntry::Ignored { origin, .. } => origin,
+                };
+                let binding_span = source_span(binding_origin).ok().flatten();
+                if ast_entry.entry_line != 0 {
+                    destructure_spans.insert(
+                        ast_entry.entry_span,
+                        (ast_entry.entry_line, ast_entry.entry_line),
+                    );
+                }
+                if binding_span == Some(ast_entry.entry_span) && ast_entry.entry_line != 0 {
+                    entry_lines.push(ast_entry.entry_line);
+                    if ast_entry.property_line != 0 {
+                        destructure_spans.insert(
+                            ast_entry.property_span,
+                            (ast_entry.entry_line, ast_entry.property_line),
+                        );
+                    }
+                } else {
+                    entry_lines.push(0);
+                }
+            }
+            if entry_lines.iter().any(|&line| line != 0) {
+                self.debug_lines.destructure_entries.insert(
+                    FirStatementId::from_raw(stmt_idx as u32),
+                    entry_lines.into_boxed_slice(),
+                );
+            }
+        }
         self.debug_lines.expressions = self
             .expressions
             .iter()
             .map(|expression| match source_span(expression.origin) {
                 Ok(span) => span
-                    .and_then(|span| expression_lines(file, span))
+                    .and_then(|span| {
+                        expression_lines(file, span)
+                            .or_else(|| {
+                                file.template_piece_line_at_span(span).map(|line| {
+                                    FirExpressionDebugLines {
+                                        start: line,
+                                        source: line,
+                                        end: line,
+                                        start_offset: span.lo,
+                                        selector_offset: None,
+                                        positionless: false,
+                                    }
+                                })
+                            })
+                            .or_else(|| {
+                                destructure_spans.get(&span).map(|&(start, source)| {
+                                    FirExpressionDebugLines {
+                                        start,
+                                        source,
+                                        end: source,
+                                        start_offset: span.lo,
+                                        selector_offset: None,
+                                        positionless: false,
+                                    }
+                                })
+                            })
+                    })
                     .unwrap_or_default(),
                 Err(()) => FirExpressionDebugLines {
                     positionless: true,

@@ -1,6 +1,6 @@
 //! Physical JVM emission of one common-IR value node.
 
-use krusty::ir::{Callee, IrExpr, IrTypeOp};
+use krusty::ir::{Callee, IrExpr, IrTypeOp, NullCheck, NullCheckSite};
 use krusty::jvm::classfile::CodeBuilder;
 use krusty::jvm::names::{method_descriptor, type_descriptor};
 use krusty::types::Ty;
@@ -14,12 +14,31 @@ use super::{
     method_defaults, native_unsigned_impl_target, parse_descriptor_params,
     physical_call_result_words, prim_newarray_atype, push_zero, singleton_instance_load,
     slot_words, try_emission, ty_from_descriptor_ret, vararg, JvmDefaultMode, LambdaClassPlan,
-    LambdaMode, PropertyOperation, LMF_METAFACTORY_DESC,
+    LambdaMode, PropertyOperation, TempRole, LMF_METAFACTORY_DESC,
 };
 
 mod virtual_call;
 
+pub(super) fn is_unit_or_void_result(ty: Ty) -> bool {
+    matches!(ty, Ty::Unit | Ty::Nothing)
+        || ty
+            .non_null()
+            .obj_internal()
+            .is_some_and(|name| name.matches("java/lang/Void"))
+}
+
 impl super::Emitter<'_> {
+    /// Whether `class`, declared by another file of the module or by a dependency, is realized as a
+    /// JVM interface.
+    fn classifier_is_interface(&self, class: krusty::types::TypeName) -> bool {
+        self.classifiers.classifier(class).is_some_and(|fact| {
+            matches!(
+                fact.kind,
+                krusty::libraries::TypeKind::Interface | krusty::libraries::TypeKind::Annotation
+            )
+        })
+    }
+
     pub(super) fn emit_physical_value_node(
         &mut self,
         e: u32,
@@ -72,15 +91,20 @@ impl super::Emitter<'_> {
             IrExpr::BottomValue { producer, .. } => {
                 let baseline = code.stack_height();
                 self.emit_value(*producer, code);
-                bottom_values::finish(self.cw, code, baseline, true);
+                if self.completes_bottom_value(e) {
+                    bottom_values::finish(self.cw, code, baseline, true);
+                }
             }
             // `break`/`continue` are `Nothing`-typed: in value position (e.g. `x ?: break`) they diverge
             // — emit the jump and push nothing; the consuming branch is dead past this point.
-            IrExpr::Break { label } => {
-                self.emit_loop_transfer(e, label, true, code);
+            IrExpr::Break {
+                label,
+                inline_return,
+            } => {
+                self.emit_loop_transfer(e, label, true, *inline_return, code);
             }
             IrExpr::Continue { label } => {
-                self.emit_loop_transfer(e, label, false, code);
+                self.emit_loop_transfer(e, label, false, false, code);
             }
             IrExpr::Const(constant) => constant_emission::emit(constant, code, self.cw),
             IrExpr::ForwardedSuperArgument { .. } => {
@@ -135,6 +159,7 @@ impl super::Emitter<'_> {
                 ty,
                 interface,
                 operation,
+                declaration,
             } => {
                 let (receiver, name, ty, interface, operation) = (
                     *receiver,
@@ -151,6 +176,7 @@ impl super::Emitter<'_> {
                         name: &name,
                         ty: &ty,
                         interface,
+                        declaration: *declaration,
                     },
                     code,
                 );
@@ -180,6 +206,7 @@ impl super::Emitter<'_> {
                         name: &name,
                         ty: &ty,
                         interface,
+                        declaration: None,
                     },
                     value,
                     code,
@@ -197,7 +224,7 @@ impl super::Emitter<'_> {
                 receiver,
                 class,
                 index,
-            } => self.emit_get_field(*receiver, *class, *index, code),
+            } => self.emit_get_field(e, *receiver, *class, *index, code),
             IrExpr::LateinitInitialized {
                 receiver,
                 class,
@@ -223,7 +250,7 @@ impl super::Emitter<'_> {
                 ctor_params,
                 declared_params: _,
                 ctor_desc,
-                external_target: _,
+                external_target,
                 defaults: default_parameters,
                 default_prefix_count,
             } => {
@@ -245,7 +272,9 @@ impl super::Emitter<'_> {
                     |parameter: usize| synthesized.get(parameter).copied().unwrap_or(false);
                 // A local class takes its captures, which lead its arguments, in its physical order.
                 let args = capture_order::physical_for(self.ir, *internal, args.clone());
-                if self.emit_nullable_sam_wrapper_new(e, *internal, &args, code) {
+                if self.emit_nullable_sam_wrapper_new(e, *internal, &args, code)
+                    || self.emit_literal_sam_wrapper_new(e, *internal, &args, code)
+                {
                     return;
                 }
                 // Each argument is materialized at the constructor parameter it fills.
@@ -257,6 +286,16 @@ impl super::Emitter<'_> {
                 //    as `Ty`s — arg words come from each argument's own value type; OR
                 //  - the known parameter types: the node's `ctor_params`, else the named in-IR class's
                 //    primary-ctor field types.
+                let mask_shift = if default_parameters.is_empty() {
+                    0
+                } else {
+                    super::constructor_defaults::construction_default_mask_shift(
+                        self.ir,
+                        e,
+                        *internal,
+                        *external_target,
+                    )
+                };
                 let (desc, use_accessor, base_parameter_count, source_parameter_count) =
                     if let Some(d) = ctor_desc {
                         debug_assert!(default_parameters.is_empty());
@@ -304,7 +343,7 @@ impl super::Emitter<'_> {
                         if !default_parameters.is_empty() {
                             field_tys.extend(std::iter::repeat_n(
                                 Ty::Int,
-                                default_mask_count(source_parameter_count),
+                                default_mask_count(mask_shift + source_parameter_count),
                             ));
                             field_tys.push(Ty::obj("kotlin/jvm/internal/DefaultConstructorMarker"));
                         }
@@ -343,12 +382,18 @@ impl super::Emitter<'_> {
                     self.bail_descriptor_arity(&mismatch, self.value_ty(e), code);
                     return;
                 }
+                let in_place = crate::line_numbers::is_in_place_expansion(self.ir, e);
                 if args.iter().any(|&a| self.spills_operand_prefix(a)) {
                     // An argument that enters a handler, suspends, or leaves for a loop target can't
                     // run with `[new, dup]` on the stack. Evaluate all args into temps first (clean
                     // stack), then build. An ordinary branch keeps them, as kotlinc does. Each
                     // supplied argument is evaluated against the parameter slot it fills.
-                    let temps = match self.spill_operands_at_slots(&args, &supplied_slots, code) {
+                    let temps = match self.spill_operands_at_slots(
+                        &args,
+                        &supplied_slots,
+                        in_place,
+                        code,
+                    ) {
                         Ok(temps) => temps,
                         Err(mismatch) => {
                             self.bail_descriptor_arity(&mismatch, self.value_ty(e), code);
@@ -413,6 +458,7 @@ impl super::Emitter<'_> {
                     emit_constructor_default_arguments(
                         default_parameters,
                         source_parameter_count,
+                        mask_shift,
                         code,
                         self.cw,
                     );
@@ -455,13 +501,12 @@ impl super::Emitter<'_> {
                                         self.ir.fir_origins.get(&e),
                                     )
                                 });
-                            let source = match self.emit_erased_scalar_box(argument, physical, code)
-                            {
-                                Some(erased) => erased,
-                                None => {
-                                    self.emit_value(argument, code);
-                                    self.value_ty(argument)
-                                }
+                            let source = if in_place {
+                                self.with_inline_operand_lines(argument, |emitter| {
+                                    emitter.emit_slot_operand(argument, physical, code)
+                                })
+                            } else {
+                                self.emit_slot_operand(argument, physical, code)
                             };
                             self.adapt_physical_constructor_operand_for(
                                 e, parameter, argument, source, physical, code,
@@ -479,6 +524,7 @@ impl super::Emitter<'_> {
                     emit_constructor_default_arguments(
                         default_parameters,
                         source_parameter_count,
+                        mask_shift,
                         code,
                         self.cw,
                     );
@@ -497,6 +543,7 @@ impl super::Emitter<'_> {
                 index,
                 receiver,
                 args,
+                ..
             } => {
                 let c = &self.ir.classes[*class as usize];
                 let fid = c.methods[*index as usize];
@@ -525,8 +572,31 @@ impl super::Emitter<'_> {
                     // boxed the same way.
                     let args = args.clone();
                     // The stub takes its receiver as an ordinary parameter of the owner's type.
-                    self.emit_operand_at_slot(*receiver, Ty::obj_name(c.fq_name), code);
-                    let mut stub_params = vec![Ty::obj_name(c.fq_name)];
+                    // `emit_operand_at_slot` only coerces smart-cast wrappers; coerce subtype
+                    // receivers directly here, matching `kotlinc` (skipping the trailing
+                    // `checkcast` only when a value-class `box-impl` directly boxes into a
+                    // non-generic supertype).
+                    let receiver_slot = Ty::obj_name(c.fq_name);
+                    let receiver_ty = self.emit_operand_at_slot(*receiver, receiver_slot, code);
+                    let owner_is_generic = self
+                        .ir
+                        .class_signature_name(c.fq_name)
+                        .is_some_and(|signature| !signature.type_params.is_empty());
+                    if owner_is_generic
+                        || !method_defaults::is_value_class_box_result(self.ir, *receiver)
+                    {
+                        if self.is_carried_value(receiver_ty) {
+                            if !krusty::jvm::names::same_type_descriptor(receiver_ty, receiver_slot)
+                                && owner != "java/lang/Object"
+                            {
+                                let class = self.cw.class_ref(&owner);
+                                code.checkcast(class);
+                            }
+                        } else {
+                            self.coerce_reference_on_stack(receiver_ty, receiver_slot, code);
+                        }
+                    }
+                    let mut stub_params = vec![receiver_slot];
                     stub_params
                         .extend(self.emit_default_call_arguments(e, fid, &args, &param_tys, code));
                     let aw: i32 = stub_params.iter().map(|t| slot_words(*t) as i32).sum();
@@ -689,6 +759,7 @@ impl super::Emitter<'_> {
                         } else {
                             self.cw.methodref(&owner, &name, &desc)
                         };
+                        self.record_callee_inner_descriptor_for(e, m, &desc, 0);
                         self.mark_call_start(e, code);
                         code.invokespecial(m, aw, physical_call_result_words(ret));
                     }
@@ -696,18 +767,24 @@ impl super::Emitter<'_> {
                     let Some((owner, is_iface)) = virtual_owner else {
                         unreachable!("an ordinary virtual call selected its owner before operands");
                     };
-                    let (name, desc, result_narrow) = self
+                    let (name, desc, invoke_ret, result_narrow) = self
                         .ir
                         .jvm_overridden_call_realizations
                         .get(&e)
                         .map_or_else(
-                            || (name, desc.clone(), None),
+                            || (name, desc.clone(), ret, None),
                             |realization| {
-                                let narrow = (realization.descriptor != desc && ret.is_reference())
-                                    .then(|| krusty::jvm::names::instanceof_internal_name(ret));
+                                let invoke_ret = ty_from_descriptor_ret(&realization.descriptor);
+                                let narrow = (invoke_ret != ret
+                                    && ret.is_reference()
+                                    && invoke_ret.is_reference()
+                                    && !is_unit_or_void_result(ret)
+                                    && !self.erased_results.contains(&e))
+                                .then(|| krusty::jvm::names::instanceof_internal_name(ret));
                                 (
                                     realization.physical_name.clone(),
                                     realization.descriptor.clone(),
+                                    invoke_ret,
                                     narrow,
                                 )
                             },
@@ -715,14 +792,18 @@ impl super::Emitter<'_> {
                     if is_iface {
                         // Dispatch through an interface — `invokeinterface I.m`.
                         let m = self.cw.interface_methodref(&owner, &name, &desc);
+                        self.record_callee_inner_descriptor_for(e, m, &desc, 0);
                         self.mark_call_start(e, code);
-                        code.invokeinterface(m, aw, physical_call_result_words(ret));
+                        code.invokeinterface(m, aw, physical_call_result_words(invoke_ret));
                     } else {
                         let m = self.cw.methodref(&owner, &name, &desc);
+                        self.record_callee_inner_descriptor_for(e, m, &desc, 0);
                         self.mark_call_start(e, code);
-                        code.invokevirtual(m, aw, physical_call_result_words(ret));
+                        code.invokevirtual(m, aw, physical_call_result_words(invoke_ret));
                     }
-                    if let Some(internal) = result_narrow {
+                    if ret == Ty::Unit && invoke_ret != Ty::Unit {
+                        super::discard(invoke_ret, code);
+                    } else if let Some(internal) = result_narrow {
                         let class = self.cw.class_ref(&internal);
                         code.checkcast(class);
                     }
@@ -741,7 +822,7 @@ impl super::Emitter<'_> {
                 Callee::ValueClassAdapter { .. } => {
                     unreachable!("a value-class adapter must be realized before JVM emission")
                 }
-                Callee::Local(fid) => {
+                Callee::Local { function: fid, .. } => {
                     self.emit_static_function_call(e, *fid, None, args, code);
                 }
                 Callee::ClassStatic { owner, function } => {
@@ -827,8 +908,9 @@ impl super::Emitter<'_> {
                         }
                     }
                     krusty::ir::IrIntrinsic::ArrayGet { .. } => {
-                        let result = self.value_ty(e);
-                        self.emit_array_get(dispatch_receiver.unwrap(), args[0], result, code)
+                        let array = dispatch_receiver.unwrap();
+                        let result = self.array_get_result(e, array);
+                        self.emit_array_get(array, args[0], result, code)
                     }
                     krusty::ir::IrIntrinsic::ArraySet => {
                         self.emit_array_set(dispatch_receiver.unwrap(), args[0], args[1], code)
@@ -838,7 +920,7 @@ impl super::Emitter<'_> {
                     | krusty::ir::IrIntrinsic::StringLength
                     | krusty::ir::IrIntrinsic::EnumOrdinal
                     | krusty::ir::IrIntrinsic::EnumName
-                    | krusty::ir::IrIntrinsic::NullableAnyToString) => {
+                    | krusty::ir::IrIntrinsic::NullableAnyToString { .. }) => {
                         self.emit_builtin_member(e, op, dispatch_receiver.unwrap(), args, code)
                     }
                     krusty::ir::IrIntrinsic::EnumValues { classifier } => {
@@ -963,12 +1045,14 @@ impl super::Emitter<'_> {
                     // A top-level function from another file → `invokestatic <facade>.<name>(desc)`.
                     let param_tys = jvm_tys(params);
                     let ret = jvm_declared_ty(ret);
+                    // A `companion { … }` block member of an interface another file declares is a
+                    // static of that interface.
                     let owner_is_interface =
                         super::super::module_calls::static_owner_is_jvm_interface(
                             self.ir,
                             *facade,
                             *module_target,
-                        );
+                        ) || self.classifier_is_interface(*facade);
                     let (facade, name) = (facade.render(), name.clone());
                     // A private function is reachable from this file only because a non-private
                     // inline function called it. The caller's class file uses the public accessor
@@ -1018,6 +1102,7 @@ impl super::Emitter<'_> {
                 Callee::Module { .. }
                 | Callee::ModuleDefaultEntry { .. }
                 | Callee::ModuleConstructorDefaultEntry { .. }
+                | Callee::DependencySupportEntry { .. }
                 | Callee::ModuleWithDefaults { .. }
                 | Callee::LocalWithDefaults { .. }
                 | Callee::ClassStaticWithDefaults { .. }
@@ -1055,6 +1140,8 @@ impl super::Emitter<'_> {
                     // resolving the bridge's header, as kotlinc's `IrInlineCodegen` does.
                     if inline.can_inline() {
                         let call_frame = self.frame.mark();
+                        let run = self.run;
+                        let enclosing_site = run.inline_failure.enter(e);
                         let spliced = self.try_splice_static_inline(
                             bytecode_inline_call::StaticSpliceRequest {
                                 call_expression: e,
@@ -1068,6 +1155,7 @@ impl super::Emitter<'_> {
                             },
                             code,
                         );
+                        run.inline_failure.leave(enclosing_site);
                         // The call's temporaries go with its frame, as kotlinc's `leaveTemps` does.
                         self.frame.drop_to(call_frame);
                         // A lowering that owned the call, even one that failed, is final: only a
@@ -1087,7 +1175,7 @@ impl super::Emitter<'_> {
                                 "emit",
                                 "inline splice failed for {owner}.{name}{descriptor}"
                             );
-                            self.run.set_inline_bail("inline splice failed");
+                            self.run.inline_failure.record_at(e, "inline splice failed");
                         }
                     }
                     // A public inline member whose body is not inlined is the member call its
@@ -1135,6 +1223,12 @@ impl super::Emitter<'_> {
                     } else {
                         self.cw.methodref(&owner, &name, &descriptor)
                     };
+                    self.record_callee_inner_descriptor_for(
+                        e,
+                        m,
+                        &descriptor,
+                        leading_non_argument_operands,
+                    );
                     self.mark_call_start(e, code);
                     code.invokestatic(m, aw, slot_words(ret) as i32);
                     self.guard_private_lateinit_read(e, &descriptor, code);
@@ -1199,6 +1293,7 @@ impl super::Emitter<'_> {
                         } else {
                             self.cw.methodref(&owner, &name, &descriptor)
                         };
+                        self.record_callee_inner_descriptor_for(e, m, &descriptor, 0);
                         self.mark_call_start(e, code);
                         code.invokespecial(m, aw, slot_words(ret) as i32);
                     }
@@ -1225,11 +1320,19 @@ impl super::Emitter<'_> {
                 }
             }
             IrExpr::StringConcat(parts, ..) => self.emit_string_concat(e, parts, code),
-            IrExpr::EnumEntry { classifier, name } => {
-                let fq_name = classifier.render();
-                let desc = format!("L{fq_name};");
-                let f = self.cw.fieldref(&fq_name, name, &desc);
-                code.getstatic(f, 1);
+            IrExpr::EnumEntry {
+                classifier,
+                name,
+                self_receiver,
+            } => {
+                if let Some(receiver) = *self_receiver {
+                    self.emit_value(receiver, code);
+                } else {
+                    let fq_name = classifier.render();
+                    let desc = format!("L{fq_name};");
+                    let f = self.cw.fieldref(&fq_name, name, &desc);
+                    code.getstatic(f, 1);
+                }
             }
             IrExpr::StaticInstance { owner, ty, field } => {
                 let ty_name = self.ir.classes[*ty as usize].fq_name;
@@ -1297,14 +1400,16 @@ impl super::Emitter<'_> {
                 erased,
                 kclass,
             } => {
-                self.emit_reified_class_token(name, *erased, code);
                 if *kclass {
+                    self.emit_reified_class_token(name, *erased, code);
                     let reflection = self.cw.methodref(
                         "kotlin/jvm/internal/Reflection",
                         "getOrCreateKotlinClass",
                         "(Ljava/lang/Class;)Lkotlin/reflect/KClass;",
                     );
                     code.invokestatic(reflection, 1, 1);
+                } else {
+                    self.emit_reified_java_class(name, *erased, code);
                 }
             }
             IrExpr::ReifiedTypeOp {
@@ -1525,7 +1630,7 @@ impl super::Emitter<'_> {
                         &impl_name,
                         &impl_owner,
                         &self.facade,
-                        self.lambda_modes,
+                        super::LambdaClassLookup::Finalized(self.class_lambda_methods),
                     );
                     self.run.lambda_classes.borrow_mut().push(LambdaClassPlan {
                         internal: internal.clone(),
@@ -1586,14 +1691,40 @@ impl super::Emitter<'_> {
                         };
                         let impl_mh = emitter.cw.method_handle_ref(6, impl_ref);
                         let inst_mt = emitter.cw.method_type(&inst_desc);
-                        let meta = emitter.cw.method_handle_static(
-                            "java/lang/invoke/LambdaMetafactory",
-                            "metafactory",
-                            LMF_METAFACTORY_DESC,
-                        );
-                        let bootstrap = emitter
-                            .cw
-                            .add_bootstrap(meta, vec![sam_mt, impl_mh, inst_mt]);
+                        let bridges = sam
+                            .as_ref()
+                            .map(|target| lambda_class::sam_bridge_descriptors(target, &sam_desc))
+                            .unwrap_or_default();
+                        let bootstrap = if bridges.is_empty() {
+                            let meta = emitter.cw.method_handle_static(
+                                "java/lang/invoke/LambdaMetafactory",
+                                "metafactory",
+                                LMF_METAFACTORY_DESC,
+                            );
+                            emitter
+                                .cw
+                                .add_bootstrap(meta, vec![sam_mt, impl_mh, inst_mt])
+                        } else {
+                            let meta = emitter.cw.method_handle_static(
+                                "java/lang/invoke/LambdaMetafactory",
+                                "altMetafactory",
+                                lambda_class::LMF_ALT_METAFACTORY_DESC,
+                            );
+                            // `FLAG_BRIDGES`, the bridge count, then each bridge's method type.
+                            let mut arguments = vec![
+                                sam_mt,
+                                impl_mh,
+                                inst_mt,
+                                emitter.cw.const_int(lambda_class::LMF_FLAG_BRIDGES),
+                                emitter.cw.const_int(bridges.len() as i32),
+                            ];
+                            arguments.extend(
+                                bridges
+                                    .iter()
+                                    .map(|descriptor| emitter.cw.method_type(descriptor)),
+                            );
+                            emitter.cw.add_bootstrap(meta, arguments)
+                        };
                         emitter
                             .cw
                             .invoke_dynamic(bootstrap, &sam_method, &indy_desc)
@@ -1601,8 +1732,24 @@ impl super::Emitter<'_> {
                 );
             }
             IrExpr::UnitInstance => {
+                if self.has_retained_mapped_inline_unit_line(e) {
+                    self.mark_expression_start(e, code);
+                    code.nop();
+                }
                 let f = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
                 code.getstatic(f, 1);
+            }
+            // kotlinc completes a body that produces no result with `Unit.INSTANCE` when the
+            // method returns `Object` and with `null` for any other reference return.
+            IrExpr::NoResult => {
+                let physical = super::ir_ty_to_jvm(&self.ret);
+                if krusty::jvm::names::type_descriptor(physical.non_null()) == "Ljava/lang/Object;"
+                {
+                    let f = self.cw.fieldref("kotlin/Unit", "INSTANCE", "Lkotlin/Unit;");
+                    code.getstatic(f, 1);
+                } else {
+                    code.aconst_null();
+                }
             }
             IrExpr::CurrentContinuation if self.emit_fake_continuation(e, code) => {}
             IrExpr::CurrentContinuation => {
@@ -1639,45 +1786,46 @@ impl super::Emitter<'_> {
                         None
                     }
                     _ => {
+                        // kotlinc declares the checked value's temporary before evaluating it, so
+                        // the locals the operand allocates sit above that slot. A checked
+                        // extension receiver declares none.
+                        let reserved = matches!(
+                            check,
+                            NullCheck::Named {
+                                site: NullCheckSite::Value,
+                                ..
+                            }
+                        )
+                        .then(|| {
+                            self.frame
+                                .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
+                        });
                         self.emit_value(*operand, code);
+                        if let Some(reserved) = reserved {
+                            self.frame.leave_temp(reserved);
+                        }
                         None
                     }
                 };
-                // Flow typing can prove a stable nullable scalar non-null before a later, redundant
-                // `!!`. Its checked FIR assertion remains visible, but the selected smart-cast
-                // conversion means the operand is already a physical JVM scalar by this point. A
-                // scalar cannot be null, and passing its stack word to Intrinsics.checkNotNull(Object)
-                // is invalid bytecode. The ordinary nullable-scalar shape is different: the assert
-                // sees the boxed wrapper and an enclosing coercion unboxes only after this check.
+                // An inherently primitive operand (`p: Int`, `(p as Int)!!`) is already a physical
+                // JVM scalar here and cannot be null; passing its stack word to
+                // `Intrinsics.checkNotNull(Object)` would be invalid bytecode. (Nullable operands
+                // narrowed by smart casts are asserted before their smart-cast conversion.)
                 if self.value_ty(*operand).is_jvm_scalar() {
                     return;
                 }
-                self.emit_null_assertion_check(e, check, code);
+                self.emit_null_assertion_check(e, *operand, check, code);
                 if let Some(elem) = shared_cell {
-                    self.narrow_shared_cell_element(elem, code);
+                    if !self.erased_results.contains(&e) {
+                        self.narrow_shared_cell_element(elem, code);
+                    }
                 }
                 if let Some(slot) = erased {
                     self.coerce_reference_on_stack(slot, self.value_ty(*operand), code);
                 }
             }
             IrExpr::LateinitCheck { operand, name } => {
-                // A `lateinit var` local read: throw `UninitializedPropertyAccessException` while the slot
-                // is still null. Same guard as the member-field lateinit read (`dup; ifnonnull L; ldc
-                // name; invokestatic throwUninitializedPropertyAccessException; L:`).
-                self.emit_value(*operand, code);
-                code.dup();
-                let lbl = code.new_label();
-                code.ifnonnull(lbl);
-                code.push_string(name, self.cw);
-                let m = self.cw.methodref(
-                    "kotlin/jvm/internal/Intrinsics",
-                    "throwUninitializedPropertyAccessException",
-                    "(Ljava/lang/String;)V",
-                );
-                code.invokestatic(m, 1, 0);
-                // `value_ty` already yields the JVM type of the operand (a reference here); the surviving
-                // (non-null) value is on the stack at the branch target.
-                self.bind(lbl, code);
+                self.emit_lateinit_local_read(*operand, name, false, code);
             }
             IrExpr::Throw { operand } => {
                 self.emit_value(*operand, code);
@@ -1741,8 +1889,9 @@ impl super::Emitter<'_> {
                 args,
                 params,
                 ret,
+                owner,
             } => {
-                self.emit_function_invocation(e, *func, args, params, code);
+                self.emit_function_invocation(e, *func, args, params, *owner, code);
                 self.finish_function_invocation_result(e, *ret, code);
             }
             _ => {}

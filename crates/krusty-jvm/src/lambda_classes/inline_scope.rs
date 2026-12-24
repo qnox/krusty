@@ -55,8 +55,9 @@ impl InlineScopes {
             let scope = ir
                 .callable_reference_enclosures
                 .get(&node)
-                .or_else(|| ir.lambda_enclosures.get(impl_fn));
-            if let Some(&scope) = scope {
+                .copied()
+                .or_else(|| ir.lambda_written_in(*impl_fn));
+            if let Some(scope) = scope {
                 lambda_scopes
                     .entry(*impl_fn)
                     .or_default()
@@ -90,39 +91,93 @@ impl InlineScopes {
                 let mut visited = HashSet::default();
                 visited.insert(lambda);
                 let owner = self.inline_owner(ir, scope, &mut visited)?;
-                // An enclosure names the declaring function even for a lambda nested in another
-                // one; only a node of the function's own body is written directly in it.
-                let declares = |function: FunId| {
-                    ir.functions[function as usize].body.is_some_and(|body| {
-                        krusty::ir::value_namespace_expressions(ir, body).contains(&node)
-                    })
-                };
-                let direct = declares(owner);
-                let parent_lambda = if direct {
-                    None
-                } else {
-                    self.lambda_scopes
-                        .keys()
-                        .copied()
-                        .filter(|&other| other != lambda)
-                        .find(|&other| declares(other))
-                };
-                Some(InlineScope {
-                    owner,
-                    node,
-                    direct,
-                    parent_lambda,
-                    foreign: ir.foreign_inline_templates.contains(&owner),
-                })
+                Some(self.scope_at(ir, lambda, owner, node))
             })
     }
 
-    /// The inline declaration that owns the source implementation copied into `lambda`.
+    /// The inline declaration that owns the source implementation copied into `lambda`. A copy
+    /// an expansion wrote into that declaration's own body is written there directly, as kotlinc
+    /// writes the lambda an inlined call regenerates into its caller.
     pub(super) fn specialization_scope(&self, ir: &IrFile, lambda: FunId) -> Option<InlineScope> {
         let source = super::specialization_source(ir, lambda);
-        (source != lambda)
-            .then(|| self.inline_scope(ir, source))
-            .flatten()
+        if source == lambda {
+            return None;
+        }
+        let scope = self.inline_scope(ir, source)?;
+        if scope.direct {
+            return Some(scope);
+        }
+        let copy = ir.functions[scope.owner as usize]
+            .body
+            .into_iter()
+            .flat_map(|body| krusty::ir::value_namespace_expressions(ir, body))
+            .find(|&node| matches!(ir.expr(node), IrExpr::Lambda { impl_fn, .. } if *impl_fn == lambda));
+        Some(copy.map_or(scope, |node| self.scope_at(ir, lambda, scope.owner, node)))
+    }
+
+    /// The scope of `lambda` written at `node` in the inline function `owner`.
+    fn scope_at(&self, ir: &IrFile, lambda: FunId, owner: FunId, node: ExprId) -> InlineScope {
+        // An enclosure names the declaring function even for a lambda nested in another one; only
+        // a node of the function's own body is written directly in it.
+        let holds = |function: FunId, node: ExprId| {
+            ir.functions[function as usize].body.is_some_and(|body| {
+                krusty::ir::value_namespace_expressions(ir, body).contains(&node)
+            })
+        };
+        let in_body = holds(owner, node);
+        let parent_lambda = if in_body {
+            None
+        } else {
+            self.lambda_scopes
+                .keys()
+                .copied()
+                .filter(|&other| other != lambda)
+                .find(|&other| holds(other, node))
+        };
+        // A literal that an inline call splices is no class of its own: what it declares is
+        // declared in the scope the literal is written in, so a lambda nested in one is written
+        // directly in the inline function that holds the literal.
+        let direct = in_body
+            || parent_lambda.is_some_and(|parent| {
+                self.spliced_into(ir, parent, owner, &holds, &mut HashSet::default())
+            });
+        InlineScope {
+            owner,
+            node,
+            direct,
+            parent_lambda,
+            foreign: ir.foreign_inline_templates.contains(&owner),
+        }
+    }
+
+    /// Whether `lambda` is a literal an inline call splices, written directly in `owner`'s body or
+    /// in another such literal.
+    fn spliced_into(
+        &self,
+        ir: &IrFile,
+        lambda: FunId,
+        owner: FunId,
+        holds: &dyn Fn(FunId, ExprId) -> bool,
+        visited: &mut HashSet<FunId>,
+    ) -> bool {
+        if !visited.insert(lambda) {
+            return false;
+        }
+        self.lambda_scopes.get(&lambda).is_some_and(|nodes| {
+            nodes.iter().any(|&(node, _)| {
+                super::inline_call_argument(ir, node)
+                    && (holds(owner, node)
+                        || self
+                            .lambda_scopes
+                            .keys()
+                            .copied()
+                            .filter(|&other| other != lambda)
+                            .find(|&other| holds(other, node))
+                            .is_some_and(|other| {
+                                self.spliced_into(ir, other, owner, holds, visited)
+                            }))
+            })
+        })
     }
 
     /// The inline function that `scope` is, or is nested in.
@@ -133,7 +188,10 @@ impl InlineScopes {
         visited: &mut HashSet<FunId>,
     ) -> Option<FunId> {
         match scope {
-            IrEnclosure::Function(function) | IrEnclosure::Lambda(function) => {
+            IrEnclosure::Function(function)
+            | IrEnclosure::DefaultFunction(function)
+            | IrEnclosure::VersionWrapper { function, .. }
+            | IrEnclosure::Lambda(function) => {
                 if ir.inline_fns.contains(&function) {
                     return Some(function);
                 }
@@ -149,6 +207,7 @@ impl InlineScopes {
                 self.inline_owner(ir, class_scope(ir, class)?, visited)
             }
             IrEnclosure::Constructor { class, .. }
+            | IrEnclosure::DefaultConstructor { class, .. }
             | IrEnclosure::ClassInitializer(class)
             | IrEnclosure::Classifier(class) => {
                 self.inline_owner(ir, class_scope(ir, class)?, visited)

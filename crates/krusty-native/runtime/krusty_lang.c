@@ -340,6 +340,28 @@ kt_int kt_count_leading_zero_bits_long(kt_long value) {
     return kt_count_leading_zero_bits_int((kt_int)(uint32_t)(bits >> 32));
 }
 
+/* `countTrailingZeroBits`: the zero bits below the lowest set one. The standard library answers
+ * the width for zero itself and asks the runtime only for a nonzero value. */
+kt_int Kotlin_Int_countTrailingZeroBits(kt_int value) {
+    uint32_t bits = (uint32_t)value;
+    if (bits == 0) return 32;
+    kt_int count = 0;
+    if ((bits & 0x0000FFFFu) == 0) { count += 16; bits >>= 16; }
+    if ((bits & 0x000000FFu) == 0) { count += 8; bits >>= 8; }
+    if ((bits & 0x0000000Fu) == 0) { count += 4; bits >>= 4; }
+    if ((bits & 0x00000003u) == 0) { count += 2; bits >>= 2; }
+    if ((bits & 0x00000001u) == 0) { count += 1; }
+    return count;
+}
+
+kt_int Kotlin_Long_countTrailingZeroBits(kt_long value) {
+    uint64_t bits = (uint64_t)value;
+    if ((uint32_t)bits == 0) {
+        return 32 + Kotlin_Int_countTrailingZeroBits((kt_int)(uint32_t)(bits >> 32));
+    }
+    return Kotlin_Int_countTrailingZeroBits((kt_int)(uint32_t)bits);
+}
+
 #define KT_COMPARE(suffix, type)                                                                   \
     kt_int kt_compare_##suffix(type a, type b) { return a < b ? -1 : (a > b ? 1 : 0); }
 
@@ -411,23 +433,33 @@ typedef struct KThrowable {
     /* The throwable this one was given as its cause, or NULL. Kotlin's `Throwable.cause` is a
        `val` set once by a constructor, so there is nothing to write after construction. */
     KRef cause;
+    KRef suppressed;
 } KThrowable;
 
-static const uint32_t kt_throwable_offsets[] = {offsetof(KThrowable, message),
-                                                offsetof(KThrowable, cause)};
+static const uint32_t kt_throwable_offsets[] = {
+    offsetof(KThrowable, message),
+    offsetof(KThrowable, cause),
+    offsetof(KThrowable, suppressed),
+};
 
 KRef kt_throwable_to_string(KRef self) {
     const KType *type = self->header.type;
     KRef name = kt_string_utf8(type->name, (kt_int)type->name_length);
-    KRef message = ((KThrowable *)self)->message;
+    /* `message` is read through the object's own table, so a class overriding it is rendered with
+       what it answers, as Kotlin's `Throwable.toString` reads the property. */
+    KRef message = ((KRef(*)(KRef))type->vtable[KT_SLOT_THROWABLE_MESSAGE])(self);
     if (message == NULL) {
         return name;
     }
     return kt_string_plus(kt_string_plus(name, kt_string_utf8(": ", 2)), message);
 }
 
+/* `kotlin.Any`'s three slots, then `Throwable.message` and `Throwable.cause`: a class of the
+   program overriding either replaces its slot, and a read through a `Throwable` dispatches. */
 static const kt_fn kt_throwable_vtable[] = {(kt_fn)kt_any_equals, (kt_fn)kt_any_hash_code,
-                                            (kt_fn)kt_throwable_to_string};
+                                            (kt_fn)kt_throwable_to_string,
+                                            (kt_fn)kt_throwable_message,
+                                            (kt_fn)kt_throwable_cause};
 
 /* The hierarchy a `catch` clause names. Each link is the one Kotlin declares, so
    `catch (e: Exception)` takes an `IllegalStateException` and does not take a bare `Throwable`. */
@@ -435,14 +467,14 @@ static const kt_fn kt_throwable_vtable[] = {(kt_fn)kt_any_equals, (kt_fn)kt_any_
     const KType identifier = {                                                                     \
         KT_NAMED(package, simple),                                                                 \
         .instance_size = sizeof(KThrowable),                                                       \
-        /* `message` and `cause`, counted from the array rather than written out, so adding a      \
+        /* The reference count follows the offsets array so adding a      \
            field to `KThrowable` cannot leave one of them untraced. */                             \
         .reference_count =                                                                         \
             (uint32_t)(sizeof(kt_throwable_offsets) / sizeof(kt_throwable_offsets[0])),            \
         .reference_offsets = kt_throwable_offsets,                                                 \
         .super = base,                                                                             \
         .vtable = kt_throwable_vtable,                                                             \
-        .vtable_length = 3};
+        .vtable_length = 5};
 
 KT_THROWABLE_TYPE(kt_type_throwable, "kotlin.", "Throwable", &kt_type_any)
 KT_THROWABLE_TYPE(kt_type_error, "kotlin.", "Error", &kt_type_throwable)
@@ -454,6 +486,12 @@ KT_THROWABLE_TYPE(kt_type_illegal_state_exception, "kotlin.", "IllegalStateExcep
 KT_THROWABLE_TYPE(kt_type_illegal_argument_exception, "kotlin.", "IllegalArgumentException",
                   &kt_type_runtime_exception)
 KT_THROWABLE_TYPE(kt_type_assertion_error, "kotlin.", "AssertionError", &kt_type_error)
+KT_THROWABLE_TYPE(kt_type_exception_in_initializer_error, "kotlin.",
+                  "ExceptionInInitializerError", &kt_type_error)
+KT_THROWABLE_TYPE(kt_type_no_class_def_found_error, "kotlin.",
+                  "NoClassDefFoundError", &kt_type_error)
+static KT_THROWABLE_TYPE(kt_type_file_failed_to_initialize, "kotlin.native.internal.",
+                         "FileFailedToInitializeException", &kt_type_error)
 KT_THROWABLE_TYPE(kt_type_null_pointer_exception, "kotlin.", "NullPointerException",
                   &kt_type_runtime_exception)
 KT_THROWABLE_TYPE(kt_type_class_cast_exception, "kotlin.", "ClassCastException",
@@ -484,7 +522,7 @@ KRef kt_throwable_new(const KType *type, KRef message) {
     /* `message` stays in this parameter across the allocation: it is its root.
 
        The size is the DESCRIPTOR's, not `KThrowable`'s: a subclass of `Throwable` lays its own
-       fields out after these two, and an object allocated at the base size would have them overrun
+       fields out after this prefix, and an object allocated at the base size would have them overrun
        into whatever the heap put next. */
     KThrowable *thrown = (KThrowable *)kt_gc_allocate(type, type->instance_size);
     thrown->message = message;
@@ -512,18 +550,19 @@ KRef kt_throwable_new_with_cause(const KType *type, KRef message, KRef cause) {
    program's exception rather than a throwable built around the `null` the rendering came back
    with. */
 KRef kt_throwable_new_from_cause(const KType *type, KRef cause) {
-    KRef message = cause == NULL ? NULL : kt_to_string(cause);
+    KRef message = kt_throwable_render_message(cause);
     if (kt_raised()) {
         return NULL;
     }
     return kt_throwable_new_with_cause(type, message, cause);
 }
 
-/* The message `Throwable(cause)` gives an object the GENERATOR builds rather than this runtime —
-   a class of the program extending `Throwable`, whose fields the constructor writes in place. The
-   rendering is Kotlin's `cause?.toString()`, and it lives here because `toString` does. */
-KRef kt_throwable_message_of_cause(KRef cause) {
-    return cause == NULL ? NULL : kt_to_string(cause);
+KRef kt_throwable_render_message(KRef object) {
+    return object == NULL ? NULL : kt_to_string(object);
+}
+
+KRef kt_throwable_cause_of_message(KRef object) {
+    return kt_is_instance(object, &kt_type_throwable) ? object : NULL;
 }
 
 KRef kt_throwable_message(KRef self) { return ((KThrowable *)self)->message; }
@@ -664,6 +703,73 @@ KRef kt_result_failure_new(KRef exception) {
 
 KRef kt_result_failure_exception(KRef failure) {
     return ((const KResultFailure *)failure)->exception;
+}
+
+/* Both pointer classes store an address, which is not an object reference the collector traces. */
+typedef struct KAddressBox {
+    KObjectHeader header;
+    uint64_t address;
+} KAddressBox;
+
+static kt_boolean kt_address_equals(KRef self, KRef other) {
+    return other != NULL && self->header.type == other->header.type &&
+           ((const KAddressBox *)self)->address == ((const KAddressBox *)other)->address;
+}
+
+static kt_int kt_address_hash_code(KRef self) {
+    uint64_t address = ((const KAddressBox *)self)->address;
+    return (kt_int)((uint32_t)address ^ (uint32_t)(address >> 32));
+}
+
+static KRef kt_address_to_string(KRef self) {
+    const char digits[] = "0123456789abcdef";
+    uint64_t address = ((const KAddressBox *)self)->address;
+    const kt_boolean c_pointer = self->header.type == &kt_type_c_pointer;
+    KByteArray *storage = kt_bytes_new(sizeof("CPointer(raw=0x0123456789abcdef)") - 1);
+    char *text = kt_bytes_of(storage);
+    const char *prefix = c_pointer ? "CPointer(raw=0x" : "0x";
+    kt_int length = c_pointer ? sizeof("CPointer(raw=0x") - 1 : sizeof("0x") - 1;
+    for (kt_int index = 0; index < length; ++index) {
+        text[index] = prefix[index];
+    }
+    int shift = 60;
+    while (shift > 0 && (address >> shift) == 0) {
+        shift -= 4;
+    }
+    for (; shift >= 0; shift -= 4) {
+        text[length++] = digits[(address >> shift) & 15];
+    }
+    if (c_pointer) {
+        text[length++] = ')';
+    }
+    return kt_string_of((KRef)storage, text, length);
+}
+
+static const kt_fn kt_address_vtable[] = {(kt_fn)kt_address_equals,
+                                          (kt_fn)kt_address_hash_code,
+                                          (kt_fn)kt_address_to_string};
+
+const KType kt_type_native_ptr = {KT_NAMED("kotlin.native.internal.", "NativePtr"),
+                                  .instance_size = sizeof(KAddressBox),
+                                  .super = &kt_type_any,
+                                  .vtable = kt_address_vtable,
+                                  .vtable_length = 3};
+
+const KType kt_type_c_pointer = {KT_NAMED("kotlinx.cinterop.", "CPointer"),
+                                  .instance_size = sizeof(KAddressBox),
+                                  .super = &kt_type_any,
+                                  .vtable = kt_address_vtable,
+                                  .vtable_length = 3};
+
+KRef kt_address_box(kt_long address, const KType *type) {
+    KAddressBox *box = (KAddressBox *)kt_gc_allocate(type, sizeof(KAddressBox));
+    box->address = (uint64_t)address;
+    return (KRef)box;
+}
+
+kt_long kt_address_unbox(KRef box, const KType *type) {
+    KRef checked = kt_cast_non_null(box, type);
+    return kt_raised() ? 0 : (kt_long)((const KAddressBox *)checked)->address;
 }
 
 /* A `Result` where a position holds it as `Any` or a type parameter: a box of its own type around
@@ -883,12 +989,20 @@ kt_boolean kt_reference_equals(KRef self, KRef other) {
     return kt_equals(kt_reference_receiver(self), kt_reference_receiver(other));
 }
 
+static uint32_t reference_declaration_hash(KRef self) {
+    return (uint32_t)(uintptr_t)self->header.type->reference_target;
+}
+
+kt_int kt_reference_declaration_hash_code(KRef self) {
+    return (kt_int)reference_declaration_hash(self);
+}
+
 kt_int kt_reference_hash_code(KRef self) {
     /* Equal references must hash alike, so the hash is built from exactly what equality reads. The
        arithmetic is on the unsigned ring, where it wraps as Kotlin's `Int` does: a code address
        times 31 leaves the signed range for nearly every address, and signed overflow is undefined
        in C, which would leave two equal references free to hash differently. */
-    uint32_t hash = (uint32_t)(uintptr_t)self->header.type->reference_target;
+    uint32_t hash = reference_declaration_hash(self);
     const KType *type = self->header.type;
     for (uint32_t index = 0; index < type->reference_context_count; index++) {
         KRef context = *(KRef *)((uint8_t *)self + type->reference_context_offsets[index]);
@@ -950,6 +1064,33 @@ void kt_throw(KRef thrown) {
 /* The in-flight exception, for the check a call site makes and for the clause that matches it. */
 KRef kt_pending_exception(void) { return kt_pending; }
 
+void kt_wrap_initialization_failure(void) {
+    KRef cause = kt_pending_exception();
+    if (cause != NULL && !kt_is_instance(cause, &kt_type_error)) {
+        kt_throw(kt_throwable_new_with_cause(&kt_type_exception_in_initializer_error, NULL, cause));
+    }
+}
+
+void kt_throw_failed_initialization(KRef message) {
+    kt_throw(kt_throwable_new(&kt_type_no_class_def_found_error, message));
+}
+
+/* The pre-2.5 Kotlin/Native wrapper is also used for a failed class or singleton. */
+void kt_throw_legacy_initializer_failure(kt_boolean first_attempt) {
+    KRef cause = first_attempt ? kt_pending_exception() : NULL;
+    const char message[] = "There was an error during file or class initialization";
+    kt_throw(kt_throwable_new_with_cause(&kt_type_file_failed_to_initialize,
+                                        kt_string_utf8(message, (kt_int)(sizeof(message) - 1)), cause));
+}
+
+/* A file initializer propagates an Error directly, on both Native protocols. */
+void kt_wrap_legacy_file_initialization_failure(void) {
+    KRef cause = kt_pending_exception();
+    if (cause != NULL && !kt_is_instance(cause, &kt_type_error)) {
+        kt_throw_legacy_initializer_failure(true);
+    }
+}
+
 /* A `catch` clause took it: nothing is in flight any more. */
 void kt_clear_pending(void) { kt_pending = NULL; }
 
@@ -969,18 +1110,10 @@ void kt_clear_pending(void) { kt_pending = NULL; }
    code. */
 void kt_check_uncaught(void) { kt_report_uncaught("main", 4); }
 
-void kt_report_uncaught(const char *thread, size_t thread_length) {
-    if (kt_pending == NULL) {
-        return;
-    }
-    KRef uncaught = kt_pending;
-    kt_clear_pending();
-    kt_sys_write(2, "Exception in thread \"", 21);
-    kt_sys_write(2, thread, thread_length);
-    kt_sys_write(2, "\" ", 2);
+static void kt_write_uncaught_exception(KRef thrown, const char *thread, size_t thread_length) {
     kt_int length = 0;
     KRef storage = NULL;
-    const char *bytes = kt_render(uncaught, &length, &storage);
+    const char *bytes = kt_render(thrown, &length, &storage);
     if (kt_raised()) {
         const KType *raised = kt_pending->header.type;
         kt_sys_write(2, "\nException: ", 12);
@@ -992,7 +1125,56 @@ void kt_report_uncaught(const char *thread, size_t thread_length) {
     }
     kt_sys_write(2, bytes, (size_t)length);
     kt_sys_write(2, "\n", 1);
+}
+
+/* Report `thrown` and its causes on stderr, under `header` (the text before the exception), and end
+   the process with status 134. `thread` is the name of the thread that reports it, which the
+   report names where a `toString` raises. The one reporter of an exception nothing handled. */
+static void kt_report_and_terminate(KRef thrown, const char *header, size_t header_length,
+                                    const char *thread, size_t thread_length) {
+    kt_sys_write(2, header, header_length);
+    kt_write_uncaught_exception(thrown, thread, thread_length);
+    for (KRef cause = kt_throwable_cause(thrown); cause != NULL; cause = kt_throwable_cause(cause)) {
+        kt_sys_write(2, "Caused by: ", 11);
+        kt_write_uncaught_exception(cause, thread, thread_length);
+    }
     kt_sys_exit(134);
+}
+
+void kt_report_uncaught(const char *thread, size_t thread_length) {
+    if (kt_pending == NULL) {
+        return;
+    }
+    KRef uncaught = kt_pending;
+    kt_clear_pending();
+    kt_sys_write(2, "Exception in thread \"", 21);
+    kt_sys_write(2, thread, thread_length);
+    kt_sys_write(2, "\" ", 2);
+    kt_report_and_terminate(uncaught, "", 0, thread, thread_length);
+}
+
+/* The standard library's `@ExportForCppRuntime("Kotlin_runUnhandledExceptionHook")`: it runs the
+   hook `setUnhandledExceptionHook` installed on the exception, and raises the exception itself
+   when no hook is installed. A program that never reaches the library's export has no hook to
+   run, so this default does what the library's does with none. */
+__attribute__((weak)) void Kotlin_runUnhandledExceptionHook(KRef thrown) { kt_throw(thrown); }
+
+/* `kotlin.native.processUnhandledException(throwable)`, which the standard library binds to
+   `@GCUnsafeCall("Kotlin_processUnhandledException")`. Kotlin/Native's runtime runs the program's
+   unhandled exception hook on `thrown`; an exception the hook raises, which is `thrown` itself when
+   there is no hook, is reported on stderr as Kotlin/Native's default does, and ends the program as
+   `terminateWithUnhandledException` does. A hook that returns has processed the exception, and the
+   program carries on. */
+void Kotlin_processUnhandledException(KRef thrown) {
+    Kotlin_runUnhandledExceptionHook(thrown);
+    if (kt_pending == NULL) {
+        return;
+    }
+    KRef raised = kt_pending;
+    kt_clear_pending();
+    char name[20];
+    size_t length = kt_current_thread_name(name);
+    kt_report_and_terminate(raised, "Uncaught Kotlin exception: ", 27, name, length);
 }
 
 /* ---- kotlin.io ----------------------------------------------------------------------------- */
@@ -1038,3 +1220,160 @@ KT_CONSOLE(ulong, kt_long, kt_box_ulong)
 #undef KT_CONSOLE
 
 void kt_println_unit(void) { kt_sys_write(1, "\n", 1); }
+
+/* ---- C strings ------------------------------------------------------------------------------ */
+
+/* The length of the well-formed UTF-8 sequence starting at `bytes[0]`, or 0 when the bytes there do
+   not start one: a stray continuation byte, an overlong form, a surrogate, a code point above
+   U+10FFFF, or a sequence the terminator cuts short. The second byte's range is what the Unicode
+   standard narrows for the lead bytes `E0`, `ED`, `F0` and `F4`. */
+static kt_int kt_utf8_sequence_length(const unsigned char *bytes) {
+    unsigned char lead = bytes[0];
+    if (lead < 0x80) {
+        return 1;
+    }
+    kt_int length;
+    unsigned char low = 0x80;
+    unsigned char high = 0xBF;
+    if (lead >= 0xC2 && lead <= 0xDF) {
+        length = 2;
+    } else if (lead >= 0xE0 && lead <= 0xEF) {
+        length = 3;
+        if (lead == 0xE0) {
+            low = 0xA0;
+        } else if (lead == 0xED) {
+            high = 0x9F;
+        }
+    } else if (lead >= 0xF0 && lead <= 0xF4) {
+        length = 4;
+        if (lead == 0xF0) {
+            low = 0x90;
+        } else if (lead == 0xF4) {
+            high = 0x8F;
+        }
+    } else {
+        return 0;
+    }
+    if (bytes[1] < low || bytes[1] > high) {
+        return 0;
+    }
+    for (kt_int index = 2; index < length; index++) {
+        if (bytes[index] < 0x80 || bytes[index] > 0xBF) {
+            return 0;
+        }
+    }
+    return length;
+}
+
+/* `kotlinx.cinterop.malloc` and `cfree`, which the standard library declares `external` with
+   `@GCUnsafeCall("Kotlin_interop_malloc")` and `@GCUnsafeCall("Kotlin_interop_free")`: native
+   memory outside the collector's heap, as `nativeHeap` and `memScoped` allocate it. Each block is its
+   own anonymous mapping, zero-filled. The mapping's base and length sit in the 16 bytes before the
+   address handed out, which is aligned to `align` (a power of two, at least 16). */
+typedef struct KInteropBlock {
+    void *base;
+    size_t length;
+} KInteropBlock;
+
+void *Kotlin_interop_malloc(long size, int align) {
+    if (size < 0) {
+        return NULL;
+    }
+    size_t alignment = align < 16 ? 16u : (size_t)align;
+    /* A request the address space cannot hold has no block; the caller raises OutOfMemoryError. */
+    if ((size_t)size > ((size_t)1 << 46)) {
+        return NULL;
+    }
+    size_t length = alignment + (size_t)size;
+    char *base = (char *)kt_map(length);
+    char *address = base + alignment;
+    KInteropBlock *block = (KInteropBlock *)(address - sizeof(KInteropBlock));
+    block->base = base;
+    block->length = length;
+    return address;
+}
+
+void Kotlin_interop_free(void *address) {
+    if (address == NULL) {
+        return;
+    }
+    KInteropBlock *block = (KInteropBlock *)((char *)address - sizeof(KInteropBlock));
+    kt_unmap(block->base, block->length);
+}
+
+/* `kotlinx.cinterop.pin()` and `usePinned`, which the standard library implements over the
+   `external` `@GCUnsafeCall("Kotlin_Interop_pinnable")` identity and the per-array
+   `Kotlin_Arrays_get<T>ArrayAddressOfElement` entries. The collector never moves an object, so a
+   pinned object is one whose `Pinned` holder keeps it reachable, and its element address stays
+   valid for that long. An index may equal the length, as `addressOf(size)` is the end address. */
+KRef Kotlin_Interop_pinnable(KRef object) {
+    return object;
+}
+
+static void *kt_array_address_of(KRef array, kt_int index, kt_int element_size) {
+    KArray *storage = (KArray *)kt_array_storage(array);
+    if (index < 0 || index > storage->length) {
+        kt_index_out_of_bounds(index, storage->length);
+        return NULL;
+    }
+    return (char *)(storage + 1) + (size_t)index * (size_t)element_size;
+}
+
+void *Kotlin_Arrays_getByteArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 1);
+}
+
+void *Kotlin_Arrays_getCharArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 2);
+}
+
+void *Kotlin_Arrays_getShortArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 2);
+}
+
+void *Kotlin_Arrays_getIntArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 4);
+}
+
+void *Kotlin_Arrays_getLongArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 8);
+}
+
+void *Kotlin_Arrays_getFloatArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 4);
+}
+
+void *Kotlin_Arrays_getDoubleArrayAddressOfElement(KRef array, kt_int index) {
+    return kt_array_address_of(array, index, 8);
+}
+
+/* `CPointer<ByteVar>.toKStringFromUtf8Impl()`, which the standard library declares `external` with
+   `@GCUnsafeCall("Kotlin_CString_toKStringFromUtf8Impl")`: the zero-terminated UTF-8 text at an
+   address, as a `String` of its own. The bytes are copied, because the C string is not the
+   collector's to keep alive, and each ill-formed byte becomes U+FFFD as Kotlin decodes it. */
+KRef Kotlin_CString_toKStringFromUtf8Impl(const char *text) {
+    const unsigned char *bytes = (const unsigned char *)text;
+    kt_int length = 0;
+    while (bytes[length] != 0) {
+        length++;
+    }
+    KByteArray *buffer = kt_bytes_new(length * 3);
+    char *out = kt_bytes_of(buffer);
+    kt_int written = 0;
+    kt_int read = 0;
+    while (read < length) {
+        kt_int sequence = kt_utf8_sequence_length(bytes + read);
+        if (sequence == 0) {
+            out[written++] = (char)0xEF;
+            out[written++] = (char)0xBF;
+            out[written++] = (char)0xBD;
+            read++;
+            continue;
+        }
+        for (kt_int index = 0; index < sequence; index++) {
+            out[written++] = (char)bytes[read + index];
+        }
+        read += sequence;
+    }
+    return kt_string_of((KRef)buffer, out, written);
+}

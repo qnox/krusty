@@ -9,15 +9,47 @@ use krusty::jvm::classfile::CodeBuilder;
 
 use super::Emitter;
 
+pub(super) struct CopiedCallerLine {
+    expression: ExprId,
+    line: u16,
+    pc: usize,
+    entries: usize,
+}
+
+impl CopiedCallerLine {
+    pub(super) fn at(expression: ExprId, line: u16, code: &CodeBuilder) -> Self {
+        Self {
+            expression,
+            line,
+            pc: code.bytes.len(),
+            entries: code.line_entry_count(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct OperandLines {
     /// The `&&`/`||` operand whose line is marked again before the jump that consumes it.
     pub(super) short_circuit_operand_line: Option<ExprId>,
-    /// A plain local operand of an unsigned bitwise member is being loaded, so it records no line.
+    /// A plain local supplied in place to an inline call loads without its own line.
     pub(super) suppress_unsigned_local_line: bool,
     /// The variable being emitted binds an operand of a library inline expansion, before the
     /// expansion's lambda frame opens.
     pub(super) binds_external_operand: bool,
+    /// Expression whose `evaluated_result_end_line` `nop` is omitted because a scratch inline
+    /// lambda node marks that closing line on its own return instruction instead.
+    pub(super) omitted_evaluated_result_end: Option<ExprId>,
+    /// The call line a value class local receiver marks at its store, the block it belongs to
+    /// and the line (see [`Emitter::loads_value_class_local_receiver`]).
+    pub(super) value_class_receiver_line: Option<(ExprId, u32)>,
+    /// Top-level implicit scalar-unboxing coercion (`coercion_expr`, `line_owner`, `line`) whose
+    /// consumer marks its source line before unboxing (e.g., `&&`/`||`/`!` unboxing an inlined
+    /// generic Boolean result before the jump).
+    pub(super) pre_unbox_line: Option<(ExprId, ExprId, u32)>,
+    /// How each emitted property read was physically realized, by that read, for the platform-value
+    /// check that may wrap it (see [`Emitter::emit_null_assertion_check`]).
+    pub(super) property_read_realizations:
+        krusty::fx_hash::HashMap<ExprId, super::null_assertions::PropertyReadRealization>,
 }
 
 fn first_block_expression(ir: &IrFile, block: ExprId) -> ExprId {
@@ -30,6 +62,17 @@ fn first_block_expression(ir: &IrFile, block: ExprId) -> ExprId {
             return expression;
         };
         expression = first;
+    }
+}
+
+/// `block`'s first statement (its value when it has none), or `block` itself when it is not a
+/// block: kotlinc's `firstChild` of a `finally` expression.
+fn first_statement(ir: &IrFile, block: ExprId) -> ExprId {
+    match ir.expr(block) {
+        IrExpr::Block { stmts, value } => {
+            stmts.first().or(value.as_ref()).copied().unwrap_or(block)
+        }
+        _ => block,
     }
 }
 
@@ -57,6 +100,13 @@ pub(super) fn mark_loop_control(loop_line: Option<u32>, code: &mut CodeBuilder) 
 }
 
 impl Emitter<'_> {
+    /// Whether the line after an inlined call is restored for a call whose result is consumed by
+    /// a condition, or by the elvis whose left value is a safe call (kotlinc's
+    /// `markLineNumberAfterInlineIfNeeded`). Every after-inline line decision shares this rule.
+    pub(super) fn restores_line_after_inline(&self) -> bool {
+        self.inside_condition || self.inside_folded_elvis_safe_call.is_some()
+    }
+
     /// Mark the line a catch-all finalizer copy's block emission marks first.
     ///
     /// A `finally` is emitted inline on the normal path and again at a handler entry, which marks
@@ -65,9 +115,9 @@ impl Emitter<'_> {
     /// callee's raw line.
     pub(super) fn mark_finalizer_handler_entry(&mut self, block: ExprId, code: &mut CodeBuilder) {
         let mut expression = first_block_expression(self.ir, block);
-        let entry = loop {
+        let rooted = loop {
             if let Some(line) = self.ir.statement_line(expression) {
-                break (line != 0).then_some((expression, line));
+                break Some((line != 0).then_some((expression, line)));
             }
             let krusty::ir::IrExpr::Block { stmts, value } = self.ir.expr(expression) else {
                 break None;
@@ -77,6 +127,17 @@ impl Emitter<'_> {
             };
             expression = first;
         };
+        // kotlinc marks the `finally` block's first statement at its start offset whatever that
+        // statement is. One that roots no statement line of its own, such as a null-safe call
+        // lowered to a temporary and a branch, still starts on a source line.
+        let entry = rooted.unwrap_or_else(|| {
+            let first = first_statement(self.ir, block);
+            self.ir
+                .start_line(first)
+                .or_else(|| self.ir.source_line(first))
+                .filter(|&line| line != 0)
+                .map(|line| (first, line))
+        });
         if let Some((expression, line)) = entry {
             self.note_inlined_expression(expression, code);
             let line = self.mapped_expression_line(expression, line);
@@ -130,7 +191,12 @@ impl Emitter<'_> {
     /// its kind marks there, then a suspend callee's call line (see
     /// [`Self::mark_suspend_call_line`]).
     pub(super) fn mark_value_entry_lines(&mut self, expression: ExprId, code: &mut CodeBuilder) {
-        self.mark_value_expression_start(expression, code);
+        self.mark_safe_call_chain_start(expression, code);
+        // The innermost selector of a folded chain marks after its receiver is evaluated (its
+        // guard), not before it.
+        if !self.is_innermost_safe_call_chain_member(expression) {
+            self.mark_value_expression_start(expression, code);
+        }
         self.mark_suspend_call_line(expression, code);
     }
 
@@ -165,7 +231,7 @@ impl Emitter<'_> {
     }
 
     /// The suspend call `expression` is, or evaluates under casts of its result.
-    fn suspend_call_under_result_casts(&self, expression: ExprId) -> Option<ExprId> {
+    pub(super) fn suspend_call_under_result_casts(&self, expression: ExprId) -> Option<ExprId> {
         let mut current = expression;
         while let IrExpr::TypeOp {
             op: IrTypeOp::Cast | IrTypeOp::CastNonNull | IrTypeOp::ImplicitCoercion,
@@ -178,7 +244,7 @@ impl Emitter<'_> {
         self.calls_suspend_callee(current).then_some(current)
     }
 
-    fn calls_suspend_callee(&self, call: ExprId) -> bool {
+    pub(super) fn calls_suspend_callee(&self, call: ExprId) -> bool {
         if self.ir.suspend_calls.contains_key(&call) {
             return true;
         }
@@ -195,6 +261,50 @@ impl Emitter<'_> {
         function.is_some_and(|function| self.ir.suspend_funs.contains(&function))
     }
 
+    /// Emit `node`; an expansion whose operands are in place marks its line after them, ahead of
+    /// their code (`CodeBuilder::mark_in_place_call_line`), used or discarded.
+    pub(super) fn emit_value_node_after_operand_marks(
+        &mut self,
+        e: u32,
+        node: &IrExpr,
+        code: &mut CodeBuilder,
+    ) {
+        let in_place = crate::line_numbers::is_in_place_expansion(self.ir, e);
+        let call_anchor = (
+            code.line_entry_count(),
+            code.bytes.len().min(usize::from(u16::MAX)) as u16,
+        );
+        self.emit_value_node(e, node, code);
+        if in_place {
+            if let Some(line) = self.expression_start_line(e, code) {
+                code.mark_in_place_call_line(call_anchor.0, call_anchor.1, line);
+            }
+        }
+    }
+
+    pub(super) fn emit_value_expression(&mut self, e: u32, code: &mut CodeBuilder) {
+        if crate::line_numbers::is_in_place_expansion(self.ir, e) {
+            self.mark_suspend_call_line(e, code);
+        } else {
+            self.mark_value_entry_lines(e, code);
+        }
+        // Mark a machine-owned suspension at its post-splice location.
+        let suspension = self.machine_before(e, code);
+        self.open_transformed_suspension(e, code);
+        let node = self.ir.expr(e).clone();
+        self.emit_value_node_after_operand_marks(e, &node, code);
+        self.mark_after_inlined_call(e, code);
+        self.probe_intrinsic_suspension(e, code);
+        self.machine_after(suspension, code);
+        self.close_declared_suspension(e, code);
+        if !code.is_dead() && self.operand_lines.omitted_evaluated_result_end != Some(e) {
+            if let Some(line) = self.ir.evaluated_result_end_line(e) {
+                self.mark_expression_line(e, line, code);
+                code.nop();
+            }
+        }
+    }
+
     /// Mark `expression`'s own line, mapping a same-module inline copy through the class's SMAP.
     /// Common IR supplies the semantic declaration owner, the callee's source file, and the call
     /// line; this boundary chooses JVM source paths and output line numbers.
@@ -203,6 +313,11 @@ impl Emitter<'_> {
     /// [`crate::line_numbers::marks_line_at_start`] names
     /// ([`Self::mark_value_expression_start`]), the instruction that completes it otherwise.
     pub(super) fn mark_expression_start(&mut self, expression: ExprId, code: &mut CodeBuilder) {
+        // An in-place expansion marks after its operands (`emit_value_expression`), never at its
+        // start or at the invoke that ends the expanded body.
+        if crate::line_numbers::is_in_place_expansion(self.ir, expression) {
+            return;
+        }
         if let Some(line) = self.expression_start_line(expression, code) {
             code.mark_line(line);
         }
@@ -289,7 +404,7 @@ impl Emitter<'_> {
             .and_then(|line| u16::try_from(line).ok())
     }
 
-    fn mapped_expression_line(&mut self, expression: ExprId, line: u32) -> u32 {
+    pub(super) fn mapped_expression_line(&mut self, expression: ExprId, line: u32) -> u32 {
         // A line of an external inline declaration's own body maps through the class's SMAP under
         // the call that expanded it (kotlinc's `mapLineNumber` for the inline interval).
         if let Some(frame) = self.ir.external_frame_lines.get(&expression).cloned() {
@@ -335,19 +450,46 @@ impl Emitter<'_> {
             let source = provenance
                 .and_then(|frames| frames.last())
                 .map(|frame| frame.source)
+                .or_else(|| self.foreign_copy_source())
                 .or_else(|| self.ir.source_debug.current());
             if let Some(source) = source {
-                let mapped = if self.ir.source_debug.is_current(source) {
-                    self.ir
-                        .source_debug
-                        .file(source)
-                        .map(|identity| (identity.name.to_string(), self.facade.clone()))
+                // A default lambda's body, copied into the regenerated class, is the callee's code
+                // of the lambda's own class.
+                let default_lambda_frame = provenance
+                    .and_then(|frames| frames.last())
+                    .filter(|frame| self.ir.lambda_class_names.contains_key(&frame.function));
+                let mapped = if let Some(frame) = default_lambda_frame {
+                    self.copied_inline_file(frame.function, frame.owner, frame.source)
+                } else if self.ir.source_debug.is_current(source) {
+                    self.ir.source_debug.file(source).map(|identity| {
+                        let owner = self.function.and_then(|function| {
+                            super::lambda_class_names::copy_caller_owner(
+                                self.ir,
+                                function,
+                                &self.facade,
+                            )
+                        });
+                        (
+                            identity.name.to_string(),
+                            owner.unwrap_or_else(|| self.facade.clone()),
+                        )
+                    })
                 } else {
-                    provenance
-                        .and_then(|frames| frames.last())
-                        .and_then(|frame| {
+                    match provenance.and_then(|frames| frames.last()) {
+                        Some(frame) => {
                             self.copied_inline_file(frame.function, frame.owner, frame.source)
-                        })
+                        }
+                        // The copy's own code, in the file that declares the function holding
+                        // the call.
+                        None => self.ir.source_debug.file(source).and_then(|identity| {
+                            let owner = super::lambda_class_names::copy_caller_owner(
+                                self.ir,
+                                self.function?,
+                                &self.facade,
+                            )?;
+                            Some((identity.name.to_string(), owner))
+                        }),
+                    }
                 };
                 if let Some((source_file, path)) = mapped {
                     if let Some(mapped) = self.cw.source_map_for_inlining(1).and_then(|map| {
@@ -426,6 +568,19 @@ impl Emitter<'_> {
         }
     }
 
+    /// The source file of a call-site copy this file only reads, because the function holding its
+    /// call is another file's inline template: that file writes the class.
+    fn foreign_copy_source(&self) -> Option<krusty::fir::SourceFileId> {
+        let function = self.function?;
+        let class = self
+            .ir
+            .classes
+            .iter()
+            .find(|class| class.methods.contains(&function))?;
+        let template = crate::inner_classes::foreign_copy_template(self.ir, class)?;
+        Some(self.ir.foreign_template_source(template)?.source)
+    }
+
     /// The source file and JVM path a copied inline line is mapped under.
     ///
     /// A top-level callee uses the exact facade already resolved for its declaration. A member uses
@@ -437,6 +592,10 @@ impl Emitter<'_> {
         source: krusty::fir::SourceFileId,
     ) -> Option<(String, String)> {
         let identity = self.ir.source_debug.file(source)?;
+        // A default lambda's body is the callee's code of the lambda's own class.
+        if let Some(class) = self.ir.lambda_class_names.get(&function) {
+            return Some((identity.name.to_string(), class.render()));
+        }
         let path = owner.map_or_else(
             || {
                 if self.ir.source_debug.is_current(source) {
@@ -523,12 +682,62 @@ impl Emitter<'_> {
     /// compiler generated has no source line and no instruction of its own; the `nop` of a line
     /// that has other instructions is cleaned up with every other redundant `nop`.
     pub(super) fn mark_boolean_constant(&mut self, constant: ExprId, code: &mut CodeBuilder) {
-        let Some(line) = self.ir.source_line(constant) else {
+        let lines = self.source_lines(constant);
+        self.write_site(
+            constant,
+            crate::line_numbers::visit_const(true, lines),
+            code,
+        );
+    }
+
+    /// The lines of `expression`'s offsets, as a kotlinc mark site reads them.
+    pub(super) fn source_lines(&self, expression: ExprId) -> crate::line_numbers::NodeLines {
+        crate::line_numbers::NodeLines {
+            source_line: self.ir.source_line(expression),
+        }
+    }
+
+    /// Write what a kotlinc visit does at its site (`crate::line_numbers::sites`): its line,
+    /// mapped through the class's source map for an inline copy, then the `nop` that carries it.
+    pub(super) fn write_site(
+        &mut self,
+        expression: ExprId,
+        mark: crate::line_numbers::SiteMark,
+        code: &mut CodeBuilder,
+    ) {
+        let Some(line) = mark.line.filter(|&line| line != 0) else {
             return;
         };
-        if line != 0 {
-            self.mark_expression_line(constant, line, code);
+        self.mark_expression_line(expression, line, code);
+        if mark.nop_after {
             code.nop();
+        }
+    }
+
+    /// [`Self::write_site`] for a node that marks where its code starts: the line is the node's
+    /// start line (see [`Self::mark_expression_start`]), which an in-place expansion, a callable
+    /// scope and a generated call without a source start of their own do not have.
+    pub(super) fn write_start_site(
+        &mut self,
+        expression: ExprId,
+        site: fn(crate::line_numbers::NodeLines) -> crate::line_numbers::SiteMark,
+        code: &mut CodeBuilder,
+    ) {
+        if crate::line_numbers::is_in_place_expansion(self.ir, expression) {
+            return;
+        }
+        let Some(line) = self.expression_start_line(expression, code) else {
+            return;
+        };
+        let mark = site(crate::line_numbers::NodeLines {
+            source_line: Some(line),
+        });
+        // `expression_start_line` already mapped the line through the source map.
+        if let Some(line) = mark.line {
+            code.mark_line(line);
+            if mark.nop_after {
+                code.nop();
+            }
         }
     }
 
@@ -571,7 +780,8 @@ impl Emitter<'_> {
     /// Inside a condition the line in effect is written again at once, for the jump that follows;
     /// anywhere else it is forgotten, so the next mark of any line is written — kotlinc resets its
     /// last line number after an inlined body, which ran under the callee's lines.
-    pub(super) fn mark_after_inlined_call(&self, expression: ExprId, code: &mut CodeBuilder) {
+    pub(super) fn mark_after_inlined_call(&mut self, expression: ExprId, code: &mut CodeBuilder) {
+        let copied_caller_line = self.copied_frames.caller_line.take();
         if !crate::line_numbers::realizes_inlined_call(self.ir, expression) {
             return;
         }
@@ -579,6 +789,23 @@ impl Emitter<'_> {
             // The real checkcast/unbox instruction already restored the caller line. Leave it in
             // effect for a following store or conditional jump; writing it again at that consumer
             // would add a LineNumberTable entry kotlinc does not emit.
+            return;
+        }
+        // The value block may already have registered this call's return to the caller.
+        if self.inside_condition
+            && copied_caller_line.is_some_and(|restored| {
+                expression == restored.expression
+                    && code.current_line() == Some(restored.line)
+                    && code.bytes.len() == restored.pc
+                    && code.line_entry_count() == restored.entries
+            })
+        {
+            return;
+        }
+        if self
+            .inline_coercions
+            .defer_mark_after_inlined_call(expression)
+        {
             return;
         }
         code.line_after_inline(self.inside_condition);
@@ -659,6 +886,7 @@ mod tests {
             IrDebugLocalProvenance::LambdaFrameMarker {
                 implementation: 1,
                 depth: 0,
+                default_entry: false,
             },
         );
         let value = ir.add_expr(IrExpr::UnitInstance);

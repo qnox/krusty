@@ -10,7 +10,7 @@ use crate::metadata::id_signature::{
 use crate::metadata::semantic::KotlinType;
 use crate::types::{Ty, TyKind};
 
-impl Translation<'_, '_> {
+impl Translation<'_> {
     /// `IntArray(size)` and its siblings: the primitive array class's sized constructor.
     pub(super) fn new_array(&mut self, array_type: Ty, size: ExprId) -> Option<BodyExprId> {
         if array_type.is_reference_array() || !array_type.is_array() {
@@ -47,12 +47,7 @@ impl Translation<'_, '_> {
             TyKind::InProjection(_) | TyKind::StarProjection(_) => return None,
             _ => element,
         };
-        // A reference vararg is an `Array<out E>`, as its parameter is declared.
-        let array_type = if array_type.is_reference_array() {
-            Ty::obj_args_name(crate::types::wk::array(), &[Ty::out_projection(element)])
-        } else {
-            array_type
-        };
+        let array_type = array_type.declared_vararg()?;
         if spreads.len() != elements.len() || !self.supported(array_type) {
             return None;
         }
@@ -60,6 +55,31 @@ impl Translation<'_, '_> {
             .iter()
             .zip(spreads)
             .map(|(element, spread)| Some((self.expr(*element)?, *spread)))
+            .collect::<Option<Vec<_>>>()?;
+        self.push(array_type, BodyKind::Vararg { element, elements })
+    }
+
+    /// An array literal in an annotation class's default value, which kotlinc writes as the bare
+    /// `IrVararg` of the declared array type: an annotation argument is a constant, not a call.
+    pub(super) fn annotation_array_literal(
+        &mut self,
+        array_type: Ty,
+        spreads: &[bool],
+        elements: &[ExprId],
+    ) -> Option<BodyExprId> {
+        let element = array_type.array_elem()?;
+        if matches!(
+            element.kind(),
+            TyKind::OutProjection(_) | TyKind::InProjection(_) | TyKind::StarProjection(_)
+        ) || spreads.iter().any(|spread| *spread)
+            || spreads.len() != elements.len()
+            || !self.supported(array_type)
+        {
+            return None;
+        }
+        let elements = elements
+            .iter()
+            .map(|element| Some((self.expr(*element)?, false)))
             .collect::<Option<Vec<_>>>()?;
         self.push(array_type, BodyKind::Vararg { element, elements })
     }
@@ -82,9 +102,22 @@ impl Translation<'_, '_> {
             }
             (reference_array_factory()?, vec![element], array_type)
         } else {
-            (primitive_array_factory(array_type)?, Vec::new(), array_type)
+            let signature = crate::libraries::primitive_klib_array_factory_signature(array_type)?;
+            (CallTarget::Public(signature), Vec::new(), array_type)
         };
         let vararg = self.vararg(parameter, spreads, elements)?;
+        let identity = self
+            .scope
+            .dependency_inline_bodies
+            .and_then(|bodies| bodies.checked.generated_calls.get(&array_type))
+            .copied();
+        if let Some(identity) = identity {
+            if let Some(expansion) =
+                self.inline_dependency_call(identity, &target, &[vararg], array_type)
+            {
+                return Some(expansion);
+            }
+        }
         self.push(
             array_type,
             BodyKind::Call {
@@ -109,6 +142,7 @@ pub(super) fn array_member(array: Ty, operation: IrIntrinsic) -> Option<CallTarg
             name: "T".to_owned(),
             id: crate::metadata::semantic::KotlinTypeParameterId(0),
             nullable: false,
+            type_annotations: Box::default(),
         }
     } else {
         // Boundary conversion: the mangler signs the metadata class id.
@@ -200,21 +234,6 @@ pub(super) fn builtin_class_member(
     Some(CallTarget::Public(signature))
 }
 
-/// `kotlin.intArrayOf(vararg elements: Int)` and its siblings, which build a primitive array.
-pub(super) fn primitive_array_factory(array: Ty) -> Option<CallTarget> {
-    let class = array.obj_internal()?;
-    if !class.package_matches("kotlin") || array.is_unsigned_array() {
-        return None;
-    }
-    // Boundary conversion: the factory is named after its class (`IntArray` -> `intArrayOf`).
-    let simple = class.segment_ref();
-    let mut name = simple[..1].to_ascii_lowercase();
-    name.push_str(&simple[1..]);
-    name.push_str("Of");
-    let parameter = KotlinType::class(class.render());
-    top_level_kotlin_function(&name, &parameter, Vec::new())
-}
-
 /// `kotlin.arrayOf<T>(vararg elements: T)`.
 pub(super) fn reference_array_factory() -> Option<CallTarget> {
     let id = crate::metadata::semantic::KotlinTypeParameterId(0);
@@ -222,6 +241,7 @@ pub(super) fn reference_array_factory() -> Option<CallTarget> {
         name: "T".to_owned(),
         id,
         nullable: false,
+        type_annotations: Box::default(),
     };
     let parameter = KotlinType::Class {
         internal: "kotlin/Array".to_owned(),
@@ -229,7 +249,7 @@ pub(super) fn reference_array_factory() -> Option<CallTarget> {
         nullable: false,
         shape: Default::default(),
     };
-    top_level_kotlin_function(
+    crate::libraries::klib_array_factory_signature(
         "arrayOf",
         &parameter,
         vec![TypeParameterShape {
@@ -237,31 +257,5 @@ pub(super) fn reference_array_factory() -> Option<CallTarget> {
             bounds: Vec::new(),
         }],
     )
-}
-
-pub(super) fn top_level_kotlin_function<'a>(
-    name: &str,
-    vararg: &'a KotlinType,
-    type_parameters: Vec<TypeParameterShape<'a, KotlinType>>,
-) -> Option<CallTarget> {
-    let package = ["kotlin".to_owned()];
-    let signature = callable_signature(
-        DeclarationContainer::<KotlinType> {
-            package: &package,
-            classes: &[],
-            native_interop_library: false,
-        },
-        &CallableShape {
-            name,
-            contexts: Vec::new(),
-            receiver: None,
-            params: vec![vararg],
-            vararg: Some(0),
-            type_parameters,
-            expect: false,
-            placement: Placement::Ordinary,
-        },
-    )
-    .ok()?;
-    Some(CallTarget::Public(signature))
+    .map(CallTarget::Public)
 }

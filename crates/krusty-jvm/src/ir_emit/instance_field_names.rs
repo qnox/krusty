@@ -29,6 +29,16 @@ pub(super) fn instance_field_jvm_name(
         .name(ir, class, field_index)
 }
 
+/// The JVM name of instance field `field_index` of `class`, for a bridge planned before any
+/// class is emitted.
+pub(super) fn backing_field_name(
+    ir: &IrFile,
+    class: krusty::ir::ClassId,
+    field_index: usize,
+) -> String {
+    class_names(ir, &ir.classes[class as usize]).names[field_index].clone()
+}
+
 #[derive(Default)]
 pub(super) struct InstanceFieldNamePlans {
     by_class: HashMap<TypeName, Vec<String>>,

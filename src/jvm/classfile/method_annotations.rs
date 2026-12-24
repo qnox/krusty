@@ -5,6 +5,20 @@ use super::{
     ClassWriter, ConstPool,
 };
 
+/// The internal names of a declaration's `@Throws` classes, in written order.
+pub(super) fn throws_classes(annotations: &crate::ir::DeclarationAnnotations) -> Vec<String> {
+    annotations
+        .thrown_classes()
+        .filter_map(|class| {
+            let descriptor = crate::jvm::names::annotation_class_literal_descriptor(class);
+            descriptor
+                .strip_prefix('L')
+                .and_then(|name| name.strip_suffix(';'))
+                .map(str::to_owned)
+        })
+        .collect()
+}
+
 impl ClassWriter {
     /// Attach kotlinc's non-null annotations to a previously-added method (matched by name+descriptor):
     /// `@org.jetbrains.annotations.NotNull` / `@Nullable` on the return (a method-level
@@ -83,8 +97,13 @@ impl ClassWriter {
             return;
         }
         let (vis, invis) = self.encode_method_annotations(annotations);
+        let throws: Vec<u16> = throws_classes(annotations)
+            .iter()
+            .map(|class| self.cp.class(class))
+            .collect();
         if let Some(m) = self.methods.iter_mut().find(|m| m.name == n && m.desc == d) {
             m.visible_anns = vis;
+            m.throws = throws;
             // A DECLARED annotation precedes the compiler's own `@NotNull`/`@Nullable` on the
             // return, whichever order the two setters ran in — kotlinc writes the user's first.
             m.invisible_anns.splice(0..0, invis);

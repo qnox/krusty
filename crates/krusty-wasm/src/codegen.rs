@@ -14,6 +14,7 @@ pub(crate) mod library_behavior;
 mod lower;
 mod module_tables;
 mod property_registry;
+mod source_js_externals;
 
 use krusty::backend::{Artifact, Backend, CheckedIrFile, Entry, BOX_RESULT_FRAME};
 use krusty::diag::DiagSink;
@@ -68,10 +69,14 @@ impl WasmBackend {
 #[derive(Default)]
 pub struct WasmModule {
     started: Option<Started>,
+    library_floating_point_text: bool,
     /// A file was declined, so the module is incomplete and is never encoded.
     declined: bool,
     /// The function the program starts in, and the file that declares it, once one has.
     entry: Option<(u32, String)>,
+    /// The function that initializes the file declaring the entry, which the program touches
+    /// first, when that file initializes lazily.
+    entry_file_initialization: Option<u32>,
     /// The interface member numbers of the source module being lowered, by its name.
     slot_plan: Option<(
         String,
@@ -80,11 +85,13 @@ pub struct WasmModule {
     /// What the files lowered so far contribute to whether a call through `kotlin.Any`'s slots
     /// reaches another file's slot with no body.
     reach: any_member_reach::ModuleReach,
-    /// Each file's top-level property initializer, in file order. They all run before the entry,
-    /// as the native target runs them at program start: a program's first touch of a file is
-    /// through its entry or a call that follows it, so starting with every initializer is the same
-    /// order the JVM's lazy facade initialization observes for a program declared in one file.
+    /// The top-level property initializer of each file that initializes eagerly, in file order:
+    /// they all run before the entry. A source file initializes lazily instead, on its first
+    /// top-level property access, as kotlinc does; a dependency's file has no such access path
+    /// from another dependency's.
     initializers: Vec<u32>,
+    /// Support initializers run before eager source initializers, including deferred support.
+    support_initializers: Vec<u32>,
 }
 
 struct Started {
@@ -102,9 +109,9 @@ impl Started {
     fn new(target: WasmTarget, library: crate::runtime::LibraryBehavior) -> Self {
         let mut module = Module::default();
         // The object model's types come first, so their indices are the ones `lower` names.
-        Runtime::declare_types(&mut module);
-        let mut host = Host::import(&mut module, target);
-        host.declare(&mut module);
+        let strings = Runtime::declare_types(&mut module);
+        let mut host = Host::import(&mut module, target, strings.1);
+        host.declare(&mut module, strings);
         let runtime = Runtime::start(&mut module, &host, library);
         Self {
             module,
@@ -148,6 +155,7 @@ impl Backend for WasmBackend {
             // `KProperty` one included: its entry reads the property, and its `get` forwards to
             // that entry.
             property_reference_values: true,
+            target_calls: None,
         })
     }
 
@@ -168,8 +176,8 @@ impl Backend for WasmBackend {
 
     fn dependency_classifier_representation(
         &self,
-    ) -> std::rc::Rc<dyn Fn(krusty::backend::DependencyClassifier) -> bool> {
-        std::rc::Rc::new(represents_dependency_classifier)
+    ) -> std::sync::Arc<dyn Fn(krusty::backend::DependencyClassifier) -> bool + Send + Sync> {
+        std::sync::Arc::new(represents_dependency_classifier)
     }
 
     /// The runtime's `StringBuilder` answers the `Appendable` and `CharSequence` members it
@@ -185,7 +193,64 @@ impl Backend for WasmBackend {
         true
     }
 
+    fn supports_library_floating_point_text(&self) -> bool {
+        true
+    }
+
+    fn enable_library_floating_point_text(&self, state: &mut Self::State) {
+        state.library_floating_point_text = true;
+    }
+
+    fn needs_library_floating_point_text(&self, state: &Self::State) -> bool {
+        state
+            .started
+            .as_ref()
+            .is_some_and(|started| started.runtime.needs_library_floating_point_text())
+    }
+
+    fn bind_library_floating_point_text(
+        &self,
+        state: &mut Self::State,
+        text: &krusty::backend::FloatingPointText,
+        diags: &mut krusty::diag::DiagSink,
+    ) {
+        let Some(started) = &mut state.started else {
+            return;
+        };
+        if !started.runtime.needs_library_floating_point_text() {
+            return;
+        }
+        let result = started
+            .callables
+            .dependency_object(text.companion)
+            .ok_or("the selected floating-point formatter did not publish its companion instance")
+            .and_then(|owner| {
+                started.runtime.bind_library_floating_point_text(
+                    &mut started.module,
+                    owner,
+                    started.callables.dependency(&text.float),
+                    started.callables.dependency(&text.double),
+                )
+            });
+        if let Err(message) = result {
+            diags.error(
+                krusty::diag::Span::new(0, 0),
+                format!("internal error: {message}"),
+            );
+        }
+    }
+
     fn imports_wasm_functions(&self) -> bool {
+        true
+    }
+
+    fn imports_js_externals(&self) -> bool {
+        self.target == WasmTarget::Js
+    }
+
+    /// An unsigned array's runtime object is the record of its library class, so its `Collection`
+    /// and `Iterable` members are the class's own overrides.
+    fn boxes_array_value_classes_by_overrides(&self) -> bool {
         true
     }
 
@@ -196,6 +261,19 @@ impl Backend for WasmBackend {
         lower::is_direct_operation(operation)
             || (operation == krusty::backend::BackendCompilerIntrinsic::JsCode
                 && self.target == WasmTarget::Js)
+    }
+
+    /// The stdlib's GC array classes and its `String` seam over them are this target's own array
+    /// and string representation, recognized by their exact declared signatures.
+    fn realizes_dependency_callable(
+        &self,
+        signature: krusty::backend::DependencyCallableSignature<'_>,
+    ) -> bool {
+        lower::array_storage::calls::recognize(signature).is_some()
+            || lower::js_references::recognize(signature).is_some()
+            || krusty::backend::throwable_storage::SuppressionAccessor::from_declaration(signature)
+                .is_some()
+            || krusty::backend::throwable_storage::is_stack_getter(signature)
     }
 
     /// An array classifier's `storage` property is this target's own array storage, and an
@@ -251,6 +329,12 @@ impl Backend for WasmBackend {
                 format!("{DECLINE_PREFIX}{construct} yet"),
             );
         };
+        if self.target == WasmTarget::Js {
+            if let Err(construct) = source_js_externals::realize(&mut file.ir) {
+                decline(state, construct);
+                return Vec::new();
+            }
+        }
         let selected = match file.kind {
             krusty::backend::CheckedIrUnitKind::Source => self
                 .entry
@@ -262,6 +346,14 @@ impl Backend for WasmBackend {
             parameters == krusty::backend::MainEntryParameters::Arguments
         }) {
             decline(state, "a `main` that takes its arguments".to_string());
+            return Vec::new();
+        }
+        if let Some(message) = krusty::backend::kotlinc_crashes::failed_lowering(
+            &file.ir,
+            krusty::backend::kotlinc_crashes::KlibCompiler::Wasm,
+        ) {
+            state.declined = true;
+            diags.error(krusty::diag::Span::new(0, 0), message.to_string());
             return Vec::new();
         }
         krusty::backend::construction_entries::publish_constructors(
@@ -282,7 +374,10 @@ impl Backend for WasmBackend {
             return Vec::new();
         }
         krusty::backend::dispatch_entries::realize(&mut file.ir, &file.dependency_exports);
-        let Ok(properties) = krusty::backend::local_properties::realize(&mut file.ir) else {
+        let Ok(properties) = krusty::backend::local_properties::realize_with(
+            &mut file.ir,
+            krusty::backend::local_properties::MemberAccess::Resolved,
+        ) else {
             decline(state, "a local delegated property".to_string());
             return Vec::new();
         };
@@ -290,9 +385,14 @@ impl Backend for WasmBackend {
         // checks on them.
         file.ir.record_klib_checks();
         let library = library_behavior::of(file.ir.reference);
-        let started = state
-            .started
-            .get_or_insert_with(|| Started::new(self.target, library));
+        let library_floating_point_text = state.library_floating_point_text;
+        let started = state.started.get_or_insert_with(|| {
+            let mut started = Started::new(self.target, library);
+            if library_floating_point_text {
+                started.runtime.enable_library_floating_point_text();
+            }
+            started
+        });
         if started.runtime.library() != library {
             decline(
                 state,
@@ -302,9 +402,6 @@ impl Backend for WasmBackend {
             return Vec::new();
         }
         if file.kind == krusty::backend::CheckedIrUnitKind::Source {
-            // A support unit has no source `CallableId`s. It is emitted immediately before the
-            // source file that selected it, so rotating the source registry here would discard
-            // cross-file reservations from the current source module.
             started.callables.enter_source_module(file.module_name);
             started.properties.enter_source_module(file.module_name);
             started.classes.enter_source_module(
@@ -315,6 +412,15 @@ impl Backend for WasmBackend {
                 &mut started.module,
             );
         } else {
+            // A support unit names the declarations of the program module it is lowered into
+            // where a library body reaches a class that module redeclares, so it reserves them in
+            // that module's registry, which the module's own files then define.
+            started
+                .callables
+                .enter_source_module(file.program_module_name);
+            started
+                .properties
+                .enter_source_module(file.program_module_name);
             started.classes.enter_dependency_support(
                 &file.ir,
                 &file.callables,
@@ -335,10 +441,10 @@ impl Backend for WasmBackend {
             );
             state.slot_plan = Some((file.module_name.to_owned(), plan));
             // The table types are built from the plan, so they are that module's too, except a
-            // dependency class's, which is the whole program's.
+            // dependency class's, which is the whole program's. A support unit reaches the tables
+            // of the program module it is lowered into, whose classes its bodies may dispatch on.
             started.tables.enter_plan(
-                (file.kind == krusty::backend::CheckedIrUnitKind::Source)
-                    .then_some(file.module_name),
+                Some(file.program_module_name),
                 file.classifiers.module().classes(),
                 &file.classifiers,
                 &started.classes,
@@ -357,7 +463,25 @@ impl Backend for WasmBackend {
                 }),
                 dependency_exports: &file.dependency_exports,
                 module_name: file.module_name,
+                program_module_name: file.program_module_name,
                 plan,
+                initialization: match file.kind {
+                    krusty::backend::CheckedIrUnitKind::Source
+                        if !file
+                            .classifiers
+                            .module()
+                            .eager_initialization_files()
+                            .contains(&file.source) =>
+                    {
+                        lower::FileInitialization::Lazy(file.source)
+                    }
+                    krusty::backend::CheckedIrUnitKind::Source => {
+                        lower::FileInitialization::EagerEntry(file.source)
+                    }
+                    krusty::backend::CheckedIrUnitKind::DependencySupport => {
+                        lower::FileInitialization::Eager
+                    }
+                },
             },
             lower::ModuleState {
                 module: &mut started.module,
@@ -378,7 +502,14 @@ impl Backend for WasmBackend {
             decline(state, construct);
             return Vec::new();
         }
-        state.initializers.extend(lowered.initializer);
+        match file.kind {
+            krusty::backend::CheckedIrUnitKind::Source => {
+                state.initializers.extend(lowered.initializer);
+            }
+            krusty::backend::CheckedIrUnitKind::DependencySupport => {
+                state.support_initializers.extend(lowered.initializer);
+            }
+        }
         if let Some((function, _)) = selected {
             let entry = match lowered.functions.get(function as usize).copied() {
                 Some(Some(entry)) => entry,
@@ -400,7 +531,10 @@ impl Backend for WasmBackend {
                         self.entry.kind.declaration()
                     ),
                 ),
-                None => state.entry = Some((entry, stem)),
+                None => {
+                    state.entry = Some((entry, stem));
+                    state.entry_file_initialization = lowered.file_initialization;
+                }
             }
         }
         Vec::new()
@@ -451,8 +585,11 @@ impl Backend for WasmBackend {
         let ty = started.module.func_type(Vec::new(), Vec::new());
         let mut code = Code::default();
         let mut locals = Vec::new();
-        for initializer in &state.initializers {
+        for initializer in state.support_initializers.iter().chain(&state.initializers) {
             code.call(*initializer);
+        }
+        if let Some(file) = state.entry_file_initialization {
+            code.call(file);
         }
         match self.entry.kind {
             Entry::Main => {
@@ -512,13 +649,13 @@ fn represents_dependency_classifier(classifier: krusty::backend::DependencyClass
 #[cfg(test)]
 mod tests {
     mod companion_declarations;
+    mod dependency_js_externals;
     mod laid_out_superclasses;
     mod reference_array_size;
 
     use super::{WasmBackend, WasmTarget};
     use krusty::backend::{Artifact, Backend, CommonIrPreparationError, Entry};
     use krusty::diag::DiagSink;
-    use krusty::libraries::EmptySymbolSource;
     use krusty::source::SourceInput;
 
     /// A suspend shape common preparation cannot lower is this backend's capability decline,
@@ -551,27 +688,23 @@ mod tests {
         entry: Entry,
         sources: &[&str],
     ) -> (Vec<Artifact>, Vec<String>) {
-        compile_program_with_provider(target, entry, sources, Box::new(EmptySymbolSource))
+        compile_program_with_provider(target, entry, sources, reference_stdlib(target))
     }
 
-    /// [`compile_program`] against the exact target stdlib, which declares the runtime
-    /// exceptions a checked cast throws.
-    fn compile_program_with_stdlib(
-        target: WasmTarget,
-        entry: Entry,
-        sources: &[&str],
-    ) -> (Vec<Artifact>, Vec<String>) {
+    /// The pinned target stdlib supplies the runtime declarations needed by code generation.
+    fn reference_stdlib(target: WasmTarget) -> Box<dyn krusty::libraries::SemanticPlatform> {
         use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
         let path = krusty::toolchain::kotlin_stdlib_klib_or_reason(
             krusty::backend::Backend::compilation_target(&WasmBackend::new(target)),
         )
         .unwrap_or_else(|reason| panic!("the exact target stdlib must be provisioned: {reason}"));
-        let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
-            path,
-            KlibStdlibSemantics::Wasm,
-        )])
-        .unwrap();
-        compile_program_with_provider(target, entry, sources, Box::new(libraries))
+        Box::new(
+            KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+                path,
+                KlibStdlibSemantics::Wasm,
+            )])
+            .unwrap(),
+        )
     }
 
     fn compile_program_with_provider(
@@ -605,7 +738,6 @@ mod tests {
             analysis,
             &stems,
             &WasmBackend::new(target).with_entry(entry),
-            "main",
             &mut diags,
         );
         let messages = diags.diags.iter().map(|diag| diag.msg.clone()).collect();
@@ -675,10 +807,118 @@ mod tests {
         }
     }
 
+    /// `object : Super(this)` passes the enclosing instance. The anonymous class does not capture
+    /// a local in its place.
+    #[test]
+    fn anonymous_object_enclosing_this_box_runs() {
+        let source = include_str!("../../../tests/box_regressions/anonymousObjectEnclosingThis.kt");
+        for target in WasmTarget::ALL {
+            let (artifacts, diagnostics) = compile_program(target, Entry::Box, &[source]);
+            assert_eq!(diagnostics, Vec::<String>::new(), "{target:?}");
+            let directory = std::env::temp_dir().join(format!(
+                "anonymous-enclosing-this-{}-{}",
+                target.name(),
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&directory).unwrap();
+            for (name, bytes) in &artifacts {
+                std::fs::write(directory.join(name), bytes).unwrap();
+            }
+            let loader = artifacts
+                .iter()
+                .find(|(name, _)| name.ends_with(".mjs"))
+                .expect("wasm loader")
+                .0
+                .as_str();
+            let output = std::process::Command::new("node")
+                .arg("--no-warnings")
+                .arg(directory.join(loader))
+                .output()
+                .expect("node runs the wasm box");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success(),
+                "{target:?} exit {:?}\n{stdout}{stderr}",
+                output.status.code()
+            );
+            assert_eq!(
+                stdout,
+                format!("{}OK", krusty::backend::BOX_RESULT_FRAME),
+                "{target:?} complete framed box result"
+            );
+            assert!(stderr.is_empty(), "{target:?} box stderr: {stderr:?}");
+            let _ = std::fs::remove_dir_all(&directory);
+        }
+    }
+
+    /// Shape tie-break and numeric preference, including `Nothing` witnesses. A `Nothing` argument
+    /// is `null!!`, so the file does not construct `NotImplementedError`.
+    #[test]
+    fn equally_specific_shape_and_numeric_preference_runs() {
+        use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
+        let source = include_str!(
+            "../../../tests/box_regressions/equallySpecificShapeAndNumericPreference.kt"
+        );
+        for target in WasmTarget::ALL {
+            let path = krusty::toolchain::kotlin_stdlib_klib_or_reason(
+                krusty::backend::Backend::compilation_target(&WasmBackend::new(target)),
+            )
+            .unwrap_or_else(|reason| {
+                panic!("the exact target stdlib must be provisioned: {reason}")
+            });
+            let libraries = KlibLibraries::open(&[KlibLibraryInput::platform_stdlib(
+                path,
+                KlibStdlibSemantics::Wasm,
+            )])
+            .unwrap();
+            let (artifacts, diagnostics) =
+                compile_program_with_provider(target, Entry::Box, &[source], Box::new(libraries));
+            assert_eq!(diagnostics, Vec::<String>::new(), "{target:?}");
+            let directory = std::env::temp_dir().join(format!(
+                "shape-preference-{}-{}",
+                target.name(),
+                std::process::id()
+            ));
+            std::fs::create_dir_all(&directory).unwrap();
+            for (name, bytes) in &artifacts {
+                std::fs::write(directory.join(name), bytes).unwrap();
+            }
+            let loader = artifacts
+                .iter()
+                .find(|(name, _)| name.ends_with(".mjs"))
+                .expect("wasm loader")
+                .0
+                .as_str();
+            let output = std::process::Command::new("node")
+                .arg("--no-warnings")
+                .arg(directory.join(loader))
+                .output()
+                .expect("node runs the wasm box");
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success(),
+                "{target:?} exit {:?}\n{stdout}{stderr}",
+                output.status.code()
+            );
+            assert_eq!(
+                stdout,
+                format!("{}OK", krusty::backend::BOX_RESULT_FRAME),
+                "{target:?} complete framed box result"
+            );
+            assert!(stderr.is_empty(), "{target:?} box stderr: {stderr:?}");
+            let _ = std::fs::remove_dir_all(&directory);
+        }
+    }
+
     /// A file dispatching `toString` on an erased receiver, and another file creating a value
     /// whose `toString` this target has no body for, decline together, whichever file comes first.
-    /// A lambda converted to a `fun interface` inside a local class is such a value: kotlinc-wasm
-    /// names its class after the local class, a name this target does not spell yet.
+    /// A lambda converted to a `fun interface` inside an enum entry body is such a value: its
+    /// container has no named `sam$` class here, unlike local classes
+    /// (`wasm_local_and_anonymous_sam_conversions_print_their_class_names` in
+    /// `tests/kotlin_box_wasm_conformance.rs` pins the printed local-class SAM names against
+    /// kotlinc-wasm).
     #[test]
     fn an_erased_to_string_declines_on_another_files_unprinted_value() {
         let show = "fun show(value: Any?): String = value.toString()\n\
@@ -688,14 +928,16 @@ mod tests {
             super::DECLINE_PREFIX
         )];
         let other = "fun interface Supplier { fun get(): Int }\n\
-                     fun converted(): String {\n\
-                     class Local { fun make(): Any = Supplier { 1 } }\n\
-                     return show(Local().make()) }";
+                     enum class Kind {\n\
+                         A { override fun make(): Any = Supplier { 1 } };\n\
+                         abstract fun make(): Any\n\
+                     }\n\
+                     fun converted(): String = show(Kind.A.make())";
         for target in WasmTarget::ALL {
             for sources in [[show, other], [other, show]] {
                 let (outputs, diagnostics) = compile_program(target, Entry::Box, &sources);
                 assert_eq!(diagnostics, expected, "{sources:?}");
-                assert!(outputs.is_empty());
+                assert!(outputs.is_empty(), "{sources:?}");
             }
         }
     }
@@ -720,7 +962,7 @@ mod tests {
     }
 
     /// A floating box prints its value, so another file boxing one leaves an erased `toString`
-    /// compilable.
+    /// compilable with the standard library that supplies its text formatter.
     #[test]
     fn an_erased_to_string_prints_another_files_floating_box() {
         let show = "fun show(value: Any?): String = value.toString()\n\
@@ -748,8 +990,7 @@ mod tests {
             krusty::conformance::TestTarget::WasmJs,
         );
         for target in WasmTarget::ALL {
-            let (outputs, diagnostics) =
-                compile_program_with_stdlib(target, Entry::Box, &[&source]);
+            let (outputs, diagnostics) = compile_program(target, Entry::Box, &[&source]);
             assert_eq!(diagnostics, Vec::<String>::new(), "{target:?}");
             assert!(!outputs.is_empty(), "{target:?}");
         }
@@ -769,15 +1010,19 @@ mod tests {
         }
     }
 
-    /// A function value converted to a `fun interface` in a local class is an instance of it with
-    /// no `toString` body, so rendering a value of that interface declines.
+    /// A function value converted to a `fun interface` in an enum entry body is an instance of
+    /// it with no named `toString` body, so rendering a value of that interface declines.
     #[test]
     fn a_fun_interface_to_string_declines_on_a_converted_function_value() {
         let source = "fun interface Supplier { fun get(): Int }\n\
+                      enum class Kind {\n\
+                          A { override fun make(): Supplier = Supplier { 1 } };\n\
+                          abstract fun make(): Supplier\n\
+                      }\n\
                       fun box(): String {\n\
-                      class Local { fun make(): Supplier = Supplier { 1 } }\n\
-                      val supplier = Local().make()\n\
-                      return if (\"$supplier\" == \"\") \"empty\" else \"OK\" }";
+                          val supplier = Kind.A.make()\n\
+                          return if (\"$supplier\" == \"\") \"empty\" else \"OK\"\n\
+                      }";
         for target in WasmTarget::ALL {
             let (outputs, diagnostics) = compile(target, source);
             assert_eq!(
@@ -808,16 +1053,20 @@ mod tests {
 
     /// A `var` can be assigned anything after its initializer, so rendering it still declines
     /// while the file creates a function value with no `toString` body, one converted to a
-    /// `fun interface` in a local class.
+    /// `fun interface` in an enum entry body.
     #[test]
     fn an_erased_to_string_of_a_reassigned_var_declines() {
         let source = "fun interface Supplier { fun get(): Int }\n\
+                      enum class Kind {\n\
+                          A { override fun make(): Supplier = Supplier { 1 } };\n\
+                          abstract fun make(): Supplier\n\
+                      }\n\
                       fun box(): String {\n\
-                      class Local { fun make(): Supplier = Supplier { 1 } }\n\
-                      val supplier = Local().make()\n\
-                      var message: Any = \"O\"\n\
-                      if (supplier.get() == 2) message = supplier\n\
-                      return \"$message\" + \"K\" }";
+                          val supplier = Kind.A.make()\n\
+                          var message: Any = \"O\"\n\
+                          if (supplier.get() == 2) message = supplier\n\
+                          return \"$message\" + \"K\"\n\
+                      }";
         for target in WasmTarget::ALL {
             let (outputs, diagnostics) = compile(target, source);
             assert_eq!(
@@ -883,7 +1132,7 @@ mod tests {
         // `read()` answers a `T` read as `String`, which kotlinc-wasm checks as a cast
         // (`NullCastToNonNullTypeIsClassCast`), so the stdlib declares the exception it throws.
         for target in WasmTarget::ALL {
-            let (outputs, diagnostics) = compile_program_with_stdlib(target, Entry::Box, &[source]);
+            let (outputs, diagnostics) = compile_program(target, Entry::Box, &[source]);
             assert_eq!(diagnostics, Vec::<String>::new());
             assert_eq!(outputs.len(), 2);
         }
@@ -974,7 +1223,7 @@ mod tests {
     fn a_class_implementing_an_interface_of_another_file_is_dispatched_and_tested() {
         // Backend contract: interface members are numbered per module, not per file.
         for target in WasmTarget::ALL {
-            let (outputs, diagnostics) = compile_program_with_stdlib(
+            let (outputs, diagnostics) = compile_program(
                 target,
                 Entry::Box,
                 &[
@@ -995,7 +1244,7 @@ mod tests {
     #[test]
     fn an_interface_member_with_two_implementations_compiles_to_one_module() {
         for target in WasmTarget::ALL {
-            let (outputs, diagnostics) = compile_program_with_stdlib(
+            let (outputs, diagnostics) = compile_program(
                 target,
                 Entry::Box,
                 &[
@@ -1030,16 +1279,27 @@ mod tests {
     }
 
     #[test]
-    fn an_unsupported_construct_declines_the_whole_compilation_by_name() {
-        let (outputs, diagnostics) = compile(
-            WasmTarget::Js,
-            "fun box(): String { var s = 0.0f; s %= 2f; return \"OK\" }",
-        );
-        assert_eq!(outputs, Vec::<Artifact>::new());
-        assert_eq!(
-            diagnostics,
-            ["krusty: the wasm backend does not support the operator Rem on `kotlin.Float` yet"]
-        );
+    fn unsigned_compound_division_uses_the_target_stdlib_operator() {
+        let source =
+            include_str!("../../../tests/box_regressions/unsignedCompoundDivisionHighBit.kt");
+        for target in WasmTarget::ALL {
+            let (outputs, diagnostics) = compile(target, source);
+            assert_eq!(diagnostics, Vec::<String>::new(), "{target:?}");
+            assert_eq!(outputs.len(), 2, "{target:?}");
+        }
+    }
+
+    #[test]
+    fn a_floating_remainder_compiles_on_both_targets() {
+        for target in WasmTarget::ALL {
+            let (outputs, diagnostics) = compile(
+                target,
+                "fun box(): String { var f = 5.5f; f %= 2f; var d = 5.5; d %= 2.0; \
+                 return if (f == 1.5f && d == 1.5) \"OK\" else \"fail\" }",
+            );
+            assert_eq!(diagnostics, Vec::<String>::new());
+            assert!(!outputs.is_empty());
+        }
     }
 
     #[test]
@@ -1072,7 +1332,7 @@ mod tests {
     #[test]
     fn a_class_compiles_to_one_module_on_both_targets() {
         for target in WasmTarget::ALL {
-            let (outputs, diagnostics) = compile_program_with_stdlib(
+            let (outputs, diagnostics) = compile_program(
                 target,
                 Entry::Box,
                 &[
@@ -1305,13 +1565,12 @@ mod tests {
                 &inputs,
                 krusty::frontend::PlatformProvider::new(
                     krusty::compiler::Backend::compilation_target(&backend),
-                    Box::new(EmptySymbolSource),
+                    reference_stdlib(target),
                 ),
-                &krusty::features::Session::default(),
+                &krusty::features::Session::new(krusty::features::LangFeatures::new(), name),
                 &mut diags,
             );
-            let Some(module) = session.emit_module(analysis, &stems, &metadata, name, &mut diags)
-            else {
+            let Some(module) = session.emit_module(analysis, &stems, &metadata, &mut diags) else {
                 break;
             };
             assert!(
@@ -1368,6 +1627,295 @@ mod tests {
                         "krusty: the program declares no `fun box(): String` to start in"
                     }
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn dependency_support_entries_link_across_wasm_support_units() {
+        use krusty::backend::{
+            instance_links::InstanceEntry, Backend, BackendModuleFacts, CheckedBackendClassifiers,
+            CheckedIrFile, CheckedIrUnitKind, TestSupportUnit,
+        };
+        use krusty::fir::OriginStore;
+        use krusty::ir::{
+            Callee, DependencySupportEntry, IrConst, IrEntryPoint, IrExpr, IrFile, IrFunction,
+            IrStatic, IrStaticAccessor, IrStaticAccessors, IrStaticPhases, MainEntryParameters,
+        };
+        use krusty::plugins::registry::NativePlugins;
+        use krusty::types::{Ty, Visibility};
+
+        let module_facts =
+            BackendModuleFacts::from_classifiers(std::iter::empty(), std::iter::empty())
+                .expect("empty facts");
+        let plugins = NativePlugins::default();
+        let origins = OriginStore::default();
+        let stems = vec!["Support".to_owned()];
+
+        for target in WasmTarget::ALL {
+            let stdlib = reference_stdlib(target);
+            let build_units = || {
+                let mut unit1_ir = IrFile::default();
+                let init_val = unit1_ir.add_expr(IrExpr::Const(IrConst::Int(10)));
+                unit1_ir.set_logical_type(init_val, Ty::Int);
+                unit1_ir.statics.push(IrStatic {
+                    name: "counter".to_owned(),
+                    ty: Ty::Int,
+                    init: Some(init_val),
+                    is_var: true,
+                    is_const: false,
+                    is_lateinit: false,
+                    owner: None,
+                    visibility: Visibility::Public,
+                    erased_declared_ty: None,
+                    accessors: IrStaticAccessors {
+                        getter: IrStaticAccessor::Absent,
+                        setter: IrStaticAccessor::Absent,
+                    },
+                    line: 0,
+                    accessor_lines: Default::default(),
+                    source_order: u32::MAX,
+                    property_delegate: false,
+                    deferred: false,
+                    phase: IrStaticPhases::default(),
+                });
+
+                let init_seed = unit1_ir.add_expr(IrExpr::Const(IrConst::Int(11)));
+                unit1_ir.set_logical_type(init_seed, Ty::Int);
+                let init_store = unit1_ir.add_expr(IrExpr::SetStatic {
+                    index: 0,
+                    value: init_seed,
+                });
+                unit1_ir.set_logical_type(init_store, Ty::Unit);
+                let init_body = unit1_ir.add_expr(IrExpr::Block {
+                    stmts: vec![init_store],
+                    value: None,
+                });
+                unit1_ir.callable_scopes.insert(init_body);
+                unit1_ir.set_logical_type(init_body, Ty::Unit);
+                let init_fn = unit1_ir.functions.len() as u32;
+                unit1_ir.functions.push(IrFunction {
+                    name: "initializeFile".to_owned(),
+                    params: Vec::new(),
+                    ret: Ty::Unit,
+                    body: Some(init_body),
+                    is_static: true,
+                    dispatch_receiver: None,
+                    param_checks: Vec::new(),
+                });
+                unit1_ir.dependency_file_initializers.insert(init_fn);
+
+                let read_expr = unit1_ir.add_expr(IrExpr::GetStatic(0));
+                unit1_ir.set_logical_type(read_expr, Ty::Int);
+                let read_ret = unit1_ir.add_expr(IrExpr::Return(Some(read_expr)));
+                unit1_ir.checked_return_depths.insert(read_ret, 0);
+                unit1_ir.set_logical_type(read_ret, Ty::Nothing);
+                let read_body = unit1_ir.add_expr(IrExpr::Block {
+                    stmts: vec![read_ret],
+                    value: None,
+                });
+                unit1_ir.callable_scopes.insert(read_body);
+                unit1_ir.set_logical_type(read_body, Ty::Unit);
+                let read_fn = unit1_ir.functions.len() as u32;
+                unit1_ir.functions.push(IrFunction {
+                    name: "readStaticcounter".to_owned(),
+                    params: Vec::new(),
+                    ret: Ty::Int,
+                    body: Some(read_body),
+                    is_static: true,
+                    dispatch_receiver: None,
+                    param_checks: Vec::new(),
+                });
+
+                let arg = unit1_ir.add_expr(IrExpr::GetValue(0));
+                unit1_ir.set_logical_type(arg, Ty::Int);
+                let set_expr = unit1_ir.add_expr(IrExpr::SetStatic {
+                    index: 0,
+                    value: arg,
+                });
+                unit1_ir.set_logical_type(set_expr, Ty::Unit);
+                let write_body = unit1_ir.add_expr(IrExpr::Block {
+                    stmts: vec![set_expr],
+                    value: None,
+                });
+                unit1_ir.callable_scopes.insert(write_body);
+                unit1_ir.set_logical_type(write_body, Ty::Unit);
+                let write_fn = unit1_ir.functions.len() as u32;
+                unit1_ir.functions.push(IrFunction {
+                    name: "writeStaticcounter".to_owned(),
+                    params: vec![Ty::Int],
+                    ret: Ty::Unit,
+                    body: Some(write_body),
+                    is_static: true,
+                    dispatch_receiver: None,
+                    param_checks: vec![None],
+                });
+
+                let exports = vec![
+                    (
+                        InstanceEntry::DependencySupport(DependencySupportEntry::FileInitializer {
+                            module: "demo".into(),
+                            file: 0,
+                        }),
+                        init_fn,
+                    ),
+                    (
+                        InstanceEntry::DependencySupport(DependencySupportEntry::StaticRead {
+                            module: "demo".into(),
+                            file: 0,
+                            slot: 1,
+                        }),
+                        read_fn,
+                    ),
+                    (
+                        InstanceEntry::DependencySupport(DependencySupportEntry::StaticWrite {
+                            module: "demo".into(),
+                            file: 0,
+                            slot: 1,
+                        }),
+                        write_fn,
+                    ),
+                ];
+
+                let mut unit2_ir = IrFile::default();
+                let call_init = unit2_ir.add_expr(IrExpr::Call {
+                    callee: Box::new(Callee::DependencySupportEntry {
+                        entry: DependencySupportEntry::FileInitializer {
+                            module: "demo".into(),
+                            file: 0,
+                        },
+                        params: Vec::new(),
+                        ret: Ty::Unit,
+                    }),
+                    dispatch_receiver: None,
+                    args: Vec::new(),
+                });
+                unit2_ir.set_logical_type(call_init, Ty::Unit);
+                let val = unit2_ir.add_expr(IrExpr::Const(IrConst::Int(42)));
+                unit2_ir.set_logical_type(val, Ty::Int);
+                let call_write = unit2_ir.add_expr(IrExpr::Call {
+                    callee: Box::new(Callee::DependencySupportEntry {
+                        entry: DependencySupportEntry::StaticWrite {
+                            module: "demo".into(),
+                            file: 0,
+                            slot: 1,
+                        },
+                        params: vec![Ty::Int],
+                        ret: Ty::Unit,
+                    }),
+                    dispatch_receiver: None,
+                    args: vec![val],
+                });
+                unit2_ir.set_logical_type(call_write, Ty::Unit);
+                let call_read = unit2_ir.add_expr(IrExpr::Call {
+                    callee: Box::new(Callee::DependencySupportEntry {
+                        entry: DependencySupportEntry::StaticRead {
+                            module: "demo".into(),
+                            file: 0,
+                            slot: 1,
+                        },
+                        params: Vec::new(),
+                        ret: Ty::Int,
+                    }),
+                    dispatch_receiver: None,
+                    args: Vec::new(),
+                });
+                unit2_ir.set_logical_type(call_read, Ty::Int);
+                let consumer_ret = unit2_ir.add_expr(IrExpr::Return(Some(call_read)));
+                unit2_ir.checked_return_depths.insert(consumer_ret, 0);
+                unit2_ir.set_logical_type(consumer_ret, Ty::Nothing);
+                let consumer_body = unit2_ir.add_expr(IrExpr::Block {
+                    stmts: vec![call_init, call_write, consumer_ret],
+                    value: None,
+                });
+                unit2_ir.callable_scopes.insert(consumer_body);
+                unit2_ir.set_logical_type(consumer_body, Ty::Unit);
+                unit2_ir.functions.push(IrFunction {
+                    name: "consume".to_owned(),
+                    params: Vec::new(),
+                    ret: Ty::Int,
+                    body: Some(consumer_body),
+                    is_static: true,
+                    dispatch_receiver: None,
+                    param_checks: Vec::new(),
+                });
+
+                let unit1 = CheckedIrFile::dependency_support_for_test(
+                    unit1_ir,
+                    CheckedIrUnitKind::DependencySupport,
+                    CheckedBackendClassifiers::new(&module_facts, stdlib.as_ref()),
+                    exports,
+                    TestSupportUnit {
+                        native_plugins: &plugins,
+                        module_name: "demo$klib_body$0$0",
+                        stems: &stems,
+                        origins: &origins,
+                    },
+                );
+                let unit2 = CheckedIrFile::dependency_support_for_test(
+                    unit2_ir,
+                    CheckedIrUnitKind::DependencySupport,
+                    CheckedBackendClassifiers::new(&module_facts, stdlib.as_ref()),
+                    Vec::new(),
+                    TestSupportUnit {
+                        native_plugins: &plugins,
+                        module_name: "demo$klib_body$0$1",
+                        stems: &stems,
+                        origins: &origins,
+                    },
+                );
+                let mut source_ir = IrFile::default();
+                let main_body = source_ir.add_expr(IrExpr::Block {
+                    stmts: Vec::new(),
+                    value: None,
+                });
+                source_ir.callable_scopes.insert(main_body);
+                source_ir.set_logical_type(main_body, Ty::Unit);
+                source_ir.functions.push(IrFunction {
+                    name: "main".to_owned(),
+                    params: Vec::new(),
+                    ret: Ty::Unit,
+                    body: Some(main_body),
+                    is_static: true,
+                    dispatch_receiver: None,
+                    param_checks: Vec::new(),
+                });
+                source_ir.entry_point = Some(IrEntryPoint {
+                    function: 0,
+                    parameters: MainEntryParameters::None,
+                });
+                let source_unit = CheckedIrFile::dependency_support_for_test(
+                    source_ir,
+                    CheckedIrUnitKind::Source,
+                    CheckedBackendClassifiers::new(&module_facts, stdlib.as_ref()),
+                    Vec::new(),
+                    TestSupportUnit {
+                        native_plugins: &plugins,
+                        module_name: "program",
+                        stems: &stems,
+                        origins: &origins,
+                    },
+                );
+                (unit1, unit2, source_unit)
+            };
+            for unit1_first in [true, false] {
+                let (unit1, unit2, source_unit) = build_units();
+                let backend = WasmBackend::new(target);
+                let mut state = Default::default();
+                let mut diags = DiagSink::new();
+                if unit1_first {
+                    backend.lower_ir_file(unit1, &mut state, &mut diags);
+                    backend.lower_ir_file(unit2, &mut state, &mut diags);
+                } else {
+                    backend.lower_ir_file(unit2, &mut state, &mut diags);
+                    backend.lower_ir_file(unit1, &mut state, &mut diags);
+                }
+                backend.lower_ir_file(source_unit, &mut state, &mut diags);
+                assert!(diags.diags.is_empty(), "{:?}", diags.diags);
+                backend.check_module(&state, &mut diags);
+                assert!(diags.diags.is_empty(), "{:?}", diags.diags);
+                let artifacts = backend.finalize(state, "support");
+                assert!(artifacts.iter().any(|(name, _)| name.ends_with(".wasm")));
             }
         }
     }

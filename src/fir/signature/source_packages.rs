@@ -3,6 +3,22 @@
 use super::{ResolvedModuleIndex, SourceFileId, TypeName};
 
 impl ResolvedModuleIndex {
+    /// The dotted Kotlin declaration name of a source classifier. The stable declaration name already
+    /// contains its lexical classifier path, so no JVM/internal name needs to be reinterpreted.
+    pub(crate) fn source_qualified_classifier_name(
+        &self,
+        declaration: crate::fir::DeclarationId,
+    ) -> Option<Box<str>> {
+        let source = self.declaration_anchor(declaration)?.source;
+        let declaration = self.declaration_name(declaration)?;
+        let package = self.source_package(source)?.render().replace('/', ".");
+        Some(if package.is_empty() {
+            Box::from(declaration)
+        } else {
+            format!("{package}.{declaration}").into_boxed_str()
+        })
+    }
+
     pub fn source_package(&self, source: SourceFileId) -> Option<TypeName> {
         self.source_packages.get(&source).copied()
     }

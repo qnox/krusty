@@ -48,7 +48,9 @@ pub(crate) fn attach_dependency_function_realization(
     function.callable.semantic_role = match semantic_role {
         Some(
             crate::types::SemanticCallRole::KotlinCharSequenceIterator
+            | crate::types::SemanticCallRole::KotlinIteratorIdentity
             | crate::types::SemanticCallRole::IntrinsicConstNumeric(_)
+            | crate::types::SemanticCallRole::IntrinsicConstString(_)
             | crate::types::SemanticCallRole::KotlinSuspendCoroutine,
         ) if !compiler_builtin_owner => None,
         role => role,
@@ -75,10 +77,37 @@ pub(crate) fn function_semantic_role(
     {
         return Some(SemanticCallRole::KotlinCharSequenceIterator);
     }
+    if iterator_identity(facts) {
+        return Some(SemanticCallRole::KotlinIteratorIdentity);
+    }
     if suspend_coroutine(facts) {
         return Some(SemanticCallRole::KotlinSuspendCoroutine);
     }
     None
+}
+
+/// `operator fun <T> Iterator<T>.iterator(): Iterator<T>`, the `kotlin.collections` extension
+/// that returns its receiver.
+fn iterator_identity(facts: &BuiltinFunctionDeclaration<'_>) -> bool {
+    let Some(receiver) = facts.receiver else {
+        return false;
+    };
+    facts.package.matches("kotlin/collections")
+        && facts.name == "iterator"
+        && facts.kind == FnKind::Extension
+        && facts.params.is_empty()
+        && facts.context_count == 0
+        && facts.type_parameter_count == 1
+        && facts.vararg.is_none()
+        && !facts.is_suspend
+        && facts.is_operator
+        && !facts.is_infix
+        && receiver.type_args().len() == 1
+        && receiver.type_args()[0].is_ty_param()
+        && receiver
+            .obj_parts()
+            .is_some_and(|(class, _)| class == crate::types::wk::iterator())
+        && facts.ret == receiver
 }
 
 fn plain(facts: &BuiltinFunctionDeclaration<'_>, kind: FnKind) -> bool {
@@ -544,40 +573,6 @@ fn progression_builder(facts: &BuiltinFunctionDeclaration<'_>) -> Option<Compile
     }
 }
 
-/// `ComparableRangeToHandler`: the stdlib's
-/// `operator fun <T : Comparable<T>> T.rangeTo(that: T): ClosedRange<T>`, declared by the
-/// authenticated compiler builtins owner. A dependency declaring the same shape keeps its body.
-fn comparable_range_to(
-    facts: &BuiltinFunctionDeclaration<'_>,
-    compiler_builtin_owner: bool,
-) -> Option<CompilerIntrinsic> {
-    use crate::types::wk;
-    if !compiler_builtin_owner
-        || facts.name != "rangeTo"
-        || !plain(facts, FnKind::Extension)
-        || !facts.is_operator
-        || facts.type_parameter_count != 1
-        || facts.vararg.is_some()
-    {
-        return None;
-    }
-    let element = facts.receiver?;
-    let bound = element.ty_param_bound()?;
-    let is_element = |ty: &Ty| match (ty.kind(), element.kind()) {
-        (TyKind::TyParam(name, _), TyKind::TyParam(declared, _))
-        | (TyKind::Var(name, _), TyKind::Var(declared, _)) => name == declared,
-        _ => false,
-    };
-    let applied_to_element = |ty: Ty, class| {
-        matches!(ty.kind(), TyKind::Obj(name, arguments)
-            if name == class && matches!(arguments.as_slice(), [argument] if is_element(argument)))
-    };
-    (applied_to_element(bound, wk::comparable())
-        && facts.params == [element]
-        && applied_to_element(facts.ret, wk::closed_range()))
-    .then_some(CompilerIntrinsic::ComparableRangeTo)
-}
-
 /// `matchStdlibExtensionContainsCall`: an operator `contains` extension of a closed range with one
 /// parameter.
 fn closed_range_contains(facts: &BuiltinFunctionDeclaration<'_>) -> Option<CompilerIntrinsic> {
@@ -655,23 +650,6 @@ fn coroutine(facts: &BuiltinFunctionDeclaration<'_>) -> Option<CompilerIntrinsic
     None
 }
 
-/// The package and name of the top-level declaration a compiler-inserted call with `role` reaches.
-/// Only this provider boundary spells it; candidates still carry `role` only after
-/// [`function_realization`] has checked their full signature.
-pub(crate) fn runtime_function_declaration(
-    role: CompilerIntrinsic,
-) -> Option<(TypeName, &'static str)> {
-    match role {
-        CompilerIntrinsic::UnsignedCompare { carrier: Ty::Int } => {
-            Some((crate::types::type_name("kotlin"), "uintCompare"))
-        }
-        CompilerIntrinsic::UnsignedCompare { carrier: Ty::Long } => {
-            Some((crate::types::type_name("kotlin"), "ulongCompare"))
-        }
-        _ => None,
-    }
-}
-
 fn function_realization_with_stdlib_owner(
     facts: BuiltinFunctionDeclaration<'_>,
     compiler_builtin_owner: bool,
@@ -693,13 +671,11 @@ fn function_realization_with_stdlib_owner(
     } else if facts.package.matches("kotlin/reflect") {
         reflection(&facts)
     } else if facts.package == crate::types::wk::kotlin_ranges_package() {
-        progression_builder(&facts)
-            .or_else(|| comparable_range_to(&facts, compiler_builtin_owner))
-            .or_else(|| {
-                compiler_builtin_owner
-                    .then(|| closed_range_contains(&facts))
-                    .flatten()
-            })
+        progression_builder(&facts).or_else(|| {
+            compiler_builtin_owner
+                .then(|| closed_range_contains(&facts))
+                .flatten()
+        })
     } else {
         None
     }
@@ -844,13 +820,18 @@ pub(crate) fn normalized_function_semantic_role(
         is_operator: function.flags.operator,
         is_infix: function.flags.infix,
     };
-    function_semantic_role(&facts).or_else(|| {
-        crate::libraries::intrinsic_const_numeric::function_operation(
-            &facts,
-            &function.callable.annotations,
-        )
-        .map(crate::types::SemanticCallRole::IntrinsicConstNumeric)
-    })
+    function_semantic_role(&facts)
+        .or_else(|| {
+            crate::libraries::intrinsic_const_numeric::function_operation(
+                &facts,
+                &function.callable.annotations,
+            )
+            .map(crate::types::SemanticCallRole::IntrinsicConstNumeric)
+        })
+        .or_else(|| {
+            crate::libraries::intrinsic_const_string::function_operation(&facts)
+                .map(crate::types::SemanticCallRole::IntrinsicConstString)
+        })
 }
 
 /// `IndicesHandler`'s `matchIterable`: the read-only `indices: IntRange` extension of
@@ -908,6 +889,9 @@ pub(crate) fn property_realization(
     if let Some(indices) = indices(&facts) {
         return Some(indices);
     }
+    if crate::libraries::intrinsic_const_character::is_character_code(&facts) {
+        return Some(CompilerIntrinsic::CharCode);
+    }
     if facts.context_count != 0 || facts.type_parameter_count != 0 || facts.mutable {
         return None;
     }
@@ -918,11 +902,6 @@ pub(crate) fn property_realization(
         facts.receiver,
         facts.ty,
     ) {
-        (package, "code", PropKind::Extension, Some(Ty::Char), Ty::Int)
-            if package.matches("kotlin") =>
-        {
-            Some(CompilerIntrinsic::CharCode)
-        }
         (package, "COROUTINE_SUSPENDED", PropKind::TopLevel, None, ty)
             if package.matches("kotlin/coroutines/intrinsics") && ty == Ty::obj("kotlin/Any") =>
         {
@@ -1607,160 +1586,6 @@ mod tests {
     }
 
     #[test]
-    fn comparable_range_to_requires_the_complete_generic_declaration_and_its_owner() {
-        let comparable_of = |name: &str| {
-            Ty::obj_args(
-                "kotlin/Comparable",
-                &[Ty::ty_param(name, Ty::nullable(Ty::obj("kotlin/Any")))],
-            )
-        };
-        let element = Ty::ty_param("T", comparable_of("T"));
-        let other = Ty::ty_param("U", comparable_of("U"));
-        let closed_range = |argument| Ty::obj_args("kotlin/ranges/ClosedRange", &[argument]);
-        let params = [element];
-        let declaration = BuiltinFunctionDeclaration {
-            package: crate::types::wk::kotlin_ranges_package(),
-            name: "rangeTo",
-            kind: FnKind::Extension,
-            receiver: Some(element),
-            params: &params,
-            ret: closed_range(element),
-            context_count: 0,
-            type_parameter_count: 1,
-            vararg: None,
-            is_suspend: false,
-            is_operator: true,
-            is_infix: false,
-        };
-        assert_eq!(
-            function_realization_with_stdlib_owner(declaration, true),
-            Some(CompilerIntrinsic::ComparableRangeTo)
-        );
-        assert_eq!(
-            function_realization_with_stdlib_owner(declaration, false),
-            None,
-            "an unauthenticated provider's identical declaration"
-        );
-
-        let other_params = [other];
-        let concrete_params = [comparable_of("T")];
-        let foreign_bound = Ty::ty_param("T", comparable_of("U"));
-        let indirect_bound = Ty::ty_param("T", Ty::ty_param("U", comparable_of("T")));
-        for (near, why) in [
-            (
-                BuiltinFunctionDeclaration {
-                    params: &other_params,
-                    ..declaration
-                },
-                "a parameter of another type parameter",
-            ),
-            (
-                BuiltinFunctionDeclaration {
-                    params: &concrete_params,
-                    ..declaration
-                },
-                "a Comparable parameter that is not the receiver's type parameter",
-            ),
-            (
-                BuiltinFunctionDeclaration {
-                    receiver: Some(foreign_bound),
-                    params: &[foreign_bound],
-                    ret: closed_range(foreign_bound),
-                    ..declaration
-                },
-                "a bound comparing with another type parameter",
-            ),
-            (
-                BuiltinFunctionDeclaration {
-                    receiver: Some(comparable_of("T")),
-                    params: &concrete_params,
-                    ret: closed_range(comparable_of("T")),
-                    ..declaration
-                },
-                "a Comparable receiver that is not a type parameter",
-            ),
-            (
-                BuiltinFunctionDeclaration {
-                    ret: closed_range(other),
-                    ..declaration
-                },
-                "a range of another element",
-            ),
-            (
-                BuiltinFunctionDeclaration {
-                    ret: Ty::nullable(closed_range(element)),
-                    ..declaration
-                },
-                "a nullable range",
-            ),
-            (
-                BuiltinFunctionDeclaration {
-                    ret: Ty::ty_param("U", closed_range(element)),
-                    ..declaration
-                },
-                "another type parameter bounded by the range",
-            ),
-            (
-                BuiltinFunctionDeclaration {
-                    ret: Ty::platform_nullable(closed_range(element)),
-                    ..declaration
-                },
-                "a platform range",
-            ),
-            (
-                BuiltinFunctionDeclaration {
-                    receiver: Some(indirect_bound),
-                    params: &[indirect_bound],
-                    ret: closed_range(indirect_bound),
-                    ..declaration
-                },
-                "an indirect bound through another type parameter",
-            ),
-            (
-                BuiltinFunctionDeclaration {
-                    type_parameter_count: 2,
-                    ..declaration
-                },
-                "a second type parameter",
-            ),
-            (
-                BuiltinFunctionDeclaration {
-                    is_infix: true,
-                    ..declaration
-                },
-                "an infix declaration",
-            ),
-            (
-                BuiltinFunctionDeclaration {
-                    is_suspend: true,
-                    ..declaration
-                },
-                "a suspend declaration",
-            ),
-            (
-                BuiltinFunctionDeclaration {
-                    is_operator: false,
-                    ..declaration
-                },
-                "a declaration that is not an operator",
-            ),
-            (
-                BuiltinFunctionDeclaration {
-                    package: type_name("fixture"),
-                    ..declaration
-                },
-                "another package",
-            ),
-        ] {
-            assert_eq!(
-                function_realization_with_stdlib_owner(near, true),
-                None,
-                "{why}"
-            );
-        }
-    }
-
-    #[test]
     fn indices_roles_require_the_complete_extension_property() {
         use crate::libraries::IndicesReceiver;
         let element = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
@@ -1886,6 +1711,64 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn iterator_identity_role_requires_the_complete_stdlib_declaration() {
+        let value = Ty::ty_param("T", Ty::nullable(Ty::obj_name(crate::types::wk::any())));
+        let iterator = Ty::obj_args_name(crate::types::wk::iterator(), &[value]);
+        let declaration = BuiltinFunctionDeclaration {
+            package: crate::types::type_name("kotlin/collections"),
+            name: "iterator",
+            kind: FnKind::Extension,
+            receiver: Some(iterator),
+            params: &[],
+            ret: iterator,
+            context_count: 0,
+            type_parameter_count: 1,
+            vararg: None,
+            is_suspend: false,
+            is_operator: true,
+            is_infix: false,
+        };
+        assert_eq!(
+            function_semantic_role(&declaration),
+            Some(crate::types::SemanticCallRole::KotlinIteratorIdentity)
+        );
+        let list = Ty::obj_args("kotlin/collections/List", &[value]);
+        for (why, declaration) in [
+            (
+                "another package",
+                BuiltinFunctionDeclaration {
+                    package: crate::types::type_name("fixture"),
+                    ..declaration
+                },
+            ),
+            (
+                "another receiver class",
+                BuiltinFunctionDeclaration {
+                    receiver: Some(list),
+                    ret: list,
+                    ..declaration
+                },
+            ),
+            (
+                "a result that is not the receiver",
+                BuiltinFunctionDeclaration {
+                    ret: Ty::obj_args_name(crate::types::wk::iterator(), &[Ty::String]),
+                    ..declaration
+                },
+            ),
+            (
+                "no operator modifier",
+                BuiltinFunctionDeclaration {
+                    is_operator: false,
+                    ..declaration
+                },
+            ),
+        ] {
+            assert_eq!(function_semantic_role(&declaration), None, "{why}");
+        }
     }
 
     #[test]

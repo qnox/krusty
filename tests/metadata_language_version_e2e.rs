@@ -1,8 +1,6 @@
 //! `-Xmetadata-version X.Y` independently overrides every emitted `@kotlin.Metadata` `mv` and the
-//! `META-INF/<module>.kotlin_module` version header with `[X, Y, 0]`. The standard public
-//! `-language-version` selects that same default stamp through the CLI; these tests isolate the
-//! backend-only override. The reference kotlinc's no-flag stamp is `[2, 4, 0]`, and its
-//! `-language-version 2.2` stamp is the value the internal override is compared against.
+//! `META-INF/<module>.kotlin_module` version header with `[X, Y, 0]`. Without an override, the
+//! stamp comes from the checked source language, which defaults according to the selected release.
 
 use super::common;
 
@@ -54,7 +52,7 @@ fn module_header(bytes: &[u8]) -> Vec<i32> {
         .collect()
 }
 
-/// The fixture compiled with the given `-language-version` stamp (`None` = no flag).
+/// Compile the fixture with an optional independent metadata stamp override.
 fn stamped(metadata_version: Option<[i32; 3]>) -> Vec<(String, Vec<u8>)> {
     common::compile_in_process_files_metadata_version(
         &[("Holder.kt", SRC)],
@@ -100,7 +98,9 @@ fn assert_stamped(metadata_version: Option<[i32; 3]>, expected: [i32; 3]) {
 
 #[test]
 fn no_flag_keeps_the_default_language_version_stamp() {
-    assert_stamped(None, [2, 4, 0]);
+    let release = krusty::kotlin_version::environment_release();
+    let expected = krusty::language_version::LanguageVersion::default_for(release);
+    assert_stamped(None, expected.metadata_version());
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn language_version_stamps_every_metadata_and_the_module_file() {
 
 /// The same fixture through kotlinc `-language-version 2.2`: every class's `mv`, including
 /// `$DefaultImpls`, the suspend lambda, and the inline function's object, and the module file are
-/// compared against the internal 2.2 stamp.
+/// compared against the stamp chosen from the checked language level.
 #[test]
 fn language_version_2_2_matches_kotlinc() {
     let Some(dir) = common::scratch_dir() else {
@@ -153,7 +153,16 @@ fn language_version_2_2_matches_kotlinc() {
     let reference_module = std::fs::read(out.join("META-INF/main.kotlin_module"))
         .expect("kotlinc writes the module file");
 
-    let actual = stamped(Some([2, 2, 0]));
+    let settings =
+        common::lane_language_settings(krusty::language_version::LanguageVersion::V2_2, &[]);
+    let actual = common::compile_in_process_files_language_settings(
+        &[("Holder.kt", SRC)],
+        &[common::stdlib_jar()],
+        Some(&common::jdk_modules()),
+        &settings,
+        None,
+    )
+    .expect("krusty compiles the fixture at language level 2.2");
     for (name, reference_bytes) in &reference {
         let (_, actual_bytes) = actual
             .iter()

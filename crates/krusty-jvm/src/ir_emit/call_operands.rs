@@ -234,8 +234,22 @@ impl Emitter<'_> {
                 leading: leading_non_argument_operands,
             },
         );
+        let ops = self.boxed_scalar_arguments(&ops, leading_non_argument_operands);
+        // A boxed inlined value reaches a reference parameter as the box its slot holds, as it
+        // reaches any other reference consumer: kotlinc's inlined body reads the parameter's erased
+        // slot and passes it on.
+        let boxed_reads = ops
+            .iter()
+            .zip(physical)
+            .filter(|(_, target)| !target.is_jvm_scalar())
+            .filter_map(|(&operand, _)| self.boxed_scalar_value_read(operand))
+            .collect::<Vec<_>>();
+        let boxed_reads = boxed_reads
+            .into_iter()
+            .filter(|&read| self.boxed_scalar_reads.insert(read))
+            .collect::<Vec<_>>();
         let mut index = 0usize;
-        self.emit_operands_adapted(None, &ops, code, |this, source, code| {
+        self.emit_operands_at_slots(None, &ops, physical, code, |this, source, code| {
             let parameter_index = index;
             let target = physical[index];
             index += 1;
@@ -255,10 +269,60 @@ impl Emitter<'_> {
                             .get(argument_index)
                             .copied()
                     });
-                this.coerce_declared_reference(source, declared, target, code);
+                let target_jvm = ir_ty_to_jvm(&target);
+                // `source` is already the verifier-visible stack type; only a `Nothing` operand has
+                // none, and its declared JVM type is `Void`. Erasing any other source again would
+                // turn a value-class box into its carrier.
+                let source_jvm = if source == Ty::Nothing {
+                    krusty::jvm::method_descriptors::jvm_declared_ty(&source)
+                } else {
+                    source
+                };
+                if source_jvm.is_jvm_scalar() && target_jvm.is_reference() {
+                    this.box_scalar_as_reference(source_jvm, source_jvm, target, code);
+                } else if source_jvm.is_reference() && target_jvm.is_jvm_scalar() && !code.is_dead()
+                {
+                    this.adapt_physical_operand(
+                        source_jvm,
+                        declared.unwrap_or(target),
+                        declared,
+                        target,
+                        code,
+                    );
+                } else {
+                    this.coerce_declared_reference(source_jvm, declared, target, code);
+                }
             }
-        });
+        })?;
+        for read in boxed_reads {
+            self.boxed_scalar_reads.remove(&read);
+        }
         Ok(())
+    }
+
+    /// `ops` with each call argument (those after the `leading` receivers) that only boxes a scalar
+    /// for a reference slot replaced by the scalar itself, which the call's adapter then boxes and
+    /// coerces at the callee's own slot (see [`Self::boxed_scalar_argument`]).
+    fn boxed_scalar_arguments(&self, ops: &[u32], leading: usize) -> Vec<u32> {
+        // Operands evaluated into temporaries first are boxed where kotlinc boxes them, before the
+        // spill, so each keeps its own boxing coercion.
+        if ops
+            .iter()
+            .skip(1)
+            .any(|&operand| self.spills_operand_prefix(operand))
+        {
+            return ops.to_vec();
+        }
+        ops.iter()
+            .enumerate()
+            .map(|(index, &operand)| {
+                if index < leading {
+                    operand
+                } else {
+                    self.boxed_scalar_argument(operand).unwrap_or(operand)
+                }
+            })
+            .collect()
     }
 
     /// The same representation boundary for a source `$default` stub. Unlike an ordinary source
@@ -358,6 +422,7 @@ impl Emitter<'_> {
                 leading: leading_non_argument_operands,
             },
         );
+        let ops = &self.boxed_scalar_arguments(ops, leading_non_argument_operands);
         self.emit_operands_at_slots(
             Some((call_expression, &origins)),
             ops,
@@ -423,6 +488,7 @@ impl Emitter<'_> {
                 leading: 1,
             },
         );
+        let ops = self.boxed_scalar_arguments(&ops, 1);
         let mut index = 0usize;
         self.emit_operands_at_slots(None, &ops, &physical, code, |this, source, code| {
             let operand = ops[index];
@@ -431,13 +497,14 @@ impl Emitter<'_> {
                 // A dispatch receiver is materialized at the class the call names only out of an
                 // erased `Object`: kotlinc names the receiver's own class, so it never widens one,
                 // and an `invokespecial` must see the current class, not the interface it calls. A
-                // generated property-reference value is the exception: kotlinc's StackValue
-                // boundary coerces its concrete carrier to the selected KProperty interface before
-                // `invokeinterface`. The IR class identity supplies that fact; the member spelling
+                // generated callable-reference value is the exception: kotlinc's StackValue
+                // boundary coerces its concrete carrier to the selected reflection interface
+                // before `invokeinterface`. The IR class identity supplies that fact; the spelling
                 // does not. A generic call's result still in its declaration's erased bound
                 // (`T : Throwable` read as `Throwable`) is not the receiver's own class yet:
                 // kotlinc coerces it to the substituted type the call names.
-                let property_reference = this.property_ref_class_and_captures(operand).is_some();
+                let callable_reference = this.property_ref_class_and_captures(operand).is_some()
+                    || this.function_ref_class_and_captures(operand).is_some();
                 let annotation_implementation =
                     this.annotation_implementation_interface(source).is_some();
                 let erased_bound = matches!(
@@ -449,10 +516,25 @@ impl Emitter<'_> {
                 let bound_view = this
                     .bound_receiver_slot(operand, krusty::types::type_name(owner))
                     .is_some();
-                let target = if !property_reference
+                // An enum-entry subclass is realized physically on `this` / `this$0` / captures,
+                // while virtual calls naming the declaring enum class expect a `checkcast` to that
+                // enum (unlike `invokespecial` super calls, which keep the concrete `this`).
+                let is_special = matches!(
+                    this.ir.expr(call_expression),
+                    krusty::ir::IrExpr::Call { callee, .. }
+                        if matches!(&**callee, krusty::ir::Callee::Special { .. })
+                );
+                let enum_entry_receiver = !is_special
+                    && source
+                        .non_null()
+                        .obj_internal()
+                        .and_then(|name| this.ir.class_id_by_name(name))
+                        .is_some_and(|class| this.ir.classes[class as usize].is_enum_entry);
+                let target = if !callable_reference
                     && !annotation_implementation
                     && !erased_bound
                     && !bound_view
+                    && !enum_entry_receiver
                     && source.is_reference()
                     && !super::jvm_is_erased_top(super::ir_ty_to_jvm(&source))
                 {
@@ -542,7 +624,7 @@ mod tests {
             param_checks: vec![],
         });
         let mismatched_call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(callee)),
+            callee: Box::new(Callee::local(callee)),
             dispatch_receiver: None,
             args: vec![],
         });

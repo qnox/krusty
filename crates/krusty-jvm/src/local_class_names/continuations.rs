@@ -21,9 +21,11 @@ fn same_name_ordinal(ir: &IrFile, fid: u32) -> usize {
         .enumerate()
         .take(fid as usize)
         .filter(|(other_fid, other)| {
-            continuation_source_name(ir, *other_fid as u32) == name
+            let other_fid = *other_fid as u32;
+            continuation_source_name(ir, other_fid) == name
                 && other.dispatch_receiver == function.dispatch_receiver
-                && ir.suspend_funs.contains(&(*other_fid as u32))
+                && ir.suspend_funs.contains(&other_fid)
+                && !ir.foreign_inline_templates.contains(&other_fid)
         })
         .count()
 }
@@ -39,14 +41,25 @@ fn same_name_ordinal(ir: &IrFile, fid: u32) -> usize {
 /// not its own identity: its continuation keeps the implementation name it was lifted under, so it
 /// cannot take the `<owner>$<enclosing>$N` name of the enclosing function's own classes.
 pub(crate) fn continuation_source_name(ir: &IrFile, fid: u32) -> &str {
+    if let Some((_, site)) = ir.lifted_functions.get(&fid) {
+        // A local function's continuation is named after the method it is lifted into
+        // (`outer$step`), which lifting has numbered but not yet applied to the function.
+        if let Some(lifted) = ir
+            .lifted_names
+            .get(&fid)
+            .filter(|_| site.is_local_function())
+        {
+            return lifted;
+        }
+    }
     if ir.lambda_origins.contains_key(&fid) || ir.lifted_functions.contains_key(&fid) {
         return &ir.functions[fid as usize].name;
     }
-    match ir.fn_source_names.get(&fid) {
+    match ir.facts(fid).source_name.as_ref() {
         Some(name) => name,
         None => {
             assert!(
-                !ir.fn_source_order.contains_key(&fid),
+                !ir.facts(fid).source_order.is_some(),
                 "source suspend function {fid} has no recorded source name"
             );
             &ir.functions[fid as usize].name
@@ -58,14 +71,14 @@ pub(crate) fn continuation_source_name(ir: &IrFile, fid: u32) -> &str {
 ///
 /// The sequence is shared with the anonymous objects those bodies declare, and the pass that names
 /// those objects is the one that leaves a position free for each suspend function, in declaration
-/// order. It publishes which position it left — `IrFile::fn_continuation_ordinal` — so there is one
+/// order. It publishes which position it left — `FunctionFacts::continuation_ordinal` — so there is one
 /// numbering, computed once. Nothing here re-derives it from a class name.
 pub(crate) fn continuation_ordinal(ir: &IrFile, fid: u32) -> usize {
-    match ir.fn_continuation_ordinal.get(&fid) {
+    match ir.facts(fid).continuation_ordinal.as_ref() {
         Some(&ordinal) => ordinal as usize,
         None => {
             assert!(
-                !ir.fn_source_order.contains_key(&fid),
+                !ir.facts(fid).source_order.is_some(),
                 "source suspend function {fid} has no published continuation ordinal"
             );
             // A lowering-made function has no source declaration, so no anonymous source object
@@ -123,4 +136,34 @@ pub(crate) fn name_continuation(
     );
     ir.declaration_paths.insert(type_name(&name), path);
     name
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use krusty::ir::IrFunction;
+    use krusty::types::Ty;
+
+    #[test]
+    fn foreign_inline_templates_do_not_advance_same_name_continuation_ordinal() {
+        let mut ir = IrFile::default();
+        for fid in 0..2u32 {
+            ir.functions.push(IrFunction {
+                name: "prepareGet".into(),
+                params: Vec::new(),
+                ret: Ty::Unit,
+                body: None,
+                is_static: true,
+                dispatch_receiver: None,
+                param_checks: Vec::new(),
+            });
+            ir.facts_mut(fid).source_name = Some("prepareGet".into());
+            ir.suspend_funs.push(fid);
+        }
+        ir.foreign_inline_templates.insert(0);
+        ir.inline_only_fns.insert(0);
+
+        assert_eq!(same_name_ordinal(&ir, 1), 0);
+        assert_eq!(continuation_ordinal(&ir, 1), 1);
+    }
 }

@@ -37,6 +37,7 @@ use krusty::jvm::names::method_descriptor;
 use krusty::types::{ty_subst, wk, CollectionKind, Ty, TypeName, Visibility};
 
 mod jdk_mutable_members;
+pub(crate) use jdk_mutable_members::is_mutable_only_jdk_member;
 
 /// kotlinc's `preComputedStubs` order: a class's applicable faces contribute their stubs in this
 /// order.
@@ -76,6 +77,7 @@ pub(super) struct CollectionMemberPlans {
     pub(super) read_only_stubs: ReadOnlyCollectionStubs,
     pub(super) abstract_overrides: crate::abstract_builtin_overrides::AbstractBuiltinOverrides,
     pub(super) to_array: crate::collection_to_array::CollectionToArray,
+    pub(super) delegation_order: crate::mapped_delegation_order::MappedDelegationOrder,
 }
 
 #[derive(Default)]
@@ -340,8 +342,9 @@ fn class_stubs(
                     declaration.name.clone(),
                     parameter_descriptor(&declaration.params),
                 ),
-                ir.fn_source_order
-                    .get(&function)
+                ir.facts(function)
+                    .source_order
+                    .as_ref()
                     .copied()
                     .unwrap_or(u32::MAX),
             )
@@ -706,9 +709,16 @@ pub(super) fn overridden_declaration_policy<T>(
 }
 
 /// A collection parameter with each of its arguments star-projected, `Collection<*>` for
-/// `Collection<E>`.
+/// `Collection<E>`. Arguments that already leave the parameter raw (`Collection<Nothing>`,
+/// `Collection<Nothing?>`) keep it unchanged so it stays raw without a generic `Signature`,
+/// matching kotlinc's `hasNothingInNonContravariantPosition`.
 pub(super) fn star_projected(parameter: Ty) -> Ty {
     let inner = parameter.non_null();
+    if inner.type_args().iter().any(|&argument| {
+        crate::ir_emit::makes_raw(krusty::types::TypeVariance::Invariant, argument)
+    }) {
+        return parameter;
+    }
     let Some(classifier) = inner.kotlin_class_internal() else {
         return parameter;
     };
@@ -1236,4 +1246,31 @@ fn implemented_members(
 /// A member's JVM parameter shape, keyed with a `void` result so that only the parameters compare.
 pub(super) fn parameter_descriptor(parameters: &[Ty]) -> String {
     method_descriptor(&jvm_tys(parameters), Ty::Unit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::star_projected;
+    use krusty::types::Ty;
+
+    #[test]
+    fn star_projected_preserves_raw_nothing_collection_parameters() {
+        let collection_nothing = Ty::obj_args("kotlin/collections/Collection", &[Ty::Nothing]);
+        let collection_nullable_nothing = Ty::obj_args(
+            "kotlin/collections/Collection",
+            &[Ty::nullable(Ty::Nothing)],
+        );
+        let collection_string = Ty::obj_args("kotlin/collections/Collection", &[Ty::String]);
+        let expected_star = Ty::obj_args(
+            "kotlin/collections/Collection",
+            &[Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")))],
+        );
+
+        assert_eq!(star_projected(collection_nothing), collection_nothing);
+        assert_eq!(
+            star_projected(collection_nullable_nothing),
+            collection_nullable_nothing
+        );
+        assert_eq!(star_projected(collection_string), expected_star);
+    }
 }

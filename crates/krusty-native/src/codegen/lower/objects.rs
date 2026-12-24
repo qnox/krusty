@@ -15,6 +15,7 @@ use super::type_checks::{is_runtime_constructed, ThrowableOperands};
 use super::*;
 use krusty::types::TypeName;
 
+mod annotation_members;
 #[cfg(test)]
 mod layout_tests;
 mod map_members;
@@ -62,6 +63,9 @@ pub(super) mod ktype {
     /// the note on `KType`. Absent when it binds none.
     pub const REFERENCE_CONTEXT_OFFSETS: u32 = 176;
     pub const REFERENCE_CONTEXT_COUNT: u32 = 184;
+    /// Nonzero on a descriptor that names a dependency class by identity alone; see the note on
+    /// `KType`.
+    pub const NOMINAL: u32 = 188;
     pub const SIZE: usize = 192;
 }
 
@@ -113,10 +117,13 @@ pub(super) fn any_member(symbol: &str) -> Option<(Vec<Ty>, Ty)> {
         // A callable reference's own `equals`/`hashCode`: same shapes as `kotlin.Any`'s, different
         // answers. See the note beside them in `krusty_rt.h`.
         "kt_reference_equals" => (vec![any(), any()], Ty::Boolean),
-        "kt_reference_hash_code" => (vec![any()], Ty::Int),
+        "kt_reference_hash_code" | "kt_reference_declaration_hash_code" => (vec![any()], Ty::Int),
         // `Throwable.toString()`, which every class declared under one of the runtime's exception
         // types inherits — the qualified name, and `: message` after it when there is one.
         "kt_throwable_to_string" => (vec![any()], any()),
+        // `Throwable.message` and `Throwable.cause`, the two accessors that follow `Any`'s three in
+        // the table of every runtime exception class.
+        "kt_throwable_message" | "kt_throwable_cause" => (vec![any()], any()),
         _ => return None,
     })
 }
@@ -173,6 +180,8 @@ pub(super) struct DescriptorShape<'s> {
     /// Where the collector finds this type's references.
     pub(super) reference_offsets: &'s [u32],
     pub(super) vtable: &'s [FuncId],
+    /// The symbol the vtable is published under; `None` keeps it local.
+    pub(super) vtable_symbol: Option<&'s str>,
     /// Indexed by interface member number; empty for a type implementing no interface of the
     /// program.
     pub(super) itable: &'s [FuncId],
@@ -215,6 +224,14 @@ impl<'a> FileLowering<'a> {
     ) -> Option<model::Dispatch> {
         self.model
             .dispatch(self.ir, self.model.numbers(), class, key)
+    }
+
+    /// Whether this unit lays `internal` out itself. A class an earlier support unit laid out is
+    /// in the file only to receive members, so its constructors and instance are that unit's.
+    pub(super) fn lays_out_class(&self, internal: TypeName) -> bool {
+        self.ir.class_id_by_name(internal).is_some_and(|class| {
+            self.ir.classes[class as usize].ownership != krusty::ir::ClassOwnership::EarlierUnit
+        })
     }
 
     pub(super) fn class_of(&self, internal: TypeName, what: &str) -> Result<ClassId, Unsupported> {
@@ -271,6 +288,20 @@ impl<'a> FileLowering<'a> {
     /// vtables synthesize — everything a body may reference, before any body is compiled.
     pub(super) fn declare_classes(&mut self) -> Result<(), Unsupported> {
         for class in 0..self.ir.classes.len() as ClassId {
+            if self.ir.classes[class as usize].ownership == krusty::ir::ClassOwnership::EarlierUnit
+            {
+                // An earlier unit owns the class's descriptor, constructors and tables: this unit
+                // adds final members over its layout and reads the descriptor it published.
+                let descriptor = self.earlier_unit_descriptor(class)?;
+                self.classes.push(ClassItems {
+                    descriptor,
+                    published_descriptor: None,
+                    constructor: None,
+                    singleton: None,
+                    secondaries: Vec::new(),
+                });
+                continue;
+            }
             let base = self.class_base(class).to_string();
             let (descriptor, linkable_symbol) = self.declare_descriptor(class, &base)?;
             let published_descriptor =
@@ -337,6 +368,7 @@ impl<'a> FileLowering<'a> {
                         | Slot::ValueBridge { .. }
                         | Slot::Bridge { .. }
                         | Slot::DeclaredBridge { .. }
+                        | Slot::LaidOutBridge { .. }
                         | Slot::FunctionBridge { .. }
                         | Slot::AccessorBridge { .. }
                 )
@@ -398,9 +430,32 @@ impl<'a> FileLowering<'a> {
                 let id = self.declare_slot_function(
                     &slot,
                     &owners,
-                    &format!("kt_declared_bridge_{target}_{target_slot}"),
+                    &match target_slot {
+                        Some(slot) => format!("kt_declared_bridge_{target}_{slot}"),
+                        None => format!("kt_declared_bridge_{target}_direct"),
+                    },
                     &params,
                     *result,
+                )?;
+                self.accessors.insert(slot, id);
+                continue;
+            }
+            if let Slot::LaidOutBridge {
+                declared,
+                declared_result,
+                ..
+            } = &slot
+            {
+                // The INTERFACE's signature, which is what a caller through its table passes and
+                // reads.
+                let mut params = vec![any()];
+                params.extend(declared.iter().copied());
+                let id = self.declare_slot_function(
+                    &slot,
+                    &owners,
+                    &format!("kt_laid_out_bridge_{}", self.accessors.len()),
+                    &params,
+                    *declared_result,
                 )?;
                 self.accessors.insert(slot, id);
                 continue;
@@ -516,9 +571,39 @@ impl<'a> FileLowering<'a> {
         Ok(())
     }
 
+    /// The descriptor of `class`, which an earlier support unit defined and published under the
+    /// class's KLIB identity.
+    fn earlier_unit_descriptor(&mut self, class: ClassId) -> Result<DataId, Unsupported> {
+        let name = self.ir.classes[class as usize].fq_name;
+        let identity = self
+            .classifiers
+            .classifier(name)
+            .and_then(|fact| fact.klib_identity.clone())
+            .ok_or_else(|| {
+                declined!(
+                    "a class of an earlier unit with no KLIB identity (`{}`)",
+                    name.render()
+                )
+            })?;
+        let symbol = self
+            .laid_out
+            .published_descriptor(&identity)?
+            .ok_or_else(|| {
+                declined!(
+                    "a class of an earlier unit with no published descriptor (`{}`)",
+                    name.render()
+                )
+            })?;
+        self.import_data(symbol)
+    }
+
     /// Define what `declare_classes` declared.
     pub(super) fn define_classes(&mut self) -> Result<(), Unsupported> {
         for &class in &self.model.order.clone() {
+            if self.ir.classes[class as usize].ownership == krusty::ir::ClassOwnership::EarlierUnit
+            {
+                continue;
+            }
             self.define_descriptor(class)?;
         }
         let accessors: Vec<(Slot, FuncId)> = self
@@ -570,6 +655,7 @@ impl<'a> FileLowering<'a> {
             instance_size,
             reference_offsets,
             vtable,
+            vtable_symbol,
             itable,
             function_invokes,
             instantiable,
@@ -598,7 +684,7 @@ impl<'a> FileLowering<'a> {
             Some(id)
         };
 
-        let table = self.declare_local_data(&format!("kt_vtable_{base}"), false)?;
+        let table = self.declare_vtable_data(vtable_symbol, base)?;
         let mut description = DataDescription::new();
         description.define(vec![0; vtable.len() * 8].into_boxed_slice());
         description.set_align(8);
@@ -796,6 +882,9 @@ impl<'a> FileLowering<'a> {
                 },
                 Slot::Abstract => self.import("kt_abstract_method_called", &[], Ty::Unit)?,
                 Slot::ModuleFunction(callable) => self.interface_default_import(*callable)?,
+                Slot::ModuleAccessor { property, setter } => {
+                    self.interface_accessor_import(*property, *setter)?
+                }
                 Slot::Inherited { slot } => self.inherited_entry(laid_out, Some(*slot), None)?,
                 Slot::InheritedInterface { number } => {
                     self.inherited_entry(laid_out, None, Some(*number))?
@@ -806,6 +895,7 @@ impl<'a> FileLowering<'a> {
                 | Slot::ValueBridge { .. }
                 | Slot::Bridge { .. }
                 | Slot::DeclaredBridge { .. }
+                | Slot::LaidOutBridge { .. }
                 | Slot::FunctionBridge { .. }
                 | Slot::AccessorBridge { .. } => self.accessors[slot],
             });
@@ -829,8 +919,44 @@ impl<'a> FileLowering<'a> {
             .ok_or("an interface default with no module-wide carriers")?;
         let mut params = vec![any()];
         params.extend_from_slice(parameters);
-        let symbol =
-            super::super::super::symbols::module_function_symbol(self.module_name, callable);
+        let symbol = super::super::super::symbols::module_function_symbol(
+            self.program_module_name,
+            callable,
+        );
+        self.import(&symbol, &params, result)
+    }
+
+    /// The body of an interface property accessor another file of the module declares, under the
+    /// accessor's module symbol, which that file exports: it takes the receiver as an object and
+    /// the member's accessor operands, then (for a setter) the value.
+    fn interface_accessor_import(
+        &mut self,
+        property: krusty::fir::PropertyId,
+        setter: bool,
+    ) -> Result<FuncId, Unsupported> {
+        use krusty::backend::class_tables::module_slots::PlanKey;
+        let (operands, value) = self
+            .slot_plan
+            .interfaces()
+            .property_carriers(if setter {
+                PlanKey::Setter(property)
+            } else {
+                PlanKey::Getter(property)
+            })
+            .ok_or("an interface property default with no module-wide carriers")?;
+        let mut params = vec![any()];
+        params.extend_from_slice(operands);
+        let result = if setter {
+            params.push(value);
+            Ty::Unit
+        } else {
+            value
+        };
+        let symbol = super::super::super::symbols::module_property_accessor_symbol(
+            self.module_name,
+            property,
+            setter,
+        );
         self.import(&symbol, &params, result)
     }
 
@@ -870,10 +996,28 @@ impl<'a> FileLowering<'a> {
                     .clone();
                 self.import_data(&symbol)?
             }
+            // An enum's storage is the language's, and its descriptor is what marks the class an
+            // enum for the runtime's own orders.
+            (None, None)
+                if super::super::super::classes::is_enum(&self.ir.classes[class as usize]) =>
+            {
+                self.import_data("kt_type_enum")?
+            }
+            (None, None)
+                if super::classifier_shapes::is_number(self.ir.classes[class as usize].fq_name) =>
+            {
+                self.import_data("kt_type_number")?
+            }
             (None, None) => {
-                match model::external_base(self.ir.classes[class as usize].superclass) {
+                let parent = self.ir.classes[class as usize].superclass;
+                match model::external_base(parent) {
                     Some(base) => self.import_data(base.descriptor)?,
-                    None => self.import_data("kt_type_any")?,
+                    // A library superclass the runtime does not name (`kotlin.Enum` below an enum)
+                    // is still on this class's chain, by its declared identity.
+                    None => match self.nominal_descriptor(Ty::obj_name(parent))? {
+                        Some(descriptor) => descriptor,
+                        None => self.import_data("kt_type_any")?,
+                    },
                 }
             }
         };
@@ -892,6 +1036,11 @@ impl<'a> FileLowering<'a> {
             let descriptor = self
                 .type_descriptor(Ty::obj_name(name))?
                 .ok_or("an interface of the module with no descriptor")?;
+            if !interfaces.contains(&descriptor) {
+                interfaces.push(descriptor);
+            }
+        }
+        for descriptor in self.dependency_interface_memberships(class, &local_interfaces)? {
             if !interfaces.contains(&descriptor) {
                 interfaces.push(descriptor);
             }
@@ -934,6 +1083,7 @@ impl<'a> FileLowering<'a> {
                 instance_size: layout.instance_size,
                 reference_offsets: &layout.reference_offsets,
                 vtable: &vtable,
+                vtable_symbol: self.carried_pointed_vtable_symbol(class).as_deref(),
                 itable: &itable,
                 function_invokes: &function_invokes,
                 instantiable,
@@ -1037,7 +1187,7 @@ impl<'a> FileLowering<'a> {
         let mut prefix_operands = 0usize;
         // Whether the `super(…)` this constructor writes reaches a `Throwable` the RUNTIME owns.
         // There is no constructor to call then, so the two fields are written here instead.
-        let mut throwable_base = false;
+        let mut throwable_base = None;
         // Whether this constructor writes its own prefix into the fields those parameters back.
         let mut stores_its_prefix = false;
         let (target, target_params): (Option<FuncId>, Vec<Ty>) = match &secondary.delegate {
@@ -1153,7 +1303,7 @@ impl<'a> FileLowering<'a> {
                     // The operands are read from the delegation's own arguments, so all four of
                     // Kotlin's forms reach the same two fields.
                     None if model::external_base(*owner).is_some() => {
-                        throwable_base = true;
+                        throwable_base = Some(*owner);
                         (None, target_params.clone())
                     }
                     // A superclass an earlier file laid out, through the entry its file exports
@@ -1294,27 +1444,27 @@ impl<'a> FileLowering<'a> {
                     .ins()
                     .store(trusted(), params[slot], this, offset);
             }
-            let mut operands = vec![this];
-            // The prefix this constructor was handed, passed on unchanged: a sibling of an inner
-            // class's constructor takes the same outer instance.
-            for index in 0..prefix_operands {
-                operands.push(params[index + 1]);
-            }
-            for (&argument, ty) in arguments.iter().zip(&target_params) {
-                let Some(value) = body.coerce(argument, *ty)? else {
-                    return Err("a `Unit` constructor delegation argument".into());
-                };
-                operands.push(value);
-            }
             if let Some(target) = target {
+                let mut operands = vec![this];
+                // The prefix this constructor was handed, passed on unchanged: a sibling of an inner
+                // class's constructor takes the same outer instance.
+                for index in 0..prefix_operands {
+                    operands.push(params[index + 1]);
+                }
+                for (&argument, ty) in arguments.iter().zip(&target_params) {
+                    let Some(value) = body.coerce(argument, *ty)? else {
+                        return Err("a `Unit` constructor delegation argument".into());
+                    };
+                    operands.push(value);
+                }
                 let func_ref = body.func_ref(target);
                 body.emit_call(func_ref, &operands)?;
-            } else if throwable_base {
+            } else if let Some(owner) = throwable_base {
                 // The base's storage, written in the place and order its constructor would have
                 // run. The operands are the delegation's own arguments, read the same way a direct
                 // `Exception(…)` reads them, so all four of Kotlin's forms land here.
                 let Some(written) =
-                    body.throwable_operands(&name, &arguments, Some(&target_params))?
+                    body.throwable_operands(owner, &name, &arguments, Some(&target_params))?
                 else {
                     return Ok(());
                 };
@@ -1328,7 +1478,7 @@ impl<'a> FileLowering<'a> {
                     ThrowableOperands::MessageAndCause { message, cause } => (message, cause),
                     ThrowableOperands::Cause(cause) => {
                         let rendered = body.runtime_call(
-                            "kt_throwable_message_of_cause",
+                            "kt_throwable_render_message",
                             &[any()],
                             any(),
                             &[cause],
@@ -1395,11 +1545,33 @@ impl<'a> FileLowering<'a> {
         {
             let forwarded = super::super::super::captures::carried_parameters(self.ir, *target);
             let forwarded_ret = self.ir.functions[*target as usize].ret;
+            let bridge_target = match *target_slot {
+                Some(slot) => super::object_entries::BridgeTarget::Slot(slot),
+                None => super::object_entries::BridgeTarget::Function(*target),
+            };
             return self.define_converting_bridge(
                 (parameters, *result),
                 (&forwarded, forwarded_ret),
-                super::object_entries::BridgeTarget::Slot(*target_slot),
+                bridge_target,
+                &[],
                 &format!("bridge to `{}`", self.ir.functions[*target as usize].name),
+                id,
+            );
+        }
+        if let Slot::LaidOutBridge {
+            declared,
+            declared_result,
+            implemented,
+            implemented_result,
+            target_slot,
+        } = slot
+        {
+            return self.define_converting_bridge(
+                (declared, *declared_result),
+                (implemented, *implemented_result),
+                super::object_entries::BridgeTarget::Slot(*target_slot),
+                &[],
+                "bridge to a member of a superclass of another file",
                 id,
             );
         }
@@ -1462,7 +1634,14 @@ impl<'a> FileLowering<'a> {
                 if body.terminated {
                     return Ok(());
                 }
-                body.builder.ins().return_(&[value]);
+                match value {
+                    Some(value) => {
+                        body.builder.ins().return_(&[value]);
+                    }
+                    None => {
+                        body.builder.ins().return_(&[]);
+                    }
+                }
                 body.terminate();
                 Ok(())
             })
@@ -1474,173 +1653,6 @@ impl<'a> FileLowering<'a> {
                     .store(trusted(), params[1], params[0], offset);
                 Ok(())
             })
-        }
-    }
-
-    /// An ANNOTATION instance's `equals`, `hashCode` and `toString`: the same answers Kotlin gives,
-    /// which are the MEMBERS' and not the object's identity.
-    ///
-    /// An array member is compared, hashed and rendered by CONTENT — the one place these differ
-    /// from a data class's, where an array member is compared by identity. `hashCode` is the
-    /// contract sum of `(127 * name.hashCode()) xor value.hashCode()` over the members, and a
-    /// program can read it: the corpus computes that sum in Kotlin and compares.
-    ///
-    /// The member's NAME hash is taken at run time rather than folded here, so it is the same
-    /// `String.hashCode` the program's own `name.hashCode()` reaches. Folding it would be a second
-    /// statement of that function, and the two would have to be kept equal by hand.
-    fn define_annotation_member(
-        &mut self,
-        class: ClassId,
-        member: AnyMember,
-        id: FuncId,
-    ) -> Result<(), Unsupported> {
-        let layout = self.model.layout(class).clone();
-        let declaration = self.ir.classes[class as usize].clone();
-        let kotlin_name = self.kotlin_name(class);
-        let name = format!("{}.{member:?}", declaration.fq_name());
-        let descriptor = self.classes[class as usize].descriptor;
-        // Each member as (its Kotlin name, its type, where it sits).
-        let members: Vec<(String, Ty, i32)> = declaration
-            .fields
-            .iter()
-            .enumerate()
-            .map(|(index, field)| {
-                (
-                    field.name.clone(),
-                    field.ty,
-                    layout.fields[index].offset as i32,
-                )
-            })
-            .collect();
-        for (_, ty, _) in &members {
-            if self.carrier(*ty).clif().is_none() {
-                return Err(declined!(
-                    "an annotation member of `{ty:?}` (`{}`)",
-                    declaration.fq_name()
-                ));
-            }
-        }
-        match member {
-            AnyMember::Equals => {
-                let signature = self.signature_of(&[any(), any()], Ty::Boolean)?;
-                self.emit_function(id, signature, Ty::Boolean, &name, &mut |body, params| {
-                    let (left, right) = (params[0], params[1]);
-                    let differs = body.builder.create_block();
-                    let type_address = body.data_address(descriptor);
-                    let same_type = body
-                        .runtime_call(
-                            "kt_is_instance",
-                            &[any(), any()],
-                            Ty::Boolean,
-                            &[right, type_address],
-                        )?
-                        .expect("`kt_is_instance` returns a Boolean");
-                    let compare = body.builder.create_block();
-                    body.builder
-                        .ins()
-                        .brif(same_type, compare, &[], differs, &[]);
-                    body.continue_in(compare);
-                    body.builder.seal_block(compare);
-                    for (_, ty, offset) in &members {
-                        let clif = body.carrier(*ty).clif().expect("checked above");
-                        let mine = body.builder.ins().load(clif, trusted(), left, *offset);
-                        let theirs = body.builder.ins().load(clif, trusted(), right, *offset);
-                        let equal = if ty.non_null().is_array() {
-                            body.runtime_call(
-                                "kt_array_content_equals",
-                                &[any(), any()],
-                                Ty::Boolean,
-                                &[mine, theirs],
-                            )?
-                            .expect("`kt_array_content_equals` returns a Boolean")
-                        } else {
-                            body.values_equal(mine, theirs, *ty)?
-                        };
-                        let next = body.builder.create_block();
-                        body.builder.ins().brif(equal, next, &[], differs, &[]);
-                        body.continue_in(next);
-                        body.builder.seal_block(next);
-                    }
-                    let yes = body.builder.ins().iconst(types::I8, 1);
-                    body.builder.ins().return_(&[yes]);
-                    body.terminate();
-                    body.continue_in(differs);
-                    body.builder.seal_block(differs);
-                    let no = body.builder.ins().iconst(types::I8, 0);
-                    body.builder.ins().return_(&[no]);
-                    body.terminate();
-                    Ok(())
-                })
-            }
-            AnyMember::HashCode => {
-                let signature = self.signature_of(&[any()], Ty::Int)?;
-                self.emit_function(id, signature, Ty::Int, &name, &mut |body, params| {
-                    let mut sum = body.builder.ins().iconst(types::I32, 0);
-                    for (member_name, ty, offset) in &members {
-                        let clif = body.carrier(*ty).clif().expect("checked above");
-                        let value = body.builder.ins().load(clif, trusted(), params[0], *offset);
-                        let hash = if ty.non_null().is_array() {
-                            body.runtime_call(
-                                "kt_array_content_hash_code",
-                                &[any()],
-                                Ty::Int,
-                                &[value],
-                            )?
-                            .expect("`kt_array_content_hash_code` returns an Int")
-                        } else {
-                            body.value_hash(value, *ty)?
-                        };
-                        let text = body.string_literal(member_name.as_bytes())?;
-                        let name_hash = body
-                            .runtime_call("kt_hash_code", &[any()], Ty::Int, &[text])?
-                            .expect("`kt_hash_code` returns an Int");
-                        let weight = body.builder.ins().imul_imm_s(name_hash, 127);
-                        let contribution = body.builder.ins().bxor(weight, hash);
-                        sum = body.builder.ins().iadd(sum, contribution);
-                    }
-                    body.builder.ins().return_(&[sum]);
-                    body.terminate();
-                    Ok(())
-                })
-            }
-            AnyMember::ToString => {
-                let signature = self.signature_of(&[any()], any())?;
-                self.emit_function(id, signature, any(), &name, &mut |body, params| {
-                    let mut text = body.string_literal(format!("@{kotlin_name}(").as_bytes())?;
-                    for (index, (member_name, ty, offset)) in members.iter().enumerate() {
-                        let separator = if index == 0 {
-                            format!("{member_name}=")
-                        } else {
-                            format!(", {member_name}=")
-                        };
-                        let head = body.string_literal(separator.as_bytes())?;
-                        text = body.join(text, head)?;
-                        let clif = body.carrier(*ty).clif().expect("checked above");
-                        let value = body.builder.ins().load(clif, trusted(), params[0], *offset);
-                        let rendered = if ty.non_null().is_array() {
-                            body.runtime_call(
-                                "kt_array_content_to_string",
-                                &[any()],
-                                any(),
-                                &[value],
-                            )?
-                            .expect("`kt_array_content_to_string` returns a string")
-                        } else {
-                            let boxed = body
-                                .convert(value, Some(*ty), any())?
-                                .expect("a member is never `Unit`");
-                            body.runtime_call("kt_to_string", &[any()], any(), &[boxed])?
-                                .expect("`kt_to_string` returns a string")
-                        };
-                        text = body.join(text, rendered)?;
-                    }
-                    let tail = body.string_literal(b")")?;
-                    let whole = body.join(text, tail)?;
-                    body.builder.ins().return_(&[whole]);
-                    body.terminate();
-                    Ok(())
-                })
-            }
         }
     }
 
@@ -1850,6 +1862,7 @@ impl<'a> FileLowering<'a> {
             // Kotlin's `null` message and a `null` cause.
             if parent.is_none() && model::external_base(declaration.superclass).is_some() {
                 let Some(operands) = body.throwable_operands(
+                    declaration.superclass,
                     &declaration.fq_name(),
                     &declaration.super_args,
                     Some(&declaration.super_ctor_params),
@@ -1871,7 +1884,7 @@ impl<'a> FileLowering<'a> {
                     ThrowableOperands::MessageAndCause { message, cause } => (message, cause),
                     ThrowableOperands::Cause(cause) => {
                         let rendered = body.runtime_call(
-                            "kt_throwable_message_of_cause",
+                            "kt_throwable_render_message",
                             &[any()],
                             any(),
                             &[cause],
@@ -1916,8 +1929,11 @@ impl<'a> FileLowering<'a> {
                         index,
                         argument.ty,
                     );
-                    let Some(value) =
-                        body.convert(params[index + 1], Some(argument_type), field_type)?
+                    let Some(value) = body.convert(
+                        params[index + 1],
+                        Some(super::parameter_slot(argument_type)),
+                        field_type,
+                    )?
                     else {
                         return Err("a `Unit` field".into());
                     };
@@ -1937,6 +1953,10 @@ impl<'a> FileLowering<'a> {
     /// collection. The slot is assigned before the constructor runs, so the root exists before
     /// anything the constructor allocates.
     fn define_singleton_getter(&mut self, class: ClassId) -> Result<(), Unsupported> {
+        // The activation byte follows the reference in both a global and kt_thread_object_slot.
+        const ACTIVITY_BYTE: i32 = 8;
+        const ACTIVATING: i64 = 1;
+        const FAILED: i64 = 2;
         let (slot, getter) = self.classes[class as usize]
             .singleton
             .expect("declared as an object");
@@ -1949,25 +1969,30 @@ impl<'a> FileLowering<'a> {
         })?;
         let size = self.model.layout(class).instance_size;
         let mut description = DataDescription::new();
-        description.define_zeroinit(8);
+        description.define_zeroinit(ACTIVITY_BYTE as usize + 1);
         description.set_align(8);
         self.module
             .define_data(slot, &description)
             .map_err(|error| format!("defining the singleton slot ({error})"))?;
 
-        // A companion of an ENUM: touching it touches the enum, so the constants are built first.
-        // The enum's initializer calls this getter in turn, and its flag ends the recursion there.
-        let enclosing_enum = self
+        let owner = self
             .ir
             .classes
             .iter()
             .position(|candidate| {
                 candidate.companion_class == Some(self.ir.classes[class as usize].fq_name_id())
-                    && model::is_enum(candidate)
             })
-            .map(|outer| outer as ClassId)
-            .and_then(|outer| self.ir.enum_initializers().get(&outer))
+            .map(|owner| owner as ClassId);
+        // An enum builds its constants first. The enum initializer then calls this getter,
+        // and its own flag keeps that second call from starting the enum again.
+        let enclosing_enum = owner
+            .and_then(|owner| self.ir.enum_initializers().get(&owner))
             .and_then(|&initializer| self.functions[initializer as usize]);
+        let activate_owner = owner.filter(|&owner| {
+            let declaration = &self.ir.classes[owner as usize];
+            !model::is_enum(declaration)
+                && !declaration.activation.native.before_companion.is_empty()
+        });
 
         // A `ThreadLocal` object keeps one instance on every thread, in the slot the runtime gives
         // each thread for this declaration, which the program's own slot identifies. The runtime
@@ -1978,6 +2003,9 @@ impl<'a> FileLowering<'a> {
         let name = format!("{}.INSTANCE", self.ir.classes[class as usize].fq_name());
         let signature = self.signature_of(&[], any())?;
         self.emit_function(getter, signature, any(), &name, &mut |body, _| {
+            if let Some(owner) = owner {
+                body.check_failed_class_initialization(owner)?;
+            }
             if let Some(initializer) = enclosing_enum {
                 let func_ref = body.func_ref(initializer);
                 body.emit_call(func_ref, &[])?;
@@ -1989,16 +2017,60 @@ impl<'a> FileLowering<'a> {
             } else {
                 slot_address
             };
+            let own_failure_state =
+                owner.is_none_or(|class| body.class_initialization_failure_flag(class).is_none());
+            let state = body
+                .builder
+                .ins()
+                .load(types::I8, trusted(), slot_address, ACTIVITY_BYTE);
+            if own_failure_state {
+                body.check_failed_initializer(owner.unwrap_or(class), state, FAILED)?;
+            }
             let current = body
                 .builder
                 .ins()
                 .load(types::I64, trusted(), slot_address, 0);
-            let is_null = body.is_null(current);
+            let mut can_construct = body.is_null(current);
+            if activate_owner.is_some() {
+                let idle = body
+                    .builder
+                    .ins()
+                    .icmp_imm_s(IntCC::NotEqual, state, ACTIVATING);
+                can_construct = body.builder.ins().band(can_construct, idle);
+            }
+            if let Some(ready) = owner.and_then(|owner| body.companion_statics_idle(owner)) {
+                can_construct = body.builder.ins().band(can_construct, ready);
+            }
             let construct = body.builder.create_block();
             let done = body.builder.create_block();
-            body.builder.ins().brif(is_null, construct, &[], done, &[]);
+            body.builder
+                .ins()
+                .brif(can_construct, construct, &[], done, &[]);
 
             body.continue_in(construct);
+            // An owner initializer can reach this getter before the slot is published.
+            // Its recursive read sees the same slot while the outer activation proceeds.
+            if let Some(owner) = activate_owner {
+                let activating = body.builder.ins().iconst(types::I8, ACTIVATING);
+                body.builder
+                    .ins()
+                    .store(trusted(), activating, slot_address, ACTIVITY_BYTE);
+                let clear = |body: &mut BodyLowering<'_, '_, '_>| -> Result<(), Unsupported> {
+                    let zero = body.builder.ins().iconst(types::I8, 0);
+                    body.builder
+                        .ins()
+                        .store(trusted(), zero, slot_address, ACTIVITY_BYTE);
+                    Ok(())
+                };
+                body.undone_on_failure(
+                    &mut |body| body.activate_class(owner, |triggers| &triggers.before_companion),
+                    &mut |body| {
+                        clear(body)?;
+                        body.record_class_initialization_failure(owner)
+                    },
+                )?;
+                clear(body)?;
+            }
             if !per_thread {
                 body.runtime_call("kt_gc_add_global_root", &[any()], Ty::Unit, &[slot_address])?;
             }
@@ -2009,13 +2081,24 @@ impl<'a> FileLowering<'a> {
             let func_ref = body.func_ref(constructor);
             body.undone_on_failure(
                 &mut |body| body.emit_call(func_ref, &[instance]).map(drop),
-                // The next access constructs it again, and throws again, where Kotlin throws.
                 &mut |body| {
                     let null = body.builder.ins().iconst(types::I64, 0);
                     body.builder.ins().store(trusted(), null, slot_address, 0);
+                    if own_failure_state {
+                        let failed = body.builder.ins().iconst(types::I8, FAILED);
+                        body.builder
+                            .ins()
+                            .store(trusted(), failed, slot_address, ACTIVITY_BYTE);
+                        body.wrap_pending_class_initialization_failure()?;
+                    } else if let Some(owner) = owner {
+                        body.record_class_initialization_failure(owner)?;
+                    }
                     Ok(())
                 },
             )?;
+            if let Some(owner) = owner {
+                body.initialize_statics_after_companion_of(owner)?;
+            }
             body.builder.ins().jump(done, &[]);
 
             body.continue_in(done);
@@ -2076,13 +2159,20 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             index,
             self.file.ir.classes[class as usize].fields[index as usize].ty,
         );
+        // An unsigned array's one value is the signed array its runtime view retains, which the
+        // view holds apart from the layout this class declares for it.
+        if self.unsigned_array_carrier(classifier).is_some()
+            && model::value_field(self.file.ir, class)? == index
+        {
+            return self.unsigned_storage_read(receiver, ty);
+        }
         if let Some(value) = self.frame_field_read(receiver, class, index, ty)? {
-            return Ok(Some(value));
+            return Ok(value);
         }
         let Some(object) = self.receiver(receiver)? else {
             return Ok(None);
         };
-        self.load_field(object, class, index, ty).map(Some)
+        self.load_field(object, class, index, ty)
     }
 
     /// Whether `receiver` is the unboxed occurrence of the selected value class.
@@ -2116,7 +2206,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         class: ClassId,
         index: u32,
         ty: Ty,
-    ) -> Result<Value, Unsupported> {
+    ) -> Result<Option<Value>, Unsupported> {
         let offset = self.file.model.layout(class).fields[index as usize].offset as i32;
         let stored = model::field_storage_ty(self.file.values, self.file.ir, class, index)?;
         let clif = self
@@ -2139,7 +2229,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         class: ClassId,
         index: u32,
         ty: Ty,
-    ) -> Result<Value, Unsupported> {
+    ) -> Result<Option<Value>, Unsupported> {
         let stored = model::field_storage_ty(self.file.values, self.file.ir, class, index)?;
         let field = &self.file.ir.classes[class as usize].fields[index as usize];
         if field.is_lateinit() {
@@ -2147,11 +2237,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             self.lateinit_guard(value, &name)?;
         }
         if stored == ty {
-            return Ok(value);
+            return Ok(Some(value));
         }
-        Ok(self
-            .convert(value, Some(stored), ty)?
-            .expect("a field is never `Unit`"))
+        self.convert(value, Some(stored), ty)
     }
 
     /// The RAW value of a `lateinit` field, behind `::prop.isInitialized`.
@@ -2175,12 +2263,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Ok(None);
         }
         let offset = self.file.model.layout(class).fields[index as usize].offset as i32;
-        let ty = captures::physical_ty(
-            self.file.ir,
-            class,
-            index,
-            self.file.ir.classes[class as usize].fields[index as usize].ty,
-        );
+        let ty = model::field_storage_ty(self.file.values, self.file.ir, class, index)?;
         let clif = self.carrier(ty).clif().expect("fields are never `Unit`");
         // The RAW load, not `load_field`: that one carries the guard this is asking about.
         Ok(Some(self.builder.ins().load(
@@ -2272,10 +2355,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         site: u32,
         internal: TypeName,
         args: &[u32],
-        selected: Option<&[Ty]>,
+        constructor: ConstructorParams<'_>,
         defaulted: Option<&[u32]>,
         placement: super::frame_objects::Placement,
     ) -> Result<Option<Value>, Unsupported> {
+        let ConstructorParams { selected, declared } = constructor;
         // A class another file declares is constructed through the entry its declaring file
         // realizes for the selected constructor (see `krusty::backend::instance_links`); its
         // layout and constructor are that file's.
@@ -2324,7 +2408,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return constructed;
         }
         if let Some(constructed) =
-            self.unsigned_array_carrier_construction(internal, args, selected)
+            // A construction a phase synthesized from the declaration may record only the
+            // declaration's own parameters, which name the constructor it selected.
+            self.unsigned_array_carrier_construction(internal, args, selected.or(declared))
         {
             return constructed;
         }
@@ -2434,7 +2520,22 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         if function.dispatch_receiver.is_none() {
             return Err(declined!("a class-static call (`{}`)", function.name));
         }
-        if self.file.model.is_direct(fid) {
+        // A value class is final and its receiver may be a runtime view that carries no table of
+        // the class: its members are called directly, never through a table.
+        if self.file.ir.classes[class as usize].is_value {
+            return self.value_method_call(class, fid, receiver, &arguments);
+        }
+        if let Some(realized) =
+            self.class_or_runtime_member(class, class, fid, receiver, &arguments)
+        {
+            return realized;
+        }
+        // A private interface member reaches no implementor's table: it is the member itself
+        // that runs.
+        if self.file.model.is_direct(fid)
+            || (self.file.ir.classes[class as usize].is_interface
+                && self.file.ir.method_visibility(fid) == krusty::types::Visibility::Private)
+        {
             return self.direct_method_call(fid, receiver, &arguments);
         }
         let key = model::function_key(self.file.ir, class, fid);
@@ -2454,6 +2555,37 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Ok(None);
         }
         self.dispatch_through(object, slot, &params, ret, &arguments)
+    }
+
+    /// A call of a member of a value class: the member takes the VALUE as its receiver, and the
+    /// receiver operand, a reference, is the class's box, whose value is read back out of it.
+    fn value_method_call(
+        &mut self,
+        class: ClassId,
+        fid: FunId,
+        receiver: u32,
+        args: &[u32],
+    ) -> Result<Option<Value>, Unsupported> {
+        let Some(id) = self.file.functions[fid as usize] else {
+            return Err(declined!(
+                "a direct call of the abstract method `{}`",
+                self.file.ir.functions[fid as usize].name
+            ));
+        };
+        let params = super::super::super::captures::carried_parameters(self.file.ir, fid);
+        let Some(object) = self.receiver(receiver)? else {
+            return Ok(None);
+        };
+        let classifier = self.file.ir.classes[class as usize].fq_name;
+        let value = self.unbox_value(object, classifier)?;
+        let mut arguments = vec![value];
+        arguments.extend(self.arguments(args, &params)?);
+        if self.terminated {
+            return Ok(None);
+        }
+        let func_ref = self.func_ref(id);
+        let call = self.emit_call(func_ref, &arguments)?;
+        Ok(self.builder.inst_results(call).first().copied())
     }
 
     /// A call of a method its class's table does not dispatch: a member of a dependency class
@@ -2505,7 +2637,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return Ok(None);
         };
         self.null_check(object)?;
-        self.load_field(object, class, field, ty).map(Some)
+        self.load_field(object, class, field, ty)
     }
 
     /// The class an enclosing-instance edge leaves and the field holding its outer instance.
@@ -2532,32 +2664,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.checked_property_layout(self.file.ir.local_property_layouts.get(target))
     }
 
-    /// Whether this file holds a layout for `target` at `operation`: the property of a class it
-    /// declares, or of a copy it realizes of another file's local class.
-    pub(super) fn has_property_layout_at(
-        &self,
-        operation: krusty::ir::ExprId,
-        target: &krusty::fir::PropertyId,
-    ) -> bool {
-        self.file
-            .ir
-            .property_layout_at(operation, *target)
-            .is_ok_and(|layout| layout.is_some())
-    }
-
-    pub(super) fn checked_property_at(
-        &self,
-        operation: krusty::ir::ExprId,
-        target: &krusty::fir::PropertyId,
-    ) -> Result<CheckedProperty, Unsupported> {
-        let layout = self
-            .file
-            .ir
-            .property_layout_at(operation, *target)
-            .map_err(|_| "a malformed property specialization".to_owned())?;
-        self.checked_property_layout(layout.as_ref())
-    }
-
     fn checked_property_layout(
         &self,
         layout: Option<&krusty::ir::IrLocalPropertyLayout>,
@@ -2575,56 +2681,6 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }
             None => Err("a property with no recorded realization".into()),
         }
-    }
-
-    pub(super) fn property_read(
-        &mut self,
-        class: ClassId,
-        index: usize,
-        receiver: Option<u32>,
-    ) -> Result<Option<Value>, Unsupported> {
-        let Some(receiver) = receiver else {
-            let name = &self.file.ir.classes[class as usize].properties[index].name;
-            return Err(declined!("a receiver-less read of `{name}`"));
-        };
-        // A member of a value class receives the VALUE as `this`. Reading one of that class's
-        // properties therefore must not turn the value into an object merely because ordinary
-        // property dispatch starts from an object receiver.
-        let classifier = self.file.ir.classes[class as usize].fq_name;
-        if self.unboxed_value_receiver(receiver, classifier) {
-            let Some(value) = self.coerce(receiver, Ty::obj_name(classifier))? else {
-                return Ok(None);
-            };
-            return self.value_property_read_of(class, index, value);
-        }
-        if let Some(field) = self.file.ir.classes[class as usize].properties[index].backing_field {
-            let ty = self.file.ir.classes[class as usize].fields[field as usize].ty;
-            if let Some(value) = self.frame_field_read(receiver, class, field, ty)? {
-                return Ok(Some(value));
-            }
-        }
-        let Some(object) = self.receiver(receiver)? else {
-            return Ok(None);
-        };
-        self.property_read_of(class, index, object)
-    }
-
-    /// Read a value-class property when its receiver is already the unboxed value.
-    ///
-    /// A declared getter is an ordinary member whose Native signature takes that value directly.
-    /// The primary property without a getter is the value itself, converted from the declaration's
-    /// storage type to the property's checked result type. Virtual/interface reads do not arrive
-    /// here: their selected property belongs to the interface rather than to this value class and
-    /// continue through the boxed dispatch path.
-    fn value_property_read_of(
-        &mut self,
-        class: ClassId,
-        index: usize,
-        value: Value,
-    ) -> Result<Option<Value>, Unsupported> {
-        Ok(self
-            .value_property_read_typed(class, index, value)?
-            .map(|(value, _)| value))
     }
 
     /// [`Self::value_property_read_of`], with the type the produced value is carried at.
@@ -2757,34 +2813,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             Some(_) => property.ty,
             None => self.file.ir.classes[class as usize].fields[field as usize].ty,
         };
-        self.load_field(object, class, field, ty)
-            .map(|value| Some((value, ty)))
-    }
-
-    pub(super) fn property_write(
-        &mut self,
-        class: ClassId,
-        index: usize,
-        receiver: Option<u32>,
-        value: u32,
-    ) -> Result<(), Unsupported> {
-        let Some(receiver) = receiver else {
-            let name = &self.file.ir.classes[class as usize].properties[index].name;
-            return Err(declined!("a receiver-less write of `{name}`"));
-        };
-        let target_ty = self.written_property_ty(class, index)?;
-        let Some(object) = self.receiver(receiver)? else {
-            return Ok(());
-        };
-        let value = self.coerce(value, target_ty)?;
-        if self.terminated {
-            return Ok(());
-        }
-        let Some(value) = value else {
-            let name = &self.file.ir.classes[class as usize].properties[index].name;
-            return Err(declined!("a `Unit` value assigned to `{name}`"));
-        };
-        self.property_write_of(class, index, object, value)
+        Ok(self
+            .load_field(object, class, field, ty)?
+            .map(|value| (value, ty)))
     }
 
     /// The carrier a write of one of a class's properties must produce: the property's own type
@@ -2868,7 +2899,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return self.runtime_call(symbol, &[], any(), &[]);
         }
         // Another module's object is read through the entry its module exports.
-        if self.file.ir.class_id_by_name(classifier).is_none() {
+        if !self.file.lays_out_class(classifier) {
             let instance = krusty::backend::instance_links::InstanceEntry::Object(classifier);
             if let Some(symbol) = self.file.dependency_instances.get(&instance) {
                 let id = self.file.import(symbol, &[], Ty::obj_name(classifier))?;
@@ -2929,7 +2960,7 @@ impl BodyLowering<'_, '_, '_> {
             );
         }
         let instance = krusty::backend::instance_links::InstanceEntry::Constructor {
-            module: self.file.module_name.into(),
+            module: self.file.program_module_name.into(),
             declaration: constructor,
         };
         let Some(symbol) = self.file.dependency_instances.get(&instance) else {
@@ -2965,4 +2996,13 @@ impl BodyLowering<'_, '_, '_> {
         }
         Ok(self.builder.inst_results(call).first().copied())
     }
+}
+
+/// The constructor parameter types a construction records: those of the selected constructor at
+/// the call site and those of the declaration's own constructor. A construction a phase
+/// synthesized may record only one of them (`krusty::ir::IrExpr::New`).
+#[derive(Clone, Copy)]
+pub(super) struct ConstructorParams<'a> {
+    pub(super) selected: Option<&'a [Ty]>,
+    pub(super) declared: Option<&'a [Ty]>,
 }

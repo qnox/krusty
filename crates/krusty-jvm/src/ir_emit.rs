@@ -17,7 +17,8 @@ use krusty::ir::{
 };
 use krusty::jvm::array_representation::prim_newarray_atype;
 use krusty::jvm::classfile::{
-    ClassWriter, CodeBuilder, InlineSplice, InnerClassResolver, Label, VerifType, MAJOR_JAVA8,
+    ClassWriter, CodeBuilder, InlineSplice, InnerClassResolver, Label, StackSnapshot, VerifType,
+    MAJOR_JAVA8,
 };
 use krusty::jvm::classreader::{MethodCode, C};
 use krusty::jvm::inline::MethodBodies;
@@ -30,6 +31,7 @@ use krusty::types::{stored_value_ty, Ty, TyKind, TypeName, TypeVariance};
 
 mod access_bridges;
 mod accessor_emission_order;
+use accessor_emission_order::has_ctor_marker_accessor;
 mod annotation_impl;
 mod annotation_interface;
 mod array_elements;
@@ -41,10 +43,15 @@ mod bridge_emission;
 mod builtin_member_emission;
 mod bytecode_inline_call;
 mod call_operands;
+mod call_result_types;
+mod callee_inner_descriptors;
 pub(crate) mod capture_order;
 mod captured_storage;
 mod checked_facts;
+pub(crate) use checked_facts::emit_all_with_checked_classifiers;
 mod class_lambda_reflection;
+mod class_writers;
+use class_writers::{new_registered_writer, new_registered_writer_generic};
 mod class_literals;
 mod class_mode_lambda_members;
 mod class_pool_seed;
@@ -65,6 +72,7 @@ use constructor_descriptors::{
 };
 mod companion_field;
 mod copied_code;
+mod copied_frame_body_locals;
 mod coroutine_machine;
 mod debug_lines;
 mod declaration_annotations;
@@ -72,6 +80,7 @@ mod declaration_types;
 mod declared_nullability;
 mod declared_property_access;
 mod declared_property_accessor;
+mod field_table;
 use declared_property_accessor::accessor_jvm_names;
 mod default_impls;
 mod default_masks;
@@ -86,7 +95,7 @@ mod discarding;
 use discarding::discard;
 mod diverging_value_type;
 mod emit_options;
-use krusty::jvm::emission_readiness;
+use crate::inherited_default_realization as inherited;
 pub use krusty::jvm::emission_readiness::jvm_can_emit;
 pub(super) mod enclosure;
 mod enum_entry_construction;
@@ -117,6 +126,7 @@ mod inline_body_emission;
 mod inline_call;
 mod inline_call_outcome;
 use inline_call_outcome::InlineCallOutcome;
+pub(crate) mod inline_failure;
 mod inline_frame_marker;
 mod inline_lambda_aliases;
 mod inline_return_frames;
@@ -125,18 +135,24 @@ mod instance_field_names;
 use instance_field_names::instance_field_jvm_name;
 mod inherited_default_forwarders;
 mod inherited_member_target;
+mod interface_block_members;
 mod interface_compatibility;
 mod intrinsic_probes;
+mod lambda_body_scope;
 mod lambda_class;
 pub(super) mod lambda_class_names;
 mod lambda_implementation_placement;
+mod lambda_rescue;
 pub(crate) use lambda_implementation_placement::reparent_lambda_impls;
+mod lambda_class_lookup;
 mod local_updates;
 mod local_variable_representation;
 mod loop_emission;
 mod member_dispatch;
 mod member_schedule;
 mod metadata_policy;
+mod method_registration;
+pub(crate) use lambda_class_lookup::{ClassLambdaMethods, LambdaClassLookup};
 mod method_access;
 pub(crate) use method_access::is_reifiable;
 mod method_defaults;
@@ -159,7 +175,7 @@ use method_signatures::method_signature;
 use override_result_emission::{declared_method_desc, declared_method_signature};
 mod primary_constructor_parameters;
 mod property_access;
-use property_access::{accessor_receiver_ty, accessor_takes_receiver};
+use property_access::{accessor_receiver_ty, accessor_takes_receiver, AccessorInvoke};
 mod property_reference_class;
 mod property_reference_values;
 mod return_emission;
@@ -190,7 +206,9 @@ use class_pool_seed::{
     seed_enum_constructor_locals, seed_plain_constructor_locals, seed_plain_constructor_tail,
     seed_value_class_method_locals, seed_value_ctor_after_members, PlainClassPoolSeed,
 };
-pub(super) use enclosure::{class_enclosure, property_accessor_function};
+pub(super) use enclosure::{
+    class_enclosure, property_accessor_function, scope_enclosure, RealizedEnclosure,
+};
 use primary_constructor_parameters::{
     primary_ctor_parameter_fields, primary_ctor_source_parameters,
 };
@@ -204,7 +222,7 @@ use class_metadata::build_class_metadata;
 #[cfg(test)]
 use class_metadata::build_class_metadata_with_facts;
 mod constructor_delegation_arguments;
-mod jvm_overloads;
+pub(crate) mod jvm_overloads;
 pub(super) mod jvm_static_members;
 mod method_copies;
 mod method_placement;
@@ -214,6 +232,7 @@ mod primary_super_call;
 mod secondary_constructor;
 mod static_accessors;
 mod static_fields;
+mod storage_kind;
 mod string_concatenation;
 mod supertype_markers;
 mod synth_debug_tables;
@@ -228,6 +247,7 @@ use declared_property_accessor::{
     declared_property_accessor_jvm, emit_backing_field_read_adaptation,
     emit_backing_field_write_adaptation,
 };
+pub(crate) use signature_formatter::makes_raw;
 use signature_formatter::{JvmPropertySignatures, JvmSignatureFormatter, Wildcards};
 use singleton_instance::{add_singleton_instance_field, emit_singleton_instance_clinit};
 use synth_debug_tables::attach_synth_debug_tables;
@@ -236,19 +256,19 @@ use type_parameter_signatures::{jvm_class_signature, jvm_type_params};
 use super::method_parameters::OwnerConstructorPrefix;
 pub(crate) use checked_facts::{CheckedEmitFacts, EmitMetadata};
 pub(super) use declaration_types::function_descriptor;
-use declaration_types::ir_method_desc;
+pub(crate) use declaration_types::jvm_function_params;
 pub(crate) use declaration_types::jvm_tys;
 pub(super) use declaration_types::{class_ctor_jvm_tys, secondary_prefix_jvm_tys};
 use declaration_types::{field_jvm_tys, jvm_declared_ty, jvm_value_ty, signature_function_params};
-use declaration_types::{
-    ir_type_desc, jvm_function_params, jvm_is_erased_top, local_variable_desc,
-};
+use declaration_types::{instance_jvm_ty, ir_method_desc};
+use declaration_types::{ir_type_desc, jvm_is_erased_top, local_variable_desc};
 use frame_map::{FrameKey, TempRole};
 use inline_body_emission::collect_body_var_types;
 use inline_call::{bind_inline_handlers, parse_descriptor_params, InlineStaticTarget};
 use member_schedule::{
     source_ordered_members, split_around_primary_constructor, SourceOrderedMember,
 };
+pub(crate) use metadata_policy::inline_class_is_public;
 pub use metadata_policy::KotlinMetadata;
 use metadata_policy::{
     continuation_class_xi, finish_local_synthetic_class, synthetic_class_xi, SYNTHETIC_LOCAL,
@@ -265,56 +285,10 @@ use scalar_coercion::{
     unbox_prim_from, unbox_prim_from_descriptor, wrapper_owner_primitive,
 };
 use secondary_constructor::SecondaryConstructorEmitter;
-
-/// kotlinc realizes a NAMED `object` declaration's property backing fields as STATIC fields on the
-/// object class: accessors read/write `getstatic`/`putstatic`, initializers run in `<clinit>` after
-/// the `INSTANCE` store, and `<init>` is a bare `super()` call. Companions hoist their fields to the
-/// OUTER class instead (not modeled yet), and local/anonymous objects keep instance fields.
-fn object_static_storage(c: &IrClass) -> bool {
-    c.is_object && !c.is_companion && !c.is_local_class && !c.is_enum_entry
-}
-
-/// Kotlin interfaces and annotation classes are both JVM interfaces. Common IR keeps their source
-/// kinds distinct because annotation construction and validation differ; JVM storage decisions use
-/// this combined target classification.
-fn is_jvm_interface(c: &IrClass) -> bool {
-    c.is_interface || c.is_annotation
-}
-
-fn declared_jvm_interface(ir: &IrFile, owner: TypeName) -> bool {
-    ir.classes
-        .iter()
-        .any(|class| class.fq_name_id() == owner && is_jvm_interface(class))
-}
-
-/// A companion of an INTERFACE uses OBJECT-style static storage (kotlinc's interface-companion
-/// layout): its instance lives in a `static final $$INSTANCE` on the companion itself, and its
-/// properties back `static` fields there. A public or internal `const val` is also copied onto the
-/// interface as `public static final` (the only field shape an interface admits). A private const
-/// cannot be an interface field, so it stays on the companion only. The interface's `Companion`
-/// field aliases `$$INSTANCE`.
-fn companion_of_interface(ir: &IrFile, c: &IrClass) -> bool {
-    if !c.is_companion {
-        return false;
-    }
-    ir.classes.iter().any(|candidate| {
-        is_jvm_interface(candidate) && candidate.companion_class == Some(c.fq_name)
-    })
-}
-
-/// [`object_static_storage`] plus the interface-companion case — the storage rule emission keys on.
-fn static_storage(ir: &IrFile, c: &IrClass) -> bool {
-    object_static_storage(c) || companion_of_interface(ir, c)
-}
-
-fn has_ctor_marker_accessor(ir: &IrFile, class: &IrClass) -> bool {
-    // An INTERFACE's companion self-constructs in its own `<clinit>` (no cross-class construction),
-    // so kotlinc emits no marker ctor for it.
-    class.has_primary_ctor
-        && (class.is_sealed
-            || (class.is_companion && !companion_of_interface(ir, class))
-            || ir.has_value_param_ctor(&class.fq_name()))
-}
+use storage_kind::{
+    companion_of_interface, declared_jvm_interface, field_in_static_storage, is_jvm_interface,
+    object_static_storage, static_storage,
+};
 
 /// Whether the primary's marker accessor follows the members as a companion's or a hidden
 /// value-class primary's does. A sealed class's accessors are `constructor_accessors`' to emit.
@@ -333,9 +307,8 @@ pub(crate) struct EmitRun {
     /// Complete physical instance-field names, built at most once for each class touched by this
     /// emission run and reused by every field declaration, accessor, metadata, and bytecode use.
     instance_field_names: std::cell::RefCell<instance_field_names::InstanceFieldNamePlans>,
-    /// The reason an inline splice failed during emission (a required stdlib-inline call the backend
-    /// could not splice), else `None`.
-    inline_bail: std::cell::RefCell<Option<String>>,
+    /// The inline splice failure of this run and the call it happened in.
+    pub(crate) inline_failure: inline_failure::InlineFailure,
     /// Set when a supported emission path lacks a checked backend fact and must reject the file with
     /// a diagnostic. Broken common-IR ownership contracts are invariants and do not use this path.
     emit_bail: std::cell::Cell<bool>,
@@ -350,6 +323,10 @@ pub(crate) struct EmitRun {
     /// emit-run decision: it includes class-owned helpers whose every use was spliced, and is cleared
     /// before the next independent emission of the same IR.
     dead_lambdas: std::cell::RefCell<krusty::fx_hash::HashSet<u32>>,
+    /// Must-inline lambda impls the discovery emit found a real closure for: their call fell back
+    /// to the function object, so the method is written despite its `inline_only` mark, whichever
+    /// class or facade owns it.
+    rescued_lambdas: std::cell::RefCell<krusty::fx_hash::HashSet<u32>>,
     /// Lambda classes to synthesize for `-Xlambdas=class`, recorded as their `invokedynamic`
     /// replacement is emitted and drained by the class driver. They cannot be written inline: the
     /// emitter is mid-way through the ENCLOSING class's writer when it reaches a lambda.
@@ -365,6 +342,9 @@ pub(crate) struct EmitRun {
     /// lexical nesting, while Java 8 bytecode does not; the declaring class owns one synthetic
     /// static access bridge and every cross-owner call targets it.
     private_member_access_bridges: std::cell::RefCell<krusty::fx_hash::HashSet<u32>>,
+    /// Each call that reaches a bridged private member, with that member's class and function.
+    private_member_bridge_calls:
+        std::cell::RefCell<krusty::fx_hash::HashMap<krusty::ir::ExprId, (u32, u32)>>,
     /// Protected member calls emitted outside the checked receiver subclass that grants access.
     /// The selected declaration and semantic receiver determine the bridge; emission performs no
     /// name lookup or subtype reconstruction.
@@ -436,13 +416,12 @@ struct LambdaClassPlan {
 impl EmitRun {
     /// The inline-splice failure reason recorded this run, if any (read by the caller after `None`).
     pub(crate) fn inline_bail(&self) -> Option<String> {
-        self.inline_bail.borrow().clone()
+        self.inline_failure.reason()
     }
-    /// Record a stable public failure category. Concrete owners, callable names, and descriptors are
-    /// deliberately excluded here because this value reaches CLI diagnostics and survey buckets;
-    /// those identities are emitted through opt-in compiler traces at the failure site instead.
+    /// Record a stable public failure category. Concrete owners, callable names, and descriptors stay
+    /// out of it (it reaches survey buckets); the failing call is recorded beside it.
     fn set_inline_bail(&self, reason: &'static str) {
-        *self.inline_bail.borrow_mut() = Some(reason.to_string());
+        self.inline_failure.record(reason);
     }
 
     /// The malformed-IR / missing-emission-context reason recorded this run, if any.
@@ -455,6 +434,7 @@ impl EmitRun {
         self.emit_bail.set(true);
         let mut current = self.emit_error.borrow_mut();
         if current.is_none() {
+            self.inline_failure.note_site_for_emit_error();
             *current = Some(reason);
         }
     }
@@ -463,7 +443,7 @@ impl EmitRun {
     /// this before frame computation: a method that reported a missing backend fact can have an
     /// intentionally incomplete operand stack at the point where it stopped.
     fn emission_failed(&self) -> bool {
-        self.inline_bail.borrow().is_some() || self.emit_bail.get()
+        self.inline_failure.is_set() || self.emit_bail.get()
     }
 }
 
@@ -503,11 +483,14 @@ pub(super) struct EmitEnv<'a> {
     /// on the `$DefaultImpls` holder, not on the interface, so a call that omits a defaulted argument
     /// must target the holder or it links to a method that does not exist.
     jvm_default: JvmDefaultMode,
+    module_name: &'a str,
     /// The independently selected plain-lambda and SAM-conversion strategies.
     lambda_modes: LambdaModes,
+    class_lambda_methods: &'a ClassLambdaMethods,
     /// JVM-only realizations for already-resolved current-module property operations. Kept beside
     /// the emitter rather than on common IR so a backend field/accessor choice cannot leak into FIR.
     property_realizations: &'a crate::property_realizations::PropertyRealizations,
+    super_accessors: &'a crate::module_calls::SuperAccessors,
     /// JVM carrier and accessor realization selected for each synthesized property-reference
     /// class. Common IR deliberately carries none of these representation facts.
     property_reference_realizations: &'a crate::property_references::PropertyReferenceRealizations,
@@ -516,12 +499,16 @@ pub(super) struct EmitEnv<'a> {
     local_delegate_access: &'a crate::local_delegate_accessors::HelperAccess,
     /// Per-call JVM placeholder/mask/marker plans produced during default-call realization.
     default_call_operands: &'a crate::default_call_operands::DefaultCallOperands,
+    /// The functions the JVM lowered its generated members into.
+    generated_members: &'a crate::generated_members::GeneratedMembers,
+    /// Metadata's direct declaration inventory, using this IR's realized class identities.
+    nested_classifiers: krusty::metadata::class_declarations::NestedClassifierInventory<'a>,
     /// File-wide `InnerClasses` candidates prepared once from stable classifier identities.
     inner_classes: crate::inner_classes::InnerClasses,
     /// `-java-parameters`: name each declared parameter in a `MethodParameters` attribute.
     java_parameters: bool,
-    /// `-Xstring-concat=inline`: build string concatenations with `StringBuilder` at every target.
-    string_concat: StringConcatMode,
+    /// `-Xstring-concat` and `-Xwhen-expressions`, resolved for this target.
+    expression_modes: emit_options::ExpressionModes,
     /// `-Xuse-inline-scopes-numbers`: name inlined locals by their inline scope's number.
     inline_scopes_numbers: bool,
     /// The `@kotlin.Metadata` `mv` (`-language-version`, or [`DEFAULT_METADATA_VERSION`]) and
@@ -530,7 +517,7 @@ pub(super) struct EmitEnv<'a> {
 }
 
 use crate::override_results::boxes_sam_result;
-pub use krusty::jvm::emit_modes::{JvmDefaultMode, LambdaMode, LambdaModes};
+pub use krusty::jvm::emit_modes::{JvmDefaultMode, LambdaMode, LambdaModes, WhenExpressionMode};
 
 /// How the closure of a lambda (or a conversion to `sam`) of `arity` parameters is realized under
 /// `modes`. A callable-reference adapter, a high-arity function, and a SAM method with a boxed
@@ -622,24 +609,8 @@ fn primary_ctor_annotations(c: &krusty::ir::IrClass) -> Vec<krusty::ir::AppliedA
     visible.into_iter().chain(invisible).collect()
 }
 
-/// One synthesized value-class member's JVM name, descriptor, and local-variable table entries.
-fn attach_declared_method_debug(
-    ir: &IrFile,
-    override_results: &crate::override_results::OverrideResults,
-    c: &krusty::ir::IrClass,
-    cw: &mut ClassWriter,
-) {
-    let owner = c.fq_name();
-    for &fid in &c.methods {
-        function_debug::attach_declared_function_debug(ir, override_results, fid, &owner, cw);
-    }
-}
-
-/// Attach kotlinc's `@org.jetbrains.annotations.NotNull` / `@Nullable` to a plain property class's
-/// synthesized members: each non-null reference-typed return/parameter gets `@NotNull`, each nullable
-/// reference gets `@Nullable` (primitives get nothing). Covers the ctor's reference params, each
-/// getter's reference return, and each `var` setter's reference param — the shape kotlinc emits for a
-/// class with reference-typed properties. Call after `attach_synth_debug_tables`.
+/// Attach declaration nullability to the primary constructor, hoisted companion accessors, and
+/// generated data-class methods. Ordinary member accessors attach their own annotations as they emit.
 fn attach_synth_nullability(
     ir: &IrFile,
     c: &krusty::ir::IrClass,
@@ -729,32 +700,6 @@ fn attach_synth_nullability(
             .collect();
         cw.set_method_param_annotations("<init>", &ctor_desc, &user);
     }
-    // Accessors: a reference getter annotates its return; a `var` reference setter its parameter.
-    for (index, f) in c
-        .fields
-        .iter()
-        .enumerate()
-        .filter(|(_, f)| !f.is_compiler_generated())
-    {
-        let Some(a) = declared_property_annotation(c, index) else {
-            continue;
-        };
-        let (getter, setter) = accessor_jvm_names(ir, c, &f.name);
-        // The accessor's own descriptor: an explicit backing field (`val x: Any? field: String`)
-        // stores a narrower type than the getter returns.
-        let accessor_desc = c
-            .properties
-            .iter()
-            .position(|property| property.backing_field == Some(index as u32))
-            .map_or_else(
-                || desc(f.ty),
-                |property| desc(declared_property_accessor_jvm(ir, c, property as u32, f)),
-            );
-        cw.set_method_nullability(&getter, &format!("(){accessor_desc}"), Some(a), &[]);
-        if !f.is_final() {
-            cw.set_method_nullability(&setter, &format!("({accessor_desc})V"), None, &[Some(a)]);
-        }
-    }
     // Data-class synthesized methods: `copy` returns the class (`@NotNull`), `toString` returns
     // `String` (`@NotNull`), `equals`' `other` param is `@Nullable`, and a reference-typed `componentN`
     // return is `@NotNull`.
@@ -805,12 +750,13 @@ fn attach_synth_nullability(
                 let fid = ir
                     .data_class_member(c.fq_name_id(), IrDataClassMemberRole::Component(i as u32))
                     .expect("a data-class component records its generated identity");
-                // Like a private `copy`, a private `componentN` carries no Java nullability
-                // annotation. Its Kotlin nullability remains authoritative in `@Metadata`.
-                if ir.method_visibility(fid).is_private() {
+                let function = &ir.functions[fid as usize];
+                // Private `copy`/`componentN` and void `componentN()V` omit Java return nullability.
+                if ir.method_visibility(fid).is_private()
+                    || jvm_declared_ty(&function.ret) == Ty::Unit
+                {
                     continue;
                 }
-                let function = &ir.functions[fid as usize];
                 cw.set_method_nullability(
                     &function.name,
                     &ir_method_desc(&function.params, &function.ret),
@@ -836,15 +782,9 @@ fn emit_jvm_interface_companion_surface(
     delegated_property_array::declare_in_interface(env, c.fq_name, cw);
     jvm_static_members::emit_companion_bridges(ir, c, cw, env);
 
-    let clinit_statics: Vec<(u32, &krusty::ir::IrStatic, krusty::ir::ExprId)> = ir
-        .statics
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| s.owner_matches(&fq_name))
-        .filter_map(|(index, s)| Some((index as u32, s, static_fields::clinit_initializer(ir, s)?)))
-        .collect();
+    let clinit_statics = interface_block_members::clinit_statics(ir, &fq_name);
     let array = delegated_property_array::exists(env, c.fq_name);
-    if c.companion_class.is_some() || !clinit_statics.is_empty() || array {
+    if interface_block_members::needs_clinit(ir, c, !clinit_statics.is_empty(), array) {
         cw.reserve_method_name("<clinit>");
         cw.seed_utf8("()V");
         let mut emitter = Emitter::new(
@@ -857,7 +797,7 @@ fn emit_jvm_interface_companion_surface(
                 facade,
             },
             Ty::Unit,
-            clinit_statics.iter().map(|&(_, _, init)| init),
+            interface_block_members::clinit_roots(ir, c, &clinit_statics),
         );
         emitter.enter_class_initializer(env.signature_symbols);
         let mut clinit = CodeBuilder::new(0);
@@ -865,22 +805,23 @@ fn emit_jvm_interface_companion_surface(
         if array {
             emitter.cw.omit_method_lines("<clinit>", "()V");
         }
-        emit_companion_init(emitter.cw, &mut clinit, &fq_name, c);
         let mut clinit_lines = Vec::new();
-        for &(static_index, _, init) in &clinit_statics {
-            emitter.emit_interface_clinit_store(
-                c,
-                static_index,
-                init,
-                &mut clinit,
-                &mut clinit_lines,
-            );
-        }
+        interface_block_members::emit_clinit_steps(
+            &mut emitter,
+            c,
+            &fq_name,
+            &clinit_statics,
+            &mut clinit,
+            &mut clinit_lines,
+        );
         clinit.ret_void();
         clinit.ensure_locals(emitter.frame.max());
         clinit.link();
-        emitter.cw.add_method(0x0008, "<clinit>", "()V", &clinit);
-        if !clinit_lines.is_empty() {
+        if env
+            .run
+            .add_method(emitter.cw, 0x0008, "<clinit>", "()V", &clinit)
+            && !clinit_lines.is_empty()
+        {
             emitter
                 .cw
                 .set_method_lines("<clinit>", "()V", &clinit_lines);
@@ -888,11 +829,10 @@ fn emit_jvm_interface_companion_surface(
     }
 
     add_companion_field(ir, cw, c);
-    static_fields::declare_interface_statics(ir, c, cw);
+    static_fields::declare_interface_statics(ir, c, env, cw);
 }
 
-/// Construct a `ClassWriter` with the per-file [`EmitOptions`] stamped on — the single place emission
-/// builds a writer, so class version + `SourceFile` reach every class (incl. synthetics) explicitly.
+/// A `ClassWriter` with the per-file [`EmitOptions`] stamped on: the one place emission builds a writer.
 fn new_writer(internal: &str, super_internal: &str, opts: &EmitOptions) -> ClassWriter {
     new_writer_generic(internal, None, super_internal, opts)
 }
@@ -916,14 +856,13 @@ fn new_classifier_writer(
     } else {
         recorded.and_then(|signature| jvm_class_signature(&formatter, signature))
     };
-    let signature = supertype_markers::with_markers(signature, ir, c);
+    let signature = supertype_markers::ClassSignature::new(signature, ir, c);
     let internal = c.fq_name();
     // kotlinc (ASM) visits `(name, signature, superName)`, so the signature VALUE interns between
     // the two class names — it must reach the writer's constructor, not only `set_signature`.
-    let mut cw = new_writer_generic(&internal, signature.as_deref(), super_internal, opts);
-    if let Some(signature) = &signature {
-        cw.set_signature(signature);
-    }
+    let mut cw =
+        new_registered_writer_generic(env, &internal, signature.full(), super_internal, opts);
+    signature.apply(&mut cw);
     // kotlinc publishes no nullability in a script's classes either.
     cw.set_nullability_annotations(
         !krusty::metadata::local_classifiers::is_local(ir, c) && !ir.is_script(),
@@ -960,8 +899,7 @@ fn jvm_enum_class_signature(
     Some(signature)
 }
 
-/// [`new_writer`] for a class with a generic `Signature`, so the signature value interns in kotlinc's
-/// position (between the class and superclass names).
+/// [`new_writer`] with a generic `Signature`, interned in kotlinc's position (between class and superclass).
 fn new_writer_generic(
     internal: &str,
     signature: Option<&str>,
@@ -977,24 +915,8 @@ fn new_writer_generic(
     cw.set_param_assertions(opts.param_assertions);
     cw.set_inner_class_resolver(opts.inner_class_resolver.clone());
     cw.set_value_classes(opts.value_classes.clone());
+    cw.set_optimizer_quirks(opts.optimizer_quirks);
     cw
-}
-
-/// Emit a whole IR file: the facade class of top-level `static` functions, plus one `.class` per
-/// `IrClass`. Returns `(internal_name, bytes)` for each, or `None` when the IR uses a construct the
-/// JVM backend can't represent (so every emission path skips it rather than miscompiling).
-pub(crate) fn emit_all_with_checked_classifiers(
-    ir: &IrFile,
-    (facade_class, facade): (TypeName, &str),
-    bodies: &dyn MethodBodies,
-    facts: CheckedEmitFacts<'_>,
-    opts: &EmitOptions,
-    run: &EmitRun,
-) -> Option<Vec<(String, Vec<u8>)>> {
-    let metadata = facts.metadata.facade;
-    let bodies = bytecode_inline_call::ModuleClassBodies::new(bodies, run);
-    let env = facts.environment(ir, (facade_class, facade), &bodies, opts, run);
-    emit_all_with_class_meta(ir, facade, &env, metadata, opts, &|_| None)
 }
 
 /// `class_meta` may supply per-class `@kotlin.Metadata` keyed by the class's internal name. This
@@ -1027,35 +949,25 @@ fn emit_all_with_class_meta_impl(
 ) -> Option<Vec<(String, Vec<u8>)>> {
     let opts = &EmitOptions {
         value_classes: std::rc::Rc::new(value_class_descriptors::of(ir)),
+        optimizer_quirks: Some(ir.reference),
         ..opts.clone()
     };
-    // Pass 1 (discovery): emit everything, recording live closure implementations. A lambda spliced by the inliner emits neither realization.
-    env.run.used_lambdas.borrow_mut().clear();
-    env.run.dead_lambdas.borrow_mut().clear();
-    let empty = krusty::fx_hash::HashSet::default();
-    let first = emit_pass(
-        ir,
-        facade,
-        env,
-        metadata,
-        opts,
-        class_meta,
-        &LambdaSelection {
-            dead: &empty,
-            rescued: &empty,
-        },
-    )?;
-    let used = env.run.used_lambdas.borrow().clone();
-    // A MUST-INLINE message lambda whose call-site splice FELL BACK to a real `invokedynamic`
-    // (pass 1 recorded the use): its impl was pre-marked `inline_only` on the assumption the splice
-    // always succeeds — emitting the reference without the method would be a broken class
-    // (`NoSuchMethodError`). RESCUE it: re-emit with the impl method present. (A bare-return impl is
-    // never rescued — it is not a valid standalone method — and is not in `must_inline_lambdas`.)
-    let rescued: krusty::fx_hash::HashSet<u32> = used
-        .iter()
-        .copied()
-        .filter(|fid| ir.must_inline_lambdas.contains(fid))
-        .collect();
+    let lambda_rescue::DiscoveredLambdas {
+        first,
+        used,
+        rescued,
+        machines_to_build,
+    } = lambda_rescue::discover_rescued_lambdas(ir, env.run, || {
+        emit_pass(
+            ir,
+            facade,
+            env,
+            metadata,
+            opts,
+            class_meta,
+            EmissionPass::Discovery,
+        )
+    })?;
     // Dead = a lambda impl that no emitted closure references. Discovery emits facade and class code,
     // so this applies equally to helpers owned by a class: a lambda spliced into a constructor or
     // accessor must not leave a dead `$lambda` method behind. NB single iteration: an indy inside a
@@ -1088,14 +1000,15 @@ fn emit_all_with_class_meta_impl(
     // A coroutine machine the emission owns is built on the second pass, from what the first one
     // learned about the post-splice frame: those functions need the re-emit whether or not any
     // lambda turned out dead.
-    let machines_to_build = !env.run.machine_plans.borrow().is_empty();
-    if dead.is_empty() && rescued.is_empty() && !machines_to_build {
+    if dead.is_empty() && !machines_to_build {
         return Some(first);
     }
+    drop(first);
     env.run.dead_lambdas.borrow_mut().clone_from(&dead);
-    // Pass 2: re-emit without the dead facade impls, plus any rescued must-inline impls
-    // (deterministic — identical decisions, minus the dead methods, plus the rescued ones; the
-    // facade itself drops when the dead impls were its only members).
+    env.run.rescued_lambdas.borrow_mut().clone_from(&rescued);
+    // Final pass: re-emit without the dead impls, with rescued must-inline impls kept (deterministic
+    // — identical decisions, minus the dead methods, plus the rescued ones; the facade itself drops
+    // when the dead impls were its only members).
     emit_pass(
         ir,
         facade,
@@ -1103,18 +1016,13 @@ fn emit_all_with_class_meta_impl(
         metadata,
         opts,
         class_meta,
-        &LambdaSelection {
-            dead: &dead,
-            rescued: &rescued,
-        },
+        EmissionPass::Final,
     )
 }
 
-/// Which facade-owned lambda impls a pass drops (`dead`) or keeps despite a pre-marked inline
-/// (`rescued`) — the only state that differs between emit pass 1 (both empty) and pass 2.
-struct LambdaSelection<'a> {
-    dead: &'a krusty::fx_hash::HashSet<u32>,
-    rescued: &'a krusty::fx_hash::HashSet<u32>,
+enum EmissionPass {
+    Discovery,
+    Final,
 }
 
 fn emit_pass(
@@ -1124,7 +1032,7 @@ fn emit_pass(
     metadata: Option<&KotlinMetadata>,
     opts: &EmitOptions,
     class_meta: &dyn Fn(&str) -> Option<KotlinMetadata>,
-    lambdas: &LambdaSelection,
+    pass: EmissionPass,
 ) -> Option<Vec<(String, Vec<u8>)>> {
     // `emit_all_with_class_meta_impl` may run a discovery pass and then discard all of its bytes in
     // favor of a second pass without dead lambda implementations. Plans are drained while each
@@ -1136,11 +1044,11 @@ fn emit_pass(
     env.run.machine_classes.borrow_mut().clear();
     env.run.regenerated_object_names.clear();
     env.run.entries_mappings.borrow_mut().clear();
-    if !jvm_can_emit(ir) {
-        emission_readiness::trace_residual_nodes(ir);
+    if let Some(reason) = inherited::decline_reason(ir, env.dependency_callables) {
+        env.run.set_emit_error(reason);
         return None;
     }
-    *env.run.inline_bail.borrow_mut() = None;
+    env.run.inline_failure.clear();
     env.run.emit_bail.set(false);
     let mut out = Vec::new();
     // Facade: the static top-level functions (those with no dispatch receiver). A function that BELONGS
@@ -1151,36 +1059,20 @@ fn emit_pass(
         .classes
         .iter()
         .flat_map(|c| c.methods.iter().copied())
+        .chain(env.generated_members.functions())
         .collect();
     let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
     when_mappings::seed(ir, facade, &contexts, env.run);
-    let member_access_bridges = access_bridges::cross_owner_member_calls(
-        ir,
-        facade,
-        &contexts,
-        opts.jvm_default != JvmDefaultMode::Disable,
-    );
-    env.run
-        .private_member_access_bridges
-        .borrow_mut()
-        .clone_from(&member_access_bridges.private);
-    env.run
-        .protected_member_access_bridges
-        .borrow_mut()
-        .clone_from(&member_access_bridges.protected);
-    *env.run.static_accessor_plan.borrow_mut() = static_accessors::plan(
-        ir,
-        env,
-        &contexts,
-        &class_member_fids,
-        &member_access_bridges.private_calls,
-    );
+    if matches!(pass, EmissionPass::Discovery) {
+        access_bridges::plan_member_bridges(ir, facade, env, opts, &contexts);
+    }
+    static_accessors::replan(ir, env, &contexts, &class_member_fids);
+    drop(contexts);
     bytecode_inline_call::compile_inline_callees(ir, facade, env, opts, class_meta);
-    let mut cw = new_writer(facade, "java/lang/Object", opts);
     // The facade constructs the file's local classes, and a class that references one as a class
     // constant must list it in `InnerClasses` — reflection cross-checks the two sides and throws
     // `IncompatibleClassChangeError` when only one carries the entry. kotlinc emits it here too.
-    env.inner_classes.register(&mut cw);
+    let mut cw = new_registered_writer(env, facade, "java/lang/Object", opts);
     let mut facade_has_method = false;
     let facade_functions = ir.functions.iter().enumerate().filter_map(|(i, f)| {
         let i = i as u32;
@@ -1189,8 +1081,7 @@ fn emit_pass(
         let emitted = !class_member_fids.contains(&i)
             && f.dispatch_receiver.is_none()
             && f.body.is_some()
-            && (!ir.inline_only_fns.contains(&i) || lambdas.rescued.contains(&i))
-            && !lambdas.dead.contains(&i);
+            && !standalone_method_is_elided(ir, i, env);
         emitted.then_some(i)
     });
     let facade_functions: Vec<u32> = facade_functions.collect();
@@ -1216,36 +1107,18 @@ fn emit_pass(
             jvm_overloads::emit_pending_facade_overloads(ir, &mut overloaded, facade, cw, env)
         });
         let f = &ir.functions[i];
-        let rescued = lambdas.rescued.contains(&(i as u32));
-        if rescued {
-            // A rescued must-inline impl IS emitted despite its `inline_only` mark (see
-            // `emit_all_with_class_meta`) — bypass the early return.
-            emit_method_inner(
-                ir,
-                i as u32,
-                MethodSlot {
-                    static_owner: StaticOwner::Facade,
-                    instance: false,
-                },
-                facade,
-                facade,
-                &mut cw,
-                env,
-            );
-        } else {
-            emit_method(
-                ir,
-                i as u32,
-                MethodSlot {
-                    static_owner: StaticOwner::Facade,
-                    instance: false,
-                },
-                facade,
-                facade,
-                &mut cw,
-                env,
-            );
-        }
+        emit_method(
+            ir,
+            i as u32,
+            MethodSlot {
+                static_owner: StaticOwner::Facade,
+                instance: false,
+            },
+            facade,
+            facade,
+            &mut cw,
+            env,
+        );
         // A facade has no class declaration to close on.
         function_debug::attach_declared_function_debug(
             ir,
@@ -1480,6 +1353,10 @@ fn build_lambda_class(plan: &LambdaClassPlan, opts: &EmitOptions) -> (String, Ve
 /// Take the lambda classes recorded while emitting the class just finished, and write them.
 /// Draining per class keeps a synthetic next to its enclosing class in the output order.
 fn drain_lambda_classes(env: &EmitEnv, opts: &EmitOptions) -> Vec<(String, Vec<u8>)> {
+    if env.run.emission_failed() {
+        env.run.lambda_classes.borrow_mut().clear();
+        return Vec::new();
+    }
     let plans: Vec<LambdaClassPlan> = env.run.lambda_classes.borrow_mut().drain(..).collect();
     let mut written = env.run.lambda_classes_written.borrow_mut();
     let mut out = Vec::new();
@@ -1517,23 +1394,6 @@ fn return_primitive(code: &mut CodeBuilder, ty: Ty) {
         Ty::Unit => code.ret_void(),
         _ => code.ireturn(),
     }
-}
-
-/// `(name, descriptor)` of a property's synthetic `$annotations` marker, read from the emitted
-/// function so a value-class-mangled getter's marker is named as the class file spells it.
-fn property_marker_signature(
-    ir: &IrFile,
-    c: &krusty::ir::IrClass,
-    source_order: u32,
-) -> Option<(String, String)> {
-    let marker = ir
-        .property_annotation_markers
-        .get(&(c.fq_name_id(), source_order))?;
-    let function = ir.functions.get(*marker as usize)?;
-    Some((
-        function.name.clone(),
-        ir_method_desc(&function.params, &function.ret),
-    ))
 }
 
 fn apply_enum_entry_annotations(cw: &mut ClassWriter, c: &krusty::ir::IrClass, field: &str) {
@@ -1614,8 +1474,7 @@ fn emit_scheduled_member(
                 fq_name,
                 formatter: signature_formatter,
                 param_assertions,
-                override_results: env.override_results,
-                run: env.run,
+                env,
             };
             declared_property_accessor::emit(
                 &accessor_owner,
@@ -1708,16 +1567,6 @@ fn emit_scheduled_member(
             env,
         );
         seed_value_class_method_locals(byte_parity, ir, c, fid, cw);
-        if ir.function_reference_access_bridges.contains(&fid) {
-            access_bridges::emit_function_reference_access_bridge(
-                ir,
-                fid,
-                fq_name,
-                cw,
-                false,
-                static_accessors::class_declaration_line(c),
-            );
-        }
         bridge_emission::emit_value_class_interface_entries(
             ir,
             c,
@@ -1805,6 +1654,18 @@ fn assert_determined_member_signatures(ir: &IrFile, c: &krusty::ir::IrClass) {
     }
 }
 
+/// Whether the field stores a capture the inlined call supplies, which kotlinc adds to a
+/// regenerated object by descriptor, so it carries no generic signature.
+fn field_is_inlined_capture(c: &krusty::ir::IrClass, field_index: usize) -> bool {
+    c.ctor_args.iter().any(|argument| {
+        argument.field_index == u32::try_from(field_index).ok()
+            && argument
+                .capture
+                .as_ref()
+                .is_some_and(|capture| capture.inlined)
+    })
+}
+
 /// The identity source map of an anonymous object regenerated at an inline call. Its primary file
 /// is the declaration class, not the `$$inlined$` binary name the copy is emitted under.
 fn start_regenerated_anonymous_source_map(
@@ -1818,9 +1679,31 @@ fn start_regenerated_anonymous_source_map(
     let Some(source) = ir.classes.get(specialization.source as usize) else {
         return;
     };
-    let lines = u16::try_from(ir.source_line_count)
-        .unwrap_or(u16::MAX)
-        .max(1);
+    // The primary file is the declaration's: another file's, when the inline function that
+    // declares the object is a template this file only expands.
+    let declaring = match specialization.inline_callee {
+        krusty::ir::IrInlineCallee::Module(callable) => {
+            ir.checked_callable_functions.get(&callable).copied()
+        }
+        krusty::ir::IrInlineCallee::Dependency(_) => None,
+    }
+    .filter(|function| ir.foreign_inline_templates.contains(function))
+    .and_then(|function| ir.foreign_template_source(function))
+    .and_then(|source| ir.source_debug.file(source.source));
+    let line_count = match declaring {
+        Some(file) => {
+            writer.set_source_file(Some(
+                file.name
+                    .rsplit(['/', '\\'])
+                    .next()
+                    .unwrap_or(&file.name)
+                    .to_string(),
+            ));
+            file.line_count
+        }
+        None => ir.source_line_count,
+    };
+    let lines = u16::try_from(line_count).unwrap_or(u16::MAX).max(1);
     writer.start_inline_origin_source_map_at(lines, &source.fq_name());
 }
 
@@ -1829,7 +1712,6 @@ fn start_regenerated_anonymous_source_map(
 fn retain_declaration_enclosure(
     ir: &IrFile,
     class_id: ClassId,
-    facade: &str,
     env: &EmitEnv,
     writer: &mut krusty::jvm::classfile::ClassWriter,
 ) {
@@ -1839,13 +1721,11 @@ fn retain_declaration_enclosure(
     let Some(source) = ir.classes.get(specialization.source as usize) else {
         return;
     };
-    let Some((owner, method)) =
-        enclosure::class_enclosure(ir, env.override_results, source, facade)
-    else {
+    let Some((owner, method)) = env.inner_classes.enclosure_of(source) else {
         return;
     };
     if let Some((name, descriptor)) = method {
-        writer.retain_replaced_enclosing_method(&owner, &name, &descriptor);
+        writer.retain_replaced_enclosing_method(owner, name, descriptor);
     }
 }
 
@@ -1864,7 +1744,7 @@ fn emit_class(
         return emit_enum_class(ir, c, facade, env, opts);
     }
     if let Some(iface) = &c.annotation_impl_of {
-        return emit_annotation_impl_class(ir, c, &iface.render(), facade, env, opts);
+        return emit_annotation_impl_class(ir, c, *iface, facade, env, opts);
     }
     if c.is_annotation {
         return annotation_interface::emit_annotation_class(ir, c, facade, env, opts, class_meta);
@@ -1894,15 +1774,15 @@ fn emit_class(
     let superclass = c.superclass();
     let signature_formatter = JvmSignatureFormatter::new(ir, env);
     let mut cw = new_classifier_writer(ir, c, &superclass, env, opts);
+    // A value class's synthesized members get their `LocalVariableTable` after emission, but
+    // kotlinc interns its names before the frame classes of the method that owns them.
+    for (name, descriptor, locals) in synth_debug_tables::value_class_member_debug(c) {
+        cw.expect_method_locals(&name, &descriptor, locals);
+    }
     // A LOCAL or ANONYMOUS class carries kotlinc's `EnclosingMethod` attribute: without it
     // reflection reads the class as top-level and `simpleName` reports the whole `owner$Local` name.
     // Lowering records the exact semantic scope; the backend realizes its owner and descriptor.
-    if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
-        match method {
-            Some((name, descriptor)) => cw.set_enclosing_method(&owner, &name, &descriptor),
-            None => cw.set_enclosing_class(&owner),
-        }
-    }
+    enclosure::enclose_class(env, c, &mut cw);
     if ir.specialized_anonymous_classes.contains_key(&class_id) {
         start_regenerated_anonymous_source_map(ir, class_id, &mut cw);
     } else {
@@ -1928,13 +1808,12 @@ fn emit_class(
         c,
         opts.class_major.unwrap_or(MAJOR_JAVA8) >= 61,
     );
-    env.inner_classes.register(&mut cw);
     // The class HEADER's interface refs intern BEFORE any member entry (kotlinc visits the header
     // first — `object Fast : Factory` pool: this, super, `lib/Factory`, then `<init>`), so add them
     // ahead of the pool seeding below.
     supertype_markers::add_interfaces(&mut cw, ir, c);
     if ir.specialized_anonymous_classes.contains_key(&class_id) {
-        retain_declaration_enclosure(ir, class_id, facade, env, &mut cw);
+        retain_declaration_enclosure(ir, class_id, env, &mut cw);
     }
     // Seed the constant pool in kotlinc's interning order for a plain property class that will carry a
     // computed `@Metadata` + debug tables — so the emitted class is byte-identical, not just
@@ -1970,7 +1849,7 @@ fn emit_class(
         method_access::primary_constructor_access(ir, c, is_continuation, value_param_ctor);
     let ctor_signature = method_signatures::written_signature(
         ctor_access,
-        false,
+        method_signatures::SignatureKeeping::default(),
         &primary_ctor_descriptor(ir, c),
         ctor_signature,
     );
@@ -2021,31 +1900,23 @@ fn emit_class(
         fq_name,
         ir.class_signature(&fq_name)
     );
-    // (The class `Signature` was set with the writer; interface refs were added with the header,
-    // before the pool seeding.)
-    // A class with a `companion object`: its `public static final Companion` field LEADS the field
-    // table (kotlinc's order), before the instance fields and any hoisted statics — but its pool
-    // entries intern LATE (the `<clinit>` body's `putstatic` introduces them; the field visit dedups).
-    if let Some(companion) = c.companion_class {
-        let desc = format!("L{};", companion.render());
-        let field = (
-            companion_field_access(ir, c, companion),
-            crate::companion_storage::field_name(c.fq_name, companion),
-            desc.as_str(),
-        );
-        cw.add_field_late_leading(field, None, Some("Lorg/jetbrains/annotations/NotNull;"));
+    // (The class `Signature` and interface refs came with the writer and header, pre-seeding.)
+    let has_singleton_storage = static_storage(ir, c);
+    if !has_singleton_storage {
+        static_fields::declare_leading(ir, c, &fq_name, &signature_formatter, &mut cw);
     }
+    let mut field_table = field_table::FieldTable::begin(ir, c, &fq_name, &mut cw);
     // `$$delegatedProperties` follows it; a singleton's follows its INSTANCE, below.
-    if !static_storage(ir, c) {
+    if !has_singleton_storage {
         delegated_property_array::declare(env, c.fq_name, &mut cw);
     }
-    // Public fields (the IR slice reads them cross-class directly; kotlinc uses private + getters —
-    // an ABI refinement, not a runtime difference).
-    // Backing fields are private; access goes through the synthesized `getX()`/`setX()` accessors
-    // (kotlinc does the same) — for both normal classes and objects.
-    // A static-storage object's field table leads with INSTANCE, then its backing fields.
-    let mut field_order: Vec<(usize, &krusty::ir::IrField)> = if static_storage(ir, c) {
-        Vec::new()
+    // An object's backing fields are static. Only an interface delegate is stored per instance.
+    let mut field_order: Vec<(usize, &krusty::ir::IrField)> = if has_singleton_storage {
+        c.fields
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !field_in_static_storage(ir, c, *index))
+            .collect()
     } else {
         capture_order::physical_fields(ir, c, c.fields.iter().enumerate().collect())
     };
@@ -2062,6 +1933,7 @@ fn emit_class(
     }
     transformed_suspensions::add_spill_fields(&mut cw, transformed.as_ref());
     for (field_index, field) in field_order {
+        field_table.before_instance_field(ir, c, field, &signature_formatter, &mut cw);
         let name = &field.name;
         let ty = &field.ty;
         let acc = if is_continuation {
@@ -2075,7 +1947,7 @@ fn emit_class(
         } else if captured_storage::stores_constructor_prefix(c, field_index) {
             0x1010
         } else {
-            declared_field_access(c, field_index, static_storage(ir, c))
+            declared_field_access(c, field_index, field_in_static_storage(ir, c, field_index))
         };
         // A bare type parameter field (`val a: A`) signs `TA;`, a parameterized one its generic type;
         // a property's `x$delegate` storage signs nothing (kotlinc's `PROPERTY_DELEGATE` origin).
@@ -2090,7 +1962,8 @@ fn emit_class(
                 type_parameter,
                 field_visibility::backs_var_property(c, field_index),
             )
-            .filter(|_| !field.is_property_delegate());
+            .filter(|_| !field.is_property_delegate())
+            .filter(|_| !field_is_inlined_capture(c, field_index));
         let physical_name = instance_field_jvm_name(ir, env.run, c, field_index);
         let field_desc = type_descriptor(jvm_value_ty(ty));
         // Coroutine continuation fields are compiler-generated storage, visited eagerly with no
@@ -2163,7 +2036,7 @@ fn emit_class(
             version: metadata.v,
         });
     }
-    static_fields::declare(ir, env.run, c, &fq_name, &signature_formatter, &mut cw);
+    field_table.declare_statics(ir, env.run, c, &fq_name, &signature_formatter, &mut cw);
     // Constructor: super(); store each ctor *parameter* into its field; then run `init_body`
     // (body-property initializers + `init {}` blocks). Fields past `ctor_param_count` are body
     // properties — not parameters — so the descriptor covers only the leading parameter fields.
@@ -2212,7 +2085,8 @@ fn emit_class(
     let (before_primary, after_primary) = split_around_primary_constructor(
         ir,
         c,
-        source_ordered_members(ir, c, serialization_constructor),
+        member_schedule::delegated_members_in_java_order(ir, c, serialization_constructor, env),
+        env.super_accessors,
     );
     for member in before_primary {
         emit_scheduled_member(&member_emission, member, &mut cw);
@@ -2263,6 +2137,7 @@ fn emit_class(
             e.this_uninitialized = true;
             e.regeneration_site = Some(bytecode_inline_call::RegenerationSite::constructor(
                 &ctor_desc,
+                metadata_policy::in_public_inline_scope(ir, c.enclosure),
                 env.signature_symbols,
             ));
             e.record_locals = byte_parity;
@@ -2291,19 +2166,16 @@ fn emit_class(
                 }
             }
             let ctor_param_fields = primary_ctor_parameter_fields(c, param_tys.len());
-            let debug_start = e.emit_pre_super_field_stores(c, &fq_name, &value_tys, &mut ctor);
-            primary_ctor_debug = Some((
-                ctor_desc.clone(),
-                u16::try_from(debug_start).expect("a JVM method body fits in u16"),
-            ));
-            ctor_lines.extend(e.emit_primary_super_call(c, &superclass, &mut ctor));
+            let start = e.ctor_prologue(c, &superclass, &value_tys, &mut ctor, &mut ctor_lines);
+            primary_ctor_debug = Some((ctor_desc.clone(), start));
             e.this_uninitialized = false;
             // Interface delegation runs after `super(…)` and before constructor-property stores.
             // The delegate expression sees parameters, not the properties those parameters become.
+            // A named object's remaining initializers run in `<clinit>`; only its delegates are
+            // stored here, as per-instance fields.
             let initializer = c.init_body.filter(|_| !static_storage(ir, c));
-            let initializer_rest = initializer
-                .map(|body| e.emit_interface_delegation_initializers(class_id, body, &mut ctor))
-                .unwrap_or_default();
+            let initializer_rest =
+                e.emit_interface_delegation_initializers(class_id, &mut ctor, &mut ctor_lines);
             // Store this class's own primary-constructor parameter fields: each `val`/`var` param's arg is
             // stored to its field (the property fields are `fields[0..]` in declaration order among params);
             // a plain param is skipped (it stays a local for the initializer body). `is_field` flags come
@@ -2376,39 +2248,43 @@ fn emit_class(
         if byte_parity {
             seed_plain_constructor_locals(pool_seed(), &ctor, &mut cw);
         }
-        cw.add_method_sig(
+        if env.run.add_method_sig(
+            &mut cw,
             ctor_access,
             "<init>",
             &ctor_desc,
             &ctor,
             ctor_signature.as_deref(),
-        );
-        cw.set_method_parameters("<init>", &ctor_desc, &ctor_parameters);
-        if byte_parity {
-            seed_plain_constructor_tail(pool_seed(), &mut cw);
-        }
-        // A continuation's constructor table is attached HERE, not in the trailing debug pass:
-        // kotlinc interns a method's `LocalVariableTable` names with that method, before it visits
-        // the next one, so batching every table at the end reordered the pool from `<init>` onward.
-        if continuation_metadata.is_some() {
-            let mut ctor_locals: Vec<(String, String, u16)> =
-                vec![("this".to_string(), format!("L{fq_name};"), 0)];
-            let identities = crate::parameter_names::constructor_identities(&c.ctor_args);
-            assert_eq!(
-                identities.len(),
-                c.ctor_args.len(),
-                "a continuation constructor's local identities must match its parameters"
-            );
-            for (slot, (argument, identity)) in (1u16..).zip(c.ctor_args.iter().zip(&identities)) {
-                let name = crate::parameter_names::local_variable(identity, "<init>")
-                    .expect("a continuation constructor parameter has a JVM local name");
-                ctor_locals.push((name, local_variable_desc(argument.ty), slot));
+        ) {
+            cw.set_method_parameters("<init>", &ctor_desc, &ctor_parameters);
+            if byte_parity {
+                seed_plain_constructor_tail(pool_seed(), &mut cw);
             }
-            cw.set_method_debug("<init>", &ctor_desc, None, &ctor_locals);
+            // A continuation's constructor table is attached HERE, not in the trailing debug pass:
+            // kotlinc interns a method's `LocalVariableTable` names with that method, before it visits
+            // the next one, so batching every table at the end reordered the pool from `<init>` onward.
+            if continuation_metadata.is_some() {
+                let mut ctor_locals: Vec<(String, String, u16)> =
+                    vec![("this".to_string(), format!("L{fq_name};"), 0)];
+                let identities = crate::parameter_names::constructor_identities(&c.ctor_args);
+                assert_eq!(
+                    identities.len(),
+                    c.ctor_args.len(),
+                    "a continuation constructor's local identities must match its parameters"
+                );
+                for (slot, (argument, identity)) in
+                    (1u16..).zip(c.ctor_args.iter().zip(&identities))
+                {
+                    let name = crate::parameter_names::local_variable(identity, "<init>")
+                        .expect("a continuation constructor parameter has a JVM local name");
+                    ctor_locals.push((name, local_variable_desc(argument.ty), slot));
+                }
+                cw.set_method_debug("<init>", &ctor_desc, None, &ctor_locals);
+            }
+            // Declared PRIMARY-constructor annotations (`class C @Mark constructor(…)`), with the same
+            // `Deprecated` / `ACC_SYNTHETIC` companions a secondary constructor's carry.
+            constructor_accessors::emit_primary_declared_annotations(&mut cw, ir, c, &param_tys);
         }
-        // Declared PRIMARY-constructor annotations (`class C @Mark constructor(…)`), with the same
-        // `Deprecated` / `ACC_SYNTHETIC` companions a secondary constructor's carry.
-        constructor_accessors::emit_primary_declared_annotations(&mut cw, ir, c, &param_tys);
         // A default on any primary-ctor parameter → kotlinc's synthetic
         // `<init>(params…, int mask, DefaultConstructorMarker)` overload (fills the masked slots from the
         // defaults, then `invokespecial` the real `<init>`).
@@ -2456,76 +2332,47 @@ fn emit_class(
     // kotlinc adds a script's `main` with the script's own members, so it precedes every member
     // a later lowering adds: the lifted local functions and lambdas, bridges, and accessors.
     // A script that declares a function named `main` gets no generated one, whatever its shape.
-    let mut script_main = c.is_script
-        && !c.methods.iter().any(|&function| {
-            !ir.lifted_functions.contains_key(&function)
-                && ir.functions[function as usize].name == "main"
-        });
-    // The members a lowering adds later (the lifted functions and lambdas) follow `@JvmOverloads`.
-    let mut after_primary = after_primary;
-    let lifted = after_primary.split_off(
-        after_primary
-            .iter()
-            .position(|member| matches!(member, SourceOrderedMember::Function(function) if ir.lifted_functions.contains_key(function)))
-            .unwrap_or(after_primary.len()),
-    );
-    let overload_sites = jvm_overloads::sites(&after_primary);
-    for member in after_primary {
+    let mut script_main = script_main::needed(ir, c);
+    let post_primary =
+        member_schedule::split_post_primary_members(ir, after_primary, env.super_accessors);
+    let overload_sites = jvm_overloads::sites(&post_primary.declared);
+    for member in post_primary.declared {
         emit_scheduled_member(&member_emission, member, &mut cw);
     }
-    jvm_overloads::emit_class_overloads(
-        ir,
-        c,
-        jvm_overloads::PrimaryOverloads {
-            access: ctor_access,
-            owner: &fq_name,
-        },
-        &overload_sites,
-        &mut cw,
-        env,
-    );
-    for member in lifted {
+    // Inherited interface default forwarders precede `@JvmOverloads` and lifted callables.
+    emit_default_impls_forwarders(ir, c, &mut cw, env);
+    jvm_overloads::emit_class_overloads(ir, c, ctor_access, &overload_sites, facade, &mut cw, env);
+    // kotlinc writes the no-argument constructor an all-default primary constructor gets before
+    // the lambdas it lifts for the class: local functions precede it, lambdas follow it.
+    let default_constructor_slot =
+        member_schedule::default_constructor_slot(ir, &post_primary.lifted);
+    for (index, member) in post_primary.lifted.into_iter().enumerate() {
         if script_main
             && matches!(member, SourceOrderedMember::Function(function) if ir.lifted_functions.contains_key(&function))
         {
             script_main::emit(&fq_name, opts.param_assertions, &mut cw);
             script_main = false;
         }
+        if default_constructor_slot == Some(index) {
+            jvm_overloads::emit_default_constructor(ir, c, &fq_name, is_continuation, &mut cw);
+        }
         emit_scheduled_member(&member_emission, member, &mut cw);
     }
     if script_main {
         script_main::emit(&fq_name, opts.param_assertions, &mut cw);
     }
-    jvm_overloads::emit_default_constructor(ir, c, &fq_name, is_continuation, &mut cw);
-    // The child-serializer cache follows both constructors (kotlinc's order), outside the schedule.
-    let deferred = accessor_emission_order::deferred_cache_accessor(ir, c);
-    for &fid in c
-        .methods
-        .iter()
-        .filter(|fid| ir.serialization_cache_methods.contains(fid) && Some(**fid) != deferred)
-    {
-        let f = &ir.functions[fid as usize];
-        if f.body.is_some() {
-            emit_method(
-                ir,
-                fid,
-                MethodSlot {
-                    static_owner: StaticOwner::Class(c.fq_name),
-                    instance: !f.is_static,
-                },
-                &fq_name,
-                facade,
-                &mut cw,
-                env,
-            );
-        }
+    if default_constructor_slot.is_none() {
+        jvm_overloads::emit_default_constructor(ir, c, &fq_name, is_continuation, &mut cw);
     }
+    // The child-serializer cache follows both constructors (kotlinc's order), outside the schedule.
+    accessor_emission_order::emit_serialization_cache_methods(
+        ir, c, &fq_name, facade, env, &mut cw,
+    );
     jvm_static_members::emit_companion_bridges(ir, c, &mut cw, env);
-    // `-jvm-default=disable`: an inherited body gets an explicit override forwarding to the holder,
-    // or every inherited call is an `AbstractMethodError`. kotlinc adds them before the bridges, and
-    // `<clinit>` follows both.
-    emit_default_impls_forwarders(ir, c, &mut cw, env);
     bridge_emission::emit_bridges(ir, c, &mut cw, env);
+    for member in post_primary.super_accessors {
+        emit_scheduled_member(&member_emission, member, &mut cw);
+    }
     accessor_emission_order::emit(ir, c, &fq_name, facade, env, &mut cw);
     collection_to_array::emit(c, &mut cw, env);
     if !static_storage(ir, c) {
@@ -2543,7 +2390,7 @@ fn emit_class(
     if static_storage(ir, c) {
         object_static_initialization::emit(
             ir,
-            c,
+            (class_id, c),
             facade,
             env,
             &signature_formatter,
@@ -2584,7 +2431,7 @@ fn emit_class(
                 init_locals: &init_locals,
             },
         );
-        attach_declared_method_debug(ir, env.override_results, c, &mut cw);
+        function_debug::attach_declared_method_debug(ir, env.override_results, c, &mut cw);
         if !early_value_nullability {
             attach_synth_nullability(ir, c, env.run, &mut cw);
         }
@@ -2639,9 +2486,10 @@ fn emit_class(
     // and simple name, at kotlinc's post-metadata pool position, in the table's sorted order. An
     // ANONYMOUS class has neither for its own row; its enclosing refs use the window in `finish`.
     if !state_machine && !c.is_anonymous_object {
-        cw.intern_post_metadata_attribute_refs();
+        env.run.finish_class_with_post_metadata_refs(cw)
+    } else {
+        env.run.finish_class(cw)
     }
-    env.run.finish_class(cw)
 }
 
 pub(crate) fn parse_physical_method_desc(desc: &str) -> Option<(Vec<Ty>, Ty)> {
@@ -2683,40 +2531,6 @@ fn ref_class(elem: &Ty) -> (&'static str, &'static str) {
     crate::shared_captures::holder_class(elem)
 }
 
-fn throw_assertion_error(cw: &mut ClassWriter, code: &mut CodeBuilder) {
-    let ae = cw.class_ref("java/lang/AssertionError");
-    code.new_obj(ae);
-    code.dup();
-    let init = cw.methodref("java/lang/AssertionError", "<init>", "()V");
-    code.invokespecial(init, 0, 0);
-    code.athrow();
-}
-
-fn finish_code<const ACCESS: u16>(
-    cw: &mut ClassWriter,
-    name: &str,
-    desc: &str,
-    code: &mut CodeBuilder,
-    locals: u16,
-) {
-    finish_code_sig::<ACCESS>(cw, name, desc, code, locals, None);
-}
-
-/// [`finish_code`] for a method that carries a generic `Signature` (a facade accessor for a
-/// parameterized property type — the descriptor erases its type arguments).
-fn finish_code_sig<const ACCESS: u16>(
-    cw: &mut ClassWriter,
-    name: &str,
-    desc: &str,
-    code: &mut CodeBuilder,
-    locals: u16,
-    signature: Option<&str>,
-) {
-    code.ensure_locals(locals);
-    code.link();
-    cw.add_method_sig(ACCESS, name, desc, code, signature);
-}
-
 /// Emit an `interface`: `ACC_PUBLIC|ACC_INTERFACE|ACC_ABSTRACT`, extends `java/lang/Object`. A method
 /// with no body is a `public abstract` declaration; a method WITH a body is a Kotlin default method —
 /// emitted as a concrete instance method (Code, no `ACC_ABSTRACT`), which the JVM treats as a default
@@ -2741,7 +2555,6 @@ fn emit_interface_class(
         c,
         opts.class_major.unwrap_or(MAJOR_JAVA8) >= 61,
     );
-    env.inner_classes.register(&mut cw);
     let mut default_impls: Option<ClassWriter> = None;
     // Whether this compilation publishes the `<Iface>$DefaultImpls` compatibility holder at all.
     let jvm_default = crate::declared_jvm_default::of_class(c, opts.jvm_default);
@@ -2756,7 +2569,9 @@ fn emit_interface_class(
     let enable_compat = jvm_default == JvmDefaultMode::Enable;
     let mut jd_bridge_fids: Vec<u32> = Vec::new();
     let member_fids = member_schedule::interface_functions(ir, c);
+    let mut block_accessors = interface_block_members::DefaultAccessors::new(ir, c);
     for &fid in &member_fids {
+        block_accessors.emit_before(fid, ir, &fq_name, &mut cw, env, opts.param_assertions);
         if standalone_method_is_elided(ir, fid, env) {
             continue;
         }
@@ -2796,16 +2611,6 @@ fn emit_interface_class(
                 &mut cw,
                 env,
             );
-            if ir.function_reference_access_bridges.contains(&fid) {
-                access_bridges::emit_function_reference_access_bridge(
-                    ir,
-                    fid,
-                    &fq_name,
-                    &mut cw,
-                    true,
-                    static_accessors::class_declaration_line(c),
-                );
-            }
             // A PRIVATE default stays a plain private instance method: kotlinc gives it no bridge,
             // no holder entry, and no forwarders anywhere (measured: an interface whose only body
             // is private has NO `$DefaultImpls` at all). A synthesized erasure bridge or an
@@ -2892,12 +2697,14 @@ fn emit_interface_class(
             }
         }
     }
+    block_accessors.emit_rest(ir, &fq_name, &mut cw, env, opts.param_assertions);
     // A collection special bridge follows the declared member it adapts and precedes the
     // compatibility access bridge for that member (`size()` before `access$getSize$jd`).
     bridge_emission::emit_bridges(ir, c, &mut cw, env);
     // The synthetic accessors of private statics come next, then the `access$…$jd` bridges
     // (kotlinc's order): declared bodies first, then the republished surface for inherited
     // defaults this interface does not redeclare.
+    access_bridges::emit_function_reference_bridges(ir, c, facade, &mut cw, env);
     static_accessors::emit(
         ir,
         env.run,
@@ -2969,6 +2776,9 @@ fn emit_interface_class(
         extra.push((holder, env.run.finish_class(di)));
     }
     emit_jvm_interface_companion_surface(ir, c, facade, env, &mut cw);
+    extra.extend(companion_blocks::emit_interface_storage_classes(
+        ir, c, &mut cw, facade, env, opts,
+    ));
     // An interface is a VIEW of the same `IrClass` every other kind is — compute its `@Metadata` (and
     // therefore its debug tables/annotations) through the shared path, exactly like `emit_class`.
     let computed = (class_meta.is_none() && opts.emit_class_metadata)
@@ -2983,7 +2793,7 @@ fn emit_interface_class(
             opts.param_assertions,
             synth_debug_tables::PrimaryConstructorDebug::default(),
         );
-        attach_declared_method_debug(ir, env.override_results, c, &mut cw);
+        function_debug::attach_declared_method_debug(ir, env.override_results, c, &mut cw);
         attach_synth_nullability(ir, c, env.run, &mut cw);
     }
     // Class annotations follow all members and their debug/nullability attributes, before metadata.
@@ -3024,30 +2834,24 @@ fn emit_enum_class(
     // An enum extends the PARAMETERIZED `java.lang.Enum<E>`, so it carries a class `Signature` —
     // whose value interns between the class and superclass names, as ASM visits them.
     let mut cw = new_classifier_writer(ir, c, "java/lang/Enum", env, opts);
-    // An enum with an abstract member is `ACC_ABSTRACT`; one with any bodied entry (so a subclass
-    // extends it) must not be `final`. A plain enum stays `final`.
-    let has_abstract = c.methods.iter().any(|&fid| {
-        !standalone_method_is_elided(ir, fid, env) && ir.functions[fid as usize].body.is_none()
-    });
+    // Abstract enums take `ACC_ABSTRACT`; enums with bodied entries omit `ACC_FINAL`.
+    let has_abstract = c.has_unimplemented_abstract_members
+        || c.methods.iter().any(|&fid| {
+            !standalone_method_is_elided(ir, fid, env) && ir.functions[fid as usize].body.is_none()
+        });
     let has_subclass = c.enum_entries.iter().any(|e| e.subclass.is_some());
     let mut access = class_public_bit(ir, c) | 0x0020 | ACC_ENUM; // [PUBLIC |] SUPER | ENUM
     if has_abstract {
-        access |= 0x0400;
-    } // ABSTRACT
-    if !has_abstract && !has_subclass {
-        access |= 0x0010;
-    } // FINAL
+        access |= 0x0400; // ABSTRACT
+    } else if !has_subclass {
+        access |= 0x0010; // FINAL
+    }
     cw.set_access(access);
     // Every enum extends the generic `java.lang.Enum<Self>`, so kotlinc emits a class `Signature`
     // (`Ljava/lang/Enum<LSelf;>;` plus a raw `L<itf>;` for each superinterface). The erased
     // descriptor already names `java/lang/Enum`; the Signature carries the `<Self>` type argument.
     // (The class `Signature` came with the writer, from the recorded signature — a hand-rolled one
     // here would erase the type arguments of every implemented interface.)
-    // The file's whole nest, as every other classifier path registers it: `finish` keeps only the
-    // rows this class references. Without it an enum's table was built from resolver lookups alone,
-    // which see only the classes already in the pool — so a nested enum listed its own row and its
-    // `Companion`'s, but not the ENCLOSING row kotlinc writes for the class that contains it.
-    env.inner_classes.register(&mut cw);
     // Interfaces the enum implements (`enum class E : I`) — without these the JVM rejects an
     // interface-typed call with `IncompatibleClassChangeError`.
     supertype_markers::add_interfaces(&mut cw, ir, c);
@@ -3068,10 +2872,6 @@ fn emit_enum_class(
     // Property backing fields are private (kotlinc), reached through the synthesized `getX()`/`setX()`
     // accessors — for both the primary-constructor fields and body member-property fields
     // (`enum class E { A; val x = … }`), initialized in the constructor via `init_body`.
-    // kotlinc emits an ENUM's `Companion` field FIRST — ahead of the constructor properties, the
-    // entry constants and `$VALUES`/`$ENTRIES` — unlike an ordinary class, where it follows the
-    // instance fields. Emitting it last also interned its name and descriptor late, so the class
-    // differed in constant-pool order even where every member matched.
     let owner_statics: Vec<(u32, &krusty::ir::IrStatic)> = ir
         .statics
         .iter()
@@ -3079,24 +2879,14 @@ fn emit_enum_class(
         .filter(|(_, s)| s.owner_matches(&fq))
         .map(|(index, s)| (index as u32, s))
         .collect();
-    // The `Companion` field LEADS the field table, but kotlinc interns its name and descriptor at
-    // the field VISIT — late, not here. Emitting it eagerly put those strings at the head of the
-    // constant pool and reordered nearly all of it.
-    if let Some(companion) = c.companion_class {
-        let desc = format!("L{};", companion.render());
-        let field = (
-            companion_field_access(ir, c, companion),
-            crate::companion_storage::field_name(c.fq_name, companion),
-            desc.as_str(),
-        );
-        cw.add_field_late_leading(field, None, Some("Lorg/jetbrains/annotations/NotNull;"));
-    }
-    // `$$delegatedProperties` follows `Companion`, as in an ordinary class.
+    static_fields::declare_leading(ir, c, &fq, &signature_formatter, &mut cw);
+    let mut field_table = field_table::FieldTable::begin(ir, c, &fq, &mut cw);
     delegated_property_array::declare(env, c.fq_name, &mut cw);
     primary_constructor.reserve_header(&mut cw);
     // The property backing fields are visited after the methods: each name interns where the
     // constructor body first stores it, after that body's own constants.
     for (field_index, (f, t)) in c.fields.iter().zip(&field_tys).enumerate() {
+        field_table.before_instance_field(ir, c, f, &signature_formatter, &mut cw);
         let physical_name = instance_field_jvm_name(ir, env.run, c, field_index);
         let nullability = (!f.is_lateinit())
             .then(|| declared_field_annotation(c, field_index))
@@ -3108,7 +2898,8 @@ fn emit_enum_class(
                 f.type_param.as_deref(),
                 field_visibility::backs_var_property(c, field_index),
             )
-            .filter(|_| !f.is_property_delegate());
+            .filter(|_| !f.is_property_delegate())
+            .filter(|_| !field_is_inlined_capture(c, field_index));
         cw.add_field_late_sig(
             access,
             &physical_name,
@@ -3118,7 +2909,7 @@ fn emit_enum_class(
             nullability,
         );
     }
-    static_fields::emit_enum_static_fields(ir, c, &fq, &signature_formatter, &mut cw);
+    field_table.declare_enum_statics(ir, c, &fq, &signature_formatter, &mut cw);
     // One static-final constant per entry, plus the private `$VALUES` array. kotlinc visits the
     // fields after the methods, so each name interns where a body first references it (`$values`
     // reads every entry), or at the field visit.
@@ -3195,7 +2986,7 @@ fn emit_enum_class(
         byte_parity: false,
         owner_prefix: &OwnerConstructorPrefix::enum_class(),
     };
-    let enum_members = source_ordered_members(ir, c, None)
+    let enum_members = source_ordered_members(ir, c, None, Some(env.super_accessors))
         .into_iter()
         .filter(|member| {
             !matches!(member, SourceOrderedMember::Function(function) if !schedule.declared.contains(function))
@@ -3227,16 +3018,6 @@ fn emit_enum_class(
                     cw,
                     env,
                 );
-                if ir.function_reference_access_bridges.contains(&fid) {
-                    access_bridges::emit_function_reference_access_bridge(
-                        ir,
-                        fid,
-                        &fq,
-                        cw,
-                        false,
-                        static_accessors::class_declaration_line(c),
-                    );
-                }
                 // A defaulted member needs its `<name>$default` synthetic here too. The enum writer is a
                 // separate path from `emit_class`, so a member declared `fun m(a: Int = 1)` on an enum
                 // silently had no stub at all — a call omitting the argument had nothing to dispatch to.
@@ -3314,7 +3095,8 @@ fn emit_enum_class(
     let arr_cls = cw.class_ref(&arr_desc);
     vals.checkcast(arr_cls);
     vals.areturn();
-    finish_code::<0x0009>(&mut cw, "values", &format!("(){arr_desc}"), &mut vals, 0);
+    env.run
+        .finish_code::<0x0009>(&mut cw, "values", &format!("(){arr_desc}"), &mut vals, 0);
 
     // valueOf(String): `Enum.valueOf(E.class, name)` cast to E.
     let mut vof = CodeBuilder::new(1);
@@ -3329,8 +3111,12 @@ fn emit_enum_class(
     let cc = cw.class_ref(&fq);
     vof.checkcast(cc);
     vof.areturn();
-    finish_code::<0x0009>(&mut cw, "valueOf", &value_of_desc, &mut vof, 1);
-    cw.set_method_parameters("valueOf", &value_of_desc, &value_of_parameters);
+    if env
+        .run
+        .finish_code::<0x0009>(&mut cw, "valueOf", &value_of_desc, &mut vof, 1)
+    {
+        cw.set_method_parameters("valueOf", &value_of_desc, &value_of_parameters);
+    }
 
     // getEntries(): the `entries` property accessor → `return $ENTRIES`. Carries the generic
     // `Signature` `()Lkotlin/enums/EnumEntries<LSelf;>;` kotlinc emits.
@@ -3351,18 +3137,11 @@ fn emit_enum_class(
         &gent,
         Some(&format!("()Lkotlin/enums/EnumEntries<L{fq};>;")),
     );
+    emit_members(&mut cw, &schedule.frontend_generated);
+    // Inherited interface default forwarders precede `@JvmOverloads` and lifted callables.
+    emit_default_impls_forwarders(ir, c, &mut cw, env);
     // `@JvmOverloads` follows the synthesized members: kotlinc's enum lowering runs before it.
-    jvm_overloads::emit_class_overloads(
-        ir,
-        c,
-        jvm_overloads::PrimaryOverloads {
-            access: 0x0002,
-            owner: &fq,
-        },
-        &overload_sites,
-        &mut cw,
-        env,
-    );
+    jvm_overloads::emit_class_overloads(ir, c, 0x0002, &overload_sites, facade, &mut cw, env);
     emit_members(&mut cw, &schedule.local_functions);
     cw.reserve_method_name("$values");
     // $values(): build the backing array — `new E[n]` filled with each entry constant (kotlinc factors
@@ -3390,16 +3169,13 @@ fn emit_enum_class(
         &vbuild,
     );
 
-    emit_members(&mut cw, &schedule.lambdas);
-    emit_members(&mut cw, &schedule.plugin_generated);
-    // An `enum class` implementing an interface needs the same holder forwarders an ordinary class
-    // does, and the erased bridges for a generic-interface method it overrides (`enum E : A<String>
-    // { …; override fun foo(t: String) }` → bridge `foo(Object)`→`foo(String)`). kotlinc adds both
-    // before `<clinit>`, forwarders first.
+    emit_members(&mut cw, &schedule.trailing_members());
+    // The erased bridge for an explicitly overridden generic interface method is emitted after
+    // the array builder, before the enum's static initializer.
     jvm_static_members::emit_companion_bridges(ir, c, &mut cw, env);
-    emit_default_impls_forwarders(ir, c, &mut cw, env);
     bridge_emission::emit_bridges(ir, c, &mut cw, env);
     constructor_accessors::emit_sealed_accessors(ir, c, &fq, &mut cw);
+    access_bridges::emit_function_reference_bridges(ir, c, facade, &mut cw, env);
     static_accessors::emit(
         ir,
         env.run,
@@ -3423,6 +3199,16 @@ fn emit_enum_class(
     // `$ENTRIES = EnumEntriesKt.enumEntries($VALUES)`. BUILT here but ADDED last (kotlinc orders it
     // after values/valueOf/getEntries/$values); the linked `CodeBuilder` is self-contained.
     let mut clinit_lines: Vec<(u16, u32)> = Vec::new();
+    let clinit_statics: Vec<_> = owner_statics
+        .iter()
+        .filter_map(|&(index, property)| {
+            Some((
+                index,
+                property,
+                static_fields::stored_clinit_initializer(ir, property)?,
+            ))
+        })
+        .collect();
     let clinit = {
         let mut e = Emitter::new(
             ir,
@@ -3437,6 +3223,7 @@ fn emit_enum_class(
             c.enum_entries
                 .iter()
                 .flat_map(|entry| entry.argument_prelude.iter().chain(&entry.args).copied())
+                .chain(clinit_statics.iter().map(|&(_, _, init)| init))
                 .chain(ir.companion_clinit_body(c.fq_name)),
         );
         e.enter_class_initializer(env.signature_symbols);
@@ -3467,27 +3254,13 @@ fn emit_enum_class(
             "Lkotlin/enums/EnumEntries;",
         );
         clinit.putstatic(entref, 1);
-        // An ENUM initializes its `Companion` FIRST, then the serializer statics that read through
-        // it (`$cachedSerializer$delegate`) — the reverse of a plain class's `<clinit>` order, and
-        // the same precedence the leading field block uses.
-        emit_companion_init(e.cw, &mut clinit, &fq, c);
-        // A static's store gets its OWN `<clinit>` line entry, as each entry's construction does;
-        // after a generated (not hoisted) one the trailing `return` maps to the closing line.
-        // `add_method` DROPS a `<clinit>` builder's line marks: only `set_method_lines` lands them.
-        let mut stepped_away = false;
-        for &(static_index, s) in &owner_statics {
-            let Some(init) = static_fields::stored_clinit_initializer(ir, s) else {
-                continue;
-            };
-            if s.line != 0 && clinit_lines.last().map(|&(_, l)| l) != Some(s.line) {
-                clinit_lines.push((clinit.bytes.len() as u16, s.line));
-                stepped_away |= !ir.is_jvm_companion_hoisted_static(static_index);
-            }
-            e.emit_static_initializer_store(&fq, static_index, init, &mut clinit);
-        }
-        if let Some(body) = ir.companion_clinit_body(c.fq_name) {
-            e.emit_companion_clinit_body(c, &fq, body, &mut clinit, &mut clinit_lines);
-        }
+        let stepped_away = e.emit_enum_static_initializers(
+            c,
+            &fq,
+            &clinit_statics,
+            &mut clinit,
+            &mut clinit_lines,
+        );
         // The trailing `return` is mapped back only when a generated store STEPPED AWAY from the
         // entries' line; otherwise kotlinc writes no closing entry.
         if stepped_away
@@ -3505,7 +3278,9 @@ fn emit_enum_class(
     };
 
     // <clinit> is added LAST (built earlier), matching kotlinc's member order.
-    cw.add_method(0x0008, "<clinit>", "()V", &clinit);
+    let clinit_emitted = env
+        .run
+        .add_method(&mut cw, 0x0008, "<clinit>", "()V", &clinit);
 
     // An enum is a VIEW of the same `IrClass` — compute its `@Metadata` (and hence debug tables /
     // annotations) through the shared path, exactly like `emit_class` and `emit_interface_class`.
@@ -3527,7 +3302,7 @@ fn emit_enum_class(
                 ..Default::default()
             },
         );
-        attach_declared_method_debug(ir, env.override_results, c, &mut cw);
+        function_debug::attach_declared_method_debug(ir, env.override_results, c, &mut cw);
         attach_synth_nullability(ir, c, env.run, &mut cw);
         // kotlinc's synthesized enum members: `valueOf` names its parameter `value` in a
         // LocalVariableTable (with no LineNumberTable), and `getEntries` returns `@NotNull`.
@@ -3544,7 +3319,7 @@ fn emit_enum_class(
             Some("Lorg/jetbrains/annotations/NotNull;"),
             &[],
         );
-        if !clinit_lines.is_empty() {
+        if clinit_emitted && !clinit_lines.is_empty() {
             cw.set_method_lines("<clinit>", "()V", &clinit_lines);
         }
     }
@@ -3557,8 +3332,7 @@ fn emit_enum_class(
     }
     // The `EnclosingMethod` refs, then each retained row's outer-class ref and simple name, intern
     // at kotlinc's post-metadata window — the same step every other classifier path takes.
-    cw.intern_post_metadata_attribute_refs();
-    env.run.finish_class(cw)
+    env.run.finish_class_with_post_metadata_refs(cw)
 }
 
 /// Emit function `fid` as a method on `owner`. `instance` = an instance method (`this` in slot 0).
@@ -3672,7 +3446,8 @@ fn emit_placed_method(
     let f = &ir.functions[fid as usize];
     let method_name = placement.method_name(&f.name);
     let body = f.body.unwrap();
-    let param_tys = jvm_function_params(ir, fid);
+    let is_holder = holder_receiver.is_some();
+    let param_tys = override_result_emission::placed_method_params(ir, env, fid, is_holder);
     let ret = jvm_declared_ty(&env.override_results.physical_result(ir, fid));
     let mut e = Emitter::new(
         ir,
@@ -3699,17 +3474,16 @@ fn emit_placed_method(
     // A body kept for inlining stays as codegen wrote it, its suspension markers included.
     let marked = placement.is_for_inline_copy()
         || crate::suspend_inline_functions::keeps_marked_body(ir, fid);
+    // Only the `$$forInline` copy skips kotlinc's optimizer: a function only ever inlined is an
+    // ordinary method with its markers, whose temporaries the optimizer folds.
+    e.keeps_marked_body = placement.is_for_inline_copy();
     e.record_locals = function_debug::body_records_locals(ir, fid, transformed.is_some());
     if instance {
         let receiver = e.frame.enter(FrameKey::Receiver, Ty::obj(owner));
         e.slots.insert(0, (receiver, Ty::obj(owner)));
     }
     e.singleton_receiver = singleton;
-    for (i, t) in param_tys.iter().enumerate() {
-        let vi = i as u32 + u32::from(receiver_value);
-        let slot = e.frame.enter(FrameKey::Value(vi), *t);
-        e.slots.insert(vi, (slot, *t));
-    }
+    e.enter_function_parameters(fid, &param_tys, receiver_value, is_holder);
     let transformed = transformed.map(|machine| {
         // A suspend lambda's `invokeSuspend` is its own continuation and takes no completion.
         let completion = machine.lambda.is_none().then(|| {
@@ -3723,7 +3497,7 @@ fn emit_placed_method(
         let slot = e.arm_transformed_machine(machine, completion);
         if marked {
             let inlined = placement.inlined_invokes(ir, fid, env, machine);
-            e.leave_inlined_invokes_unmarked(inlined);
+            e.leave_inlined_invokes_unmarked(inlined, machine);
         }
         (machine, slot)
     });
@@ -3796,49 +3570,36 @@ fn emit_placed_method(
     // still have a source-visible generic contract.
     // kotlinc maps a lambda literal's body without generics, and a compiler-synthesized lambda's;
     // an anonymous function's keeps them.
-    let synthesized = crate::lambda_classes::erases_adapter_signature(ir, fid);
-    let method_sig = (!ir.serialization_cache_methods.contains(&fid)
-        && !ir.is_lambda_literal(fid)
-        && !synthesized)
-        .then(|| declared_method_signature(&signature_formatter, ir, env.override_results, fid))
-        .flatten();
-    let reserved_sig = match holder_receiver {
-        Some(receiver) => default_impls::holder_method_signature(
-            &signature_formatter,
-            ir,
-            receiver,
-            method_sig.as_deref(),
-            &method_descriptor(&param_tys, ret),
-        ),
-        None => match ir.jvm_suspend_impl_bodies.get(&fid).copied() {
-            Some((receiver, _)) => default_impls::holder_method_signature(
-                &signature_formatter,
-                ir,
-                receiver,
-                method_sig.as_deref(),
-                &method_descriptor(f.params.get(1..).unwrap_or_default(), ret),
-            ),
-            None => method_sig,
-        },
-    };
+    let reserved_sig = override_result_emission::placed_method_signature(
+        &signature_formatter,
+        ir,
+        env,
+        fid,
+        holder_receiver,
+        &method_descriptor(&param_tys, ret),
+        ret,
+    );
     let access = placement.method_access(method_access::declared_method_access(
         ir,
         fid,
         owner,
         instance,
         holder_receiver.is_some(),
-        env.lambda_modes,
+        LambdaClassLookup::Finalized(env.class_lambda_methods),
     ));
     let reserved_sig = method_signatures::written_signature(
         access,
-        method_signatures::keeps_signature_when_synthetic(ir, fid),
+        method_signatures::SignatureKeeping {
+            when_synthetic: method_signatures::keeps_signature_when_synthetic(ir, fid),
+            descriptor_spelling: method_signatures::keeps_signature_spelling_descriptor(ir, fid),
+        },
         &reserved_desc,
         reserved_sig,
     );
     let declared_nullability::DeclaredNullability {
         result: ret_ann,
         parameters: param_anns,
-    } = override_result_emission::declared_nullability(ir, env, fid);
+    } = override_result_emission::placed_declared_nullability(ir, env, fid, is_holder);
     let emitted_param_anns = holder_receiver.map_or_else(
         || param_anns.clone(),
         |_| {
@@ -4156,13 +3917,19 @@ fn emit_placed_method(
     let desc = reserved_desc;
     // A method whose emission failed can stop with an incomplete operand stack; the pass is
     // discarded, so its frames are never computed.
-    if env.run.emission_failed() {
-        return;
-    }
     if marked {
         code.keep_for_inlining();
     }
-    e.cw.add_method_sig(access, &method_name, &desc, &code, reserved_sig.as_deref());
+    if !env.run.add_method_sig(
+        e.cw,
+        access,
+        &method_name,
+        &desc,
+        &code,
+        reserved_sig.as_deref(),
+    ) {
+        return;
+    }
     if let Some((machine, slot)) = transformed.filter(|_| !marked) {
         let method = (method_name.as_ref(), desc.as_str());
         transformed_suspensions::request_transform(ir, e.cw, fid, method, machine, slot);
@@ -4243,9 +4010,8 @@ fn emit_unbox_impl(ir: &IrFile, cw: &mut ClassWriter, vc: &Ty, code: &mut CodeBu
     code.invokevirtual(m, 0, slot_words(u) as i32);
 }
 
-/// The target-neutral identity and selected declaration shape shared by JVM property reads and writes.
-/// Keeping these fields together prevents the two realizers from accepting subtly different owner,
-/// interface, or physical-type inputs as the semantic operation grows more metadata.
+/// The target-neutral identity and declaration shape shared by JVM property reads and writes, kept
+/// together so the two realizers accept the same owner, interface and physical-type inputs.
 struct PropertyOperation<'a> {
     expression: krusty::ir::ExprId,
     receiver: Option<krusty::ir::ExprId>,
@@ -4253,12 +4019,14 @@ struct PropertyOperation<'a> {
     name: &'a str,
     ty: &'a Ty,
     interface: bool,
+    declaration: Option<u32>,
 }
 
 struct Emitter<'a> {
     ir: &'a IrFile,
     cw: &'a mut ClassWriter,
     override_results: &'a crate::override_results::OverrideResults,
+    dependency_callables: &'a krusty::backend::CheckedBackendCallables,
     /// The narrow bytecode provider — lets the emitter read a cross-module `inline fun`'s compiled
     /// body (`bodies.body`) to splice it at the call site (the bytecode inliner).
     bodies: &'a dyn MethodBodies,
@@ -4271,6 +4039,8 @@ struct Emitter<'a> {
     metadata_stamp: krusty::jvm::classfile::MetadataStamp,
     property_realizations: &'a crate::property_realizations::PropertyRealizations,
     default_call_operands: &'a crate::default_call_operands::DefaultCallOperands,
+    /// Kotlin's Nothing-value completion pass leaves parameter defaults to the generated stub.
+    in_default_argument: bool,
     sam_wrapper_realizations: &'a crate::sam_wrappers::SamWrapperRealizations,
     local_delegate_access: &'a crate::local_delegate_accessors::HelperAccess,
     suspended_result_returns: &'a crate::suspend::SuspendedResultReturns,
@@ -4291,6 +4061,9 @@ struct Emitter<'a> {
     /// This method is `inline`, so each copy of a `finally` is bracketed by
     /// `InlineMarker.finallyStart`/`finallyEnd`.
     finally_markers: bool,
+    /// The body is a `$$forInline` copy with its suspension markers, so kotlinc's optimizer never
+    /// folds its temporaries and each one stays a written `store`/`load` pair.
+    keeps_marked_body: bool,
     /// How many `finally` bodies are currently being emitted. The marker argument is one more
     /// than the bodies already open, so the outermost copy is `1`.
     finally_marker_depth: u32,
@@ -4326,10 +4099,9 @@ struct Emitter<'a> {
     stack_resident_value: Option<u32>,
     /// The exact selector currently emitted by a safe-call guard. Its copied inline frame may
     /// need to adapt a value before the selector joins the null arm.
-    active_safe_call_selector: Option<u32>,
-    /// A chain's receiver temporaries declared after its first guard already jumped to the shared
-    /// null exit, by that exit: none of them is assigned on every path into it.
-    safe_call_exit_temporaries: HashMap<Label, Vec<u32>>,
+    active_safe_call_selector: Option<safe_calls::ActiveSafeCallSelector>,
+    /// Folded safe-call chain exits, members and value-class guards across this body.
+    safe_call_chains: safe_calls::SafeCallChainState,
     /// Every `Variable` index → the JVM type of the slot it owns (file-wide); a `value_ty(GetValue)`
     /// fallback for a slot not registered in `slots` (queried before its declaration emits, or after
     /// its block's scope closed — e.g. an inline result temporary a discarded block reads).
@@ -4356,17 +4128,18 @@ struct Emitter<'a> {
     /// The declarations that read a suspend lambda's parameters from their fields, in the
     /// `invokeSuspend` being emitted. Each is marked for the transformer.
     suspend_lambda_parameter_reads: HashSet<krusty::ir::ExprId>,
-    /// Invocations and block-value coercions whose consumer takes the erased `Object` as it is.
+    /// Invocations, coercions and copied bodies whose consumer takes the erased `Object` as is.
     erased_results: HashSet<krusty::ir::ExprId>,
-    /// Signature-polymorphic calls being emitted as statements, which the JVM resolves against a
-    /// `void` result.
-    discarded_polymorphic_calls: HashSet<krusty::ir::ExprId>,
+    polymorphic_results: discarding::PolymorphicResults,
     /// Values held boxed in an erased slot whose semantic type is this built-in primitive: an
     /// inlined type-parameter value (`b.also { }`). A read unboxes the value.
     boxed_scalar_values: HashMap<u32, Ty>,
     /// Reads of such a value a reference consumer takes as the box the slot holds.
     boxed_scalar_reads: HashSet<krusty::ir::ExprId>,
     inline_coercions: block_scope::InlineCoercionState,
+    /// Conditionals whose consumer's reference conversion each branch applies where it produces its
+    /// value, keyed by the conditional; the target is the conversion's JVM type.
+    branch_casts: HashMap<krusty::ir::ExprId, Ty>,
     /// The next state's ordinal. A state belongs to an emission SITE, not to an expression: an
     /// inline function that invokes its lambda twice splices the same body twice, and each copy
     /// suspends on its own locals. Both passes emit the same sequence, so both number it alike.
@@ -4385,12 +4158,9 @@ struct Emitter<'a> {
     /// marker says where the splice put each one.
     machine_joins: Vec<Label>,
     ret: Ty,
-    /// Active loops: `(continue target, break target, checked common-IR target identity,
-    /// active-finalizer depth on entry)`. FIR checking resolves a source label to a control target;
-    /// lowering replaces its spelling with this generated identity before the backend sees it. The
-    /// depth makes a `break`/`continue` run exactly the finalizers it leaves — those pushed inside
-    /// the loop — and no outer one.
-    loop_stack: Vec<(Label, Label, Option<String>, usize)>,
+    /// Active loops: `OpenLoop` records continue/break targets, common-IR label identity,
+    /// active-finalizer depth, and operand-stack entry height.
+    loop_stack: Vec<non_local_jumps::OpenLoop>,
     /// The loops outside an inline lambda's node, which a `break`/`continue` leaves it for.
     non_local_jumps: non_local_jumps::NonLocalJumps,
     /// Operand-stack verification types sitting BELOW the expression currently being emitted (an
@@ -4400,6 +4170,8 @@ struct Emitter<'a> {
     /// krusty would otherwise need. Pushed/popped around the branchy RHS in `emit_binop`.
     /// Open source locals, in declaration order.
     open_locals: Vec<block_scope::OpenLocal>,
+    /// The outermost scope of the inline lambda whose method is being compiled.
+    lambda_body_scope: lambda_body_scope::LambdaBodyScope,
     /// Method-local identity source for inline frames. This never crosses the JVM boundary; it
     /// keeps debug-table ordering tied to producer provenance instead of generated local names.
     next_inline_frame_identity: u64,
@@ -4423,14 +4195,20 @@ struct Emitter<'a> {
     /// currently being emitted. The checked class identity keeps physical field realization from
     /// recovering the class through its rendered JVM owner name.
     constructor_initializer_class: Option<ClassId>,
-    /// This physical body realizes source class initialization and therefore renders the exact
-    /// anonymous-initializer block identities recorded by common IR. Ordinary functions derived
-    /// from the same source body (notably a value class's `constructor-impl`) keep the provenance
-    /// but do not render constructor boundary entries.
+    /// This body realizes source class initialization, so it renders the recorded initializer blocks.
     render_initializer_boundaries: bool,
     /// kotlinc's `isInsideCondition`: a `when` branch condition is being emitted, so an inlined
     /// call in it marks its own line again after the inlined code.
     inside_condition: bool,
+    /// Words of the temporary of an elvis whose safe-call left value is being emitted.
+    inside_folded_elvis_safe_call: Option<u16>,
+    /// The receiver temporary of the safe call whose block is being opened. kotlinc's chain folding
+    /// declares it inside the guard's null-test condition, so its initializer is emitted with
+    /// `isInsideCondition` set.
+    guard_receiver_declaration: Option<(ExprId, ExprId)>,
+    /// Receiver declarations of the block being emitted that take their slot before their operand
+    /// is evaluated, because the block reads the receiver more than once.
+    receivers_reserved_ahead: krusty::fx_hash::HashSet<ExprId>,
     /// The operand binding of a same-module inline call being emitted: kotlinc stores the operand
     /// into its parameter slot without marking a line.
     copied_operand_binding: Option<ExprId>,
@@ -4443,8 +4221,9 @@ struct Emitter<'a> {
     this_uninitialized: bool,
     /// Independent realization strategies for plain lambdas and SAM conversions.
     lambda_modes: LambdaModes,
-    /// `-Xstring-concat=inline`: never build a concatenation with `invokedynamic`.
-    string_concat: StringConcatMode,
+    class_lambda_methods: &'a ClassLambdaMethods,
+    /// `-Xstring-concat` and `-Xwhen-expressions`, resolved for this target.
+    expression_modes: emit_options::ExpressionModes,
     /// The scope numbering of the method being emitted, under `-Xuse-inline-scopes-numbers`.
     inline_scopes: Option<krusty::jvm::inliner::InlineScopes>,
     /// Placed lambdas whose bodies are being emitted, innermost last, with their callers' numbering.
@@ -4494,12 +4273,14 @@ impl<'a> Emitter<'a> {
             ir,
             cw,
             override_results: env.override_results,
+            dependency_callables: env.dependency_callables,
             bodies: env.bodies,
             run: env.run,
             jvm_default: env.jvm_default,
             metadata_stamp: env.metadata_stamp,
             property_realizations: env.property_realizations,
             default_call_operands: env.default_call_operands,
+            in_default_argument: false,
             sam_wrapper_realizations: env.sam_wrapper_realizations,
             local_delegate_access: env.local_delegate_access,
             suspended_result_returns: env.suspended_result_returns,
@@ -4513,6 +4294,7 @@ impl<'a> Emitter<'a> {
             export_private_calls: false,
             method_exports_private_access: false,
             finally_markers: false,
+            keeps_marked_body: false,
             finally_marker_depth: 0,
             classifiers: env.signature_symbols,
             dispatch_classifiers: env.dispatch_classifiers.clone(),
@@ -4527,7 +4309,7 @@ impl<'a> Emitter<'a> {
             safe_call_null_exits: HashMap::default(),
             stack_resident_value: None,
             active_safe_call_selector: None,
-            safe_call_exit_temporaries: HashMap::default(),
+            safe_call_chains: safe_calls::SafeCallChainState::default(),
             var_types: collect_body_var_types(ir, roots.iter().copied()),
             value_stores: non_null_operands::ValueStores::collect(ir, &roots),
             checked_parameters: HashSet::default(),
@@ -4539,13 +4321,14 @@ impl<'a> Emitter<'a> {
             transformed_suspensions: Default::default(),
             suspend_lambda_parameter_reads: HashSet::default(),
             erased_results: HashSet::default(),
-            discarded_polymorphic_calls: HashSet::default(),
+            polymorphic_results: Default::default(),
             boxed_scalar_values: inline_body_emission::collect_boxed_scalar_values(
                 ir,
                 roots.iter().copied(),
             ),
             boxed_scalar_reads: HashSet::default(),
             inline_coercions: block_scope::InlineCoercionState::default(),
+            branch_casts: HashMap::default(),
             machine_next_ordinal: 0,
             machine_entered: false,
             machine_resumes: Vec::new(),
@@ -4555,6 +4338,7 @@ impl<'a> Emitter<'a> {
             loop_stack: Vec::new(),
             non_local_jumps: Default::default(),
             open_locals: Vec::new(),
+            lambda_body_scope: Default::default(),
             next_inline_frame_identity: 0,
             inline_lambda_aliases: HashMap::default(),
             block_depth: 0,
@@ -4565,15 +4349,22 @@ impl<'a> Emitter<'a> {
             constructor_initializer_class: None,
             render_initializer_boundaries: false,
             inside_condition: false,
+            inside_folded_elvis_safe_call: None,
+            guard_receiver_declaration: None,
+            receivers_reserved_ahead: Default::default(),
             copied_operand_binding: None,
             copied_frames: Default::default(),
             operand_lines: Default::default(),
             this_uninitialized: false,
             lambda_modes: env.lambda_modes,
-            string_concat: env.string_concat,
+            class_lambda_methods: env.class_lambda_methods,
+            expression_modes: env.expression_modes,
             inline_scopes: env
                 .inline_scopes_numbers
-                .then(krusty::jvm::inliner::InlineScopes::default),
+                .then(|| krusty::jvm::inliner::InlineScopes {
+                    reference: ir.reference,
+                    ..Default::default()
+                }),
             inline_scope_units: Vec::new(),
             return_finalizers: Vec::new(),
             protected_regions: Vec::new(),
@@ -4897,14 +4688,10 @@ impl<'a> Emitter<'a> {
                 match local_updates::iinc_delta(self.ir, e, var, value, jt) {
                     Some(delta) if !deferred => code.iinc(self.slots[&var].0, delta),
                     _ => {
-                        let (source, keep_erased_invoke) =
-                            self.emit_assignment_operand(value, jt, code);
                         // Coerced to the slot's type as the initializer is: a value of another
                         // class is cast to the declared one, which is what a join of the two
                         // stores reads back. The erased invoke already left `Object`.
-                        if !keep_erased_invoke {
-                            self.adapt_physical_operand_for(value, source, jt, code);
-                        }
+                        self.emit_adapted_assignment_operand(value, jt, deferred, code);
                         // An inlined `return` stores on the return's line, after the value.
                         self.mark_expression_start(e, code);
                         let slot = self.activate_inline_return_frame_result(var, jt);
@@ -4927,8 +4714,11 @@ impl<'a> Emitter<'a> {
                 unreachable!("checked operation passed jvm_can_emit without a JVM realization")
             }
             IrExpr::While { .. } => self.emit_while(e, code),
-            IrExpr::Break { label } => self.emit_loop_transfer(e, &label, true, code),
-            IrExpr::Continue { label } => self.emit_loop_transfer(e, &label, false, code),
+            IrExpr::Break {
+                label,
+                inline_return,
+            } => self.emit_loop_transfer(e, &label, true, inline_return, code),
+            IrExpr::Continue { label } => self.emit_loop_transfer(e, &label, false, false, code),
             other => {
                 self.emit_discarding_node(e, &other, code);
             }
@@ -4939,23 +4729,8 @@ impl<'a> Emitter<'a> {
         self.with_copied_private_access(e, |emitter| emitter.emit_value_expression(e, code));
     }
 
-    fn emit_value_expression(&mut self, e: u32, code: &mut CodeBuilder) {
-        self.mark_value_entry_lines(e, code);
-        // Mark a machine-owned suspension at its post-splice location.
-        let suspension = self.machine_before(e, code);
-        self.open_transformed_suspension(e, code);
-        let node = self.ir.expr(e).clone();
-        self.emit_value_node(e, &node, code);
-        self.mark_after_inlined_call(e, code);
-        self.probe_intrinsic_suspension(e, code);
-        self.machine_after(suspension, code);
-        self.close_declared_suspension(e, code);
-        if !code.is_dead() {
-            if let Some(line) = self.ir.evaluated_result_end_line(e) {
-                self.mark_expression_line(e, line, code);
-                code.nop();
-            }
-        }
+    fn completes_bottom_value(&self, expression: u32) -> bool {
+        self.bottom_value_completes_at(expression)
     }
 
     /// Realize `IrExpr::PropertyRead` — the one place that decides what reading a Kotlin property
@@ -4964,102 +4739,8 @@ impl<'a> Emitter<'a> {
     /// and says whether it takes a receiver. A class this compilation is still emitting has no class file
     /// to ask, so it falls back to the JVM convention kotlinc itself follows: `get<Name>()`.
     fn emit_property_read(&mut self, operation: PropertyOperation<'_>, code: &mut CodeBuilder) {
-        use krusty::jvm::inline::PropertyAccess;
-        let receiver_ty = operation.receiver.map(|receiver| self.value_ty(receiver));
-        let receiver_class = self.ir.dispatch_classes.get(&operation.expression).copied();
-        let selected = self
-            .ir
-            .property_selected_accessors
-            .get(&operation.expression);
-        let stamped = self
-            .ir
-            .property_accessor_jvm_realizations
-            .get(&operation.expression);
-        // Resolution records a declaration type independently of where the owner was found. A JVM
-        // realization stamp is more specific (notably for a value-class-mangled accessor); otherwise
-        // the semantic declaration type supplies the descriptor and the node's logical type remains
-        // the value consumed by the surrounding expression.
-        let physical = stamped
-            .map(|(_, physical)| physical)
-            .or_else(|| selected.map(|(_, physical)| physical))
-            .or_else(|| {
-                self.ir
-                    .property_declaration_types
-                    .get(&operation.expression)
-            });
-        let declaration_ty = *physical.unwrap_or(operation.ty);
-        if let Some(realization) = self.property_realizations.get(operation.expression) {
-            let selected_accessor = selected.map(|(name, _)| name.as_str());
-            let access =
-                self.realized_property_read_access(&operation, realization, selected_accessor);
-            if let Some(mut access) = access {
-                self.retarget_explicit_backing_read(&operation, &mut access);
-                return self.emit_realized_property_read(&operation, access, code);
-            }
-        }
-        krusty::trace_compiler!(
-            "emit",
-            "property read owner={} name={} receiver={receiver_ty:?} declaration={:?}",
-            operation.owner,
-            operation.name,
-            declaration_ty,
-        );
-        if let Some(access) = self
-            .ir
-            .property_external_accessors
-            .get(&operation.expression)
-            .and_then(|accessor| self.bodies.external_property_access(*accessor))
-        {
-            return self.emit_realized_property_read(&operation, access, code);
-        }
-        // A source declaration from this compilation supplies the invocation shape; a checker-selected
-        // spelling refines only its otherwise-conventional accessor name.
-        if let Some(mut access) = self.declared_property_read_access(
-            operation.owner,
-            operation.name,
-            None,
-            selected.map(|(name, _)| name.as_str()),
-            operation.interface,
-            receiver_class,
-        ) {
-            self.retarget_explicit_backing_read(&operation, &mut access);
-            return self.emit_realized_property_read(&operation, access, code);
-        }
-        // A loaded classfile supplies the authoritative JVM realization, including static value-class
-        // accessors. The selected spelling intentionally carries no duplicate invocation shape.
-        if let Some(access) = self
-            .bodies
-            .property_read_access(operation.owner, operation.name)
-        {
-            return self.emit_realized_property_read(&operation, access, code);
-        }
-        let access = PropertyAccess::Accessor {
-            owner: operation.owner,
-            // A sibling source class has no classfile in `bodies`, so this is the only realization
-            // that cannot read the exact JVM accessor spelling from a declaration. Exact selected
-            // spellings returned above; an unstamped ordinary property keeps Kotlin's convention.
-            name: stamped
-                .map(|(name, _)| name.clone())
-                .or_else(|| selected.map(|(name, _)| name.clone()))
-                .unwrap_or_else(|| krusty::names::property_getter_name(operation.name)),
-            // Keep the logical type on the node; the call boundary uses the JVM realization when
-            // present, otherwise the declaration type. That prevents calling generic `getA(): Object`
-            // as `getA(): A`, or mangled `getId-…(): String` as `getId-…(): Id`.
-            descriptor: method_descriptor(
-                &[],
-                ir_ty_to_jvm(&crate::annotation_kclass::annotation_member_read_type(
-                    self.classifiers,
-                    operation.owner,
-                    stored_value_ty(*physical.unwrap_or(operation.ty)),
-                )),
-            ),
-            is_static: false,
-            // Resolution carries source-module shape because a sibling class is not in `bodies`.
-            is_interface: operation.interface
-                || self.bodies.owner_is_interface_name(operation.owner),
-            static_receiver: None,
-        };
-        self.emit_realized_property_read(&operation, access, code)
+        let access = self.select_property_read_access(&operation);
+        self.emit_realized_property_read(&operation, access, code);
     }
 
     /// Realize `IrExpr::PropertyWrite` — the write analogue of [`Self::emit_property_read`], and the same
@@ -5100,6 +4781,7 @@ impl<'a> Emitter<'a> {
                     .property_write_access(operation.owner, operation.name)
             })
             .unwrap_or_else(|| PropertyAccess::Accessor {
+                is_private: false,
                 owner: operation.owner,
                 name: stamped
                     .map(|(name, _)| name.clone())
@@ -5118,6 +4800,7 @@ impl<'a> Emitter<'a> {
         let Some(access) = self.checked_dispatched_accessor(operation.expression, access) else {
             return;
         };
+        let access = self.planned_overridden_write_realization(&operation, access);
         let access_owner = match &access {
             PropertyAccess::Field { owner, .. }
             | PropertyAccess::Accessor { owner, .. }
@@ -5159,15 +4842,11 @@ impl<'a> Emitter<'a> {
                 code,
             );
         } else if let Some(receiver) = operation.receiver {
-            let receiver_ty = accessor_receiver_ty(&access, access_owner);
             if writes_static_field {
-                if self.static_property_write_evaluates_receiver(operation.expression) {
-                    // Unlike a read through a static `@JvmField` qualifier, a write evaluates its
-                    // explicit receiver even when companion lookup retargeted storage to the outer.
-                    self.emit_value(receiver, code);
-                    code.pop();
-                }
+                let rule = self.static_field_receiver_rule(&operation, true);
+                self.emit_static_field_receiver(receiver, access_owner, rule, code);
             } else {
+                let receiver_ty = accessor_receiver_ty(&access, access_owner);
                 self.emit_property_receiver(
                     receiver,
                     property_access::PropertyOwners {
@@ -5237,6 +4916,7 @@ impl<'a> Emitter<'a> {
                 is_static,
                 is_interface,
                 static_receiver: _,
+                is_private,
             } => {
                 let owner = owner.render();
                 let words = krusty::jvm::names::parse_method_descriptor(&descriptor)
@@ -5261,13 +4941,8 @@ impl<'a> Emitter<'a> {
                 // The write through an ACCESSOR is a dispatch, so the assignment's own line returns
                 // here, after the value expression has marked its.
                 self.mark_dispatch_line(operation.expression, code);
-                if is_static {
-                    code.invokestatic(m, words, ret_words);
-                } else if is_interface {
-                    code.invokeinterface(m, words, ret_words);
-                } else {
-                    code.invokevirtual(m, words, ret_words);
-                }
+                AccessorInvoke::of(is_static, is_private, is_interface)
+                    .emit(code, m, words, ret_words);
                 if ret_words == 2 {
                     code.pop2();
                 } else if ret_words == 1 {
@@ -5423,38 +5098,23 @@ impl<'a> Emitter<'a> {
         if !recv_ty.is_jvm_scalar() {
             unbox_prim_from(self.cw, code, recv_ty, owner_prim);
         }
+        let delta = if name == "inc" { 1 } else { -1 };
         match owner_prim {
             Ty::Long => {
-                code.push_long(1, self.cw);
-                if name == "inc" {
-                    code.ladd();
-                } else {
-                    code.lsub();
-                }
+                code.push_long(delta as i64, self.cw);
+                code.ladd();
             }
             Ty::Float => {
-                code.push_float(1.0, self.cw);
-                if name == "inc" {
-                    code.fadd();
-                } else {
-                    code.fsub();
-                }
+                code.push_float(delta as f32, self.cw);
+                code.fadd();
             }
             Ty::Double => {
-                code.push_double(1.0, self.cw);
-                if name == "inc" {
-                    code.dadd();
-                } else {
-                    code.dsub();
-                }
+                code.push_double(delta as f64, self.cw);
+                code.dadd();
             }
             _ => {
-                code.push_int(1, self.cw);
-                if name == "inc" {
-                    code.iadd();
-                } else {
-                    code.isub();
-                }
+                code.push_int(delta, self.cw);
+                code.iadd();
             }
         }
         let arithmetic_ty = owner_prim.int_arithmetic_repr();
@@ -5485,7 +5145,7 @@ impl<'a> Emitter<'a> {
             return;
         };
 
-        let entry_stack = code.stack_height().max(0) as u16;
+        let entry_stack = code.stack_snapshot();
         let end = code.new_label();
         if mode == AssertionMode::Runtime {
             code.ldc_class(&self.owner, self.cw);
@@ -5522,21 +5182,30 @@ impl<'a> Emitter<'a> {
             code.athrow();
         }
         self.bind(end, code);
-        code.set_stack(entry_stack);
+        code.restore_stack(&entry_stack);
     }
 
     /// Whether emitting `e` as a value always transfers control away (returns/throws), so control
     /// never falls through past it. Used to suppress dead `goto`s and unreachable merge frames.
     fn diverges(&self, e: u32) -> bool {
-        self.ir
-            .expr_diverges_by(e, &|_, value| matches!(value, IrExpr::BottomValue { .. }))
+        self.ir.expr_diverges_with_completion(
+            e,
+            false,
+            &|id| self.completes_bottom_value(id),
+            &|id, node| self.diverges_via_nothing_field_accessor(id, node),
+        )
     }
 
     /// Whether statement-form emission of `e` transfers control. A generic call whose inferred
     /// result is `Nothing` is physically an erased value call and falls through after its result is
     /// discarded; only value-form emission synthesizes `KotlinNothingValueException`.
     fn discarding_diverges(&self, e: u32) -> bool {
-        self.ir.expr_discarding_diverges_by(e, &|_, _| false)
+        self.ir.expr_diverges_with_completion(
+            e,
+            true,
+            &|id| self.completes_bottom_value(id),
+            &|id, node| self.diverges_via_nothing_field_accessor(id, node),
+        )
     }
 
     fn record_label_assignment_state(&mut self, label: Label, code: &CodeBuilder) {
@@ -5629,6 +5298,12 @@ impl<'a> Emitter<'a> {
             return jvm_declared_ty(&result);
         }
         match self.ir.expr(e) {
+            IrExpr::BottomValue { producer, .. } if !self.completes_bottom_value(e) => {
+                match self.value_ty(*producer) {
+                    Ty::Nothing => Ty::obj("java/lang/Void"),
+                    ty => ty,
+                }
+            }
             IrExpr::StringConcat(..) => Ty::String,
             // A JVM class literal is a reference, so equality uses reference comparison.
             IrExpr::ClassConst { .. } => Ty::obj("java/lang/Class"),
@@ -5676,7 +5351,7 @@ impl<'a> Emitter<'a> {
             // A write is a statement: it leaves nothing on the stack, so nothing is discarded after it.
             IrExpr::PropertyWrite { .. } => Ty::Unit,
             IrExpr::GetStatic(i) => ir_ty_to_jvm(&self.ir.statics[*i as usize].ty),
-            IrExpr::New { internal, .. } => Ty::obj_name(*internal),
+            IrExpr::New { internal, .. } => instance_jvm_ty(self.ir, e, *internal),
             IrExpr::MethodCall { class, index, .. } => {
                 let fid = self.ir.classes[*class as usize].methods[*index as usize];
                 call_ret_ty(&self.ir.functions[fid as usize].ret)
@@ -5744,14 +5419,14 @@ impl<'a> Emitter<'a> {
                 },
             },
             IrExpr::PrimitiveNeg { ty, .. } => ir_ty_to_jvm(ty),
-            IrExpr::When { .. } => self.when_value_ty(e),
+            IrExpr::When { .. } => self.when_emitted_value_ty(e),
             IrExpr::EnumEntry { classifier, .. } => Ty::obj_name(*classifier),
             IrExpr::EnumValueOf { classifier, .. } => Ty::obj_name(*classifier),
             IrExpr::StaticInstance { ty, .. } => {
                 Ty::obj_name(self.ir.classes[*ty as usize].fq_name)
             }
-            IrExpr::SingletonValue { classifier } => Ty::obj_name(*classifier),
-            IrExpr::ExternalStaticInstance { ty, .. } => Ty::obj_name(*ty),
+            IrExpr::SingletonValue { classifier } => instance_jvm_ty(self.ir, e, *classifier),
+            IrExpr::ExternalStaticInstance { ty, .. } => instance_jvm_ty(self.ir, e, *ty),
             // The static field's JVM type, from its descriptor.
             IrExpr::ExternalStaticField { descriptor, .. } => {
                 krusty::jvm::physical_type::descriptor_operand_ty(descriptor)
@@ -5774,11 +5449,8 @@ impl<'a> Emitter<'a> {
                 IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf => Ty::Boolean,
                 _ => Ty::obj_name(*erased),
             },
-            IrExpr::Block { value, .. } => {
-                let Some(value) = *value else {
-                    return Ty::Unit;
-                };
-                self.value_ty(value)
+            IrExpr::Block { stmts, value } => {
+                value.map_or(Ty::Unit, |value| self.block_value_ty(e, stmts, value))
             }
             IrExpr::TypeOp {
                 op, type_operand, ..
@@ -5911,54 +5583,7 @@ fn numeric_cmp_int_category(lt: Ty, rt: Ty) -> bool {
     !matches!(lt, Ty::Long | Ty::ULong | Ty::Double | Ty::Float)
 }
 
-/// Normalize a call's return JVM-type: a Kotlin `Nothing` is carried as an object whose JVM mapping is
-/// `java/lang/Void` (the descriptor the front end emits for it). Collapse that to the `Ty::Nothing`
-/// bottom variant so `diverges`/`value_ty_of_when` see the call never returns — a `Static`/`Virtual`
-/// callee already gets this from its `)Ljava/lang/Void;` descriptor; a `Local`/`CrossFile`/method callee
-/// reads the IR `ret` directly and needs the same normalization (else a `Nothing`-returning call's value
-/// is wrongly merged/popped, e.g. an `exit()` branch of an `if` ⇒ inconsistent stackmap frames).
-/// Whether an IR return type is the NON-nullable bottom type `Nothing` (so a call to it never returns and
-/// must be terminated). A `Nothing?` return is NULLABLE — it can yield `null` (`fun f(): Nothing? { … return
-/// null … }`) — and must NOT be treated as diverging; the JVM descriptor erases the `?` (both are `Void`),
-/// so the nullability is checked on the IR type before it is erased by `ir_ty_to_jvm`.
-fn ret_is_nothing(ret: &Ty) -> bool {
-    !ret.is_nullable() && norm_nothing(ir_ty_to_jvm(ret)) == Ty::Nothing
-}
-
-/// Exact JVM stack effect of a call result described by a semantic IR return. `Nothing` has no
-/// language value, but its method descriptor returns `java/lang/Void` and therefore contributes one
-/// physical word until the enclosing bottom-completion wrapper discards it.
-fn physical_call_result_words(ret: Ty) -> i32 {
-    if ret_is_nothing(&ret) {
-        1
-    } else {
-        slot_words(ret) as i32
-    }
-}
-
-/// The JVM `Ty` a call to a function with IR return `ret` leaves on the stack: the `Ty::Nothing` bottom
-/// for a NON-nullable `Nothing` return (no value — the call diverges), else the erased reference/value
-/// type. A `Nothing?` return is a real nullable reference (`Void`, 1 slot) that yields `null`, so it must
-/// NOT collapse to `Nothing` (that would mis-size discards and mis-flag it as diverging).
-fn call_ret_ty(ret: &Ty) -> Ty {
-    if ret_is_nothing(ret) {
-        Ty::Nothing
-    } else {
-        ir_ty_to_jvm(ret)
-    }
-}
-
-fn norm_nothing(t: Ty) -> Ty {
-    match t.kind() {
-        TyKind::Obj(n, _)
-            if krusty::jvm::jvm_class_map::type_name_maps_to_jvm_internal(n, "java/lang/Void") =>
-        {
-            Ty::Nothing
-        }
-        _ => t,
-    }
-}
-
+use call_result_types::{call_ret_ty, physical_call_result_words};
 pub use krusty::jvm::physical_type::ir_ty_to_jvm;
 
 /// The JVM element type of an array given its whole array type. `ir_ty_to_jvm` already maps
@@ -6063,7 +5688,7 @@ fn emit_return(t: Ty, code: &mut CodeBuilder) {
         Ty::Double => code.dreturn(),
         Ty::Float => code.freturn(),
         t if is_jvm_int_category(t) => code.ireturn(),
-        Ty::Unit | Ty::Nothing => code.ret_void(),
+        Ty::Unit => code.ret_void(),
         _ => code.areturn(),
     }
 }
@@ -6168,6 +5793,7 @@ mod invariant_tests {
     ) -> Option<Vec<(String, Vec<u8>)>> {
         let continuations = crate::suspend::ContinuationMetadataMap::default();
         let property_realizations = crate::property_realizations::PropertyRealizations::default();
+        let super_accessors = crate::module_calls::SuperAccessors::default();
         let property_reference_realizations =
             crate::property_references::PropertyReferenceRealizations::default();
         let default_call_operands = crate::default_call_operands::DefaultCallOperands::default();
@@ -6204,10 +5830,12 @@ mod invariant_tests {
                 source_member_annotations: &Default::default(),
                 dependency_callables: &dependency_callables,
                 property_realizations: &property_realizations,
+                super_accessors: &super_accessors,
                 property_reference_realizations: &property_reference_realizations,
                 default_call_operands: &default_call_operands,
                 sam_wrapper_realizations: &sam_wrapper_realizations,
                 local_delegate_access: &local_delegate_access,
+                generated_members: &crate::generated_members::GeneratedMembers::default(),
             },
             &EmitOptions::default(),
             run,

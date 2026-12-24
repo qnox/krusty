@@ -36,17 +36,7 @@ fn a_super_call_in_a_library_anonymous_class_or_initializer_runs_the_interface_d
     let source = work.join("SuperCallRoots.kt");
     std::fs::write(&source, format!("package fixture\n{producer}")).unwrap();
     let library = work.join("superCalls");
-    let output = std::process::Command::new(root.join("bin/kotlinc-native"))
-        .args(["-p", "library", "-nopack", "-o"])
-        .arg(&library)
-        .arg(&source)
-        .output()
-        .expect("run exact Native KLIB producer");
-    assert!(
-        output.status.success(),
-        "producer failed: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    common::kotlinc_native_library(&[&source], &[], &library);
     let libraries = KlibLibraries::open(&[
         KlibLibraryInput::platform_stdlib(
             root.join("klib/common/stdlib"),
@@ -63,20 +53,18 @@ fn a_super_call_in_a_library_anonymous_class_or_initializer_runs_the_interface_d
             krusty::compilation_target::CompilationTarget::Native,
             Box::new(libraries.for_compilation()),
         ),
-        &krusty::features::Session::from(krusty::features::LangFeatures::from_environment()),
+        &krusty::features::Session::new(
+            krusty::features::LangFeatures::from_environment(),
+            "consumer",
+        ),
         &mut diags,
     );
     let target = krusty_native::NativeTarget::host().expect("host Native target");
     let backend = krusty_native::CraneliftBackend::new(target)
         .with_entry(krusty_native::Entry::Box)
         .verified();
-    let artifacts = krusty::compiler::emit_analyzed(
-        analysis,
-        &["Consumer".to_owned()],
-        &backend,
-        "consumer",
-        &mut diags,
-    );
+    let artifacts =
+        krusty::compiler::emit_analyzed(analysis, &["Consumer".to_owned()], &backend, &mut diags);
     assert_eq!(
         diags
             .diags

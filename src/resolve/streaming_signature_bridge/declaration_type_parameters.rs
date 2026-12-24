@@ -8,7 +8,7 @@ impl ProductionSignatureSemantics<'_> {
     /// source property, then a top-level extension, then a member extension. The first recorded
     /// declaration wins, including a property with no formals, so a miss still means "not a
     /// property" and falls through to the header-only parameters.
-    pub(super) fn property_type_parameters(
+    pub(in crate::resolve) fn property_type_parameters(
         &self,
         declaration: crate::fir::DeclarationId,
     ) -> Option<super::DeclarationTypeParameters> {

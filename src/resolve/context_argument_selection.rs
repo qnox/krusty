@@ -97,6 +97,64 @@ impl super::Checker<'_> {
             })
     }
 
+    /// The number of leading context parameters of a local function declaration.
+    pub(super) fn local_function_context_count(&self, declaration: crate::ast::StmtId) -> usize {
+        match self.file.stmt(declaration) {
+            crate::ast::Stmt::LocalFun(function) => function.context_count,
+            _ => 0,
+        }
+    }
+
+    /// The number of leading context parameters a lexical callable declares.
+    pub(super) fn lexical_context_count(&self, origin: super::LexicalCallableOrigin) -> usize {
+        match origin {
+            super::LexicalCallableOrigin::Local(declaration) => {
+                self.local_function_context_count(declaration)
+            }
+            super::LexicalCallableOrigin::Member { .. } => 0,
+        }
+    }
+
+    /// Pick the scope values that fill a lexical callable's leading context parameters, whose
+    /// declared types (as far as the value arguments fixed them) are `wanted`. For a generic
+    /// callable the selected values' types are further inputs of the call's one inference
+    /// (`context(c: C) fun <C : Slot<X>> read(): X`): they bind into `inference`'s bindings, the
+    /// same map the value arguments filled, so a formal the value arguments left open is fixed by
+    /// the caller's single substitution rather than a later pass.
+    pub(super) fn context_arguments_for_lexical_call(
+        &self,
+        scope: &CheckerScope<'_>,
+        wanted: &[Ty],
+        mut inference: Option<(
+            &crate::libraries::GenericSig,
+            &mut crate::symbol_resolver::GSigBinds,
+        )>,
+        sig: &super::Signature,
+    ) -> Option<Vec<ResolvedContextArgument>> {
+        if wanted.is_empty() || wanted.len() > sig.params.len() {
+            return None;
+        }
+        let matched = self
+            .select_context_arguments_with_types(scope, wanted)
+            .ok()?;
+        if let Some((generic, bindings)) = inference.as_mut() {
+            if generic
+                .formals
+                .iter()
+                .any(|formal| !bindings.contains_key(formal.as_str()))
+            {
+                let call_sig = sig.call_sig();
+                super::callable_candidate_selection::bind_context_argument_types(
+                    bindings,
+                    &generic.params,
+                    matched.iter().map(|(_, actual)| *actual).enumerate(),
+                    |parameter| call_sig.parameter_contributes_to_inference(parameter),
+                );
+            }
+        }
+        Some(matched.into_iter().map(|(source, _)| source).collect())
+    }
+
     pub(super) fn select_context_arguments_with_types(
         &self,
         scope: &CheckerScope<'_>,
@@ -134,12 +192,20 @@ impl super::Checker<'_> {
                         ty: actual,
                         current: receiver.current,
                         receiver_depth: receiver.receiver_depth,
-                        classifier: None,
+                        classifier: self.class_receiver_classifier(&receiver),
                         context_binding: None,
-                        singleton: self.implicit_singleton_value(actual, receiver.current),
+                        singleton: self.selected_implicit_singleton(
+                            &receiver,
+                            actual,
+                            receiver.current,
+                        ),
+                        object_receiver: self.named_object_receiver(&receiver),
                         context_parameter: receiver
                             .receiver_role
                             .is_some_and(ReceiverDeclarationRole::is_context_parameter),
+                        context_receiver_role: receiver
+                            .receiver_role
+                            .filter(|role| role.is_context_parameter()),
                         construction_sites: self
                             .implicit_receiver_selection(receiver)
                             .construction_sites,
@@ -180,6 +246,7 @@ impl super::Checker<'_> {
             let (selected, actual) = match selected {
                 ContextValue::ImplicitReceiver {
                     ty,
+                    identity,
                     current,
                     receiver_depth,
                     context_name,
@@ -191,12 +258,12 @@ impl super::Checker<'_> {
                     // capture the named alias. Reclassifying it as an ordinary local loses the
                     // receiver when Pass 2 reconstructs a lambda scope.
                     // The alias is the binding at the coordinate just selected in this scope.
-                    let receiver_role = self
+                    let receiver = self
                         .implicit_receivers(scope)
                         .into_iter()
-                        .find(|receiver| receiver.receiver_depth == receiver_depth)
-                        .ok_or(MissingContextParameter { index, ty: want })?
-                        .receiver_role;
+                        .find(|receiver| receiver.identity == identity)
+                        .ok_or(MissingContextParameter { index, ty: want })?;
+                    let receiver_role = receiver.receiver_role;
                     let context_binding = context_receiver_binding(
                         scope,
                         context_name,
@@ -209,11 +276,14 @@ impl super::Checker<'_> {
                             ty,
                             current,
                             receiver_depth,
-                            classifier: None,
+                            classifier: self.class_receiver_classifier(&receiver),
                             context_binding,
-                            singleton: self.implicit_singleton_value(ty, current),
+                            singleton: self.selected_implicit_singleton(&receiver, ty, current),
+                            object_receiver: self.named_object_receiver(&receiver),
                             context_parameter: receiver_role
                                 .is_some_and(ReceiverDeclarationRole::is_context_parameter),
+                            context_receiver_role: receiver_role
+                                .filter(|role| role.is_context_parameter()),
                             construction_sites:
                                 super::constructor_receiver_frames::scoped_construction_sites(
                                     &self.constructor_receiver_frames,

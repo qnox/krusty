@@ -50,6 +50,16 @@ pub(super) fn array_type(array: Ty) -> Result<(&'static str, u32), Unsupported> 
     })
 }
 
+/// The type a slot of `array` holds: `Any?` for a reference array, the element type otherwise.
+pub(super) fn stored_element(array: Ty) -> Option<Ty> {
+    let element = array.non_null().array_read_elem()?;
+    Some(if array.non_null().is_reference_array() {
+        any()
+    } else {
+        element
+    })
+}
+
 /// What an array holds, which is not always what its element type says. An `Array<Int>` STORES
 /// references — boxed `Int`s — while an `IntArray` stores the `Int`s themselves, and the two have
 /// different strides and different carriers at every load and store. Conflating them reads four
@@ -61,18 +71,17 @@ pub(super) struct Shape {
     pub(super) stored: Ty,
 }
 
+/// Whether an element access proves its index against the array's length.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum IndexCheck {
+    Checked,
+    Unchecked,
+}
+
 impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     pub(super) fn array_shape(&mut self, array: Ty) -> Result<Shape, Unsupported> {
         let (symbol, stride) = array_type(array)?;
-        let element = array
-            .non_null()
-            .array_read_elem()
-            .ok_or_else(|| format!("an array of `{array:?}`"))?;
-        let stored = if array.non_null().is_reference_array() {
-            any()
-        } else {
-            element
-        };
+        let stored = stored_element(array).ok_or_else(|| format!("an array of `{array:?}`"))?;
         let descriptor = self.file.import_data(symbol)?;
         Ok(Shape {
             descriptor,
@@ -109,6 +118,31 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         index: Value,
         stride: u32,
     ) -> Result<Value, Unsupported> {
+        self.checked_element_address(array, index, stride, IndexCheck::Checked)
+    }
+
+    /// The address of one element; with [`IndexCheck::Unchecked`] the caller has guaranteed the
+    /// index is inside the array and no bounds test is emitted.
+    fn checked_element_address(
+        &mut self,
+        array: Value,
+        index: Value,
+        stride: u32,
+        check: IndexCheck,
+    ) -> Result<Value, Unsupported> {
+        if check == IndexCheck::Checked {
+            self.bounds_check(array, index)?;
+        }
+        let stride = self.builder.ins().iconst(types::I32, i64::from(stride));
+        let offset = self.builder.ins().imul(index, stride);
+        // The index is inside the array, so it is non-negative: widening it unsigned is exact.
+        let offset = self.builder.ins().uextend(types::I64, offset);
+        let start = self.builder.ins().iconst(types::I64, ELEMENTS);
+        let base = self.builder.ins().iadd(array, start);
+        Ok(self.builder.ins().iadd(base, offset))
+    }
+
+    fn bounds_check(&mut self, array: Value, index: Value) -> Result<(), Unsupported> {
         let length = self
             .builder
             .ins()
@@ -132,13 +166,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         self.builder.ins().trap(TrapCode::unwrap_user(3));
 
         self.continue_in(proceed);
-        let stride = self.builder.ins().iconst(types::I32, i64::from(stride));
-        let offset = self.builder.ins().imul(index, stride);
-        // The index is inside the array, so it is non-negative: widening it unsigned is exact.
-        let offset = self.builder.ins().uextend(types::I64, offset);
-        let start = self.builder.ins().iconst(types::I64, ELEMENTS);
-        let base = self.builder.ins().iadd(array, start);
-        Ok(self.builder.ins().iadd(base, offset))
+        Ok(())
     }
 
     /// `arrayOfNulls<T>(n)` and the sized `Array<T>(n)` constructor before its initializer runs.
@@ -298,6 +326,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         receiver: u32,
         index: u32,
         ret: Ty,
+        check: IndexCheck,
     ) -> Result<Option<Value>, Unsupported> {
         let (array, shape) = self.array_of(receiver)?;
         let index = self.coerce(index, Ty::Int)?;
@@ -307,7 +336,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let Some(index) = index else {
             return Err("an array index of no value".into());
         };
-        let address = self.element_address(array, index, shape.stride)?;
+        let address = self.checked_element_address(array, index, shape.stride, check)?;
         let clif = self
             .carrier(shape.stored)
             .clif()
@@ -321,6 +350,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         receiver: u32,
         index: u32,
         value: u32,
+        check: IndexCheck,
     ) -> Result<Option<Value>, Unsupported> {
         let (array, shape) = self.array_of(receiver)?;
         let index = self.coerce(index, Ty::Int)?;
@@ -331,7 +361,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let (Some(index), Some(value)) = (index, value) else {
             return Err("an array store of no value".into());
         };
-        let address = self.element_address(array, index, shape.stride)?;
+        let address = self.checked_element_address(array, index, shape.stride, check)?;
         self.builder.ins().store(trusted(), value, address, 0);
         Ok(None)
     }

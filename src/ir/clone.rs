@@ -22,27 +22,61 @@ pub fn clone_expression_dags(
     ir: &mut IrFile,
     roots: &[ExprId],
 ) -> (Vec<ExprId>, HashMap<ExprId, ExprId>) {
-    fn clone_one(ir: &mut IrFile, source: ExprId, cloned: &mut HashMap<ExprId, ExprId>) -> ExprId {
+    clone_expression_dags_reusing(ir, roots, &[])
+}
+
+/// Clone the wrapping nodes around any original property roots whose copies already exist.
+/// The identity map records only newly cloned nodes, so specialization need not repeat on a root
+/// it already rewrote.
+pub(crate) fn clone_expression_dag_reusing(
+    ir: &mut IrFile,
+    root: ExprId,
+    reused: &[(ExprId, ExprId)],
+) -> (ExprId, HashMap<ExprId, ExprId>) {
+    let (roots, cloned) = clone_expression_dags_reusing(ir, &[root], reused);
+    (roots[0], cloned)
+}
+
+fn clone_expression_dags_reusing(
+    ir: &mut IrFile,
+    roots: &[ExprId],
+    reused: &[(ExprId, ExprId)],
+) -> (Vec<ExprId>, HashMap<ExprId, ExprId>) {
+    fn clone_one(
+        ir: &mut IrFile,
+        source: ExprId,
+        cloned: &mut HashMap<ExprId, ExprId>,
+        reused: &HashMap<ExprId, ExprId>,
+    ) -> ExprId {
+        if let Some(&existing) = reused.get(&source) {
+            return existing;
+        }
         if let Some(&existing) = cloned.get(&source) {
             return existing;
         }
         let mut children = Vec::new();
         super::for_each_child(&ir.exprs, source, &mut |child| children.push(child));
         for child in children {
-            clone_one(ir, child, cloned);
+            clone_one(ir, child, cloned, reused);
         }
         let mut expression = ir.exprs[source as usize].clone();
-        remap_direct_children(&mut expression, |child| cloned[&child]);
+        remap_direct_children(&mut expression, |child| {
+            reused
+                .get(&child)
+                .copied()
+                .unwrap_or_else(|| cloned[&child])
+        });
         let target = ir.add_expr(expression);
         copy_expression_facts(ir, source, target);
         cloned.insert(source, target);
         target
     }
 
+    let reused = reused.iter().copied().collect();
     let mut cloned = HashMap::default();
     let roots = roots
         .iter()
-        .map(|&root| clone_one(ir, root, &mut cloned))
+        .map(|&root| clone_one(ir, root, &mut cloned, &reused))
         .collect();
     (roots, cloned)
 }
@@ -101,6 +135,7 @@ fn give_copied_lambdas_their_own_identity(
         _ => match ir.debug_local_provenance(expression) {
             Some(
                 IrDebugLocalProvenance::InlineLambdaReceiver { implementation }
+                | IrDebugLocalProvenance::InlineLambdaContextParameter { implementation, .. }
                 | IrDebugLocalProvenance::LambdaFrameMarker { implementation, .. },
             ) => Some(implementation),
             _ => None,
@@ -139,13 +174,26 @@ fn give_copied_lambdas_their_own_identity(
                     IrDebugLocalProvenance::InlineLambdaReceiver { implementation }
                 })
             }
+            Some(IrDebugLocalProvenance::InlineLambdaContextParameter {
+                implementation,
+                parameter,
+                depth,
+            }) => own.get(&implementation).map(|&implementation| {
+                IrDebugLocalProvenance::InlineLambdaContextParameter {
+                    implementation,
+                    parameter,
+                    depth,
+                }
+            }),
             Some(IrDebugLocalProvenance::LambdaFrameMarker {
                 implementation,
                 depth,
+                default_entry,
             }) => own.get(&implementation).map(|&implementation| {
                 IrDebugLocalProvenance::LambdaFrameMarker {
                     implementation,
                     depth,
+                    default_entry,
                 }
             }),
             _ => None,
@@ -309,20 +357,6 @@ fn copied_lifting_position(
     copied
 }
 
-/// A copy of `source` alone whose direct operands are `map`ped, with its sparse semantic/source
-/// facts: a second use of one checked operation over other operands.
-pub(crate) fn clone_with_operands(
-    ir: &mut IrFile,
-    source: ExprId,
-    map: impl FnMut(ExprId) -> ExprId,
-) -> ExprId {
-    let mut expression = ir.exprs[source as usize].clone();
-    remap_direct_children(&mut expression, map);
-    let target = ir.add_expr(expression);
-    copy_expression_facts(ir, source, target);
-    target
-}
-
 /// Relocate one operation to a structurally identical expression with remapped direct operands.
 /// Source/value facts are copied to the replacement while operation-owned selection facts follow
 /// the new operation identity and are retired from the old expression slot.
@@ -394,7 +428,10 @@ fn remap_argument(argument: &mut IrCheckedArgument, map: &mut impl FnMut(ExprId)
 
 /// Rewrite every direct child identity. Exhaustive by design: adding an `IrExpr` shape must update
 /// both this function and `for_each_child` before the compiler builds.
-fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) -> ExprId) {
+pub(crate) fn remap_direct_children(
+    expression: &mut IrExpr,
+    mut map: impl FnMut(ExprId) -> ExprId,
+) {
     match expression {
         IrExpr::Checked(operation) => match &mut **operation {
             IrCheckedOperation::Call {
@@ -481,9 +518,11 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
                 *end = map(*end);
             }
             IrCheckedOperation::AtomicField {
-                receiver, operands, ..
+                storage, operands, ..
             } => {
-                *receiver = map(*receiver);
+                if let crate::ir::IrAtomicFieldStorage::Instance { receiver, .. } = storage {
+                    *receiver = map(*receiver);
+                }
                 operands.iter_mut().for_each(|value| *value = map(*value));
             }
             IrCheckedOperation::FieldDesignation { receiver, .. } => *receiver = map(*receiver),
@@ -504,17 +543,6 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
                 *array = map(*array);
                 *index = map(*index);
                 operands.iter_mut().for_each(|value| *value = map(*value));
-            }
-            IrCheckedOperation::RangeContains {
-                value, start, end, ..
-            } => {
-                *value = map(*value);
-                *start = map(*start);
-                *end = map(*end);
-            }
-            IrCheckedOperation::ComparableRangeContains { lower, end, .. } => {
-                *lower = map(*lower);
-                *end = map(*end);
             }
             IrCheckedOperation::RangeLoop {
                 source,
@@ -658,6 +686,7 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
             exprs.iter_mut().for_each(|value| *value = map(*value));
         }
         IrExpr::KClassLiteral { value, .. } => map_option(value, &mut map),
+        IrExpr::EnumEntry { self_receiver, .. } => map_option(self_receiver, &mut map),
         IrExpr::LocalDelegateAccess(access) => {
             access.delegate = map(access.delegate);
             map_option(&mut access.dispatch_receiver, &mut map);
@@ -672,7 +701,6 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
         | IrExpr::GetStatic(_)
         | IrExpr::Break { .. }
         | IrExpr::Continue { .. }
-        | IrExpr::EnumEntry { .. }
         | IrExpr::ExternalStaticField { .. }
         | IrExpr::ExternalStaticInstance { .. }
         | IrExpr::StaticInstance { .. }
@@ -680,8 +708,10 @@ fn remap_direct_children(expression: &mut IrExpr, mut map: impl FnMut(ExprId) ->
         | IrExpr::EnumSwitchKey { .. }
         | IrExpr::EnumEntries { .. }
         | IrExpr::EnumAllocation { .. }
+        | IrExpr::RunClassActivation(_)
         | IrExpr::ReifiedClassMarker { .. }
         | IrExpr::UnitInstance
+        | IrExpr::NoResult
         | IrExpr::CurrentContinuation
         | IrExpr::AbsentArgument { .. }
         | IrExpr::InlineFrameMarker => {}
@@ -738,6 +768,23 @@ pub(crate) fn clone_class_method(
     target
 }
 
+/// The positions of `parameters` declared as a type variable that `bindings` replace.
+fn replaced_type_variable_positions(
+    parameters: &[Ty],
+    bindings: &HashMap<String, Ty>,
+) -> Vec<usize> {
+    parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, parameter)| {
+            parameter
+                .ty_param_name()
+                .is_some_and(|name| bindings.contains_key(name))
+        })
+        .map(|(position, _)| position)
+        .collect()
+}
+
 fn copy_function_implementation_facts(
     ir: &mut IrFile,
     source: FunId,
@@ -760,22 +807,14 @@ fn copy_function_implementation_facts(
     }
 
     ir.set_method_visibility(target, ir.method_visibility(source));
-    copy_map!(fn_source_names);
-    copy_map!(fn_params);
-    copy_map!(fn_declared_spellings);
-    copy_map!(fn_return_value_statuses);
+    ir.inherit_function_facts(source, target);
     ir.copy_function_position(source, target);
     ir.copy_declared_parameters(source, target);
-    copy_map!(fn_source_order);
-    copy_map!(fn_continuation_ordinal);
-    copy_map!(fn_contracts);
-    copy_set!(fn_debug_locals);
     copy_map!(lambda_own_params_from);
     if let Some(result) = ir.lambda_inferred_results.get(&source).copied() {
         ir.lambda_inferred_results
             .insert(target, ty_subst_keep_unbound(result, bindings));
     }
-    copy_map!(lambda_enclosures);
     copy_map!(lambda_sam_signature);
     if let Some((parameters, result)) = ir.lambda_sam_signature.get_mut(&target) {
         for parameter in parameters.iter_mut() {
@@ -786,6 +825,7 @@ fn copy_function_implementation_facts(
     copy_map!(lifted_functions);
     copy_map!(lifted_names);
     copy_map!(function_annotations);
+    copy_map!(function_source_annotations);
     copy_map!(member_semantic_sigs);
     if let Some((parameters, result)) = ir.member_semantic_sigs.get_mut(&target) {
         for parameter in parameters.iter_mut() {
@@ -794,6 +834,32 @@ fn copy_function_implementation_facts(
         *result = ty_subst_keep_unbound(*result, bindings);
     }
     copy_map!(signatures);
+    // A parameter declared as a type variable that these bindings replace is generic in the
+    // template; record it before the substitution erases that. How a target signs such a position
+    // is the backend's decision.
+    let mut positions = ir
+        .signatures
+        .get(&target)
+        .map(|signature| replaced_type_variable_positions(&signature.params, bindings))
+        .unwrap_or_default();
+    // A suspend member keeps its declared parameters in the semantic table, not a generic one.
+    if let Some((parameters, _)) = ir.member_semantic_sigs.get(&source) {
+        positions.extend(replaced_type_variable_positions(parameters, bindings));
+    }
+    // A copy of a specialized copy keeps the positions `inherit_function_facts` carried over.
+    if let Some(inherited) = ir
+        .function_facts
+        .get(target)
+        .type_variable_parameters
+        .as_ref()
+    {
+        positions.extend(inherited);
+    }
+    positions.sort_unstable();
+    positions.dedup();
+    if !positions.is_empty() {
+        ir.function_facts.get_mut(target).type_variable_parameters = Some(positions);
+    }
     if let Some(signature) = ir.signatures.get_mut(&target) {
         for parameter in &mut signature.params {
             *parameter = ty_subst_keep_unbound(*parameter, bindings);
@@ -868,7 +934,8 @@ fn copy_function_implementation_facts(
     // Left on the source. These name the declaration, not one specialized implementation of it:
     // `checked_callable_functions`, `top_level_function_fids`, `public_inline_functions`,
     // `top_level_inline_functions`, `inline_fns`, `foreign_inline_templates`,
-    // `function_reference_access_bridges`, and `interface_delegation_forwarders`.
+    // `function_reference_access_bridges`, `interface_delegation_forwarders`, and
+    // `interface_delegation_origins`.
     // JVM realization tables (`jvm_*`, `lambda_sam_jvm_signature`, `lambda_class_names`,
     // `generated_static_facts`, `vc_declared_sigs`, `default_stub_boxed_params`) stay empty so the
     // target pass that owns them records the copy.
@@ -997,6 +1064,7 @@ mod tests {
         let mut ir = IrFile::default();
         let receiver = ir.add_expr(super::super::IrExpr::UnitInstance);
         let callee = super::super::Callee::External {
+            delegated_forwarder: None,
             target: crate::fir::ExternalCallableId::from_raw(7),
             default_provider: None,
             params: Vec::new(),
@@ -1004,7 +1072,7 @@ mod tests {
             substitutions: Vec::new(),
             defaults: Vec::new(),
             extension_receiver_parameter: None,
-            relational_operator: false,
+            operator: None,
         };
         let source = ir.add_expr(super::super::IrExpr::Call {
             callee: Box::new(callee.clone()),
@@ -1083,6 +1151,7 @@ mod tests {
                     11,
                 )),
                 inline_callee_source_name: "defineFunc".to_string(),
+                inline_callee_default_entry: false,
                 parent: None,
                 consumed_inline_capture: false,
             },
@@ -1102,6 +1171,7 @@ mod tests {
                     11,
                 )),
                 inline_callee_source_name: "defineFunc".to_string(),
+                inline_callee_default_entry: false,
                 parent: None,
                 consumed_inline_capture: false,
             },

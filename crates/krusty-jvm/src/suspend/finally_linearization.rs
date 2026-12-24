@@ -206,19 +206,13 @@ pub(super) fn linearize_finally_returns(ir: &mut IrFile, expression: ExprId, ret
     );
     let leave = ir.add_expr(IrExpr::Break {
         label: Some(label.clone()),
+        inline_return: false,
     });
     let loop_body = ir.add_expr(IrExpr::Block {
         stmts: vec![body, leave],
         value: None,
     });
-    let always = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
-    let protected_loop = ir.add_expr(IrExpr::While {
-        cond: always,
-        body: loop_body,
-        update: None,
-        post_test: false,
-        label: Some(label),
-    });
+    let protected_loop = ir.add_endless_loop(loop_body, Some(label));
     let protected_body = ir.add_expr(IrExpr::Block {
         stmts: vec![protected_loop],
         value: None,
@@ -283,6 +277,7 @@ fn rewrite_returns_to_pending(
             });
             let leave = ir.add_expr(IrExpr::Break {
                 label: Some(label.to_string()),
+                inline_return: false,
             });
             let stmts = effect
                 .into_iter()

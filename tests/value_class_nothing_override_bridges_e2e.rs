@@ -10,35 +10,7 @@
 
 use super::common;
 
-const SOURCE: &str = r#"@JvmInline value class Inlined(val value: Int)
-interface A {
-    val property: Inlined?
-    val property2: Inlined
-    fun foo(): Inlined?
-    fun foo2(): Inlined
-}
-class B : A {
-    override val property: Nothing? = null
-    override val property2: Nothing
-        get() = throw Throwable("OK")
-    override fun foo(): Nothing? = null
-    override fun foo2(): Nothing = throw Throwable("OK")
-}
-fun box(): String {
-    val a: A = B()
-    if (a.property != null) return "property"
-    if (a.foo() != null) return "foo"
-    try {
-        a.property2
-        return "property2"
-    } catch (e: Throwable) {}
-    try {
-        a.foo2()
-        return "foo2"
-    } catch (e: Throwable) {}
-    return "OK"
-}
-"#;
+const SOURCE: &str = include_str!("box_regressions/nothingOverridesOfValueClassMembersRun.kt");
 
 /// Both compilers' methods of `class`, disassembled verbosely with constant-pool indices
 /// normalized away (two pools interned in different orders describe the same members).
@@ -48,7 +20,7 @@ fn disassembled(class: &str) -> (String, String) {
     std::fs::create_dir_all(&kotlinc).expect("kotlinc output directory");
     std::fs::create_dir_all(&krusty).expect("krusty output directory");
     let source = dir.join("NothingOverrideBridges.kt");
-    std::fs::write(&source, SOURCE).expect("source file");
+    std::fs::write(&source, common::portable_sources::for_jvm(SOURCE)).expect("source file");
     let (status, stderr) = common::kotlinc_compile(&[
         "-d".to_string(),
         kotlinc.to_string_lossy().into_owned(),
@@ -57,7 +29,7 @@ fn disassembled(class: &str) -> (String, String) {
     .expect("reference kotlinc is provisioned");
     assert_eq!(status, 0, "kotlinc failed: {stderr}");
     let classes = common::compile_in_process_metadata_cp(
-        SOURCE,
+        &common::portable_sources::for_jvm(SOURCE),
         "NothingOverrideBridges",
         &[common::stdlib_jar()],
     )
@@ -103,13 +75,42 @@ fn an_abstract_value_class_accessor_signs_its_carrier() {
 }
 
 #[test]
-fn nothing_overrides_of_value_class_members_run() {
-    let output = common::compile_and_run_box(
-        SOURCE,
-        "NothingOverrideBridgesBox",
-        &[common::stdlib_jar()],
-        None,
-    )
-    .expect("krusty compiles and the JVM runs the box function");
-    assert_eq!(output, "OK");
+fn value_class_nothing_overrides_of_scalar_unit_and_ref_match_kotlinc() {
+    const SRC: &str = r#"
+interface Target {
+    fun b(): Boolean
+    fun u(): Unit
+    fun cs(): CharSequence
+}
+@JvmInline
+value class VNothing(val x: Int) : Target {
+    override fun b(): Nothing = throw IllegalStateException("b")
+    override fun u(): Nothing = throw IllegalStateException("u")
+    override fun cs(): Nothing = throw IllegalStateException("cs")
+}
+fun box(): String {
+    val t: Target = VNothing(1)
+    try {
+        return "returned b: " + t.b()
+    } catch (e: IllegalStateException) {
+        if (e.message != "b") return "bad b: ${e.message}"
+    }
+    try {
+        t.u()
+        return "returned u"
+    } catch (e: IllegalStateException) {
+        if (e.message != "u") return "bad u: ${e.message}"
+    }
+    try {
+        return "returned cs: " + t.cs()
+    } catch (e: IllegalStateException) {
+        if (e.message != "cs") return "bad cs: ${e.message}"
+    }
+    return "OK"
+}
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("VNothing.kt", SRC)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_same_as_kotlinc(SRC, "ValueClassNothingScalarUnitRefBox");
 }

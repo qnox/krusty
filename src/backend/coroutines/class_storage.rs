@@ -5,7 +5,7 @@ use crate::ir::{
     for_each_child, Callee, ClassId, ExprId, IrCheckedOperation, IrExpr, IrField, IrFile,
     IrPropertyDispatch,
 };
-use crate::types::{continuation_passing, wk, Ty};
+use crate::types::{continuation_passing, Ty};
 
 use super::label_reentry::{MachineStorage, ReentryDecline};
 use super::suspension_points::{recorded_suspension_result, suspend_call_fid};
@@ -91,8 +91,10 @@ pub(super) fn plan_frame_values(
             ir.shared_class_capture_fields
                 .insert((class, field), element);
             element
-        } else if ty == Ty::Unit {
-            Ty::obj_name(wk::unit())
+        } else if ty == Ty::Nothing {
+            // A bottom-typed operand cannot complete, but the frame layout still reserves
+            // its slot. Only the default null is representable in that slot.
+            Ty::nullable(ty)
         } else {
             crate::types::stored_value_ty(ty)
         };
@@ -267,6 +269,7 @@ impl MachineStorage for ContinuationFields {
         let result = self.read(ir, self.result);
         let rethrown = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target: self.runtime.throw_on_failure,
                 default_provider: None,
                 params: vec![self.runtime.throw_on_failure_receiver],
@@ -276,7 +279,7 @@ impl MachineStorage for ContinuationFields {
                 // `throwOnFailure` is a top-level extension on `Result<*>`. Its receiver is
                 // represented as argument zero in an external dependency call.
                 extension_receiver_parameter: Some(0),
-                relational_operator: false,
+                operator: None,
             }),
             dispatch_receiver: None,
             args: vec![result],
@@ -336,7 +339,12 @@ impl MachineStorage for ContinuationFields {
         let Some(logical_result) =
             recorded_suspension_result(ir, call).or_else(|| ir.checked_type(call))
         else {
-            return Err(ReentryDecline::UnsupportedCallShape);
+            crate::trace_compiler!(
+                "suspend",
+                "suspension {call} has no result type: {:?}",
+                ir.expr(call)
+            );
+            return Err(ReentryDecline::unsupported_call_shape());
         };
         let source_declaration = if ir.suspend_calls.contains_key(&call) {
             match ir.expr(call) {
@@ -367,7 +375,7 @@ impl MachineStorage for ContinuationFields {
                     unreachable!("a copied call retains its node kind")
                 };
                 match &mut **callee {
-                    Callee::Local(function) | Callee::ClassStatic { function, .. }
+                    Callee::Local { function, .. } | Callee::ClassStatic { function, .. }
                         if self.suspend_functions.contains(function) => {}
                     Callee::External { params, ret, .. } => {
                         params.push(continuation_ty);
@@ -387,7 +395,7 @@ impl MachineStorage for ContinuationFields {
                         params.push(continuation_ty);
                         *ret = any;
                     }
-                    _ => return Err(ReentryDecline::UnsupportedCallShape),
+                    _ => return Err(ReentryDecline::unsupported_call_shape()),
                 }
                 args.push(completion);
                 copied
@@ -417,7 +425,7 @@ impl MachineStorage for ContinuationFields {
                 *ret = any;
                 copied
             }
-            _ => return Err(ReentryDecline::UnsupportedCallShape),
+            _ => return Err(ReentryDecline::unsupported_call_shape()),
         };
         ir.call_declared_ret.insert(call, any);
         ir.take_physical_type(call);

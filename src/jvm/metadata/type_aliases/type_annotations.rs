@@ -14,7 +14,7 @@ mod tests;
 /// Bind one decoded application. `None` when an id does not resolve or the value has a shape the
 /// common contract cannot carry; the caller treats that as undecodable
 /// metadata rather than dropping the application.
-pub(super) fn bind_type_annotation(
+pub(in crate::jvm::metadata) fn bind_type_annotation(
     annotation: &TypeAnnotation,
     records: &[Rec],
     d2: &[String],
@@ -57,25 +57,15 @@ fn bind_value(
     if value.flags & !1 != 0 {
         return None;
     }
-    let integer = || value.integer;
-    if value.flags == 1 {
-        return Some(match value.kind {
-            0 => AnnotationValue::UByte(i8::try_from(integer()?).ok()? as u8),
-            2 => AnnotationValue::UShort(i16::try_from(integer()?).ok()? as u16),
-            3 => AnnotationValue::UInt(i32::try_from(integer()?).ok()? as u32),
-            4 => AnnotationValue::ULong(integer()? as u64),
-            _ => return None,
-        });
+    if let Some(primitive) = crate::metadata::annotation_value::primitive_annotation_value(value) {
+        return Some(primitive);
+    }
+    // A primitive kind whose flags or payload `primitive` cannot carry is undecodable, and only a
+    // primitive carries the unsigned flag.
+    if value.kind <= 7 || value.flags != 0 {
+        return None;
     }
     Some(match value.kind {
-        0 => AnnotationValue::Byte(i8::try_from(integer()?).ok()?),
-        1 => AnnotationValue::Char(u16::try_from(integer()?).ok()?),
-        2 => AnnotationValue::Short(i16::try_from(integer()?).ok()?),
-        3 => AnnotationValue::Int(i32::try_from(integer()?).ok()?),
-        4 => AnnotationValue::Long(integer()?),
-        5 => AnnotationValue::Float(value.float?),
-        6 => AnnotationValue::Double(value.double?),
-        7 => AnnotationValue::Boolean(integer()? != 0),
         8 => AnnotationValue::string(&resolve_string(records, d2, value.string_id? as usize)?),
         9 => {
             let class = resolve_class_name(records, d2, value.class_id? as usize)?;

@@ -32,8 +32,8 @@ pub(crate) fn nullability_qualifier(identity: TypeName) -> Option<NullabilityQua
 
 /// The recognized qualifier identities, interned once. A classfile reader asks about every
 /// annotation of every member, so the table must not re-intern its own names on each question.
-fn qualifiers() -> &'static [(TypeName, NullabilityQualifier); 4] {
-    static QUALIFIERS: OnceLock<[(TypeName, NullabilityQualifier); 4]> = OnceLock::new();
+fn qualifiers() -> &'static [(TypeName, NullabilityQualifier); 8] {
+    static QUALIFIERS: OnceLock<[(TypeName, NullabilityQualifier); 8]> = OnceLock::new();
     QUALIFIERS.get_or_init(|| {
         let qualifier = |internal, nullability, permits_declaration_site| {
             (
@@ -65,6 +65,26 @@ fn qualifiers() -> &'static [(TypeName, NullabilityQualifier); 4] {
                 JavaNullability::Nullable,
                 false,
             ),
+            qualifier(
+                "org/jspecify/annotations/NonNull",
+                JavaNullability::NotNull,
+                false,
+            ),
+            qualifier(
+                "org/jspecify/annotations/Nullable",
+                JavaNullability::Nullable,
+                false,
+            ),
+            qualifier(
+                "org/jspecify/nullness/NonNull",
+                JavaNullability::NotNull,
+                false,
+            ),
+            qualifier(
+                "org/jspecify/nullness/Nullable",
+                JavaNullability::Nullable,
+                false,
+            ),
         ]
     })
 }
@@ -74,18 +94,18 @@ fn qualifiers() -> &'static [(TypeName, NullabilityQualifier); 4] {
 /// this boundary and never becomes semantic lookup input afterward. The qualifier identities are
 /// interned before the descriptor is looked up, so a descriptor whose identity was never interned
 /// names none of them and is answered without interning it.
-pub(crate) fn descriptor_nullability_qualifier(descriptor: &str) -> Option<NullabilityQualifier> {
+pub(crate) fn descriptor_nullability(descriptor: &str) -> Option<(TypeName, NullabilityQualifier)> {
     let internal = descriptor.strip_prefix('L')?.strip_suffix(';')?;
-    let qualifiers = qualifiers();
+    // Intern the qualifier table before the lookup. A descriptor whose identity was never interned
+    // names none of them and must not be interned by the question itself.
+    let _ = qualifiers();
     let identity = existing_type_name(internal)?;
-    qualifiers
-        .iter()
-        .find_map(|&(qualifier, facts)| (qualifier == identity).then_some(facts))
+    nullability_qualifier(identity).map(|facts| (identity, facts))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{descriptor_nullability_qualifier, JavaNullability};
+    use super::{descriptor_nullability, JavaNullability};
     use crate::types::existing_type_name;
 
     #[test]
@@ -113,7 +133,7 @@ mod tests {
             ),
         ];
         for (descriptor, nullability, permits_declaration_site) in recognized {
-            let qualifier = descriptor_nullability_qualifier(descriptor).expect(descriptor);
+            let (_, qualifier) = descriptor_nullability(descriptor).expect(descriptor);
             assert_eq!(qualifier.nullability, nullability, "{descriptor}");
             assert_eq!(
                 qualifier.permits_declaration_site, permits_declaration_site,
@@ -122,8 +142,8 @@ mod tests {
         }
 
         let unrecognized = "nullability/qualifier/test/NeverInterned";
-        assert!(descriptor_nullability_qualifier(&format!("L{unrecognized};")).is_none());
+        assert!(descriptor_nullability(&format!("L{unrecognized};")).is_none());
         assert_eq!(existing_type_name(unrecognized), None);
-        assert!(descriptor_nullability_qualifier("I").is_none());
+        assert!(descriptor_nullability("I").is_none());
     }
 }

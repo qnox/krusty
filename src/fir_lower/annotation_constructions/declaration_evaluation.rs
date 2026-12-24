@@ -223,7 +223,7 @@ fn ordinary_roots(ir: &IrFile) -> Vec<ExprId> {
             .map(|value| value.construction),
     );
     for copy in ir.specialized_anonymous_classes.values() {
-        roots.extend(copy.pending_property_roots.iter().copied());
+        roots.extend(copy.pending_property_roots.iter().map(|&(_, body)| body));
     }
     for plan in &ir.local_delegate_plans {
         roots.push(plan.getter.body);

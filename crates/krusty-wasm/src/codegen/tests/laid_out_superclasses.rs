@@ -33,28 +33,13 @@ const SUBCLASS: &str =
     }\n";
 
 #[test]
-fn a_class_extends_one_an_earlier_file_laid_out() {
+fn a_class_extends_a_superclass_in_either_source_file_order() {
     for target in WasmTarget::ALL {
-        let (outputs, diagnostics) = compile_program(target, Entry::Box, &[BASE, SUBCLASS]);
-        assert_eq!(diagnostics, Vec::<String>::new());
-        assert_eq!(outputs.len(), 2);
-    }
-}
-
-#[test]
-fn a_class_whose_superclass_a_later_file_declares_declines_by_name() {
-    // The superclass's layout is the later file's, which is not lowered yet when the subclass is.
-    for target in WasmTarget::ALL {
-        let (outputs, diagnostics) = compile_program(target, Entry::Box, &[SUBCLASS, BASE]);
-        assert_eq!(
-            diagnostics,
-            vec![
-                "krusty: the wasm backend does not support a superclass declared outside this \
-                 file (`FileResource` extends `Resource`) yet"
-                    .to_string()
-            ]
-        );
-        assert_eq!(outputs, Vec::new());
+        for sources in [[BASE, SUBCLASS], [SUBCLASS, BASE]] {
+            let (outputs, diagnostics) = compile_program(target, Entry::Box, &sources);
+            assert_eq!(diagnostics, Vec::<String>::new());
+            assert_eq!(outputs.len(), 2);
+        }
     }
 }
 

@@ -23,36 +23,119 @@ pub(super) fn function_parameter_erasure_matches(
     signature: &crate::types::FnSig,
     composable: bool,
     descriptor: Ty,
-    classifier_arity: &dyn Fn(Ty) -> Option<usize>,
 ) -> bool {
     // A suspend function value implements Function(N+1): the additional JVM argument is its
     // Continuation. A receiver is already the first semantic parameter, so it needs no separate
     // adjustment (`suspend R.() -> T` has one semantic parameter and erases to Function2).
     let semantic = signature.params.len() + usize::from(signature.suspend);
-    // A composable function value takes the composer and its `$changed` words after its own
-    // parameters. The Compose compiler counts one changed word per ten slots of the parameters
-    // and the composer (`changedParamCount(parameters, 1)`), so ten parameters need two.
+    // A composable function value counts its parameters alongside the composer parameter itself
+    // (`changedParamCount(parameters, 1)`), so ten parameters need two `$changed` words.
     let expected = if composable {
-        semantic + 1 + (semantic + 1).div_ceil(10)
+        semantic + 1 + compose_changed_word_count(semantic, 1)
     } else {
         semantic
     };
-    // `Function22` is the last arity with a class of its own; wider function values erase to
-    // `FunctionN`, whose `invoke` takes a vararg.
-    if expected > MAX_FUNCTION_CLASS_ARITY {
-        return descriptor.non_null().obj_internal()
-            == Some(type_name("kotlin/jvm/functions/FunctionN"));
-    }
-    classifier_arity(descriptor) == Some(expected)
+    // The descriptor carries the physical interface the semantic function type erases to
+    // (`Function22` is the last numbered one; wider function values erase to `FunctionN`, whose
+    // `invoke` takes a vararg). The mapping runs forward from the declared signature, so the
+    // answer never depends on the interface class being present on the classpath.
+    descriptor.non_null().obj_internal()
+        == Some(type_name(
+            &crate::jvm::names::function_interface_internal_name(expected),
+        ))
 }
-
-/// The largest `N` for which `kotlin.jvm.functions.FunctionN` is a distinct class.
-const MAX_FUNCTION_CLASS_ARITY: usize = 22;
 
 /// Descriptor slot of the metadata parameter at `index`, where `parameters()` yields the context
 /// parameters first and the value parameters after them. Kotlin signs a context extension
 /// `(contexts…, receiver, values…)`, so only parameters PAST the context prefix are pushed along by
 /// the receiver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum DescriptorShape {
+    Direct,
+    DefaultBridge,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct AbiTailContext {
+    suspend: bool,
+    composable: bool,
+    has_defaults: bool,
+    source_arity: usize,
+}
+
+/// Strip the trailing `kotlin/coroutines/Continuation` slot when a callable is `suspend`.
+fn strip_suspend_continuation(suspend: bool, tail: &[Ty]) -> Option<&[Ty]> {
+    if !suspend {
+        return Some(tail);
+    }
+    let (continuation, rest) = tail.split_first()?;
+    continuation
+        .obj_internal()
+        .is_some_and(|name| name.matches("kotlin/coroutines/Continuation"))
+        .then_some(rest)
+}
+
+/// Number of `$changed` `Int` words Compose appends for `parameters` value slots plus
+/// `extra_slots` (`1` for the `$composer` slot of a `@Composable` function value, `0` for a
+/// top-level `@Composable` function).
+fn compose_changed_word_count(parameters: usize, extra_slots: usize) -> usize {
+    (parameters + extra_slots).div_ceil(10).max(1)
+}
+
+/// Validate a `$default` bridge's synthetic ABI tail (`[Continuation], mask0..maskK, marker`)
+/// and return its bitmask word count `ceil(source_arity / 32).max(1)`.
+pub(in crate::jvm) fn default_bridge_mask_count(
+    suspend: bool,
+    source_arity: usize,
+    tail: &[Ty],
+) -> Option<usize> {
+    let rest = strip_suspend_continuation(suspend, tail)?;
+    let mask_count = source_arity.div_ceil(32).max(1);
+    (rest.len() == mask_count + 1
+        && rest[..mask_count].iter().all(|ty| *ty == Ty::Int)
+        && rest[mask_count].is_reference())
+    .then_some(mask_count)
+}
+
+/// Whether the descriptor suffix past a callable's aligned source parameters is a valid ABI tail
+/// (`Continuation` for `suspend`, `(Composer, $changed..., [$default...])` for `@Composable`, or
+/// bitmasks + marker for a `$default` bridge). Any extra ordinary parameter disqualifies a shorter
+/// overload so a `@JvmOverloads` wrapper cannot hijack a sibling declaration's metadata.
+fn is_valid_abi_tail(ctx: AbiTailContext, tail: &[Ty], shape: DescriptorShape) -> bool {
+    match shape {
+        DescriptorShape::DefaultBridge => {
+            default_bridge_mask_count(ctx.suspend, ctx.source_arity, tail).is_some()
+        }
+        DescriptorShape::Direct => {
+            let Some(rest) = strip_suspend_continuation(ctx.suspend, tail) else {
+                return false;
+            };
+            if rest.is_empty() {
+                return true;
+            }
+            if !ctx.composable {
+                return false;
+            }
+            let Some((composer, words)) = rest.split_first() else {
+                return false;
+            };
+            if !composer
+                .obj_internal()
+                .is_some_and(|name| name.matches("androidx/compose/runtime/Composer"))
+            {
+                return false;
+            }
+            let changed_words = compose_changed_word_count(ctx.source_arity, 0);
+            let default_words = if ctx.has_defaults {
+                ctx.source_arity.div_ceil(31).max(1)
+            } else {
+                0
+            };
+            words.len() == changed_words + default_words && words.iter().all(|ty| *ty == Ty::Int)
+        }
+    }
+}
+
 /// JVM carrier of a metadata type parameter whose class bound is a value class.
 ///
 /// The signature parameter stays the type parameter, so it has no classifier of its own. A value-class
@@ -62,8 +145,8 @@ fn meta_callable_aligns(
     f: &crate::jvm::metadata::MetaFn,
     enclosing: &[crate::jvm::metadata::ScopedTypeParameter],
     desc_params: &[Ty],
+    shape: DescriptorShape,
     value_underlying: &dyn Fn(TypeName) -> Option<Ty>,
-    classifier_arity: &dyn Fn(Ty) -> Option<usize>,
     is_interface: &dyn Fn(TypeName) -> bool,
 ) -> Option<(usize, usize)> {
     let extension = f.is_extension();
@@ -73,6 +156,26 @@ fn meta_callable_aligns(
     // context + receiver + value params and the two groups are not contiguous.
     let end = usize::from(extension) + context_count + f.value_params.len();
     if end > desc_params.len() {
+        return None;
+    }
+    let composable = f
+        .annotations
+        .iter()
+        .any(|annotation| annotation.matches(crate::jvm::metadata::COMPOSABLE_ANNOTATION));
+    let has_defaults = f
+        .value_params
+        .iter()
+        .any(|parameter| parameter.has_default());
+    if !is_valid_abi_tail(
+        AbiTailContext {
+            suspend: f.is_suspend(),
+            composable,
+            has_defaults,
+            source_arity: end,
+        },
+        &desc_params[end..],
+        shape,
+    ) {
         return None;
     }
     let aligned =
@@ -98,12 +201,7 @@ fn meta_callable_aligns(
                 if let Some(TyKind::Fun(signature)) =
                     signature_parameter.map(|ty| ty.non_null().kind())
                 {
-                    return function_parameter_erasure_matches(
-                        signature,
-                        m.composable_fun(),
-                        *d,
-                        classifier_arity,
-                    );
+                    return function_parameter_erasure_matches(signature, m.composable_fun(), *d);
                 }
                 if let Some(carrier) = signature_parameter
                     .zip(f.generic_sig.as_ref())
@@ -148,12 +246,7 @@ fn meta_callable_aligns(
                 .copied();
             if let Some(TyKind::Fun(signature)) = signature_parameter.map(|ty| ty.non_null().kind())
             {
-                return function_parameter_erasure_matches(
-                    signature,
-                    m.composable_fun(),
-                    **d,
-                    classifier_arity,
-                );
+                return function_parameter_erasure_matches(signature, m.composable_fun(), **d);
             }
             if let Some(carrier) = signature_parameter
                 .zip(f.generic_sig.as_ref())
@@ -189,8 +282,8 @@ pub(super) fn aligned_meta_index(
     fn_name: &str,
     desc_params: &[Ty],
     desc_ret: &Ty,
+    shape: DescriptorShape,
     value_underlying: &dyn Fn(TypeName) -> Option<Ty>,
-    classifier_arity: &dyn Fn(Ty) -> Option<usize>,
     is_interface: &dyn Fn(TypeName) -> bool,
 ) -> Option<(usize, usize)> {
     meta.fns_named(fn_name)
@@ -200,8 +293,8 @@ pub(super) fn aligned_meta_index(
                 f,
                 &meta.enclosing_formals,
                 desc_params,
+                shape,
                 value_underlying,
-                classifier_arity,
                 is_interface,
             );
             crate::trace_compiler!(
@@ -241,8 +334,8 @@ pub(super) fn aligned_meta_callable<'a>(
     fn_name: &str,
     desc_params: &[Ty],
     desc_ret: &Ty,
+    shape: DescriptorShape,
     value_underlying: &dyn Fn(TypeName) -> Option<Ty>,
-    classifier_arity: &dyn Fn(Ty) -> Option<usize>,
     is_interface: &dyn Fn(TypeName) -> bool,
 ) -> Option<(usize, &'a crate::jvm::metadata::MetaFn)> {
     aligned_meta_index(
@@ -250,8 +343,8 @@ pub(super) fn aligned_meta_callable<'a>(
         fn_name,
         desc_params,
         desc_ret,
+        shape,
         value_underlying,
-        classifier_arity,
         is_interface,
     )
     .map(|(end, i)| (end, meta.fn_at(i)))
@@ -262,26 +355,18 @@ mod tests {
     use super::function_parameter_erasure_matches;
     use crate::types::{Ty, TyKind};
 
-    fn arity(ty: Ty) -> Option<usize> {
-        ty.fun_arity().map(usize::from)
-    }
-
     /// The erased `FunctionN` value of a function type with `arguments` parameters.
     fn erased(arguments: usize) -> Ty {
-        if arguments > 22 {
-            return Ty::obj("kotlin/jvm/functions/FunctionN");
-        }
-        Ty::fun(
-            vec![Ty::obj("kotlin/Any"); arguments],
-            Ty::obj("kotlin/Any"),
-        )
+        Ty::obj(&crate::jvm::names::function_interface_internal_name(
+            arguments,
+        ))
     }
 
     fn matches(parameters: usize, composable: bool, erased_arguments: usize) -> bool {
         let TyKind::Fun(signature) = Ty::fun(vec![Ty::Int; parameters], Ty::Unit).kind() else {
             unreachable!()
         };
-        function_parameter_erasure_matches(signature, composable, erased(erased_arguments), &arity)
+        function_parameter_erasure_matches(signature, composable, erased(erased_arguments))
     }
 
     #[test]
@@ -301,7 +386,6 @@ mod tests {
             metadata,
             false,
             erased(2),
-            &arity,
         ));
     }
 
@@ -350,13 +434,205 @@ mod tests {
             receiver,
             true,
             erased(13),
-            &arity
         ));
         assert!(!function_parameter_erasure_matches(
             receiver,
             true,
             erased(12),
-            &arity
+        ));
+    }
+
+    /// The stdlib's builtins and the `kotlin.StandardKt` facade without any
+    /// `kotlin/jvm/functions` class, as the compiler's test runtime ships them.
+    fn classpath_without_function_interfaces() -> Option<std::path::PathBuf> {
+        let jar = crate::toolchain::stdlib_jar()?;
+        let directory =
+            crate::jvm::classpath::test_support::test_temp_dir("no-function-interfaces");
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(jar).ok()?).ok()?;
+        for index in 0..archive.len() {
+            let mut entry = archive.by_index(index).ok()?;
+            let name = entry.name().ok()?.into_owned();
+            let wanted = name.ends_with(".kotlin_builtins")
+                || (name.starts_with("kotlin/StandardKt") && name.ends_with(".class"));
+            if !wanted {
+                continue;
+            }
+            let target = directory.join(&name);
+            std::fs::create_dir_all(target.parent()?).ok()?;
+            let mut bytes = Vec::new();
+            std::io::Read::read_to_end(&mut entry, &mut bytes).ok()?;
+            std::fs::write(target, bytes).ok()?;
+        }
+        Some(directory)
+    }
+
+    #[test]
+    fn an_inline_only_function_keeps_its_declared_visibility_without_function_interfaces() {
+        use crate::libraries::Callables;
+        use crate::symbol_source::{SymbolNamespace, SymbolSource};
+        use crate::types::{type_name, Visibility};
+        let Some(directory) = classpath_without_function_interfaces() else {
+            return;
+        };
+        let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![directory]));
+        let libraries = crate::jvm::jvm_libraries::JvmLibraries::new(classpath).expect("provider");
+        let symbols = libraries.symbols(SymbolNamespace::Package(type_name("kotlin")), "run");
+        let visibilities: Vec<Visibility> = match &symbols.callables {
+            Callables::Functions(_) | Callables::Both { .. } => symbols
+                .callables
+                .functions()
+                .iter()
+                .map(|function| function.visibility)
+                .collect(),
+            _ => Vec::new(),
+        };
+        assert_eq!(
+            visibilities,
+            vec![Visibility::Public; 2],
+            "run(block) and T.run(block) are public in Kotlin; no private JVM method stands in for either"
+        );
+    }
+
+    #[test]
+    fn abi_tail_validation_enforces_exact_shape_for_direct_suspend_composable_and_default() {
+        use super::{
+            default_bridge_mask_count, is_valid_abi_tail, AbiTailContext, DescriptorShape,
+        };
+
+        let continuation = Ty::obj("kotlin/coroutines/Continuation");
+        let composer = Ty::obj("androidx/compose/runtime/Composer");
+        let marker = Ty::obj("java/lang/Object");
+        let plain = |source_arity| AbiTailContext {
+            suspend: false,
+            composable: false,
+            has_defaults: false,
+            source_arity,
+        };
+        let suspend = |source_arity| AbiTailContext {
+            suspend: true,
+            composable: false,
+            has_defaults: false,
+            source_arity,
+        };
+        let composable = |source_arity, has_defaults| AbiTailContext {
+            suspend: false,
+            composable: true,
+            has_defaults,
+            source_arity,
+        };
+
+        assert!(is_valid_abi_tail(plain(1), &[], DescriptorShape::Direct));
+        assert!(
+            !is_valid_abi_tail(plain(1), &[Ty::Int], DescriptorShape::Direct),
+            "ordinary trailing JVM parameters must not match a shorter direct overload"
+        );
+        assert!(
+            !is_valid_abi_tail(plain(1), &[composer, Ty::Int], DescriptorShape::Direct),
+            "a non-composable declaration must not align to a Composer tail"
+        );
+
+        assert!(is_valid_abi_tail(
+            composable(1, false),
+            &[composer, Ty::Int],
+            DescriptorShape::Direct
+        ));
+        assert!(is_valid_abi_tail(
+            composable(10, false),
+            &[composer, Ty::Int],
+            DescriptorShape::Direct
+        ));
+        assert!(is_valid_abi_tail(
+            composable(11, false),
+            &[composer, Ty::Int, Ty::Int],
+            DescriptorShape::Direct
+        ));
+        assert!(!is_valid_abi_tail(
+            composable(1, false),
+            &[composer, Ty::Int, Ty::Int],
+            DescriptorShape::Direct
+        ));
+        assert!(is_valid_abi_tail(
+            composable(10, true),
+            &[composer, Ty::Int, Ty::Int],
+            DescriptorShape::Direct
+        ));
+        assert!(is_valid_abi_tail(
+            composable(32, true),
+            &[
+                composer,
+                Ty::Int,
+                Ty::Int,
+                Ty::Int,
+                Ty::Int,
+                Ty::Int,
+                Ty::Int
+            ],
+            DescriptorShape::Direct
+        ));
+        assert!(
+            !is_valid_abi_tail(composable(1, false), &[composer], DescriptorShape::Direct),
+            "composable ABI tail requires exact $changed/$default int words"
+        );
+
+        assert!(is_valid_abi_tail(
+            suspend(1),
+            &[continuation],
+            DescriptorShape::Direct
+        ));
+        assert!(!is_valid_abi_tail(suspend(1), &[], DescriptorShape::Direct));
+        assert!(!is_valid_abi_tail(
+            suspend(1),
+            &[Ty::Int],
+            DescriptorShape::Direct
+        ));
+
+        assert_eq!(
+            default_bridge_mask_count(false, 4, &[Ty::Int, marker]),
+            Some(1)
+        );
+        assert_eq!(
+            default_bridge_mask_count(true, 4, &[continuation, Ty::Int, marker]),
+            Some(1)
+        );
+        assert_eq!(
+            default_bridge_mask_count(false, 33, &[Ty::Int, Ty::Int, marker]),
+            Some(2)
+        );
+        assert!(is_valid_abi_tail(
+            plain(4),
+            &[Ty::Int, marker],
+            DescriptorShape::DefaultBridge
+        ));
+        assert!(is_valid_abi_tail(
+            plain(32),
+            &[Ty::Int, marker],
+            DescriptorShape::DefaultBridge
+        ));
+        assert!(is_valid_abi_tail(
+            plain(33),
+            &[Ty::Int, Ty::Int, marker],
+            DescriptorShape::DefaultBridge
+        ));
+        assert!(!is_valid_abi_tail(
+            plain(33),
+            &[Ty::Int, marker],
+            DescriptorShape::DefaultBridge
+        ));
+        assert!(!is_valid_abi_tail(
+            plain(4),
+            &[Ty::Int, Ty::Int],
+            DescriptorShape::DefaultBridge
+        ));
+
+        assert!(is_valid_abi_tail(
+            suspend(4),
+            &[continuation, Ty::Int, marker],
+            DescriptorShape::DefaultBridge
+        ));
+        assert!(!is_valid_abi_tail(
+            suspend(4),
+            &[Ty::Int, marker],
+            DescriptorShape::DefaultBridge
         ));
     }
 }

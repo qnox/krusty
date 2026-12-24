@@ -2,7 +2,7 @@
 //! annotations each occurrence carries, walked beside the resolved `Ty` (see
 //! [`crate::spelling::Spelled`]).
 
-use super::{type_argument_of_ref, ClassNames, HashMap, TParams, Ty, TypeName, TypeRef};
+use super::{ty_of_ref_with, ClassNames, HashMap, TParams, Ty, TypeName, TypeRef};
 use crate::diag::DiagSink;
 use crate::spelling::Spelled;
 use crate::types::TyKind;
@@ -25,6 +25,43 @@ pub(in crate::resolve) fn written_type_ref(
         *parameter = written_type_ref(parameter, aliases);
     }
     written
+}
+
+/// One structural compact type occurrence being resolved. Only the root owns a graph origin for
+/// inferred-result abbreviation; every descendant carries an explicit declaration-header site.
+#[derive(Clone, Copy)]
+pub(in crate::resolve) struct SelectedTypeSite {
+    pub(in crate::resolve) syntax: Option<crate::fir::HeaderTypeId>,
+    /// Syntax in the compact signature graph's own arena. Selected facts stay in this identity
+    /// domain until the expression is projected to each exact declaration-header occurrence.
+    pub(in crate::resolve) graph_syntax: Option<crate::fir::HeaderTypeId>,
+    /// Graph-local structural applications need the selected classifier boundary while the graph
+    /// is alive. This id is never reinterpreted as a declaration-header syntax id.
+    pub(in crate::resolve) application: Option<crate::fir::SigExprId>,
+    /// A declaration-owned statement-local alias RHS node. Unlike `syntax`, this identity lives
+    /// only with the compact graph and is consumed while the graph is still alive.
+    pub(in crate::resolve) local_template: Option<crate::fir::LocalTypeTemplateNodeId>,
+    pub(in crate::resolve) abbreviation_origin: Option<crate::fir::OriginId>,
+    /// Whether recursive resolution owns the written descendants. A structural graph application
+    /// resolves its child expressions separately, so its target-template placeholders must not
+    /// overwrite those already-published child facts.
+    pub(in crate::resolve) project_children: bool,
+}
+
+impl SelectedTypeSite {
+    pub(in crate::resolve) fn graph(
+        syntax: crate::fir::HeaderTypeId,
+        origin: crate::fir::OriginId,
+    ) -> Self {
+        Self {
+            syntax: None,
+            graph_syntax: Some(syntax),
+            application: None,
+            local_template: None,
+            abbreviation_origin: Some(origin),
+            project_children: true,
+        }
+    }
 }
 
 /// Stable identity facts selected for one source type occurrence before its spelling sidecar is
@@ -72,7 +109,7 @@ pub(crate) fn spelling_of_ref(
         expansions,
         &mut alias_expansion,
         spellings,
-        &mut |argument| type_argument_of_ref(argument, classes, tparams, &mut sink),
+        &mut |argument| ty_of_ref_with(argument, classes, tparams, &mut sink),
         &mut resolved_spelling,
     )
 }
@@ -86,6 +123,7 @@ pub(in crate::resolve) fn spelling_of_ref_with(
     expansions: &HashMap<TypeName, (Spelled, Vec<String>, Ty)>,
     alias_expansion: &mut dyn FnMut(TypeName) -> Option<crate::libraries::AliasExpansion>,
     spellings: crate::spelling::SourceSpellings<'_>,
+    // The type an argument names, without its use-site projection (applied once below).
     resolve_argument: &mut dyn FnMut(&TypeRef) -> Ty,
     resolved_spelling_of: &mut dyn FnMut(&TypeRef) -> ResolvedTypeSpelling,
 ) -> Spelled {
@@ -225,7 +263,16 @@ pub(in crate::resolve) fn spelling_of_ref_with(
         .targs
         .iter()
         .zip(argument_spellings)
-        .map(|(argument, spelling)| (resolve_argument(argument), spelling))
+        .map(|(argument, spelling)| {
+            // `resolve_argument` answers the argument's type; the written use-site projection
+            // is applied here, once, for every caller.
+            let projected = super::source_type_resolution::projected_typeref_argument(
+                argument,
+                resolve_argument(argument),
+                Ty::nullable(Ty::obj("kotlin/Any")),
+            );
+            (projected, spelling)
+        })
         .collect();
     let dependency_alias = alias_expansion(alias);
     let template = expansions

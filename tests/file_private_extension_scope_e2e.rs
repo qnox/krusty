@@ -158,26 +158,33 @@ fn a_companion_extension_callable_reference_selects_its_own_files_declaration() 
              }\n",
         ),
     ];
+    let reference_args = common::language_directives::kotlinc_args(sources[0].1);
+    let prerelease_feature = reference_args
+        .iter()
+        .filter_map(|flag| flag.strip_prefix("-XXLanguage:+"))
+        .find(|name| name.ends_with("Extensions"))
+        .expect("the companion extension feature is explicitly enabled");
+    let reference_flags = reference_args.join("\n");
     let result = common::compiler_diagnostics_with_reference_args(
         &sources,
         &[common::stdlib_jar()],
-        &["-XXLanguage:+CompanionBlocksAndExtensions".to_string()],
+        &reference_args,
+    );
+    let expected_stderr = format!(
+        "warning: ATTENTION!\n\
+         This build uses unsafe internal compiler arguments:\n\
+         \n\
+         {reference_flags}\n\
+         \n\
+         This mode is not recommended for production use,\n\
+         as no stability/compatibility guarantees are given on\n\
+         compiler or generated code. Use it at your own risk!\n\
+         \n\
+         warning: following manually enabled features will force generation of pre-release binaries: {prerelease_feature}\n"
     );
     assert_eq!(
         (result.reference_code, result.reference_stderr.as_str()),
-        (
-            0,
-            "warning: ATTENTION!\n\
-             This build uses unsafe internal compiler arguments:\n\
-             \n\
-             -XXLanguage:+CompanionBlocksAndExtensions\n\
-             \n\
-             This mode is not recommended for production use,\n\
-             as no stability/compatibility guarantees are given on\n\
-             compiler or generated code. Use it at your own risk!\n\
-             \n\
-             warning: following manually enabled features will force generation of pre-release binaries: CompanionBlocksAndExtensions\n",
-        ),
+        (0, expected_stderr.as_str()),
         "the reference compiler scopes companion extensions before callable-reference selection"
     );
     assert_eq!(

@@ -4,6 +4,15 @@
 //! check, and several nearest candidates are listed.
 
 use super::common;
+use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+fn written_value_column(legacy: usize, stable: usize) -> usize {
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        stable
+    } else {
+        legacy
+    }
+}
 
 fn assert_kotlinc_errors(src: &str, expected: &[&str]) {
     let sources = [("Main.kt", src)];
@@ -21,7 +30,7 @@ fn a_hidden_member_leaves_the_visible_extension_to_mismatch_the_initializer() {
         "open class B { protected fun f(i: Int): String = \"f\" }\n\
 fun B.f(i: Int, j: Int): String = \"e\"\n\
 val ref: (B, Int) -> String = B::f\n",
-        &["Main.kt:3:29: initializer type mismatch: expected '(B, Int) -> String', actual 'KFunction3<B, Int, Int, String>'."],
+        &[&format!("Main.kt:3:{column}: initializer type mismatch: expected '(B, Int) -> String', actual 'KFunction3<B, Int, Int, String>'.", column = written_value_column(29, 34))],
     );
 }
 
@@ -77,7 +86,7 @@ fn the_member_level_decides_a_misfit_initializer() {
         "class B { fun g(s: String): String = s }\n\
 fun B.g(i: Int, j: Int): String = \"e\"\n\
 fun use() { val ref: (B, Int) -> String = B::g }\n",
-        &["Main.kt:3:41: initializer type mismatch: expected '(B, Int) -> String', actual 'KFunction2<B, String, String>'."],
+        &[&format!("Main.kt:3:{column}: initializer type mismatch: expected '(B, Int) -> String', actual 'KFunction2<B, String, String>'.", column = written_value_column(41, 46))],
     );
 }
 
@@ -90,7 +99,7 @@ fun h(): (B, Int) -> String = B::g\n\
 fun f() { var ref: (B, Int) -> String = { _, _ -> \"\" }; ref = B::g }\n",
         &[
             "Main.kt:3:31: return type mismatch: expected '(B, Int) -> String', actual 'KFunction3<B, Int, Int, String>'.",
-            "Main.kt:4:61: assignment type mismatch: actual type is 'KFunction3<B, Int, Int, String>', but '(B, Int) -> String' was expected.",
+            &format!("Main.kt:4:{column}: assignment type mismatch: actual type is 'KFunction3<B, Int, Int, String>', but '(B, Int) -> String' was expected.", column = written_value_column(61, 66)),
         ],
     );
 }
@@ -139,7 +148,7 @@ fn a_misfit_default_value_mismatches_its_parameter_like_an_initializer() {
         "class B\n\
 fun B.g(i: Int, j: Int): String = \"e\"\n\
 fun h(f: (B, Int) -> String = B::g) = f\n",
-        &["Main.kt:3:29: initializer type mismatch: expected '(B, Int) -> String', actual 'KFunction3<B, Int, Int, String>'."],
+        &[&format!("Main.kt:3:{column}: initializer type mismatch: expected '(B, Int) -> String', actual 'KFunction3<B, Int, Int, String>'.", column = written_value_column(29, 34))],
     );
 }
 

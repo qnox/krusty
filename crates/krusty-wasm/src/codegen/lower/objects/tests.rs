@@ -100,6 +100,7 @@ fn reified_template_file(copy: bool) -> IrFile {
                     krusty::fir::CallableId::from_raw(0),
                 ),
                 inline_callee_source_name: "checks".to_owned(),
+                inline_callee_default_entry: false,
                 parent: None,
                 consumed_inline_capture: false,
             },
@@ -138,8 +139,11 @@ enum Creation {
     Declared,
     /// By a node an expansion copied into its caller.
     CopiedNode,
-    /// By a second node beside the declaration's own.
+    /// By a second node beside the declaration's own, written for the same declaration (the
+    /// default entry's branch stores the lambda as well).
     SecondNode,
+    /// By a second node another function encloses.
+    ForeignNode,
 }
 
 /// `inline fun <reified T> checks()`, which declares `fun(it: Any?) = it is T`: the anonymous
@@ -169,7 +173,12 @@ fn captured_signature_file(creation: Creation) -> IrFile {
     match creation {
         Creation::Declared => {}
         Creation::CopiedNode => ir.mark_inline_copy(node),
-        Creation::SecondNode => {
+        Creation::SecondNode | Creation::ForeignNode => {
+            let enclosing = if matches!(creation, Creation::SecondNode) {
+                declaration
+            } else {
+                template
+            };
             let second = ir.add_expr(IrExpr::Lambda {
                 impl_fn: template,
                 arity: 1,
@@ -178,14 +187,15 @@ fn captured_signature_file(creation: Creation) -> IrFile {
                 inline_body: None,
             });
             ir.callable_reference_enclosures
-                .insert(second, IrEnclosure::Function(declaration));
+                .insert(second, IrEnclosure::Function(enclosing));
         }
     }
     ir
 }
 
 /// A captured reified parameter in the implementation's own signature does not make it the
-/// declaration: only its one uncopied node leads the walk to the declaration that owns `T`.
+/// declaration: only nodes that all name the declaring function lead the walk to the declaration
+/// that owns `T`; a copied node, or one another function encloses, does not.
 #[test]
 fn a_captured_reified_signature_traps_only_through_its_declaring_node() {
     assert_eq!(lower(captured_signature_file(Creation::Declared)), Ok(()));
@@ -197,8 +207,9 @@ fn a_captured_reified_signature_traps_only_through_its_declaring_node() {
         lower(captured_signature_file(Creation::CopiedNode)),
         refused
     );
+    assert_eq!(lower(captured_signature_file(Creation::SecondNode)), Ok(()));
     assert_eq!(
-        lower(captured_signature_file(Creation::SecondNode)),
+        lower(captured_signature_file(Creation::ForeignNode)),
         refused
     );
 }

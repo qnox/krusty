@@ -509,6 +509,44 @@ fn a_body_constructs_a_non_public_class_of_its_own_library() {
 }
 
 #[test]
+fn a_file_private_class_binds_to_the_name_its_provider_publishes() {
+    let Some((_directory, libraries)) = produce_library(
+        "providername",
+        "package fixture\nprivate class Hidden(val value: Int)\nfun make(value: Int): Int = Hidden(value).value\n",
+    ) else {
+        return;
+    };
+    let bodies = libraries.declaration_bodies();
+    let module = bodies
+        .module_names()
+        .find(|module| *module == "providername")
+        .expect("the produced library is a body module");
+    let (_, class) = bodies
+        .module_local_class_where(module, |signature| {
+            matches!(signature, KlibIrSignature::FileLocal { .. })
+        })
+        .expect("the one class private to its file");
+    let signature = class.base.symbol.signature.clone();
+    // The same-library binding names the class by its file and slot, which no provider
+    // publishes; a constructor header authenticated against its provider needs the qualified
+    // name the provider does.
+    assert_eq!(
+        super::super::same_library_class::classifier(bodies, module, &signature),
+        Ok(Some(
+            super::super::same_library_class::classifier_name(module, &signature).unwrap()
+        ))
+    );
+    assert_eq!(
+        super::super::private_signature_classes::provider_name(bodies, module, &signature),
+        Some(crate::types::type_name("fixture/Hidden"))
+    );
+    assert_eq!(
+        super::super::private_signature_classes::provider_name(bodies, "other", &signature),
+        None
+    );
+}
+
+#[test]
 fn a_non_public_class_of_another_library_stays_refused() {
     let (facts, caller) = selected_demo_module("demo", &[MAKE], &["make"], |_, body| {
         let constructed = hidden_construction(body);
@@ -786,7 +824,7 @@ fn official_klib_initializes_a_private_class_and_calls_its_members() {
         .iter()
         .filter_map(|expression| match expression {
             IrExpr::Call { callee, .. } => match callee.as_ref() {
-                crate::ir::Callee::Local(function) => {
+                crate::ir::Callee::Local { function, .. } => {
                     Some(ir.functions[*function as usize].name.clone())
                 }
                 _ => None,
@@ -1113,9 +1151,10 @@ fn an_erased_factory_freezes_only_the_private_classes_its_body_constructs() {
         .unwrap();
     let callable = selected.klib_body_callable().unwrap();
     assert_eq!(callable.ret(), Ty::obj("kotlin/Any"));
-    let roots =
+    let emitted =
         crate::klib_lowering::emitted_body(libraries.declaration_bodies(), callable.identity())
-            .hierarchy_roots;
+            .unwrap();
+    let roots = &emitted.hierarchy_roots;
     assert!(roots.contains(&crate::types::type_name("fixture/Leaf")));
     assert!(!roots.contains(&crate::types::type_name("fixture/Unused")));
     // The declaring header is a hierarchy root, not a new public callable or source candidate.
@@ -1238,7 +1277,7 @@ type ProducedExternals = crate::fx_hash::HashMap<
     super::super::EmittedDependencyCallable,
 >;
 
-fn produce_library(
+pub(super) fn produce_library(
     name: &str,
     source_text: &str,
 ) -> Option<(std::path::PathBuf, crate::klib_libraries::KlibLibraries)> {
@@ -1269,6 +1308,58 @@ fn produce_library(
     ])
     .expect("read the serialized library");
     Some((directory, libraries))
+}
+
+#[test]
+fn official_klib_private_members_keep_native_runtime_bindings() {
+    let source = r#"
+@file:Suppress("INVISIBLE_REFERENCE", "INVISIBLE_MEMBER")
+@file:OptIn(kotlin.native.internal.InternalForKotlinNative::class)
+package fixture
+
+import kotlin.native.internal.ExportForCppRuntime
+import kotlin.native.internal.GCUnsafeCall
+
+private class Collector {
+    @GCUnsafeCall("Kotlin_native_internal_GC_collect")
+    external fun collect()
+
+    @ExportForCppRuntime("fixture_collector_read")
+    fun read(value: Int): Int = value
+}
+
+fun collectAndRead(value: Int): Int {
+    val collector = Collector()
+    collector.collect()
+    return collector.read(value)
+}
+"#;
+    let Some((unit, lowered)) =
+        lower_fixture_function("private-native-runtime-bindings", source, "collectAndRead")
+    else {
+        return;
+    };
+    assert_eq!(lowered, Ok(()));
+    let ir = unit.ir();
+    let collect = ir
+        .runtime_bindings
+        .iter()
+        .find(|(&method, _)| ir.functions[method as usize].name == "collect");
+    let (&collect, entry) = collect.expect("the private receiver's runtime entry");
+    assert!(
+        matches!(entry, crate::ir::RuntimeBinding::Entry(symbol) if symbol == "Kotlin_native_internal_GC_collect")
+    );
+    assert!(ir.functions[collect as usize].body.is_none());
+
+    let read = ir
+        .runtime_bindings
+        .iter()
+        .find(|(&method, _)| ir.functions[method as usize].name == "read");
+    let (&read, export) = read.expect("the private receiver's exported callback");
+    assert!(
+        matches!(export, crate::ir::RuntimeBinding::Export(symbol) if symbol == "fixture_collector_read")
+    );
+    assert!(ir.functions[read as usize].body.is_some());
 }
 
 fn lower_fixture(
@@ -1371,7 +1462,9 @@ fn a_constructed_class_of_its_own_tree_contributes_its_member_callees() {
     let make = demo.callable("make").identity().clone();
     let helper = demo.callable("helper").identity().clone();
     assert_eq!(
-        crate::klib_lowering::emitted_body(&demo.bodies, &make).callables,
+        crate::klib_lowering::emitted_body(&demo.bodies, &make)
+            .unwrap()
+            .callables,
         vec![helper]
     );
 }
@@ -1403,7 +1496,9 @@ fn a_colliding_file_local_symbol_of_another_component_contributes_nothing() {
     let ordinary = demo_with(&shapes, vec![helper_calling_class(helper)], build);
     let make = ordinary.callable("make").identity().clone();
     assert_eq!(
-        crate::klib_lowering::emitted_body(&ordinary.bodies, &make).callables,
+        crate::klib_lowering::emitted_body(&ordinary.bodies, &make)
+            .unwrap()
+            .callables,
         vec![ordinary.callable("helper").identity().clone()]
     );
     // The other component serializes the same constructing body but no class at those
@@ -1412,7 +1507,9 @@ fn a_colliding_file_local_symbol_of_another_component_contributes_nothing() {
     let prepared = KlibDeclarationBodies::from_libraries(vec![("demo".to_owned(), prepared)])
         .expect("one library");
     assert_eq!(
-        crate::klib_lowering::emitted_body(&prepared, &make).callables,
+        crate::klib_lowering::emitted_body(&prepared, &make)
+            .unwrap()
+            .callables,
         Vec::new()
     );
 }
@@ -1614,7 +1711,7 @@ fn reached_constructor_class_facts_keep_field_and_init_edges_separate_from_body_
         module: "demo".into(),
         declaration: crate::libraries::KlibDeclarationSignature::Public(constructor_key),
     };
-    let before = crate::klib_lowering::emitted_body(&demo.bodies, &constructor).callables;
+    let before = crate::klib_lowering::emitted_body(&demo.bodies, &constructor).unwrap();
     let facts = demo
         .bodies
         .constructor_initializer_callables(&constructor, crate::klib_lowering::EMITTED_CALL_FORMS);
@@ -1623,8 +1720,10 @@ fn reached_constructor_class_facts_keep_field_and_init_edges_separate_from_body_
         [field_key.clone(), init_key].into_iter().collect()
     );
     assert_eq!(
-        crate::klib_lowering::emitted_body(&demo.bodies, &constructor).callables,
-        before
+        crate::klib_lowering::derive_emitted_body(&demo.bodies, &constructor)
+            .unwrap()
+            .callables,
+        before.callables
     );
     assert!(demo
         .bodies
@@ -1905,6 +2004,34 @@ fn lower_fixture_function(
     Some((unit, lowered))
 }
 
+#[test]
+fn official_klib_object_captures_the_prepared_inline_argument_alias() {
+    let source = r#"
+        package fixture
+        interface Text {
+            val result: String
+        }
+        private inline fun make(prefix: String, crossinline suffix: () -> String): Text =
+            object : Text {
+                override val result: String get() = if (prefix === suffix()) prefix else suffix()
+            }
+        fun text(prefix: String, suffix: String): Text = make(prefix) { suffix }
+    "#;
+    let (unit, lowered) = lower_fixture_function("object-inline-argument-alias", source, "text")
+        .expect("the Kotlin/Native fixture library");
+    assert_eq!(lowered, Ok(()));
+    let ir = unit.ir();
+    validated(ir);
+    let captures = ir
+        .classes
+        .iter()
+        .filter(|class| class.is_anonymous_object)
+        .flat_map(|class| &class.fields)
+        .map(|field| (field.name.as_str(), field.ty))
+        .collect::<Vec<_>>();
+    assert_eq!(captures, [("prefix", Ty::String), ("suffix", Ty::String)]);
+}
+
 /// A body may test and call a non-public interface of its own library. The interface is
 /// installed in the unit with its abstract members and no constructor, and its generic form keeps
 /// the supertype a narrowing to it relies on.
@@ -1967,6 +2094,76 @@ fn official_klib_private_interface_is_installed_for_a_type_test_and_a_member_cal
     );
 }
 
+const PRIVATE_INTERFACE_CHAIN: &str = r#"package fixture
+
+private interface WithMembers {
+    fun accept(value: String): String
+}
+
+private interface Empty : WithMembers
+
+private interface Derived : Empty
+
+interface PublicWithMembers {
+    fun accept(value: String): String
+}
+
+private interface EmptyPublic : PublicWithMembers
+
+private interface DerivedPublic : EmptyPublic
+
+interface PublicMarker
+
+private interface EmptyMarker : PublicMarker
+
+private interface DerivedMarker : EmptyMarker
+
+fun probe(target: Any?): Boolean = target is Derived
+
+fun probePublic(target: Any?): Boolean = target is DerivedPublic
+
+fun probeMarker(target: Any?): Boolean = target is DerivedMarker
+"#;
+
+/// A non-public interface that declares nothing itself but inherits members from another (private
+/// or published) has members: one extending it would share their numbers, so the chain is declined
+/// as the direct extension is. A chain over memberless interfaces takes no number and installs.
+#[test]
+fn official_klib_private_interface_extending_one_that_inherits_members_is_declined() {
+    let Some((_, lowered)) =
+        lower_fixture_function("private-interface-chain", PRIVATE_INTERFACE_CHAIN, "probe")
+    else {
+        return;
+    };
+    assert_eq!(
+        lowered,
+        Err(super::super::KlibBodyDeclineReason::UnsupportedOperation(
+            "a non-public interface extending a non-public interface that declares members"
+        ))
+    );
+    let Some((_, lowered_public)) = lower_fixture_function(
+        "private-interface-chain-public",
+        PRIVATE_INTERFACE_CHAIN,
+        "probePublic",
+    ) else {
+        return;
+    };
+    assert_eq!(
+        lowered_public,
+        Err(super::super::KlibBodyDeclineReason::UnsupportedOperation(
+            "a non-public interface extending a non-public interface that declares members"
+        ))
+    );
+    let Some((_, lowered_marker)) = lower_fixture_function(
+        "private-interface-chain-marker",
+        PRIVATE_INTERFACE_CHAIN,
+        "probeMarker",
+    ) else {
+        return;
+    };
+    assert_eq!(lowered_marker, Ok(()));
+}
+
 mod hierarchy_publication;
 
 const PRIVATE_COMPANION: &str = "\
@@ -2002,4 +2199,248 @@ fn a_body_reads_the_value_of_an_object_private_to_its_enclosing_class() {
         .count();
     assert_eq!(values, 1, "one read of the companion's value");
     let _ = std::fs::remove_dir_all(&directory);
+}
+
+#[test]
+fn official_klib_materialized_suspend_members_keep_their_continuation_signature() {
+    let source = r#"
+        package fixture
+        private interface Reader {
+            suspend fun read(value: String): String
+        }
+        private class Local : Reader {
+            override suspend fun read(value: String): String = value
+        }
+        private interface Bound
+        private class Value : Bound
+        private class GenericReader<T : Bound> {
+            suspend fun <U : Bound> readGeneric(value: U): U = value
+        }
+        suspend fun runReader(value: String): String {
+            val reader: Reader = Local()
+            GenericReader<Value>().readGeneric(Value())
+            return reader.read(value)
+        }
+    "#;
+    let Some((unit, lowered)) =
+        lower_fixture_function("private-suspend-members", source, "runReader")
+    else {
+        return;
+    };
+    assert_eq!(lowered, Ok(()));
+    let ir = unit.ir();
+    validated(ir);
+    let members = ir
+        .classes
+        .iter()
+        .flat_map(|class| class.methods.iter().copied())
+        .filter(|&method| ir.functions[method as usize].name == "read")
+        .collect::<Vec<_>>();
+    assert_eq!(members.len(), 2);
+    for method in members {
+        assert!(
+            ir.suspend_funs.contains(&method),
+            "the installed member must pass its continuation"
+        );
+    }
+    let (method, generic) = ir
+        .functions
+        .iter()
+        .enumerate()
+        .find(|(_, function)| function.name == "readGeneric")
+        .expect("a materialized generic class member");
+    let method = method as crate::ir::FunId;
+    assert!(ir.suspend_funs.contains(&method));
+    let owner = generic.dispatch_receiver.unwrap();
+    let [owner_formal] = ir
+        .class_signature_name(owner)
+        .unwrap()
+        .type_params
+        .as_slice()
+    else {
+        panic!("one class formal");
+    };
+    let [member_formal] = ir.signatures[&method].type_params.as_slice() else {
+        panic!("one member formal");
+    };
+    let [(bound, true)] = owner_formal.bounds.as_slice() else {
+        panic!("the owner's private interface bound");
+    };
+    assert_eq!(member_formal.bounds, [(*bound, true)]);
+}
+
+#[test]
+fn official_klib_calls_of_materialized_suspend_members_record_their_source_result() {
+    let source = r#"
+        package fixture
+        private interface Reader {
+            suspend fun read(value: String): String
+        }
+        private class Local : Reader {
+            override suspend fun read(value: String): String = value
+        }
+        private class GenericReader {
+            suspend fun <U> take(value: U): U = value
+        }
+        suspend fun runReader(value: String): Int {
+            val reader: Reader = Local()
+            reader.read(value)
+            return GenericReader().take(40)
+        }
+    "#;
+    let Some((unit, lowered)) =
+        lower_fixture_function("private-suspend-member-calls", source, "runReader")
+    else {
+        return;
+    };
+    assert_eq!(lowered, Ok(()));
+    let ir = unit.ir();
+    validated(ir);
+    let result_of = |name: &str| {
+        let recorded = ir
+            .suspend_calls
+            .iter()
+            .filter_map(|(&call, &result)| {
+                let function = match ir.expr(call) {
+                    crate::ir::IrExpr::Call { callee, .. } => match &**callee {
+                        crate::ir::Callee::Local { function, .. } => *function,
+                        _ => return None,
+                    },
+                    crate::ir::IrExpr::MethodCall { class, index, .. } => {
+                        ir.classes[*class as usize].methods[*index as usize]
+                    }
+                    _ => return None,
+                };
+                (ir.functions[function as usize].name == name).then_some(result)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(recorded.len(), 1, "one recorded call of {name}");
+        recorded[0]
+    };
+    // A dispatched member keeps its declared result, and a generic one the call's substituted
+    // result rather than the declaration's type parameter.
+    assert_eq!(result_of("read"), Ty::String);
+    assert_eq!(result_of("take"), Ty::Int);
+}
+
+#[test]
+fn official_klib_local_class_calls_inherited_member_and_setter_fake_overrides() {
+    use crate::symbol_source::{SymbolNamespace, SymbolSource};
+    use crate::types::type_name;
+
+    let source = r#"
+        package fixture
+        open class Base {
+            var flag: Boolean = false
+            fun flip(next: Boolean): Base {
+                flag = next
+                return this
+            }
+        }
+        fun makeBase(next: Boolean): String {
+            val res = object : Base() {
+                fun read(): String = if (flag) "OK" else "BAD"
+            }
+            res.flag = !next
+            res.flip(next)
+            return res.read()
+        }
+    "#;
+    let Some((directory, libraries)) =
+        produce_library("local-class-inherited-member-and-setter", source)
+    else {
+        return;
+    };
+    let pkg = SymbolNamespace::Package(type_name("fixture"));
+    let make_base_id = {
+        let symbols = libraries.symbols(pkg, "makeBase");
+        let [make_base_fn] = symbols.callables.functions() else {
+            panic!("one makeBase declaration");
+        };
+        make_base_fn.callable.external_identity.unwrap()
+    };
+    let (base_ctor_id, flip_id, flag_getter_id, flag_setter_id) = {
+        let symbols = libraries.symbols(pkg, "Base");
+        let classifier = symbols.classifier.as_ref().expect("fixture.Base");
+        let [base_ctor] = classifier.constructors.as_slice() else {
+            panic!("one Base constructor");
+        };
+        let [flip_fn] = classifier.declared_callables["flip"].functions() else {
+            panic!("one flip member");
+        };
+        let [flag_prop] = classifier.declared_callables["flag"].properties() else {
+            panic!("one flag property");
+        };
+        (
+            base_ctor.external_identity.unwrap(),
+            flip_fn.callable.external_identity.unwrap(),
+            flag_prop.getter.external_identity.unwrap(),
+            flag_prop
+                .setter
+                .as_ref()
+                .unwrap()
+                .external_identity
+                .unwrap(),
+        )
+    };
+    let realizations: Vec<_> = [
+        make_base_id,
+        base_ctor_id,
+        flip_id,
+        flag_getter_id,
+        flag_setter_id,
+    ]
+    .into_iter()
+    .map(|id| libraries.external_callable(id).unwrap())
+    .collect();
+    let callables: Vec<_> = realizations
+        .iter()
+        .map(|realization| realization.klib_body_callable().unwrap())
+        .collect();
+    let checked = crate::resolve::for_checked_klib_bodies(
+        &libraries,
+        libraries.declaration_bodies(),
+        callables.iter().copied(),
+        &[],
+    )
+    .unwrap_or_else(|identity| panic!("no checked facts for {identity:?}"));
+    let callees = super::super::KlibCalleeFacts::new(callables.iter().copied())
+        .with_checked_dependency_facts(&checked);
+    let externals: ProducedExternals = [(
+        callables[1].identity().clone(),
+        crate::klib_lowering::EmittedDependencyCallable::constructor(base_ctor_id),
+    )]
+    .into_iter()
+    .collect();
+    let make_base = callables[0];
+    let emitted = crate::klib_lowering::derive_emitted_body(
+        libraries.declaration_bodies(),
+        make_base.identity(),
+    )
+    .unwrap();
+    assert!(
+        emitted.callables.contains(callables[2].identity()),
+        "emitted edges must include inherited member flip: {:?}",
+        emitted.callables
+    );
+    assert!(
+        emitted.callables.contains(callables[4].identity()),
+        "emitted edges must include inherited setter <set-flag>: {:?}",
+        emitted.callables
+    );
+    let mut unit = DependencyBodyUnit::default();
+    let lowered = unit
+        .lower_function_with_declarations(
+            make_base,
+            libraries.declaration_bodies(),
+            &callees,
+            libraries.intrinsic_facts(),
+            &externals,
+            &libraries,
+        )
+        .map(|_| ())
+        .map_err(|decline| decline.reason().clone());
+    let _ = std::fs::remove_dir_all(directory);
+    assert_eq!(lowered, Ok(()));
+    validated(unit.ir());
 }

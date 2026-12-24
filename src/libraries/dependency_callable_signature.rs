@@ -1,0 +1,138 @@
+//! The declared semantic signature of a dependency function a target may realize itself.
+
+use super::{
+    ExternalCallableKind, KlibDeclarationSignature, NativeMemoryAccess, NativeMemoryScalar,
+    NativeMemoryType,
+};
+use crate::types::{type_name, SemanticCallableOwner, Ty, TyKind};
+
+/// The declared semantic signature of a dependency function: the namespace that declares it, its
+/// name, its kind, its declared parameters (an extension's receiver first) and its result. It
+/// carries no physical ABI or implementation choice. A target recognizes the exact declarations
+/// of its own runtime by this shape, as it recognizes a getter by `DependencyGetterSignature`;
+/// the provider authenticates the declaration's serialized header before the target realizes it.
+#[derive(Clone, Copy, Debug)]
+pub struct DependencyCallableSignature<'a> {
+    pub owner: SemanticCallableOwner,
+    pub name: &'a str,
+    pub kind: ExternalCallableKind,
+    pub parameters: &'a [Ty],
+    pub result: Ty,
+    /// Serialized declaration selected by the KLIB provider, when the callable has one.
+    pub declaration: Option<&'a super::KlibDeclarationSignature>,
+}
+
+impl DependencyCallableSignature<'_> {
+    /// Kotlin/Native's reified `kotlinx.cinterop.convert` extensions are realized at the call,
+    /// with the integer receiver stated by the declaration and the result bound by the caller.
+    pub fn native_c_integer_conversion(self) -> Option<Ty> {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return None;
+        };
+        let [receiver] = self.parameters else {
+            return None;
+        };
+        (self.owner == SemanticCallableOwner::Package(type_name("kotlinx/cinterop"))
+            && self.name == "convert"
+            && self.kind == ExternalCallableKind::Extension
+            && signature.package().segments() == ["kotlinx", "cinterop"]
+            && signature.declaration().segments() == ["convert"]
+            && !self.result.is_nullable()
+            && matches!(self.result.kind(), TyKind::TyParam(_, _))
+            && matches!(
+                *receiver,
+                Ty::Byte
+                    | Ty::Short
+                    | Ty::Int
+                    | Ty::Long
+                    | Ty::UByte
+                    | Ty::UShort
+                    | Ty::UInt
+                    | Ty::ULong
+            ))
+        .then_some(*receiver)
+    }
+
+    /// `kotlinx.cinterop.nativeMemUtils`' scalar load or store: a member of that exact object
+    /// whose declared shape is `(NativePointed): Scalar` or `(NativePointed, Scalar): Unit`.
+    pub fn native_memory_access(self) -> Option<NativeMemoryAccess> {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return None;
+        };
+        if self.owner
+            != SemanticCallableOwner::Classifier(type_name("kotlinx/cinterop/nativeMemUtils"))
+            || self.kind != ExternalCallableKind::Member
+            || signature.package().segments() != ["kotlinx", "cinterop"]
+            || !matches!(signature.declaration().segments(),
+                [object, name] if object == "nativeMemUtils" && name == self.name)
+        {
+            return None;
+        }
+        let pointed = Ty::obj_name(type_name("kotlinx/cinterop/NativePointed"));
+        let shape = |ty: Ty| match NativeMemoryScalar::of_ty(ty) {
+            _ if ty == pointed => NativeMemoryType::Pointed,
+            _ if ty == Ty::Unit => NativeMemoryType::Unit,
+            Some(scalar) => NativeMemoryType::Scalar(scalar),
+            None => NativeMemoryType::Other,
+        };
+        let parameters: Vec<_> = self.parameters.iter().map(|ty| shape(*ty)).collect();
+        NativeMemoryAccess::of_shape(&parameters, shape(self.result))
+    }
+
+    /// `kotlinx.cinterop.getPointerSize(): Int`, the byte width of the target's pointers.
+    pub fn is_native_pointer_size(self) -> bool {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return false;
+        };
+        self.owner == SemanticCallableOwner::Package(type_name("kotlinx/cinterop"))
+            && self.name == "getPointerSize"
+            && self.kind == ExternalCallableKind::TopLevel
+            && self.parameters.is_empty()
+            && self.result == Ty::Int
+            && signature.package().segments() == ["kotlinx", "cinterop"]
+            && signature.declaration().segments() == ["getPointerSize"]
+    }
+
+    /// The declared shape of `kotlinx.cinterop.staticCFunction(function: FunctionN<…>):
+    /// CPointer<CFunction<FunctionN<…>>>`, which a Kotlin/Native build answers with the address of
+    /// a C-callable entry for `function`. Every arity is its own declaration; each takes exactly
+    /// the one function. The frontend checks the argument by this shape; a target authenticates
+    /// the serialized identity before it realizes the call.
+    pub fn has_static_c_function_shape(self) -> bool {
+        let [function] = self.parameters else {
+            return false;
+        };
+        self.owner == SemanticCallableOwner::Package(type_name("kotlinx/cinterop"))
+            && self.name == "staticCFunction"
+            && self.kind == ExternalCallableKind::TopLevel
+            && !function.is_nullable()
+            && matches!(
+                function.kind(),
+                TyKind::Fun(signature) if !signature.suspend && !signature.has_receiver
+            )
+            && !self.result.is_nullable()
+            && self
+                .result
+                .nominal_classifier()
+                .is_some_and(|class| class.matches("kotlinx/cinterop/CPointer"))
+    }
+
+    /// `kotlinx.cinterop.typeOf<T>(): CVariable.Type`, which a Kotlin/Native build answers with
+    /// the companion object of `T`.
+    pub fn is_cvariable_type_of(self) -> bool {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return false;
+        };
+        self.owner == SemanticCallableOwner::Package(type_name("kotlinx/cinterop"))
+            && self.name == "typeOf"
+            && self.kind == ExternalCallableKind::TopLevel
+            && self.parameters.is_empty()
+            && !self.result.is_nullable()
+            && self
+                .result
+                .nominal_classifier()
+                .is_some_and(|class| class.matches("kotlinx/cinterop/CVariable$Type"))
+            && signature.package().segments() == ["kotlinx", "cinterop"]
+            && signature.declaration().segments() == ["typeOf"]
+    }
+}

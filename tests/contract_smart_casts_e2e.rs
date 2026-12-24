@@ -194,3 +194,26 @@ fn a_conclusion_narrows_the_argument_mapped_to_its_parameter() {
         "OK"
     );
 }
+
+#[test]
+fn nullable_boolean_inequality_does_not_assert_contract_truth() {
+    let source = r#"import kotlin.contracts.ExperimentalContracts
+import kotlin.contracts.contract
+
+@OptIn(ExperimentalContracts::class)
+fun isText(value: Any?): Boolean? {
+    contract { returns(true) implies (value is String) }
+    return value?.let { it is String }
+}
+
+fun read(value: Any?) {
+    if (isText(value) == true) {
+        value.length
+    }
+    if (isText(value) != false) {
+        value.length
+    }
+}
+"#;
+    common::assert_named_error_blocks_match_kotlinc(&[("NullableBooleanComparison.kt", source)]);
+}

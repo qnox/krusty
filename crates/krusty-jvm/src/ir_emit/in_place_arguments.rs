@@ -16,6 +16,11 @@ pub(super) trait EmittedShape {
     fn plain_invoke(&self, call: u32) -> bool;
     /// A source `==`/`!=` keeps both operands on the stack: its realization stores neither.
     fn plain_equality(&self, equality: u32) -> bool;
+    /// A type operation is written as its operand and its check or cast, with no temporary.
+    fn plain_type_operation(&self, operation: u32) -> bool;
+    /// A function value's invocation is written as its operands and one `invoke`: it is not a
+    /// suspension point and no inline body replaces it.
+    fn plain_function_invocation(&self, invocation: u32) -> bool;
 }
 
 impl EmittedShape for Emitter<'_> {
@@ -27,6 +32,28 @@ impl EmittedShape for Emitter<'_> {
 
     fn plain_equality(&self, equality: u32) -> bool {
         !self.equality_stores_operand(equality)
+    }
+
+    /// A non-null cast of anything but a stable local checks it through kotlinc's temporary.
+    fn plain_type_operation(&self, operation: u32) -> bool {
+        match self.ir.expr(operation) {
+            IrExpr::TypeOp {
+                op: IrTypeOp::CastNonNull,
+                arg,
+                ..
+            } => {
+                self.non_null_cast_check(operation, *arg, self.value_ty(*arg))
+                    != super::type_operation_emission::NonNullCastCheck::Temporary
+            }
+            _ => true,
+        }
+    }
+
+    fn plain_function_invocation(&self, invocation: u32) -> bool {
+        !self.machine_suspensions.contains_key(&invocation)
+            && !self.ir.suspend_calls.contains_key(&invocation)
+            && !self.ir.inline_regions.contains(&invocation)
+            && self.transformed_result(invocation).is_none()
     }
 
     fn plain_invoke(&self, call: u32) -> bool {
@@ -45,11 +72,63 @@ impl EmittedShape for Emitter<'_> {
                 let function = self.ir.classes[*class as usize].methods[*index as usize];
                 args.iter().all(Option::is_some) && !self.ir.suspend_funs.contains(&function)
             }
-            IrExpr::Call { callee, .. } => match &**callee {
-                Callee::Local(function) | Callee::ClassStatic { function, .. } => {
+            IrExpr::Call {
+                callee,
+                dispatch_receiver,
+                args,
+                ..
+            } => match &**callee {
+                Callee::Local { function, .. } | Callee::ClassStatic { function, .. } => {
                     !self.ir.suspend_funs.contains(function)
                 }
-                Callee::Static { inline, .. } => *inline == InlineKind::None,
+                Callee::Static {
+                    inline: InlineKind::None,
+                    ..
+                } => true,
+                Callee::Static {
+                    owner,
+                    name,
+                    descriptor,
+                    inline,
+                } => {
+                    // Kotlin evaluates nested in-place arguments before deciding whether the
+                    // enclosing argument contains any local stores. A mandatory classpath splice
+                    // can move with the argument when neither its operand transport nor its body
+                    // writes a local.
+                    if dispatch_receiver.is_some()
+                        || self.default_call_operands.contains(call)
+                        || args.iter().any(|&argument| {
+                            self.ir
+                                .logical_type(argument)
+                                .unwrap_or_else(|| self.value_ty(argument))
+                                .non_null()
+                                .is_fun()
+                        })
+                    {
+                        return false;
+                    }
+                    let owner = owner.render();
+                    if !super::bytecode_inline_call::declaration_is_inline_only(
+                        self.bodies,
+                        &owner,
+                        name,
+                        descriptor,
+                        *inline,
+                    ) {
+                        return false;
+                    }
+                    self.bodies
+                        .body(&owner, name, descriptor)
+                        .and_then(|body| {
+                            krusty::jvm::method_node::MethodNode::read(
+                                0x0008, name, descriptor, &body,
+                            )
+                            .ok()
+                        })
+                        .is_some_and(|body| {
+                            krusty::jvm::inliner::inline_only_body_moves_with_its_arguments(&body)
+                        })
+                }
                 // A sibling file's function is one `invokestatic`, and a member of a sibling-file
                 // or classpath class one `invokevirtual`/`invokeinterface` (or the `invokestatic`
                 // of a `@JvmStatic` or access bridge) over its sequenced operands.
@@ -77,7 +156,7 @@ fn straight_line_intrinsic(operation: &IrIntrinsic) -> bool {
             | IrIntrinsic::StringLength
             | IrIntrinsic::EnumOrdinal
             | IrIntrinsic::EnumName
-            | IrIntrinsic::NullableAnyToString
+            | IrIntrinsic::NullableAnyToString { .. }
             | IrIntrinsic::PrimitiveCompare { .. }
             | IrIntrinsic::UnsignedCompare { .. }
             | IrIntrinsic::UnsignedToString { .. }
@@ -103,6 +182,11 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         | IrExpr::GetStatic(_)
         | IrExpr::ExternalStaticField { .. }
         | IrExpr::ExternalStaticInstance { .. }
+        | IrExpr::StaticInstance { .. }
+        | IrExpr::SingletonValue { .. }
+        | IrExpr::EnumValues { .. }
+        | IrExpr::EnumEntries { .. }
+        | IrExpr::ClassConst { .. }
         | IrExpr::EnclosingInstance { .. }
         | IrExpr::UnitInstance => true,
         // `new; dup; <arguments>; invokespecial`: a direct construction stores nothing either.
@@ -121,6 +205,13 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
             dispatch_receiver
                 .is_none_or(|receiver| evaluates_without_local_writes(ir, receiver, shape))
                 && arguments_movable(ir, args, shape)
+        }
+        // `aload g; invokeinterface invoke; checkcast`: a function value's invocation over its
+        // operands stores nothing, as kotlinc's `check(g() == 21)` keeps the comparison in place.
+        IrExpr::InvokeFunction { func, args, .. }
+            if shape.plain_function_invocation(expression) =>
+        {
+            evaluates_without_local_writes(ir, *func, shape) && arguments_movable(ir, args, shape)
         }
         IrExpr::MethodCall { receiver, args, .. } if shape.plain_invoke(expression) => {
             evaluates_without_local_writes(ir, *receiver, shape)
@@ -158,6 +249,12 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         // A template is `String.valueOf`, a `StringBuilder` chain or one `invokedynamic` over
         // its parts.
         IrExpr::StringConcat(parts, ..) => arguments_movable(ir, parts, shape),
+        IrExpr::KClassLiteral { value, .. } => {
+            value.is_none_or(|value| evaluates_without_local_writes(ir, value, shape))
+        }
+        // `reifiedOperationMarker(4, "T")`, erased class literal, and `Reflection.getOrCreateKotlinClass`
+        // leave everything on the stack and declare no locals.
+        IrExpr::ReifiedClassMarker { .. } => true,
         IrExpr::PrimitiveNeg { operand, .. } => evaluates_without_local_writes(ir, *operand, shape),
         IrExpr::When { branches, .. } => branches.iter().all(|&(condition, result)| {
             condition.is_none_or(|condition| evaluates_without_local_writes(ir, condition, shape))
@@ -167,17 +264,34 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         // kotlinc's `h.items += F()` evaluates the receiver where `plusAssign`'s body loads it. A
         // `lateinit` field read's guard branches only within the argument, which kotlinc moves too.
         IrExpr::GetField { receiver, .. }
+        | IrExpr::RefGet {
+            holder: receiver, ..
+        }
+        | IrExpr::LateinitCheck {
+            operand: receiver, ..
+        }
+        | IrExpr::LateinitInitialized { receiver, .. }
+        | IrExpr::NewArray { size: receiver, .. }
         | IrExpr::NotNullAssert {
             operand: receiver, ..
         } => evaluates_without_local_writes(ir, *receiver, shape),
-        IrExpr::PropertyRead { receiver, .. } => {
-            receiver.is_none_or(|receiver| evaluates_without_local_writes(ir, receiver, shape))
-        }
-        IrExpr::TypeOp {
-            op: IrTypeOp::Cast | IrTypeOp::ImplicitCoercion,
-            arg,
+        IrExpr::PropertyRead { receiver, .. }
+        | IrExpr::EnumEntry {
+            self_receiver: receiver,
             ..
-        } => evaluates_without_local_writes(ir, *arg, shape),
+        } => receiver.is_none_or(|receiver| evaluates_without_local_writes(ir, receiver, shape)),
+        // A type operation is its operand and a `checkcast`, an `instanceof` or a `TypeIntrinsics`
+        // invoke, and an `is T?` branches only within the argument: kotlinc's
+        // `sb.appendLine(x as Any)` and `sb.appendLine(x is CharSequence)` stay in place. A
+        // non-null cast that checks a value other than a stable local stores it first. An `as?`
+        // reaches common IR as its expansion: a `when` over the check, inside a `Block` that
+        // declares a temporary for an operand it cannot read twice.
+        IrExpr::TypeOp { arg, .. } if shape.plain_type_operation(expression) => {
+            evaluates_without_local_writes(ir, *arg, shape)
+        }
+        // `reifiedOperationMarker` + `instanceof`/`checkcast` (and optional in-place negation) store
+        // no locals either; only the operand's own emission decides movability.
+        IrExpr::ReifiedTypeOp { arg, .. } => evaluates_without_local_writes(ir, *arg, shape),
         // An empty vararg is `iconst_0; anewarray` (or `newarray`). Nothing is stored, so an
         // `@InlineOnly` body that loads the parameter twice can duplicate the array on the stack.
         // An element makes the builder store the array, and that call keeps its parameter slots.
@@ -189,7 +303,8 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
 #[cfg(test)]
 mod tests {
     use super::{arguments_movable, EmittedShape};
-    use krusty::ir::{IrBinOp, IrExpr, IrFile};
+    use krusty::ir::{IrBinOp, IrExpr, IrFile, IrTypeOp};
+    use krusty::types::type_name;
 
     /// Every construction, invoke and equality is plain: only the operator's own emission is in
     /// question.
@@ -203,6 +318,12 @@ mod tests {
             true
         }
         fn plain_equality(&self, _: u32) -> bool {
+            true
+        }
+        fn plain_type_operation(&self, _: u32) -> bool {
+            true
+        }
+        fn plain_function_invocation(&self, _: u32) -> bool {
             true
         }
     }
@@ -225,5 +346,92 @@ mod tests {
         }
         let (ir, expression) = operator(IrBinOp::BitAnd);
         assert!(arguments_movable(&ir, &[expression], &Plain));
+    }
+
+    /// Reified type operations and class markers only store locals if their own operand does,
+    /// so `@InlineOnly` arguments like `x is T` stay in place for constant-condition folding.
+    #[test]
+    fn reified_type_operations_and_class_markers_keep_operand_movability() {
+        let mut ir = IrFile::default();
+        let param = ir.add_expr(IrExpr::GetValue(0));
+        let is_t = ir.add_expr(IrExpr::ReifiedTypeOp {
+            op: IrTypeOp::InstanceOf,
+            arg: param,
+            name: "T".to_string(),
+            erased: type_name("kotlin/Any"),
+        });
+        let class_marker = ir.add_expr(IrExpr::ReifiedClassMarker {
+            name: "T".to_string(),
+            erased: type_name("kotlin/Any"),
+            kclass: true,
+        });
+        assert!(arguments_movable(&ir, &[is_t, class_marker], &Plain));
+
+        let (mut unmovable, and_expr) = operator(IrBinOp::And);
+        let is_t_over_and = unmovable.add_expr(IrExpr::ReifiedTypeOp {
+            op: IrTypeOp::InstanceOf,
+            arg: and_expr,
+            name: "T".to_string(),
+            erased: type_name("kotlin/Any"),
+        });
+        assert!(!arguments_movable(&unmovable, &[is_t_over_and], &Plain));
+    }
+
+    #[test]
+    fn shared_cell_lateinit_enum_singleton_class_const_and_new_array_stay_in_place() {
+        let mut ir = IrFile::default();
+        let holder = ir.add_expr(IrExpr::GetValue(0));
+        let ref_get = ir.add_expr(IrExpr::RefGet {
+            holder,
+            elem: krusty::types::Ty::Int,
+        });
+        let lateinit_check = ir.add_expr(IrExpr::LateinitCheck {
+            operand: holder,
+            name: "s".to_string(),
+        });
+        let enum_entry = ir.add_expr(IrExpr::EnumEntry {
+            classifier: type_name("E"),
+            name: "A".into(),
+            self_receiver: None,
+        });
+        let singleton = ir.add_expr(IrExpr::SingletonValue {
+            classifier: type_name("Obj"),
+        });
+        let static_instance = ir.add_expr(IrExpr::StaticInstance {
+            owner: 0,
+            ty: 0,
+            field: "INSTANCE",
+        });
+        let class_const = ir.add_expr(IrExpr::ClassConst {
+            internal: Some(type_name("java/lang/String")),
+        });
+        let new_array = ir.add_expr(IrExpr::NewArray {
+            array_type: krusty::types::Ty::Int,
+            size: holder,
+        });
+        assert!(arguments_movable(
+            &ir,
+            &[
+                ref_get,
+                lateinit_check,
+                enum_entry,
+                singleton,
+                static_instance,
+                class_const,
+                new_array,
+            ],
+            &Plain,
+        ));
+
+        let (mut unmovable, and_expr) = operator(IrBinOp::And);
+        let new_array_over_and = unmovable.add_expr(IrExpr::NewArray {
+            array_type: krusty::types::Ty::Int,
+            size: and_expr,
+        });
+        assert!(!arguments_movable(
+            &unmovable,
+            &[new_array_over_and],
+            &Plain
+        ));
     }
 }

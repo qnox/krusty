@@ -127,7 +127,7 @@ fn inferred_intersection_delegate_carries_its_selected_interface_projection() {
         &conversion.kind,
         FirExprKind::ImplicitConversion {
             conversion: FirConversion {
-                kind: FirConversionKind::SmartCast { to },
+                kind: FirConversionKind::SmartCast { to, .. },
                 ..
             },
             ..
@@ -506,6 +506,7 @@ fn forwarded_nested_anonymous_super_argument_reads_the_live_dispatch_receiver() 
                     parameter_types,
                     result,
                     suspend,
+                    ..
                 } => Some((
                     callee,
                     context_arguments,

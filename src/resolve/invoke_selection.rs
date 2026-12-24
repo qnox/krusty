@@ -25,6 +25,18 @@ pub(super) struct InvokeArguments<'a> {
 }
 
 /// The receiver expression an `invoke` plan records, and the type that plan selected it at.
+/// Whether `receiver` declares a member `invoke`. A property call whose value has none is not
+/// an unresolved `invoke`: the body checker reports that the property cannot be called.
+pub(super) fn receiver_declares_invoke_function(
+    resolver: &crate::symbol_resolver::SymbolResolver<'_>,
+    receiver: Ty,
+) -> bool {
+    !resolver
+        .receiver_callables(receiver, "invoke")
+        .functions()
+        .is_empty()
+}
+
 pub(super) struct InvokeReceiver {
     pub(super) expression: ExprId,
     pub(super) ty: Ty,
@@ -99,7 +111,7 @@ impl Checker<'_> {
                         property,
                         receiver_identity,
                     ) {
-                        self.diags.error(
+                        self.diags.internal_error(
                             self.span(expression),
                             "selected enum-entry property has no declaring receiver",
                         );
@@ -133,7 +145,7 @@ impl Checker<'_> {
         receiver: Ty,
         name: &str,
     ) -> Result<Option<PropertyReadSelection>, PropertyReadAmbiguity> {
-        let Some(selection) = self.select_property_read(scope, receiver, name)? else {
+        let Some(selection) = self.invoke_callee_property_read(scope, receiver, name)? else {
             return Ok(None);
         };
         Ok(self
@@ -244,19 +256,21 @@ impl Checker<'_> {
     /// calls `F.invoke` rather than `Function1.invoke`. The builtin function classifiers
     /// (`KFunction0`, `KSuspendFunction1`) are function types of a reflective kind, so a value of
     /// one is still invoked as its function type.
+    fn is_nominal_callable_object(ty: Ty) -> bool {
+        matches!(
+            ty.non_null().kind(),
+            TyKind::Obj(classifier, _)
+                if crate::libraries::function_classifiers::classifier(classifier).is_none()
+        )
+    }
+
     pub(super) fn invoke_function_view(
         &self,
         scope: &CheckerScope<'_>,
         receiver: ExprId,
         receiver_ty: Ty,
     ) -> Option<Ty> {
-        let callable_object = match receiver_ty.non_null().kind() {
-            TyKind::Obj(classifier, _) => {
-                crate::libraries::function_classifiers::classifier(classifier).is_none()
-            }
-            _ => false,
-        };
-        if callable_object {
+        if Self::is_nominal_callable_object(receiver_ty) {
             // Only a callable reference carries an exact function shape beside its nominal
             // reflection type; any other classifier value is invoked through its member.
             return self
@@ -405,7 +419,13 @@ impl Checker<'_> {
                 .provider_member_lambda_arg_kinds(
                     scope,
                     call,
-                    self.value_member_family(receiver_ty, CALLABLE_INVOKE_OPERATOR),
+                    ProviderMemberFamily {
+                        result_constraint: CallResultConstraint::None,
+                        receiver: receiver_ty,
+                        members: self
+                            .resolver()
+                            .member_overloads(receiver_ty, CALLABLE_INVOKE_OPERATOR),
+                    },
                     CALLABLE_INVOKE_OPERATOR,
                     args,
                     &[],
@@ -472,7 +492,9 @@ impl Checker<'_> {
         {
             return None;
         }
-        let property = self.select_property_read(scope, receiver, name).ok()??;
+        let property = self
+            .invoke_callee_property_read(scope, receiver, name)
+            .ok()??;
         let value = self.declared_function_semantic_type(property.ty());
         if value.non_null().is_fun() {
             return None;
@@ -560,6 +582,10 @@ impl Checker<'_> {
             })
             .collect::<Vec<_>>();
         if !member_extensions.is_empty() {
+            super::member_extension_instantiation::ResultPreference::retain_preferred(
+                &mut member_extensions,
+                |candidate| candidate.1.result_preference,
+            );
             let mut maximal = member_extension_selection::maximal_member_extensions(
                 self,
                 &member_extensions,
@@ -890,11 +916,12 @@ impl Checker<'_> {
                 args,
                 arg_tys,
             },
-            SelectedParameters {
-                applied: &shape.params,
-                declared: &shape.params,
-                call_site: None,
-            },
+            SelectedParameters::new(
+                CalleeDeclaration::Function(&selected.info),
+                &shape.params,
+                &shape.params,
+                None,
+            ),
             &shape.call_sig,
             None,
         ) {
@@ -929,6 +956,7 @@ impl Checker<'_> {
         let target = if extension_receiver.is_none() {
             let member = selected.member_with_return(ret);
             let access_probe = crate::symbol_resolver::ResolvedMember {
+                actualized_expect_member: false,
                 receiver: receiver_ty,
                 declaring_receiver: None,
                 physical_params: selected.callable.physical_params.clone(),
@@ -1010,7 +1038,7 @@ impl Checker<'_> {
             },
             result_constraint,
         ) else {
-            self.diags.error(
+            self.diags.internal_error(
                 self.call_callee_name_span(call),
                 "the selected invoke operator is not applicable to the completed arguments"
                     .to_string(),
@@ -1031,7 +1059,7 @@ impl Checker<'_> {
             .as_deref()
             != Some(argument_parameters)
         {
-            self.diags.error(
+            self.diags.internal_error(
                 self.call_callee_name_span(call),
                 "the selected invoke operator changed its argument mapping".to_string(),
             );
@@ -1071,11 +1099,18 @@ impl Checker<'_> {
                 args,
                 arg_tys,
             },
-            SelectedParameters {
-                applied: &validation_params,
-                declared: &validation_params,
-                call_site: None,
-            },
+            SelectedParameters::new(
+                CalleeDeclaration::Signature(CalleeSignature {
+                    name: "invoke",
+                    params: &validation_params,
+                    call_sig: &candidate.call_sig,
+                    context_count: 0,
+                    ret: candidate.ret,
+                }),
+                &validation_params,
+                &validation_params,
+                None,
+            ),
             &candidate.call_sig,
             None,
         ) {
@@ -1273,6 +1308,18 @@ impl Checker<'_> {
             self.invoke_function_view(scope, receiver, receiver_ty)
                 .unwrap_or(receiver_ty)
         };
+        // A function value whose type keeps a star (a `Function1<*, *>`, or an alias expanded with
+        // one) is invoked through its projection: a star parameter admits no argument and a star
+        // result reads as its bound.
+        let semantic_receiver_ty = if semantic_receiver_ty.non_null().is_fun() {
+            semantic_receiver_ty.rewrap_nullability(
+                super::lambda_call_shapes::projected_function_shape(
+                    semantic_receiver_ty.non_null(),
+                ),
+            )
+        } else {
+            semantic_receiver_ty
+        };
         crate::trace_compiler!(
             "resolve",
             "invoke selection call={call:?} receiver={receiver:?} nominal={receiver_ty:?} semantic={semantic_receiver_ty:?} args={arg_tys:?}",
@@ -1284,13 +1331,27 @@ impl Checker<'_> {
                     self.invoke_receiver_flow_ty(scope, receiver, receiver_ty),
                 ) =>
             {
-                self.diags.error(
-                    span,
+                let receiver = self.diagnostic_type_name(receiver_ty, &[receiver_ty]);
+                let message = if self
+                    .file
+                    .language
+                    .reference
+                    .at_least(crate::kotlin_version::KotlinVersion::V2_5_0)
+                {
                     format!(
-                        "reference has a nullable type '{}'. Use explicit '?.invoke' to make a \
-                         function-like call instead.",
-                        self.diagnostic_type_name(receiver_ty, &[receiver_ty])
-                    ),
+                        "Unsafe implicit 'invoke' call on receiver of nullable type '{receiver}'. \
+                         Consider using a safe call '?.invoke' or non-null asserted call '!!()'."
+                    )
+                } else {
+                    format!(
+                        "Reference has a nullable type '{receiver}'. Use explicit '?.invoke' to make a \
+                         function-like call instead."
+                    )
+                };
+                self.diags.error_named(
+                    span,
+                    crate::diag::names::UNSAFE_IMPLICIT_INVOKE_CALL,
+                    message,
                 );
                 return InvokeResolution::Selected(Ty::Error);
             }
@@ -1384,11 +1445,12 @@ impl Checker<'_> {
                             args,
                             arg_tys,
                         },
-                        SelectedParameters {
-                            applied: &shape.params,
-                            declared: &shape.params,
-                            call_site: None,
-                        },
+                        SelectedParameters::new(
+                            CalleeDeclaration::Function(&selected.info),
+                            &shape.params,
+                            &shape.params,
+                            None,
+                        ),
                         &shape.call_sig,
                         None,
                     ) {
@@ -1427,6 +1489,7 @@ impl Checker<'_> {
                     let physical_params = selected.callable.physical_params.clone();
                     let member = selected.member_with_return(ret);
                     let access_probe = crate::symbol_resolver::ResolvedMember {
+                        actualized_expect_member: false,
                         receiver: receiver_ty,
                         declaring_receiver: None,
                         member: member.clone(),
@@ -1580,11 +1643,12 @@ impl Checker<'_> {
                             args,
                             arg_tys,
                         },
-                        SelectedParameters {
-                            applied: &shape.params,
-                            declared: &shape.params,
-                            call_site: None,
-                        },
+                        SelectedParameters::new(
+                            CalleeDeclaration::Function(&selected.info),
+                            &shape.params,
+                            &shape.params,
+                            None,
+                        ),
                         &shape.call_sig,
                         None,
                     ) {
@@ -1727,8 +1791,22 @@ impl Checker<'_> {
         // A bare local call selects the receiver value and its function signature together. Publish
         // that committed semantic type on the callee expression; checked FIR consumes the same
         // decision instead of recovering from an earlier placeholder or re-reading storage type.
-        if semantic_receiver_ty.is_fun() && matches!(self.file.expr(receiver), Expr::Name(_)) {
-            self.set(receiver, semantic_receiver_ty);
+        // A safe-call receiver (`receiver?.invoke(...)`) stays nullable before the guard so lowerers
+        // do not emit a non-null declaration-result cast ahead of the null check.
+        // Nominal callable objects (`KProperty0`, etc.) keep their reflection type on the receiver
+        // so checked FIR retains the interface owner for bytecode dispatch.
+        if semantic_receiver_ty.is_fun()
+            && !Self::is_nominal_callable_object(receiver_ty)
+            && matches!(self.file.expr(receiver), Expr::Name(_))
+        {
+            let published = if matches!(self.file.expr(call), Expr::SafeCall { .. })
+                && self.expr_types[receiver.0 as usize].is_nullable()
+            {
+                Ty::nullable(semantic_receiver_ty)
+            } else {
+                semantic_receiver_ty
+            };
+            self.set(receiver, published);
         }
         self.expr_lowers.insert(
             call,

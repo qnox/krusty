@@ -6,6 +6,7 @@
 //! receiver rung the inner classifier's constructors belong to the receiver's member level and
 //! form one candidate family with its same-named member functions.
 
+use super::super::postponed_calls::MappedParameters;
 use super::*;
 
 /// One call on a receiver member level (`outer.Inner(args)`, or a bare `Inner(args)` on an
@@ -24,9 +25,6 @@ pub(in crate::resolve::streaming_signature_bridge) struct ReceiverLevelCall<'cal
     pub(in crate::resolve::streaming_signature_bridge) result_constraint:
         crate::resolve::CallResultConstraint,
 }
-
-/// Parameter shapes in declaration order, with the source argument each parameter slot receives.
-type MappedParameters = (Vec<Ty>, Vec<Option<usize>>);
 
 impl ProductionSignatureSemantics<'_> {
     /// Postponed-argument shapes from `receiver`'s member level, with the source argument each
@@ -91,7 +89,7 @@ impl ProductionSignatureSemantics<'_> {
         type_arguments: &[Ty],
         trailing_lambda: bool,
         refresh_typed_postponed: bool,
-    ) -> Result<Box<[Option<crate::fir::ResolvedTy>]>, crate::fir::DiagnosticId> {
+    ) -> Result<Box<[crate::fir::SigCallArgumentExpectation]>, crate::fir::DiagnosticId> {
         let (parameters, slots) = self.with_resolver(scope, |resolver| {
             let source_probes = arguments
                 .iter()
@@ -103,14 +101,11 @@ impl ProductionSignatureSemantics<'_> {
                 .map(|argument| argument.name().map(str::to_owned))
                 .collect::<Vec<_>>();
             let call_slots = |constructor: &crate::libraries::LibraryMember| {
-                crate::libraries::map_call_args(
+                crate::libraries::map_call_sig_args(
                     &source_indices,
                     Some(&names),
-                    &constructor.call_sig.param_names,
                     constructor.params.len(),
-                    constructor.call_sig.required,
-                    &constructor.call_sig.param_defaults,
-                    constructor.call_sig.vararg_index,
+                    &constructor.call_sig,
                     trailing_lambda,
                 )
                 .ok()
@@ -144,7 +139,8 @@ impl ProductionSignatureSemantics<'_> {
             };
             let selected = (!trailing_lambda && names.iter().all(Option::is_none))
                 .then(|| {
-                    resolver.select_constructor_declaration_with_type_arguments(
+                    projected::constructor_declaration_with_captured_arguments(
+                        resolver,
                         internal,
                         &source_probes,
                         type_arguments,
@@ -196,12 +192,15 @@ impl ProductionSignatureSemantics<'_> {
             };
             Some((parameters, source_indices.into_iter().map(Some).collect()))
         })?;
-        Ok(Self::postponed_expectations(
-            arguments,
-            &slots,
-            &parameters,
-            refresh_typed_postponed,
-        ))
+        Ok(
+            crate::resolve::signature_call_expectations::postponed_expectations(
+                arguments,
+                &slots,
+                &parameters,
+                &[],
+                refresh_typed_postponed,
+            ),
+        )
     }
 
     /// `parameters` of one mapped candidate projected onto source-argument order; the extra

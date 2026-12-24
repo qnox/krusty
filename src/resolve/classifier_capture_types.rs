@@ -82,7 +82,7 @@ pub(in crate::resolve) fn semantic_type_with_classifier_captures(
             }
             Ty::obj_args_name(owner, &arguments)
         }
-        TyKind::Fun(function) => Ty::fun_with_shape(
+        TyKind::Fun(function) => function.with_components(
             function
                 .params
                 .iter()
@@ -90,9 +90,6 @@ pub(in crate::resolve) fn semantic_type_with_classifier_captures(
                 .map(|parameter| semantic_type_with_classifier_captures(table, parameter))
                 .collect(),
             semantic_type_with_classifier_captures(table, function.ret),
-            function.context_count,
-            function.has_receiver,
-            function.suspend,
         ),
         TyKind::Nullable(inner) => {
             Ty::nullable(semantic_type_with_classifier_captures(table, inner))
@@ -135,5 +132,38 @@ impl SymbolTable {
             })
             .collect::<Vec<_>>();
         Some(Ty::obj_args_name(owner, &arguments))
+    }
+}
+
+/// Re-attach captured enclosing type arguments onto a realized callable result when contextual
+/// matching used an outer-less signature covering only `owner`'s `own` type arguments.
+pub(in crate::resolve) fn restore_captured_type_arguments(
+    ty: Ty,
+    owner: crate::types::TypeName,
+    own: usize,
+    captured: &[Ty],
+) -> Ty {
+    if captured.is_empty() {
+        return ty;
+    }
+    let TyKind::Fun(sig) = ty.kind() else {
+        return ty;
+    };
+    let rebuild = |inner: Ty| {
+        if inner.obj_internal() != Some(owner) || inner.type_args().len() != own {
+            return None;
+        }
+        let mut args = inner.type_args().to_vec();
+        args.extend_from_slice(captured);
+        Some(Ty::obj_args_name(owner, &args))
+    };
+    let restored = match sig.ret.kind() {
+        TyKind::PlatformNullable(inner) => rebuild(inner).map(Ty::platform_nullable),
+        TyKind::Nullable(inner) => rebuild(inner).map(Ty::nullable),
+        _ => rebuild(sig.ret),
+    };
+    match restored {
+        Some(ret) => sig.with_components(sig.params.clone(), ret),
+        None => ty,
     }
 }

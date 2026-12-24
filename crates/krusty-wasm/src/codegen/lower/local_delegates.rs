@@ -7,7 +7,7 @@
 
 use krusty::fir::LocalDelegatedPropertyId;
 use krusty::fx_hash::HashMap;
-use krusty::ir::{IrExpr, IrFile, IrLocalDelegateAccess, IrLocalPropertyReference, PropertyId};
+use krusty::ir::{IrExpr, IrFile, IrLocalDelegateAccess, IrLocalPropertyReference};
 
 use super::super::super::encode::{BlockType, CompositeType, Function, Module, SubType, ValType};
 use super::super::super::runtime::Runtime;
@@ -20,14 +20,11 @@ pub(super) struct Prepared {
     /// The table global of the property objects' class, once a use has declared it.
     property_table: std::cell::Cell<Option<u32>>,
     property_objects: HashMap<LocalDelegatedPropertyId, u32>,
-    /// One object per delegated member property, the value `getValue` receives.
-    delegated_properties: HashMap<PropertyId, u32>,
 }
 
 /// Reserve an accessor function per plan and one global per property object.
 pub(super) fn prepare(ir: &IrFile, module: &mut Module, runtime: &Runtime) -> Prepared {
     let mut property_objects = HashMap::default();
-    let mut delegated_properties = HashMap::default();
     let mut property_type = None;
     let mut property_struct = |module: &mut Module| {
         *property_type.get_or_insert_with(|| {
@@ -53,21 +50,6 @@ pub(super) fn prepare(ir: &IrFile, module: &mut Module, runtime: &Runtime) -> Pr
             .entry(reference.declaration)
             .or_insert_with(|| module.global(ValType::nullable(struct_type)));
     }
-    for expression in &ir.exprs {
-        let IrExpr::Checked(operation) = expression else {
-            continue;
-        };
-        let Some(reference) = operation.module_property_reference() else {
-            continue;
-        };
-        if !reference.delegated {
-            continue;
-        }
-        let struct_type = property_struct(module);
-        delegated_properties
-            .entry(reference.property)
-            .or_insert_with(|| module.global(ValType::nullable(struct_type)));
-    }
     let mut helpers = HashMap::default();
     for (plan, declaration) in ir.local_delegate_plans.iter().enumerate() {
         let plan = plan as u32;
@@ -81,7 +63,6 @@ pub(super) fn prepare(ir: &IrFile, module: &mut Module, runtime: &Runtime) -> Pr
         property_type,
         property_table: std::cell::Cell::new(None),
         property_objects,
-        delegated_properties,
     }
 }
 
@@ -133,10 +114,11 @@ pub(super) fn define(
 impl Body<'_> {
     pub(super) fn local_delegate_access(
         &mut self,
+        id: u32,
         access: IrLocalDelegateAccess,
     ) -> Result<(), Unsupported> {
         let setter = access.value.is_some();
-        let parameters = {
+        let (parameters, declared_result) = {
             let plan = self
                 .ir
                 .local_delegate_plans
@@ -151,7 +133,7 @@ impl Body<'_> {
             } else {
                 &plan.getter
             };
-            accessor.parameters.clone()
+            (accessor.parameters.clone(), accessor.result)
         };
         let function = *self
             .delegates
@@ -177,29 +159,14 @@ impl Body<'_> {
             self.argument(argument, ty)?;
         }
         self.code.call(function);
+        match self.type_of(id)? {
+            Some(target) => self.coerce_emitted_value(declared_result, target)?,
+            None if carrier(declared_result)?.is_some() => {
+                self.code.drop_();
+            }
+            None => {}
+        }
         Ok(())
-    }
-
-    pub(super) fn delegated_property_reference(
-        &mut self,
-        property: PropertyId,
-    ) -> Result<(), Unsupported> {
-        let name = self
-            .ir
-            .checked_properties
-            .get(&property)
-            .map(|property| property.name.as_str())
-            .ok_or_else(|| "a delegated property reference without its declaration".to_string())?;
-        let global = *self
-            .delegates
-            .delegated_properties
-            .get(&property)
-            .ok_or_else(|| "a delegated property reference without its object".to_string())?;
-        let struct_type = self
-            .delegates
-            .property_type
-            .ok_or_else(|| "a delegated property reference without its type".to_string())?;
-        self.property_reference_object(name, global, struct_type)
     }
 
     pub(super) fn local_property_reference(

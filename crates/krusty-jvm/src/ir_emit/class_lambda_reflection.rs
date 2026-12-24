@@ -144,16 +144,13 @@ fn approximate_type_parameters(ty: Ty, names: &[&str]) -> Ty {
     let approximate = |ty: Ty| approximate_type_parameters(ty, names);
     match ty.kind() {
         TyKind::TyParam(name, bound) if names.contains(&name.as_str()) => approximate(bound),
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|&parameter| approximate(parameter))
                 .collect(),
             approximate(signature.ret),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         TyKind::Obj(name, arguments) if !arguments.is_empty() => Ty::obj_args_name(
             name,

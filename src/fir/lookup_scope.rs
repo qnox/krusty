@@ -77,6 +77,15 @@ pub struct HeaderFileScope {
     /// Whether this file binds a referenced declaration's context parameters at the reference.
     /// Signature solving types `::name` from the reference's own value parameters accordingly.
     pub callable_references_to_contextual: bool,
+    /// Whether a class literal of an unbounded reified parameter represents its
+    /// definitely non-null type in a compact inferred signature.
+    pub dnn_type_for_unbounded_reified_type_parameters: bool,
+    /// Whether this file enables companion extensions, so signature solving names a written
+    /// `companion fun/val C.name` through `C` only where it is on.
+    pub companion_extensions: bool,
+    /// Whether this file smart-casts a final value class's underlying property declared in
+    /// another module (`AllowSmartCastsOnValueClassUnderlyingProperties`).
+    pub smart_cast_value_class_components: bool,
 }
 
 #[derive(Default)]
@@ -143,6 +152,11 @@ impl HeaderScopeArena {
             explicit_context_arguments: file.language.explicit_context_arguments,
             eager_lambda_analysis: file.language.eager_lambda_analysis,
             callable_references_to_contextual: file.language.callable_references_to_contextual,
+            dnn_type_for_unbounded_reified_type_parameters: file
+                .language
+                .dnn_type_for_unbounded_reified_type_parameters,
+            companion_extensions: file.language.companion_extensions,
+            smart_cast_value_class_components: file.language.smart_cast_value_class_components,
         });
     }
 

@@ -57,7 +57,65 @@ pub(in crate::ir_emit) struct RegenerationSite<'a> {
     /// The class the copies are named after and enclosed by when it is not the emitting class: a
     /// lambda realized as a class of its own whose body the emitting class implements.
     pub owner: Option<String>,
+    /// The lambda whose spliced body each expression of this function lies in. kotlinc numbers a
+    /// copy an inline call inside such a body makes under the lambda's name
+    /// (`box$lambda$0$$inlined$…`), though the copy stays enclosed by this method.
+    pub spliced_lambdas: Rc<HashMap<u32, String>>,
     pub symbols: &'a dyn BackendClassifierSource,
+}
+
+/// The name of the lambda each expression of `function` lies in the spliced body of, innermost
+/// first. A spliced lambda's body is the block its frame marker opens.
+fn spliced_lambda_scopes(ir: &IrFile, function: u32) -> Rc<HashMap<u32, String>> {
+    let mut scopes = HashMap::default();
+    let Some(body) = ir.functions.get(function as usize).and_then(|f| f.body) else {
+        return Rc::default();
+    };
+    let mut pending = vec![(body, None::<u32>)];
+    while let Some((expression, lambda)) = pending.pop() {
+        if let Some(lambda) = lambda {
+            scopes.insert(expression, ir.functions[lambda as usize].name.clone());
+        }
+        // The operands a splice binds precede its frame marker and are written outside the
+        // lambda; only what follows the marker is the lambda's body.
+        if let IrExpr::Block { stmts, value } = ir.expr(expression) {
+            let marker = stmts.iter().position(|&statement| {
+                matches!(
+                    ir.debug_local_provenance(statement),
+                    Some(krusty::ir::IrDebugLocalProvenance::LambdaFrameMarker { .. })
+                )
+            });
+            if let Some(marker) = marker {
+                let Some(krusty::ir::IrDebugLocalProvenance::LambdaFrameMarker {
+                    implementation,
+                    ..
+                }) = ir.debug_local_provenance(stmts[marker])
+                else {
+                    unreachable!("the marker was just found")
+                };
+                for (position, &statement) in stmts.iter().enumerate() {
+                    let owner = if position > marker {
+                        Some(implementation)
+                    } else {
+                        lambda
+                    };
+                    pending.push((statement, owner));
+                }
+                if let Some(value) = value {
+                    pending.push((*value, Some(implementation)));
+                }
+                continue;
+            }
+        }
+        krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+            pending.push((child, lambda));
+        });
+    }
+    if scopes.is_empty() {
+        Rc::default()
+    } else {
+        Rc::new(scopes)
+    }
 }
 
 /// Whether `function` is a property's getter or setter.
@@ -126,9 +184,15 @@ impl<'a> RegenerationSite<'a> {
         }
         let declaration = &ir.functions[function as usize];
         let name = &declaration.name;
-        // Another file's inline function, compiled here for its callers, is declared there.
+        // Another file's inline function, compiled here for its callers, is declared there. A
+        // declared function's JVM name may differ from its Kotlin name (an `internal` member's
+        // module suffix, a value-class mangling, `@JvmName`), so its declaration, not the
+        // spelling of its name, says it is one. A lambda's body is written in a function but is
+        // not that function.
         let declared = (ir.function_position(function).decl_line.is_some()
-            && ir.fn_source_names.get(&function) == Some(name))
+            && ir.facts(function).source_name.is_some()
+            && !ir.lambda_origins.contains_key(&function)
+            && !ir.local_function_spans.contains_key(&function))
             || ir.foreign_inline_templates.contains(&function);
         let suspend_lambda_body = declaration
             .dispatch_receiver
@@ -156,7 +220,7 @@ impl<'a> RegenerationSite<'a> {
                 ir,
                 function,
                 &facade,
-                env.lambda_modes,
+                super::super::LambdaClassLookup::Finalized(env.class_lambda_methods),
             )
         {
             // A lambda realized as a class of its own: kotlinc writes the body in that class's
@@ -178,21 +242,31 @@ impl<'a> RegenerationSite<'a> {
             return None;
         };
         // Copies of a class-realized lambda's body are named after the method it implements.
+        // A declared function's copies are named after its Kotlin name, not the module-suffixed
+        // JVM name its method carries (`P$merged$$inlined$sortedBy$1` in `merged$main`).
         let numbered_under = if owner.is_some() {
             method.clone()
+        } else if declared && !suspend_lambda_body && !class_lambda_body {
+            ir.facts(function)
+                .source_name
+                .as_ref()
+                .unwrap_or(name)
+                .clone()
         } else {
             name.clone()
         };
         // A copy is public ABI when the code it is written in is (`isInPublicInlineScope`): a
-        // non-private inline function, or a lambda class that function's ABI publishes.
-        let public_inline = (ir.inline_fns.contains(&function)
-            && !ir.method_visibility(function).is_private())
-            || ir.classes.iter().any(|class| {
-                class
-                    .lambda
-                    .as_ref()
-                    .is_some_and(|lambda| lambda.invoke == function && lambda.public_inline_abi)
-            });
+        // non-private inline function, a class declared in one, or a lambda class that function's
+        // ABI publishes.
+        let public_inline = super::super::metadata_policy::in_public_inline_scope(
+            ir,
+            Some(krusty::ir::IrEnclosure::Function(function)),
+        ) || ir.classes.iter().any(|class| {
+            class
+                .lambda
+                .as_ref()
+                .is_some_and(|lambda| lambda.invoke == function && lambda.public_inline_abi)
+        });
         Some(RegenerationSite {
             method,
             descriptor,
@@ -200,6 +274,7 @@ impl<'a> RegenerationSite<'a> {
             special: false,
             public_inline,
             owner,
+            spliced_lambdas: spliced_lambda_scopes(ir, function),
             symbols: env.signature_symbols,
         })
     }
@@ -222,17 +297,23 @@ impl<'a> RegenerationSite<'a> {
             public_inline: ir.inline_fns.contains(&function)
                 && !ir.method_visibility(function).is_private(),
             owner: None,
+            spliced_lambdas: Rc::default(),
             symbols,
         }
     }
 
     /// The site of a constructor. kotlinc numbers its regenerated objects under `$special` and
-    /// points `EnclosingMethod` at `<init>` with `descriptor`.
+    /// points `EnclosingMethod` at `<init>` with `descriptor`. `public_inline` is whether the
+    /// class is declared in a public inline function's scope, which its constructor code shares.
     pub(in crate::ir_emit) fn constructor(
         descriptor: &str,
+        public_inline: bool,
         symbols: &'a dyn BackendClassifierSource,
     ) -> RegenerationSite<'a> {
-        Self::special("<init>", descriptor, symbols)
+        RegenerationSite {
+            public_inline,
+            ..Self::special("<init>", descriptor, symbols)
+        }
     }
 
     /// The site of a JVM special method. Copies are numbered under `$special` and retain this
@@ -250,6 +331,7 @@ impl<'a> RegenerationSite<'a> {
             special: true,
             public_inline: false,
             owner: None,
+            spliced_lambdas: Rc::default(),
             symbols,
         }
     }
@@ -299,6 +381,7 @@ pub(super) struct CallObjects<'a> {
     /// The caller's source map as the call's lambdas left it: their lines are lines of it.
     caller_lines: SourceMap,
     value_classes: Rc<ValueClassDescriptors>,
+    optimizer_quirks: krusty::kotlin_version::ReferenceProfile,
     reified: ReifiedArguments,
     /// The calling class's source file name.
     source_file: Option<String>,
@@ -336,6 +419,7 @@ impl<'a> Emitter<'a> {
             callee: callee.to_string(),
             caller_lines,
             value_classes: self.cw.value_classes(),
+            optimizer_quirks: self.cw.optimizer_quirks(),
             reified,
             same_module: self.ir.compiled_inline_call(call_expression).is_some(),
             source_file: self.cw.source_file_name(),
@@ -421,10 +505,15 @@ impl AnonymousObjects for CallObjects<'_> {
             return Ok(RegeneratedObject {
                 name: new_class,
                 constructor_desc: constructor_desc.to_string(),
+                lambda_order: (0..lambdas.len()).collect(),
                 reified_parameters_remain: false,
             });
         }
-        let kotlin_name = (!site.special).then_some(site.function.as_str());
+        let kotlin_name = (!site.special).then(|| {
+            site.spliced_lambdas
+                .get(&self.call_expression)
+                .map_or(site.function.as_str(), String::as_str)
+        });
         let object_names = generators
             .for_function(&owner, kotlin_name)
             .for_inlined_method(&self.callee)
@@ -443,6 +532,7 @@ impl AnonymousObjects for CallObjects<'_> {
                     source: CallSiteSource {
                         file: self.source_file.as_deref().unwrap_or_default(),
                         line: self.call_line,
+                        policy: crate::ir_emit::transformed_suspensions::coroutine_policy(self.ir),
                     },
                 },
                 calling_class: &self.owner,
@@ -455,10 +545,12 @@ impl AnonymousObjects for CallObjects<'_> {
                 caller_lines: &self.caller_lines,
                 classes: &self.bodies,
                 value_classes: &self.value_classes,
+                optimizer_quirks: self.optimizer_quirks,
                 reified: &self.reified,
                 enum_entries: &enum_entries,
                 continuation: None,
                 same_module: self.same_module,
+                reference: self.ir.reference,
             },
             object_names,
         )
@@ -480,6 +572,7 @@ impl AnonymousObjects for CallObjects<'_> {
         Ok(RegeneratedObject {
             name: new_class,
             constructor_desc: regenerated.constructor_desc,
+            lambda_order: regenerated.lambda_order,
             reified_parameters_remain: regenerated.reified_parameters_remain,
         })
     }

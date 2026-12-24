@@ -410,35 +410,34 @@ pub(crate) fn publish_stable_declaration_metadata(
                 // authoritative Pass-2 body unit. Never attach the provisional legacy hierarchy to
                 // a declaration whose semantic header was deliberately deferred.
                 index.classifier_header(declaration)?;
+                let self_ty = index.classifier_self_type(declaration)?;
+                let classifier = self_ty.obj_internal()?;
                 Some((
                     declaration,
-                    table.applied_hierarchy(index.classifier_self_type(declaration)?),
+                    table.applied_hierarchy(self_ty),
+                    table.superclass_chain(classifier),
                 ))
             })
         })
         .collect::<Vec<_>>();
-    for (declaration, hierarchy) in classifier_hierarchies {
-        index.publish_classifier_hierarchy(declaration, hierarchy);
+    for (declaration, hierarchy, superclass_chain) in classifier_hierarchies {
+        index.publish_classifier_hierarchy(declaration, hierarchy, superclass_chain);
     }
     publish_declared_spellings(index, table);
-    for class in table.classes.values() {
-        if let Some(declaration) = class.stable_declaration {
-            index.publish_declaration_applied_annotations(
-                declaration,
-                class.applied_annotations.iter().cloned(),
-            );
-            if class.is_annotation() {
-                let constructor = class
-                    .primary_constructor_declaration
-                    .and_then(|constructor| index.callable_for_declaration(constructor));
-                if let Some(constructor) = constructor {
-                    index.publish_annotation_constructor_defaults(
-                        constructor.id,
-                        class.ctor_defaults.iter().cloned(),
-                    );
-                }
+    for class in table.class_declarations() {
+        if class.stable_declaration.is_some() && class.is_annotation() {
+            let constructor = class
+                .primary_constructor_declaration
+                .and_then(|constructor| index.callable_for_declaration(constructor));
+            if let Some(constructor) = constructor {
+                index.publish_annotation_constructor_defaults(
+                    constructor.id,
+                    class.ctor_defaults.iter().cloned(),
+                );
             }
         }
+    }
+    for class in table.classes.values() {
         let (Some(declaration), Some(companion)) =
             (class.stable_declaration, class.companion_internal)
         else {
@@ -509,6 +508,14 @@ pub(crate) fn publish_compile_time_constants(index: &mut ResolvedModuleIndex, ta
         };
         index.publish_compile_time_constant(declaration, constant.clone());
     }
+    for property in table.ext_props.values().flatten() {
+        if let (Some(declaration), Some(constant)) = (
+            property.stable_declaration,
+            property.compile_time_constant.as_ref(),
+        ) {
+            index.publish_compile_time_constant(declaration, constant.clone());
+        }
+    }
     for class in table.classes.values() {
         for (name, constant) in &class.constants {
             let Some(declaration) = class
@@ -527,6 +534,55 @@ pub(crate) fn publish_compile_time_constants(index: &mut ResolvedModuleIndex, ta
 /// written: the alias with its arguments, and the expansion's argument spellings its right-hand
 /// side supplies.
 fn abbreviation_spelling(
+    table: &SymbolTable,
+    result: crate::types::Ty,
+    abbreviations: &crate::fir::ResolvedTypeAbbreviations,
+) -> Spelled {
+    let mut spelling = abbreviations
+        .iter()
+        .map(|abbreviation| single_abbreviation_spelling(table, result, abbreviation))
+        .reduce(merge_spellings)
+        .unwrap_or_default();
+    if let Some(names) = abbreviations.parameter_names() {
+        apply_parameter_names(&mut spelling, names);
+    }
+    spelling
+}
+
+/// Name the function-type parameter occurrences of `spelling` as the written type named them. An
+/// occurrence the spelling already names keeps its own name.
+fn apply_parameter_names(spelling: &mut Spelled, names: &crate::ir::CastParameterNames) {
+    if spelling.parameter_name.is_none() {
+        spelling.parameter_name = names.name.clone();
+    }
+    if spelling.args.len() < names.args.len() {
+        spelling.args.resize(names.args.len(), Spelled::default());
+    }
+    for (argument, names) in spelling.args.iter_mut().zip(&names.args) {
+        apply_parameter_names(argument, names);
+    }
+    for ((_, argument), names) in spelling.alias_args.iter_mut().zip(&names.alias_args) {
+        apply_parameter_names(argument, names);
+    }
+}
+
+/// Two spellings of one result, each carrying alias applications at its own nodes, as one: a node
+/// takes the alias application either has, and the arguments below merge the same way.
+fn merge_spellings(first: Spelled, second: Spelled) -> Spelled {
+    let (mut base, other) = if first.alias.is_none() && second.alias.is_some() {
+        (second, first)
+    } else {
+        (first, second)
+    };
+    let length = base.args.len().max(other.args.len());
+    base.args.resize(length, Spelled::default());
+    for (slot, other) in base.args.iter_mut().zip(other.args) {
+        *slot = merge_spellings(std::mem::take(slot), other);
+    }
+    base
+}
+
+fn single_abbreviation_spelling(
     table: &SymbolTable,
     result: crate::types::Ty,
     abbreviation: &crate::fir::ResolvedTypeAbbreviation,
@@ -566,7 +622,7 @@ fn abbreviation_spelling(
             (result, Vec::<(usize, crate::types::Ty)>::new()),
             |(current, mut parents), &index| {
                 let index = usize::try_from(index).ok()?;
-                let child = *current.type_args().get(index)?;
+                let child = *current.non_null().type_args().get(index)?;
                 parents.push((index, current));
                 Some((child, parents))
             },
@@ -576,7 +632,7 @@ fn abbreviation_spelling(
                 .into_iter()
                 .rev()
                 .fold(alias, |child, (index, parent)| {
-                    let mut args = vec![Spelled::default(); parent.type_args().len()];
+                    let mut args = vec![Spelled::default(); parent.non_null().type_args().len()];
                     args[index] = child;
                     Spelled {
                         args,
@@ -585,4 +641,48 @@ fn abbreviation_spelling(
                 })
         })
         .expect("an inferred abbreviation path must belong to its resolved result")
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::features::Session;
+    use crate::libraries::EmptySymbolSource;
+    use crate::source::SourceInput;
+
+    /// An inline anonymous object whose supertype does not resolve stops signature finalization
+    /// before source property shapes are published. A `const val` whose own signature already
+    /// finalized still publishes the property identity its folded payload is stored on.
+    #[test]
+    fn a_finalized_const_keeps_its_property_identity_when_another_signature_fails() {
+        let source = "\
+const val EMPTY_CTOR_SIGNATURE: String = \"()V\"\n\
+private inline fun visit(element: PsiElement, crossinline onCall: (PsiMethodCallExpression) -> Unit) {\n\
+    element.accept(object : JavaRecursiveElementVisitor() {\n\
+        override fun visitMethodCallExpression(expression: PsiMethodCallExpression) { onCall(expression) }\n\
+    })\n\
+}\n\
+";
+        let inputs = [SourceInput::kotlin(source).with_file_stem("ConstIdentity")];
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let analysis = crate::frontend::analyze_source_set_in(
+            &inputs,
+            crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+            &Session::default(),
+            &mut diagnostics,
+        );
+        let index = analysis
+            .streamed
+            .as_ref()
+            .expect("recovery still publishes a stable index")
+            .module
+            .index();
+        let property = index.property_headers().find(|header| {
+            index.declaration_name(header.declaration) == Some("EMPTY_CTOR_SIGNATURE")
+        });
+        let property = property.expect("the const val publishes a property identity");
+        assert!(
+            index.compile_time_constant(property.declaration).is_some(),
+            "the folded const payload is stored on that identity"
+        );
+    }
 }

@@ -5,11 +5,22 @@ use super::*;
 /// Stable lexical ownership and the later checked-completion state for body-local classifiers.
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct BodyLocalOwnership {
-    roots: HashMap<DeclarationId, DeclarationId>,
-    completed: crate::fx_hash::HashSet<DeclarationId>,
+    roots: Shared<HashMap<DeclarationId, DeclarationId>>,
+    completed: LayeredSet<DeclarationId>,
 }
 
 impl BodyLocalOwnership {
+    pub(super) fn freeze(&mut self) {
+        self.completed.freeze();
+    }
+
+    pub(super) fn fork(&self) -> Self {
+        Self {
+            roots: self.roots.fork(),
+            completed: self.completed.fork(),
+        }
+    }
+
     pub(super) fn root(&self, declaration: DeclarationId) -> Option<DeclarationId> {
         self.roots.get(&declaration).copied()
     }
@@ -19,7 +30,7 @@ impl BodyLocalOwnership {
             self.roots.is_empty(),
             "local-classifier lexical ownership may be published only once"
         );
-        self.roots = roots;
+        *self.roots = roots;
     }
 
     fn complete(&mut self, declaration: DeclarationId) {
@@ -58,7 +69,7 @@ enum CheckedApplicationSite {
 /// Fully checked annotation applications. Values are folded against the selected annotation
 /// constructor and keyed by stable site; consumers never join them back to the identity-only
 /// header list by ordinal.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct CheckedAnnotationApplications {
     retentions: HashMap<TypeName, crate::types::AnnotationRetention>,
     sites: HashMap<CheckedApplicationSite, Box<[crate::types::ResolvedAnnotation]>>,
@@ -158,6 +169,18 @@ impl ResolvedModuleIndex {
         self.body_local_ownership.root(declaration)
     }
 
+    /// One outward lexical step for a declaration. Direct header/anchor owners preserve any
+    /// enclosing executable member before falling back to a hoisted local classifier's lexical root.
+    pub fn lexical_owner_step(&self, declaration: DeclarationId) -> Option<DeclarationId> {
+        self.declaration_header(declaration)
+            .and_then(|header| header.owner)
+            .or_else(|| {
+                self.declaration_anchor(declaration)
+                    .and_then(|anchor| anchor.owner)
+            })
+            .or_else(|| self.local_classifier_lexical_root(declaration))
+    }
+
     pub(in crate::fir) fn publish_local_classifier_lexical_roots(
         &mut self,
         roots: HashMap<DeclarationId, DeclarationId>,
@@ -249,14 +272,15 @@ impl ResolvedModuleIndex {
                 .all(|candidate| self.declaration_semantic_header_complete(candidate))
     }
 
-    /// Whether every stable semantic record required by a declaration header is published.
+    /// Whether every stable semantic record required by a declaration of `kind` is published.
     /// Source-spelling sidecars are independent metadata and deliberately do not participate in
     /// this lifecycle decision.
-    pub(crate) fn declaration_semantic_header_complete(&self, declaration: DeclarationId) -> bool {
-        let Some(anchor) = self.declaration_anchor(declaration) else {
-            return false;
-        };
-        match anchor.kind {
+    pub(crate) fn declaration_kind_semantic_header_complete(
+        &self,
+        declaration: DeclarationId,
+        kind: DeclarationKind,
+    ) -> bool {
+        match kind {
             DeclarationKind::Classifier => {
                 self.classifier_header(declaration).is_some()
                     && self.classifier_type_arguments(declaration).is_some()
@@ -279,6 +303,55 @@ impl ResolvedModuleIndex {
             | DeclarationKind::TypeAlias
             | DeclarationKind::Initializer => false,
         }
+    }
+
+    /// Whether a body-local declaration's semantic header is still deferred to active Pass 2.
+    ///
+    /// Both the Pass-1 deferred-spelling sweep and Pass 2's active-binding checks consume this
+    /// single predicate so the two phases never disagree on whether a declaration belongs to
+    /// Pass 2. Compiler-generated declarations and non-header kinds (enum entries, type aliases,
+    /// initializers) never enter Pass-2 deferred-header binding.
+    ///
+    /// `publish_stable_declaration_metadata` attaches `classifier_hierarchy` after the Pass-1
+    /// bridge returns for every classifier that published `classifier_header`, so a
+    /// Pass-1-published classifier is not deferred even before its hierarchy is attached.
+    pub(crate) fn declaration_has_deferred_local_header(
+        &self,
+        declaration: DeclarationId,
+        kind: DeclarationKind,
+        flags: DeclarationFlags,
+    ) -> bool {
+        if !flags.has(DeclarationFlags::LOCAL_CLASS)
+            || flags.has(DeclarationFlags::COMPILER_GENERATED)
+        {
+            return false;
+        }
+        match kind {
+            DeclarationKind::Classifier => {
+                !(self.classifier_header(declaration).is_some()
+                    && self.classifier_type_arguments(declaration).is_some()
+                    && self.declaration_type_parameters_complete(declaration))
+            }
+            DeclarationKind::Function
+            | DeclarationKind::Constructor
+            | DeclarationKind::Accessor
+            | DeclarationKind::Property => {
+                !self.declaration_kind_semantic_header_complete(declaration, kind)
+            }
+            DeclarationKind::EnumEntry
+            | DeclarationKind::TypeAlias
+            | DeclarationKind::Initializer => false,
+        }
+    }
+
+    /// Whether every stable semantic record required by a declaration header is published.
+    /// Source-spelling sidecars are independent metadata and deliberately do not participate in
+    /// this lifecycle decision.
+    pub(crate) fn declaration_semantic_header_complete(&self, declaration: DeclarationId) -> bool {
+        let Some(anchor) = self.declaration_anchor(declaration) else {
+            return false;
+        };
+        self.declaration_kind_semantic_header_complete(declaration, anchor.kind)
     }
 
     /// Complete the primary-constructor parameter role of an already-published classifier
@@ -350,7 +423,7 @@ impl ResolvedModuleIndex {
         &mut self,
         conventions: &crate::symbol_source::AnnotationConventions,
     ) {
-        self.annotation_conventions = conventions.clone();
+        *self.annotation_conventions = conventions.clone();
     }
 
     pub fn publish_no_arg_constructor(

@@ -134,8 +134,10 @@ Three further gaps, each stated by the worker rather than discovered later:
 
 * **No reduced ABI jar.** `--abi-out` gets a copy of the full jar, so a dependent rebuilds on any
   change instead of only on an ABI change. Correct, just less incremental.
-* **No build-supplied compiler plugins.** A target with `--plugin-id` (the Compose plugin, the
-  serialization plugin) is refused; krusty loads its own plugins, not bazel-supplied jars.
+* **Build-supplied compiler plugins are krusty's own.** `--plugin-classpath` reaches krusty as
+  `-Xplugin`, so the plugin a jar declares runs as krusty's native implementation, and a jar krusty
+  has none for is reported as an unsupported compiler plugin. The rules hand krusty only targets
+  whose plugins are the serialization plugin; any other plugin stays on the JPS builder.
 * **No source jars.** A target with `--src-jars` (generated sources) is refused.
 
 `--resources` groups (`strip_prefix:add_prefix:file`) are copied into the output jar after the
@@ -237,8 +239,9 @@ Rewriting every `BUILD.bazel` to load `krusty_jvm_library` does not scale. `tool
 is applied to an intellij-community checkout and leaves `jvm_library` in place. With
 `KRUSTY_BINARY` unset the patch is a stub and the JPS builder is unchanged. With it set to a built
 `krusty` executable, a target is compiled by krusty when it has Kotlin sources (its Java sources,
-if any, are compiled by javac inside the same action), no source jars, and no build-supplied
-compiler plugin in either the stubs or compile phase. Anything else stays on the JPS builder.
+if any, are compiled by javac inside the same action), no source jars, and no stubs-phase
+compiler plugin. Its compile-phase plugins must all be the serialization plugin, which krusty runs
+natively; any other plugin stays on the JPS builder.
 
 The action sets `JAVA_HOME` from the build's tool Java runtime and, like `JvmCompile`, declares
 none of the runtime's files: bazel lists tools among a work request's inputs, and the JPS builder

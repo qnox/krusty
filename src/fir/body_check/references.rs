@@ -9,7 +9,7 @@ impl BodyFirChecker<'_> {
         let span = self.file.expr_span(expression);
         let function = self
             .info
-            .callable_reference_type(expression)
+            .callable_reference_realized_type(expression)
             .filter(|ty| ty.non_null().is_fun())
             .ok_or_else(|| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?;
         ResolvedTy::new(function)
@@ -63,7 +63,7 @@ impl BodyFirChecker<'_> {
         receiver: Option<ExprId>,
     ) -> Result<FirExprKind, BodyCheckFailure> {
         let span = self.file.expr_span(expression);
-        if let Some(ExprLowering::ClassLiteral { unbound }) =
+        if let Some(ExprLowering::ClassLiteral { unbound, .. }) =
             self.info.expr_lowers.get(&expression).cloned()
         {
             return match unbound {
@@ -131,6 +131,7 @@ impl BodyFirChecker<'_> {
                     expression,
                     declaration,
                     ReferenceReceivers::static_binding(),
+                    None,
                     None,
                     None,
                 )
@@ -214,6 +215,7 @@ impl BodyFirChecker<'_> {
                     ReferenceReceivers::static_binding(),
                     Some(adaptation),
                     None,
+                    None,
                 )
             } else {
                 self.reference_to_external(
@@ -280,6 +282,7 @@ impl BodyFirChecker<'_> {
             argument_mapping,
             signature,
             suspend_conversion,
+            type_arguments,
             ..
         }) = self.info.expr_lowers.get(&expression).cloned()
         {
@@ -288,7 +291,11 @@ impl BodyFirChecker<'_> {
                 return Err(self.failure(span, BodyCheckFailureKind::UnsupportedCallShape));
             };
             let target = self
-                .local_callable_ref(stmt_id, origin)?
+                .local_callable_ref(
+                    stmt_id,
+                    origin,
+                    crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
+                )?
                 .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
             let adaptation = self.reference_adaptation(
                 expression,
@@ -314,17 +321,23 @@ impl BodyFirChecker<'_> {
                     .transpose()?,
                 context_arguments: Box::new([]),
                 adaptation: Some(Box::new(adaptation)),
+                type_arguments: self.published_parameter_types(span, &type_arguments)?,
             });
         }
 
         if let Some(ExprLowering::LocalFunction {
             stmt_id,
             bound_receiver,
+            type_arguments,
         }) = self.info.expr_lowers.get(&expression).cloned()
         {
             let origin = self.expression_origin(expression)?;
             let target = self
-                .local_callable_ref(stmt_id, origin)?
+                .local_callable_ref(
+                    stmt_id,
+                    origin,
+                    crate::resolve::capture_field_order::CaptureReadSite::Expr(expression),
+                )?
                 .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
             return Ok(FirExprKind::LocalCallableReference {
                 target,
@@ -343,6 +356,7 @@ impl BodyFirChecker<'_> {
                     .transpose()?,
                 context_arguments: Box::new([]),
                 adaptation: None,
+                type_arguments: self.published_parameter_types(span, &type_arguments)?,
             });
         }
 
@@ -461,8 +475,17 @@ impl BodyFirChecker<'_> {
                 .map_err(|error| {
                     self.failure(span, BodyCheckFailureKind::UnpublishableType(error))
                 })?;
-            let target = if let Some(declaration) =
-                constructor.stable_declaration.or(indexed_constructor)
+            let target = if let Some(declaration) = constructor
+                .stable_declaration
+                .or_else(|| {
+                    super::redeclared_members::redeclared_constructor_declaration(
+                        self.index,
+                        self.source.raw(),
+                        constructor_owner,
+                        constructor.constructor_declaration_params(),
+                    )
+                })
+                .or(indexed_constructor)
             {
                 let callable = self
                     .index
@@ -598,6 +621,9 @@ impl BodyFirChecker<'_> {
                     classifier,
                     outer: outer_type,
                     parameters: target_parameters.into_boxed_slice(),
+                    vararg_parameter: constructor.call_sig.vararg_index.map(|index| {
+                        u32::try_from(index).expect("too many constructor-reference parameters")
+                    }),
                     result,
                 },
                 function_type: self.reference_function_type(expression)?,
@@ -638,13 +664,31 @@ impl BodyFirChecker<'_> {
             } => {
                 let (binding, dispatch_receiver) =
                     self.reference_receiver(expression, receiver, binding)?;
-                // Only an unbound instance member written on a different classifier needs a
-                // reflection owner. A member extension's written receiver is not that identity,
-                // and a bound reference keeps the declaration owner.
-                let reflection_owner = if binding == FirCallableReferenceBinding::Unbound
-                    && !member.is_member_extension()
+                let member_extension = member.is_member_extension();
+                let effective_receiver_ty = if member_extension {
+                    receiver_ty
+                } else {
+                    self.bound_reference_receiver_type(binding, dispatch_receiver, receiver_ty)
+                };
+                let declared_owner = member
+                    .stable_declaration
+                    .and_then(|declaration| self.index.enclosing_classifier(declaration))
+                    .map(|classifier| classifier.classifier)
+                    .or(member.owner);
+                // An instance member referenced through a subtype classifier (unbound `Derived::foo`
+                // or bound `::foo` / `derived::foo` / `O::foo`) is reflected and dispatched on that
+                // subtype rather than its declaring supertype. Member extensions and private members
+                // keep the declaring owner.
+                let reflection_owner = if matches!(
+                    binding,
+                    FirCallableReferenceBinding::Unbound | FirCallableReferenceBinding::Bound
+                ) && !member_extension
+                    && member.visibility != crate::types::Visibility::Private
                 {
-                    match (receiver_ty.non_null().obj_internal(), member.owner) {
+                    match (
+                        effective_receiver_ty.non_null().obj_internal(),
+                        declared_owner,
+                    ) {
                         (Some(written), Some(declared)) if written != declared => Some(written),
                         _ => None,
                     }
@@ -652,6 +696,11 @@ impl BodyFirChecker<'_> {
                     None
                 };
                 if let Some(declaration) = member.stable_declaration {
+                    let bound_member_vararg = if binding == FirCallableReferenceBinding::Bound {
+                        self.selected_bound_member_vararg(declaration, &member)
+                    } else {
+                        None
+                    };
                     self.reference_to_declaration(
                         expression,
                         declaration,
@@ -662,12 +711,13 @@ impl BodyFirChecker<'_> {
                         },
                         adaptation,
                         reflection_owner,
+                        bound_member_vararg,
                     )
                 } else {
                     self.reference_to_external(
                         expression,
                         ExternalReferenceDeclaration {
-                            receiver: Some(receiver_ty),
+                            receiver: Some(effective_receiver_ty),
                             ..ExternalReferenceDeclaration::member(&member)
                         },
                         ReferenceReceivers {
@@ -702,6 +752,7 @@ impl BodyFirChecker<'_> {
                             extension_receiver,
                         },
                         adaptation,
+                        None,
                         None,
                     )
                 } else {
@@ -780,6 +831,7 @@ impl BodyFirChecker<'_> {
                         ReferenceReceivers::static_binding(),
                         adaptation,
                         None,
+                        None,
                     )
                 } else {
                     self.reference_to_external(
@@ -809,19 +861,23 @@ impl BodyFirChecker<'_> {
                     );
                 }
                 let (binding, receiver) = self.reference_receiver(expression, receiver, binding)?;
-                let (dispatch_receiver, extension_receiver) = if property.extension_facade.is_some()
-                {
+                let target_is_extension = property.extension_facade.is_some();
+                let (dispatch_receiver, extension_receiver) = if target_is_extension {
                     (None, receiver)
                 } else {
                     (receiver, None)
                 };
+                let effective_owner_ty = if target_is_extension {
+                    property.reflection_owner
+                } else {
+                    self.bound_reference_receiver_type(
+                        binding,
+                        dispatch_receiver,
+                        property.reflection_owner,
+                    )
+                };
                 if let Some(declaration) = property.stable_declaration {
-                    let target_is_extension = property.extension_facade.is_some();
-                    let receiver_type = if target_is_extension {
-                        property.getter.params.first().copied()
-                    } else {
-                        Some(property.reflection_owner)
-                    };
+                    let receiver_type = Some(effective_owner_ty);
                     let substitutions = self.selected_getter_substitutions(
                         expression,
                         declaration,
@@ -841,7 +897,7 @@ impl BodyFirChecker<'_> {
                             mutable: property.setter.is_some(),
                             receiver_type,
                             reflection_owner: (!target_is_extension)
-                                .then(|| property.reflection_owner.kotlin_class_internal())
+                                .then(|| effective_owner_ty.kotlin_class_internal())
                                 .flatten(),
                             extension_receiver: target_is_extension,
                             property_type: property.prop_ty,
@@ -860,8 +916,8 @@ impl BodyFirChecker<'_> {
                         binding,
                         dispatch_receiver,
                         extension_receiver,
-                        Some(property.reflection_owner),
-                        property.extension_facade.is_some(),
+                        Some(effective_owner_ty),
+                        target_is_extension,
                         &property.getter,
                         property.setter.as_ref(),
                         property.prop_ty,
@@ -977,6 +1033,42 @@ impl BodyFirChecker<'_> {
         Ok(adaptation)
     }
 
+    /// The checked receiver type for a bound reference when an unconverted implicit or
+    /// captured receiver refines the resolver's receiver type (such as an enum entry's subclass).
+    fn bound_reference_receiver_type(
+        &self,
+        binding: FirCallableReferenceBinding,
+        receiver: Option<FirReceiver>,
+        fallback: Ty,
+    ) -> Ty {
+        if binding != FirCallableReferenceBinding::Bound {
+            return fallback;
+        }
+        let Some(receiver) = receiver else {
+            return fallback;
+        };
+        let checked = match receiver.conversion.map(|conversion| conversion.kind) {
+            Some(FirConversionKind::SmartCast { to, .. } | FirConversionKind::BoundView { to }) => {
+                to.get()
+            }
+            _ => match self.body.expr(receiver.value) {
+                Some(expression) => expression.ty.get(),
+                None => return fallback,
+            },
+        };
+        if checked.non_null().obj_internal().is_some()
+            && fallback.non_null().obj_internal().is_some()
+        {
+            if fallback.is_nullable() {
+                checked
+            } else {
+                checked.non_null()
+            }
+        } else {
+            fallback
+        }
+    }
+
     fn reference_receiver(
         &mut self,
         expression: ExprId,
@@ -1004,30 +1096,105 @@ impl BodyFirChecker<'_> {
                     self.failure(span, BodyCheckFailureKind::UnsupportedCallShape)
                 })?),
             )),
-            CallableReferenceBinding::Singleton(singleton) => {
-                let cause = self.expression_origin(expression)?;
-                let origin = self
-                    .origins
-                    .synthetic(cause, SyntheticOriginKind::ImplicitReceiver);
-                let ty = ResolvedTy::new(Ty::obj_name(singleton.classifier)).map_err(|error| {
-                    self.failure(span, BodyCheckFailureKind::UnpublishableType(error))
-                })?;
-                let value = self.body.add_expr(FirExpr {
-                    origin,
-                    ty,
-                    kind: FirExprKind::SingletonValue {
-                        classifier: singleton.classifier,
-                    },
-                });
-                Ok((
-                    FirCallableReferenceBinding::Bound,
-                    Some(FirReceiver {
-                        value,
-                        conversion: None,
-                    }),
-                ))
-            }
+            CallableReferenceBinding::Singleton(singleton) => Ok((
+                FirCallableReferenceBinding::Bound,
+                Some(FirReceiver {
+                    value: self.reference_singleton(expression, singleton.classifier)?,
+                    conversion: None,
+                }),
+            )),
         }
+    }
+
+    /// The singleton object a reference binds as its receiver (`Object::member`).
+    fn reference_singleton(
+        &mut self,
+        expression: ExprId,
+        classifier: crate::types::TypeName,
+    ) -> Result<FirExprId, BodyCheckFailure> {
+        let cause = self.expression_origin(expression)?;
+        let origin = self
+            .origins
+            .synthetic(cause, SyntheticOriginKind::ImplicitReceiver);
+        let ty = ResolvedTy::new(Ty::obj_name(classifier)).map_err(|error| {
+            self.failure(
+                self.file.expr_span(expression),
+                BodyCheckFailureKind::UnpublishableType(error),
+            )
+        })?;
+        Ok(self.body.add_expr(FirExpr {
+            origin,
+            ty,
+            kind: FirExprKind::SingletonValue { classifier },
+        }))
+    }
+
+    /// A `KCallable.name` read of the reference literal `reference` that kotlinc replaces by the
+    /// name it reads: the value the reference binds is evaluated and discarded, and the reference
+    /// itself is never created.
+    pub(super) fn reference_name_read(
+        &mut self,
+        read: ExprId,
+        replacement: crate::frontend::ReferenceNameRead,
+    ) -> Result<FirExprKind, BodyCheckFailure> {
+        let name = FirExprKind::Constant(FirConstant::String(crate::kt_string::KtString::from(
+            &*replacement.name,
+        )));
+        let Some(receiver) = replacement.receiver else {
+            return Ok(name);
+        };
+        let value = match receiver {
+            crate::frontend::NameReadReceiver::Expression(receiver) => self.expression(receiver)?,
+            crate::frontend::NameReadReceiver::Singleton(classifier) => {
+                self.reference_singleton(read, classifier)?
+            }
+        };
+        // A literal receiver has no effect to keep, so the read is the constant name, which
+        // kotlinc folds further (`"s"::length.name == "length"`).
+        if matches!(
+            self.body.expr(value).map(|value| &value.kind),
+            Some(FirExprKind::Constant(_))
+        ) {
+            return Ok(name);
+        }
+        let origin = self.expression_origin(read)?;
+        let statement = self.body.add_statement(FirStatement {
+            origin,
+            kind: FirStatementKind::Expression(value),
+        });
+        let ty = ResolvedTy::new(Ty::String).expect("String is publishable FIR");
+        let result = self.body.add_expr(FirExpr {
+            origin,
+            ty,
+            kind: name,
+        });
+        Ok(FirExprKind::Block {
+            statements: Box::new([statement]),
+            result: Some(result),
+        })
+    }
+
+    fn selected_bound_member_vararg(
+        &self,
+        declaration: DeclarationId,
+        member: &crate::libraries::LibraryMember,
+    ) -> Option<Ty> {
+        let parameter = member.call_sig.vararg_index?;
+        let owner = self.index.enclosing_classifier(declaration)?.declaration;
+        let signature = self.index.signature(declaration)?;
+        let element = signature
+            .parameters
+            .get(parameter)?
+            .get()
+            .array_read_elem()?;
+        let formal = self
+            .index
+            .type_parameter_by_semantic_name(element.ty_param_name()?)?;
+        let selected = *member.params.get(parameter)?;
+        self.index
+            .classifier_type_arguments(owner)?
+            .contains(&formal)
+            .then_some(selected)
     }
 
     fn reference_to_declaration(
@@ -1037,6 +1204,7 @@ impl BodyFirChecker<'_> {
         receivers: ReferenceReceivers,
         adaptation: Option<FirReferenceAdaptation>,
         reflection_owner: Option<crate::types::TypeName>,
+        bound_member_vararg: Option<Ty>,
     ) -> Result<FirExprKind, BodyCheckFailure> {
         let ReferenceReceivers {
             binding,
@@ -1048,8 +1216,18 @@ impl BodyFirChecker<'_> {
             .index
             .callable_for_declaration(declaration)
             .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStableCallTarget))?;
+        let bound_member_vararg = bound_member_vararg
+            .map(|ty| {
+                ResolvedTy::new(ty).map_err(|error| {
+                    self.failure(span, BodyCheckFailureKind::UnpublishableType(error))
+                })
+            })
+            .transpose()?;
         Ok(FirExprKind::CallableReference {
-            target: callable.id.into(),
+            target: FirCallableReferenceTarget::Module {
+                callable: callable.id,
+                bound_member_vararg,
+            },
             function_type: self.reference_function_type(expression)?,
             reflective: self.reference_is_reflective(expression),
             binding,
@@ -1087,6 +1265,7 @@ impl BodyFirChecker<'_> {
             declared_result,
             extension_receiver_target,
             parameters,
+            vararg_parameter,
             result,
             suspend,
             inline,
@@ -1183,6 +1362,9 @@ impl BodyFirChecker<'_> {
                 declared_receiver: declared_receiver.map(resolved).transpose()?,
                 extension_receiver: extension_receiver_target,
                 parameters: parameters.into_boxed_slice(),
+                vararg_parameter: vararg_parameter.map(|index| {
+                    u32::try_from(index).expect("too many external callable-reference parameters")
+                }),
                 result: resolved(result)?,
                 declared_result: declared_result.map(resolved).transpose()?,
                 suspend,
@@ -1312,10 +1494,7 @@ impl BodyFirChecker<'_> {
         adaptation: Option<FirReferenceAdaptation>,
     ) -> Result<FirExprKind, BodyCheckFailure> {
         let span = self.file.expr_span(expression);
-        let reified_type_parameter_ordinals = getter.reified_type_parameter_ordinals.as_ref();
-        let declaration = getter
-            .external_identity
-            .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget))?;
+        let (getter_callable, setter_callable, property_type_ty) = (getter, setter, property_type);
         let getter = self.external_property_reference_accessor(
             expression,
             receiver,
@@ -1339,6 +1518,28 @@ impl BodyFirChecker<'_> {
             .transpose()
             .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
         let mutable = setter.is_some();
+        // A callable reference has no selected generic-call record, so each accessor's type
+        // arguments are reconstructed from the specialized receiver and result and keyed to that
+        // accessor's own identity: one instantiation of the property, two accessor declarations.
+        let getter_substitutions = self.selected_accessor_substitutions(
+            expression,
+            None,
+            getter_callable,
+            receiver,
+            property_type_ty,
+            false,
+        )?;
+        let setter_substitutions = match setter_callable {
+            Some(setter) => self.selected_accessor_substitutions(
+                expression,
+                None,
+                setter,
+                receiver,
+                property_type_ty,
+                true,
+            )?,
+            None => Box::new([]),
+        };
         Ok(FirExprKind::PropertyReference {
             target: FirPropertyReferenceTarget::External {
                 reflection_owner,
@@ -1346,6 +1547,7 @@ impl BodyFirChecker<'_> {
                 setter: setter.map(Box::new),
                 extension_receiver: extension_receiver_target,
                 property_type,
+                setter_substitutions,
             },
             function_type: self.reference_function_type(expression)?,
             reflective: self.reference_is_reflective(expression),
@@ -1354,11 +1556,7 @@ impl BodyFirChecker<'_> {
             extension_receiver,
             context_arguments: Box::new([]),
             mutable,
-            substitutions: self.external_reference_substitutions(
-                expression,
-                declaration,
-                reified_type_parameter_ordinals,
-            )?,
+            substitutions: getter_substitutions,
             adaptation: adaptation.map(Box::new),
         })
     }
@@ -1417,6 +1615,7 @@ impl BodyFirChecker<'_> {
                 .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))
         };
         Ok(FirPropertyTarget::External {
+            dispatch_type: receiver.map(resolved).transpose()?,
             property,
             receiver: receiver.map(resolved).transpose()?,
             parameters: parameters
@@ -1432,39 +1631,6 @@ impl BodyFirChecker<'_> {
             metadata_constant_read: false,
             semantic_role: None,
         })
-    }
-
-    fn external_reference_substitutions(
-        &self,
-        expression: ExprId,
-        declaration: ExternalCallableId,
-        reified_type_parameter_ordinals: &[u32],
-    ) -> Result<Box<[FirTypeSubstitution]>, BodyCheckFailure> {
-        let span = self.file.expr_span(expression);
-        let resolved = |ty| {
-            ResolvedTy::new(ty)
-                .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))
-        };
-        self.info
-            .materialized_call_type_arguments(expression)
-            .map(|(ordinal, value)| {
-                let ordinal = u32::try_from(ordinal)
-                    .map_err(|_| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?;
-                let reified = reified_type_parameter_ordinals.contains(&ordinal);
-                let value = resolved(value)?;
-                Ok(FirTypeSubstitution {
-                    parameter: FirTypeParameterRef::External {
-                        callable: declaration,
-                        ordinal,
-                    },
-                    reified,
-                    value,
-                    reified_runtime: self.reified_substitution_runtime(reified, value, None),
-                    additional_bounds: Box::new([]),
-                })
-            })
-            .collect::<Result<Vec<_>, BodyCheckFailure>>()
-            .map(Vec::into_boxed_slice)
     }
 
     fn reference_adaptation(
@@ -1488,6 +1654,7 @@ impl BodyFirChecker<'_> {
                     values,
                     whole_array,
                     mapped_whole,
+                    default_at_or_before,
                     array,
                 } => {
                     let array_type = ResolvedTy::new(array).map_err(|error| {
@@ -1505,6 +1672,7 @@ impl BodyFirChecker<'_> {
                             values: values.into_boxed_slice(),
                             whole_array,
                             mapped_whole,
+                            default_at_or_before,
                             array_type,
                         })
                 }
@@ -1579,6 +1747,7 @@ struct ExternalReferenceDeclaration<'a> {
     declared_result: Option<Ty>,
     extension_receiver_target: bool,
     parameters: &'a [Ty],
+    vararg_parameter: Option<usize>,
     result: Ty,
     /// The declaration itself is `suspend`, as opposed to a reference suspend-converted to a
     /// `suspend` function type.
@@ -1604,6 +1773,7 @@ impl<'a> ExternalReferenceDeclaration<'a> {
             declared_result: callable.declared_ret,
             extension_receiver_target: false,
             parameters,
+            vararg_parameter: callable.vararg_index,
             result: callable.ret,
             suspend: callable.suspend,
             inline: callable.inline,
@@ -1627,6 +1797,7 @@ impl<'a> ExternalReferenceDeclaration<'a> {
             declared_result: member.declared_ret,
             extension_receiver_target: false,
             parameters: &member.params,
+            vararg_parameter: member.call_sig.vararg_index,
             result: member.ret,
             suspend: member.suspend(),
             inline: member.inline,

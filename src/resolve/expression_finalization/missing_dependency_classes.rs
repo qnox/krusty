@@ -13,25 +13,70 @@
 //! class `Absent` rather than a fabricated `Object`. Only a dependency declaration can name such a
 //! class: the current module's declarations name theirs in source, where an unresolved one is an
 //! unresolved reference.
+//!
+//! A read of a local whose type is an intersection is examined as well. A constituent nothing
+//! declares is `MISSING_DEPENDENCY_CLASS` at that read, and an unresolved member on the
+//! intersection names no receiver type. A single missing class stays with the supertype checker,
+//! so its unresolved members keep the receiver type.
 
 use super::super::*;
 use crate::types::TyKind;
 
 impl Checker<'_> {
-    /// Report the missing classes the declaration selected at `expression` names.
-    pub(super) fn check_expression_missing_classes(&mut self, expression: ExprId) {
+    /// Report the missing classes the declaration selected at `expression` names, and a missing
+    /// constituent of an intersection read at a name.
+    pub(super) fn check_expression_missing_classes(
+        &mut self,
+        expression: ExprId,
+        expression_ty: Ty,
+    ) {
         if self.discover_anonymous_captures {
             return;
         }
-        let Some((span, types)) = self.selected_signature_types(expression) else {
-            return;
-        };
-        let mut missing = Vec::new();
-        for ty in types {
-            self.collect_missing_classes(ty, &mut missing);
+        if let Some((span, types)) = self.selected_signature_types(expression) {
+            let mut missing = Vec::new();
+            for ty in types {
+                self.collect_missing_classes(ty, &mut missing);
+            }
+            self.report_missing_classes(span, &missing);
         }
+        self.report_missing_class_on_intersection_read(expression, expression_ty);
+    }
+
+    /// Whether `ty` is an intersection that names a class nothing declares.
+    pub(in crate::resolve) fn intersection_names_missing_class(&self, ty: Ty) -> bool {
+        let mut missing = Vec::new();
+        self.collect_missing_classes_in_intersection(ty, &mut missing)
+    }
+
+    fn report_missing_class_on_intersection_read(&mut self, expression: ExprId, ty: Ty) {
+        if !matches!(self.file.expr(expression), Expr::Name(_)) {
+            return;
+        }
+        let mut missing = Vec::new();
+        if !self.collect_missing_classes_in_intersection(ty, &mut missing) {
+            return;
+        }
+        self.report_missing_classes(self.span(expression), &missing);
+    }
+
+    /// True when `ty`, nullability stripped, is an intersection, collecting every missing class
+    /// its constituents name.
+    fn collect_missing_classes_in_intersection(&self, ty: Ty, missing: &mut Vec<TypeName>) -> bool {
+        let Some(parts) = bare_intersection_parts(ty) else {
+            return false;
+        };
+        let before = missing.len();
+        for part in parts {
+            self.collect_missing_classes(part, missing);
+            self.collect_missing_classes_in_intersection(part, missing);
+        }
+        missing.len() > before
+    }
+
+    fn report_missing_classes(&mut self, span: Span, missing: &[TypeName]) {
         for class in missing {
-            let class = missing_class_display(class);
+            let class = missing_class_display(*class);
             self.diags.error_named(
                 span,
                 crate::diag::names::MISSING_DEPENDENCY_CLASS,
@@ -266,4 +311,19 @@ fn missing_class_display(class: TypeName) -> String {
 /// one it cannot resolve is reported there as an unresolved reference.
 fn dependency<T>(external_identity: Option<T>) -> Option<()> {
     external_identity.map(|_| ())
+}
+
+/// The constituents of an intersection, after a nullable or flexible wrapper is removed. A type
+/// that is not an intersection has none: a single missing class is a supertype diagnostic.
+fn bare_intersection_parts(ty: Ty) -> Option<Vec<Ty>> {
+    let mut ty = ty;
+    loop {
+        match ty.kind() {
+            TyKind::Nullable(inner)
+            | TyKind::PlatformNullable(inner)
+            | TyKind::MutabilityFlexible(inner) => ty = inner,
+            TyKind::Intersection(parts) => return Some(parts.iter().copied().collect()),
+            _ => return None,
+        }
+    }
 }

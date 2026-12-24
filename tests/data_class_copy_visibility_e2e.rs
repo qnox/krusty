@@ -49,8 +49,6 @@ fn assert_matches_kotlinc(source: &str, args: &[&str], errors: &[String], warnin
 
 const DECLARATION: &str = "non-public primary constructor is exposed via the generated 'copy()' method of the 'data' class.\n\nThe generated 'copy()' will change its visibility in future releases.\n\nTo suppress the warning do one of the following:\n- Annotate the data class with the '@ConsistentCopyVisibility' annotation.\n- Use the '-Xconsistent-data-class-copy-visibility' compiler flag.\n- Annotate the data class with the '@ExposedCopyVisibility' annotation \n  (Discouraged, but can be used to keep binary compatibility).\n\nTo learn more, see the documentation of the '@ConsistentCopyVisibility' and '@ExposedCopyVisibility' annotations.\n\n";
 const USAGE: &str = "this 'copy()' exposes the non-public primary constructor of a 'data class'. See the appropriate 'data class' documentation or contact the 'data class' author for migration guidance.";
-const SUFFIX: &str =
-    "This will become an error in language version 2.5. See https://youtrack.jetbrains.com/issue/KT-11914.";
 
 const DATA_CLASSES: &str = "\
 data class D private constructor(val x: Int)
@@ -87,23 +85,30 @@ fn first_line(position: &str, message: &str) -> String {
 
 #[test]
 fn exposed_data_class_copy_is_a_deprecation_warning() {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    let suffix = if environment_release() >= KotlinVersion::V2_5_0 {
+        "This will become an error in a future release. See: https://youtrack.jetbrains.com/issue/KT-11914"
+    } else {
+        "This will become an error in language version 2.5. See https://youtrack.jetbrains.com/issue/KT-11914."
+    };
     let mut warnings = DECLARATIONS
         .iter()
         .map(|position| first_line(position, DECLARATION))
         .collect::<Vec<_>>();
     warnings.extend(
         USES.iter()
-            .map(|position| format!("{position}: {USAGE} {SUFFIX}")),
+            .map(|position| format!("{position}: {USAGE} {suffix}")),
     );
     assert_matches_kotlinc(DATA_CLASSES, &[], &[], &warnings);
     // The declaration message spans several lines; the front end reports it whole.
     let mut expected = DECLARATIONS
         .iter()
-        .map(|position| format!("{position}: warning: {DECLARATION}{SUFFIX}"))
+        .map(|position| format!("{position}: warning: {DECLARATION}{suffix}"))
         .collect::<Vec<_>>();
     expected.extend(
         USES.iter()
-            .map(|position| format!("{position}: warning: {USAGE} {SUFFIX}")),
+            .map(|position| format!("{position}: warning: {USAGE} {suffix}")),
     );
     let krusty = common::front_end_diagnostics_located(
         DATA_CLASSES,

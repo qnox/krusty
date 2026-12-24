@@ -31,6 +31,7 @@ use super::write::{KlibPlatform, KlibStamp, KlibWriter};
 pub const DECLINE_PREFIX: &str = "krusty: the KLIB writer does not support ";
 
 /// Writes a module as a KLIB.
+#[derive(Clone)]
 pub struct KlibBackend {
     platform: KlibPlatform,
     stamp: KlibStamp,
@@ -142,7 +143,7 @@ impl KlibBackend {
 
     fn record_file(
         &self,
-        file: &CheckedIrFile<'_>,
+        file: &mut CheckedIrFile<'_>,
         state: &mut KlibModule,
         diags: &mut DiagSink,
     ) -> DependencyExportSignatures {
@@ -270,6 +271,7 @@ impl KlibBackend {
                 classifier,
             )
         };
+        let declaration_names = |key| file.classifiers.classifier_declaration_name(key);
         let approximate =
             |ty| crate::metadata::declaration_approximation::approximate(&file.classifiers, ty);
         let tails = records
@@ -278,6 +280,7 @@ impl KlibBackend {
             .map(|(record, (secondary, nested))| {
                 record.tail(
                     ClassTailOptions {
+                        reference: ir.reference,
                         param_assertions: false,
                         annotations_in_metadata: self.annotations_in_metadata,
                         annotation_defaults_in_metadata,
@@ -285,6 +288,7 @@ impl KlibBackend {
                         intersection: Some(&approximate),
                         classifier_applications: &classifier_application,
                         primary_ctor_annotations: None,
+                        declaration_names: Some(&declaration_names),
                     },
                     secondary,
                     nested,
@@ -336,8 +340,13 @@ impl KlibBackend {
             &members,
             &declarations,
             self.annotations_in_metadata,
-            &classifier_application,
-            Some(&approximate),
+            ir.reference,
+            crate::metadata::MetadataTypeLookups {
+                declaration_names: Some(&declaration_names),
+                intersection_approximation: Some(&approximate),
+                classifier_applications: &classifier_application,
+                ..crate::metadata::MetadataTypeLookups::default()
+            },
         ) {
             Ok(fragment) => fragment,
             Err(error) => {
@@ -348,16 +357,110 @@ impl KlibBackend {
                 return DependencyExportSignatures::default();
             }
         };
-        let Some(package_exports) =
+        let Some(mut package_exports) =
             package_exports(ir, file.module_name, &segments, &fragment, diags)
         else {
             return DependencyExportSignatures::default();
         };
+        // Metadata describes the declarations as the source wrote them. The IR is what
+        // kotlinc serializes after its compiler plugins ran, so the plugins realize what they
+        // declared before the IR is collected, and the declarations they rewrote are signed from
+        // the physical shape they gave them.
+        let class_names = classes
+            .iter()
+            .map(|class| class.fq_name)
+            .collect::<Vec<_>>();
+        let stem = stem.clone();
+        file.realize_plugins();
+        let ir = &file.ir;
+        let Some(classes) = class_names
+            .iter()
+            .map(|name| {
+                ir.class_id_by_name(*name)
+                    .and_then(|class| ir.classes.get(class as usize))
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            diags.error(
+                crate::diag::Span::new(0, 0),
+                "internal error: a compiler plugin removed a library class",
+            );
+            return DependencyExportSignatures::default();
+        };
+        let ir_package: Vec<_> = segments
+            .iter()
+            .map(|segment| (*segment).to_owned())
+            .collect();
+        for source in &ir.package_functions {
+            if !ir.plugin_extended_signatures.contains(&source.function) {
+                continue;
+            }
+            match super::physical_signatures::physical_signature(ir, &ir_package, source.function) {
+                Ok(signature) => package_exports
+                    .declarations
+                    .realize_physical(source.function, signature),
+                Err(error) => {
+                    diags.error(
+                        crate::diag::Span::new(0, 0),
+                        format!(
+                            "{DECLINE_PREFIX}a function rewritten by a compiler plugin: {error}"
+                        ),
+                    );
+                    return DependencyExportSignatures::default();
+                }
+            }
+        }
         let file_name = format!("{simple_stem}.kt");
+        // What another file of the module names this file's classes by.
+        for (index, class) in ir.classes.iter().enumerate() {
+            if let Some(identity) = package_exports
+                .executables
+                .classifier(index as crate::ir::ClassId)
+            {
+                state
+                    .module_functions
+                    .insert_class(class.fq_name, identity.signature.clone());
+            }
+        }
+        // What another file of the module calls this file's functions by. A generic function is
+        // left out: a call of it passes type arguments common IR does not record yet.
+        for (callable, function) in &ir.checked_callable_functions {
+            let generic = ir
+                .signatures
+                .get(function)
+                .is_some_and(|generic| !generic.type_params.is_empty());
+            if let (
+                Some((super::body_tree::CallTarget::Public(signature), _)),
+                Some(declared),
+                false,
+            ) = (
+                package_exports.declarations.get(*function),
+                ir.functions.get(*function as usize),
+                generic,
+            ) {
+                state
+                    .module_functions
+                    .insert(*callable, (signature.clone(), declared.dispatch_receiver));
+            }
+        }
+        let checked_dependencies = file.klib_dependency_inline_bodies.and_then(|prepare| {
+            let roots = super::dependency_inline_bodies::serialized_roots(
+                ir,
+                &classes,
+                &package_exports.declarations,
+            );
+            prepare(ir, &roots)
+        });
+        let dependency_inline_bodies = checked_dependencies
+            .as_ref()
+            .map(super::dependency_inline_bodies::DependencyInlineBodies::new);
         let facts = super::inline_ir::BodyFacts {
+            classifiers: &file.classifiers,
             callables: &file.callables,
             builtins: super::inline_ir::builtin_operators(),
             exports: &package_exports.executables,
+            inline_file: file.klib_first_stage_inlining.then_some(file_name.as_str()),
+            dependency_inline_bodies: dependency_inline_bodies.as_ref(),
         };
         let inline_functions =
             super::inline_ir::collect(ir, &file_name, &package_exports.declarations, &facts);
@@ -368,45 +471,89 @@ impl KlibBackend {
             &package_exports.declarations,
             &facts,
         );
-        let top_level = inline_functions
+        let properties = super::property_ir::package_properties(
+            ir,
+            &file_name,
+            &package_exports.declarations,
+            &facts,
+        );
+        let functions = inline_functions
             .iter()
             .filter(|function| function.dispatch_receiver.is_none())
-            .count();
-        // Ordinary IR is an all-or-nothing module channel. The narrow writer currently owns one
-        // exact file component, so publish it only for a single-source module whose every metadata
-        // declaration is one of the exact serialized declarations. Otherwise retain the
-        // independently valid prepared component without claiming that it is the module's
-        // complete body graph.
-        let complete = state.fragments.is_empty()
-            && ir.package_properties.is_empty()
-            && ir.package_type_aliases.is_empty()
-            && ir.package_functions.len() == top_level;
-        state.main = match (state.main.take(), complete, prepared_classes) {
-            (None, true, Some(classes)) => Some(super::inline_ir::MainFile {
-                package: segments
-                    .iter()
-                    .map(|segment| (*segment).to_owned())
-                    .collect(),
-                classes,
-            }),
+            .cloned()
+            .collect::<Vec<_>>();
+        // Ordinary IR is an all-or-nothing module channel: it is published only while every
+        // metadata declaration of every file of the module is one of the exact serialized
+        // declarations. Otherwise the module retains the independently valid prepared component
+        // without claiming that it is the module's complete body graph. A type alias is not among
+        // them: kotlinc records it in metadata only, and a body's types are already expanded.
+        let complete = ir.package_functions.len() == functions.len();
+        state.ordinary = match (
+            state.ordinary.take(),
+            complete,
+            prepared_classes,
+            properties,
+        ) {
+            (Some(mut files), true, Some(classes), Some(properties)) => {
+                files.push(super::inline_ir::MainFile {
+                    file_name: file_name.clone(),
+                    package: ir_package.clone(),
+                    functions,
+                    classes,
+                    properties,
+                });
+                Some(files)
+            }
             _ => None,
         };
-        if self.requires_executable_ir && state.main.is_none() {
+        if self.requires_executable_ir && state.ordinary.is_none() {
             diags.error(
                 crate::diag::Span::new(0, 0),
                 format!(
                     "{DECLINE_PREFIX}a library whose complete executable IR it cannot serialize: \
-                     one source file of top-level functions and classes"
+                     top-level functions, properties and classes"
                 ),
             );
             return DependencyExportSignatures::default();
         }
-        state.inline_functions.extend(inline_functions);
+        if !inline_functions.is_empty() {
+            state.prepared_files.push(super::inline_ir::PreparedFile {
+                source_path: stem.clone(),
+                file_name,
+                package: ir_package,
+                functions: inline_functions,
+            });
+        }
         state.fragments.push((package, fragment));
         package_exports.executables
     }
 
-    fn finish(&self, state: KlibModule, module_name: &str) -> Vec<Artifact> {
+    /// Declines a library whose executable IR is required while a call between its files does
+    /// not link, which would leave the whole module's ordinary IR unwritten.
+    fn check_links(&self, state: &KlibModule, diags: &mut DiagSink) {
+        let module = &state.module_functions;
+        let links = state
+            .prepared_files
+            .iter()
+            .flat_map(|file| &file.functions)
+            .all(|function| function.links(module))
+            && state
+                .ordinary
+                .iter()
+                .flatten()
+                .all(|file| file.links(module));
+        if self.requires_executable_ir && !links {
+            diags.error(
+                crate::diag::Span::new(0, 0),
+                format!(
+                    "{DECLINE_PREFIX}a library whose complete executable IR it cannot serialize: \
+                     a call between its files to a generic or inherited function"
+                ),
+            );
+        }
+    }
+
+    fn finish(&self, mut state: KlibModule, module_name: &str) -> Vec<Artifact> {
         let mut writer = KlibWriter::new(module_name, self.stamp, self.platform);
         if let Some(target) = self.native_target {
             writer.set_property("native_targets", target.konan_name());
@@ -414,7 +561,32 @@ impl KlibBackend {
         for (package, fragment) in state.fragments {
             writer.add_fragment(&package, fragment);
         }
-        let inline_ir = super::inline_ir::artifacts(&state.inline_functions, state.main.as_ref());
+        let module = std::rc::Rc::new(std::mem::take(&mut state.module_functions));
+        // A prepared copy that calls another file's function it cannot name is not written, as
+        // one this writer cannot translate is not.
+        let mut prepared_links = true;
+        for file in &mut state.prepared_files {
+            let count = file.functions.len();
+            file.functions.retain(|function| function.links(&module));
+            prepared_links &= count == file.functions.len();
+        }
+        let ordinary = prepared_links
+            .then_some(state.ordinary)
+            .flatten()
+            .filter(|files| files.iter().all(|file| file.links(&module)))
+            .map(|mut files| {
+                // kotlinc lists a module's files sorted by their paths, whatever order its sources
+                // were given in. Every file of a module this writer names by its file name alone,
+                // the order of one directory's paths.
+                files.sort_by(|left, right| left.file_name.cmp(&right.file_name));
+                files
+            });
+        let inline_ir = super::inline_ir::artifacts(
+            &state.prepared_files,
+            ordinary.as_deref().unwrap_or_default(),
+            &module,
+            self.stamp.compiler,
+        );
         // The serialized inline-function types use Kotlin built-ins, so a library that carries
         // them depends on the platform's built-ins module, the standard edge a full KLIB records.
         let builtins = (!inline_ir.is_empty()).then_some(match self.platform {
@@ -442,29 +614,62 @@ impl KlibBackend {
 
 /// What the backend accumulates across the files of one module: each file's fragment and the
 /// package it declares into, in compilation order.
-#[derive(Default)]
 pub struct KlibModule {
     fragments: Vec<(String, Vec<u8>)>,
-    inline_functions: Vec<super::inline_ir::PreparedFunction>,
-    /// The module's one source file, while every declaration of it is written.
-    main: Option<super::inline_ir::MainFile>,
+    prepared_files: Vec<super::inline_ir::PreparedFile>,
+    /// The module's source files in compilation order (the finished library lists them sorted by
+    /// name), while every declaration of each is written; `None` once one is not.
+    ordinary: Option<Vec<super::inline_ir::MainFile>>,
+    /// What the module's files publish for the calls between them.
+    module_functions: super::body_tree::ModuleFunctions,
+}
+
+impl Default for KlibModule {
+    fn default() -> Self {
+        Self {
+            fragments: Vec::new(),
+            prepared_files: Vec::new(),
+            ordinary: Some(Vec::new()),
+            module_functions: Default::default(),
+        }
+    }
 }
 
 impl Backend for KlibBackend {
+    fn writes_klib_ir(&self) -> bool {
+        true
+    }
+
     type State = KlibModule;
 
     fn compilation_target(&self) -> CompilationTarget {
         self.target()
     }
 
+    // kotlinc serializes a call to a dependency's public inline function as a call: the program
+    // linking the library inlines that function's prepared copy, the one its link keeps.
+    fn expands_dependency_inline_calls(&self) -> bool {
+        false
+    }
+
+    // kotlinc serializes a call to a same-module inline function as a call too: the IR before its
+    // inliner runs. The calls whose shape cannot stay one are expanded for a named reason.
+    fn same_module_inlining(&self) -> crate::ir::SameModuleInlining {
+        crate::ir::SameModuleInlining::CompiledBodies
+    }
+
     fn lower_ir_file(
         &self,
-        file: CheckedIrFile<'_>,
+        mut file: CheckedIrFile<'_>,
         state: &mut Self::State,
         diags: &mut DiagSink,
     ) -> Vec<Artifact> {
-        let _ = self.record_file(&file, state, diags);
+        let _ = self.record_file(&mut file, state, diags);
         Vec::new()
+    }
+
+    fn check_module(&self, state: &Self::State, diags: &mut DiagSink) {
+        self.check_links(state, diags);
     }
 
     fn finalize(&self, state: Self::State, module_name: &str) -> Vec<Artifact> {
@@ -473,6 +678,10 @@ impl Backend for KlibBackend {
 }
 
 impl DependencyMetadata for KlibBackend {
+    fn writes_klib_ir(&self) -> bool {
+        true
+    }
+
     type State = KlibModule;
 
     fn compilation_target(&self) -> CompilationTarget {
@@ -481,11 +690,15 @@ impl DependencyMetadata for KlibBackend {
 
     fn record_ir_file(
         &self,
-        file: &CheckedIrFile<'_>,
+        file: &mut CheckedIrFile<'_>,
         state: &mut Self::State,
         diags: &mut DiagSink,
     ) -> DependencyExportSignatures {
         self.record_file(file, state, diags)
+    }
+
+    fn check_module(&self, state: &Self::State, diags: &mut DiagSink) {
+        self.check_links(state, diags);
     }
 
     fn finalize(&self, state: Self::State, module_name: &str) -> Vec<Artifact> {
@@ -513,7 +726,7 @@ fn package_exports(
     let decoded = match parse_package_fragment_checked(fragment) {
         Ok(decoded) => decoded,
         Err(error) => {
-            diags.error(
+            diags.internal_error(
                 crate::diag::Span::new(0, 0),
                 format!("internal error: cannot decode generated KLIB metadata: {error}"),
             );
@@ -523,7 +736,7 @@ fn package_exports(
     if decoded.functions.len() != ir.package_functions.len()
         || decoded.properties.len() != ir.package_properties.len()
     {
-        diags.error(
+        diags.internal_error(
             crate::diag::Span::new(0, 0),
             "internal error: generated KLIB metadata changed package declaration order",
         );
@@ -541,19 +754,20 @@ fn package_exports(
     let mut exports = DependencyExportSignatures::default();
     let mut declarations = super::inline_ir::DeclarationSignatures::default();
     for (source, declaration) in ir.package_functions.iter().zip(&decoded.functions) {
-        if source.visibility == crate::types::Visibility::Private {
-            continue;
-        }
         let signature = match package_function_signature(container, declaration) {
             Ok(signature) => signature,
             Err(error) => {
-                diags.error(
+                diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     format!("internal error: cannot sign generated KLIB function: {error}"),
                 );
                 return None;
             }
         };
+        if source.visibility == crate::types::Visibility::Private {
+            declarations.record_file_private(source.function, signature);
+            continue;
+        }
         declarations.record(source.function, signature.clone(), None);
         if declaration.is_inline {
             match super::prepared_inline::prepared_signature(
@@ -565,7 +779,7 @@ fn package_exports(
             ) {
                 Some(Ok(prepared)) => declarations.record_prepared(source.function, prepared),
                 Some(Err(error)) => {
-                    diags.error(
+                    diags.internal_error(
                         crate::diag::Span::new(0, 0),
                         format!("internal error: cannot sign a prepared inline copy: {error}"),
                     );
@@ -615,7 +829,7 @@ fn package_exports(
                 },
             ),
             Err(error) => {
-                diags.error(
+                diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     format!("internal error: cannot sign generated KLIB property: {error}"),
                 );
@@ -633,7 +847,7 @@ fn package_exports(
                 match package_property_accessor_signature(container, declaration, accessor) {
                     Ok(signature) => signature,
                     Err(error) => {
-                        diags.error(
+                        diags.internal_error(
                             crate::diag::Span::new(0, 0),
                             format!(
                             "internal error: cannot sign generated KLIB property accessor: {error}"
@@ -662,7 +876,7 @@ fn package_exports(
         } = layout
         {
             let Some(storage) = ir.statics.get(*storage as usize) else {
-                diags.error(
+                diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     "internal error: a package property has no checked storage",
                 );
@@ -694,7 +908,7 @@ fn package_exports(
                         ),
                     },
                     Err(error) => {
-                        diags.error(
+                        diags.internal_error(
                             crate::diag::Span::new(0, 0),
                             format!(
                                 "internal error: cannot sign generated KLIB property getter: {error}"
@@ -730,7 +944,7 @@ fn package_exports(
                         ),
                     },
                     Err(error) => {
-                        diags.error(
+                        diags.internal_error(
                             crate::diag::Span::new(0, 0),
                             format!(
                                 "internal error: cannot sign generated KLIB property setter: {error}"
@@ -754,7 +968,7 @@ fn package_exports(
         &mut exports,
         &mut declarations,
     ) {
-        diags.error(
+        diags.internal_error(
             crate::diag::Span::new(0, 0),
             format!("internal error: cannot sign generated KLIB class function: {error}"),
         );
@@ -828,23 +1042,68 @@ fn record_class_function_exports(
             classes: &chain,
             native_interop_library: false,
         };
+        if source.is_enum {
+            exports.record_enum_members(
+                class_id,
+                crate::metadata::id_signature::enum_class_member_signatures(
+                    container,
+                    class.has_enum_entries,
+                )
+                .map_err(|error| format!("{name}: {error}"))?,
+            );
+        }
         for (declaration, origin) in class.functions.iter().zip(&record.method_origins) {
             if declaration.visibility == crate::types::Visibility::Private {
                 continue;
             }
-            let FunctionOrigin::Declared(callable) = origin else {
-                continue;
-            };
-            let function = ir
-                .checked_callable_functions
-                .get(callable)
-                .copied()
-                .ok_or_else(|| {
-                    format!(
-                        "class function {} has no IR body identity",
-                        declaration.name
+            let function = match origin {
+                FunctionOrigin::Declared(callable) => ir
+                    .checked_callable_functions
+                    .get(callable)
+                    .copied()
+                    .ok_or_else(|| {
+                        format!(
+                            "class function {} has no IR body identity",
+                            declaration.name
+                        )
+                    })?,
+                // The forwarder common lowering generates for an `interface by` delegate is a
+                // declaration of the class like any other: the metadata publishes it, and its
+                // body is code this module emits for a caller in another module to reach.
+                FunctionOrigin::Delegation(function) => *function,
+                // The `equals`, `hashCode` and `toString` common lowering generates are
+                // declarations of the class like any other: the metadata publishes them.
+                FunctionOrigin::DataMember(role) => ir
+                    .data_class_member(source.fq_name_id(), *role)
+                    .ok_or_else(|| {
+                        format!(
+                            "generated class function {} has no IR body identity",
+                            declaration.name
+                        )
+                    })?,
+                FunctionOrigin::ValueClassAny(member) => ir
+                    .data_class_member(
+                        source.fq_name_id(),
+                        match member {
+                            crate::ir::IrValueClassAnyMember::Equals => {
+                                crate::ir::IrDataClassMemberRole::Equals
+                            }
+                            crate::ir::IrValueClassAnyMember::HashCode => {
+                                crate::ir::IrDataClassMemberRole::HashCode
+                            }
+                            crate::ir::IrValueClassAnyMember::ToString => {
+                                crate::ir::IrDataClassMemberRole::ToString
+                            }
+                        },
                     )
-                })?;
+                    .ok_or_else(|| {
+                        format!(
+                            "generated class function {} has no IR body identity",
+                            declaration.name
+                        )
+                    })?,
+                _ => continue,
+            };
             let signature = package_function_signature(container, declaration)
                 .map_err(|error| format!("{name}.{}: {error}", declaration.name))?;
             let receiver = if declaration.is_static {
@@ -871,24 +1130,26 @@ fn record_class_function_exports(
                     )
                 })?)
             };
+            declarations.record(function, signature.clone(), receiver);
             // The current prepared writer can serialize a non-generic dispatch classifier exactly.
             // A generic owner also needs its class parameters remapped into the synthetic prepared
             // root; do not publish a raw receiver that would erase that declaration contract.
-            if source.type_params.is_empty() && source.captured_type_params.is_empty() {
-                declarations.record(function, signature.clone(), receiver);
-                if declaration.is_inline && !declaration.is_static {
-                    let dispatch = crate::types::Ty::obj_name(source.fq_name_id());
-                    if let Some(prepared) = super::prepared_inline::prepared_signature(
-                        ir,
-                        package,
-                        function,
-                        Some(dispatch),
-                        declaration.vararg,
-                    ) {
-                        let prepared = prepared
-                            .map_err(|error| format!("{name}.{}: {error}", declaration.name))?;
-                        declarations.record_prepared(function, prepared);
-                    }
+            if source.type_params.is_empty()
+                && source.captured_type_params.is_empty()
+                && declaration.is_inline
+                && !declaration.is_static
+            {
+                let dispatch = crate::types::Ty::obj_name(source.fq_name_id());
+                if let Some(prepared) = super::prepared_inline::prepared_signature(
+                    ir,
+                    package,
+                    function,
+                    Some(dispatch),
+                    declaration.vararg,
+                ) {
+                    let prepared = prepared
+                        .map_err(|error| format!("{name}.{}: {error}", declaration.name))?;
+                    declarations.record_prepared(function, prepared);
                 }
             }
             if !declaration.is_static {
@@ -905,6 +1166,24 @@ fn record_class_function_exports(
                 }
             }
             if !crate::backend::has_standalone_dependency_code(ir, function) {
+                // A declaration without code has no callable to export, but a call leaving its
+                // defaults out still reaches the entry that evaluates them.
+                if ir.functions[function as usize].body.is_none()
+                    && crate::backend::default_arguments::publishes_entry(ir, function)
+                {
+                    exports.record_entry_only_callable(
+                        function,
+                        crate::libraries::KlibDependencyCallable {
+                            module: module_name.to_owned(),
+                            declaration: crate::libraries::KlibDeclarationSignature::Public(
+                                signature,
+                            ),
+                        },
+                    );
+                    if let Some(receiver) = receiver {
+                        exports.record_member_receiver(function, receiver);
+                    }
+                }
                 continue;
             }
             exports.record_callable(
@@ -964,12 +1243,7 @@ fn record_constructor_exports(
             class.constructors.len(),
         ));
     }
-    if source.is_interface
-        || source.is_object
-        || source.is_companion
-        || source.is_enum
-        || source.is_annotation
-    {
+    if source.is_interface || source.is_object || source.is_companion {
         return Ok(());
     }
     let primary = record
@@ -987,7 +1261,8 @@ fn record_constructor_exports(
         .skip(skipped)
         .zip(primary.into_iter().chain(secondaries))
     {
-        if declaration.visibility == crate::types::Visibility::Private {
+        // An enum's private constructor is a declaration its own constants call.
+        if declaration.visibility == crate::types::Visibility::Private && !source.is_enum {
             continue;
         }
         let signature = constructor_signature(container, declaration)
@@ -1000,7 +1275,8 @@ fn record_constructor_exports(
             module: module_name.to_owned(),
             declaration: crate::libraries::KlibDeclarationSignature::Public(signature),
         };
-        if source.is_abstract || source.is_sealed {
+        // An enum's constructor creates only its own constants, so it is a declaration only.
+        if source.is_abstract || source.is_sealed || source.is_enum {
             exports
                 .record_constructor_declaration(constructor, identity)
                 .map_err(str::to_owned)?;
@@ -1437,19 +1713,15 @@ fn library_classes(ir: &IrFile) -> Result<Vec<&IrClass>, crate::metadata::class_
         .rev()
         .map(|(_, class)| class)
         .collect::<Vec<_>>();
+    let nested = crate::metadata::class_declarations::NestedClassifierInventory::new(ir);
     while let Some(class) = pending.pop() {
         ordered.push(class);
-        pending.extend(
-            crate::metadata::class_declarations::nested_classifiers(ir, class)
-                .iter()
-                .rev()
-                .map(|segment| {
-                    let id = ir
-                        .class_id_by_name(class.fq_name.nested_child(segment))
-                        .expect("a listed nested classifier is declared in its owner's file");
-                    &ir.classes[id as usize]
-                }),
-        );
+        pending.extend(nested.names(class).into_iter().rev().map(|segment| {
+            let id = ir
+                .class_id_by_name(class.fq_name.nested_child(segment))
+                .expect("a listed nested classifier is declared in its owner's file");
+            &ir.classes[id as usize]
+        }));
     }
     Ok(ordered)
 }

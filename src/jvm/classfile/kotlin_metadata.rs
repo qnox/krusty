@@ -70,7 +70,11 @@ impl ClassWriter {
         let mut body = Vec::new();
         u2(&mut body, anno_type);
         let package_name = self.metadata_package_name.take();
-        let elements = 3 + [
+        // kotlinc writes `xi` only when a flag is set: a regenerated class whose public-ABI flag the
+        // call site cleared has none.
+        let xi = stamp.xi(xi);
+        let elements = 2 + [
+            xi != 0,
             d1.is_some(),
             d2.is_some(),
             xs.is_some(),
@@ -86,9 +90,11 @@ impl ClassWriter {
         let n_k = self.cp.utf8("k");
         u2(&mut body, n_k);
         self.ev_int(&mut body, k);
-        let n_xi = self.cp.utf8("xi");
-        u2(&mut body, n_xi);
-        self.ev_int(&mut body, stamp.xi(xi));
+        if xi != 0 {
+            let n_xi = self.cp.utf8("xi");
+            u2(&mut body, n_xi);
+            self.ev_int(&mut body, xi);
+        }
         if let Some(d1) = d1 {
             let n_d1 = self.cp.utf8("d1");
             u2(&mut body, n_d1);

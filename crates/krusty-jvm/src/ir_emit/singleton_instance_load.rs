@@ -1,8 +1,8 @@
 //! Which JVM field a singleton value loads while one class is being emitted.
 //!
 //! The published field of an interface companion is the interface's `Companion` field. That field
-//! is assigned only after the companion `<clinit>` returns, so the companion and a class declared
-//! in its initializer load `$$INSTANCE`, which that `<clinit>` stores first.
+//! is assigned only after the companion `<clinit>` returns. An initializer that runs there and
+//! the classes it declares load `$$INSTANCE`, which that `<clinit>` stores first.
 
 use crate::private_static_access::StaticOwner;
 use krusty::ir::{IrEnclosure, IrFile};
@@ -58,9 +58,8 @@ pub(super) fn published_singleton(
 
 /// The interface companion whose `$$INSTANCE` code of `owner` loads for a self-read.
 ///
-/// That is `owner` when it is the companion, and the companion that encloses a class declared in
-/// its initializer. An anonymous object there is its own class, but it still runs before the
-/// interface's `Companion` field is assigned. The emitter caches this once from [`StaticOwner`].
+/// A class declared in a companion-owned initializer can run before publication. A class declared
+/// in an interface-owned initializer can already read the published field.
 pub(super) fn self_companion(ir: &IrFile, owner: Option<StaticOwner>) -> Option<TypeName> {
     let StaticOwner::Class(name) = owner? else {
         return None;
@@ -74,7 +73,14 @@ pub(super) fn self_companion(ir: &IrFile, owner: Option<StaticOwner>) -> Option<
         return None;
     };
     let companion = ir.classes.get(enclosing as usize)?;
-    super::companion_of_interface(ir, companion).then_some(companion.fq_name)
+    if !companion.is_companion {
+        return None;
+    }
+    let outer = crate::companion_storage::holder(ir, companion.fq_name)?;
+    let outer = &ir.classes[ir.class_id_by_name(outer)? as usize];
+    (super::is_jvm_interface(outer)
+        && !crate::companion::outer_runs_companion_initializer(ir, outer, enclosing, |_| false))
+    .then_some(companion.fq_name)
 }
 
 pub(super) fn loaded_instance(
@@ -120,7 +126,7 @@ mod tests {
     }
 
     #[test]
-    fn an_initializer_object_uses_the_enclosing_interface_companion() {
+    fn a_fieldless_initializer_object_uses_the_published_interface_companion() {
         use krusty::ir::IrClass;
         let mut ir = IrFile::default();
         let interface_name = type_name("Test");
@@ -150,7 +156,7 @@ mod tests {
         );
         assert_eq!(
             self_companion(&ir, Some(StaticOwner::Class(anonymous_name))),
-            Some(companion_name)
+            None
         );
         assert_eq!(self_companion(&ir, Some(StaticOwner::Facade)), None);
         assert_eq!(

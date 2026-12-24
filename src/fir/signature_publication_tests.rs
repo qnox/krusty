@@ -40,6 +40,7 @@ fn compact_call_publication_replaces_the_rigid_evaluated_result() {
         name: None,
         spread: false,
         lambda: false,
+        trailing_lambda: false,
     }]);
     let spelling = graph.intern_name("selectedJavaResult");
     let target = graph.add_callable_selection(DeferredCallableSelection {

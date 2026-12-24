@@ -33,7 +33,7 @@ enum InPlaceDelegate {
     /// still evaluated where the field was initialized, since reading it may run a class
     /// initializer.
     Singleton,
-    /// A literal: nothing to evaluate.
+    /// A literal, `this`, or `inner`-class enclosing `this` chain: nothing to evaluate.
     Constant,
 }
 
@@ -64,7 +64,10 @@ fn in_place_delegate(
         }
         IrExpr::SingletonValue { .. }
         | IrExpr::UnitInstance
-        | IrExpr::EnumEntry { .. }
+        | IrExpr::EnumEntry {
+            self_receiver: None,
+            ..
+        }
         | IrExpr::StaticInstance { .. }
         | IrExpr::ExternalStaticInstance { .. } => Some(InPlaceDelegate::Singleton),
         // An unsigned literal is a value-class construction on the JVM, not a constant there.
@@ -77,9 +80,14 @@ fn in_place_delegate(
         IrExpr::GetStatic(index) if reads_final_stored_value(&ir.statics[*index as usize]) => {
             Some(InPlaceDelegate::Singleton)
         }
-        // A member initializer's value 0 is its class's instance receiver, which every accessor
-        // and the generated delegate method also read as value 0.
-        IrExpr::GetValue(0) if scope == DelegateScope::Member => Some(InPlaceDelegate::Singleton),
+        // A member initializer's value 0 is its class's instance receiver (`this`), and an
+        // `inner`-class `EnclosingInstance` chain from it reads an enclosing receiver (`this@Outer`).
+        // Neither has an initialization side effect, so kotlinc drops the field store without a `nop`.
+        IrExpr::GetValue(0) | IrExpr::EnclosingInstance { .. }
+            if scope == DelegateScope::Member && is_member_this_chain(ir, delegate) =>
+        {
+            Some(InPlaceDelegate::Constant)
+        }
         IrExpr::PropertyRead {
             receiver,
             operation,
@@ -92,6 +100,16 @@ fn in_place_delegate(
             Some(InPlaceDelegate::Singleton)
         }
         _ => None,
+    }
+}
+
+/// Whether `delegate` reads the class's own instance receiver (`this`, value 0) or follows a chain
+/// of `inner`-class enclosing-instance edges (`this@Outer`) from it.
+fn is_member_this_chain(ir: &IrFile, delegate: ExprId) -> bool {
+    match ir.expr(delegate) {
+        IrExpr::GetValue(0) => true,
+        IrExpr::EnclosingInstance { receiver, .. } => is_member_this_chain(ir, *receiver),
+        _ => false,
     }
 }
 
@@ -568,16 +586,13 @@ fn approximate_type_parameters(
             visiting.remove(name.as_str());
             approximated
         }
-        TyKind::Fun(signature) => Ty::fun_with_shape(
+        TyKind::Fun(signature) => signature.with_components(
             signature
                 .params
                 .iter()
                 .map(|parameter| approximate_type_parameters(*parameter, parameters, visiting))
                 .collect(),
             approximate_type_parameters(signature.ret, parameters, visiting),
-            signature.context_count,
-            signature.has_receiver,
-            signature.suspend,
         ),
         TyKind::Nullable(inner) => {
             approximate_type_parameter_wrapper(inner, parameters, visiting, Ty::nullable)
@@ -797,26 +812,28 @@ fn add_delegate_method(ir: &mut IrFile, method: DelegateMethod) -> u32 {
         dispatch_receiver: method.dispatch_receiver,
         param_checks: Vec::new(),
     });
-    ir.fn_params.insert(
-        function,
-        FnParamInfo::identities(
-            (0..parameter_count)
-                .map(|_| {
-                    IrParameterIdentity::generated(
-                        IrGeneratedParameterRole::DelegateMethodReceiver,
-                        None,
-                    )
-                })
-                .collect(),
-        ),
-    );
+    ir.facts_mut(function).params = Some(FnParamInfo::identities(
+        (0..parameter_count)
+            .map(|_| {
+                IrParameterIdentity::generated(
+                    IrGeneratedParameterRole::DelegateMethodReceiver,
+                    None,
+                )
+            })
+            .collect(),
+    ));
     // Its `<this>` parameter is a debug local, as in any generated accessor.
-    ir.fn_debug_locals.insert(function);
+    ir.facts_mut(function).debug_locals = true;
     ir.method_visibilities.insert(function, Visibility::Private);
     // kotlinc writes it `private static`, without `final`.
     ir.open_methods.insert(function);
-    if let Some(order) = ir.fn_source_order.get(&method.source_order_of).copied() {
-        ir.fn_source_order.insert(function, order);
+    if let Some(order) = ir
+        .facts(method.source_order_of)
+        .source_order
+        .as_ref()
+        .copied()
+    {
+        ir.facts_mut(function).source_order = Some(order);
     }
     function
 }

@@ -8,12 +8,15 @@
 //! error.
 
 use crate::fir::ExternalCallableId;
-use crate::libraries::{Callables, FnKind};
+use crate::libraries::{Callables, FnKind, FunctionInfo, PropKind};
 use crate::plugins::runtime_declarations::{
     BoundRuntimeFunction, RuntimeDeclaration, RuntimeFunction, RuntimeRequirement,
 };
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
-use crate::types::Ty;
+use crate::types::{
+    ty_canonicalize_params, ty_map_symbols, ty_without_type_use_annotations, Ty, TyKind, TypeName,
+};
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 /// The runtime function each requirement selected among the provider's declarations, or why none
@@ -61,6 +64,8 @@ impl PluginRuntimeInventory {
 /// One overload the provider declares for a required runtime function.
 struct Declared {
     deprecated_hidden: bool,
+    /// The declaration's type parameters, in declared order.
+    formals: Vec<crate::types::TyParamName>,
     params: Vec<Ty>,
     ret: Ty,
     identity: Option<ExternalCallableId>,
@@ -70,6 +75,12 @@ fn declared_overloads(
     source: &dyn SymbolSource,
     requirement: &RuntimeRequirement,
 ) -> Vec<Declared> {
+    if let RuntimeDeclaration::MemberGetter(owner) = requirement.declaration {
+        return declared_getters(source, owner, requirement.name);
+    }
+    if let RuntimeDeclaration::PackageExtensionGetter(package) = requirement.declaration {
+        return declared_extension_getters(source, package, requirement.name);
+    }
     let (declared, kind) = match requirement.declaration {
         // A package declares its top-level functions in its own namespace.
         RuntimeDeclaration::Package(package) => (
@@ -79,6 +90,14 @@ fn declared_overloads(
                 .clone(),
             FnKind::TopLevel,
         ),
+        // A package's top-level extension functions are its callables of the extension kind.
+        RuntimeDeclaration::PackageExtension(package) => (
+            source
+                .symbols(SymbolNamespace::Package(package), requirement.name)
+                .callables
+                .clone(),
+            FnKind::Extension,
+        ),
         // A classifier's members are its normalized declared callables.
         RuntimeDeclaration::Member(owner) => (
             source
@@ -87,6 +106,9 @@ fn declared_overloads(
                 .unwrap_or(Callables::None),
             FnKind::Member,
         ),
+        RuntimeDeclaration::MemberGetter(_) | RuntimeDeclaration::PackageExtensionGetter(_) => {
+            unreachable!("a property getter is answered before the function kinds")
+        }
         // A classifier's static functions take no receiver: they live in its namespace.
         RuntimeDeclaration::Static(owner) => (
             source
@@ -95,6 +117,7 @@ fn declared_overloads(
                 .clone(),
             FnKind::TopLevel,
         ),
+        RuntimeDeclaration::Constructor(owner) => return constructor_overloads(source, owner),
     };
     declared
         .functions()
@@ -102,11 +125,116 @@ fn declared_overloads(
         .filter(|candidate| candidate.kind == kind)
         .map(|candidate| Declared {
             deprecated_hidden: candidate.flags.deprecated_hidden,
+            formals: candidate
+                .generic_sig
+                .as_ref()
+                .map(|signature| signature.formals.clone())
+                .unwrap_or_default(),
             params: candidate.callable.params.clone(),
-            ret: candidate.callable.ret,
+            ret: declared_result(candidate),
             identity: candidate.callable.external_identity,
         })
         .collect()
+}
+
+/// The result a function declares: the one its generic signature records, which every provider
+/// normalizes over the declaration's own type parameters (`fun <T> remember(...): T` is `T`). A
+/// provider's call-site `ret` may be its target's erasure of it, which a requirement never spells.
+fn declared_result(candidate: &FunctionInfo) -> Ty {
+    candidate
+        .generic_sig
+        .as_ref()
+        .map_or(candidate.callable.ret, |signature| signature.ret)
+}
+
+/// A declaration signature up to consistent renaming of its type variables. Comparing the complete
+/// parameter and result sequence preserves links between occurrences of the same formal, even when
+/// several different formals have equal bounds. Type-use annotations do not distinguish types.
+fn alpha_signature(params: &[Ty], result: Ty) -> Vec<Ty> {
+    let components = params.iter().copied().chain([result]);
+    let formals = RefCell::new(Vec::new());
+    for ty in components.clone() {
+        ty_map_symbols(ty, &|symbol, bound| {
+            if let TyKind::TyParam(name, _) = symbol.kind() {
+                let mut formals = formals.borrow_mut();
+                if !formals.contains(&name) {
+                    formals.push(name);
+                }
+            }
+            symbol.with_symbol_bound(bound)
+        });
+    }
+    let formals = formals.into_inner();
+    components
+        .map(|ty| ty_without_type_use_annotations(ty_canonicalize_params(ty, &formals)))
+        .collect()
+}
+
+/// The getters of the member properties `owner` declares under `name`.
+fn declared_getters(source: &dyn SymbolSource, owner: TypeName, name: &str) -> Vec<Declared> {
+    let (_, properties) = source
+        .classifier(owner)
+        .and_then(|classifier| classifier.declared_callables.get(name).cloned())
+        .unwrap_or(Callables::None)
+        .into_parts();
+    properties
+        .overloads
+        .iter()
+        .filter(|property| property.kind == PropKind::Member)
+        .map(|property| Declared {
+            deprecated_hidden: property.deprecated_hidden,
+            formals: property.formals.clone(),
+            params: property.getter.params.clone(),
+            ret: property.ty,
+            identity: property.getter.external_identity,
+        })
+        .collect()
+}
+
+/// The getters of the top-level extension properties `package` declares under `name`; each one's
+/// declared parameter is its receiver.
+fn declared_extension_getters(
+    source: &dyn SymbolSource,
+    package: TypeName,
+    name: &str,
+) -> Vec<Declared> {
+    let (_, properties) = source
+        .symbols(SymbolNamespace::Package(package), name)
+        .callables
+        .clone()
+        .into_parts();
+    properties
+        .overloads
+        .iter()
+        .filter(|property| property.kind == PropKind::Extension)
+        .map(|property| Declared {
+            deprecated_hidden: property.deprecated_hidden,
+            formals: property.formals.clone(),
+            params: property.getter.params.clone(),
+            ret: property.ty,
+            identity: property.getter.external_identity,
+        })
+        .collect()
+}
+
+/// A classifier's constructors, normalized by its provider.
+fn constructor_overloads(source: &dyn SymbolSource, owner: TypeName) -> Vec<Declared> {
+    source
+        .classifier(owner)
+        .map(|classifier| {
+            classifier
+                .constructors
+                .iter()
+                .map(|constructor| Declared {
+                    deprecated_hidden: constructor.deprecated_hidden(),
+                    formals: Vec::new(),
+                    params: constructor.params.clone(),
+                    ret: Ty::obj_name(owner),
+                    identity: constructor.external_identity,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 /// The one overload with the requirement's exact signature.
@@ -124,10 +252,11 @@ fn select(
         }
         .described()
     };
+    let required = alpha_signature(&requirement.params, requirement.ret);
     let mut candidates = overloads.iter().filter(|overload| {
         !overload.deprecated_hidden
-            && overload.params == requirement.params
-            && overload.ret == requirement.ret
+            && overload.params.len() == requirement.params.len()
+            && alpha_signature(&overload.params, overload.ret) == required
     });
     let (Some(candidate), None) = (candidates.next(), candidates.next()) else {
         return Err(format!(
@@ -138,10 +267,21 @@ fn select(
     let target = candidate
         .identity
         .ok_or_else(|| format!("`{}` has no dependency identity", described()))?;
+    // A generic declaration is bound at its own signature, so a call's type arguments name its
+    // type parameters, not the spelling the requirement used for them.
+    if candidate.formals.is_empty() {
+        return Ok(BoundRuntimeFunction {
+            target,
+            type_parameters: Vec::new(),
+            params: requirement.params.clone(),
+            ret: requirement.ret,
+        });
+    }
     Ok(BoundRuntimeFunction {
         target,
-        params: requirement.params.clone(),
-        ret: requirement.ret,
+        type_parameters: candidate.formals.clone(),
+        params: candidate.params.clone(),
+        ret: candidate.ret,
     })
 }
 
@@ -151,7 +291,6 @@ mod tests {
     use crate::libraries::{FunctionInfo, FunctionSet, LibraryCallable, ResolvedSymbols};
     use crate::types::{type_name, TypeName};
     use std::cell::Cell;
-    use std::rc::Rc;
 
     /// Declarations that count every query the provider answers.
     struct Declarations {
@@ -160,9 +299,13 @@ mod tests {
     }
 
     impl SymbolSource for Declarations {
-        fn symbols(&self, _namespace: SymbolNamespace, _name: &str) -> Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            _namespace: SymbolNamespace,
+            _name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             self.queries.set(self.queries.get() + 1);
-            Rc::new(self.symbols.clone())
+            std::sync::Arc::new(self.symbols.clone())
         }
     }
 
@@ -223,6 +366,250 @@ mod tests {
         );
     }
 
+    /// A top-level extension property `example.value` of `receiver` and type `ty` over `formals`.
+    fn extension_getter_property(
+        receiver: Ty,
+        ty: Ty,
+        formals: Vec<crate::types::TyParamName>,
+    ) -> crate::libraries::PropertyInfo {
+        use crate::libraries::{
+            LibraryCallable, PropertyInfo, PropertyProducer, PropertyReadStability,
+        };
+        use crate::types::Visibility;
+        let mut getter = LibraryCallable::library(
+            type_name("example/ValueKt"),
+            "getValue",
+            vec![receiver],
+            ty,
+            ty,
+            "",
+        );
+        getter.external_identity = Some(ExternalCallableId::from_raw(9));
+        PropertyInfo {
+            stores_backing_field: false,
+            return_value_status: None,
+            name: "value".to_owned(),
+            kind: PropKind::Extension,
+            receiver: Some(receiver),
+            associated_classifier: None,
+            associated_access_owner: None,
+            companion_associated: false,
+            formals,
+            ty,
+            context_count: 0,
+            context_param_names: Vec::new(),
+            context_parameter_identities: Vec::new(),
+            getter,
+            setter: None,
+            setter_visibility: Visibility::Private,
+            setter_parameter_name: None,
+            is_const: false,
+            implicit_integer_coercion: false,
+            compile_time_constant: None,
+            metadata_constant_read: false,
+            deprecated_hidden: false,
+            accessor_availability: Default::default(),
+            is_final: true,
+            visibility: Visibility::Public,
+            owner: type_name("example/ValueKt"),
+            receiver_rank: 0,
+            source_key: None,
+            stable_declaration: None,
+            source_visible: true,
+            getter_declaration: None,
+            setter_declaration: None,
+            source_member: None,
+            producer: PropertyProducer::KotlinAccessor,
+            read_stability: PropertyReadStability::Unstable,
+        }
+    }
+
+    #[test]
+    fn an_extension_property_getter_is_selected_by_its_receiver() {
+        use crate::libraries::PropertySet;
+        let package = type_name("example");
+        let property = extension_getter_property(Ty::String, Ty::Int, Vec::new());
+        let declared = Declarations {
+            symbols: ResolvedSymbols {
+                callables: Callables::Properties(PropertySet {
+                    overloads: vec![property],
+                }),
+                ..ResolvedSymbols::default()
+            },
+            queries: Cell::new(0),
+        };
+        let getter = |receiver: Ty| RuntimeFunction {
+            declaration: RuntimeDeclaration::PackageExtensionGetter(package),
+            name: "value",
+            params: vec![receiver],
+            ret: Ty::Int,
+            appended: Vec::new(),
+        };
+        let inventory = PluginRuntimeInventory::freeze(
+            &declared,
+            &[
+                getter(Ty::String).requirement(),
+                getter(Ty::Int).requirement(),
+            ],
+        );
+        assert_eq!(
+            inventory.select(&getter(Ty::String)).unwrap().target,
+            ExternalCallableId::from_raw(9)
+        );
+        assert_eq!(
+            inventory.select(&getter(Ty::Int)).unwrap_err(),
+            "the runtime on the classpath declares no single `example.value(Int): Int`"
+        );
+    }
+
+    #[test]
+    fn a_generic_declaration_is_bound_at_its_own_type_parameters() {
+        use crate::libraries::PropertySet;
+        use crate::types::TyParamName;
+        let bound = Ty::obj("kotlin/Any");
+        let declared = Ty::ty_param("V", bound);
+        let required = Ty::ty_param("T", bound);
+        let property = extension_getter_property(declared, declared, TyParamName::all(&["V"]));
+        let declared_callables = Declarations {
+            symbols: ResolvedSymbols {
+                callables: Callables::Properties(PropertySet {
+                    overloads: vec![property],
+                }),
+                ..ResolvedSymbols::default()
+            },
+            queries: Cell::new(0),
+        };
+        let function = RuntimeFunction {
+            declaration: RuntimeDeclaration::PackageExtensionGetter(type_name("example")),
+            name: "value",
+            params: vec![required],
+            ret: required,
+            appended: Vec::new(),
+        };
+        let inventory =
+            PluginRuntimeInventory::freeze(&declared_callables, &[function.requirement()]);
+        let selected = inventory.select(&function).unwrap();
+        assert_eq!(selected.type_parameters, TyParamName::all(&["V"]));
+        assert_eq!(selected.params, vec![declared]);
+        assert_eq!(selected.ret, declared);
+    }
+
+    #[test]
+    fn a_type_variable_inside_a_declared_argument_is_named_by_its_bound() {
+        let same_declared = |declared: Ty, required: Ty| {
+            alpha_signature(&[], declared) == alpha_signature(&[], required)
+        };
+        let required = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let declared = Ty::ty_param("Other", Ty::nullable(Ty::obj("kotlin/Any")));
+        assert!(same_declared(
+            Ty::obj_args("example/Strategy", &[declared]),
+            Ty::obj_args("example/Strategy", &[required]),
+        ));
+        assert!(!same_declared(
+            Ty::obj_args("example/Strategy", &[Ty::String]),
+            Ty::obj_args("example/Strategy", &[required]),
+        ));
+        assert!(same_declared(
+            Ty::nullable(declared),
+            Ty::nullable(required),
+        ));
+        assert!(!same_declared(declared, Ty::nullable(required)));
+        assert!(same_declared(
+            Ty::fun(Vec::new(), declared),
+            Ty::fun(Vec::new(), required),
+        ));
+        assert!(!same_declared(
+            Ty::fun(Vec::new(), Ty::String),
+            Ty::fun(Vec::new(), required),
+        ));
+        assert!(!same_declared(
+            Ty::obj_args("example/Other", &[declared]),
+            Ty::obj_args("example/Strategy", &[required]),
+        ));
+    }
+
+    #[test]
+    fn a_generic_result_is_selected_by_the_declared_signature_not_a_targets_erasure() {
+        use crate::libraries::GenericSig;
+        let owner = type_name("example/Runtime");
+        let variable = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let (mut declared, mut runtime) = runtime(owner);
+        runtime.name = "run";
+        runtime.params = vec![variable];
+        runtime.ret = variable;
+        let Callables::Functions(functions) = &mut declared.symbols.callables else {
+            unreachable!()
+        };
+        let candidate = &mut functions.overloads[0];
+        // A JVM provider reports the call-site result erased; a KLIB reports the variable.
+        candidate.callable.params = vec![variable];
+        candidate.callable.ret = Ty::obj("kotlin/Any");
+        candidate.generic_sig = Some(GenericSig {
+            formals: Vec::new(),
+            formal_bounds: Vec::new(),
+            receiver: None,
+            params: vec![variable],
+            ret: variable,
+            return_policy: Default::default(),
+        });
+        let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
+        assert_eq!(
+            inventory.select(&runtime).unwrap().target,
+            ExternalCallableId::from_raw(7)
+        );
+    }
+
+    #[test]
+    fn a_type_variable_inside_a_function_type_is_selected_by_its_bound() {
+        let owner = type_name("example/Runtime");
+        let required = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        // A KLIB spells the variable it declares by an identity of its own.
+        let declared_variable =
+            Ty::ty_param("\0metadata-tp:4", Ty::nullable(Ty::obj("kotlin/Any")));
+        let function = |variable| Ty::fun_with_shape(Vec::new(), variable, 0, false, false);
+        let (mut declared, mut runtime) = runtime(owner);
+        runtime.params = vec![function(required)];
+        runtime.ret = required;
+        let Callables::Functions(functions) = &mut declared.symbols.callables else {
+            unreachable!()
+        };
+        functions.overloads[0].callable.params = vec![function(declared_variable)];
+        functions.overloads[0].callable.ret = declared_variable;
+        let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
+        assert_eq!(
+            inventory.select(&runtime).unwrap().target,
+            ExternalCallableId::from_raw(7)
+        );
+    }
+
+    #[test]
+    fn one_runtime_formal_cannot_match_two_declaration_formals_with_the_same_bound() {
+        let owner = type_name("example/Runtime");
+        let (mut declared, mut runtime) = runtime(owner);
+        let bound = Ty::nullable(Ty::obj("kotlin/Any"));
+        let required = Ty::ty_param("T", bound);
+        let first = Ty::ty_param("library/first", bound);
+        let second = Ty::ty_param("library/second", bound);
+        let Callables::Functions(functions) = &mut declared.symbols.callables else {
+            unreachable!()
+        };
+        let matching = &mut functions.overloads[0].callable;
+        matching.params = vec![Ty::fun(vec![first], first)];
+        matching.ret = first;
+        let mut split = functions.overloads[0].clone();
+        split.callable.ret = second;
+        split.callable.external_identity = Some(ExternalCallableId::from_raw(8));
+        functions.overloads.push(split);
+
+        runtime.params = vec![Ty::fun(vec![required], required)];
+        runtime.ret = required;
+        let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
+        assert_eq!(
+            inventory.select(&runtime).unwrap().target,
+            ExternalCallableId::from_raw(7)
+        );
+    }
+
     #[test]
     fn a_function_no_plugin_declared_is_refused() {
         let owner = type_name("example/Runtime");
@@ -249,5 +636,73 @@ mod tests {
             inventory.select(&runtime).unwrap_err(),
             "the runtime on the classpath declares no single `example.Runtime.run(Int): Unit`"
         );
+    }
+
+    #[test]
+    fn a_constructor_is_selected_by_its_exact_parameter_types() {
+        let owner = type_name("example/Descriptor");
+        let mut classifier = crate::libraries::LibraryType::declaration_header();
+        for (params, id) in [(vec![Ty::String], 3), (vec![Ty::String, Ty::Int], 4)] {
+            let mut constructor = crate::libraries::LibraryMember::new(
+                "<init>".to_string(),
+                params,
+                Ty::Unit,
+                String::new(),
+            );
+            constructor.external_identity = Some(ExternalCallableId::from_raw(id));
+            classifier.constructors.push(constructor);
+        }
+        let declared = Declarations {
+            symbols: ResolvedSymbols {
+                classifier_name: Some(owner),
+                classifier: Some(std::sync::Arc::new(classifier)),
+                ..ResolvedSymbols::default()
+            },
+            queries: Cell::new(0),
+        };
+        let runtime = RuntimeFunction {
+            declaration: RuntimeDeclaration::Constructor(owner),
+            name: crate::plugins::runtime_declarations::CONSTRUCTOR_NAME,
+            params: vec![Ty::String, Ty::Int],
+            ret: Ty::obj_name(owner),
+            appended: Vec::new(),
+        };
+        let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
+        assert_eq!(
+            inventory.select(&runtime).unwrap().target,
+            ExternalCallableId::from_raw(4)
+        );
+    }
+
+    #[test]
+    fn a_hidden_constructor_is_never_selected() {
+        let owner = type_name("example/Descriptor");
+        let mut classifier = crate::libraries::LibraryType::declaration_header();
+        let mut constructor = crate::libraries::LibraryMember::new(
+            "<init>".to_string(),
+            vec![Ty::String],
+            Ty::Unit,
+            String::new(),
+        );
+        constructor.external_identity = Some(ExternalCallableId::from_raw(3));
+        constructor.set_deprecated_hidden(true);
+        classifier.constructors.push(constructor);
+        let declared = Declarations {
+            symbols: ResolvedSymbols {
+                classifier_name: Some(owner),
+                classifier: Some(std::sync::Arc::new(classifier)),
+                ..ResolvedSymbols::default()
+            },
+            queries: Cell::new(0),
+        };
+        let runtime = RuntimeFunction {
+            declaration: RuntimeDeclaration::Constructor(owner),
+            name: crate::plugins::runtime_declarations::CONSTRUCTOR_NAME,
+            params: vec![Ty::String],
+            ret: Ty::obj_name(owner),
+            appended: Vec::new(),
+        };
+        let inventory = PluginRuntimeInventory::freeze(&declared, &[runtime.requirement()]);
+        assert!(inventory.select(&runtime).is_err());
     }
 }

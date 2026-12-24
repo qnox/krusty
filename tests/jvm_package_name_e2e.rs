@@ -102,7 +102,7 @@ fn compile_both(sources: &[(&str, &str)], classpath: &[PathBuf]) -> Outputs {
         .collect::<Vec<_>>();
     let mut paths = jars;
     paths.push(common::jdk_modules());
-    let cp = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new_with_friend_paths(
+    let cp = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new_with_friend_paths(
         paths,
         vec![stdlib],
     ));
@@ -122,7 +122,6 @@ fn compile_both(sources: &[(&str, &str)], classpath: &[PathBuf]) -> Outputs {
         analysis,
         &stems,
         &krusty_jvm::JvmBackend::new(cp),
-        "main",
         &mut diags,
     );
     assert!(

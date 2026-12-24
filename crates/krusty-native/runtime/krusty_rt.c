@@ -62,12 +62,20 @@ const KType kt_type_any = {KT_NAMED("kotlin.", "Any"),
    is `Comparable` and not `Number` either (it is a value class, not a `java.lang.Number`). */
 KT_MARKER_TYPE(kt_type_number, "kotlin.", "Number")
 KT_MARKER_TYPE(kt_type_comparable, "kotlin.", "Comparable")
+KT_MARKER_TYPE(kt_type_enum, "kotlin.", "Enum")
 
 /* `kotlin.CharSequence` is the same kind of thing: no instances of its own, and TWO types point at
    it — a `String` and a `StringBuilder`. Both are needed. Answering this question with
    `kt_type_string` would have been sound while a string was the only text this runtime made, and
    stopped being sound the moment there was a builder. */
 KT_MARKER_TYPE(kt_type_char_sequence, "kotlin.", "CharSequence")
+KT_MARKER_TYPE(kt_type_appendable, "kotlin.text.", "Appendable")
+
+/* `kotlin.ranges.ClosedRange` has no instances of its own either: each of the runtime's ranges
+   (`IntRange`, `LongRange`, ...) points at it, so a cast or `is` against the interface asks the
+   one marker, as it does of a class of the program that implements the interface. */
+KT_MARKER_TYPE(kt_type_closed_range, "kotlin.ranges.", "ClosedRange")
+static const KType *const kt_range_interfaces[] = {&kt_type_closed_range};
 
 /* `kotlin.Function` and each arity of it. A function value is an object of a type of its own —
    the generator emits one per lambda and per callable reference — so an `is` against a function
@@ -78,7 +86,9 @@ KT_MARKER_TYPE(kt_type_char_sequence, "kotlin.", "CharSequence")
    function arity, so the set is complete rather than open-ended. */
 KT_MARKER_TYPE(kt_type_function, "kotlin.", "Function")
 
-#define KT_FUNCTION_TYPE(arity) KT_MARKER_TYPE(kt_type_function##arity, "kotlin.", "Function" #arity)
+#define KT_FUNCTION_TYPE(arity) \
+    KT_MARKER_TYPE(kt_type_function##arity, "kotlin.", "Function" #arity) \
+    KT_MARKER_TYPE(kt_type_kfunction##arity, "kotlin.reflect.", "KFunction" #arity)
 
 KT_FUNCTION_TYPE(0)
 KT_FUNCTION_TYPE(1)
@@ -107,7 +117,8 @@ KT_FUNCTION_TYPE(22)
 /* Suspend function markers use source arity. Their values also wear the ordinary FunctionN marker
    for the physical invoke signature, which includes the continuation parameter. */
 #define KT_SUSPEND_FUNCTION_TYPE(arity) \
-    KT_MARKER_TYPE(kt_type_suspend_function##arity, "kotlin.coroutines.", "SuspendFunction" #arity)
+    KT_MARKER_TYPE(kt_type_suspend_function##arity, "kotlin.coroutines.", "SuspendFunction" #arity) \
+    KT_MARKER_TYPE(kt_type_ksuspend_function##arity, "kotlin.reflect.", "KSuspendFunction" #arity)
 
 KT_SUSPEND_FUNCTION_TYPE(0)
 KT_SUSPEND_FUNCTION_TYPE(1)
@@ -139,6 +150,10 @@ KT_SUSPEND_FUNCTION_TYPE(22)
 #define KT_REFLECT_TYPE(identifier, simple) KT_MARKER_TYPE(identifier, "kotlin.reflect.", simple)
 
 KT_REFLECT_TYPE(kt_type_kcallable, "KCallable")
+KT_REFLECT_TYPE(kt_type_ktype, "KType")
+KT_REFLECT_TYPE(kt_type_kclassifier, "KClassifier")
+KT_REFLECT_TYPE(kt_type_ktype_parameter, "KTypeParameter")
+KT_REFLECT_TYPE(kt_type_kfunction, "KFunction")
 KT_REFLECT_TYPE(kt_type_kproperty, "KProperty")
 KT_REFLECT_TYPE(kt_type_kproperty0, "KProperty0")
 KT_REFLECT_TYPE(kt_type_kproperty1, "KProperty1")
@@ -153,7 +168,8 @@ KT_REFLECT_TYPE(kt_type_kmutable_property2, "KMutableProperty2")
 static const KType *const kt_number_interfaces[] = {&kt_type_number, &kt_type_comparable};
 static const KType *const kt_comparable_interfaces[] = {&kt_type_comparable};
 static const KType *const kt_text_interfaces[] = {&kt_type_comparable, &kt_type_char_sequence};
-static const KType *const kt_char_sequence_interfaces[] = {&kt_type_char_sequence};
+static const KType *const kt_string_builder_interfaces[] = {&kt_type_char_sequence,
+                                                            &kt_type_appendable};
 
 #define KT_TYPE_WITH(identifier, package, simple, size, count, offsets, ifaces)                    \
     const KType identifier = {KT_NAMED(package, simple),                                           \
@@ -297,9 +313,10 @@ KByteArray *kt_bytes_new(kt_int length) {
     return (KByteArray *)kt_array_new(&kt_type_byte_array, length);
 }
 
-static const uint32_t kt_string_references[] = {offsetof(KObject, as.string.storage)};
+static const uint32_t kt_string_references[] = {offsetof(KObject, as.string.storage),
+                                                offsetof(KString, checkpoints)};
 
-KT_TYPE_WITH(kt_type_string, "kotlin.", "String", sizeof(KString), 1, kt_string_references, kt_text_interfaces)
+KT_TYPE_WITH(kt_type_string, "kotlin.", "String", sizeof(KString), 2, kt_string_references, kt_text_interfaces)
 KT_TYPE_WITH(kt_type_byte, "kotlin.", "Byte", sizeof(KObject), 0, NULL, kt_number_interfaces)
 KT_TYPE_WITH(kt_type_short, "kotlin.", "Short", sizeof(KObject), 0, NULL, kt_number_interfaces)
 KT_TYPE_WITH(kt_type_int, "kotlin.", "Int", sizeof(KObject), 0, NULL, kt_number_interfaces)
@@ -334,6 +351,7 @@ KRef kt_string_of(KRef storage, const char *bytes, kt_int byte_length) {
     object->as.string.byte_length = byte_length;
     object->as.string.units_plus_one = 0;
     ((KString *)object)->cursor = 0;
+    ((KString *)object)->checkpoints = NULL;
     return object;
 }
 
@@ -359,12 +377,16 @@ kt_int kt_string_length(KRef self) {
     /* Text the PROGRAM wrote: a class implementing `kotlin.CharSequence`, whose own `length` its
        descriptor records. Asked first, because `kt_text_of` reads a string's own storage and an
        object of the program's holds none. */
-    if (self != NULL && self->header.type->walk_length != NULL) {
-        return self->header.type->walk_length(self);
+    if (self != NULL && KT_WALK(self->header.type, walk_length) != NULL) {
+        return KT_WALK(self->header.type, walk_length)(self);
     }
     bool string = self != NULL && self->header.type == &kt_type_string;
     if (string && self->as.string.units_plus_one != 0) {
         return self->as.string.units_plus_one - 1;
+    }
+    bool builder = self != NULL && self->header.type == &kt_type_string_builder;
+    if (builder && ((KStringBuilder *)self)->units_plus_one != 0) {
+        return ((KStringBuilder *)self)->units_plus_one - 1;
     }
     kt_int byte_length = 0;
     const char *bytes = kt_text_of(self, &byte_length);
@@ -381,7 +403,20 @@ kt_int kt_string_length(KRef self) {
     if (string && units < INT32_MAX) {
         self->as.string.units_plus_one = units + 1;
     }
+    if (builder && units < INT32_MAX) {
+        ((KStringBuilder *)self)->units_plus_one = units + 1;
+    }
     return units;
+}
+
+/* A string or builder has built-in text storage. An emitted class may install a thunk. */
+kt_boolean kt_has_text_index(KRef object) {
+    if (object == NULL) {
+        return false;
+    }
+    const KType *type = object->header.type;
+    return type == &kt_type_string || type == &kt_type_string_builder
+           || KT_WALK(type, walk_char_at) != NULL;
 }
 
 /* `s[index]` — the UTF-16 code unit at `index`.
@@ -392,8 +427,8 @@ kt_int kt_string_length(KRef self) {
    `KString`) when the index lies at or past it, so an ascending scan by index walks the text once;
    an index before the cursor walks from the start. */
 kt_char kt_string_get(KRef self, kt_int index) {
-    if (self != NULL && self->header.type->walk_char_at != NULL) {
-        return self->header.type->walk_char_at(self, index);
+    if (self != NULL && KT_WALK(self->header.type, walk_char_at) != NULL) {
+        return KT_WALK(self->header.type, walk_char_at)(self, index);
     }
     /* The walk below finds the character `index` falls BEFORE the end of, which a negative index
        does on the first one; only the end of the walk raises, and that covers indices past the
@@ -414,51 +449,25 @@ kt_char kt_string_get(KRef self, kt_int index) {
             return (kt_char)(unsigned char)self->as.string.bytes[index];
         }
     }
+    kt_boolean split = 0;
+    kt_int at = kt_string_offset(self, index, &split);
+    if (at < 0) {
+        return 0;
+    }
     kt_int byte_length = 0;
     const char *bytes = kt_text_of(self, &byte_length);
-    kt_int unit = 0;
-    kt_int at = 0;
-    uint64_t *cursor = NULL;
-    if (self != NULL && self->header.type == &kt_type_string) {
-        cursor = &((KString *)self)->cursor;
-        uint64_t resumed = __atomic_load_n(cursor, __ATOMIC_RELAXED);
-        if ((kt_int)(uint32_t)resumed <= index) {
-            unit = (kt_int)(uint32_t)resumed;
-            at = (kt_int)(resumed >> 32);
-        }
+    if (at >= byte_length) {
+        kt_text_index_out_of_bounds(self, index, kt_string_length(self));
+        return 0;
     }
-    while (at < byte_length) {
-        unsigned char lead = (unsigned char)bytes[at];
-        kt_int width = lead < 0x80u ? 1 : lead < 0xE0u ? 2 : lead < 0xF0u ? 3 : 4;
-        kt_int units = width == 4 ? 2 : 1;
-        if (index < unit + units) {
-            if (cursor != NULL) {
-                __atomic_store_n(cursor, ((uint64_t)(uint32_t)at << 32) | (uint32_t)unit,
-                                 __ATOMIC_RELAXED);
-            }
-            uint32_t code = lead;
-            if (width == 2) {
-                code = ((uint32_t)(lead & 0x1Fu) << 6) | ((unsigned char)bytes[at + 1] & 0x3Fu);
-            } else if (width == 3) {
-                code = ((uint32_t)(lead & 0x0Fu) << 12) |
-                       (((uint32_t)(unsigned char)bytes[at + 1] & 0x3Fu) << 6) |
-                       ((unsigned char)bytes[at + 2] & 0x3Fu);
-            } else if (width == 4) {
-                code = ((uint32_t)(lead & 0x07u) << 18) |
-                       (((uint32_t)(unsigned char)bytes[at + 1] & 0x3Fu) << 12) |
-                       (((uint32_t)(unsigned char)bytes[at + 2] & 0x3Fu) << 6) |
-                       ((unsigned char)bytes[at + 3] & 0x3Fu);
-                /* Above the BMP: the pair Kotlin stores, high unit first. */
-                uint32_t rest = code - 0x10000u;
-                return (kt_char)(index == unit ? 0xD800u + (rest >> 10) : 0xDC00u + (rest & 0x3FFu));
-            }
-            return (kt_char)code;
-        }
-        unit += units;
-        at += width;
+    kt_int width = 0;
+    uint32_t code = kt_code_point_at(bytes, at, &width);
+    if (width == 4) {
+        /* Above the BMP: the pair Kotlin stores, high unit first. */
+        uint32_t rest = code - 0x10000u;
+        return (kt_char)(split ? 0xDC00u + (rest & 0x3FFu) : 0xD800u + (rest >> 10));
     }
-    kt_text_index_out_of_bounds(self, index, unit);
-    return 0;
+    return (kt_char)code;
 }
 
 KUnits kt_units_of(KRef self) {
@@ -503,9 +512,13 @@ kt_boolean kt_units_next(KUnits *units, kt_char *out) {
     return 1;
 }
 
-static kt_int kt_library_quirks = KT_LIBRARY_STRING_ORDER_IS_SIGN |
-                                   KT_LIBRARY_BUILDER_REVERSED_RANGE_IS_ILLEGAL_ARGUMENT |
-                                   KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER;
+#ifndef KT_DEFAULT_LIBRARY_QUIRKS
+#define KT_DEFAULT_LIBRARY_QUIRKS                                          \
+    (KT_LIBRARY_STRING_ORDER_IS_SIGN |                                     \
+     KT_LIBRARY_BUILDER_REVERSED_RANGE_IS_ILLEGAL_ARGUMENT |                \
+     KT_LIBRARY_REFERENCE_EQUALITY_ASKS_RECEIVER)
+#endif
+static kt_int kt_library_quirks = KT_DEFAULT_LIBRARY_QUIRKS;
 
 void kt_runtime_library_quirks(kt_int quirks) { kt_library_quirks = quirks; }
 
@@ -542,7 +555,7 @@ kt_int kt_string_compare_to(KRef a, KRef b) {
    whitespace, reversal — are about CHARACTERS, and a character above U+FFFF is one of those and
    two of the other. Decoding once per character rather than per unit is what keeps a surrogate
    pair from being split by an operation that has no business splitting it. */
-static uint32_t kt_code_point_at(const char *bytes, kt_int at, kt_int *width) {
+uint32_t kt_code_point_at(const char *bytes, kt_int at, kt_int *width) {
     unsigned char lead = (unsigned char)bytes[at];
     if (lead < 0x80u) {
         *width = 1;
@@ -604,13 +617,54 @@ static KRef kt_string_slice(KRef self, kt_int from, kt_int to) {
 
 static kt_int kt_render_char(kt_char unit, char *buffer);
 
+/* Units between two checkpoints of a string's table. A lookup on non-ASCII text walks at most this
+   many units from a checkpoint, however far it is from the start, the end and the last lookup. */
+#define KT_CHECKPOINT_SPAN 128
+
+/* The checkpoint table of `self`, built on first use. Entry `k` is the (unit, byte) pair of the
+   first character starting at or after unit `k * KT_CHECKPOINT_SPAN`, each half an int32 in a heap
+   byte array: one pair per span, so about 6% of the units. The text is immutable and a table is
+   complete before it is published, so two threads that both build one publish equal tables. */
+static KRef kt_string_checkpoints(KRef self, const char *bytes, kt_int byte_length, kt_int units) {
+    KString *string = (KString *)self;
+    KRef built = __atomic_load_n(&string->checkpoints, __ATOMIC_ACQUIRE);
+    if (built != NULL) {
+        return built;
+    }
+    kt_int entries = units / KT_CHECKPOINT_SPAN + 1;
+    KByteArray *table = kt_bytes_new(entries * 8);
+    /* The allocation may collect; the text is read through `bytes`, which `self` keeps alive. */
+    char *out = kt_bytes_of(table);
+    kt_int next = 0;
+    kt_int unit = 0;
+    kt_int at = 0;
+    while (next < entries) {
+        if (at >= byte_length) {
+            unit = units;
+            at = byte_length;
+        }
+        if (unit >= next * KT_CHECKPOINT_SPAN) {
+            int32_t pair[2] = {unit, at};
+            memcpy(out + (size_t)next * 8, pair, 8);
+            next++;
+            continue;
+        }
+        unsigned char lead = (unsigned char)bytes[at];
+        kt_int width = lead < 0x80u ? 1 : lead < 0xE0u ? 2 : lead < 0xF0u ? 3 : 4;
+        unit += width == 4 ? 2 : 1;
+        at += width;
+    }
+    __atomic_store_n(&string->checkpoints, (KRef)table, __ATOMIC_RELEASE);
+    return (KRef)table;
+}
+
 /* The BYTE offset of the character in which UTF-16 unit `index` falls; `index` equal to the length
    answers the end of the text. When `index` is the SECOND unit of a character above U+FFFF — a
    bound between the halves of its surrogate pair — the offset is that character's and `*split` is
    set; otherwise the unit begins the character there and `*split` is clear. An index outside the
    text raises Kotlin's `IndexOutOfBoundsException` and answers -1, which is the caller's signal to
    return rather than slice: `kt_throw` comes back. */
-static kt_int kt_string_offset(KRef self, kt_int index, kt_boolean *split) {
+kt_int kt_string_offset(KRef self, kt_int index, kt_boolean *split) {
     *split = 0;
     /* Before the walk, which would otherwise take a negative index for one that falls inside the
        first character. */
@@ -622,25 +676,113 @@ static kt_int kt_string_offset(KRef self, kt_int index, kt_boolean *split) {
     const char *bytes = kt_text_of(self, &byte_length);
     kt_int unit = 0;
     kt_int at = 0;
+    uint64_t *cursor = NULL;
+    bool is_string = self != NULL && self->header.type == &kt_type_string;
+    bool is_builder = self != NULL && self->header.type == &kt_type_string_builder;
+    if (is_string || is_builder) {
+        /* All-ASCII text, which the cached length tells apart (see `kt_string_length`), has one
+           byte per unit: the offset is the index itself. */
+        kt_int units = kt_string_length(self);
+        if (units == byte_length) {
+            if (index > units) {
+                kt_text_index_out_of_bounds(self, index, units);
+                return -1;
+            }
+            return index;
+        }
+        /* Other text starts from the nearest of three known places: the start, the end, and the
+           place the last lookup stopped, which it may walk forward or BACK from. A scan in either
+           direction therefore walks the text once in total (see `kt_string_get`). */
+        cursor = is_string ? &((KString *)self)->cursor : &((KStringBuilder *)self)->cursor;
+        uint64_t resumed = __atomic_load_n(cursor, __ATOMIC_RELAXED);
+        kt_int near_unit = (kt_int)(uint32_t)resumed;
+        kt_int near_at = (kt_int)(resumed >> 32);
+        kt_int from_cursor = index > near_unit ? index - near_unit : near_unit - index;
+        if (from_cursor > index && index >= 0) {
+            near_unit = 0;
+            near_at = 0;
+            from_cursor = index;
+        }
+        if (units - index < from_cursor && index <= units) {
+            near_unit = units;
+            near_at = byte_length;
+        }
+        kt_int distance = from_cursor < units - index ? from_cursor : units - index;
+        if (is_string && index <= units && distance > KT_CHECKPOINT_SPAN) {
+            /* Far from every known place: start from the checkpoint at or before `index`. */
+            KRef table = kt_string_checkpoints(self, bytes, byte_length, units);
+            const char *entries = kt_bytes_of((KByteArray *)table);
+            kt_int slot = index / KT_CHECKPOINT_SPAN;
+            int32_t pair[2];
+            memcpy(pair, entries + (size_t)slot * 8, 8);
+            if (pair[0] > index && slot > 0) {
+                memcpy(pair, entries + (size_t)(slot - 1) * 8, 8);
+            }
+            near_unit = pair[0];
+            near_at = pair[1];
+        }
+        unit = near_unit;
+        at = near_at;
+        /* Back to the character whose first unit is at or before `index`. */
+        while (unit > index) {
+            at--;
+            while (at > 0 && ((unsigned char)bytes[at] & 0xC0u) == 0x80u) {
+                at--;
+            }
+            unsigned char lead = (unsigned char)bytes[at];
+            unit -= lead >= 0xF0u ? 2 : 1;
+        }
+        if (unit < index && at < byte_length && (unsigned char)bytes[at] >= 0xF0u
+            && index == unit + 1) {
+            *split = 1;
+            __atomic_store_n(cursor, ((uint64_t)(uint32_t)at << 32) | (uint32_t)unit,
+                             __ATOMIC_RELAXED);
+            return at;
+        }
+    }
     while (at < byte_length) {
         if (unit == index) {
-            return at;
+            break;
         }
         unsigned char lead = (unsigned char)bytes[at];
         kt_int width = lead < 0x80u ? 1 : lead < 0xE0u ? 2 : lead < 0xF0u ? 3 : 4;
         kt_int units = width == 4 ? 2 : 1;
         if (index < unit + units) {
             *split = 1;
-            return at;
+            break;
         }
         unit += units;
         at += width;
     }
-    if (unit == index) {
+    if (at < byte_length || unit == index) {
+        if (cursor != NULL) {
+            __atomic_store_n(cursor, ((uint64_t)(uint32_t)at << 32) | (uint32_t)unit,
+                             __ATOMIC_RELAXED);
+        }
         return at;
     }
     kt_text_index_out_of_bounds(self, index, unit);
     return -1;
+}
+
+/* A walk over `self` positioned at UTF-16 unit `index`, which must lie within the text. The
+   position costs `kt_string_offset`, so an all-ASCII string is entered in constant time. */
+KUnits kt_units_from(KRef self, kt_int index) {
+    KUnits units = kt_units_of(self);
+    kt_boolean split = 0;
+    kt_int at = kt_string_offset(self, index, &split);
+    if (at < 0) {
+        return units;
+    }
+    if (split) {
+        kt_int width = 0;
+        uint32_t rest = kt_code_point_at(units.bytes, at, &width) - 0x10000u;
+        units.at = at + width;
+        units.pending = 0xDC00u + (rest & 0x3FFu);
+    } else {
+        units.at = at;
+    }
+    return units;
 }
 
 /* The text between two bounds `kt_string_offset` found. Bounds on character boundaries are a plain
@@ -883,12 +1025,7 @@ kt_boolean kt_string_ends_with(KRef self, KRef suffix) {
         if (suffix_length > length) {
             return 0;
         }
-        KUnits text = kt_units_of(self);
-        kt_char skipped = 0;
-        for (kt_int unit = 0; unit < length - suffix_length; unit++) {
-            (void)kt_units_next(&text, &skipped);
-        }
-        return kt_units_begin_with(text, kt_units_of(suffix));
+        return kt_units_begin_with(kt_units_from(self, length - suffix_length), kt_units_of(suffix));
     }
     return tail <= byte_length && kt_bytes_match(bytes, byte_length - tail, wanted, tail);
 }
@@ -926,16 +1063,10 @@ kt_boolean kt_string_contains(KRef self, KRef other) {
    bytes, because an offset may fall between the halves of a surrogate pair. */
 kt_boolean kt_string_range_equals(KRef self, kt_int self_offset, KRef other, kt_int other_offset,
                                   kt_int length) {
-    KUnits left = kt_units_of(self);
-    KUnits right = kt_units_of(other);
+    KUnits left = kt_units_from(self, self_offset);
+    KUnits right = kt_units_from(other, other_offset);
     kt_char x = 0;
     kt_char y = 0;
-    for (kt_int unit = 0; unit < self_offset; unit++) {
-        (void)kt_units_next(&left, &x);
-    }
-    for (kt_int unit = 0; unit < other_offset; unit++) {
-        (void)kt_units_next(&right, &y);
-    }
     for (kt_int unit = 0; unit < length; unit++) {
         if (!kt_units_next(&left, &x) || !kt_units_next(&right, &y) || x != y) {
             return 0;
@@ -1105,6 +1236,18 @@ KRef kt_string_from_char_array(KRef chars, kt_int start, kt_int size) {
         }
     }
     return kt_string_of((KRef)text, out, written);
+}
+
+KRef kt_string_to_char_array(KRef text, KRef destination, kt_int destination_offset, kt_int start,
+                             kt_int size) {
+    kt_char *out = (kt_char *)((KArray *)kt_array_storage(destination) + 1) + destination_offset;
+    KUnits units = kt_units_from(text, start);
+    kt_char unit = 0;
+    for (kt_int at = 0; at < size; at++) {
+        (void)kt_units_next(&units, &unit);
+        out[at] = unit;
+    }
+    return destination;
 }
 
 /* Render any value as bytes. `*storage` receives the heap object that owns the bytes (NULL when
@@ -1283,12 +1426,6 @@ KRef kt_string_plus(KRef a, KRef b) {
    and a builder is not: hand out a view and the next `append` rewrites text a program already
    holds. */
 
-typedef struct KStringBuilder {
-    KObjectHeader header;
-    KRef storage;
-    kt_int byte_length;
-} KStringBuilder;
-
 static const uint32_t kt_string_builder_offsets[] = {offsetof(KStringBuilder, storage)};
 
 static KRef kt_string_builder_to_string(KRef self);
@@ -1306,15 +1443,15 @@ const KType kt_type_string_builder = {KT_NAMED("kotlin.text.", "StringBuilder"),
                                       .super = &kt_type_any,
                                       .vtable = kt_string_builder_vtable,
                                       .vtable_length = 3,
-                                      .interfaces = kt_char_sequence_interfaces,
-                                      .interface_count = 1};
+                                      .interfaces = kt_string_builder_interfaces,
+                                      .interface_count = 2};
 
 static const char *kt_text_of(KRef self, kt_int *byte_length) {
     /* A `CharSequence` the PROGRAM implements holds no bytes to point at: its text exists only as
        answers to its own `length` and `get`. Read as a string, its fields would name arbitrary
        memory, so a caller that can meet one walks it (see `kt_string_builder_with_text`) and any
        other arriving here is a loud failure rather than a copy of whatever those fields name. */
-    if (self->header.type->walk_length != NULL) {
+    if (KT_WALK(self->header.type, walk_length) != NULL) {
         KT_FAIL("krusty: the bytes of a CharSequence the program implements\n");
     }
     if (self->header.type == &kt_type_string_builder) {
@@ -1344,6 +1481,8 @@ KRef kt_string_builder_with_capacity(kt_int capacity) {
     KStringBuilder *builder =
         (KStringBuilder *)kt_gc_allocate(&kt_type_string_builder, sizeof(KStringBuilder));
     builder->byte_length = 0;
+    builder->units_plus_one = 0;
+    builder->cursor = 0;
     /* Stored before the array is allocated, so a collection triggered by that allocation never
        traces an uninitialized field. */
     builder->storage = NULL;
@@ -1369,8 +1508,8 @@ static void kt_string_builder_append_bytes(KRef self, const char *bytes, kt_int 
    would be appended and the next `get` asked. The NULL is never read; the caller finds the
    exception first. */
 KRef kt_string_builder_with_text(KRef text) {
-    if (text->header.type->walk_length != NULL) {
-        kt_int units = text->header.type->walk_length(text);
+    if (KT_WALK(text->header.type, walk_length) != NULL) {
+        kt_int units = KT_WALK(text->header.type, walk_length)(text);
         if (kt_pending_exception() != NULL) {
             return NULL;
         }
@@ -1379,7 +1518,7 @@ KRef kt_string_builder_with_text(KRef text) {
         KRef builder = kt_string_builder_with_capacity(units);
         for (kt_int index = 0; index < units; index++) {
             char encoded[3];
-            kt_char unit = text->header.type->walk_char_at(text, index);
+            kt_char unit = KT_WALK(text->header.type, walk_char_at)(text, index);
             if (kt_pending_exception() != NULL) {
                 return NULL;
             }
@@ -1426,6 +1565,26 @@ static void kt_string_builder_reserve(KRef self, kt_int additional) {
     builder->storage = replacement;
 }
 
+/* An append added `added` units to a builder whose count was known: extend it. A count that would
+   reach INT32_MAX units cannot be encoded with the sentinel (see `kt_string_length`), so it is left
+   unknown instead. */
+static void kt_builder_units_grew(KStringBuilder *builder, kt_int added) {
+    if (builder->units_plus_one == 0) {
+        return;
+    }
+    if (added > INT32_MAX - builder->units_plus_one) {
+        builder->units_plus_one = 0;
+        return;
+    }
+    builder->units_plus_one += added;
+}
+
+/* The text was replaced or cut rather than appended to: what was known about it is stale. */
+static void kt_builder_text_replaced(KStringBuilder *builder) {
+    builder->units_plus_one = 0;
+    builder->cursor = 0;
+}
+
 /* `sb.setLength(n)`, by UTF-16 UNIT as Kotlin counts. Shorter truncates; longer pads with NUL, as
    Java's own does. A length between the halves of a surrogate pair keeps the HIGH half, as
    Kotlin's builder does: the text is cut to the character's start and the lone half written in its
@@ -1447,6 +1606,7 @@ void kt_string_builder_set_length(KRef self, kt_int length) {
             at += kt_render_char((kt_char)(0xD800u + (rest >> 10)), bytes + at);
         }
         builder->byte_length = at;
+        kt_builder_text_replaced(builder);
         return;
     }
     kt_int padding = length - units;
@@ -1455,12 +1615,72 @@ void kt_string_builder_set_length(KRef self, kt_int length) {
     memset(kt_bytes_of((KByteArray *)builder->storage) + builder->byte_length, 0,
            (size_t)padding);
     builder->byte_length += padding;
+    kt_builder_text_replaced(builder);
 }
 
 /* Whether `bytes` is the three-byte encoding of a surrogate code unit, and which half: `ED A0..AF`
    starts a HIGH (leading) one, `ED B0..BF` a LOW (trailing) one. */
 static kt_boolean kt_is_encoded_surrogate(const char *bytes, unsigned char second_high_bits) {
     return (unsigned char)bytes[0] == 0xEDu && ((unsigned char)bytes[1] & 0xF0u) == second_high_bits;
+}
+
+/* The four-byte encoding of the character whose HIGH half is encoded at `high` and whose LOW half is
+   encoded at `low`, each in its three bytes. Each half's low ten bits are its share of the code
+   point above U+FFFF. */
+static void kt_encode_surrogate_pair(const char *high, const char *low, char *out) {
+    uint32_t high_bits = ((uint32_t)(unsigned char)high[1] & 0x0Fu) << 6 |
+                         ((uint32_t)(unsigned char)high[2] & 0x3Fu);
+    uint32_t low_bits = ((uint32_t)(unsigned char)low[1] & 0x0Fu) << 6 |
+                        ((uint32_t)(unsigned char)low[2] & 0x3Fu);
+    uint32_t code_point = 0x10000u + (high_bits << 10 | low_bits);
+    out[0] = (char)(0xF0u | (code_point >> 18));
+    out[1] = (char)(0x80u | ((code_point >> 12) & 0x3Fu));
+    out[2] = (char)(0x80u | ((code_point >> 6) & 0x3Fu));
+    out[3] = (char)(0x80u | (code_point & 0x3Fu));
+}
+
+/* `sb.reverse()`, by CHARACTER like Java's: the whole byte run is reversed and each multi-byte
+   encoding is then turned back, so a surrogate pair stays together. Answers the builder itself. */
+KRef kt_string_builder_reverse(KRef self) {
+    KStringBuilder *builder = (KStringBuilder *)self;
+    char *bytes = kt_bytes_of((KByteArray *)builder->storage);
+    kt_int length = builder->byte_length;
+    for (kt_int low = 0, high = length - 1; low < high; low++, high--) {
+        char swap = bytes[low];
+        bytes[low] = bytes[high];
+        bytes[high] = swap;
+    }
+    for (kt_int at = 0; at < length;) {
+        /* After the reversal an encoding's continuation bytes (10xxxxxx) precede its lead byte. */
+        kt_int end = at;
+        while (end < length && ((unsigned char)bytes[end] & 0xC0u) == 0x80u) {
+            end++;
+        }
+        kt_int stop = end < length ? end + 1 : end;
+        for (kt_int low = at, high = stop - 1; low < high; low++, high--) {
+            char swap = bytes[low];
+            bytes[low] = bytes[high];
+            bytes[high] = swap;
+        }
+        at = stop;
+    }
+    /* Reversing can bring a lone low half and a lone high half together as a high half then a low
+       one, which is one character: join them as an append does, so equality and a later reversal
+       see the pair. */
+    kt_int written = 0;
+    for (kt_int read = 0; read < length;) {
+        if (read + 6 <= length && kt_is_encoded_surrogate(bytes + read, 0xA0u) &&
+            kt_is_encoded_surrogate(bytes + read + 3, 0xB0u)) {
+            kt_encode_surrogate_pair(bytes + read, bytes + read + 3, bytes + written);
+            written += 4;
+            read += 6;
+        } else {
+            bytes[written++] = bytes[read++];
+        }
+    }
+    builder->byte_length = written;
+    kt_builder_text_replaced(builder);
+    return self;
 }
 
 /* Append UTF-8 bytes, JOINING a surrogate pair that meets at the tail. A character a program
@@ -1473,24 +1693,26 @@ static void kt_string_builder_append_bytes(KRef self, const char *bytes, kt_int 
     KStringBuilder *builder = (KStringBuilder *)self;
     char *storage = kt_bytes_of((KByteArray *)builder->storage);
     kt_int at = builder->byte_length;
+    kt_int appended_units = 0;
+    for (kt_int index = 0; index < length; index++) {
+        unsigned char byte = (unsigned char)bytes[index];
+        if ((byte & 0xC0u) != 0x80u) {
+            appended_units += byte >= 0xF0u ? 2 : 1;
+        }
+    }
     if (length >= 3 && at >= 3 && kt_is_encoded_surrogate(bytes, 0xB0u) &&
         kt_is_encoded_surrogate(storage + at - 3, 0xA0u)) {
-        uint32_t high = ((uint32_t)(unsigned char)storage[at - 2] & 0x0Fu) << 6 |
-                        ((uint32_t)(unsigned char)storage[at - 1] & 0x3Fu);
-        uint32_t low = ((uint32_t)(unsigned char)bytes[1] & 0x0Fu) << 6 |
-                       ((uint32_t)(unsigned char)bytes[2] & 0x3Fu);
-        /* Each half's low ten bits are its share of the code point above U+FFFF. */
-        uint32_t code_point = 0x10000u + (high << 10 | low);
+        /* The joined pair rewrites the tail the cursor may stand after. */
+        builder->cursor = 0;
         at -= 3;
-        storage[at++] = (char)(0xF0u | (code_point >> 18));
-        storage[at++] = (char)(0x80u | ((code_point >> 12) & 0x3Fu));
-        storage[at++] = (char)(0x80u | ((code_point >> 6) & 0x3Fu));
-        storage[at++] = (char)(0x80u | (code_point & 0x3Fu));
+        kt_encode_surrogate_pair(storage + at, bytes, storage + at);
+        at += 4;
         bytes += 3;
         length -= 3;
     }
     memcpy(storage + at, bytes, (size_t)length);
     builder->byte_length = at + length;
+    kt_builder_units_grew(builder, appended_units);
 }
 
 KRef kt_string_builder_append(KRef self, KRef value) {
@@ -1526,7 +1748,20 @@ KRef kt_string_builder_append_line(KRef self, KRef value) {
     KStringBuilder *builder = (KStringBuilder *)self;
     kt_bytes_of((KByteArray *)builder->storage)[builder->byte_length] = '\n';
     builder->byte_length += 1;
+    kt_builder_units_grew(builder, 1);
     return self;
+}
+
+/* `append(chars)`: the characters a `CharArray` holds, not its object `toString`. */
+KRef kt_string_builder_append_chars(KRef self, KRef chars) {
+    KRef text = kt_string_from_char_array(chars, 0, kt_length_of(chars));
+    return kt_string_builder_append(self, text);
+}
+
+/* `appendLine(chars)`: the characters a `CharArray` holds, then a newline. */
+KRef kt_string_builder_append_line_chars(KRef self, KRef chars) {
+    KRef text = kt_string_from_char_array(chars, 0, kt_length_of(chars));
+    return kt_string_builder_append_line(self, text);
 }
 
 /* `appendLine()` with nothing to append: the newline alone, NOT the text `"null"` that
@@ -1536,6 +1771,7 @@ KRef kt_string_builder_append_new_line(KRef self) {
     KStringBuilder *builder = (KStringBuilder *)self;
     kt_bytes_of((KByteArray *)builder->storage)[builder->byte_length] = '\n';
     builder->byte_length += 1;
+    kt_builder_units_grew(builder, 1);
     return self;
 }
 
@@ -1751,6 +1987,14 @@ kt_double kt_number_to_double(KRef value) {
     return number.is_real ? number.real : (kt_double)number.integer;
 }
 
+kt_char kt_number_to_char(KRef value) {
+    KNumber number;
+    if (!kt_number_of(value, &number)) {
+        return 0;
+    }
+    return (kt_char)(number.is_real ? kt_saturate_int(number.real) : (kt_int)number.integer);
+}
+
 /* ---- class literals -------------------------------------------------------------------------- */
 
 /* The descriptor is STATIC storage, not a heap object: the collector resolves a candidate address
@@ -1768,11 +2012,15 @@ static KRef kt_class_to_string(KRef self);
 static const kt_fn kt_class_vtable[] = {(kt_fn)kt_class_equals, (kt_fn)kt_class_hash_code,
                                         (kt_fn)kt_class_to_string};
 
+static const KType *const kt_kclass_interfaces[] = {&kt_type_kclassifier};
+
 const KType kt_type_kclass = {KT_NAMED("kotlin.reflect.", "KClass"),
                               .instance_size = sizeof(KClass),
                               .super = &kt_type_any,
                               .vtable = kt_class_vtable,
-                              .vtable_length = 3};
+                              .vtable_length = 3,
+                              .interfaces = kt_kclass_interfaces,
+                              .interface_count = 1};
 
 KRef kt_class_literal(const KType *type) {
     KClass *literal = (KClass *)kt_gc_allocate(&kt_type_kclass, sizeof(KClass));
@@ -1885,263 +2133,6 @@ KRef kt_class_simple_name(KRef self) {
     return kt_string_utf8(described->simple_name, (kt_int)described->simple_name_length);
 }
 
-/* ---- typeOf --------------------------------------------------------------------------------- */
-
-/* `typeOf<T>()`: a `kotlin.reflect.KType`. The generator knows the whole type at the site, so each
-   distinct one is a STATIC object, laid out as below, and this side only reads it: one per program
-   for a type every file names alike, which the linker folds to one copy, else one per file. Nothing
-   here allocates one, and the collector never sees one: the object lives in no chunk, and neither
-   do the descriptors, the static `KClass` and the argument objects it points at.
-
-   A projection's variance is Kotlin/Native's own encoding (`KVarianceMapper`): -1 for a star, 0
-   invariant, 1 `in`, 2 `out`. A star carries no type. */
-typedef struct KTypeOfObject KTypeOfObject;
-
-typedef struct KTypeOfArgument {
-    kt_long variance;
-    const KTypeOfObject *type;
-} KTypeOfArgument;
-
-struct KTypeOfObject {
-    KObjectHeader header;
-    /* The class the type names. A type parameter is never one: the generator declines it. */
-    const KType *classifier;
-    /* Its static `KClass`, what `classifier` answers every time, as the JVM's `Reflection` answers
-       the class's one cached `KClass`. */
-    const KClass *classifier_class;
-    kt_long nullable;
-    kt_long argument_count;
-    KTypeOfArgument arguments[];
-};
-
-#define KT_VARIANCE_STAR (-1)
-#define KT_VARIANCE_IN 1
-#define KT_VARIANCE_OUT 2
-
-static kt_boolean kt_ktype_equals(KRef self, KRef other);
-static kt_int kt_ktype_hash_code(KRef self);
-static KRef kt_ktype_to_string(KRef self);
-
-static const kt_fn kt_ktype_vtable[] = {(kt_fn)kt_ktype_equals, (kt_fn)kt_ktype_hash_code,
-                                        (kt_fn)kt_ktype_to_string};
-
-KT_REFLECT_TYPE(kt_type_ktype, "KType")
-
-static const KType *const kt_ktype_interfaces[] = {&kt_type_ktype};
-
-/* Kotlin/Native's own class for what `typeOf` answers, so a program printing `t::class` sees the
-   name Kotlin/Native shows. */
-const KType kt_type_ktype_impl = {KT_NAMED("kotlin.reflect.", "KTypeImpl"),
-                                  .instance_size = sizeof(KTypeOfObject),
-                                  .super = &kt_type_any,
-                                  .vtable = kt_ktype_vtable,
-                                  .vtable_length = 3,
-                                  .interfaces = kt_ktype_interfaces,
-                                  .interface_count = 1};
-
-/* The static object `self` is. The generator dispatches a program's own `KType` implementations
-   to their overrides before calling here, so anything else is one it could not see, which this
-   side refuses rather than read as an object it is not. */
-static const KTypeOfObject *kt_ktype_of(KRef self) {
-    if (self->header.type != &kt_type_ktype_impl) {
-        KT_FAIL("krusty: a `KType` member of an implementation this program's runtime did not "
-                "build\n");
-    }
-    return (const KTypeOfObject *)self;
-}
-
-KRef kt_ktype_classifier(KRef self) {
-    if (self == NULL) {
-        kt_null_receiver();
-        return NULL;
-    }
-    return (KRef)kt_ktype_of(self)->classifier_class;
-}
-
-kt_boolean kt_ktype_is_marked_nullable(KRef self) {
-    if (self == NULL) {
-        kt_null_receiver();
-        return 0;
-    }
-    return kt_ktype_of(self)->nullable != 0;
-}
-
-/* Structural, as `KTypeImpl.equals` is: the same classifier, the same nullability, and the same
-   projections in order. A program-wide type is one object, so identity answers it at once; one
-   naming a class only its file describes is that file's own object, compared field by field. */
-static kt_boolean kt_ktype_same(const KTypeOfObject *left, const KTypeOfObject *right) {
-    if (left == right) {
-        return 1;
-    }
-    if (left->classifier != right->classifier || left->nullable != right->nullable ||
-        left->argument_count != right->argument_count) {
-        return 0;
-    }
-    for (kt_long index = 0; index < left->argument_count; index++) {
-        const KTypeOfArgument *a = &left->arguments[index];
-        const KTypeOfArgument *b = &right->arguments[index];
-        if (a->variance != b->variance) {
-            return 0;
-        }
-        if (a->variance != KT_VARIANCE_STAR && !kt_ktype_same(a->type, b->type)) {
-            return 0;
-        }
-    }
-    return 1;
-}
-
-static kt_boolean kt_ktype_equals(KRef self, KRef other) {
-    if (self == other) {
-        return 1;
-    }
-    if (other == NULL || other->header.type != &kt_type_ktype_impl) {
-        return 0;
-    }
-    return kt_ktype_same(kt_ktype_of(self), kt_ktype_of(other));
-}
-
-/* `KTypeImpl.hashCode`'s shape: `(classifier * 31 + arguments) * 31 + isMarkedNullable`, where the
-   arguments hash as a list of `KTypeProjection`s do. The classifier's part is the class literal's
-   own hash, so equal types hash equally across files. */
-static kt_int kt_ktype_hash(const KTypeOfObject *type) {
-    uintptr_t address = (uintptr_t)type->classifier;
-    uint32_t classifier = (uint32_t)((address >> 4) ^ (address >> 36));
-    uint32_t arguments = 1;
-    for (kt_long index = 0; index < type->argument_count; index++) {
-        const KTypeOfArgument *argument = &type->arguments[index];
-        uint32_t projection = 0;
-        if (argument->variance != KT_VARIANCE_STAR) {
-            projection = (uint32_t)(argument->variance + 1) * 31u +
-                         (uint32_t)kt_ktype_hash(argument->type);
-        }
-        arguments = arguments * 31u + projection;
-    }
-    uint32_t nullable = type->nullable ? 1231u : 1237u;
-    return (kt_int)((classifier * 31u + arguments) * 31u + nullable);
-}
-
-static kt_int kt_ktype_hash_code(KRef self) {
-    return kt_ktype_hash(kt_ktype_of(self));
-}
-
-#define KT_LITERAL(text) kt_string_utf8(text, (kt_int)(sizeof(text) - 1))
-
-/* `KTypeImpl.toString`: the classifier's qualified name, or its simple name where it has none,
-   then the projections, then `?`. A classifier with neither name prints `???` and nothing else. */
-static KRef kt_ktype_render(const KTypeOfObject *type) {
-    const KType *classifier = type->classifier;
-    KRef text;
-    if (classifier->class_names == KT_CLASS_NAMES_MEMBER && classifier->qualified_name != NULL) {
-        text = kt_string_utf8(classifier->qualified_name, (kt_int)classifier->qualified_name_length);
-    } else if (classifier->simple_name != NULL) {
-        text = kt_string_utf8(classifier->simple_name, (kt_int)classifier->simple_name_length);
-    } else {
-        return KT_LITERAL("???");
-    }
-    if (type->argument_count > 0) {
-        text = kt_string_plus(text, KT_LITERAL("<"));
-        for (kt_long index = 0; index < type->argument_count; index++) {
-            const KTypeOfArgument *argument = &type->arguments[index];
-            if (index > 0) {
-                text = kt_string_plus(text, KT_LITERAL(", "));
-            }
-            if (argument->variance == KT_VARIANCE_STAR) {
-                text = kt_string_plus(text, KT_LITERAL("*"));
-                continue;
-            }
-            if (argument->variance == KT_VARIANCE_IN) {
-                text = kt_string_plus(text, KT_LITERAL("in "));
-            } else if (argument->variance == KT_VARIANCE_OUT) {
-                text = kt_string_plus(text, KT_LITERAL("out "));
-            }
-            text = kt_string_plus(text, kt_ktype_render(argument->type));
-        }
-        text = kt_string_plus(text, KT_LITERAL(">"));
-    }
-    if (type->nullable) {
-        text = kt_string_plus(text, KT_LITERAL("?"));
-    }
-    return text;
-}
-
-#undef KT_LITERAL
-
-static KRef kt_ktype_to_string(KRef self) {
-    return kt_ktype_render(kt_ktype_of(self));
-}
-
-/* ---- lazy ---------------------------------------------------------------------------------- */
-
-typedef struct KLazy {
-    KObjectHeader header;
-    /* The initializer while it is still needed, NULL once the value has been computed. */
-    KRef initializer;
-    KRef value;
-    kt_boolean computed;
-} KLazy;
-
-static const uint32_t kt_lazy_offsets[] = {offsetof(KLazy, initializer), offsetof(KLazy, value)};
-
-static KRef kt_lazy_to_string(KRef self);
-
-/* `equals` and `hashCode` are identity, as Kotlin's `Lazy` leaves them — it is not a data class,
-   and two separately created lazies are two objects whatever they hold. */
-static const kt_fn kt_lazy_vtable[] = {(kt_fn)kt_any_equals, (kt_fn)kt_any_hash_code,
-                                       (kt_fn)kt_lazy_to_string};
-
-const KType kt_type_lazy = {KT_NAMED("kotlin.", "Lazy"),
-                            .instance_size = sizeof(KLazy),
-                            .reference_count = 2,
-                            .reference_offsets = kt_lazy_offsets,
-                            .super = &kt_type_any,
-                            .vtable = kt_lazy_vtable,
-                            .vtable_length = 3};
-
-KRef kt_lazy_of(KRef initializer) {
-    KLazy *lazy = (KLazy *)kt_gc_allocate(&kt_type_lazy, sizeof(KLazy));
-    lazy->initializer = initializer;
-    lazy->value = NULL;
-    lazy->computed = false;
-    return (KRef)lazy;
-}
-
-kt_boolean kt_lazy_is_initialized(KRef lazy) { return ((const KLazy *)lazy)->computed; }
-
-/* The value, computing it on the first ask. This is the one place the runtime CALLS back into
-   emitted code: the initializer is a `Function0`, called through the function protocol. */
-KRef kt_lazy_value(KRef lazy) {
-    KLazy *self = (KLazy *)lazy;
-    if (self->computed) {
-        return self->value;
-    }
-    KRef initializer = self->initializer;
-    if (initializer == NULL) {
-        KT_FAIL("krusty: a lazy value has no initializer to run\n");
-    }
-    KRef value = kt_itf__1_function_0(initializer);
-    /* An initializer that THREW produced no value. The lazy stays uncomputed and keeps its
-       initializer, so the exception propagates and the next read runs it again, as Kotlin's does;
-       caching what the aborted call returned would hand that back from every later read. */
-    if (kt_pending_exception() != NULL) {
-        return NULL;
-    }
-    /* Re-read through `lazy`: the call above can collect, and `self` is a root only because it is
-       this local. The collector never moves an object, so the pointer is still good. */
-    self->value = value;
-    self->computed = true;
-    self->initializer = NULL;
-    return value;
-}
-
-/* Kotlin's own: the value once there is one, and a fixed text before that — which is the whole
-   point of `Lazy.toString`, that asking for it must not force the value. */
-static KRef kt_lazy_to_string(KRef self) {
-    const KLazy *lazy = (const KLazy *)self;
-    if (!lazy->computed) {
-        return kt_string_utf8("Lazy value not initialized yet.", 31);
-    }
-    return kt_to_string(lazy->value);
-}
 
 /* ---- pairs --------------------------------------------------------------------------------- */
 
@@ -2272,6 +2263,18 @@ static const kt_fn kt_range_vtable[] = {(kt_fn)kt_range_equals, (kt_fn)kt_range_
                               .vtable = table,                                                     \
                               .vtable_length = 3};
 
+/* A range proper, as against its progression: it is a `ClosedRange` of its element kind too, and
+   a floating-point one a `ClosedFloatingPointRange` as well. */
+#define KT_CLOSED_RANGE_TYPE(identifier, simple, shape, table, parent, ifaces)                     \
+    const KType identifier = {                                                                     \
+        KT_NAMED("kotlin.ranges.", simple),                                                        \
+        .instance_size = sizeof(shape),                                                            \
+        .super = parent,                                                                           \
+        .vtable = table,                                                                           \
+        .vtable_length = 3,                                                                        \
+        .interfaces = ifaces,                                                                      \
+        .interface_count = (uint32_t)(sizeof(ifaces) / sizeof((ifaces)[0]))};
+
 /* Each range subclasses its element's progression, as Kotlin's `IntRange : IntProgression` does, so
    an `is IntProgression` walk of the super chain finds it. Kotlin declares only two UNSIGNED pairs
    — `UByte.rangeTo` and `UShort.rangeTo` both answer a `UIntRange`. */
@@ -2284,16 +2287,16 @@ KT_RANGE_TYPE(kt_type_uint_progression, "kotlin.ranges.", "UIntProgression", KRa
               kt_range_vtable)
 KT_RANGE_TYPE(kt_type_ulong_progression, "kotlin.ranges.", "ULongProgression", KRange,
               kt_range_vtable)
-KT_RANGE_SUBTYPE(kt_type_int_range, "kotlin.ranges.", "IntRange", KRange, kt_range_vtable,
-                 &kt_type_int_progression)
-KT_RANGE_SUBTYPE(kt_type_long_range, "kotlin.ranges.", "LongRange", KRange, kt_range_vtable,
-                 &kt_type_long_progression)
-KT_RANGE_SUBTYPE(kt_type_char_range, "kotlin.ranges.", "CharRange", KRange, kt_range_vtable,
-                 &kt_type_char_progression)
-KT_RANGE_SUBTYPE(kt_type_uint_range, "kotlin.ranges.", "UIntRange", KRange, kt_range_vtable,
-                 &kt_type_uint_progression)
-KT_RANGE_SUBTYPE(kt_type_ulong_range, "kotlin.ranges.", "ULongRange", KRange, kt_range_vtable,
-                 &kt_type_ulong_progression)
+KT_CLOSED_RANGE_TYPE(kt_type_int_range, "IntRange", KRange, kt_range_vtable,
+                     &kt_type_int_progression, kt_range_interfaces)
+KT_CLOSED_RANGE_TYPE(kt_type_long_range, "LongRange", KRange, kt_range_vtable,
+                     &kt_type_long_progression, kt_range_interfaces)
+KT_CLOSED_RANGE_TYPE(kt_type_char_range, "CharRange", KRange, kt_range_vtable,
+                     &kt_type_char_progression, kt_range_interfaces)
+KT_CLOSED_RANGE_TYPE(kt_type_uint_range, "UIntRange", KRange, kt_range_vtable,
+                     &kt_type_uint_progression, kt_range_interfaces)
+KT_CLOSED_RANGE_TYPE(kt_type_ulong_range, "ULongRange", KRange, kt_range_vtable,
+                     &kt_type_ulong_progression, kt_range_interfaces)
 
 /* The five element kinds, which index the tables below: a kind's range, its progression, and the
    iterator either hands out (defined with the iterator). */
@@ -2608,15 +2611,15 @@ kt_boolean kt_range_contains(KRef range, kt_long value) {
    range's step is always 1, so comparing it costs a range nothing, and a progression's makes
    `10 downTo 1` differ from `10..1` and `1..9 step 2` from `1..9 step 4`.
 
-   The two classes do not answer each other symmetrically, and Kotlin's do not either: `IntRange`
-   subclasses `IntProgression`, so a progression's `equals` accepts a range (`(1..3 step 1) ==
-   (1..3)` is true), while a range's accepts only a range (`(1..3) == (1..3 step 1)` is false). */
+   Before Kotlin 2.5, ranges override equality to accept only other ranges. Kotlin 2.5
+   inherits progression equality, which compares them in both directions. */
 static kt_boolean kt_range_equals(KRef self, KRef other) {
     int kind = kt_range_kind(self->header.type);
     if (other == NULL || kt_range_kind(other->header.type) != kind) {
         return false;
     }
-    if (self->header.type == kt_range_types[kind] && other->header.type != kt_range_types[kind]) {
+    if (!kt_library_quirk(KT_LIBRARY_RANGES_USE_PROGRESSION_MEMBERS) &&
+        self->header.type == kt_range_types[kind] && other->header.type != kt_range_types[kind]) {
         return false;
     }
     const KRange *a = (const KRange *)self;
@@ -2635,8 +2638,8 @@ static uint32_t kt_range_fold(kt_long value) {
     return (uint32_t)((uint64_t)value ^ ((uint64_t)value >> 32));
 }
 
-/* Kotlin's own: `-1` for an empty one; `31 * first + last` for a range, and
-   `31 * (31 * first + last) + step` for a progression; each part folded through its own type's
+/* Kotlin's own: `-1` for an empty one; `31 * first + last` for a pre-2.5 range, and
+   `31 * (31 * first + last) + step` for a progression or a 2.5 range; each part folded through its type's
    `hashCode` first, which for `Long` and `ULong` is `kt_range_fold` and for the narrower types is
    the value itself. */
 static kt_int kt_range_hash_code(KRef self) {
@@ -2649,7 +2652,8 @@ static kt_int kt_range_hash_code(KRef self) {
     uint32_t first = wide ? kt_range_fold(range->first) : (uint32_t)range->first;
     uint32_t last = wide ? kt_range_fold(range->last) : (uint32_t)range->last;
     uint32_t hash = 31u * first + last;
-    if (kt_range_is_progression(self->header.type)) {
+    if (kt_range_is_progression(self->header.type) ||
+        kt_library_quirk(KT_LIBRARY_RANGES_USE_PROGRESSION_MEMBERS)) {
         hash = 31u * hash + (wide ? kt_range_fold(range->step) : (uint32_t)range->step);
     }
     return (kt_int)hash;
@@ -2809,10 +2813,15 @@ kt_boolean kt_range_iterator_has_next(KRef iterator) {
     if (kt_walk_is(iterator)) {
         return kt_walk_has_next(iterator);
     }
-    if (!kt_is_range_iterator(iterator) && iterator->header.type->walk_has_next != NULL) {
-        return iterator->header.type->walk_has_next(iterator);
+    if (!kt_is_range_iterator(iterator) && KT_WALK(iterator->header.type, walk_has_next) != NULL) {
+        return KT_WALK(iterator->header.type, walk_has_next)(iterator);
     }
     if (!kt_is_range_iterator(iterator)) {
+        /* An iterator a LIBRARY body materialized, whose static type is the narrow `IntIterator`
+           or `CharIterator`: its descriptor carries the members the walk contract dispatches. */
+        if (KT_WALK(iterator->header.type, walk_has_next) != NULL) {
+            return KT_WALK(iterator->header.type, walk_has_next)(iterator);
+        }
         KT_FAIL("krusty: this value is no iterator\n");
     }
     return ((const KRangeIterator *)iterator)->has_next;
@@ -2827,6 +2836,22 @@ kt_long kt_range_iterator_next(KRef iterator) {
         return kt_walk_next_long(iterator);
     }
     if (!kt_is_range_iterator(iterator)) {
+        if (KT_WALK(iterator->header.type, walk_next) != NULL) {
+            KRef element = KT_WALK(iterator->header.type, walk_next)(iterator);
+            if (kt_pending_exception() != NULL || element == NULL) {
+                return 0;
+            }
+            const KType *boxed = element->header.type;
+            if (boxed == &kt_type_char) {
+                return kt_unbox_char(element);
+            }
+            if (boxed == &kt_type_long) {
+                return kt_unbox_long(element);
+            }
+            if (boxed == &kt_type_int) {
+                return kt_unbox_int(element);
+            }
+        }
         KT_FAIL("krusty: this value is no iterator\n");
     }
     KRangeIterator *self = (KRangeIterator *)iterator;
@@ -2852,258 +2877,9 @@ kt_long kt_range_iterator_next(KRef iterator) {
     return value;
 }
 
-/* ---- floating-point ranges ------------------------------------------------------------------ */
-
-/* `0.0..2.0`. A floating-point range is NOT a progression: it has no step and no walk, because
-   there is no next floating-point number for Kotlin to name. It is a pair of bounds and the
-   question `value in it`, which is why it gets a shape of its own rather than joining `KRange` —
-   whose bounds are 64-bit integers read at the element's signedness, and a `Double`'s bits are not
-   an integer's.
-
-   A `Float` range is stored at `double`. Widening a float is exact and order-preserving, and the
-   value tested widens the same way, so every comparison answers what float comparison would; the
-   descriptor is what remembers which it is, for rendering and for equality.
-
-   NaN is worth spelling out and is not a special case anywhere below. `contains` is
-   `value >= start && value <= end`, so a NaN on either side answers false; `isEmpty` is
-   `!(start <= end)`, so a range with a NaN bound is empty. Both fall out of IEEE comparison, which
-   is what Kotlin's own `lessThanOrEquals` on these types is. */
-typedef struct KFloatingRange {
-    KObjectHeader header;
-    kt_double start;
-    kt_double end;
-} KFloatingRange;
-
-static kt_boolean kt_floating_range_equals(KRef self, KRef other);
-static kt_int kt_floating_range_hash_code(KRef self);
-static KRef kt_floating_range_to_string(KRef self);
-
-static const kt_fn kt_floating_range_vtable[] = {(kt_fn)kt_floating_range_equals,
-                                                 (kt_fn)kt_floating_range_hash_code,
-                                                 (kt_fn)kt_floating_range_to_string};
-
-/* Kotlin's own names for these: the class a `rangeTo` on a floating-point receiver answers with is
-   private to the stdlib, and `ClosedFloatingPointRange` is the interface it is seen through. The
-   name here is the CLASS's, because it is what `toString` on the object would report. */
-KT_RANGE_TYPE(kt_type_double_range, "kotlin.ranges.", "ClosedDoubleRange", KFloatingRange,
-              kt_floating_range_vtable)
-KT_RANGE_TYPE(kt_type_float_range, "kotlin.ranges.", "ClosedFloatRange", KFloatingRange,
-              kt_floating_range_vtable)
-
-static KRef kt_floating_range_new(const KType *type, kt_double start, kt_double end) {
-    KFloatingRange *range =
-        (KFloatingRange *)kt_gc_allocate(type, sizeof(KFloatingRange));
-    range->start = start;
-    range->end = end;
-    return (KRef)range;
-}
-
-KRef kt_double_range(kt_double start, kt_double end) {
-    return kt_floating_range_new(&kt_type_double_range, start, end);
-}
-
-KRef kt_float_range(kt_float start, kt_float end) {
-    return kt_floating_range_new(&kt_type_float_range, (kt_double)start, (kt_double)end);
-}
-
-kt_boolean kt_floating_range_is_empty(KRef range) {
-    const KFloatingRange *self = (const KFloatingRange *)range;
-    return !(self->start <= self->end);
-}
-
-kt_boolean kt_floating_range_contains(KRef range, kt_double value) {
-    const KFloatingRange *self = (const KFloatingRange *)range;
-    return value >= self->start && value <= self->end;
-}
-
-kt_double kt_floating_range_start(KRef range) {
-    return ((const KFloatingRange *)range)->start;
-}
-
-kt_double kt_floating_range_end(KRef range) { return ((const KFloatingRange *)range)->end; }
-
-/* Two are equal when both are EMPTY, or when both bounds are equal by IEEE comparison — Kotlin's
-   own, and the empty case is what makes `NaN..NaN` equal itself despite `NaN != NaN`. Only within
-   one range type: a `Float` range never equals a `Double` one. */
-static kt_boolean kt_floating_range_equals(KRef self, KRef other) {
-    if (other == NULL || other->header.type != self->header.type) {
-        return false;
-    }
-    const KFloatingRange *a = (const KFloatingRange *)self;
-    const KFloatingRange *b = (const KFloatingRange *)other;
-    if (kt_floating_range_is_empty(self) && kt_floating_range_is_empty(other)) {
-        return true;
-    }
-    return a->start == b->start && a->end == b->end;
-}
-
-/* Kotlin's own: `-1` for an empty range, else `31 * start.hashCode() + end.hashCode()`, each bound
-   folded through the hash of its OWN type — so a `Float` range hashes its bounds at 32 bits. */
-static kt_int kt_floating_range_hash_code(KRef self) {
-    const KFloatingRange *range = (const KFloatingRange *)self;
-    if (kt_floating_range_is_empty(self)) {
-        return -1;
-    }
-    if (self->header.type == &kt_type_float_range) {
-        uint32_t start = kt_float_bits((kt_float)range->start);
-        uint32_t end = kt_float_bits((kt_float)range->end);
-        return (kt_int)(31u * start + end);
-    }
-    uint64_t start = kt_double_bits(range->start);
-    uint64_t end = kt_double_bits(range->end);
-    kt_int first = (kt_int)(uint32_t)(start ^ (start >> 32));
-    kt_int last = (kt_int)(uint32_t)(end ^ (end >> 32));
-    return (kt_int)(31u * (uint32_t)first + (uint32_t)last);
-}
-
-/* `"$start..$end"`, each bound rendered as its own type would render it. */
-static KRef kt_floating_range_to_string(KRef self) {
-    const KFloatingRange *range = (const KFloatingRange *)self;
-    kt_boolean single = self->header.type == &kt_type_float_range;
-    KRef start = single ? kt_box_float((kt_float)range->start) : kt_box_double(range->start);
-    KRef end = single ? kt_box_float((kt_float)range->end) : kt_box_double(range->end);
-    KRef text = kt_string_plus(kt_to_string(start), kt_string_utf8("..", 2));
-    return kt_string_plus(text, kt_to_string(end));
-}
-
 #undef KT_RANGE_TYPE
 #undef KT_RANGE_SUBTYPE
-
-/* ---- comparable ranges ----------------------------------------------------------------------
-
-   `"a".."c"`, and every other `a..b` whose bounds are ordered by `Comparable` rather than by a
-   machine comparison. Kotlin's `rangeTo` for those answers a `ComparableRange<T>`, seen through
-   `ClosedRange<T>`; it holds the two bounds as OBJECTS and orders them by `T`'s `compareTo`, which
-   the range carries: the generator picked it where the range was built (see the header).
-
-   A program's `compareTo`, `equals`, `hashCode` and `toString` are the program's code, and any of
-   them may raise. Each member stops at the first one that does and answers nothing further, as
-   Kotlin's own members do: the exception propagates out of them before anything else runs.
-
-   No walk, for the reason a floating-point range has none: `Comparable` names no successor, so
-   there is nothing to step by. A pair of bounds and the question `value in it`. */
-typedef struct KComparableRange {
-    KObjectHeader header;
-    KRef start;
-    KRef end;
-    kt_compare_fn compare;
-} KComparableRange;
-
-static const uint32_t kt_comparable_range_offsets[] = {offsetof(KComparableRange, start),
-                                                       offsetof(KComparableRange, end)};
-
-static kt_boolean kt_comparable_range_equals(KRef self, KRef other);
-static kt_int kt_comparable_range_hash_code(KRef self);
-static KRef kt_comparable_range_to_string(KRef self);
-
-static const kt_fn kt_comparable_range_vtable[] = {(kt_fn)kt_comparable_range_equals,
-                                                   (kt_fn)kt_comparable_range_hash_code,
-                                                   (kt_fn)kt_comparable_range_to_string};
-
-const KType kt_type_comparable_range = {
-    KT_NAMED("kotlin.ranges.", "ComparableRange"),
-    .instance_size = sizeof(KComparableRange),
-    .reference_count = 2,
-    .reference_offsets = kt_comparable_range_offsets,
-    .super = &kt_type_any,
-    .vtable = kt_comparable_range_vtable,
-    .vtable_length = 3,
-};
-
-KRef kt_comparable_range(KRef start, KRef end, kt_compare_fn compare) {
-    KComparableRange *range =
-        (KComparableRange *)kt_gc_allocate(&kt_type_comparable_range, sizeof(KComparableRange));
-    range->start = start;
-    range->end = end;
-    range->compare = compare;
-    return (KRef)range;
-}
-
-/* `start > end`, which is Kotlin's own `isEmpty` for this class. */
-kt_boolean kt_comparable_range_is_empty(KRef range) {
-    const KComparableRange *self = (const KComparableRange *)range;
-    kt_int order = self->compare(self->start, self->end);
-    return kt_pending_exception() == NULL && order > 0;
-}
-
-/* `value >= start && value <= end`, each comparison the VALUE's own. Kotlin's `ComparableRange`
-   asks the same way round, which matters for a `compareTo` that is not symmetric. A first
-   comparison that raises is the answer: the second never runs. */
-kt_boolean kt_comparable_range_contains(KRef range, KRef value) {
-    const KComparableRange *self = (const KComparableRange *)range;
-    kt_int from_start = self->compare(value, self->start);
-    if (kt_pending_exception() != NULL || from_start < 0) {
-        return false;
-    }
-    kt_int to_end = self->compare(value, self->end);
-    return kt_pending_exception() == NULL && to_end <= 0;
-}
-
-KRef kt_comparable_range_start(KRef range) { return ((const KComparableRange *)range)->start; }
-
-KRef kt_comparable_range_end(KRef range) { return ((const KComparableRange *)range)->end; }
-
-/* Kotlin's own three, which are `ClosedRange`'s documented contract: two empty ranges are equal
-   whatever their bounds, and `-1` hashes an empty one. `toString` is `"$start..$endInclusive"`
-   whether or not the range is empty, as `ComparableRange`'s own is. `equals` is `isEmpty() &&
-   other.isEmpty() || start == other.start && endInclusive == other.endInclusive`, in that order and
-   short-circuiting as Kotlin does: `other` is asked whether it is empty — a call into its
-   `compareTo` — only when this one is. */
-static kt_boolean kt_comparable_range_equals(KRef self, KRef other) {
-    if (other == NULL || other->header.type != &kt_type_comparable_range) {
-        return false;
-    }
-    kt_boolean empty = kt_comparable_range_is_empty(self);
-    if (kt_pending_exception() == NULL && empty) {
-        empty = kt_comparable_range_is_empty(other);
-    }
-    if (kt_pending_exception() != NULL || empty) {
-        return empty;
-    }
-    const KComparableRange *a = (const KComparableRange *)self;
-    const KComparableRange *b = (const KComparableRange *)other;
-    kt_boolean starts = kt_equals(a->start, b->start);
-    if (kt_pending_exception() != NULL || !starts) {
-        return false;
-    }
-    kt_boolean ends = kt_equals(a->end, b->end);
-    return kt_pending_exception() == NULL && ends;
-}
-
-static kt_int kt_comparable_range_hash_code(KRef self) {
-    kt_boolean empty = kt_comparable_range_is_empty(self);
-    if (kt_pending_exception() != NULL) {
-        return 0;
-    }
-    if (empty) {
-        return -1;
-    }
-    const KComparableRange *range = (const KComparableRange *)self;
-    kt_int start = kt_hash_code(range->start);
-    if (kt_pending_exception() != NULL) {
-        return 0;
-    }
-    /* Polled again: the second bound's `hashCode` may throw too, and its placeholder is no hash. */
-    kt_int end = kt_hash_code(range->end);
-    if (kt_pending_exception() != NULL) {
-        return 0;
-    }
-    return (kt_int)(31u * (uint32_t)start + (uint32_t)end);
-}
-
-static KRef kt_comparable_range_to_string(KRef self) {
-    const KComparableRange *range = (const KComparableRange *)self;
-    KRef start = kt_to_string(range->start);
-    if (kt_pending_exception() != NULL) {
-        return NULL;
-    }
-    KRef text = kt_string_plus(start, kt_string_utf8("..", 2));
-    KRef end = kt_to_string(range->end);
-    if (kt_pending_exception() != NULL) {
-        return NULL;
-    }
-    return kt_string_plus(text, end);
-}
+#undef KT_CLOSED_RANGE_TYPE
 
 /* Append `count` bytes of `text` at `out`, answering how many were written. */
 static kt_int kt_range_put(char *out, const char *text, kt_int count) {
@@ -3185,6 +2961,47 @@ void kt_array_copy_range(KRef source, kt_int from, KRef destination, kt_int to, 
         }
     }
 }
+
+/* `arrayFill`'s own range check, Kotlin/Native's `checkRangeIndexes`: a start before the array or an
+   end past it is an `IndexOutOfBoundsException`, a start past the end an
+   `IllegalArgumentException`, both raised before anything is written. Answers whether the range is
+   usable. The array is never null here: the callee is an internal stdlib function whose caller
+   owns it. */
+static kt_boolean kt_array_fill_range_is_valid(KRef array, kt_int from, kt_int to) {
+    kt_int size = ((const KArray *)array)->length;
+    if (from < 0 || to > size) {
+        kt_throw(kt_throwable_new(&kt_type_index_out_of_bounds_exception,
+                                  kt_bounds_text("fromIndex: ", from, ", toIndex: ", to,
+                                                 ", size: ", size)));
+        return 0;
+    }
+    if (from > to) {
+        kt_throw(kt_throwable_new(&kt_type_illegal_argument_exception,
+                                  kt_bounds_text("fromIndex: ", from, " > toIndex: ", to, NULL, 0)));
+        return 0;
+    }
+    return 1;
+}
+
+#define KT_ARRAY_FILL_RANGE(NAME, TYPE, STORE)                                                  \
+    void NAME(KRef array, kt_int from, kt_int to, TYPE value) {                                  \
+        if (!kt_array_fill_range_is_valid(array, from, to)) {                                    \
+            return;                                                                              \
+        }                                                                                        \
+        STORE *elements = (STORE *)((unsigned char *)(KArray *)array + sizeof(KArray));          \
+        for (kt_int at = from; at < to; at++) {                                                  \
+            elements[at] = value;                                                                \
+        }                                                                                        \
+    }
+KT_ARRAY_FILL_RANGE(Kotlin_Array_fillImpl, KRef, KRef)
+KT_ARRAY_FILL_RANGE(Kotlin_BooleanArray_fillImpl, kt_boolean, kt_boolean)
+KT_ARRAY_FILL_RANGE(Kotlin_ByteArray_fillImpl, kt_byte, kt_byte)
+KT_ARRAY_FILL_RANGE(Kotlin_CharArray_fillImpl, kt_char, kt_char)
+KT_ARRAY_FILL_RANGE(Kotlin_ShortArray_fillImpl, kt_short, kt_short)
+KT_ARRAY_FILL_RANGE(Kotlin_IntArray_fillImpl, kt_int, kt_int)
+KT_ARRAY_FILL_RANGE(Kotlin_LongArray_fillImpl, kt_long, kt_long)
+KT_ARRAY_FILL_RANGE(Kotlin_FloatArray_fillImpl, kt_float, kt_float)
+KT_ARRAY_FILL_RANGE(Kotlin_DoubleArray_fillImpl, kt_double, kt_double)
 
 kt_int kt_array_copy_into(KRef destination, kt_int at, KRef source) {
     if (destination == NULL || source == NULL) {

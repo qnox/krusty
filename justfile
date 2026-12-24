@@ -46,17 +46,32 @@ ci: lint coverage-gate
 # Lint gate (enforced locally + in CI + by the pre-commit hook): formatting must be clean, and
 # clippy must introduce NO new findings beyond the frozen baseline (clippy-baseline.tsv). Existing
 # findings are tolerated; any new one fails. Identical behaviour everywhere — it's plain cargo + sh.
-lint: attribution-tests smoke-selection-tests versioning-tests runner-profile-tests memory-workers-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests outcome-set-merge-tests fmt-check legacy-baseline-check clippy-baseline-check
+lint: lint-tests fmt-check legacy-baseline-check clippy-baseline-check
+
+# The scripts' own tests, split from `lint` so scripts/smoke.sh can run them beside the checks.
+lint-tests: attribution-tests smoke-selection-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests
+
+# The incremental kotlinc output cache delta extractor and merger tests.
+kotlinc-cache-tests:
+    python3 scripts/test-kotlinc-cache-delta.py
 
 # The CI step that drops kotlinc reference inventories no recent run read, before master saves them.
 reference-cache-tests:
     bash scripts/test-prune-reference-cache.sh
+
+# The cache merge's removal of the generations a newly saved cache entry supersedes.
+superseded-cache-tests:
+    bash scripts/test-drop-superseded-caches.sh
 
 # The attribution check's removal of the footer an integration appends to pull request text and
 # comments.
 attribution-tests:
     bash scripts/test-check-attribution.sh
     bash scripts/test-strip-comment-footers.sh
+
+# Clippy findings: a finding in an unchanged member is reported again, a dependency is not re-linted.
+clippy-findings-tests:
+    bash scripts/test-clippy-findings.sh
 
 # The smoke check's lane selection, against a disposable repository with deleted and renamed paths.
 smoke-selection-tests:
@@ -66,17 +81,25 @@ smoke-selection-tests:
 versioning-tests:
     bash scripts/test-versioning.sh
     bash scripts/test-sort-kotlin-versions.sh
+    bash scripts/test-reference-toolchain.sh
     bash scripts/test-install-maven.sh
     bash scripts/test-check-intellij-patch.sh
     bash scripts/test-provision-jdks.sh
+    bash scripts/test-provision-plugin-jars.sh
 
 # The CI runner profile's machine and contention report, against stand-in /proc and /sys trees.
 runner-profile-tests:
     bash scripts/test-runner-profile.sh
+    python3 scripts/oss-corpus/test_hotspots.py
+    python3 scripts/test-ci-hotspots.py
 
 # The test worker count bounded by memory, against stand-in /proc trees.
 memory-workers-tests:
     bash scripts/test-memory-workers.sh
+
+# The rustc wrapper that holds a crate's dependents until it has finished, against a stand-in rustc.
+rustc-without-pipelining-tests:
+    bash scripts/test-rustc-without-pipelining.sh
 
 # A test binary's CI log: progress while it runs, every failure in full, no passing-test lines.
 quiet-test-binary-tests:
@@ -114,25 +137,7 @@ fmt:
 # Emit current clippy findings as a stable, line-number-independent fingerprint set:
 #   <count><TAB><file><TAB><message>   (one per file+message, so a new occurrence bumps the count)
 clippy-findings:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    # Cached crates do not re-emit diagnostics, so fingerprint from a clean Clippy target. A
-    # package-scoped `cargo clean -p` is not sufficient for a restored CI target: Cargo can report
-    # `Removed 0 files` and then reuse every cached first-party artifact, producing a false-empty
-    # diagnostic set. Keep Clippy in its own target so the clean cannot discard gate-profile tests.
-    clippy_target="$PWD/target/clippy-baseline"
-    cargo clean --target-dir "$clippy_target" >/dev/null
-    output=$(mktemp)
-    trap 'rm -f "$output"' EXIT
-    # CI forces colored Cargo output globally. The parser below consumes the redirected file, so
-    # override that setting here: an ANSI prefix before the path would make every diagnostic miss
-    # the anchored expression and falsely report an empty finding set.
-    if ! CARGO_TERM_COLOR=never CARGO_TARGET_DIR="$clippy_target" cargo clippy --workspace --all-targets --all-features --message-format=short >"$output" 2>&1; then
-        cat "$output" >&2
-        exit 1
-    fi
-    sed -nE 's/^([^:]+):[0-9]+:[0-9]+: warning: (.*)$/\1\t\2/p' "$output" \
-      | LC_ALL=C sort | uniq -c | sed -E 's/^ *([0-9]+) /\1\t/' | LC_ALL=C sort
+    bash scripts/clippy-findings.sh
 
 # Freeze the current clippy findings as the accepted baseline. Run after intentionally fixing (or
 # knowingly accepting) findings; commit the updated clippy-baseline.tsv.
@@ -316,6 +321,29 @@ mutants *ARGS:
 # against; its `lib/kotlin-stdlib.jar` is also what the box e2e tests put on the runtime classpath.
 kotlinc VERSION=`just max-version`:
     @scripts/provision-kotlinc.sh "{{VERSION}}" "$PWD/target/cache/kotlinc/{{VERSION}}"
+
+# Regenerate krusty's platform libraries (its direct-mode builds of Kotlin/Native's `platform.*`
+# interop libraries) for one release into crates/krusty-native/platform, the bytes the compiler
+# carries. The second recipe is CI's check that the carried bytes are what the first makes.
+platform-libraries VERSION=`just max-version`:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    root="$(just kotlin-native "{{VERSION}}")"
+    cargo build --profile gate -p krusty-cli --bin krusty
+    scripts/platform-libraries.sh make "{{VERSION}}" "$PWD/target/gate/krusty" "$root" \
+      "$PWD/crates/krusty-native/platform"
+
+platform-libraries-check VERSION=`just max-version`:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ ! -d "crates/krusty-native/platform/{{VERSION}}" ]; then
+      echo "krusty carries no platform libraries for {{VERSION}}"
+      exit 0
+    fi
+    root="$(just kotlin-native "{{VERSION}}")"
+    cargo build --profile gate -p krusty-cli --bin krusty
+    scripts/platform-libraries.sh check "{{VERSION}}" "$PWD/target/gate/krusty" "$root" \
+      "$PWD/crates/krusty-native/platform"
 
 # Regenerate krusty's copy of one kotlinc release's argument table, language feature table and
 # diagnostic names from that release's distribution (crates/krusty-cli/src/kotlinc_arguments/releases/<ver>.tsv,
@@ -822,7 +850,7 @@ supported-kotlin:
 # Newest stable Kotlin reference version — krusty's release version (without the build suffix).
 # A pre-release can sort last and still not be this version.
 max-version:
-    @grep -vE '^\s*(#|$)' {{manifest}} | awk '{print $1}' | bash scripts/sort-kotlin-versions.sh | awk '!/-/ { stable = $0 } END { print stable }'
+    @scripts/max-kotlin-version.sh {{manifest}}
 
 # JSON array of supported Kotlin reference versions, for the GitHub Actions test matrix.
 matrix-json:

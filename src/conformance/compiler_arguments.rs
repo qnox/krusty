@@ -26,6 +26,11 @@ pub struct UnitCompilerConfiguration {
     /// `-Xuse-inline-scopes-numbers` yet, so krusty's compile receives it through this typed field
     /// and the reference compile through [`reference_only_kotlinc_arguments`].
     pub inline_scopes_numbers: bool,
+    /// `// RUN_PIPELINE_TILL: FIR2IR`: kotlinc's diagnostic test pipeline runs the case through IR
+    /// actualization, so the diagnostics it reports are printed although the frontend reported
+    /// errors. kotlinc's command line stops at the first, so krusty's compile receives this through
+    /// a typed field and never through an argument.
+    pub actualizes_past_frontend_errors: bool,
 }
 
 /// The kotlinc arguments one compilation unit of a case compiles under: the case-wide arguments of
@@ -102,6 +107,16 @@ fn platform_compiler_configuration_for_release(
         api_version,
         inline_scopes_numbers: target == super::TestTarget::Jvm
             && super::directive(src, "USE_INLINE_SCOPES_NUMBERS"),
+        actualizes_past_frontend_errors: runs_pipeline_till_ir(src),
+    })
+}
+
+/// Whether the case asks kotlinc's diagnostic test pipeline to run through IR actualization
+/// (`// RUN_PIPELINE_TILL: FIR2IR`).
+fn runs_pipeline_till_ir(src: &str) -> bool {
+    src.lines().any(|line| {
+        super::directive_payload(line, "RUN_PIPELINE_TILL")
+            .is_some_and(|stage| stage.trim() == "FIR2IR")
     })
 }
 
@@ -118,6 +133,7 @@ fn platform_compiler_configuration_for_release(
 /// | `// JVM_TARGET: X` | `-jvm-target X` |
 /// | `// JDK_RELEASE: X` | `-Xjdk-release=X` |
 /// | `// ENABLE_JVM_PREVIEW` | `-Xjvm-enable-preview` |
+/// | `// JVM_EXPOSE_BOXED` | `-Xjvm-expose-boxed` |
 /// | `// STRING_CONCAT: X` | `-Xstring-concat=X` |
 /// | `// ASSERTIONS_MODE: X` | `-Xassertions=X` |
 /// | `// WHEN_EXPRESSIONS: X` | `-Xwhen-expressions=x` |
@@ -178,7 +194,7 @@ fn case_cli_arguments(
     let mut arguments: Vec<String> = values(src, "LANGUAGE")
         .flat_map(|payload| payload.split([' ', ',', '\t']))
         .filter(|token| !token.is_empty())
-        .map(|token| features.language_argument(token))
+        .flat_map(|token| features.language_arguments(token))
         .collect();
     arguments.dedup();
     if let Some(version) = exact_version(src, "API_VERSION", compiler)?.filter(|v| v.major >= 2) {
@@ -223,6 +239,9 @@ fn case_cli_arguments(
         if directive(src, "ENABLE_JVM_PREVIEW") {
             arguments.push("-Xjvm-enable-preview".to_string());
         }
+        if directive(src, "JVM_EXPOSE_BOXED") {
+            arguments.push("-Xjvm-expose-boxed".to_string());
+        }
         if let Some(mode) = last_value(src, "STRING_CONCAT") {
             arguments.push(format!("-Xstring-concat={mode}"));
         }
@@ -235,7 +254,7 @@ fn case_cli_arguments(
     }
     // A plugin corpus's directive loads that plugin, with the options its descriptor names.
     for corpus in super::plugin_corpus::enabled_by(src) {
-        arguments.extend(corpus.compiler_arguments(compiler)?);
+        arguments.extend(corpus.compiler_arguments(compiler, target.compilation_target())?);
     }
     Ok(arguments)
 }
@@ -283,8 +302,9 @@ fn return_value_checker_argument(src: &str) -> Result<Option<String>, String> {
 
 /// The trimmed payload of every `// <name>:` directive line, in source order.
 fn values<'a>(src: &'a str, name: &'a str) -> impl Iterator<Item = &'a str> + 'a {
-    src.lines().filter_map(move |line| {
-        line.trim_start()
+    src.lines().enumerate().filter_map(move |(index, line)| {
+        super::directive_line(index, line)
+            .trim_start()
             .strip_prefix("// ")?
             .strip_prefix(name)?
             .strip_prefix(':')
@@ -331,8 +351,9 @@ fn exact_version(
 /// Whether any source file declares the top-level package `kotlin` or a `kotlin.*` subpackage,
 /// which kotlinc accepts only under `-Xallow-kotlin-package`.
 fn declares_reserved_kotlin_package(src: &str) -> bool {
-    src.lines().any(|line| {
-        line.trim_start()
+    src.lines().enumerate().any(|(index, line)| {
+        super::directive_line(index, line)
+            .trim_start()
             .strip_prefix("package ")
             .map(str::trim)
             .is_some_and(|package| package == "kotlin" || package.starts_with("kotlin."))
@@ -341,10 +362,59 @@ fn declares_reserved_kotlin_package(src: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_pipeline_that_runs_till_ir_actualizes_past_frontend_errors() {
+        let configuration = |directive: &str| {
+            platform_compiler_configuration(
+                &format!("// {directive}\nexpect class A\n"),
+                super::super::TestTarget::Jvm,
+            )
+            .expect("a configuration")
+            .actualizes_past_frontend_errors
+        };
+        assert!(configuration("RUN_PIPELINE_TILL: FIR2IR"));
+        assert!(!configuration("RUN_PIPELINE_TILL: FRONTEND"));
+        assert!(!configuration("IGNORE_FIR_DIAGNOSTICS"));
+    }
+
     use super::*;
 
     fn arguments(src: &str) -> Vec<String> {
         case_kotlinc_arguments(src).expect("the directives map to arguments")
+    }
+
+    #[test]
+    fn a_leading_byte_order_mark_does_not_hide_a_box_directive() {
+        let marked = "\u{feff}// LANGUAGE: +ContextParameters\nfun box() = \"OK\"\n";
+        assert!(super::super::directive(marked, "LANGUAGE"));
+        assert!(
+            arguments(marked)
+                .iter()
+                .any(|argument| argument.contains("ContextParameters")),
+            "{:?}",
+            arguments(marked)
+        );
+        let program = "\u{feff}fun box() = \"OK\"\n";
+        assert!(arguments(program).is_empty());
+        assert!(super::super::backend_applicable(
+            program,
+            super::super::BACKENDS
+        ));
+        assert_eq!(
+            super::super::kotlinc_release_applicable(program, KotlinVersion::V2_4_21),
+            Ok(true)
+        );
+        let (kotlin, java) = super::super::split_files(program).expect("the program splits");
+        assert!(kotlin.is_empty() && java.is_empty());
+        let partitioned = "\u{feff}// FILE: main.kt\nfun box() = \"OK\"\n";
+        let (kotlin, java) = super::super::split_files(partitioned).expect("the file splits");
+        assert!(java.is_empty());
+        assert_eq!(kotlin.len(), 1);
+        assert!(kotlin[0].1.starts_with('\u{feff}'));
+        assert!(kotlin[0].1.contains("fun box() = \"OK\""));
+        let later = "fun box() = \"OK\"\n\u{feff}// LANGUAGE: +ContextParameters\n";
+        assert!(!super::super::directive(later, "LANGUAGE"));
+        assert!(arguments(later).is_empty());
     }
 
     #[test]
@@ -421,6 +491,7 @@ mod tests {
                     language_version: Some(LanguageVersion::new(1, 9)),
                     api_version: Some(LanguageVersion::new(1, 8)),
                     inline_scopes_numbers: false,
+                    actualizes_past_frontend_errors: false,
                 })
             );
             assert_eq!(
@@ -517,6 +588,7 @@ mod tests {
                 language_version: Some(LanguageVersion::new(1, 8)),
                 api_version: Some(LanguageVersion::new(1, 3)),
                 inline_scopes_numbers: false,
+                actualizes_past_frontend_errors: false,
             })
         );
         assert_eq!(
@@ -545,6 +617,7 @@ mod tests {
                 language_version: Some(LanguageVersion::new(2, 2)),
                 api_version: Some(LanguageVersion::new(2, 1)),
                 inline_scopes_numbers: false,
+                actualizes_past_frontend_errors: false,
             })
         );
     }
@@ -559,6 +632,7 @@ mod tests {
                 language_version: None,
                 api_version: None,
                 inline_scopes_numbers: true,
+                actualizes_past_frontend_errors: false,
             })
         );
         assert_eq!(
@@ -575,6 +649,20 @@ mod tests {
         );
         assert_eq!(
             arguments("package kotlinx.foo\nfun box() = \"OK\"\n"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn the_expose_boxed_directive_passes_the_compiler_flag() {
+        assert_eq!(
+            arguments(
+                "// WITH_STDLIB\n// JVM_EXPOSE_BOXED\n\n@JvmInline value class P(val n: Int)\n"
+            ),
+            ["-Xjvm-expose-boxed"]
+        );
+        assert_eq!(
+            arguments("@JvmExposeBoxed\n@JvmInline value class P(val n: Int)\n"),
             Vec::<String>::new()
         );
     }

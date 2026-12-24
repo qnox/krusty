@@ -25,7 +25,8 @@ pub(super) enum ElementSerializerPlan {
         serializer: TypeName,
         arguments: Vec<ElementSerializerPlan>,
     },
-    Nullable(Box<ElementSerializerPlan>),
+    /// The plan of a non-null type's serializer, and that type.
+    Nullable(Box<ElementSerializerPlan>, Ty),
     /// A reference `Array<E>`: `ReferenceArraySerializer(E::class, <E's serializer>)`. The class
     /// operand is the element's checked type, which the backend realizes as its boxed class token.
     ReferenceArray {
@@ -63,7 +64,6 @@ pub(super) enum ElementSerializerPlan {
     /// `serializer(…)` returns, called with one argument serializer per type parameter.
     ExternalCompanion {
         classifier: TypeName,
-        field: Box<str>,
         companion: TypeName,
         arguments: Vec<ElementSerializerPlan>,
     },
@@ -298,6 +298,11 @@ fn builtin_serializers() -> &'static [BuiltinSerializer] {
                 "kotlinx/serialization/internal/InstantSerializer",
                 true,
             ),
+            (
+                "kotlin/time/Duration",
+                "kotlinx/serialization/internal/DurationSerializer",
+                true,
+            ),
         ]
         .into_iter()
         .map(
@@ -422,7 +427,7 @@ fn contextual_property_plan_in(
         serializer_plan(ir, ctx, &nn, scope, annotated, FileContextual::Ignored).map(|own| {
             // A nullable property's fallback is its type's serializer made nullable.
             Box::new(if ty.is_nullable() {
-                ElementSerializerPlan::Nullable(Box::new(own))
+                ElementSerializerPlan::Nullable(Box::new(own), nn)
             } else {
                 own
             })
@@ -714,10 +719,10 @@ fn serializer_plan(
             });
         }
         Some(ExternalSerializer::Companion {
-            field,
             companion,
             type_parameters,
             base,
+            ..
         }) => {
             if type_args.len() != *type_parameters {
                 return None;
@@ -745,7 +750,6 @@ fn serializer_plan(
                 .collect::<Option<Vec<_>>>()?;
             return Some(ElementSerializerPlan::ExternalCompanion {
                 classifier: fq_name,
-                field: field.clone(),
                 companion: *companion,
                 arguments,
             });
@@ -821,7 +825,7 @@ fn type_argument_serializer_plan(
     let readable = readable_type_argument(argument)?;
     let plan = element_serializer_plan_in(ir, ctx, &readable, scope, annotated)?;
     Some(if is_nullable(&readable) {
-        ElementSerializerPlan::Nullable(Box::new(plan))
+        ElementSerializerPlan::Nullable(Box::new(plan), readable.non_null())
     } else {
         plan
     })
@@ -890,7 +894,6 @@ fn emit_constructed_standard_serializer(
     serializer: TypeName,
     arguments: Vec<ElementSerializerPlan>,
 ) -> ExprId {
-    let arity = arguments.len();
     let arguments = arguments
         .into_iter()
         .map(|argument| {
@@ -900,18 +903,13 @@ fn emit_constructed_standard_serializer(
         .collect();
     // Constructed directly, not obtained from the `BuiltinSerializersKt` factory that returns the
     // same value. kotlinc's plugin emits the runtime serializer construction itself.
-    ir.add_expr(IrExpr::New {
-        internal: serializer,
-        args: arguments,
-        ctor_params: Some(vec![class_ty(KSERIALIZER_FQ); arity]),
-        declared_params: None,
-        ctor_desc: Some(
-            format!("({})V", "Lkotlinx/serialization/KSerializer;".repeat(arity)).into_boxed_str(),
-        ),
-        external_target: None,
-        defaults: Box::new([]),
-        default_prefix_count: 0,
-    })
+    let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
+    super::runtime_bindings::SerializationRuntime::construct(
+        ir,
+        serializer,
+        runtime.standard_constructor(serializer),
+        arguments,
+    )
 }
 
 /// kotlinc passes every serializer operand of a serializer factory (a constructed standard
@@ -959,16 +957,19 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
                 type_argument: true,
             });
             let serializer = emit_narrowed_argument(ir, *serializer);
-            ir.new_external(
-                "kotlinx/serialization/internal/ReferenceArraySerializer",
-                "(Lkotlin/reflect/KClass;Lkotlinx/serialization/KSerializer;)V",
+            let class_name = type_name(super::runtime_bindings::REFERENCE_ARRAY_SERIALIZER);
+            let runtime = super::runtime_bindings::SerializationRuntime::of(ir);
+            super::runtime_bindings::SerializationRuntime::construct(
+                ir,
+                class_name,
+                runtime.standard_constructor(class_name),
                 vec![class, serializer],
             )
         }
-        ElementSerializerPlan::Nullable(inner) => {
+        ElementSerializerPlan::Nullable(inner, serialized) => {
             let inner = emit_element_serializer(ir, *inner);
             let inner = narrow_to_kserializer(ir, inner);
-            wrap_nullable_serializer(ir, inner)
+            wrap_nullable_serializer(ir, inner, serialized)
         }
         ElementSerializerPlan::ContextualProperty {
             classifier,
@@ -1010,24 +1011,15 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
             super::cached_serializer::object_serializer(ir, object, name, serial_info_unsupported)
         }
         ElementSerializerPlan::TypeParameter(serializer) => serializer.read(ir),
-        ElementSerializerPlan::LocalSingleton(class) => ir.add_expr(IrExpr::StaticInstance {
-            owner: class,
-            ty: class,
-            field: "INSTANCE",
-        }),
+        ElementSerializerPlan::LocalSingleton(class) => super::singleton_of_class(ir, class),
         ElementSerializerPlan::PlainEnum(plain) => {
             super::enum_serializer::emit_plain_enum_serializer(ir, plain)
         }
         ElementSerializerPlan::ExternalSingleton(serializer) => {
-            ir.add_expr(IrExpr::ExternalStaticInstance {
-                owner: serializer,
-                ty: serializer,
-                field: "INSTANCE".to_string(),
-            })
+            super::external_singleton_of(ir, serializer)
         }
         ElementSerializerPlan::ExternalCompanion {
             classifier,
-            field,
             companion,
             arguments,
         } => {
@@ -1035,7 +1027,7 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
                 .into_iter()
                 .map(|argument| emit_narrowed_argument(ir, argument))
                 .collect();
-            super::call_external_companion_serializer(ir, classifier, &field, companion, arguments)
+            super::call_external_companion_serializer(ir, classifier, companion, arguments)
                 .expect("a companion is a classifier of its own")
         }
         ElementSerializerPlan::Constructed {
@@ -1048,11 +1040,7 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
                 .collect();
             super::declared_serializer::emit_selected_construction(ir, construction, args)
         }
-        ElementSerializerPlan::Builtin(serializer) => ir.add_expr(IrExpr::ExternalStaticInstance {
-            owner: serializer,
-            ty: serializer,
-            field: "INSTANCE".to_string(),
-        }),
+        ElementSerializerPlan::Builtin(serializer) => super::singleton_of(ir, serializer),
     }
 }
 

@@ -171,7 +171,7 @@ mod tests {
             &self,
             namespace: crate::symbol_source::SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             if namespace
                 == crate::symbol_source::SymbolNamespace::Package(crate::types::type_name(
                     "callable",
@@ -186,7 +186,7 @@ mod tests {
                     Ty::Unit,
                     "()V",
                 );
-                return std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                return std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                     builtin_classifier: false,
                     classifier_name: None,
                     classifier_declaration: None,
@@ -200,6 +200,7 @@ mod tests {
                             )],
                         },
                     ),
+                    companion_extensions: crate::libraries::Callables::None,
                     importable_declaration: false,
                 });
             }
@@ -218,7 +219,7 @@ mod tests {
                 _ => None,
             };
             let classifier = internal.and_then(import_classifier);
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+            std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                 builtin_classifier: false,
                 classifier_declaration: classifier
                     .as_ref()
@@ -232,6 +233,7 @@ mod tests {
                 }),
                 classifier,
                 callables: crate::libraries::Callables::None,
+                companion_extensions: crate::libraries::Callables::None,
                 importable_declaration: false,
             })
         }

@@ -22,6 +22,7 @@ fn capture(entry: u32, field_index: Option<u32>) -> IrCtorArg {
             source_name: "".into(),
             crossinline_parameter: None,
             inlined: false,
+            shared_cell: false,
             receiver: Some(IrCapturedReceiver::Enclosing {
                 classifier: type_name("Choice"),
                 owner: Some(EnclosingInstanceOwner {
@@ -78,6 +79,7 @@ fn construction(ir: &mut IrFile, params: Option<Vec<Ty>>, descriptor: Option<&st
 fn secondary(delegate: CtorDelegateTarget) -> IrSecondaryCtor {
     IrSecondaryCtor {
         annotations: Default::default(),
+        parameter_annotations: Vec::new(),
         source_order: 0,
         lines: Default::default(),
         prefix_params: parameters()[..2].to_vec(),
@@ -410,5 +412,125 @@ fn a_late_wrong_selected_construction_type_changes_no_earlier_consumer() {
     assert_declines_without_publication(
         &mut ir,
         "selected constructor enclosing capture parameter 1 has a different semantic type",
+    );
+}
+
+#[test]
+fn local_callable_enclosing_capture_realizes_to_entry_subclass_and_rejects_mismatch() {
+    use krusty::ir::{FnParamInfo, IrFunction, IrParameterIdentity};
+
+    let mut ir = fixture();
+    let fid = ir.add_fun(IrFunction {
+        name: "captureEntry".into(),
+        params: vec![Ty::obj("Choice"), Ty::Int],
+        ret: Ty::obj("Choice"),
+        body: None,
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: vec![None, None],
+    });
+    let mut info = FnParamInfo::identities(vec![
+        IrParameterIdentity::captured_receiver(0),
+        IrParameterIdentity::source("x"),
+    ]);
+    info.captured_receivers = vec![IrCapturedReceiver::Enclosing {
+        classifier: type_name("Choice"),
+        owner: Some(EnclosingInstanceOwner {
+            declaration: DeclarationId::from_raw(42),
+            kind: EnclosingInstanceKind::EnumEntry,
+        }),
+    }];
+    ir.facts_mut(fid).params = Some(info);
+
+    realize(&mut ir).unwrap();
+    assert_eq!(
+        ir.functions[fid as usize].params,
+        vec![Ty::obj("Choice$Y"), Ty::Int]
+    );
+
+    // A mismatching semantic parameter must reject cleanly before mutating anything.
+    let mut bad_ir = fixture();
+    let bad_fid = bad_ir.add_fun(IrFunction {
+        name: "badCapture".into(),
+        params: vec![Ty::String, Ty::Int],
+        ret: Ty::obj("Choice"),
+        body: None,
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: vec![None, None],
+    });
+    let mut bad_info = FnParamInfo::identities(vec![
+        IrParameterIdentity::captured_receiver(0),
+        IrParameterIdentity::source("x"),
+    ]);
+    bad_info.captured_receivers = vec![IrCapturedReceiver::Enclosing {
+        classifier: type_name("Choice"),
+        owner: Some(EnclosingInstanceOwner {
+            declaration: DeclarationId::from_raw(42),
+            kind: EnclosingInstanceKind::EnumEntry,
+        }),
+    }];
+    bad_ir.facts_mut(bad_fid).params = Some(bad_info);
+    let err = realize(&mut bad_ir).unwrap_err();
+    assert_eq!(
+        err,
+        "an enclosing capture disagrees with its selected enum owner"
+    );
+    assert_eq!(bad_ir.classes[2].ctor_args[0].ty, Ty::obj("Choice"));
+    assert_eq!(
+        bad_ir.functions[bad_fid as usize].params,
+        vec![Ty::String, Ty::Int]
+    );
+}
+
+#[test]
+fn local_callable_rejects_identity_arity_or_missing_capture_metadata_before_mutating() {
+    use krusty::ir::{FnParamInfo, IrFunction, IrParameterIdentity};
+
+    let mut arity_ir = fixture();
+    let arity_fid = arity_ir.add_fun(IrFunction {
+        name: "arityMismatch".into(),
+        params: vec![Ty::obj("Choice"), Ty::Int],
+        ret: Ty::obj("Choice"),
+        body: None,
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: vec![None, None],
+    });
+    arity_ir.facts_mut(arity_fid).params = Some(FnParamInfo::identities(vec![
+        IrParameterIdentity::captured_receiver(0),
+    ]));
+    assert_eq!(
+        realize(&mut arity_ir),
+        Err("function parameter identities disagree with physical parameter count".into())
+    );
+    assert_eq!(arity_ir.classes[2].ctor_args[0].ty, Ty::obj("Choice"));
+    assert_eq!(
+        arity_ir.functions[arity_fid as usize].params,
+        vec![Ty::obj("Choice"), Ty::Int]
+    );
+
+    let mut missing_ir = fixture();
+    let missing_fid = missing_ir.add_fun(IrFunction {
+        name: "missingCapture".into(),
+        params: vec![Ty::obj("Choice"), Ty::Int],
+        ret: Ty::obj("Choice"),
+        body: None,
+        is_static: true,
+        dispatch_receiver: None,
+        param_checks: vec![None, None],
+    });
+    missing_ir.facts_mut(missing_fid).params = Some(FnParamInfo::identities(vec![
+        IrParameterIdentity::captured_receiver(0),
+        IrParameterIdentity::source("x"),
+    ]));
+    assert_eq!(
+        realize(&mut missing_ir),
+        Err("captured receiver identity has no recorded receiver metadata".into())
+    );
+    assert_eq!(missing_ir.classes[2].ctor_args[0].ty, Ty::obj("Choice"));
+    assert_eq!(
+        missing_ir.functions[missing_fid as usize].params,
+        vec![Ty::obj("Choice"), Ty::Int]
     );
 }

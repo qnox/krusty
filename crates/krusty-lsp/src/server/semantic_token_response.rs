@@ -5,6 +5,8 @@
 //! `$/progress`, and the final `data` array is empty. A result that does not fit is server
 //! cancelled rather than a prefix of the token stream.
 
+use std::cell::Cell;
+
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -83,31 +85,160 @@ pub(super) fn messages(
     range: Option<SemanticTokenRange>,
     token: Option<&Value>,
 ) -> Vec<Value> {
+    let mut messages = Vec::new();
+    deliver_frames(id, entries, range, token, &mut |held| {
+        messages.push(held.into_message());
+        true
+    });
+    messages
+}
+
+/// One editor frame. Dropping it releases the expanded `Value` from the retained-byte counter,
+/// so a caller that writes the frame and drops the guard does not keep the previous page.
+pub(super) struct HeldResponse {
+    message: Option<Value>,
+    bytes: usize,
+}
+
+impl HeldResponse {
+    pub(super) fn from_message(message: Value) -> Self {
+        let bytes = expanded_bytes(&message);
+        note_retained(bytes);
+        Self {
+            message: Some(message),
+            bytes,
+        }
+    }
+
+    pub(super) fn message(&self) -> &Value {
+        self.message.as_ref().expect("held response")
+    }
+
+    pub(super) fn into_message(mut self) -> Value {
+        self.message.take().expect("held response")
+    }
+}
+
+impl Drop for HeldResponse {
+    fn drop(&mut self) {
+        release_retained(self.bytes);
+    }
+}
+
+pub(super) fn emit<B>(
+    service: &LspService<B>,
+    id: Value,
+    params: Value,
+    range_request: bool,
+    emit: &mut dyn FnMut(HeldResponse) -> bool,
+) -> bool {
+    let Ok(prepared) = prepare(params, range_request) else {
+        return send(invalid_params_message(id), emit);
+    };
+    let Some(open) = service.documents.get(&prepared.uri) else {
+        return send(result_message(id, Value::Null), emit);
+    };
+    deliver_frames(
+        id,
+        token_entries(open),
+        prepared.range,
+        prepared.token.as_ref(),
+        emit,
+    )
+}
+
+fn deliver_frames(
+    id: Value,
+    entries: &[[u32; 4]],
+    range: Option<SemanticTokenRange>,
+    token: Option<&Value>,
+    emit: &mut dyn FnMut(HeldResponse) -> bool,
+) -> bool {
     let entries = select_entries(entries, range);
     let Some(result_budget) = data_budget(&result_message(id.clone(), json!({"data": []}))) else {
-        return vec![too_large(&id)];
+        return send(too_large(&id), emit);
     };
     if let Ok(pages) = encode_pages(entries, result_budget, 1) {
         let data = pages.into_iter().next().unwrap_or_default();
-        return vec![result_message(id.clone(), json!({"data": data}))];
+        return send(result_message(id, json!({"data": data})), emit);
     }
     let Some(token) = token else {
-        return vec![too_large(&id)];
+        return send(too_large(&id), emit);
     };
     let Some(progress_budget) = data_budget(&progress_message(token, json!({"data": []}))) else {
-        return vec![too_large(&id)];
+        return send(too_large(&id), emit);
     };
     match encode_pages(entries, progress_budget, MAX_RESPONSE_PAGES) {
         Ok(pages) => {
-            let mut messages = Vec::with_capacity(pages.len().saturating_add(1));
             for page in pages {
-                messages.push(progress_message(token, json!({"data": page})));
+                if !send(progress_message(token, json!({"data": page})), emit) {
+                    return false;
+                }
             }
-            messages.push(result_message(id.clone(), json!({"data": []})));
-            messages
+            send(result_message(id, json!({"data": []})), emit)
         }
-        Err(()) => vec![too_large(&id)],
+        Err(()) => send(too_large(&id), emit),
     }
+}
+
+fn send(message: Value, emit: &mut dyn FnMut(HeldResponse) -> bool) -> bool {
+    emit(HeldResponse::from_message(message))
+}
+
+fn invalid_params_message(id: Value) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {"code": -32602, "message": "invalid params"}
+    })
+}
+
+fn expanded_bytes(message: &Value) -> usize {
+    match message {
+        Value::Null | Value::Bool(_) | Value::Number(_) => std::mem::size_of::<Value>(),
+        Value::String(text) => 24usize.saturating_add(text.capacity()),
+        Value::Array(values) => values.iter().fold(24usize, |total, value| {
+            total.saturating_add(expanded_bytes(value))
+        }),
+        Value::Object(values) => values.iter().fold(48usize, |total, (key, value)| {
+            total
+                .saturating_add(24)
+                .saturating_add(key.capacity())
+                .saturating_add(expanded_bytes(value))
+        }),
+    }
+}
+
+thread_local! {
+    static LIVE_RETAINED_BYTES: Cell<usize> = const { Cell::new(0) };
+    static RETAINED_HIGH_WATER: Cell<usize> = const { Cell::new(0) };
+}
+
+fn note_retained(bytes: usize) {
+    LIVE_RETAINED_BYTES.with(|live| {
+        let next = live.get().saturating_add(bytes);
+        live.set(next);
+        RETAINED_HIGH_WATER.with(|high| {
+            if next > high.get() {
+                high.set(next);
+            }
+        });
+    });
+}
+
+fn release_retained(bytes: usize) {
+    LIVE_RETAINED_BYTES.with(|live| live.set(live.get().saturating_sub(bytes)));
+}
+
+#[cfg(test)]
+pub(super) fn reset_retained_high_water() {
+    LIVE_RETAINED_BYTES.with(|live| live.set(0));
+    RETAINED_HIGH_WATER.with(|high| high.set(0));
+}
+
+#[cfg(test)]
+pub(super) fn retained_high_water() -> usize {
+    RETAINED_HIGH_WATER.with(Cell::get)
 }
 
 fn prepare(params: Value, range_request: bool) -> Result<Prepared, ()> {

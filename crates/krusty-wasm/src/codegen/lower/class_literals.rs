@@ -16,11 +16,19 @@ use crate::class_tokens::{emit_runtime_info, QUALIFIED_NAME_FIELD, SIMPLE_NAME_F
 
 use super::*;
 
+/// Source classifier identities for built-ins represented by dedicated semantic types.
+pub(super) fn builtin_reflection_classifier(ty: Ty) -> Option<TypeName> {
+    match ty.kind() {
+        TyKind::Unit => Some(wk::unit()),
+        TyKind::Nothing => Some(wk::nothing()),
+        _ => None,
+    }
+}
+
 impl Body<'_> {
     /// `::class` over the type `classifier` or the value `value`.
     pub(super) fn class_literal(
         &mut self,
-        literal: u32,
         classifier: Option<Ty>,
         value: Option<u32>,
     ) -> Result<(), Unsupported> {
@@ -44,10 +52,7 @@ impl Body<'_> {
             (Some(ty), None) => {
                 let target = ty.non_null();
                 if target.is_ty_param() {
-                    if self
-                        .ir
-                        .is_reified_template_operation(self.scope, literal, target)
-                    {
+                    if self.ir.is_reified_template_operation(self.scope, target) {
                         // Only a reified declaration's own template names its unsubstituted
                         // parameter; every executed expansion names the call's type argument.
                         self.code.unreachable();
@@ -60,6 +65,7 @@ impl Body<'_> {
                 }
                 let classifier = target
                     .kotlin_class_internal()
+                    .or_else(|| builtin_reflection_classifier(target))
                     .ok_or_else(|| format!("a class literal of `{}`", describe(target)))?;
                 let info = self.type_info(classifier)?;
                 self.register_class_test(info, target);
@@ -80,22 +86,10 @@ impl Body<'_> {
         if self.runtime.class_tokens.has_test(info) {
             return;
         }
-        let saved = (
-            std::mem::take(&mut self.code),
-            std::mem::take(&mut self.locals),
-            self.next_local,
-            self.depth,
-        );
-        self.next_local = 1;
-        self.depth = 0;
-        self.code.local_get(0);
-        let tested = self.reference_type_test(tested, false);
-        let (code, locals) = (
-            std::mem::replace(&mut self.code, saved.0),
-            std::mem::replace(&mut self.locals, saved.1),
-        );
-        self.next_local = saved.2;
-        self.depth = saved.3;
+        let (tested, code, locals) = self.synthetic_code(1, |body| {
+            body.code.local_get(0);
+            body.reference_type_test(tested, false)
+        });
         if tested.is_err() {
             return;
         }
@@ -137,19 +131,13 @@ impl Body<'_> {
     /// ([`Self::register_class_test`]).
     pub(super) fn class_is_instance_expression(
         &mut self,
-        call: u32,
         node: &IrExpr,
     ) -> Option<Result<(), Unsupported>> {
         let (receiver, args) = class_is_instance_call(self.callables, node)?;
-        Some(self.class_is_instance(call, receiver, args))
+        Some(self.class_is_instance(receiver, args))
     }
 
-    fn class_is_instance(
-        &mut self,
-        call: u32,
-        receiver: u32,
-        args: &[u32],
-    ) -> Result<(), Unsupported> {
+    fn class_is_instance(&mut self, receiver: u32, args: &[u32]) -> Result<(), Unsupported> {
         let [value] = args else {
             return Err("`KClass.isInstance` without its one operand".to_string());
         };
@@ -161,7 +149,7 @@ impl Body<'_> {
             self.code.call(function);
             return Ok(());
         };
-        self.type_test(call, IrTypeOp::InstanceOf, *value, target)
+        self.type_test(IrTypeOp::InstanceOf, *value, target)
     }
 
     /// Which name the external property `target` reads, when its getter is the platform stdlib's

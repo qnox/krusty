@@ -393,7 +393,7 @@ fn expected_supertype_completes_nested_constructor_variable_hidden_by_star_proje
 
 #[test]
 fn selected_constructor_lambda_propagates_its_fixed_result_into_when_branches() {
-    let (body, _) = checked_function_body(
+    let (body, _) = checked_function_body_with_platform(
         r#"
 class Parser<I, V>(val parse: (I) -> Result<I, V>) {
     operator fun invoke(input: I): Result<I, V> = parse(input)
@@ -418,6 +418,7 @@ sealed class Result<I, V> {
 }
 "#,
         "mapJoin",
+        jvm_stdlib_semantics(),
     );
 
     // Building the checked body also checks and dispatches the nested lambda body. Before the
@@ -1198,7 +1199,7 @@ fn omitted_constructor_vararg_is_an_explicit_empty_pack() {
 #[test]
 fn dependency_constructor_keeps_backend_neutral_external_identity() {
     let platform = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                 "// WITH_STDLIB",
             )),
@@ -1233,7 +1234,7 @@ fn dependency_constructor_keeps_backend_neutral_external_identity() {
 #[test]
 fn java_generic_constructor_keeps_its_declared_class_formal_beside_the_specialization() {
     let platform = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(crate::toolchain::jvm_classpath_jars_for(
                 "// WITH_STDLIB",
             )),
@@ -1272,4 +1273,151 @@ fn java_generic_constructor_keeps_its_declared_class_formal_beside_the_specializ
     // Java's unannotated class formal `V` is the platform `V!` with Kotlin's implicit `Any?` bound.
     let formal = Ty::platform_nullable(Ty::ty_param("V", Ty::nullable(Ty::obj("kotlin/Any"))));
     assert_eq!(declared.as_slice(), [formal]);
+}
+
+#[test]
+fn external_vararg_constructor_with_trailing_default_preserves_slots_and_omissions() {
+    use crate::libraries::{
+        CallSig, ClassifierDeclaration, DefaultCallRealization, LibraryMember, LibraryType,
+        ResolvedSymbols, SemanticPlatform, TypeKind,
+    };
+    use crate::symbol_source::{SymbolNamespace, SymbolSource};
+    use crate::types::SemanticCallableOwner;
+    use std::sync::Arc;
+
+    struct ExternalConfigSource {
+        config: Arc<LibraryType>,
+        stdlib: Box<dyn SemanticPlatform>,
+    }
+
+    impl ExternalConfigSource {
+        fn new() -> Self {
+            let owner = crate::types::type_name("Config");
+            let params = vec![Ty::array(Ty::String), Ty::String];
+            let mut ctor = LibraryMember::new(
+                "<init>".to_owned(),
+                params.clone(),
+                Ty::obj_name(owner),
+                "([Ljava/lang/String;Ljava/lang/String;)V".to_owned(),
+            );
+            ctor.owner = Some(owner);
+            ctor.external_identity = Some(crate::fir::ExternalCallableId::from_raw(9101));
+            ctor.declaration_owner = Some(SemanticCallableOwner::Classifier(owner));
+            ctor.call_sig = CallSig::metadata_member(
+                2,
+                vec!["parts".to_owned(), "suffix".to_owned()],
+                vec![false, true],
+                Some(0),
+            );
+            ctor.default_realization = Some(Box::new(DefaultCallRealization {
+                owner,
+                name: "<init>".to_owned(),
+                descriptor:
+                    "([Ljava/lang/String;Ljava/lang/String;ILkotlin/jvm/internal/DefaultConstructorMarker;)V"
+                        .to_owned(),
+                declaration_owner: owner,
+                real_params: vec![
+                    Ty::array(Ty::String),
+                    Ty::String,
+                    Ty::Int,
+                    Ty::obj("kotlin/jvm/internal/DefaultConstructorMarker"),
+                ],
+                mask_count: 1,
+                ret: Ty::Unit,
+                suspend: false,
+            }));
+
+            let mut config = LibraryType::declaration_header();
+            config.is_kotlin = true;
+            config.kind = TypeKind::Class;
+            config.constructors = vec![ctor];
+
+            Self {
+                config: Arc::new(config),
+                stdlib: jvm_stdlib_semantics(),
+            }
+        }
+    }
+
+    impl SymbolSource for ExternalConfigSource {
+        fn declared_classifier(
+            &self,
+            internal: crate::types::TypeName,
+        ) -> Option<Arc<LibraryType>> {
+            if internal == crate::types::type_name("Config") {
+                Some(Arc::clone(&self.config))
+            } else {
+                self.stdlib.declared_classifier(internal)
+            }
+        }
+
+        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> Arc<ResolvedSymbols> {
+            if namespace == SymbolNamespace::Package(crate::types::TypeName::ROOT)
+                && name == "Config"
+            {
+                let mut symbols = ResolvedSymbols::default();
+                let config = crate::types::type_name("Config");
+                symbols.classifier_name = Some(config);
+                symbols.classifier_declaration = Some(ClassifierDeclaration::Ordinary(config));
+                symbols.classifier = Some(Arc::clone(&self.config));
+                Arc::new(symbols)
+            } else {
+                self.stdlib.symbols(namespace, name)
+            }
+        }
+    }
+
+    impl SemanticPlatform for ExternalConfigSource {}
+
+    let source = "\
+fun makeZero(): Config = Config()\n\
+fun makeOne(): Config = Config(\"a\")\n\
+fun makeTwo(): Config = Config(\"a\", \"b\")\n\
+fun makeTwoExplicit(): Config = Config(\"a\", \"b\", suffix = \"z\")\n";
+
+    let assert_call = |function: &str, expected_varargs: usize, expect_default: bool| {
+        let (body, _) = checked_function_body_with_platform(
+            source,
+            function,
+            Box::new(ExternalConfigSource::new()),
+        );
+        let FirExprKind::ConstructorCall(call) = &body
+            .expr(root_expression(&body))
+            .expect("external constructor call")
+            .kind
+        else {
+            panic!("{function} must become checked constructor-call FIR");
+        };
+        assert!(matches!(call.target, FirConstructorTarget::External { .. }));
+        let vararg_count = call
+            .arguments
+            .iter()
+            .filter(|argument| matches!(argument, FirCallArgument::Vararg { parameter: 0, .. }))
+            .count();
+        assert_eq!(vararg_count, expected_varargs, "{function}");
+        if expect_default {
+            assert!(
+                matches!(
+                    call.arguments.last(),
+                    Some(FirCallArgument::Default { parameter: 1, .. })
+                ),
+                "{function}: expected trailing Default(1), got {:?}",
+                call.arguments
+            );
+        } else {
+            assert!(
+                call.arguments.iter().any(|argument| matches!(
+                    argument,
+                    FirCallArgument::Expression { parameter: 1, .. }
+                )),
+                "{function}: expected explicit suffix Expression(1), got {:?}",
+                call.arguments
+            );
+        }
+    };
+
+    assert_call("makeZero", 1, true);
+    assert_call("makeOne", 1, true);
+    assert_call("makeTwo", 2, true);
+    assert_call("makeTwoExplicit", 2, false);
 }

@@ -1,9 +1,10 @@
 //! Lowering of frontend-selected function-value conversions.
 
 use crate::fir::ResolvedTy;
-use crate::ir::{ExprId, IrCallableReference, IrCallableReferenceTarget, IrExpr, IrFunction};
-use crate::types::{stored_value_ty, Ty, TyKind};
+use crate::ir::{ExprId, IrCallableReference, IrCallableReferenceTarget, IrExpr};
+use crate::types::{Ty, TyKind};
 
+use super::callable_reference_adapters::CallableReferenceAdapterSpec;
 use super::BodyLowering;
 
 /// A converted function value: the value the conversion yields, and the callable reference to its
@@ -135,6 +136,7 @@ impl BodyLowering<'_> {
             args: arguments,
             params: source.params.clone(),
             ret: erased_result,
+            owner: None,
         });
         // An already-suspend value is invoked as a suspension point of the suspend adapter, which
         // hands it the adapter's continuation.
@@ -169,27 +171,14 @@ impl BodyLowering<'_> {
         let body = self
             .ir
             .callable_reference_adapter_body(invoke, erased_result, adapter_result);
-        let mut parameters = Vec::with_capacity(target.params.len() + 1);
-        parameters.push(from);
-        parameters.extend(target.params.iter().copied());
-        let adapter = self.ir.add_fun(IrFunction {
-            name: format!(
-                "$fir_function_value_conversion_{}_{}",
-                self.body.owner().raw(),
-                self.ir.functions.len()
-            ),
-            params: parameters.clone(),
-            ret: stored_value_ty(target.ret),
-            body: Some(body),
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
-        if target.suspend {
-            self.ir.suspend_funs.push(adapter);
-        }
-        self.ir
-            .set_method_visibility(adapter, crate::types::Visibility::Private);
+        let adapter = self
+            .add_callable_reference_adapter(CallableReferenceAdapterSpec::from_signature(
+                "$fir_function_value_conversion",
+                vec![from],
+                target,
+                body,
+            ))
+            .function;
         // The converted value is the adapter's bound receiver, ahead of its own parameters.
         self.ir.lambda_own_params_from.insert(adapter, 1);
         self.attach_generated_static_to_lexical_class(adapter);
@@ -201,11 +190,16 @@ impl BodyLowering<'_> {
                 bound_receiver: Some(value),
                 bound_contexts: 0,
                 function_type: to,
-                declaration_parameters: parameters.into_boxed_slice(),
+                declaration_parameters: self.ir.functions[adapter as usize]
+                    .params
+                    .clone()
+                    .into_boxed_slice(),
                 declaration_result: target.ret,
                 declaration_suspend: target.suspend,
                 adaptation: None,
+                adapter_input_types: Box::default(),
                 reflection_owner: None,
+                reflective_classifiers: None,
             })))
     }
 

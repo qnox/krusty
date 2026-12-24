@@ -98,7 +98,8 @@ pub(super) fn predeclare_interface_delegation_fields(
                 IrField::new(format!("$$delegate_{ordinal}"), delegation.interface.get())
                     .with_is_final(true)
                     .with_is_private(true)
-                    .with_compiler_generated(true),
+                    .with_compiler_generated(true)
+                    .with_interface_delegate(true),
             );
             ir.checked_interface_delegation_fields
                 .insert((declaration, ordinal), field);
@@ -110,7 +111,8 @@ pub(super) fn predeclare_interface_delegation_fields(
 pub(super) fn finalize_interface_delegations(
     index: &ResolvedModuleIndex,
     ir: &mut IrFile,
-) -> Result<(), FirFileLoweringFailure> {
+) -> Result<super::delegated_calls::ForwarderMethodMap, FirFileLoweringFailure> {
+    let mut forwarders = super::delegated_calls::ForwarderMethodMap::default();
     let mut classifiers = ir
         .checked_classifier_classes
         .keys()
@@ -147,11 +149,18 @@ pub(super) fn finalize_interface_delegations(
                 class,
                 ordinal,
             };
-            materialize_delegation(index, delegate, delegation, &mut parameter_stores, ir)?;
+            materialize_delegation(
+                index,
+                delegate,
+                delegation,
+                &mut parameter_stores,
+                &mut forwarders,
+                ir,
+            )?;
         }
         prepend_initializers(ir, class, parameter_stores);
     }
-    Ok(())
+    Ok(forwarders)
 }
 
 /// One delegation of a classifier: the classifier, its class, and the delegation's ordinal.
@@ -162,11 +171,47 @@ struct DelegationSite {
     ordinal: usize,
 }
 
+/// The typed annotation applications of the declaration a forwarder overrides, each with its
+/// retention: a module declaration's checked applications, or the provider's own for a dependency.
+fn overridden_annotations<'a>(
+    index: &'a ResolvedModuleIndex,
+    overridden: &'a crate::fir::ResolvedDelegatedFunctionDeclaration,
+) -> Option<
+    Vec<(
+        &'a crate::types::ResolvedAnnotation,
+        crate::types::AnnotationRetention,
+    )>,
+> {
+    match overridden.target {
+        ResolvedFunctionOverrideTarget::Module(callable) => {
+            let header = index.callable(callable)?;
+            index
+                .declaration_applied_annotations(header.declaration)
+                .iter()
+                .map(|application| {
+                    Some((
+                        application,
+                        index.checked_annotation_retention(application.annotation)?,
+                    ))
+                })
+                .collect()
+        }
+        ResolvedFunctionOverrideTarget::External(_) => Some(
+            overridden
+                .annotations
+                .iter()
+                .map(|(application, retention)| (application, *retention))
+                .collect(),
+        ),
+    }
+}
+
 fn materialize_delegation(
     index: &ResolvedModuleIndex,
     site: DelegationSite,
     delegation: &ResolvedInterfaceDelegation,
     parameter_stores: &mut Vec<u32>,
+    forwarders: &mut super::delegated_calls::ForwarderMethodMap,
     ir: &mut IrFile,
 ) -> Result<(), FirFileLoweringFailure> {
     let DelegationSite {
@@ -174,7 +219,7 @@ fn materialize_delegation(
         class,
         ordinal: delegation_ordinal,
     } = site;
-    delegation
+    let delegated_interface = delegation
         .interface
         .get()
         .non_null()
@@ -182,6 +227,15 @@ fn materialize_delegation(
         .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
     let delegation_ordinal = u32::try_from(delegation_ordinal)
         .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
+    let origin = |declaration_owner: Option<crate::types::TypeName>,
+                  platform: &crate::fir::PlatformMember| {
+        crate::ir::IrInterfaceDelegationOrigin {
+            interface: delegated_interface,
+            delegation: delegation_ordinal,
+            declared_by_interface: declaration_owner == Some(delegated_interface),
+            platform: platform.clone(),
+        }
+    };
     let field = if let ResolvedInterfaceDelegateSource::ConstructorProperty(parameter) =
         delegation.source
     {
@@ -210,7 +264,11 @@ fn materialize_delegation(
             let parameter_index = declared_parameter_index(declaration, ir, class, parameter)?;
             ir.classes[class as usize].fields[field as usize].ty =
                 ir.classes[class as usize].ctor_args[parameter_index].ty;
-            parameter_stores.push(parameter_initializer(ir, class, field, parameter_index)?);
+            let store = parameter_initializer(ir, class, field, parameter_index)?;
+            if let Some(line) = delegation.delegate_line {
+                ir.set_source_line(store, line);
+            }
+            parameter_stores.push(store);
         }
         ResolvedInterfaceDelegateSource::SyntheticConstructorParameter(parameter) => {
             let parameter_index = parameter as usize;
@@ -249,125 +307,43 @@ fn materialize_delegation(
         .cloned()
         .filter(|calls| calls.len() == delegation.members.len())
         .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
-    for (member, delegate_call) in delegation.members.iter().zip(delegate_calls.iter()) {
+    for (member_ordinal, (member, delegate_call)) in delegation
+        .members
+        .iter()
+        .zip(delegate_calls.iter())
+        .enumerate()
+    {
+        let member_id = crate::fir::ResolvedDelegatedMemberId {
+            classifier: declaration,
+            delegation: delegation_ordinal,
+            member: u32::try_from(member_ordinal)
+                .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?,
+        };
         match member {
             ResolvedDelegatedMember::Function(member) => {
                 let ResolvedDelegateMemberCalls::Function(delegate_call) = delegate_call else {
                     return Err(FirFileLoweringFailure::MissingClassifier(declaration));
                 };
-                let name = member.name.to_string();
-                let params = member
-                    .call
-                    .parameters
-                    .iter()
-                    .map(|parameter| parameter.get())
-                    .collect::<Vec<_>>();
                 let delegate = delegate_field_read(ir, class, field);
-                let result = delegate_member_call(ir, delegate_call, delegate)?;
-                let function = add_forwarder(
+                let result = delegate_member_call(index, ir, delegate_call, delegate)?;
+                add_function_forwarder(
+                    index,
                     ir,
                     class,
-                    name,
-                    params.clone(),
-                    member.call.result.get(),
+                    declaration,
+                    member,
                     result,
+                    Some(&origin),
+                )?;
+                let method_index = u32::try_from(ir.classes[class as usize].methods.len() - 1)
+                    .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
+                forwarders.insert(
+                    (
+                        member_id,
+                        super::delegated_calls::DelegatedCallKind::Function,
+                    ),
+                    (class, method_index),
                 );
-                ir.fn_source_names.insert(function, member.name.to_string());
-                // The forwarder's status is the shared override rule over the declarations it
-                // overrides, read from the published index.
-                let status = index.delegated_function_status(&member.overridden);
-                if status.return_value != crate::types::ReturnValueStatus::Unspecified {
-                    ir.fn_return_value_statuses
-                        .insert(function, status.return_value);
-                }
-                if status.operator {
-                    ir.operator_fns.insert(function);
-                }
-                if status.infix {
-                    ir.infix_fns.insert(function);
-                }
-                let parameter_identities = member
-                    .parameter_identities
-                    .iter()
-                    .map(super::resolved_parameter_identity)
-                    .collect::<Vec<_>>();
-                if parameter_identities.len() != params.len() {
-                    return Err(FirFileLoweringFailure::MissingClassifier(declaration));
-                }
-                ir.fn_params.insert(
-                    function,
-                    crate::ir::FnParamInfo::identities(parameter_identities),
-                );
-                if let Some(spellings) = member.enhanced_parameter_spellings() {
-                    ir.fn_declared_spellings.insert(function, spellings);
-                }
-                if !member.type_parameters.is_empty() {
-                    ir.signatures.insert(
-                        function,
-                        crate::ir::IrGenericSig {
-                            type_params: ir_type_parameters(&member.type_parameters),
-                            params,
-                            ret: Some(member.call.result.get()),
-                            supers: Vec::new(),
-                        },
-                    );
-                }
-                if let Some(receiver) = member.call.extension_receiver_parameter {
-                    ir.extension_receiver_fns.insert(function);
-                    ir.declared_parameters_mut(function).context_count = receiver as usize;
-                }
-                let implementation_owner = ir.classes[class as usize].fq_name;
-                let implementation = member
-                    .overridden
-                    .first()
-                    .map(|declaration| declaration.target)
-                    .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
-                let edges = ir
-                    .function_overrides
-                    .entry(implementation_owner)
-                    .or_default();
-                for overridden in &member.overridden {
-                    edges.push(crate::ir::IrFunctionOverride {
-                        // The forwarder semantically realizes this exact interface declaration;
-                        // `implementation_function` names its generated common-IR body.
-                        implementation,
-                        implementation_function: Some(function),
-                        implementation_owner,
-                        overridden: overridden.target,
-                        overridden_owner: overridden.owner,
-                        overridden_semantic_role: overridden.semantic_role,
-                        collection_barrier: overridden.collection_barrier,
-                        overridden_is_interface: overridden.interface,
-                        name: member.name.to_string(),
-                        declared_parameters: overridden
-                            .parameters
-                            .iter()
-                            .map(|parameter| parameter.get())
-                            .collect(),
-                        declared_result: overridden.result.get(),
-                        applied_parameters: overridden
-                            .applied_parameters
-                            .iter()
-                            .map(|parameter| parameter.get())
-                            .collect(),
-                        applied_result: overridden.applied_result.get(),
-                        implementation_parameters: member
-                            .call
-                            .parameters
-                            .iter()
-                            .map(|parameter| parameter.get())
-                            .collect(),
-                        implementation_parameter_identities: member.parameter_identities.to_vec(),
-                        overridden_parameter_identities: overridden.parameter_identities.to_vec(),
-                        implementation_result: member.call.result.get(),
-                        suspend: member.call.suspend,
-                        has_kotlin_superclass_override: overridden.has_kotlin_superclass_override,
-                        depth: 0,
-                    });
-                }
-                if member.call.suspend {
-                    ir.suspend_funs.push(function);
-                }
             }
             ResolvedDelegatedMember::Property(property) => {
                 let ResolvedDelegateMemberCalls::Property {
@@ -412,7 +388,7 @@ fn materialize_delegation(
                 let mut getter_parameters = context_types.clone();
                 getter_parameters.extend(extension_receiver);
                 let delegate = delegate_field_read(ir, class, field);
-                let getter_call = delegate_member_call(ir, delegate_getter, delegate)?;
+                let getter_call = delegate_member_call(index, ir, delegate_getter, delegate)?;
                 let getter = add_forwarder(
                     ir,
                     class,
@@ -421,6 +397,15 @@ fn materialize_delegation(
                     ty,
                     getter_call,
                 );
+                let getter_index = u32::try_from(ir.classes[class as usize].methods.len() - 1)
+                    .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
+                forwarders.insert(
+                    (
+                        member_id,
+                        super::delegated_calls::DelegatedCallKind::PropertyGetter,
+                    ),
+                    (class, getter_index),
+                );
                 if property.setter.is_some() != delegate_setter.is_some() {
                     return Err(FirFileLoweringFailure::MissingClassifier(declaration));
                 }
@@ -428,7 +413,7 @@ fn materialize_delegation(
                     .as_ref()
                     .map(|setter| {
                         let delegate = delegate_field_read(ir, class, field);
-                        delegate_member_call(ir, setter, delegate).map(|call| {
+                        delegate_member_call(index, ir, setter, delegate).map(|call| {
                             let mut parameters = getter_parameters.clone();
                             parameters.push(ty);
                             add_forwarder(
@@ -442,6 +427,17 @@ fn materialize_delegation(
                         })
                     })
                     .transpose()?;
+                if setter.is_some() {
+                    let setter_index = u32::try_from(ir.classes[class as usize].methods.len() - 1)
+                        .map_err(|_| FirFileLoweringFailure::ValueIdentityOverflow)?;
+                    forwarders.insert(
+                        (
+                            member_id,
+                            super::delegated_calls::DelegatedCallKind::PropertySetter,
+                        ),
+                        (class, setter_index),
+                    );
+                }
                 // The accessors' parameters, as a source accessor declares them: its context
                 // parameters, the extension receiver, then the setter's value.
                 let mut identities = context_params
@@ -455,57 +451,42 @@ fn materialize_delegation(
                 if extension_receiver.is_some() {
                     identities.push(crate::ir::IrParameterIdentity::extension_receiver());
                     for accessor in std::iter::once(getter).chain(setter) {
-                        ir.fn_source_names.insert(accessor, name.clone());
+                        ir.facts_mut(accessor).source_name = Some(name.clone());
                     }
                 }
-                ir.fn_params.insert(
-                    getter,
-                    crate::ir::FnParamInfo::identities(identities.clone()),
-                );
+                ir.facts_mut(getter).params =
+                    Some(crate::ir::FnParamInfo::identities(identities.clone()));
                 // kotlinc gives an accessor forwarder its receiver and parameters as locals.
-                ir.fn_debug_locals
-                    .extend(std::iter::once(getter).chain(setter));
+                for accessor in std::iter::once(getter).chain(setter) {
+                    ir.facts_mut(accessor).debug_locals = true;
+                }
                 if let Some(setter) = setter {
                     identities.push(crate::ir::IrParameterIdentity::property_setter_value());
-                    ir.fn_params
-                        .insert(setter, crate::ir::FnParamInfo::identities(identities));
+                    ir.facts_mut(setter).params =
+                        Some(crate::ir::FnParamInfo::identities(identities));
                 }
-                let implementation_owner = ir.classes[class as usize].fq_name;
-                let implementation = property
+                let overridden = property
                     .overridden
                     .first()
-                    .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?
-                    .target;
-                for overridden in &property.overridden {
-                    ir.property_overrides
-                        .entry(implementation_owner)
-                        .or_default()
-                        .push(crate::ir::IrPropertyOverride {
-                            // As for a delegated function, the forwarders realize this exact interface
-                            // declaration; `implementation_getter` names their generated body. One
-                            // generated property can also replace a concrete superclass declaration.
-                            implementation,
-                            implementation_getter: Some(getter),
-                            implementation_setter: setter,
-                            implementation_owner,
-                            overridden: overridden.target,
-                            overridden_owner: overridden.owner,
-                            overridden_is_interface: overridden.interface,
-                            name: name.clone(),
-                            declared_type: overridden.ty.get(),
-                            applied_type: overridden.applied_ty.get(),
-                            implementation_type: ty,
-                            declared_receiver: overridden.receiver.map(crate::fir::ResolvedTy::get),
-                            implementation_receiver: extension_receiver,
-                            declared_contexts: Vec::new(),
-                            implementation_contexts: Vec::new(),
-                            declared_context_identities: Vec::new(),
-                            overridden_setter_value: overridden.setter_value.clone(),
-                            implementation_mutable: setter.is_some(),
-                            has_kotlin_superclass_override: false,
-                            depth: overridden.depth,
-                        });
+                    .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
+                ir.interface_delegation_origins.insert(
+                    getter,
+                    origin(overridden.declaration_owner, &overridden.getter_platform),
+                );
+                if let Some((setter, platform)) = setter.zip(overridden.setter_platform.as_ref()) {
+                    ir.interface_delegation_origins
+                        .insert(setter, origin(overridden.declaration_owner, platform));
                 }
+                let implementation_owner = ir.classes[class as usize].fq_name;
+                ir.property_overrides
+                    .entry(implementation_owner)
+                    .or_default()
+                    .extend(crate::ir::IrPropertyOverride::from_delegated_property(
+                        implementation_owner,
+                        property,
+                        Some(getter),
+                        setter,
+                    ));
                 let type_params = ir_type_parameters(&property.type_parameters);
                 if !type_params.is_empty() {
                     for accessor in std::iter::once(getter).chain(setter) {
@@ -529,6 +510,7 @@ fn materialize_delegation(
                         .or_default()
                         .push(crate::ir::MemberExtProp {
                             name,
+                            declaration_span: None,
                             diagnostic_span: None,
                             getter_diagnostic_span: None,
                             setter_diagnostic_span: None,
@@ -550,9 +532,14 @@ fn materialize_delegation(
                         });
                     continue;
                 }
+                let dispatched = delegation_property_modifiers(&property.overridden).dispatches(
+                    ir.classes[class as usize].is_value,
+                    crate::types::Visibility::Public,
+                );
                 ir.classes[class as usize].properties.push(IrProperty {
                     origin: crate::ir::IrPropertyOrigin::Declaration,
                     name,
+                    declaration_span: None,
                     diagnostic_span: None,
                     getter_diagnostic_span: None,
                     setter_diagnostic_span: None,
@@ -570,6 +557,7 @@ fn materialize_delegation(
                     backing_field: None,
                     is_var: property.setter.is_some(),
                     is_open: true,
+                    dispatched,
                     modifiers: delegation_property_modifiers(&property.overridden),
                     delegate_field: None,
                     has_constant_initializer: false,
@@ -627,17 +615,134 @@ pub(super) fn record_delegate_calls(body: &crate::fir::FirBody, ir: &mut IrFile)
 }
 
 /// A forwarder's call on the delegate, checked as kotlinc's implicit not-null cast checks it.
+/// The forwarding function `member` declares on `class`, whose body returns `result`, with the
+/// override edges it realizes. `declaration` names the classifier for a failure.
+/// How an interface delegation records where a forwarder's member came from, for a backend that
+/// orders the members of a mapped delegation by their Java declarations.
+type DelegationOrigin<'a> = &'a dyn Fn(
+    Option<crate::types::TypeName>,
+    &crate::fir::PlatformMember,
+) -> crate::ir::IrInterfaceDelegationOrigin;
+
+pub(super) fn add_function_forwarder(
+    index: &ResolvedModuleIndex,
+    ir: &mut IrFile,
+    class: crate::ir::ClassId,
+    declaration: DeclarationId,
+    member: &crate::fir::ResolvedDelegatedFunction,
+    result: u32,
+    origin: Option<DelegationOrigin<'_>>,
+) -> Result<(), FirFileLoweringFailure> {
+    let name = member.name.to_string();
+    let params = member
+        .call
+        .parameters
+        .iter()
+        .map(|parameter| parameter.get())
+        .collect::<Vec<_>>();
+    let function = add_forwarder(
+        ir,
+        class,
+        name,
+        params.clone(),
+        member.call.result.get(),
+        result,
+    );
+    ir.facts_mut(function).source_name = Some(member.name.to_string());
+    if let Some(origin) = origin {
+        let overridden = member
+            .overridden
+            .first()
+            .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
+        ir.interface_delegation_origins.insert(
+            function,
+            origin(overridden.declaration_owner, &overridden.platform),
+        );
+    }
+    // The forwarder carries the annotations of the declaration it overrides.
+    let overridden = member
+        .overridden
+        .first()
+        .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
+    let annotations = overridden_annotations(index, overridden)
+        .ok_or(FirFileLoweringFailure::MissingClassifier(declaration))?;
+    if !annotations.is_empty() {
+        ir.function_annotations.insert(
+            function,
+            crate::ir::DeclarationAnnotations::from_resolved(
+                annotations
+                    .iter()
+                    .map(|(application, retention)| (*application, *retention)),
+            ),
+        );
+    }
+    // The forwarder's status is the shared override rule over the declarations it
+    // overrides, read from the published index.
+    let status = index.delegated_function_status(&member.overridden);
+    if status.return_value != crate::types::ReturnValueStatus::Unspecified {
+        ir.facts_mut(function).return_value_status = Some(status.return_value);
+    }
+    if status.operator {
+        ir.operator_fns.insert(function);
+    }
+    if status.infix {
+        ir.infix_fns.insert(function);
+    }
+    let parameter_identities = member
+        .parameter_identities
+        .iter()
+        .map(super::resolved_parameter_identity)
+        .collect::<Vec<_>>();
+    if parameter_identities.len() != params.len() {
+        return Err(FirFileLoweringFailure::MissingClassifier(declaration));
+    }
+    ir.facts_mut(function).params = Some(crate::ir::FnParamInfo::identities(parameter_identities));
+    if let Some(spellings) = member.forwarder_spellings(index) {
+        ir.facts_mut(function).declared_spellings = Some(spellings);
+    }
+    if !member.type_parameters.is_empty() {
+        ir.signatures.insert(
+            function,
+            crate::ir::IrGenericSig {
+                type_params: ir_type_parameters(&member.type_parameters),
+                params,
+                ret: Some(member.call.result.get()),
+                supers: Vec::new(),
+            },
+        );
+    }
+    if let Some(receiver) = member.call.extension_receiver_parameter {
+        ir.extension_receiver_fns.insert(function);
+        ir.declared_parameters_mut(function).context_count = receiver as usize;
+    }
+    let implementation_owner = ir.classes[class as usize].fq_name;
+    ir.function_overrides
+        .entry(implementation_owner)
+        .or_default()
+        .extend(crate::ir::IrFunctionOverride::from_delegated_function(
+            implementation_owner,
+            member,
+            Some(function),
+        ));
+    if member.call.suspend {
+        ir.suspend_funs.push(function);
+    }
+    Ok(())
+}
+
 fn delegate_member_call(
+    index: &ResolvedModuleIndex,
     ir: &mut IrFile,
     call: &ResolvedDelegateCall,
     receiver: u32,
 ) -> Result<u32, FirFileLoweringFailure> {
-    let result = delegated_call(ir, &call.call, receiver)?;
+    let result = delegated_call(index, ir, &call.call, receiver)?;
     Ok(match &call.result_check {
         Some(name) => ir.add_expr(IrExpr::NotNullAssert {
             operand: result,
             check: crate::ir::NullCheck::Named {
                 message: name.to_string(),
+                kotlin_property: None,
                 site: crate::ir::NullCheckSite::Value,
             },
         }),
@@ -645,7 +750,8 @@ fn delegate_member_call(
     })
 }
 
-fn delegated_call(
+pub(super) fn delegated_call(
+    index: &ResolvedModuleIndex,
     ir: &mut IrFile,
     call: &ResolvedDelegatedCall,
     receiver: u32,
@@ -664,6 +770,23 @@ fn delegated_call(
             result,
             interface,
         } => {
+            let target = match *target {
+                ResolvedDelegatedModuleTarget::Function(callable) => {
+                    ResolvedDelegatedModuleTarget::Function(
+                        super::expect_realization::realized_callable(index, callable),
+                    )
+                }
+                ResolvedDelegatedModuleTarget::PropertyGetter(property) => {
+                    ResolvedDelegatedModuleTarget::PropertyGetter(
+                        super::expect_realization::realized_property(index, property),
+                    )
+                }
+                ResolvedDelegatedModuleTarget::PropertySetter(property) => {
+                    ResolvedDelegatedModuleTarget::PropertySetter(
+                        super::expect_realization::realized_property(index, property),
+                    )
+                }
+            };
             if parameters.len() != semantic_parameters.len() {
                 return Err(FirFileLoweringFailure::InvalidDelegatedCallShape {
                     expected: u32::try_from(parameters.len()).unwrap_or(u32::MAX),
@@ -697,12 +820,12 @@ fn delegated_call(
                         result.get(),
                     )),
                     interface: *interface,
-                    module_target: match *target {
+                    module_target: match target {
                         ResolvedDelegatedModuleTarget::Function(callable) => Some(callable),
                         ResolvedDelegatedModuleTarget::PropertyGetter(_)
                         | ResolvedDelegatedModuleTarget::PropertySetter(_) => None,
                     },
-                    target: Some(match *target {
+                    target: Some(match target {
                         ResolvedDelegatedModuleTarget::Function(callable) => {
                             IrVirtualTarget::Function(ResolvedFunctionOverrideTarget::Module(
                                 callable,
@@ -726,6 +849,7 @@ fn delegated_call(
         }
         ResolvedDelegatedCallTarget::External(target) => (
             Callee::External {
+                delegated_forwarder: None,
                 target: *target,
                 default_provider: None,
                 params: semantic_parameters.clone(),
@@ -733,7 +857,7 @@ fn delegated_call(
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: None,
-                relational_operator: false,
+                operator: None,
             },
             (0..semantic_parameters.len())
                 .map(|ordinal| ir.add_expr(IrExpr::GetValue(ordinal as u32 + 1)))
@@ -741,6 +865,9 @@ fn delegated_call(
             call.result.get(),
         ),
     };
+    // The delegate value has its declared type, which a backend dispatching a member of a mapped
+    // collection interface reads to tell runtime collections from a program class's own.
+    ir.set_logical_type_if_absent(receiver, call.receiver.get());
     let expression = ir.add_expr(IrExpr::Call {
         callee: Box::new(callee),
         dispatch_receiver: Some(receiver),
@@ -825,7 +952,7 @@ fn ir_type_parameters(
             let bounds: Vec<(crate::types::Ty, bool)> = parameter
                 .bounds
                 .iter()
-                .map(|bound| (bound.get(), false))
+                .map(|bound| (bound.ty.get(), bound.is_interface))
                 .collect();
             crate::ir::IrTypeParameter {
                 name: parameter.name.to_string(),
@@ -897,7 +1024,7 @@ fn add_forwarder(
     // A delegated member is an overridable override, whatever the delegating class's modality.
     ir.open_methods.insert(function);
     // kotlinc's forwarder has no source line, yet it names its receiver and parameters.
-    ir.fn_debug_locals.insert(function);
+    ir.facts_mut(function).debug_locals = true;
     ir.interface_delegation_forwarders.insert(function);
     if let Some(semantic) = semantic {
         ir.member_semantic_sigs.insert(function, semantic);

@@ -7,6 +7,7 @@ license = "Apache-2.0"
 repository = "https://github.com/qnox/krusty"
 
 [dependencies]
+krusty-core = { path = "../krusty-core" }
 # A YAML 1.2 event parser that passes the YAML test suite. The project model is built from its
 # events with explicit size and depth bounds (`yaml.rs`), so no hand-written YAML grammar decides
 # what a configuration file means.
@@ -28,6 +29,4 @@ path = "src/main.rs"
 libc = "0.2"
 
 [dev-dependencies]
-# The compile cases pin the Kotlin release the harness runs the lane under.
-krusty-core = { path = "../krusty-core" }
 krusty-test-support = { path = "../krusty-test-support" }

@@ -20,7 +20,7 @@ use krusty::jvm::classpath::Classpath;
 fn fallback_diagnostics(checked: &str, dependency: &str) -> Vec<String> {
     let stdlib = common::stdlib_jar();
     let jdk = common::jdk_modules();
-    let cp = std::rc::Rc::new(Classpath::new(vec![stdlib, jdk]));
+    let cp = std::sync::Arc::new(Classpath::new(vec![stdlib, jdk]));
     let platform = Box::new(
         krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
     );

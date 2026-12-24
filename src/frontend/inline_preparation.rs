@@ -1,8 +1,10 @@
 //! Pass-1 checking and retention of signature-owned executable fragments.
 //!
-//! The production path checks one source's selected inline declarations and parameter defaults,
-//! moves their checked FIR into their dedicated stores, and drops that source's `TypeInfo` before
-//! advancing. No parser coordinate or default provider work survives into Pass 2.
+//! The production path checks every source's selected inline declarations and parameter defaults
+//! against the finalized signatures, a batch of one source for each thread of a fixed pool at a
+//! time. It takes a batch's sources in order: each one's checked FIR moves into its dedicated
+//! store and its `TypeInfo` is dropped before the next batch is checked. No parser coordinate or
+//! default provider work survives into Pass 2.
 
 use super::{File, FrontendSymbols, FrontendTypeInfo, StreamedPassState};
 
@@ -33,6 +35,14 @@ impl crate::fir::CheckedBodySink for InlineNestedBodyCollector {
     }
 }
 
+fn sorted_local_inline_owners(
+    local_inline_owners: &crate::fx_hash::HashSet<crate::fir::DeclarationId>,
+) -> Vec<crate::fir::DeclarationId> {
+    let mut owners = local_inline_owners.iter().copied().collect::<Vec<_>>();
+    owners.sort_unstable();
+    owners
+}
+
 fn inline_payload_roots(
     selection: &crate::fir::BodyCheckSelection,
     index: &crate::fir::ResolvedModuleIndex,
@@ -61,26 +71,22 @@ fn attach_inline_nested_bodies(
     true
 }
 
-struct DefaultArgumentSink<'a> {
-    index: &'a crate::fir::ResolvedModuleIndex,
-    store: &'a mut crate::fir::DefaultArgumentStore,
-    missing_owner: bool,
-}
+#[derive(Default)]
+struct DefaultArgumentSink(Option<crate::fir::FirBody>);
 
-impl crate::fir::CheckedBodySink for DefaultArgumentSink<'_> {
-    fn accept_finalized(&mut self, owner: crate::fir::BodyOwnerId, body: crate::fir::FirBody) {
-        let declaration = crate::fir::DeclarationId::from_raw(owner.raw());
-        let Some(callable) = self.index.callable_for_declaration(declaration) else {
-            self.missing_owner = true;
-            return;
-        };
-        self.store.insert(callable, body);
+impl crate::fir::CheckedBodySink for DefaultArgumentSink {
+    fn accept_finalized(&mut self, _owner: crate::fir::BodyOwnerId, body: crate::fir::FirBody) {
+        assert!(
+            self.0.replace(body).is_none(),
+            "one body per default provider"
+        );
     }
 }
 
 struct DefaultCheckSelection {
     roots: Vec<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
     bodies: Vec<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
+    containers: Vec<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
 }
 
 fn default_check_selection(
@@ -91,6 +97,7 @@ fn default_check_selection(
 ) -> Option<DefaultCheckSelection> {
     let mut roots = vec![crate::fx_hash::HashSet::default(); source_count];
     let mut bodies = vec![crate::fx_hash::HashSet::default(); source_count];
+    let mut containers = vec![crate::fx_hash::HashSet::default(); source_count];
     for work in providers {
         let Some(provider) = index.declaration_anchor(work.provider) else {
             crate::trace_compiler!(
@@ -120,8 +127,54 @@ fn default_check_selection(
         selected_bodies.insert(work.target);
         let selected_roots = roots.get_mut(root.source.raw() as usize)?;
         selected_roots.insert(root_id);
+
+        let selected_containers = containers.get_mut(root.source.raw() as usize)?;
+        let mut seen = crate::fx_hash::HashSet::default();
+        let mut reached_root = work.provider == root_id;
+        let mut current = provider.owner;
+        while let Some(declaration) = current {
+            if !seen.insert(declaration) {
+                return None;
+            }
+            let Some(anchor) = index.declaration_anchor(declaration) else {
+                crate::trace_compiler!(
+                    "fir",
+                    "Pass 1 default container has no finalized anchor: {declaration:?}",
+                );
+                return None;
+            };
+            if anchor.source != provider.source {
+                return None;
+            }
+            if declaration == root_id {
+                reached_root = true;
+                let non_local_classifier = anchor.kind == crate::fir::DeclarationKind::Classifier
+                    && index.declaration_header(declaration).is_none_or(|header| {
+                        !header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
+                    });
+                if !non_local_classifier {
+                    selected_containers.insert(declaration);
+                }
+                break;
+            }
+            selected_containers.insert(declaration);
+            current = anchor.owner;
+        }
+        if !reached_root {
+            crate::trace_compiler!(
+                "fir",
+                "Pass 1 default provider {:?} owner chain did not reach lexical root {:?}",
+                work.provider,
+                root_id,
+            );
+            return None;
+        }
     }
-    Some(DefaultCheckSelection { roots, bodies })
+    Some(DefaultCheckSelection {
+        roots,
+        bodies,
+        containers,
+    })
 }
 
 /// Check every signature-owned default immediately after signature finalization, while the
@@ -175,46 +228,91 @@ pub(super) fn defaults(
     });
     providers.dedup();
     let selection = default_check_selection(&providers, index, headers, files.len())?;
-    let mut store = crate::fir::DefaultArgumentStore::default();
-    let mut sessions = (0..files.len())
-        .map(|_| crate::fir::BodyCheckSession::default())
-        .collect::<Vec<_>>();
-    for raw_source in 0..files.len() {
+    let mut items = vec![Vec::new(); files.len()];
+    for provider in providers {
+        let anchor = index.declaration_anchor(provider.provider)?;
+        items[anchor.source.raw() as usize].push(provider);
+    }
+    // Sources are checked in order up to the first one that cannot be.
+    let mut jobs = Vec::new();
+    let mut uncheckable = None;
+    for (raw_source, items) in items.into_iter().enumerate() {
         if selection.bodies[raw_source].is_empty() {
+            assert!(
+                items.is_empty(),
+                "every signature default must be checked and stored during Pass 1"
+            );
             continue;
         }
         if raw_source >= checked_count || skip.get(raw_source).copied().unwrap_or(false) {
-            crate::trace_compiler!(
-                "fir",
-                "Pass 1 signature-default source {raw_source} is not checkable",
-            );
-            return None;
+            uncheckable = Some(raw_source);
+            break;
         }
-        diags.set_file(raw_source as u32);
-        if !check_default_source(
-            DefaultSourceInput {
-                file: &files[raw_source],
-                local_context: &local_contexts[raw_source],
-                raw_source,
-                selection: &selection,
-            },
-            DefaultSourceState {
-                providers: &mut providers,
-                symbols,
-                index,
-                sources: &mut headers.sources,
-                store: &mut store,
-                session: &mut sessions[raw_source],
-                diags,
-            },
-        ) {
-            return None;
+        jobs.push((raw_source, items, diags.for_source(raw_source as u32)));
+    }
+    // A source's defaults are checked against the finalized signatures alone: no check reads
+    // what another source's check found, so a fixed pool of threads runs them. What each one
+    // found is published in source order, as one thread would publish it. A batch is one
+    // source for each thread, so no more checked sources wait to be published than are checked
+    // at once.
+    let threads = symbols.session.worker_threads();
+    let mut store = crate::fir::DefaultArgumentStore::default();
+    let mut jobs = jobs.into_iter();
+    loop {
+        let batch = jobs.by_ref().take(threads.get()).collect::<Vec<_>>();
+        if batch.is_empty() {
+            break;
+        }
+        let mut checked = Vec::with_capacity(batch.len());
+        {
+            let (index, symbols) = (&*index, &*symbols);
+            crate::worker_pool::run_in_order(
+                crate::worker_pool::PoolSize::new(threads),
+                batch,
+                || (),
+                |_, (raw_source, items, diags)| {
+                    check_default_source(
+                        DefaultSourceInput {
+                            file: &files[raw_source],
+                            local_context: &local_contexts[raw_source],
+                            raw_source,
+                            selection: &selection,
+                        },
+                        items,
+                        symbols,
+                        index,
+                        diags,
+                    )
+                },
+                |_, source| checked.push(source),
+            );
+        }
+        for source in checked {
+            let raw_source = source.raw_source;
+            diags.set_file(raw_source as u32);
+            if !publish_default_source(
+                source,
+                &files[raw_source],
+                DefaultSourceState {
+                    symbols,
+                    index,
+                    sources: &mut headers.sources,
+                    store: &mut store,
+                    session: &mut crate::fir::BodyCheckSession::default(),
+                    diags,
+                },
+            ) {
+                return None;
+            }
         }
     }
-    assert!(
-        providers.is_empty(),
-        "every signature default must be checked and stored during Pass 1"
-    );
+    if let Some(raw_source) = uncheckable {
+        crate::trace_compiler!(
+            "fir",
+            "Pass 1 signature-default source {raw_source} is not checkable",
+        );
+        return None;
+    }
     Some(store)
 }
 
@@ -226,7 +324,6 @@ struct DefaultSourceInput<'a> {
 }
 
 struct DefaultSourceState<'a> {
-    providers: &'a mut Vec<crate::fir::DefaultArgumentProvider>,
     symbols: &'a mut FrontendSymbols,
     index: &'a mut crate::fir::ResolvedModuleIndex,
     sources: &'a mut crate::fir::SourceMap,
@@ -235,33 +332,30 @@ struct DefaultSourceState<'a> {
     diags: &'a mut crate::diag::DiagSink,
 }
 
-fn check_default_source(input: DefaultSourceInput<'_>, state: DefaultSourceState<'_>) -> bool {
+/// What checking one source's signature defaults found, before any of it is published.
+struct CheckedDefaultSource {
+    raw_source: usize,
+    items: Vec<crate::fir::DefaultArgumentProvider>,
+    /// The source's bound declarations and its checked types, or nothing when its declarations
+    /// could not be bound.
+    checked: Option<(crate::fir::ActiveSourceDeclarations, FrontendTypeInfo)>,
+    diags: crate::diag::DiagSink,
+}
+
+fn check_default_source(
+    input: DefaultSourceInput<'_>,
+    items: Vec<crate::fir::DefaultArgumentProvider>,
+    symbols: &FrontendSymbols,
+    index: &crate::fir::ResolvedModuleIndex,
+    mut diags: crate::diag::DiagSink,
+) -> CheckedDefaultSource {
     let DefaultSourceInput {
         file,
         local_context,
         raw_source,
         selection,
     } = input;
-    let DefaultSourceState {
-        providers,
-        symbols,
-        index,
-        sources,
-        store,
-        session,
-        diags,
-    } = state;
     let source = crate::fir::SourceFileId::from_raw(raw_source as u32);
-    let mut items = Vec::new();
-    providers.retain(|provider| {
-        let selected = index
-            .declaration_anchor(provider.provider)
-            .is_some_and(|anchor| anchor.source == source);
-        if selected {
-            items.push(provider.clone());
-        }
-        !selected
-    });
     crate::trace_compiler!(
         "fir",
         "Pass 1 signature-default selection source={source:?} roots={:?} providers={:?}",
@@ -290,7 +384,12 @@ fn check_default_source(input: DefaultSourceInput<'_>, state: DefaultSourceState
                 "fir",
                 "Pass 1 signature-default source binding failed source={source:?}: {error:?}",
             );
-            return false;
+            return CheckedDefaultSource {
+                raw_source,
+                items,
+                checked: None,
+                diags,
+            };
         }
     };
     let mut diagnostic_ranges = Vec::new();
@@ -343,14 +442,63 @@ fn check_default_source(input: DefaultSourceInput<'_>, state: DefaultSourceState
             crate::resolve::StableDefaultSelection {
                 roots: &selection.roots[raw_source],
                 defaults: &selection.bodies[raw_source],
+                containers: &selection.containers[raw_source],
             },
             symbols,
             index,
             diags,
         )
     });
+    CheckedDefaultSource {
+        raw_source,
+        items,
+        checked: Some((active, info)),
+        diags,
+    }
+}
+
+/// Publish one source's checked defaults into the module: its body-local signatures, then the
+/// checked FIR of every default.
+fn publish_default_source(
+    checked: CheckedDefaultSource,
+    file: &File,
+    state: DefaultSourceState<'_>,
+) -> bool {
+    let DefaultSourceState {
+        symbols,
+        index,
+        sources,
+        store,
+        session,
+        diags,
+    } = state;
+    let CheckedDefaultSource {
+        raw_source,
+        items,
+        checked,
+        diags: mut reported,
+    } = checked;
+    diags.absorb(&mut reported);
+    let Some((active, mut info)) = checked else {
+        return false;
+    };
+    let source = crate::fir::SourceFileId::from_raw(raw_source as u32);
+    info.publish_checked_symbols(
+        &crate::resolve::CheckedSource {
+            file,
+            file_index: raw_source as u32,
+            active_declarations: Some(&active),
+            resolved_index: Some(index),
+        },
+        symbols,
+    );
+    if !symbols.native_plugins().is_empty() {
+        store
+            .checked_parameters
+            .record(source, info.checked_parameter_types(file));
+    }
     if let Err(identity) = store.record_builtin_implementations(&info.builtin_implementations) {
-        diags.error(
+        diags.internal_error(
             crate::diag::Span::new(0, 0),
             format!(
                 "internal error: inconsistent builtin implementation facts for external member {identity:?}"
@@ -375,11 +523,7 @@ fn check_default_source(input: DefaultSourceInput<'_>, state: DefaultSourceState
         return false;
     }
     for item in items {
-        let mut sink = DefaultArgumentSink {
-            index: &*index,
-            store,
-            missing_owner: false,
-        };
+        let mut sink = DefaultArgumentSink::default();
         if let Err(error) = crate::fir::check_and_dispatch_signature_defaults_in_session(
             crate::fir::BodyCheckUnit {
                 file,
@@ -405,14 +549,25 @@ fn check_default_source(input: DefaultSourceInput<'_>, state: DefaultSourceState
             );
             return false;
         }
-        if sink.missing_owner {
+        let (Some(mut body), Some(callable), Some(target)) = (
+            sink.0,
+            index.callable_for_declaration(item.target),
+            index.declaration_anchor(item.target),
+        ) else {
             crate::trace_compiler!(
                 "fir",
-                "Pass 1 signature-default target has no surviving callable: {:?}",
+                "Pass 1 signature-default dispatch did not publish a body with a surviving target: provider={:?} target={:?}",
+                item.provider,
                 item.target,
             );
             return false;
+        };
+        if item.relation == crate::fir::DefaultArgumentRelation::ActualizedDeclaration
+            && source != target.source
+        {
+            body.record_copied_debug_offsets(file, source, target.source, sources.origins());
         }
+        store.insert(callable, body);
     }
     true
 }
@@ -477,6 +632,11 @@ pub(super) fn from_checked_analysis(
             return None;
         };
         let info = types.get(raw_source).and_then(Option::as_ref)?;
+        if !symbols.native_plugins().is_empty() {
+            inline_bodies
+                .checked_parameters
+                .record(source, info.checked_parameter_types(file));
+        }
         if let Err(identity) =
             inline_bodies.record_builtin_implementations(&info.builtin_implementations)
         {
@@ -486,8 +646,19 @@ pub(super) fn from_checked_analysis(
             );
             return None;
         }
+        let enclosing_classifiers =
+            sorted_local_inline_owners(&selection.local_inline_owners[raw_source]);
         if let Err(declarations) = crate::resolve::publish_checked_inline_local_signatures(
-            file, source, symbols, info, &mut index, owners, None,
+            crate::resolve::SourceFileUnit {
+                file,
+                file_index: raw_source as u32,
+            },
+            symbols,
+            info,
+            &mut index,
+            owners,
+            &enclosing_classifiers,
+            None,
         ) {
             crate::trace_compiler!(
                 "fir",
@@ -633,62 +804,117 @@ pub(super) fn streaming(
         inline_work.len(),
         bodies.ordinary.len(),
     );
-    for (raw_source, owners) in inline_owners.iter().enumerate() {
-        if owners.is_empty() {
-            continue;
+    // Sources are checked in order up to the first one that cannot be.
+    let jobs = inline_owners
+        .iter()
+        .enumerate()
+        .filter(|(_, owners)| !owners.is_empty())
+        .map(|(raw_source, _)| raw_source)
+        .take_while(|&raw_source| {
+            raw_source < checked_count && !skip.get(raw_source).copied().unwrap_or(false)
+        })
+        .map(|raw_source| (raw_source, diags.for_source(raw_source as u32)))
+        .collect::<Vec<_>>();
+    // A source's inline bodies are checked against the finalized signatures alone: no check
+    // reads what another source's check found, so a fixed pool of threads runs them. What each
+    // one found is published in source order, as one thread would publish it. A batch is one source
+    // for each thread, so no more checked sources wait to be published than are checked at once.
+    let threads = symbols.session.worker_threads();
+    let checkable = jobs.len();
+    let mut jobs = jobs.into_iter();
+    loop {
+        let batch = jobs.by_ref().take(threads.get()).collect::<Vec<_>>();
+        if batch.is_empty() {
+            break;
         }
-        if raw_source >= checked_count || skip.get(raw_source).copied().unwrap_or(false) {
-            crate::trace_compiler!(
-                "fir",
-                "Pass 1 selected inline source {raw_source} is not checkable",
-            );
-            return None;
-        }
-        let source = crate::fir::SourceFileId::from_raw(raw_source as u32);
-        diags.set_file(raw_source as u32);
-        if !owners.is_empty() {
-            let selected_stable_bodies = selection.stable_bodies[raw_source].clone();
-            crate::trace_compiler!(
-                "fir",
-                "Pass 1 retained stable bodies source={source:?} bodies={selected_stable_bodies:?}",
-            );
-            let active_roots = owners.iter().copied().collect();
-            let active = match crate::fir::ActiveSourceDeclarations::bind_retained_fragments(
-                &files[raw_source],
-                source,
-                &index,
-                &active_roots,
-                &selection.stable_bodies[raw_source],
-                local_contexts[raw_source].parser_classifier_identities(),
-            ) {
-                Ok(active) => active,
-                Err(error) => {
+        let mut checked = Vec::with_capacity(batch.len());
+        {
+            let (files, index, symbols) = (&*files, &index, &*symbols);
+            crate::worker_pool::run_in_order(
+                crate::worker_pool::PoolSize::new(threads),
+                batch,
+                || (),
+                |_, (raw_source, mut diags)| {
+                    let source = crate::fir::SourceFileId::from_raw(raw_source as u32);
                     crate::trace_compiler!(
                         "fir",
-                        "Pass 1 inline source binding failed source={source:?}: {error:?}",
+                        "Pass 1 retained stable bodies source={source:?} bodies={:?}",
+                        selection.stable_bodies[raw_source],
                     );
-                    return None;
-                }
-            };
-            let info = crate::resolve::check_preinferred_inline_declarations_at_with_index(
-                crate::resolve::SourceFileUnit {
+                    let mut active_roots: crate::fx_hash::HashSet<_> =
+                        inline_owners[raw_source].iter().copied().collect();
+                    active_roots.extend(selection.host_bodies[raw_source].iter().copied());
+                    active_roots.extend(selection.local_inline_owners[raw_source].iter().copied());
+                    let active = match crate::fir::ActiveSourceDeclarations::bind_retained_fragments(
+                        &files[raw_source],
+                        source,
+                        index,
+                        &active_roots,
+                        &selection.stable_bodies[raw_source],
+                        local_contexts[raw_source].parser_classifier_identities(),
+                    ) {
+                        Ok(active) => active,
+                        Err(error) => {
+                            crate::trace_compiler!(
+                                "fir",
+                                "Pass 1 inline source binding failed source={source:?}: {error:?}",
+                            );
+                            return (raw_source, None, diags);
+                        }
+                    };
+                    let check_inline = |diags: &mut crate::diag::DiagSink| {
+                        crate::resolve::check_preinferred_inline_declarations_at_with_index(
+                            crate::resolve::SourceFileUnit {
+                                file: &files[raw_source],
+                                file_index: raw_source as u32,
+                            },
+                            crate::resolve::SpanBodySelection {
+                                declarations: &selection.roots[raw_source],
+                                bodies: &selection.bodies[raw_source],
+                                stable_bodies: &selection.stable_bodies[raw_source],
+                                metadata_classifiers: &[],
+                            },
+                            &active,
+                            index,
+                            symbols,
+                            diags,
+                        )
+                    };
+                    let info = if selection.host_bodies[raw_source].is_empty() {
+                        check_inline(&mut diags)
+                    } else {
+                        let mut diagnostic_ranges = inline_owners[raw_source]
+                            .iter()
+                            .filter_map(|&owner| index.declaration_range(owner))
+                            .collect::<Vec<_>>();
+                        diagnostic_ranges.sort_by_key(|range| (range.lo, range.hi));
+                        diagnostic_ranges.dedup();
+                        diags.with_authoritative_ranges(&diagnostic_ranges, check_inline)
+                    };
+                    (raw_source, Some((active, info)), diags)
+                },
+                |_, source| checked.push(source),
+            );
+        }
+        for (raw_source, found, mut reported) in checked {
+            let owners = &inline_owners[raw_source];
+            let source = crate::fir::SourceFileId::from_raw(raw_source as u32);
+            diags.set_file(raw_source as u32);
+            diags.absorb(&mut reported);
+            let (active, mut info) = found?;
+            info.publish_checked_symbols(
+                &crate::resolve::CheckedSource {
                     file: &files[raw_source],
                     file_index: raw_source as u32,
+                    active_declarations: Some(&active),
+                    resolved_index: Some(&index),
                 },
-                crate::resolve::SpanBodySelection {
-                    declarations: &selection.roots[raw_source],
-                    bodies: &selection.bodies[raw_source],
-                    stable_bodies: &selected_stable_bodies,
-                },
-                &active,
-                &index,
                 symbols,
-                diags,
             );
             if let Err(identity) =
                 inline_bodies.record_builtin_implementations(&info.builtin_implementations)
             {
-                diags.error(
+                diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     format!(
                         "internal error: inconsistent builtin implementation facts for external member {identity:?}"
@@ -697,13 +923,23 @@ pub(super) fn streaming(
                 return None;
             }
             let file = files.get(raw_source)?;
+            if !symbols.native_plugins().is_empty() {
+                inline_bodies
+                    .checked_parameters
+                    .record(source, info.checked_parameter_types(file));
+            }
+            let enclosing_classifiers =
+                sorted_local_inline_owners(&selection.local_inline_owners[raw_source]);
             if let Err(declarations) = crate::resolve::publish_checked_inline_local_signatures(
-                file,
-                source,
+                crate::resolve::SourceFileUnit {
+                    file,
+                    file_index: raw_source as u32,
+                },
                 symbols,
                 &info,
                 &mut index,
                 owners,
+                &enclosing_classifiers,
                 Some(&active),
             ) {
                 crate::trace_compiler!(
@@ -715,7 +951,7 @@ pub(super) fn streaming(
             if let Err(identity) =
                 record_published_override_facts(&mut inline_bodies, &index, symbols, raw_source)
             {
-                diags.error(
+                diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     format!(
                         "internal error: inconsistent builtin implementation facts for external member {identity:?}"
@@ -788,11 +1024,21 @@ pub(super) fn streaming(
             if !attach_inline_nested_bodies(&mut inline_bodies, nested) {
                 return None;
             }
+            // `info` is intentionally dropped here. Production never accumulates checked side tables
+            // for more than the batch of inline sources being checked. Release the complete legacy
+            // declaration view at the same boundary; later inline files see this source only through
+            // stable semantic data.
+            files[raw_source] = File::default();
         }
-        // `info` is intentionally dropped here. Production never accumulates checked side tables
-        // for more than the active inline source. Release the complete legacy declaration view at
-        // the same boundary; later inline files see this source only through stable semantic data.
-        files[raw_source] = File::default();
+    }
+    if inline_owners
+        .iter()
+        .filter(|owners| !owners.is_empty())
+        .count()
+        > checkable
+    {
+        crate::trace_compiler!("fir", "Pass 1 selected inline source is not checkable");
+        return None;
     }
     assert!(
         inline_work.is_empty(),

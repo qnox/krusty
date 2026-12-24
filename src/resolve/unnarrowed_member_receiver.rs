@@ -105,33 +105,47 @@ impl Checker<'_> {
     /// its smart-cast type. Any other `==` takes its operands as the `Any?` arguments of `equals`,
     /// at the types they had before smart casts: `n == 8` after `n is Int` with `n: Any?` compares
     /// `Any?` with `Int`, and after `n != null` with `n: Int?` it compares `Int?` with `Int`.
-    pub(super) fn record_unnarrowed_equality_operands(
+    pub(super) fn check_equality_expression(
         &mut self,
         scope: &CheckerScope<'_>,
         equality: ExprId,
+        operator: crate::ast::BinOp,
         operands: [(ExprId, Ty); 2],
-    ) {
+    ) -> Ty {
         self.equality_operand_types.remove(&equality);
         let any = Ty::nullable(Ty::obj("kotlin/Any"));
         let declared = operands.map(|(operand, actual)| {
             self.unnarrowed_read_type(scope, operand, (actual, any), true)
         });
         let actual = operands.map(|(_, actual)| actual);
+        let original = [0, 1].map(|side| declared[side].unwrap_or(actual[side]));
+        // Compatibility uses every type proved for a stable operand. Its emitted read still
+        // uses the ordinary representation selected below.
+        let narrowed = operands.map(|(operand, actual)| {
+            self.receiver_intersection_view(scope, operand)
+                .unwrap_or(actual)
+        });
         let numeric = |ty: Ty| {
             let ty = ty.canonical_semantic();
             ty.nullable_primitive().unwrap_or(ty)
         };
         let (lhs, rhs) = (numeric(actual[0]), numeric(actual[1]));
         let classified = match Ty::promote(lhs, rhs) {
+            // IEEE 754 equality keeps any smart-cast operand of the comparison's floating type at
+            // the nullable wrapper (`Float?`/`Double?`) whenever its pre-smart-cast declaration was
+            // nullable (`Any?`, `Number?`, `Double?`), and reads every other operand at its
+            // smart-cast type.
+            Some(comparison @ (Ty::Float | Ty::Double)) => [0, 1].map(|side| {
+                if numeric(actual[side]) == comparison
+                    && declared[side].is_some_and(Ty::is_nullable)
+                {
+                    Ty::nullable(comparison)
+                } else {
+                    actual[side]
+                }
+            }),
             // A number converted to the comparison type is read at its smart-cast type.
             Some(comparison) if [lhs, rhs] != [comparison; 2] => actual,
-            // IEEE 754 equality keeps a nullable floating declaration (`Double?` compares with
-            // `Double` as `Double?`) and reads any other operand at its smart-cast type.
-            Some(Ty::Float | Ty::Double) => [0, 1].map(|side| {
-                declared[side]
-                    .filter(|declared| declared.nullable_primitive().is_some())
-                    .unwrap_or(actual[side])
-            }),
             _ => [0, 1].map(|side| declared[side].unwrap_or(actual[side])),
         };
         // A call or member access operand's own record is its receiver's, never its value's.
@@ -144,6 +158,7 @@ impl Checker<'_> {
         if classified != actual {
             self.equality_operand_types.insert(equality, classified);
         }
+        self.check_equality_operands(scope, equality, operator, actual, original, narrowed)
     }
 
     /// Records the declared type of a smart-cast stable value read as `argument`, when the
@@ -161,6 +176,82 @@ impl Checker<'_> {
         }
     }
 
+    /// The type the value a `return` hands to its function has at that boundary. A smart-cast
+    /// stable value is read at its declared type when the function's result type already accepts
+    /// it, as a call argument is: kotlinc narrows it only where its consumer needs the narrower
+    /// type.
+    pub(super) fn returned_value_type(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        value: ExprId,
+        checked: Ty,
+        expected: Ty,
+    ) -> Ty {
+        self.record_unnarrowed_argument(scope, value, checked, expected);
+        self.recorded_expression_type_for_expected(scope, value, checked, expected)
+    }
+
+    /// The type of the operand of a cast. A cast takes its operand as `Any?`, so kotlinc casts a
+    /// smart-cast stable value from the value itself, not from its smart-cast view: after
+    /// `list !is MutableList<*>` returns, `list as MutableList<String>` reads `list` again for the
+    /// cast instead of keeping the null check's operand. A safe cast keeps the smart-cast view: it
+    /// stores that view in its temporary and tests the temporary.
+    pub(super) fn type_operator_operand(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        operand: ExprId,
+        safe: bool,
+    ) -> Ty {
+        let actual = self.expr(scope, operand);
+        if !safe {
+            self.record_unnarrowed_argument(
+                scope,
+                operand,
+                actual,
+                Ty::nullable(Ty::obj("kotlin/Any")),
+            );
+        }
+        actual
+    }
+
+    /// Check the operand of a cast (`as` / `as?`) and resolve the cast target it is checked against.
+    /// When the operand is a generic call whose result is a bare type parameter its arguments
+    /// cannot bind (`fun <T> f(): T` in `f() as Int?`), the cast target is the operand's expected
+    /// type, so the formal binds to it as it does for an assignment to that type.
+    pub(super) fn type_cast_operand(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        operand: ExprId,
+        target_ref: &crate::ast::TypeRef,
+        safe: bool,
+    ) -> (Ty, Ty) {
+        let mut actual = self.type_operator_operand(scope, operand, safe);
+        let target = self.with_unchecked_outermost_bounds(target_ref, |checker| {
+            checker.runtime_type_ref_ty(scope, target_ref)
+        });
+        if target.contains_error() {
+            return (actual, target);
+        }
+        if actual.non_null().is_ty_param()
+            && self
+                .selected_generic_calls
+                .get(&operand)
+                .is_some_and(|selected| !selected.arguments().iter().all(Option::is_some))
+        {
+            let expected = if safe { Ty::nullable(target) } else { target };
+            actual = self.expr_expected(scope, operand, expected);
+            if !safe {
+                self.record_unnarrowed_argument(
+                    scope,
+                    operand,
+                    actual,
+                    Ty::nullable(Ty::obj("kotlin/Any")),
+                );
+            }
+        }
+        (actual, target)
+    }
+
     /// Records the type the value read `read` has where it is used before its smart cast, or that
     /// it has none. Only a read [`Self::unnarrowed_read_path`] accepts is recorded here: any other
     /// expression's record is its receiver's.
@@ -174,11 +265,11 @@ impl Checker<'_> {
     /// The access path of `read` when it is a bare value read, or also a top-level property read
     /// when `top_level`.
     fn unnarrowed_read_path(&self, read: ExprId, top_level: bool) -> Option<NarrowPath> {
-        self.expr_access_path(read)
+        self.flow_read_path(read)
             .filter(|path| path.segments.is_empty())
             .filter(|path| match path.root {
                 PathRoot::Value(_) => true,
-                PathRoot::TopLevel(_) => top_level,
+                PathRoot::TopLevel(_) | PathRoot::BackingField { .. } => top_level,
                 PathRoot::Receiver(_) => false,
             })
     }
@@ -392,5 +483,90 @@ impl Checker<'_> {
             },
             None => self.implicit_intersection_property_view(receiver, name),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ast::{Expr, ExprId};
+    use crate::diag::DiagSink;
+    use crate::types::Ty;
+
+    #[test]
+    fn cast_operand_binds_return_only_formal_for_as_and_safe_cast() {
+        let source = "\
+fun <T> take(x: Any?): T = x as T
+fun ok1(a: Any?): Int = take(a) as Int
+fun ok2(a: Any?): Int? = take(a) as Int?
+fun ok3(a: Any?): Int? = take(a) as? Int
+";
+        let mut diagnostics = DiagSink::new();
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("checked TypeInfo");
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let operands = file
+            .expr_arena
+            .iter()
+            .filter_map(|expr| {
+                let Expr::As { operand, .. } = expr else {
+                    return None;
+                };
+                matches!(
+                    file.expr(*operand),
+                    Expr::Call { callee, .. }
+                        if matches!(file.expr(*callee), Expr::Name(name) if name == "take")
+                )
+                .then_some(*operand)
+            })
+            .collect::<Vec<ExprId>>();
+        assert_eq!(operands.len(), 3);
+        let committed = operands
+            .iter()
+            .map(|operand| {
+                info.selected_generic_calls
+                    .get(operand)
+                    .map(|selected| selected.arguments().to_vec())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            committed,
+            vec![
+                Some(vec![Some(Ty::Int)]),
+                Some(vec![Some(Ty::nullable(Ty::Int))]),
+                Some(vec![Some(Ty::nullable(Ty::Int))]),
+            ]
+        );
+    }
+
+    #[test]
+    fn cast_operand_leaves_constructed_generic_cast_unbound() {
+        let source = "\
+class Box<T>
+fun <T> mk(): Box<T> = Box()
+fun bad(): Box<String> = mk() as Box<String>
+";
+        let mut diagnostics = DiagSink::new();
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("checked TypeInfo");
+        let mk_call = file
+            .expr_arena
+            .iter()
+            .enumerate()
+            .find_map(|(index, expr)| {
+                matches!(
+                    expr,
+                    Expr::Call { callee, .. }
+                        if matches!(file.expr(*callee), Expr::Name(name) if name == "mk")
+                )
+                .then_some(ExprId(index as u32))
+            })
+            .expect("mk call");
+        assert_eq!(
+            info.selected_generic_calls
+                .get(&mk_call)
+                .map(|selected| selected.arguments().to_vec()),
+            Some(vec![None])
+        );
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
     }
 }

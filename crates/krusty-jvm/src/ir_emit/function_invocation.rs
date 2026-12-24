@@ -32,6 +32,7 @@ impl Emitter<'_> {
         func: u32,
         args: &[u32],
         params: &[Ty],
+        owner: Option<krusty::types::TypeName>,
         code: &mut CodeBuilder,
     ) {
         // Every argument crosses `invoke` as the `Object` it is; an inlined literal's body
@@ -43,33 +44,32 @@ impl Emitter<'_> {
                 return;
             }
         }
+        // `invoke`'s erased `Object` slot reads a smart-cast primitive as the box it already is.
+        let args = &args
+            .iter()
+            .map(|&arg| self.smart_cast_box(arg).unwrap_or(arg))
+            .collect::<Vec<_>>();
         let n = args.len();
         let high_arity = is_high_arity_function(n as u8);
+        let iface = match owner {
+            Some(owner) => krusty::jvm::jvm_class_map::to_jvm_classfile_type_name(owner).render(),
+            None => jvm_function_interface(n as u8),
+        };
         let argument_array_type = Ty::array(Ty::nullable(Ty::obj("kotlin/Any")));
         if args.iter().any(|&a| self.spills_operand_prefix(a)) {
             // An argument that cannot carry the operand stack can't run with the function value
             // on it. Evaluate the function + args into temps first (in order), then load and box.
-            let mut all = vec![func];
-            all.extend(args.iter().copied());
-            let temps = self.spill_to_temps(&all, code);
+            self.emit_value(func, code);
+            let receiver_type = self.value_ty(func);
+            let mut temps = vec![self.spill_operand(func, receiver_type, code)];
+            for &arg in args {
+                let ty = self.emit_function_argument(arg, code);
+                temps.push(self.spill_operand(arg, ty, code));
+            }
             load(temps[0].1, temps[0].0, code);
-            self.cast_receiver_to_invocation_interface(func, n as u8, code);
-            let argument_array = if high_arity {
-                code.push_int(n as i32, self.cw);
-                let object = self.cw.class_ref("java/lang/Object");
-                code.anewarray(object);
-                let temporary = self
-                    .frame
-                    .enter_temp(frame_map::TempRole::FunctionArguments, argument_array_type);
-                let slot = temporary.slot();
-                store(argument_array_type, slot, code);
-                Some((
-                    slot,
-                    self.lease_frame_temporary(temporary, argument_array_type),
-                ))
-            } else {
-                None
-            };
+            self.cast_receiver_to_invocation_interface(func, &iface, code);
+            let argument_array = high_arity
+                .then(|| self.enter_high_arity_argument_array(e, n, argument_array_type, code));
             for (i, &(slot, t, _)) in temps[1..].iter().enumerate() {
                 if let Some((array, _)) = argument_array {
                     load(argument_array_type, array, code);
@@ -89,30 +89,16 @@ impl Emitter<'_> {
             self.release_operand_spills(&temps);
         } else {
             self.emit_value(func, code);
-            self.cast_receiver_to_invocation_interface(func, n as u8, code);
-            let argument_array = if high_arity {
-                code.push_int(n as i32, self.cw);
-                let object = self.cw.class_ref("java/lang/Object");
-                code.anewarray(object);
-                let temporary = self
-                    .frame
-                    .enter_temp(frame_map::TempRole::FunctionArguments, argument_array_type);
-                let slot = temporary.slot();
-                store(argument_array_type, slot, code);
-                Some((
-                    slot,
-                    self.lease_frame_temporary(temporary, argument_array_type),
-                ))
-            } else {
-                None
-            };
+            self.cast_receiver_to_invocation_interface(func, &iface, code);
+            let argument_array = high_arity
+                .then(|| self.enter_high_arity_argument_array(e, n, argument_array_type, code));
             for (i, &arg) in args.iter().enumerate() {
                 if let Some((array, _)) = argument_array {
+                    self.mark_dispatch_line(e, code);
                     load(argument_array_type, array, code);
                     code.push_int(i as i32, self.cw);
                 }
-                self.emit_value(arg, code);
-                let at = self.value_ty(arg);
+                let at = self.emit_function_argument(arg, code);
                 let semantic = params.get(i).copied().unwrap_or(at);
                 // `FunctionN` parameters are erased `Object`, but wrapper selection is a
                 // semantic operation. Retaining `params` on the IR node prevents an unsigned
@@ -123,11 +109,11 @@ impl Emitter<'_> {
                 }
             }
             if let Some((slot, lease)) = argument_array {
+                self.mark_dispatch_line(e, code);
                 load(argument_array_type, slot, code);
                 self.release_temporary(lease);
             }
         }
-        let iface = jvm_function_interface(n as u8);
         let m =
             self.cw
                 .interface_methodref(&iface, "invoke", &jvm_function_invoke_descriptor(n as u8));
@@ -138,24 +124,63 @@ impl Emitter<'_> {
         code.invokeinterface(m, if high_arity { 1 } else { n as i32 }, 1);
     }
 
-    /// `invokeinterface` dispatches on the selected `FunctionN`. A receiver already realized as
-    /// that interface is invoked directly; every other realized representation is `checkcast`
-    /// to it first.
+    /// Allocate the packed `Object[]` argument array for a high-arity `FunctionN.invoke` call and
+    /// spill it into a leased frame temporary at the call's dispatch line.
+    fn enter_high_arity_argument_array(
+        &mut self,
+        e: u32,
+        arity: usize,
+        argument_array_type: Ty,
+        code: &mut CodeBuilder,
+    ) -> (u16, backend_temporaries::TemporaryLease) {
+        self.mark_dispatch_line(e, code);
+        code.push_int(arity as i32, self.cw);
+        let object = self.cw.class_ref("java/lang/Object");
+        code.anewarray(object);
+        let temporary = self
+            .frame
+            .enter_temp(frame_map::TempRole::FunctionArguments, argument_array_type);
+        let slot = temporary.slot();
+        store(argument_array_type, slot, code);
+        (
+            slot,
+            self.lease_frame_temporary(temporary, argument_array_type),
+        )
+    }
+
+    /// An erased reference result (a nested invocation, a generic call's result) is forwarded
+    /// straight to the `Object` slot: kotlinc narrows it only for a consumer that asks for a
+    /// narrower type. Scalar results still go through their semantic boxing adapter.
+    fn emit_function_argument(&mut self, argument: u32, code: &mut CodeBuilder) -> Ty {
+        if let Some(erased) =
+            self.emit_erased_scalar_box(argument, Ty::obj("java/lang/Object"), code)
+        {
+            return erased;
+        }
+        if self.value_ty(argument).is_reference() {
+            return self.emit_consumed_operand(argument, code);
+        }
+        self.emit_value(argument, code);
+        self.value_ty(argument)
+    }
+
+    /// `invokeinterface` dispatches on the selected `FunctionN` or reflection interface. A receiver
+    /// already realized as that interface is invoked directly; every other realized representation is
+    /// `checkcast` to it first.
     fn cast_receiver_to_invocation_interface(
         &mut self,
         func: u32,
-        arity: u8,
+        interface: &str,
         code: &mut CodeBuilder,
     ) {
-        let interface = jvm_function_interface(arity);
-        let interface_identity = krusty::types::type_name(&interface);
+        let interface_identity = krusty::types::type_name(interface);
         let realized = ir_ty_to_jvm(&self.value_ty(func));
         let already_interface = matches!(
             realized.non_null().kind(),
             TyKind::Obj(name, _) if name == interface_identity
         );
         if !already_interface {
-            code.checkcast(self.cw.class_ref(&interface));
+            code.checkcast(self.cw.class_ref(interface));
         }
     }
 
@@ -232,11 +257,12 @@ impl Emitter<'_> {
             args,
             params,
             ret,
+            owner,
         } = self.ir.expr(expression).clone()
         else {
             return None;
         };
-        self.emit_function_invocation(expression, func, &args, &params, code);
+        self.emit_function_invocation(expression, func, &args, &params, owner, code);
         Some(ret)
     }
 

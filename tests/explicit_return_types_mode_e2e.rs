@@ -46,6 +46,16 @@ fn flags(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| value.to_string()).collect()
 }
 
+fn return_type_reports() -> usize {
+    use krusty::kotlin_version::{environment_release, KotlinVersion};
+
+    if environment_release() >= KotlinVersion::V2_5_0 {
+        20
+    } else {
+        15
+    }
+}
+
 /// Strict mode reports each missing public return type as an error, exactly as kotlinc does.
 #[test]
 fn strict_explicit_return_types_report_like_kotlinc() {
@@ -57,7 +67,12 @@ fn strict_explicit_return_types_report_like_kotlinc() {
     assert_eq!(result.reference_code, 1, "{}", result.reference_stderr);
     assert_eq!(result.krusty_code, 1, "{}", result.krusty_stderr);
     let reference = common::rendered_error_blocks(&result.reference_stderr, true);
-    assert_eq!(reference.len(), 15, "{}", result.reference_stderr);
+    assert_eq!(
+        reference.len(),
+        return_type_reports(),
+        "{}",
+        result.reference_stderr
+    );
     assert_eq!(
         common::rendered_error_blocks(&result.krusty_stderr, true),
         reference
@@ -77,27 +92,40 @@ fn warning_explicit_return_types_report_like_kotlinc() {
     assert_eq!(result.reference_code, 0, "{}", result.reference_stderr);
     assert_eq!(result.krusty_code, 0, "{}", result.krusty_stderr);
     let reference = common::compiler_warnings(&result.reference_stderr);
-    assert_eq!(reference.len(), 15, "{}", result.reference_stderr);
+    assert_eq!(
+        reference.len(),
+        return_type_reports(),
+        "{}",
+        result.reference_stderr
+    );
     assert_eq!(common::compiler_warnings(&result.krusty_stderr), reference);
 }
 
-/// With both flags at the same mode, explicit API mode's visibility and return-type checks run
-/// once, as with `-Xexplicit-api` alone.
+/// The two flags share their public API checks. From Kotlin 2.5 the return types flag also
+/// looks at non-local named functions outside the public API.
 #[test]
 fn matching_explicit_api_and_return_types_modes_report_like_kotlinc() {
-    let result = common::compiler_diagnostics_with_shared_args(
-        &[("main.kt", FIXTURE)],
-        &[],
-        &flags(&["-Xexplicit-api=strict", "-XXexplicit-return-types=strict"]),
-    );
-    assert_eq!(result.reference_code, 1, "{}", result.reference_stderr);
-    assert_eq!(result.krusty_code, 1, "{}", result.krusty_stderr);
-    let reference = common::rendered_error_blocks(&result.reference_stderr, true);
-    assert_eq!(reference.len(), 44, "{}", result.reference_stderr);
-    assert_eq!(
-        common::rendered_error_blocks(&result.krusty_stderr, true),
-        reference
-    );
+    for (arguments, expected) in [
+        (&["-Xexplicit-api=strict"][..], 44),
+        (
+            &["-Xexplicit-api=strict", "-XXexplicit-return-types=strict"][..],
+            29 + return_type_reports(),
+        ),
+    ] {
+        let result = common::compiler_diagnostics_with_shared_args(
+            &[("main.kt", FIXTURE)],
+            &[],
+            &flags(arguments),
+        );
+        assert_eq!(result.reference_code, 1, "{}", result.reference_stderr);
+        assert_eq!(result.krusty_code, 1, "{}", result.krusty_stderr);
+        let reference = common::rendered_error_blocks(&result.reference_stderr, true);
+        assert_eq!(reference.len(), expected, "{}", result.reference_stderr);
+        assert_eq!(
+            common::rendered_error_blocks(&result.krusty_stderr, true),
+            reference
+        );
+    }
 }
 
 /// Two different enabled modes are a configuration error that stops the compilation.

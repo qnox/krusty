@@ -19,6 +19,7 @@
 
 use super::symbol_display::source_declaration_display;
 use super::*;
+use crate::diag::names;
 use crate::features::{DeprecationMigration, DeprecationMigrations};
 use crate::fir::DeclarationKind;
 use crate::types::{DeprecatedDeclaration, Deprecation, DeprecationLevel};
@@ -398,7 +399,7 @@ impl Checker<'_> {
         })
     }
 
-    fn classifier_deprecated_use(&self, classifier: TypeName) -> Option<DeprecatedUse> {
+    pub(super) fn classifier_deprecated_use(&self, classifier: TypeName) -> Option<DeprecatedUse> {
         if let Some(declaration) = self
             .resolved_index
             .and_then(|index| index.classifier_declaration(classifier))
@@ -425,7 +426,7 @@ impl Checker<'_> {
             .find_map(crate::types::ResolvedAnnotation::deprecation)
     }
 
-    fn report_deprecated_use(&mut self, span: Span, used: Option<DeprecatedUse>) {
+    pub(super) fn report_deprecated_use(&mut self, span: Span, used: Option<DeprecatedUse>) {
         self.report_deprecated_use_as(span, used, None);
     }
 
@@ -564,10 +565,10 @@ pub(super) fn emit_deprecated_use(
         return;
     };
     let message = deprecated_use_message(&symbol, &deprecation);
-    let suppresses = |diagnostic: &str| {
+    let suppresses = |diagnostic: crate::diag::DiagnosticName| {
         policies.iter().rev().any(|policy| {
-                matches!(policy, LexicalPolicy::Suppress(suppressed) if suppressed == diagnostic)
-            })
+            matches!(policy, LexicalPolicy::Suppress(suppressed) if suppressed == diagnostic.as_str())
+        })
     };
     let migration_policy = migration.map(|migration| migrations.policy(migration));
     if migration_policy.is_some_and(|policy| !policy.completed && policy.warning_format.is_none()) {
@@ -576,7 +577,7 @@ pub(super) fn emit_deprecated_use(
     }
     match deprecation.level {
         DeprecationLevel::Warning => {
-            if !suppresses("DEPRECATION") {
+            if !suppresses(names::DEPRECATION) {
                 diags.warning_named(span, crate::diag::names::DEPRECATION, message);
             }
         }
@@ -597,7 +598,7 @@ pub(super) fn emit_deprecated_use(
                     return;
                 }
             }
-            if !suppresses("DEPRECATION_ERROR") {
+            if !suppresses(names::DEPRECATION_ERROR) {
                 diags.error_named(span, crate::diag::names::DEPRECATION_ERROR, message);
             }
         }

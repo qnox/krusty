@@ -72,6 +72,12 @@ impl BodyFirChecker<'_> {
         let has_next =
             self.iterator_protocol_call(span, origin, &protocol.has_next, iterator_ty)?;
         let mut next = self.iterator_protocol_call(span, origin, &protocol.next, iterator_ty)?;
+        let receiver_next = protocol
+            .receiver_next
+            .as_deref()
+            .map(|selected| self.iterator_protocol_call(span, origin, selected, iterable_ty))
+            .transpose()?
+            .map(Box::new);
         if iterator_enhanced {
             iterator.result_check = self.protocol_result_check(&protocol.iterator);
         }
@@ -95,6 +101,7 @@ impl BodyFirChecker<'_> {
             iterator: Box::new(iterator),
             has_next: Box::new(has_next),
             next: Box::new(next),
+            receiver_next,
         })
     }
 
@@ -111,6 +118,7 @@ impl BodyFirChecker<'_> {
             self.body
                 .add_platform_narrowing(crate::fir::FirPlatformNarrowing {
                     message: Some(message),
+                    kotlin_property: None,
                     site: crate::fir::FirPlatformNarrowingSite::Value,
                 }),
         )
@@ -120,7 +128,7 @@ impl BodyFirChecker<'_> {
         &mut self,
         span: Option<crate::diag::Span>,
         origin: OriginId,
-        selected: &ResolvedCall,
+        selected: &crate::resolve::ResolvedOperatorCall,
         receiver_ty: ResolvedTy,
     ) -> Result<FirIteratorCall, BodyCheckFailure> {
         let selected_target = self.selected_call_target(span, Some(selected))?;
@@ -152,7 +160,7 @@ impl BodyFirChecker<'_> {
             })
             .collect::<Result<Vec<_>, BodyCheckFailure>>()?
             .into_boxed_slice();
-        let receiver = match selected {
+        let receiver = match selected.call.as_ref() {
             ResolvedCall::Member(_) => FirIteratorReceiver::Dispatch,
             ResolvedCall::Extension(_) => FirIteratorReceiver::Extension,
             ResolvedCall::MemberExtension {
@@ -199,8 +207,10 @@ impl BodyFirChecker<'_> {
             })
             .transpose()?
             .and_then(|declared| self.selected_type_conversion(receiver_ty, declared, origin));
+        let substitutions = self.operator_substitutions(span, &selected_target.target, selected)?;
         Ok(FirIteratorCall {
             target: selected_target.target,
+            substitutions,
             receiver,
             context_arguments,
             receiver_conversion,

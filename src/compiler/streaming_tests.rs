@@ -90,8 +90,8 @@ impl Backend for RecoveryMustNotLowerBackend {
 
 fn empty_signature_recovery_analysis() -> StreamingSourceSetAnalysis {
     let mut setup_diags = DiagSink::new();
-    let symbols =
-        crate::frontend::collect_signatures(&[], &mut setup_diags).into_pass_two_symbols();
+    let symbols = crate::frontend::collect_signatures(&[], &mut setup_diags)
+        .into_pass_two_symbols(CompilationTarget::Jvm);
     assert!(setup_diags.diags.is_empty());
     StreamingSourceSetAnalysis {
         target: CompilationTarget::Jvm,
@@ -118,7 +118,6 @@ fn unattributed_signature_failure_reports_one_deterministic_internal_error() {
         empty_signature_recovery_analysis(),
         &[],
         &RecoveryMustNotLowerBackend,
-        "main",
         &mut diagnostics,
     );
 
@@ -151,7 +150,6 @@ fn attributed_signature_failure_is_not_duplicated_by_recovery() {
         empty_signature_recovery_analysis(),
         &[],
         &RecoveryMustNotLowerBackend,
-        "main",
         &mut diagnostics,
     );
 
@@ -312,7 +310,6 @@ fn pass_two_publishes_backend_neutral_shared_anonymous_class_capture() {
         analysis,
         &stems,
         &SharedClassCaptureBackend,
-        "main",
         &mut diagnostics,
     );
 
@@ -345,7 +342,6 @@ fn pass_two_publishes_complete_package_declarations_into_common_ir() {
         analysis,
         &stems,
         &PackageDeclarationBackend,
-        "main",
         &mut diagnostics,
     );
 
@@ -471,7 +467,7 @@ fn postponed_builder_receiver_is_read_through_the_anonymous_capture_identity() {
     );
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 
-    lower_analyzed_to_common_ir(analysis, &stems, "main", &mut diagnostics);
+    lower_analyzed_to_common_ir(analysis, &stems, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 }
@@ -495,7 +491,7 @@ fn generic_context_property_header_uses_its_stable_type_parameter() {
     );
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 
-    lower_analyzed_to_common_ir(analysis, &stems, "main", &mut diagnostics);
+    lower_analyzed_to_common_ir(analysis, &stems, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 }
@@ -518,7 +514,7 @@ fn typealiased_fun_interface_constructor_reference_uses_stable_expansion() {
     );
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 
-    lower_analyzed_to_common_ir(analysis, &stems, "main", &mut diagnostics);
+    lower_analyzed_to_common_ir(analysis, &stems, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 }
@@ -544,7 +540,7 @@ fn pass_two_publishes_deferred_generic_local_classifier_before_common_lowering()
     );
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 
-    lower_analyzed_to_common_ir(analysis, &stems, "main", &mut diagnostics);
+    lower_analyzed_to_common_ir(analysis, &stems, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 }
@@ -578,7 +574,86 @@ fn deeply_nested_enum_entry_inner_receiver_reaches_common_lowering() {
     );
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
 
-    lower_analyzed_to_common_ir(analysis, &stems, "main", &mut diagnostics);
+    lower_analyzed_to_common_ir(analysis, &stems, &mut diagnostics);
 
     assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+}
+
+#[test]
+fn qualified_overloaded_call_with_not_null_wrapped_call_argument_finalizes_signature() {
+    let helper = SourceInput::kotlin(
+        "package helper\n\
+         fun pick(s: String): String = s\n\
+         fun pick(n: Int): Int = n\n\
+         fun nullableStr(): String? = \"ok\"\n\
+         fun nullableInt(): Int? = 7\n",
+    )
+    .with_file_stem("Helper");
+    let main_source = SourceInput::kotlin(
+        "val a = helper.pick(helper.nullableStr()!!)\n\
+         fun b() = helper.pick(helper.nullableInt()!!)\n",
+    )
+    .with_file_stem("Main");
+    let inputs = [helper, main_source];
+    let mut diagnostics = DiagSink::new();
+    let analysis = analyze_source_set_in_and_prepare(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &Session::default(),
+        |_, _| {},
+        &mut diagnostics,
+    );
+
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+    let streamed = analysis
+        .streamed
+        .as_ref()
+        .expect("qualified overloaded calls with `!!`-wrapped call arguments must finalize");
+    assert!(
+        !streamed.diagnostic_recovery,
+        "finalized module must not enter signature diagnostic recovery"
+    );
+    let census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    assert!(census.failures.is_empty(), "{:?}", census.failures);
+    assert!(!diagnostics.has_errors(), "{:?}", diagnostics.diags);
+}
+
+#[test]
+fn qualified_unresolved_call_with_not_null_wrapped_call_argument_reports_source_diagnostic() {
+    let source = "fun nullableStr(): String? = \"ok\"\n\
+                  fun bad() = Missing.pick(nullableStr()!!)\n";
+    let inputs = [SourceInput::kotlin(source).with_file_stem("UnresolvedQualified")];
+    let mut diagnostics = DiagSink::new();
+    let analysis = analyze_source_set_in_and_prepare(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &Session::default(),
+        |_, _| {},
+        &mut diagnostics,
+    );
+
+    let _outputs = emit_analyzed(
+        analysis,
+        &["UnresolvedQualified".to_string()],
+        &RecoveryMustNotLowerBackend,
+        &mut diagnostics,
+    );
+
+    assert_eq!(diagnostics.diags.len(), 1, "{:?}", diagnostics.diags);
+    let diagnostic = &diagnostics.diags[0];
+    assert_eq!(diagnostic.severity, crate::diag::Severity::Error);
+    assert_eq!(diagnostic.file, 0);
+    assert_eq!(
+        &source[diagnostic.span.lo as usize..diagnostic.span.hi as usize],
+        "Missing"
+    );
+    assert_eq!(diagnostic.msg, "Unresolved reference 'Missing'.");
+    assert_eq!(
+        diagnostics.render_all(
+            &[("UnresolvedQualified.kt", source)],
+            crate::diag::DiagnosticNames::Hidden,
+        ),
+        "UnresolvedQualified.kt:2:13: error: unresolved reference 'Missing'.\n\
+         fun bad() = Missing.pick(nullableStr()!!)\n            ^^^^^^^\n"
+    );
 }

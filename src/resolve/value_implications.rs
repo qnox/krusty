@@ -25,7 +25,7 @@ use super::scope::{
     ConditionFacts, FlowExclusion, FlowExecutionIdentity, ImplyingQuestion, NarrowPath, PathRoot,
     ValueImplications,
 };
-use super::{Checker, CheckerScope};
+use super::{Checker, CheckerScope, DeclinedFlowNarrowing};
 
 impl Checker<'_> {
     /// The implications of a stable value bound to `init`, computed in the scope the initializer
@@ -107,7 +107,7 @@ impl Checker<'_> {
         condition: ExprId,
         truth: bool,
         out: &mut Vec<(NarrowPath, Ty)>,
-        declined: &mut Vec<(String, Ty)>,
+        declined: &mut Vec<DeclinedFlowNarrowing>,
     ) {
         let Some(implications) = self.read_value_implications(scope, condition) else {
             return;

@@ -23,6 +23,8 @@
 //! are named by `InterfaceMethodref`s.
 
 mod outer_instance_accessor;
+#[cfg(test)]
+mod tests;
 
 use super::access_bridges::ProtectedMemberAccessBridge;
 use super::*;
@@ -38,6 +40,8 @@ use std::cell::RefCell;
 pub(super) enum StaticAccessor {
     /// `access$<name>`, forwarding to a private static function.
     Function(u32),
+    /// `access$<name>$default`, forwarding to a private declaration's `$default` bridge.
+    DefaultBridge(u32),
     /// `access$get<X>$p`, reading static storage `index`.
     Getter(u32),
     /// `access$set<X>$p`, writing static storage `index`.
@@ -82,6 +86,7 @@ pub(super) enum StaticAccessor {
 #[derive(Default)]
 pub(super) struct StaticAccessorPlan {
     by_owner: HashMap<StaticOwner, Vec<StaticAccessor>>,
+    companion_initializer_bridges: HashSet<(StaticOwner, StaticAccessor)>,
     protected: Vec<ProtectedMemberAccessBridge>,
     /// The field each planned companion accessor reads, by (holder, companion), as the holder's
     /// classifier record declares it.
@@ -129,9 +134,12 @@ pub(super) fn method_exports_private_calls(
 /// A JVM class whose code this file emits, with the IR roots of that code.
 pub(super) struct EmissionContext {
     pub(super) owner: StaticOwner,
-    /// The class's index in the file's classes; `None` for the facade.
+    /// The source class represented by this context, if it has an IR declaration.
     pub(super) class: Option<usize>,
     pub(super) roots: Vec<krusty::ir::ExprId>,
+    /// The roots among `roots` that run in the class's primary constructor: its initializer
+    /// blocks, property initializers and superclass arguments.
+    pub(super) initializer_roots: Vec<krusty::ir::ExprId>,
 }
 
 /// The code of each class the file emits, the facade's first. `class_member_fids` are the
@@ -169,6 +177,7 @@ pub(super) fn emission_contexts(
         owner: StaticOwner::Facade,
         class: None,
         roots: facade_roots,
+        initializer_roots: Vec::new(),
     }];
     for (index, class) in ir.classes.iter().enumerate() {
         let mut roots = class
@@ -182,8 +191,9 @@ pub(super) fn emission_contexts(
             .collect::<Vec<_>>();
         for fid in &class.methods {
             if let Some(defaults) = ir
-                .fn_params
-                .get(fid)
+                .facts(*fid)
+                .params
+                .as_ref()
                 .and_then(|parameters| parameters.defaults.as_ref())
             {
                 roots.extend(defaults.iter().flatten().copied());
@@ -201,12 +211,30 @@ pub(super) fn emission_contexts(
         roots.extend(ir.companion_clinit_body(class.fq_name));
         roots.extend(class.super_arg_prelude.iter().copied());
         roots.extend(class.super_args.iter().copied());
-        roots.extend(
-            class
-                .properties
-                .iter()
-                .filter_map(|property| property.initializer),
-        );
+        let unhoisted_property_initializers = class
+            .properties
+            .iter()
+            .enumerate()
+            .filter(|&(property_index, _)| {
+                let property_index = property_index as u32;
+                ir.jvm_companion_property_static(class.fq_name, property_index)
+                    .is_none()
+                    && ir
+                        .jvm_companion_delegate_static(class.fq_name, property_index)
+                        .is_none()
+            })
+            .filter_map(|(_, property)| property.initializer);
+        roots.extend(unhoisted_property_initializers.clone());
+        let initializer_roots = class
+            .init_body
+            .into_iter()
+            .chain(class.super_arg_prelude.iter().copied())
+            .chain(class.super_args.iter().copied())
+            .chain(unhoisted_property_initializers)
+            // Without a primary constructor the initializers run in each secondary constructor,
+            // which keeps its declaration position among the members.
+            .filter(|_| class.has_primary_ctor)
+            .collect::<Vec<_>>();
         for constructor in &class.secondary_ctors {
             roots.extend(constructor.body);
             roots.extend(constructor.defaults.iter().flatten().copied());
@@ -219,16 +247,47 @@ pub(super) fn emission_contexts(
         roots.extend(
             ir.statics
                 .iter()
-                .filter(|property| property.owner == Some(class.fq_name))
-                .filter_map(|property| property.init),
+                .enumerate()
+                .filter(|&(index, property)| {
+                    property.owner == Some(class.fq_name)
+                        && !super::companion_blocks::in_interface_storage_class(ir, index as u32)
+                })
+                .filter_map(|(_, property)| property.init),
         );
         contexts.push(EmissionContext {
             owner: StaticOwner::Class(class.fq_name),
             class: Some(index),
             roots,
+            initializer_roots,
         });
+        if class.is_interface {
+            contexts.extend(
+                super::companion_blocks::interface_storage_initializer_contexts(ir, class).map(
+                    |(owner, roots)| EmissionContext {
+                        owner,
+                        class: None,
+                        roots,
+                        initializer_roots: Vec::new(),
+                    },
+                ),
+            );
+        }
     }
     contexts
+}
+
+/// Whether a private static field needs its interface or class's bridge from this emitted class.
+pub(super) fn routes_through_field_accessor(
+    ir: &IrFile,
+    storage: crate::private_static_access::BridgedStorage,
+    context: Option<StaticOwner>,
+    export_private: bool,
+) -> bool {
+    export_private
+        || context.is_none_or(|context| {
+            context != storage.owner
+                && !super::companion_blocks::in_storage_holder(ir, storage.index, context)
+        })
 }
 
 /// Whether code reaches a private static `function` through its owner's accessor: another class
@@ -328,11 +387,13 @@ pub(super) fn body_exports_private_access(
     exporting: &HashSet<u32>,
     root: krusty::ir::ExprId,
 ) -> bool {
-    ir.functions.iter().enumerate().any(|(index, function)| {
-        let function_id = index as u32;
-        exporting.contains(&function_id)
-            && (function.body == Some(root)
-                || default_expression_roots(ir, function_id).any(|default| default == root))
+    exporting.iter().any(|&function_id| {
+        ir.functions
+            .get(function_id as usize)
+            .is_some_and(|function| {
+                function.body == Some(root)
+                    || default_expression_roots(ir, function_id).any(|default| default == root)
+            })
     })
 }
 
@@ -342,8 +403,9 @@ fn default_expression_roots(
     ir: &IrFile,
     function: u32,
 ) -> impl Iterator<Item = krusty::ir::ExprId> + '_ {
-    ir.fn_params
-        .get(&function)
+    ir.facts(function)
+        .params
+        .as_ref()
         .and_then(|parameters| parameters.defaults.as_ref())
         .into_iter()
         .flat_map(|defaults| defaults.iter().flatten().copied())
@@ -387,7 +449,7 @@ fn inline_template_dependencies(ir: &IrFile, root: krusty::ir::ExprId) -> Vec<u3
 
 fn local_callee_function(callee: &krusty::ir::Callee) -> Option<u32> {
     match callee {
-        krusty::ir::Callee::Local(function)
+        krusty::ir::Callee::Local { function, .. }
         | krusty::ir::Callee::LocalDefault(function)
         | krusty::ir::Callee::LocalWithDefaults { function, .. }
         | krusty::ir::Callee::ClassStatic { function, .. }
@@ -425,6 +487,24 @@ pub(super) fn static_methodref(
     } else {
         cw.methodref(&internal, name, descriptor)
     }
+}
+
+/// Plan the file's static accessors for the lambda implementations this pass emits and publish
+/// them to the emit run, reading the private bridge calls the discovery pass recorded.
+pub(super) fn replan(
+    ir: &IrFile,
+    env: &EmitEnv,
+    contexts: &[EmissionContext],
+    class_member_fids: &HashSet<u32>,
+) {
+    let plan = plan(
+        ir,
+        env,
+        contexts,
+        class_member_fids,
+        &env.run.private_member_bridge_calls.borrow(),
+    );
+    *env.run.static_accessor_plan.borrow_mut() = plan;
 }
 
 /// Find every accessor the file's code needs, ordered by the source position of its first use,
@@ -502,6 +582,37 @@ pub(super) fn plan(
     );
     // Uses that lead the other uses of their line: a continuation's, placed at its function's start.
     let mut leading = HashSet::default();
+    // The uses of the file facade's own functions: kotlinc lowers the classes a file declares
+    // before its facade, which `FileClassLowering` appends after them, so their accessors follow
+    // every class's.
+    let mut facade_functions = HashSet::default();
+    let mut companion_initializer_uses = HashSet::default();
+    let mut companion_initializers = HashMap::default();
+    for class in &ir.classes {
+        if let (Some(companion), Some(body)) = (
+            class.companion_class,
+            ir.companion_clinit_body(class.fq_name),
+        ) {
+            companion_initializers.insert(body, companion);
+        }
+        if !class.is_companion {
+            continue;
+        }
+        for (index, _) in class.properties.iter().enumerate() {
+            let index = index as u32;
+            for storage in [
+                ir.jvm_companion_property_static(class.fq_name, index),
+                ir.jvm_companion_delegate_static(class.fq_name, index),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if let Some(init) = ir.statics[storage as usize].init {
+                    companion_initializers.insert(init, class.fq_name);
+                }
+            }
+        }
+    }
     // Where each lifted function's continuation use falls among the others at the end of the
     // container: kotlinc lifts local functions in postfix order, deepest first.
     let mut lifted_rank: HashMap<usize, usize> = HashMap::default();
@@ -515,18 +626,54 @@ pub(super) fn plan(
             .map(|(rank, function)| (function, rank))
             .collect::<HashMap<_, _>>()
     };
+    // kotlinc lowers a class written inside a facade function with that function, so such a class
+    // is part of the facade's own code; a class the file declares at the top, or in another class,
+    // is lowered before it.
+    let in_facade_code = |class: Option<usize>| {
+        class.is_none_or(|class| {
+            matches!(
+                ir.classes[class].enclosure,
+                Some(
+                    krusty::ir::IrEnclosure::Function(function)
+                        | krusty::ir::IrEnclosure::Lambda(function)
+                ) if !ir.class_method_owners.contains_key(&function)
+            )
+        })
+    };
+    // A reference carrier is lowered where its reference is written, whatever its own enclosure.
+    let mut reference_sites: HashMap<TypeName, Option<usize>> = HashMap::default();
+    for context in contexts {
+        for &root in &context.roots {
+            let mut pending = vec![root];
+            while let Some(expression) = pending.pop() {
+                if let Some(&carrier) = ir.callable_reference_names.get(&expression) {
+                    reference_sites.insert(carrier, context.class);
+                }
+                krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+            }
+        }
+    }
     for context in contexts {
         let owner = context.class.map(|index| ir.classes[index].fq_name);
+        let facade_context = match owner.and_then(|owner| reference_sites.get(&owner)) {
+            Some(&site) => in_facade_code(site),
+            None => in_facade_code(context.class),
+        };
         match owner.and_then(|owner| carriers.get(&owner).map(|uses| (owner, uses))) {
             // A carrier constructed nowhere this walk sees counts at its reference's line.
             Some((owner, carrier_uses)) => {
                 let line = reference_lines.get(&owner).copied().unwrap_or(0);
+                if facade_context {
+                    facade_functions.extend(uses.len()..uses.len() + carrier_uses.len());
+                }
                 uses.extend(carrier_uses.iter().map(|found| Use {
                     line,
                     ..found.clone()
                 }));
             }
             None => {
+                let context_start = uses.len();
+                let mut initializer_uses = Vec::new();
                 for &root in &context.roots {
                     let first_use = uses.len();
                     let synthesized_line = root_lines.get(&root).copied();
@@ -538,6 +685,9 @@ pub(super) fn plan(
                         body_exports_private_access(ir, &exporting_private_access, root),
                         &mut uses,
                     );
+                    if facade_context {
+                        facade_functions.extend(first_use..uses.len());
+                    }
                     // A synthesized accessor's uses stand at its line as a whole, whatever line
                     // its code marks.
                     if let Some(line) = synthesized_line {
@@ -563,9 +713,36 @@ pub(super) fn plan(
                             lifted_rank.extend((first_use..uses.len()).map(|index| (index, rank)));
                         }
                         leading.extend(first_use..uses.len());
+                        if !ir.class_method_owners.contains_key(&function) {
+                            facade_functions.extend(first_use..uses.len());
+                        }
                         for found in &mut uses[first_use..] {
                             found.line = line;
                         }
+                    }
+                    if let Some(&companion) = companion_initializers.get(&root) {
+                        companion_initializer_uses.extend((first_use..uses.len()).filter(
+                            |&index| {
+                                let found = &uses[index];
+                                found.owner == StaticOwner::Class(companion)
+                                    && matches!(found.accessor, StaticAccessor::PrivateMember(_))
+                            },
+                        ));
+                    }
+                    if context.initializer_roots.contains(&root) {
+                        initializer_uses.extend(first_use..uses.len());
+                    }
+                }
+                // kotlinc lowers a class's initializers into its constructor, which it visits
+                // before the members: they lead the class's first member use.
+                let member_line = (context_start..uses.len())
+                    .filter(|index| !initializer_uses.contains(index))
+                    .map(|index| uses[index].line)
+                    .min();
+                if let Some(member_line) = member_line {
+                    for index in initializer_uses {
+                        uses[index].line = uses[index].line.min(member_line);
+                        leading.insert(index);
                     }
                 }
             }
@@ -577,12 +754,20 @@ pub(super) fn plan(
     let mut uses = uses.into_iter().enumerate().collect::<Vec<_>>();
     uses.sort_by_key(|(index, found)| {
         (
+            facade_functions.contains(index),
             found.line,
             !leading.contains(index),
             lifted_rank.get(index).copied(),
         )
     });
-    let uses = uses.into_iter().map(|(_, found)| found);
+    let early_bridges = uses
+        .iter()
+        .filter(|(index, found)| {
+            matches!(found.accessor, StaticAccessor::PrivateMember(_))
+                && !companion_initializer_uses.contains(index)
+        })
+        .map(|(_, found)| (found.owner, found.accessor))
+        .collect::<HashSet<_>>();
     let mut plan = StaticAccessorPlan {
         protected: walk.protected.into_inner(),
         companion_fields: walk.companion_fields.into_inner(),
@@ -591,10 +776,17 @@ pub(super) fn plan(
         ..StaticAccessorPlan::default()
     };
     let mut seen = HashSet::default();
-    for Use {
-        owner, accessor, ..
-    } in uses
+    for (
+        index,
+        Use {
+            owner, accessor, ..
+        },
+    ) in uses
     {
+        let from_companion_initializer = companion_initializer_uses.contains(&index);
+        if from_companion_initializer && early_bridges.contains(&(owner, accessor)) {
+            continue;
+        }
         // A source-declared getter or setter already has one `access$get<X>` / `access$set<X>`
         // from private-member bridge emission (`invokespecial` of that accessor). Planning the
         // same method here emits a second copy and the JVM rejects the class.
@@ -610,6 +802,9 @@ pub(super) fn plan(
         }
         if seen.insert((owner, accessor)) {
             plan.by_owner.entry(owner).or_default().push(accessor);
+            if from_companion_initializer {
+                plan.companion_initializer_bridges.insert((owner, accessor));
+            }
         }
     }
     plan
@@ -1024,24 +1219,30 @@ impl Walk<'_> {
                 // so another class reaches a private inline function without an accessor, as
                 // kotlinc's `SyntheticAccessorLowering` leaves an inline callee alone.
                 StaticAccessor::Function(function) => {
-                    (ir.compiled_inline_call(expression).is_none()
-                        && routes_through_accessor(
+                    ir.compiled_inline_call(expression).is_none()
+                        && (routes_through_accessor(
                             ir,
                             self.helper_access,
                             context == owner,
                             function,
-                        ))
-                        || inline_exports_private_call(ir, export_private, function)
+                        ) || inline_exports_private_call(ir, export_private, function))
                 }
                 StaticAccessor::MemberGetter { .. } | StaticAccessor::MemberSetter { .. } => {
                     context != owner
                 }
                 // A private field read inside an inline template is copied into other classes,
                 // so the template calls the accessor even when this class owns the field.
-                StaticAccessor::Getter(_)
-                | StaticAccessor::Setter(_)
-                | StaticAccessor::FieldGetter { .. }
-                | StaticAccessor::FieldSetter { .. } => context != owner || export_private,
+                StaticAccessor::Getter(index) | StaticAccessor::Setter(index) => {
+                    routes_through_field_accessor(
+                        ir,
+                        crate::private_static_access::BridgedStorage { index, owner },
+                        Some(context),
+                        export_private,
+                    )
+                }
+                StaticAccessor::FieldGetter { .. } | StaticAccessor::FieldSetter { .. } => {
+                    context != owner || export_private
+                }
                 // The outer class reads and writes its own field; every other class, the companion
                 // included, uses the bridge.
                 StaticAccessor::HoistedGetter(_) | StaticAccessor::HoistedSetter(_) => {
@@ -1054,6 +1255,11 @@ impl Walk<'_> {
                 StaticAccessor::Protected(_)
                 | StaticAccessor::PrivateMember(_)
                 | StaticAccessor::Constructor { .. } => true,
+                // A call inlined from the compiled `$default` stub runs no invoke of the bridge.
+                StaticAccessor::DefaultBridge(function) => {
+                    ir.compiled_inline_call(expression).is_none()
+                        && inline_exports_private_call(ir, export_private, function)
+                }
             };
             if needed {
                 uses.push(Use {
@@ -1071,18 +1277,21 @@ impl Walk<'_> {
             IrExpr::Call {
                 callee: call_callee,
                 ..
-            } if let Callee::Local(function) = &**call_callee
+            } if let Callee::Local { function, .. } = &**call_callee
                 && self.helper_access.foreign_owner(*function).is_none() =>
             {
-                self.ir
-                    .class_static_local_functions
-                    .get(function)
-                    .copied()
-                    .map(StaticOwner::Class)
-                    .or_else(|| {
-                        (!self.class_member_fids.contains(function)).then_some(StaticOwner::Facade)
-                    })
+                self.local_function_owner(*function)
                     .map(|owner| (owner, StaticAccessor::Function(*function)))
+            }
+            IrExpr::Call {
+                callee: call_callee,
+                ..
+            } if let Callee::LocalDefault(function)
+            | Callee::LocalWithDefaults { function, .. } = &**call_callee
+                && self.helper_access.foreign_owner(*function).is_none() =>
+            {
+                self.local_function_owner(*function)
+                    .map(|owner| (owner, StaticAccessor::DefaultBridge(*function)))
             }
             IrExpr::Call {
                 callee: call_callee,
@@ -1091,6 +1300,29 @@ impl Walk<'_> {
                 StaticOwner::Class(*owner),
                 StaticAccessor::Function(*function),
             )),
+            IrExpr::Call {
+                callee: call_callee,
+                ..
+            } if let Callee::ClassStaticDefault { owner, function }
+            | Callee::ClassStaticWithDefaults {
+                owner, function, ..
+            } = &**call_callee =>
+            {
+                Some((
+                    StaticOwner::Class(*owner),
+                    StaticAccessor::DefaultBridge(*function),
+                ))
+            }
+            IrExpr::MethodCall {
+                class, index, args, ..
+            } if args.iter().any(Option::is_none) => {
+                let owner_class = self.ir.classes.get(*class as usize)?;
+                let function = *owner_class.methods.get(*index as usize)?;
+                Some((
+                    StaticOwner::Class(owner_class.fq_name),
+                    StaticAccessor::DefaultBridge(function),
+                ))
+            }
             IrExpr::GetStatic(index) => bridged_getter_read(self.ir, *index, expression)
                 .or_else(|| declared_backing_getter(self.ir, *index))
                 .map(|storage| (storage.owner, StaticAccessor::Getter(*index)))
@@ -1120,6 +1352,17 @@ impl Walk<'_> {
                 .or_else(|| self.cross_class_member_property(expression, false)),
             _ => None,
         }
+    }
+
+    fn local_function_owner(&self, function: u32) -> Option<StaticOwner> {
+        self.ir
+            .class_static_local_functions
+            .get(&function)
+            .copied()
+            .map(StaticOwner::Class)
+            .or_else(|| {
+                (!self.class_member_fids.contains(&function)).then_some(StaticOwner::Facade)
+            })
     }
 
     /// The `$cp` accessor a read or write of a private companion property uses when its field
@@ -1343,8 +1586,8 @@ pub(super) fn emit_before_companion_marker(
     );
 }
 
-/// Companion-instance field accessors follow the marker constructor; property/static accessors do
-/// not. Keeping the category split here prevents an emitter caller from reconstructing it by name.
+/// Companion-instance field accessors and private bridges first needed by the companion
+/// initializer follow the marker constructor.
 pub(super) fn emit_after_companion_marker(
     ir: &IrFile,
     run: &EmitRun,
@@ -1385,7 +1628,7 @@ fn emit_selected(
     }: AccessorPlacement,
     facade: &str,
     cw: &mut ClassWriter,
-    companion_instances: Option<bool>,
+    after_companion_marker: Option<bool>,
 ) {
     let accessor = Accessor {
         ir,
@@ -1400,13 +1643,18 @@ fn emit_selected(
         },
     };
     for planned in plan.accessors_of(owner) {
-        if companion_instances.is_some_and(|selected| {
-            matches!(planned, StaticAccessor::CompanionInstance { .. }) != selected
+        if after_companion_marker.is_some_and(|after| {
+            (matches!(planned, StaticAccessor::CompanionInstance { .. })
+                || plan
+                    .companion_initializer_bridges
+                    .contains(&(owner, *planned)))
+                != after
         }) {
             continue;
         }
         match *planned {
             StaticAccessor::Function(function) => accessor.function(function, cw),
+            StaticAccessor::DefaultBridge(function) => accessor.default_bridge(function, cw),
             StaticAccessor::Getter(index) => accessor.getter(index, cw),
             StaticAccessor::Setter(index) => accessor.setter(index, cw),
             StaticAccessor::PrivateMember(function) => accessor.private_member(function, cw),
@@ -1463,9 +1711,9 @@ fn emit_selected(
 
 /// JVM shape of `access$get<X>$p` / `access$set<X>$p` that reads or writes a backing field
 /// directly. The call site and the accessor body share it, so the descriptor cannot drift.
-struct FieldAccessorShape {
-    name: String,
-    descriptor: String,
+pub(super) struct FieldAccessorShape {
+    pub(super) name: String,
+    pub(super) descriptor: String,
     internal: String,
     field_name: String,
     field_descriptor: String,
@@ -1521,11 +1769,9 @@ pub(super) struct BackingFieldAccess {
     pub(super) write: bool,
 }
 
-pub(super) fn cross_class_backing_field_method(
-    cw: &mut ClassWriter,
+pub(super) fn cross_class_backing_field_accessor_shape(
     ir: &IrFile,
     run: &EmitRun,
-    facade: &str,
     plan: &StaticAccessorPlan,
     reader: Option<StaticOwner>,
     BackingFieldAccess {
@@ -1533,7 +1779,7 @@ pub(super) fn cross_class_backing_field_method(
         field,
         write,
     }: BackingFieldAccess,
-) -> Option<u16> {
+) -> Option<(StaticOwner, FieldAccessorShape)> {
     let class_decl = ir.classes.get(class as usize)?;
     if reader == Some(StaticOwner::Class(class_decl.fq_name)) {
         return None;
@@ -1555,14 +1801,29 @@ pub(super) fn cross_class_backing_field_method(
     if !plan.declares(owner, accessor) {
         return None;
     }
-    let access = field_accessor_shape(ir, run, class, property, write)?;
+    Some((
+        owner,
+        field_accessor_shape(ir, run, class, property, write)?,
+    ))
+}
+
+pub(super) fn cross_class_backing_field_method(
+    cw: &mut ClassWriter,
+    ir: &IrFile,
+    run: &EmitRun,
+    facade: &str,
+    plan: &StaticAccessorPlan,
+    reader: Option<StaticOwner>,
+    access: BackingFieldAccess,
+) -> Option<u16> {
+    let (owner, shape) = cross_class_backing_field_accessor_shape(ir, run, plan, reader, access)?;
     Some(static_methodref(
         cw,
         ir,
         facade,
         owner,
-        &access.name,
-        &access.descriptor,
+        &shape.name,
+        &shape.descriptor,
     ))
 }
 
@@ -1936,9 +2197,15 @@ impl Accessor<'_> {
         );
     }
 
+    /// The field the bridge reads or writes: on its owner, or for an interface's stored block
+    /// property, on the interface's storage class.
     fn field(&self, index: u32, ty: Ty, cw: &mut ClassWriter) -> u16 {
         cw.fieldref(
-            &self.owner.internal_name(self.facade),
+            &super::companion_blocks::storage_class(
+                self.ir,
+                index,
+                &self.owner.internal_name(self.facade),
+            ),
             self.ir.static_field_jvm_name(index),
             &type_descriptor(ty),
         )
@@ -2020,6 +2287,92 @@ impl Accessor<'_> {
         // one, as kotlinc's accessor keeps it (`access$describe$count(String...)`).
         let flags = self.flags | super::method_access::varargs_access(ir, function);
         cw.add_method(flags, &name, &descriptor, &code);
+        cw.set_method_debug(&name, &descriptor, None, &locals);
+    }
+
+    /// `access$<name>$default`, forwarding to a private declaration's `$default` bridge when an
+    /// inline function exports a default-argument call of it.
+    fn default_bridge(&self, function: u32, cw: &mut ClassWriter) {
+        let ir = self.ir;
+        let target = &ir.functions[function as usize];
+        let singleton = super::jvm_static_members::singleton_static_owner(ir, function);
+        let takes_dispatch_receiver = matches!(self.owner, StaticOwner::Class(_))
+            && !target.is_static
+            && !ir.class_static_local_functions.contains_key(&function)
+            && singleton.is_none();
+        let owner_ty = Ty::obj(&self.owner.internal_name(self.facade));
+        let real_params = jvm_function_params(ir, function);
+        let ret = jvm_declared_ty(&target.ret);
+        let mask_count = if target.is_static
+            || matches!(self.owner, StaticOwner::Facade)
+            || ir.class_static_local_functions.contains_key(&function)
+        {
+            super::method_defaults::default_stub_mask_count(ir, function)
+        } else {
+            let receiver_offset = usize::from(ir.extension_receiver_fns.contains(&function));
+            let logical_param_count = real_params
+                .len()
+                .checked_sub(receiver_offset)
+                .expect("an extension receiver is a leading physical parameter");
+            super::default_mask_count(logical_param_count)
+        };
+        let marker = if !takes_dispatch_receiver && singleton.is_none() {
+            super::method_defaults::static_default_stub_marker(ir, function)
+        } else {
+            Ty::obj("java/lang/Object")
+        };
+
+        let mut parameters = Vec::new();
+        let mut locals = Vec::new();
+        let mut slot = 0u16;
+        if takes_dispatch_receiver {
+            parameters.push(owner_ty);
+            locals.push(("$this".to_string(), type_descriptor(owner_ty), slot));
+            slot += slot_words(owner_ty);
+        }
+        let names = crate::parameter_names::access_bridge_locals(ir, function, &real_params);
+        for (ordinal, &physical) in real_params.iter().enumerate() {
+            let ty = super::method_defaults::stub_parameter_type(ir, function, ordinal, physical);
+            parameters.push(ty);
+            if let Some(local) = names
+                .as_ref()
+                .and_then(|names| names.get(ordinal).cloned().flatten())
+            {
+                locals.push((local, type_descriptor(ty), slot));
+            }
+            slot += slot_words(ty);
+        }
+        for mask in 0..mask_count {
+            parameters.push(Ty::Int);
+            locals.push((format!("$mask{mask}"), "I".to_string(), slot));
+            slot += 1;
+        }
+        parameters.push(marker);
+        locals.push(("$handler".to_string(), type_descriptor(marker), slot));
+        slot += slot_words(marker);
+
+        let stub_name = format!("{}$default", target.name);
+        let name = format!("access${stub_name}");
+        let descriptor = method_descriptor(&parameters, ret);
+        if cw.declares_method(&name, &descriptor) {
+            return;
+        }
+        reserve_signature(cw, &name, &descriptor);
+        let mut code = CodeBuilder::new(slot);
+        let mut load_slot = 0u16;
+        for &ty in &parameters {
+            load(ty, load_slot, &mut code);
+            load_slot += slot_words(ty);
+        }
+        if self.declaration_line != 0 {
+            code.mark_line(self.declaration_line);
+        }
+        let method = static_methodref(cw, ir, self.facade, self.owner, &stub_name, &descriptor);
+        code.invokestatic(method, slot as i32, slot_words(ret) as i32);
+        emit_return(ret, &mut code);
+        code.ensure_locals(slot);
+        code.link();
+        cw.add_method(self.flags, &name, &descriptor, &code);
         cw.set_method_debug(&name, &descriptor, None, &locals);
     }
 }

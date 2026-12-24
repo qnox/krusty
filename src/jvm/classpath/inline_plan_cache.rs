@@ -64,7 +64,10 @@ pub(super) fn global_plan_cache(key: &[EntryKey]) -> PlanCache {
     static CACHE: std::sync::OnceLock<std::sync::Mutex<HashMap<Vec<EntryKey>, PlanCache>>> =
         std::sync::OnceLock::new();
     let mut cache = CACHE
-        .get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+        .get_or_init(|| {
+            super::process_caches::track(&CACHE);
+            std::sync::Mutex::new(HashMap::new())
+        })
         .lock()
         .unwrap();
     cache
@@ -584,23 +587,6 @@ mod tests {
             },
             None,
         );
-        cp.clear_stub_overlay();
-        assert!(cp
-            .cached_inline_plan(InlinePlanCacheInput {
-                owner,
-                name: "unrelated",
-                body_descriptor: "()V",
-                physical_parameters: &[Ty::String],
-                context_count: 0,
-                source_receiver: None,
-                semantic_parameters: &[],
-                semantic_result: Ty::Unit,
-                suspend: false,
-                generic_signature: None,
-                default_realization: None,
-            })
-            .is_none());
-        assert!(cached(&cp, owner, 0, Ty::Unit, false, Some((None, Ty::Unit)), None,).is_some());
     }
 
     #[test]

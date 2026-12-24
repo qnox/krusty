@@ -68,17 +68,7 @@ pub(super) fn emit(
         return;
     }
     let ir = emitter.ir;
-    let mut flat = Vec::with_capacity(elements.len());
-    flatten_spread_literals(ir, elements, spreads, None, &mut flat);
-    let elements = flat.iter().map(|element| element.value).collect::<Vec<_>>();
-    let spreads = flat
-        .iter()
-        .map(|element| element.spread)
-        .collect::<Vec<_>>();
-    let components = flat
-        .iter()
-        .map(|element| element.component)
-        .collect::<Vec<_>>();
+    let (elements, spreads, components) = flatten_spread_inputs(ir, elements, spreads);
     let (elements, spreads) = (elements.as_slice(), spreads.as_slice());
     if !spreads.iter().any(|&spread| spread) {
         emit_packed_array(emitter, array, elements, &components, code);
@@ -99,18 +89,47 @@ pub(super) fn emit(
         return;
     }
 
+    let narrow = !array
+        .source
+        .is_some_and(|source| emitter.erased_results.contains(&source));
+
     // A spread builder is stored and reloaded around each element. An element that cannot carry
     // the reloaded builder (see `spills_operand_prefix`) is evaluated with every other element on
     // an empty stack first, preserving source order and exactly-once evaluation.
     let temps = elements
         .iter()
         .any(|&element| emitter.spills_operand_prefix(element))
-        .then(|| emitter.spill_to_temps(elements, code));
+        .then(|| {
+            if !(elements.len() == 1 && spreads[0]) && !element_type.is_jvm_scalar() {
+                elements
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &element)| {
+                        let ty = if spreads[index] {
+                            emitter.emit_value(element, code);
+                            emitter.value_ty(element)
+                        } else {
+                            emitter.emit_reference_array_element(element, code)
+                        };
+                        emitter.spill_operand(element, ty, code)
+                    })
+                    .collect()
+            } else {
+                emitter.spill_to_temps(elements, code)
+            }
+        });
     if elements.len() == 1 && spreads[0] {
         if element_type.is_jvm_scalar() {
             emit_primitive_copy(emitter, element_type, elements[0], temps.as_deref(), code);
         } else {
-            emit_reference_copy(emitter, array_type, elements[0], temps.as_deref(), code);
+            emit_reference_copy(
+                emitter,
+                array_type,
+                elements[0],
+                temps.as_deref(),
+                narrow,
+                code,
+            );
         }
     } else if element_type.is_jvm_scalar() {
         emit_primitive_spread(
@@ -133,6 +152,7 @@ pub(super) fn emit(
                 components: &components,
             },
             temps.as_deref(),
+            narrow,
             code,
         );
     }
@@ -156,6 +176,19 @@ struct Elements<'a> {
     values: &'a [u32],
     spreads: &'a [bool],
     components: &'a [Option<Ty>],
+}
+
+fn flatten_spread_inputs(
+    ir: &IrFile,
+    elements: &[u32],
+    spreads: &[bool],
+) -> (Vec<u32>, Vec<bool>, Vec<Option<Ty>>) {
+    let mut flat = Vec::with_capacity(elements.len());
+    flatten_spread_literals(ir, elements, spreads, None, &mut flat);
+    let values = flat.iter().map(|element| element.value).collect();
+    let flat_spreads = flat.iter().map(|element| element.spread).collect();
+    let components = flat.iter().map(|element| element.component).collect();
+    (values, flat_spreads, components)
 }
 
 /// kotlinc's `VarargLowering` does not copy an array literal spread into a vararg
@@ -197,16 +230,17 @@ fn element_box_adapter(components: &[Option<Ty>], index: usize, element_type: Ty
 }
 
 /// `Arrays.copyOf(array, array.length)` for one existing reference array. The erased overload
-/// returns `Object[]`; a declaration whose physical vararg slot is narrower receives the exact
-/// array checkcast before the call boundary.
+/// returns `Object[]`; standalone emitters request `narrow` when no downstream consumer adapts the
+/// stack array.
 fn emit_reference_copy(
     emitter: &mut Emitter<'_>,
     array_type: &Ty,
     element: u32,
     temps: Option<&[(u16, Ty, super::backend_temporaries::TemporaryLease)]>,
+    narrow: bool,
     code: &mut CodeBuilder,
 ) {
-    place_array_and_length(emitter, element, temps, code);
+    place_array_and_length(emitter, element, temps, !narrow, code);
     let copy = emitter.cw.methodref(
         "java/util/Arrays",
         "copyOf",
@@ -215,48 +249,34 @@ fn emit_reference_copy(
     code.invokestatic(copy, 2, 1);
     let object_array = "[Ljava/lang/Object;";
     let target = type_descriptor(ir_ty_to_jvm(array_type));
-    if target != object_array {
+    if narrow && target != object_array {
         let array_class = emitter.cw.class_ref(&target);
         code.checkcast(array_class);
     }
 }
 
-/// Emit a sole existing reference-array spread at a call boundary. `Arrays.copyOf(Object[], int)`
-/// physically leaves `Object[]`; the call's ordinary operand adapter narrows it only when the
-/// selected descriptor actually requires a more specific array class.
-pub(super) fn emit_consumed_reference_copy(
-    emitter: &mut Emitter<'_>,
+/// Whether this vararg lowers via `Arrays.copyOf(Object[], int)` or
+/// `SpreadBuilder.toArray(Object[])`, leaving an erased `Object[]` on the stack for the
+/// enclosing consumer to narrow only when its target type requires a specific array class.
+pub(super) fn produces_erased_reference_spread(
+    ir: &IrFile,
     array_type: &Ty,
     elements: &[u32],
     spreads: &[bool],
-    code: &mut CodeBuilder,
-) -> Option<Ty> {
-    let [element] = elements else {
-        return None;
-    };
-    if spreads != [true]
-        || array_jvm_element(array_type).is_jvm_scalar()
-        || matches!(
-            emitter.ir.expr(*element),
+) -> bool {
+    if spreads.len() != elements.len() || array_jvm_element(array_type).is_jvm_scalar() {
+        return false;
+    }
+    let (values, flat_spreads, _) = flatten_spread_inputs(ir, elements, spreads);
+    if !flat_spreads.iter().any(|&spread| spread) {
+        return false;
+    }
+    !(values.len() == 1
+        && flat_spreads[0]
+        && matches!(
+            ir.expr(values[0]),
             IrExpr::Vararg { .. } | IrExpr::NewArray { .. }
-        )
-    {
-        return None;
-    }
-    let temps = emitter
-        .spills_operand_prefix(*element)
-        .then(|| emitter.spill_to_temps(elements, code));
-    place_array_and_length(emitter, *element, temps.as_deref(), code);
-    let copy = emitter.cw.methodref(
-        "java/util/Arrays",
-        "copyOf",
-        "([Ljava/lang/Object;I)[Ljava/lang/Object;",
-    );
-    code.invokestatic(copy, 2, 1);
-    if let Some(temps) = temps {
-        emitter.release_operand_spills(&temps);
-    }
-    Some(Ty::obj_args("kotlin/Array", &[Ty::obj("java/lang/Object")]))
+        ))
 }
 
 fn emit_primitive_spread(
@@ -330,7 +350,7 @@ fn emit_primitive_copy(
             .set_emit_error("primitive vararg spread has no platform copy".to_string());
         return;
     };
-    place_array_and_length(emitter, element, temps, code);
+    place_array_and_length(emitter, element, temps, false, code);
     let copy = emitter.cw.methodref(
         "java/util/Arrays",
         "copyOf",
@@ -339,10 +359,44 @@ fn emit_primitive_copy(
     code.invokestatic(copy, 2, 1);
 }
 
+fn is_nested_array_invoke_parameter(emitter: &Emitter<'_>, local: ExprId) -> bool {
+    use krusty::ir::{IrGeneratedParameterRole, IrParameterRole};
+
+    if !type_descriptor(emitter.value_ty(local)).starts_with("[[") {
+        return false;
+    }
+    let (Some(function), IrExpr::GetValue(value)) = (emitter.function, emitter.ir.expr(local))
+    else {
+        return false;
+    };
+    let Some(ordinal) = value.checked_sub(1) else {
+        return false;
+    };
+    let Some(carrier) = emitter.ir.functions[function as usize]
+        .dispatch_receiver
+        .and_then(|owner| emitter.ir.class_id_by_name(owner))
+        .and_then(|class| emitter.ir.classes[class as usize].func_ref.as_ref())
+    else {
+        return false;
+    };
+    carrier.invoke == Some(function)
+        && emitter
+            .ir
+            .function_parameter_identities(function)
+            .and_then(|parameters| parameters.get(ordinal as usize))
+            .is_some_and(|parameter| {
+                parameter.role
+                    == IrParameterRole::Generated(IrGeneratedParameterRole::ReferenceInvokeValue {
+                        ordinal,
+                    })
+            })
+}
+
 fn place_array_and_length(
     emitter: &mut Emitter<'_>,
     element: u32,
     temps: Option<&[(u16, Ty, super::backend_temporaries::TemporaryLease)]>,
+    consumed_reference_copy: bool,
     code: &mut CodeBuilder,
 ) {
     if let Some(temps) = temps {
@@ -352,16 +406,40 @@ fn place_array_and_length(
         code.arraylength();
         return;
     }
-    if matches!(emitter.ir.expr(element), IrExpr::GetValue(_)) {
-        emitter.emit_value(element, code);
-        emitter.emit_value(element, code);
+    let local = match emitter.ir.expr(element) {
+        IrExpr::GetValue(_) => Some(element),
+        IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } if matches!(emitter.ir.expr(*arg), IrExpr::GetValue(_))
+            && type_descriptor(emitter.value_ty(*arg))
+                == type_descriptor(emitter.value_ty(element)) =>
+        {
+            Some(*arg)
+        }
+        _ => None,
+    };
+    if let Some(local) = local {
+        // A callable reference's nested array keeps its checked invoke parameter type. The
+        // generated spread reads that parameter as Object[] for both copyOf operands.
+        let cast = (consumed_reference_copy && is_nested_array_invoke_parameter(emitter, local))
+            .then(|| emitter.cw.class_ref("[Ljava/lang/Object;"));
+        for operand in [element, local] {
+            emitter.emit_value(operand, code);
+            if let Some(class) = cast {
+                code.checkcast(class);
+            }
+        }
         code.arraylength();
         return;
     }
-    emitter.emit_value(element, code);
+    // The local holding the array for copyOf owns its slot before the spread expression runs.
+    // The initializer can introduce locals of its own, including an array it packs in a temp.
     let ty = emitter.value_ty(element);
     let held = emitter.frame.enter_temp(TempRole::VarargArray, ty);
     let slot = held.slot();
+    emitter.emit_value(element, code);
     store(ty, slot, code);
     let lease = emitter.lease_frame_temporary(held, ty);
     load(ty, slot, code);
@@ -376,6 +454,7 @@ fn emit_reference_spread(
     element_type: Ty,
     elements: Elements<'_>,
     temps: Option<&[(u16, Ty, super::backend_temporaries::TemporaryLease)]>,
+    narrow: bool,
     code: &mut CodeBuilder,
 ) {
     let Elements {
@@ -400,13 +479,16 @@ fn emit_reference_spread(
     for (index, &element) in elements.iter().enumerate() {
         mark_array_line(emitter, array, code);
         load(builder_ty, builder_slot, code);
-        if let Some(temps) = temps {
+        let produced = if let Some(temps) = temps {
             let (slot, ty, _) = temps[index];
             load(ty, slot, code);
-        } else {
+            ty
+        } else if spreads[index] {
             emitter.emit_value(element, code);
-        }
-        let produced = temps.map_or_else(|| emitter.value_ty(element), |temps| temps[index].1);
+            emitter.value_ty(element)
+        } else {
+            emitter.emit_reference_array_element(element, code)
+        };
         let method = if spreads[index] {
             emitter
                 .cw
@@ -433,10 +515,11 @@ fn emit_reference_spread(
         "([Ljava/lang/Object;)[Ljava/lang/Object;",
     );
     code.invokevirtual(to_array, 1, 1);
-    let array_class = emitter
-        .cw
-        .class_ref(&type_descriptor(ir_ty_to_jvm(array.ty)));
-    code.checkcast(array_class);
+    let target = type_descriptor(ir_ty_to_jvm(array.ty));
+    if narrow && target != "[Ljava/lang/Object;" {
+        let array_class = emitter.cw.class_ref(&target);
+        code.checkcast(array_class);
+    }
     emitter.release_temporary(builder_lease);
 }
 
@@ -489,10 +572,15 @@ pub(super) fn emit_packed_array(
         mark_array_line(emitter, array, code);
         load(array_type, slot, code);
         code.push_int(index as i32, emitter.cw);
-        emitter.emit_value(element, code);
+        let produced = if reference_array {
+            emitter.emit_reference_array_element(element, code)
+        } else {
+            emitter.emit_value(element, code);
+            emitter.value_ty(element)
+        };
         // A nullable unsigned element is already the boxed value (or null). Boxing again calls
         // `box-impl` on a reference.
-        box_reference_scalar(emitter, box_element, emitter.value_ty(element), code);
+        box_reference_scalar(emitter, box_element, produced, code);
         code.array_store(store_op, width);
     }
 
@@ -513,7 +601,17 @@ fn emit_packed_array_through_temps(
     let array_type = array.ty;
     let element_type = array_jvm_element(array_type);
     let reference_array = array_type.is_reference_array();
-    let temps = emitter.spill_to_temps(elements, code);
+    let temps = if reference_array {
+        elements
+            .iter()
+            .map(|&element| {
+                let ty = emitter.emit_reference_array_element(element, code);
+                emitter.spill_operand(element, ty, code)
+            })
+            .collect()
+    } else {
+        emitter.spill_to_temps(elements, code)
+    };
 
     mark_array_line(emitter, array, code);
     code.push_int(elements.len() as i32, emitter.cw);
@@ -549,4 +647,147 @@ fn emit_packed_array_through_temps(
     load(jvm_array_type, slot, code);
     emitter.release_temporary(array_lease);
     emitter.release_operand_spills(&temps);
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ir_emit::invariant_tests::emit_for_test;
+    use crate::ir_emit::EmitRun;
+    use krusty::ir::{Callee, IrExpr, IrFile, IrFunction, IrIntrinsic, IrKlibChecks, IrTypeOp};
+    use krusty::jvm::classreader::read_method_code;
+    use krusty::types::Ty;
+
+    fn add_erased_fizz(ir: &mut IrFile) -> u32 {
+        let param = ir.add_expr(IrExpr::GetValue(0));
+        let returned = ir.add_expr(IrExpr::Return(Some(param)));
+        ir.add_fun(IrFunction {
+            name: "fizz".into(),
+            params: vec![Ty::obj("java/lang/Object")],
+            ret: Ty::obj("java/lang/Object"),
+            body: Some(returned),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![None],
+        })
+    }
+
+    fn erased_generic_call(ir: &mut IrFile, fizz: u32, arg: u32) -> u32 {
+        let call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Local {
+                function: fizz,
+                type_arguments: Box::default(),
+            }),
+            dispatch_receiver: None,
+            args: vec![arg],
+        });
+        ir.set_physical_type(call, Ty::obj("java/lang/Object"));
+        ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, call, Ty::Int))
+    }
+
+    #[test]
+    fn reference_array_stores_keep_erased_generic_call_results_in_object_slot() {
+        let mut ir = IrFile::default();
+        let fizz = add_erased_fizz(&mut ir);
+        let obj_arg = ir.add_expr(IrExpr::GetValue(0));
+        let element = erased_generic_call(&mut ir, fizz, obj_arg);
+        let array = ir.add_expr(IrExpr::Vararg {
+            array_type: Ty::obj_args("kotlin/Array", &[Ty::Int]),
+            spreads: vec![false],
+            elements: vec![element],
+            spreads_read_when_filled: IrKlibChecks::default(),
+        });
+        let returned = ir.add_expr(IrExpr::Return(Some(array)));
+        ir.add_fun(IrFunction {
+            name: "pack".into(),
+            params: vec![Ty::obj("java/lang/Object")],
+            ret: Ty::obj_args("kotlin/Array", &[Ty::Int]),
+            body: Some(returned),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![None],
+        });
+
+        let target_array = ir.add_expr(IrExpr::GetValue(0));
+        let index = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(0)));
+        let set_arg = ir.add_expr(IrExpr::GetValue(1));
+        let set_value = erased_generic_call(&mut ir, fizz, set_arg);
+        let store = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Intrinsic {
+                operation: IrIntrinsic::ArraySet,
+                ret: Ty::Unit,
+            }),
+            dispatch_receiver: Some(target_array),
+            args: vec![index, set_value],
+        });
+        let ret_unit = ir.add_expr(IrExpr::Return(None));
+        let set_body = ir.add_expr(IrExpr::Block {
+            stmts: vec![store, ret_unit],
+            value: None,
+        });
+        ir.add_fun(IrFunction {
+            name: "writeAt".into(),
+            params: vec![
+                Ty::obj_args("kotlin/Array", &[Ty::Int]),
+                Ty::obj("java/lang/Object"),
+            ],
+            ret: Ty::Unit,
+            body: Some(set_body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![None, None],
+        });
+
+        let run = EmitRun::default();
+        let classes = emit_for_test(&ir, "ArraySlotFixtureKt", &run)
+            .unwrap_or_else(|| panic!("emission failed: {:?}", run.emit_error()));
+        let (_, facade) = classes
+            .iter()
+            .find(|(name, _)| name == "ArraySlotFixtureKt")
+            .expect("facade class");
+
+        // iconst_1; anewarray Integer; astore_1; aload_1; iconst_0; aload_0; invokestatic fizz; aastore; aload_1; areturn
+        let pack = read_method_code(facade, "pack", "(Ljava/lang/Object;)[Ljava/lang/Integer;")
+            .expect("pack code");
+        assert_eq!(pack.code.len(), 14, "pack bytecode: {:02x?}", pack.code);
+        assert_eq!(
+            [
+                pack.code[0],
+                pack.code[1],
+                pack.code[4],
+                pack.code[5],
+                pack.code[6],
+                pack.code[7],
+                pack.code[8],
+                pack.code[11],
+                pack.code[12],
+                pack.code[13],
+            ],
+            [0x04, 0xbd, 0x4c, 0x2b, 0x03, 0x2a, 0xb8, 0x53, 0x2b, 0xb0]
+        );
+
+        // aload_0; iconst_0; aload_1; invokestatic fizz; aastore; return
+        let write_at = read_method_code(
+            facade,
+            "writeAt",
+            "([Ljava/lang/Integer;Ljava/lang/Object;)V",
+        )
+        .expect("writeAt code");
+        assert_eq!(
+            write_at.code.len(),
+            8,
+            "writeAt bytecode: {:02x?}",
+            write_at.code
+        );
+        assert_eq!(
+            [
+                write_at.code[0],
+                write_at.code[1],
+                write_at.code[2],
+                write_at.code[3],
+                write_at.code[6],
+                write_at.code[7],
+            ],
+            [0x2a, 0x03, 0x2b, 0xb8, 0x53, 0xb1]
+        );
+    }
 }

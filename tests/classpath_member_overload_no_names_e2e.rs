@@ -50,7 +50,7 @@ fn zero_arg_overload_resolves_inside_receiver_lambda() {
         fun t() {\n\
         \x20 scope {\n\
         \x20   val v: String = pick()\n\
-        \x20   v.length\n\
+        \x20   check(v.isNotEmpty())\n\
         \x20 }\n\
         }\n";
     let Some(diagnostics) = common::checker_diags_against("member_no_names_lambda", LIB, MAIN)
@@ -83,9 +83,9 @@ fn reordered_named_args_resolve_next_to_no_names_sibling() {
     // Positional binding would put `value = 3` (Int) into `prefix` (String); only slot mapping
     // against the names-bearing overload accepts this call, exactly as kotlinc does.
     const MAIN: &str = "import lib.Tagger\n\
-        fun t(p: Tagger) {\n\
+        fun t(p: Tagger): Int {\n\
         \x20 val a: String = p.tag(value = 3, prefix = \"v\")\n\
-        \x20 a.length\n\
+        \x20 return a.length\n\
         }\n";
     let Some(diagnostics) =
         common::checker_diags_against("member_no_names_reorder", LABELLED_LIB, MAIN)
@@ -141,11 +141,11 @@ fn zero_arg_generic_member_binds_from_argument_position() {
     const MAIN: &str = "import lib.GenericSource\n\
         import lib.Sink\n\
         import lib.within\n\
-        fun t(sink: Sink, source: GenericSource) {\n\
+        fun t(sink: Sink, source: GenericSource): Int {\n\
         \x20 within { sink.persist(provide()) }\n\
         \x20 within { sink.pair(provide(), provide()) }\n\
         \x20 val direct: String = sink.accept(source.provide())\n\
-        \x20 direct.length\n\
+        \x20 return direct.length\n\
         }\n";
     let Some(diagnostics) = common::checker_diags_against("member_matcher_arg", MATCHER_LIB, MAIN)
     else {

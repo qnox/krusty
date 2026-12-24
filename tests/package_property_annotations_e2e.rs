@@ -55,3 +55,15 @@ fn mixed_marker_and_delegate_clashes_preserve_every_source_diagnostic() {
         common::assert_error_blocks_match_kotlinc(&[(name, source)], &[]);
     }
 }
+
+#[test]
+fn package_clash_header_follows_the_origin_of_generated_methods() {
+    let source = r#"package probe
+@Target(AnnotationTarget.PROPERTY) annotation class Mark
+@Mark val String.zulu: Int get() = length
+@Mark val String.alpha: Int get() = length
+fun `getAlpha$annotations`(arg: String) {}
+fun `getZulu$annotations`(arg: String) {}
+"#;
+    common::assert_error_blocks_match_kotlinc(&[("PropertiesFirst.kt", source)], &[]);
+}

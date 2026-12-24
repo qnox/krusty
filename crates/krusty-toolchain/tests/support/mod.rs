@@ -8,7 +8,8 @@
 //! toolchain's own output is never written into the repository.
 //!
 //! A case spells the Kotlin release krusty compiles against `{kotlin}`: the release the harness
-//! runs the lane under ([`kotlin_version`]), so moving krusty to another release changes no case.
+//! runs the lane under ([`kotlin_version`]). `{kotlin-language}` spells the corresponding source
+//! language level.
 
 pub mod kotlin;
 pub mod oracle;
@@ -57,9 +58,15 @@ pub fn kotlin_version() -> &'static str {
     VERSION.get_or_init(|| krusty_core::kotlin_version::environment_release().to_string())
 }
 
-/// `text` with every `{kotlin}` spelled as [`kotlin_version`].
+/// Expand the reference release and its source-language level in a case.
 pub fn with_kotlin_version(text: &str) -> String {
+    static LANGUAGE: OnceLock<String> = OnceLock::new();
+    let language = LANGUAGE.get_or_init(|| {
+        let release = krusty_core::kotlin_version::environment_release();
+        krusty_core::language_version::LanguageVersion::default_for(release).to_string()
+    });
     text.replace("{kotlin}", kotlin_version())
+        .replace("{kotlin-language}", language)
 }
 
 /// The cases in `tests/cases/<directory>`, by file name.

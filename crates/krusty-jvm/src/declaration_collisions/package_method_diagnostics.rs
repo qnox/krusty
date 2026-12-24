@@ -15,7 +15,10 @@ enum Declaration {
         function: Option<FunId>,
         setter: bool,
     },
-    PropertyAnnotationMarker(FunId),
+    PropertyAnnotationMarker {
+        function: FunId,
+        source_order: u32,
+    },
     InPlaceDelegate {
         function: FunId,
         source_order: u32,
@@ -145,7 +148,10 @@ fn signature_groups(
                 function.name.clone(),
                 crate::ir_emit::function_descriptor(ir, override_results, marker),
             ),
-            Declaration::PropertyAnnotationMarker(marker),
+            Declaration::PropertyAnnotationMarker {
+                function: marker,
+                source_order: property.source_order,
+            },
         );
     }
     for property in &ir.package_properties {
@@ -185,9 +191,14 @@ fn report_groups(ir: &IrFile, mut groups: SignatureGroups) -> Result<ClashRows, 
     let first_source = |members: &[Declaration]| {
         members
             .iter()
-            .map(|declaration| declaration_span(ir, *declaration))
-            .filter(|span| span.hi != 0)
-            .map(|span| span.lo)
+            .map(|declaration| match *declaration {
+                Declaration::Function(index) => ir.package_functions[index].source_order,
+                Declaration::PropertyAccessor { property, .. } => {
+                    ir.package_properties[property].source_order
+                }
+                Declaration::PropertyAnnotationMarker { source_order, .. }
+                | Declaration::InPlaceDelegate { source_order, .. } => source_order,
+            })
             .min()
             .unwrap_or(u32::MAX)
     };
@@ -235,7 +246,7 @@ fn report_groups(ir: &IrFile, mut groups: SignatureGroups) -> Result<ClashRows, 
         for declaration in members {
             if matches!(
                 declaration,
-                Declaration::InPlaceDelegate { .. } | Declaration::PropertyAnnotationMarker(_)
+                Declaration::InPlaceDelegate { .. } | Declaration::PropertyAnnotationMarker { .. }
             ) {
                 if reported_generated_header {
                     continue;
@@ -259,8 +270,8 @@ pub(crate) struct FacadeSlot {
     pub(super) descriptor: String,
     pub(super) order: (String, String, Vec<String>, usize),
     pub(super) rendered: String,
-    /// A `$default` stub, which kotlinc reports only beside a method that is not one.
-    pub(super) default_stub: bool,
+    /// Whether this method makes its slot reportable when it clashes across parts.
+    pub(super) contributes_clash: bool,
 }
 
 /// The package facade methods a multifile facade forwards: the non-private functions, their
@@ -276,6 +287,9 @@ pub(super) fn facade_slots(
         )]
     };
     let mut slots = Vec::new();
+    let reports_default_clashes = ir
+        .reference
+        .at_least(krusty::kotlin_version::KotlinVersion::V2_5_0);
     for ((name, descriptor), members) in signature_groups(ir, override_results)? {
         for declaration in members {
             let forwarded = match declaration {
@@ -293,9 +307,8 @@ pub(super) fn facade_slots(
                     };
                     !visibility.is_private()
                 }
-                Declaration::PropertyAnnotationMarker(_) | Declaration::InPlaceDelegate { .. } => {
-                    false
-                }
+                Declaration::PropertyAnnotationMarker { .. }
+                | Declaration::InPlaceDelegate { .. } => false,
             };
             if !forwarded {
                 continue;
@@ -307,7 +320,7 @@ pub(super) fn facade_slots(
                     .map_err(|kind| undetermined(declaration, kind))?,
                 rendered: render(ir, declaration)
                     .map_err(|kind| undetermined(declaration, kind))?,
-                default_stub: false,
+                contributes_clash: true,
             });
             if let Declaration::Function(index) = declaration {
                 let function = &ir.package_functions[index];
@@ -316,7 +329,7 @@ pub(super) fn facade_slots(
                     let mut order =
                         function_order(function).map_err(|kind| undetermined(declaration, kind))?;
                     order.0.push_str("$default");
-                    slots.push(FacadeSlot {
+                    let stub = FacadeSlot {
                         name: format!("{name}$default"),
                         descriptor: crate::ir_emit::default_stub_descriptor(
                             ir,
@@ -326,8 +339,14 @@ pub(super) fn facade_slots(
                         order,
                         rendered: render_default_stub(function, ir, masks)
                             .map_err(|kind| undetermined(declaration, kind))?,
-                        default_stub: true,
-                    });
+                        contributes_clash: reports_default_clashes,
+                    };
+                    if reports_default_clashes {
+                        // This release records the generated method before its declaration.
+                        slots.insert(slots.len() - 1, stub);
+                    } else {
+                        slots.push(stub);
+                    }
                 }
             }
         }
@@ -349,12 +368,24 @@ fn push(
 
 fn declaration_span(ir: &IrFile, declaration: Declaration) -> Span {
     match declaration {
-        Declaration::Function(index) => ir.package_functions[index].signature_span,
+        Declaration::Function(index) => {
+            let function = &ir.package_functions[index];
+            let span = function.signature_span;
+            Span::new(
+                super::function_clash_offset(ir, function.function).unwrap_or(span.lo),
+                span.hi,
+            )
+        }
         Declaration::PropertyAccessor {
             property, setter, ..
         } => property_accessor_span(ir, property, setter),
-        Declaration::PropertyAnnotationMarker(_) | Declaration::InPlaceDelegate { .. } => {
-            Span::new(0, 0)
+        Declaration::PropertyAnnotationMarker { .. } | Declaration::InPlaceDelegate { .. } => {
+            let package_directive = ir
+                .reference
+                .has(krusty::kotlin_version::Quirk::JvmFacadeClashPointsToPackageDirective)
+                .then_some(ir.package_keyword_span)
+                .flatten();
+            package_directive.unwrap_or_else(|| Span::new(0, 0))
         }
     }
 }
@@ -370,7 +401,13 @@ fn property_accessor_span(ir: &IrFile, property: usize, setter: bool) -> Span {
     } else {
         checked.getter_diagnostic_span
     })
-    .or(checked.diagnostic_span)
+    .or_else(|| {
+        super::source_clash_span(
+            ir,
+            checked.diagnostic_span,
+            checked.declaration_source.map(|source| source.declaration),
+        )
+    })
     .expect("a source package property retains its diagnostic span")
 }
 
@@ -393,7 +430,7 @@ fn delegate_group_order(ir: &IrFile, declaration: Declaration) -> (u8, u32, FunI
             ir.package_properties[property].source_order,
             function.unwrap_or(u32::MAX),
         ),
-        Declaration::PropertyAnnotationMarker(function) => (3, u32::MAX, function),
+        Declaration::PropertyAnnotationMarker { function, .. } => (3, u32::MAX, function),
     }
 }
 
@@ -418,7 +455,7 @@ fn declaration_order(
             ..
         }
         | Declaration::InPlaceDelegate { function, .. }
-        | Declaration::PropertyAnnotationMarker(function) => {
+        | Declaration::PropertyAnnotationMarker { function, .. } => {
             let function = &ir.functions[function as usize];
             Ok((function.name.clone(), String::new(), Vec::new(), 0))
         }
@@ -453,7 +490,7 @@ fn render(ir: &IrFile, declaration: Declaration) -> Result<String, UndeterminedD
                 render_default_property_accessor(ir, property, setter, &callable)
             }
         }
-        Declaration::PropertyAnnotationMarker(function) => {
+        Declaration::PropertyAnnotationMarker { function, .. } => {
             let identities = ir
                 .function_parameter_identities(function)
                 .expect("a property annotation marker retains its parameter identities");

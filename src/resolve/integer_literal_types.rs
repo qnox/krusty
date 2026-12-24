@@ -52,11 +52,7 @@ pub(super) fn signed_unary_literal_ty(
     operator: UnOp,
     expected: Option<Ty>,
 ) -> Option<Ty> {
-    let value = match operator {
-        UnOp::Neg => -(value as i128),
-        UnOp::Plus => value as i128,
-        UnOp::Not => return None,
-    };
+    let value = crate::integer_constant::IntegerConstant::signed_unary(operator, value)?;
     let expected = expected?.non_null();
     let fits = match expected {
         Ty::Byte => (i8::MIN as i128..=i8::MAX as i128).contains(&value),

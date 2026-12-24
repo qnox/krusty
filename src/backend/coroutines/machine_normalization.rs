@@ -2,30 +2,54 @@
 //! it at its suspension points, as the JVM's coroutine lowering runs them on its own bodies.
 
 use crate::fx_hash::{HashMap, HashSet};
-use crate::ir::{ExprId, IrConst, IrFile, IrTypeParameter};
+use crate::ir::{ExprId, IrConst, IrExpr, IrFile, IrTypeParameter};
 use crate::types::Ty;
 
+use super::control_flow::stmt_diverges;
+use super::statement_normalization::demote_block_value_to_statement;
 use super::{
-    desugar_value_try, desugar_value_when, function_value_types, hoist_suspensions,
-    normalize_statement_try_results, splice_return_blocks, CoroutineRepresentation,
-    SuspensionTyping,
+    desugar_suspending_handlers, desugar_value_try, desugar_value_when, function_value_types,
+    hoist_suspensions, normalize_statement_try_results, splice_return_blocks,
+    CoroutineRepresentation, SuspensionTyping,
 };
 
-/// A target that realizes coroutines on common IR stores each value as its semantic type: a
-/// temporary starts from that type's own zero, and holds a generic callee's result at the
-/// erasure of the callee's own formals, which the caller does not declare.
-struct SemanticZero;
+/// Continuation fields already have a physical storage default. A field holding a generic
+/// callee's result uses the erasure of the callee's own formals, which the caller does not declare.
+struct FrameRepresentation {
+    /// The declarations the machine class owns: every other type parameter a callee's result
+    /// names is the callee's, or another unit's, and reads as its bound.
+    owned: Vec<String>,
+}
 
-impl CoroutineRepresentation for SemanticZero {
-    fn zero(&self, ty: &Ty) -> IrConst {
-        IrConst::zero_for_value_type(*ty)
+impl CoroutineRepresentation for FrameRepresentation {
+    fn temporary_initializer(&self, _: &Ty) -> Option<IrConst> {
+        None
+    }
+
+    fn keeps_direct_suspending_initializer(&self) -> bool {
+        false
     }
 
     fn suspension_result(&self, declared: Ty, callee_formals: &[IrTypeParameter]) -> Ty {
-        // Each formal reads as its representative upper bound.
-        let erasures = callee_formals
-            .iter()
-            .map(|parameter| (parameter.semantic_name.clone(), parameter.upper_bound()))
+        let mut named = Vec::new();
+        crate::ir::type_reflection::type_parameters_named_by(declared, &mut named);
+        // Each foreign parameter reads as its representative upper bound: the callee's declared
+        // one, else the bound the occurrence carries.
+        let erasures = named
+            .into_iter()
+            .filter_map(|name| {
+                let formal = callee_formals
+                    .iter()
+                    .find(|formal| formal.semantic_name == name);
+                if formal.is_none() && self.owned.iter().any(|owned| owned == name) {
+                    return None;
+                }
+                let bound = formal.map_or_else(
+                    || declared.type_parameter_occurrence_bound(name),
+                    |formal| Some(formal.upper_bound()),
+                )?;
+                Some((name.to_string(), bound))
+            })
             .collect::<HashMap<_, _>>();
         let formals = erasures.keys().cloned().collect::<Vec<_>>();
         crate::types::ty_subst_formals(declared, &formals, &erasures)
@@ -42,8 +66,10 @@ pub(super) fn normalize(
     body: ExprId,
     function_result: Ty,
     suspend_functions: &HashSet<u32>,
+    owned_type_parameters: &[IrTypeParameter],
 ) {
     splice_return_blocks(ir, body);
+    demote_diverging_tail(ir, body);
     // Every function's declared result, before the continuation pass gave a suspend one `Any?`.
     let orig_rets = (0..ir.functions.len() as u32)
         .map(|callee| {
@@ -52,15 +78,55 @@ pub(super) fn normalize(
                 .map_or(ir.functions[callee as usize].ret, |(_, result)| *result)
         })
         .collect::<Vec<_>>();
+    let representation = FrameRepresentation {
+        owned: owned_type_parameters
+            .iter()
+            .map(|parameter| parameter.semantic_name.clone())
+            .collect(),
+    };
     let typing = SuspensionTyping {
         orig_rets: &orig_rets,
-        representation: &SemanticZero,
+        representation: &representation,
     };
     let mut value_types = function_value_types(ir, function, body);
     hoist_suspensions(ir, body, suspend_functions, &typing, &mut value_types);
-    desugar_value_try(ir, &SemanticZero, body, suspend_functions, &function_result);
-    desugar_value_when(ir, &SemanticZero, body, suspend_functions, &function_result);
+    desugar_value_try(
+        ir,
+        &representation,
+        body,
+        suspend_functions,
+        &function_result,
+    );
+    desugar_value_when(
+        ir,
+        &representation,
+        body,
+        suspend_functions,
+        &function_result,
+    );
     normalize_statement_try_results(ir, body, true);
+    desugar_suspending_handlers(
+        ir,
+        &representation,
+        body,
+        suspend_functions,
+        &function_result,
+    );
+}
+
+/// A body's terminal `when` or `try` that always returns or throws completes the function by
+/// itself, so it is the last statement of the body and is normalized like any other: its branches'
+/// suspensions are hoisted and its arms are split at the suspension points.
+fn demote_diverging_tail(ir: &mut IrFile, body: ExprId) {
+    let IrExpr::Block {
+        value: Some(value), ..
+    } = ir.exprs[body as usize]
+    else {
+        return;
+    };
+    if stmt_diverges(ir, value) {
+        demote_block_value_to_statement(ir, body);
+    }
 }
 
 #[cfg(test)]
@@ -88,20 +154,46 @@ mod tests {
         let any = Ty::nullable(Ty::obj_name(wk::any()));
         let unbounded = formal("callee:T", Vec::new());
         assert_eq!(
-            SemanticZero.suspension_result(unbounded.ty(), std::slice::from_ref(&unbounded)),
+            FrameRepresentation { owned: Vec::new() }
+                .suspension_result(unbounded.ty(), std::slice::from_ref(&unbounded)),
             any
         );
         let bounded = formal("callee:N", vec![(Ty::obj_name(wk::char_sequence()), false)]);
         let list = Ty::obj_args_name(wk::iterable(), &[bounded.ty()]);
         assert_eq!(
-            SemanticZero.suspension_result(list, std::slice::from_ref(&bounded)),
+            FrameRepresentation { owned: Vec::new() }
+                .suspension_result(list, std::slice::from_ref(&bounded)),
             Ty::obj_args_name(wk::iterable(), &[Ty::obj_name(wk::char_sequence())])
         );
-        // A type parameter the callee does not declare stays as written.
+        // A type parameter the machine owns stays as written.
         let caller = formal("caller:R", Vec::new());
+        let owning = FrameRepresentation {
+            owned: vec!["caller:R".to_string()],
+        };
         assert_eq!(
-            SemanticZero.suspension_result(caller.ty(), std::slice::from_ref(&unbounded)),
+            owning.suspension_result(caller.ty(), std::slice::from_ref(&unbounded)),
             caller.ty()
+        );
+    }
+
+    /// A callee of another unit has no formals to read: every parameter its result names that the
+    /// machine does not own is still not the caller's, and reads as its bound.
+    #[test]
+    fn a_result_naming_a_parameter_the_machine_does_not_own_reads_as_its_bound() {
+        let any = Ty::nullable(Ty::obj_name(wk::any()));
+        let foreign = formal("other:T", Vec::new());
+        let owned = formal("caller:R", Vec::new());
+        let result = Ty::obj_args_name(wk::iterable(), &[foreign.ty()]);
+        let representation = FrameRepresentation {
+            owned: vec!["caller:R".to_string()],
+        };
+        assert_eq!(
+            representation.suspension_result(result, &[]),
+            Ty::obj_args_name(wk::iterable(), &[any])
+        );
+        assert_eq!(
+            representation.suspension_result(owned.ty(), &[]),
+            owned.ty()
         );
     }
 }

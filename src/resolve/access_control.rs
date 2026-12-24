@@ -148,7 +148,7 @@ impl SourceMemberSite for Checker<'_> {
     ) -> bool {
         self.libraries
             .dependency_access_policy()
-            .internal_callable_accessible(callable, owner)
+            .internal_callable_accessible_in(Some(self.file_index), callable, owner)
     }
 
     fn access_classes(&self) -> Vec<TypeName> {
@@ -246,6 +246,12 @@ impl<'a> Checker<'a> {
 
     /// [`Self::source_callable_visible`] with a `@Suppress` of the visibility errors ignored.
     fn source_callable_declared_visible(&self, candidate: &crate::libraries::FunctionInfo) -> bool {
+        if candidate.associated_access_owner.is_some() {
+            return self
+                .resolver()
+                .with_visibility_suppression(false)
+                .associated_function_accessible(candidate);
+        }
         // A constructor's access is owned by its classifier and checked when it is committed.
         if candidate.constructor.is_some()
             || !matches!(
@@ -262,7 +268,8 @@ impl<'a> Checker<'a> {
             || {
                 self.libraries
                     .dependency_access_policy()
-                    .internal_callable_accessible(
+                    .internal_callable_accessible_in(
+                        Some(self.file_index),
                         candidate.callable.external_identity,
                         candidate.callable.owner,
                     )
@@ -360,8 +367,9 @@ impl<'a> Checker<'a> {
                 bindings,
             );
         }
-        self.diags.error(
+        self.diags.error_named(
             self.call_callee_name_span(call),
+            crate::diag::names::INVISIBLE_REFERENCE,
             diagnostics::constructor_message(
                 &self.fed_source(),
                 invisible.owner,
@@ -572,7 +580,19 @@ impl<'a> Checker<'a> {
             .classifier(outer)
             .is_some_and(|class| !class.type_params.is_empty());
         if generic {
-            return false;
+            return self.report_feature_deprecation(
+                span,
+                self.file
+                    .language
+                    .subclass_companion_protected_with_generics
+                    .clone(),
+                DeprecationNames {
+                    error: crate::diag::names::SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC,
+                    warning:
+                        crate::diag::names::SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC_WARNING,
+                },
+                crate::diagnostic_wording::SUBCLASS_COMPANION_PROTECTED_MESSAGE,
+            );
         }
         if self.suppresses_diagnostic("SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC") {
             return true;
@@ -580,9 +600,7 @@ impl<'a> Checker<'a> {
         self.diags.error_named(
             span,
             crate::diag::names::SUBCLASS_CANT_CALL_COMPANION_PROTECTED_NON_STATIC,
-            "using protected members that are not '@JvmStatic' in the superclass companion is not \
-             yet supported."
-                .to_string(),
+            crate::diagnostic_wording::SUBCLASS_COMPANION_PROTECTED_MESSAGE,
         );
         true
     }
@@ -605,6 +623,12 @@ impl<'a> Checker<'a> {
             false,
             span,
         );
+    }
+
+    /// Report an access denial under kotlinc's `INVISIBLE_REFERENCE`.
+    pub(super) fn report_invisible_reference(&mut self, span: Span, message: impl Into<String>) {
+        self.diags
+            .error_named(span, crate::diag::names::INVISIBLE_REFERENCE, message);
     }
 
     /// Emit kotlinc's access diagnostic when a member of `owner` with visibility `vis` is not
@@ -637,8 +661,9 @@ impl<'a> Checker<'a> {
                 Visibility::PackagePrivate => "package-private",
                 Visibility::Public => "public",
             };
-            self.diags.error(
+            self.diags.error_named(
                 span,
+                crate::diag::names::INVISIBLE_REFERENCE,
                 format!(
                     "cannot access '{name}': it is {kind} in '{}'",
                     owner.render()
@@ -691,7 +716,8 @@ impl<'a> Checker<'a> {
             owner,
             visibility,
         );
-        self.diags.error(span, message);
+        self.diags
+            .error_named(span, crate::diag::names::INVISIBLE_REFERENCE, message);
         true
     }
 
@@ -732,8 +758,59 @@ impl<'a> Checker<'a> {
             owner,
             visibility,
         );
-        self.diags.error(span, message);
+        self.diags
+            .error_named(span, crate::diag::names::INVISIBLE_REFERENCE, message);
         true
+    }
+
+    /// Report a member access of `expression` that resolved to a Java field behind the Kotlin
+    /// property `shadowing` hides.
+    pub(super) fn report_shadowed_member(
+        &mut self,
+        shadowing: Option<crate::symbol_resolver::ShadowingKotlinProperty>,
+        name: &str,
+        expression: ExprId,
+    ) {
+        let span = self.member_name_span(expression, name);
+        self.report_java_field_shadowed(shadowing, name, span);
+    }
+
+    /// Report an assignment `statement` whose target resolved to a Java field behind the Kotlin
+    /// property `shadowing` hides.
+    pub(super) fn report_shadowed_assignment(
+        &mut self,
+        shadowing: Option<crate::symbol_resolver::ShadowingKotlinProperty>,
+        name: &str,
+        statement: StmtId,
+    ) {
+        let span = self.assignment_target_span(statement);
+        self.report_java_field_shadowed(shadowing, name, span);
+    }
+
+    /// Report an access that resolved to a Java field behind the Kotlin property `shadowing`
+    /// hides, unless the language admits the field access.
+    fn report_java_field_shadowed(
+        &mut self,
+        shadowing: Option<crate::symbol_resolver::ShadowingKotlinProperty>,
+        name: &str,
+        span: Span,
+    ) {
+        let Some(shadowing) = shadowing else {
+            return;
+        };
+        if self
+            .file
+            .language
+            .proper_field_access_behind_kotlin_property
+        {
+            return;
+        }
+        let ty = self.diagnostic_type_name(shadowing.ty, &[shadowing.ty]);
+        let keyword = if shadowing.mutable { "var" } else { "val" };
+        let report = crate::diagnostic_wording::java_field_shadowed_by_kotlin_property(&format!(
+            "{keyword} {name}: {ty}"
+        ));
+        self.diags.report_error(span, report);
     }
 
     /// Render an already-established semantic property-access rejection. The caller owns receiver
@@ -766,8 +843,9 @@ impl<'a> Checker<'a> {
             Visibility::PackagePrivate => "package-private",
             Visibility::Public => "public",
         };
-        self.diags.error(
+        self.diags.error_named(
             span,
+            crate::diag::names::INVISIBLE_REFERENCE,
             format!(
                 "cannot access '{label}': it is {visibility} in '{}'.",
                 owner_display(owner),
@@ -814,6 +892,28 @@ mod tests {
                 .map(|diagnostic| diagnostic.msg.as_str())
                 .collect::<Vec<_>>(),
             Vec::<&str>::new()
+        );
+    }
+
+    /// An access denial carries kotlinc's `INVISIBLE_REFERENCE`.
+    #[test]
+    fn access_denials_report_kotlincs_invisible_reference() {
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let _ = crate::frontend::analyze_source_standalone(
+            "class Owner { private fun hidden() = 1 }\nfun use(owner: Owner) { owner.hidden() }\n",
+            &mut diagnostics,
+        );
+
+        assert_eq!(
+            diagnostics
+                .diags
+                .iter()
+                .map(|diagnostic| (diagnostic.name, diagnostic.msg.as_str()))
+                .collect::<Vec<_>>(),
+            [(
+                Some(crate::diag::names::INVISIBLE_REFERENCE),
+                "cannot access 'fun hidden(): Int': it is private in 'Owner'."
+            )]
         );
     }
 

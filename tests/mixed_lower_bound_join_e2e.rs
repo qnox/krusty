@@ -19,13 +19,15 @@ fun check() {
 ";
     let sources = [("test.kt", source)];
     common::assert_error_blocks_match_kotlinc(&sources, &[]);
+    let mismatch = |line, columns, actual| {
+        common::expected_initializer_type_mismatch("test.kt", line, columns, "Int", actual)
+    };
     assert_eq!(
         common::reference_error_blocks(&sources, &[]),
         [
-            "test.kt:6:16: initializer type mismatch: expected 'Int', actual 'Comparable<*> & \
-             Serializable'.",
-            "test.kt:7:16: initializer type mismatch: expected 'Int', actual 'Number'.",
-            "test.kt:8:16: initializer type mismatch: expected 'Int', actual 'Long'.",
+            mismatch(6, [16, 18], "Comparable<*> & Serializable"),
+            mismatch(7, [16, 18], "Number"),
+            mismatch(8, [16, 18], "Long"),
         ]
     );
 }

@@ -18,6 +18,13 @@ pub(super) struct InnerClasses {
     paths: DeclarationPaths,
     /// The class each class declared in executable code is declared in, by internal name.
     declaring: Rc<HashMap<String, String>>,
+    /// Declared classes (such as continuations) that need declaring-class order when referenced
+    /// without being retained unconditionally by their declaring class when elided.
+    reference_only_declared: Rc<HashSet<String>>,
+    /// Each class declared in executable code of this file, with the realized scope its
+    /// `EnclosingMethod` names. The `declaring` map and every writer's `EnclosingMethod` read this
+    /// one computation.
+    enclosures: HashMap<TypeName, crate::ir_emit::RealizedEnclosure>,
     /// Source declaration visitation order, independent of emitted constructor evaluation.
     source_orders: Rc<HashMap<String, u32>>,
     /// Specialized lambdas regenerated at a call site. kotlinc's inliner copies the
@@ -36,7 +43,7 @@ impl InnerClasses {
         ir: &IrFile,
         override_results: &crate::override_results::OverrideResults,
         facade: &str,
-        lambda_modes: crate::ir_emit::LambdaModes,
+        lambda_modes: crate::ir_emit::LambdaClassLookup<'_>,
     ) -> Self {
         let declared: HashMap<TypeName, &IrClass> = ir
             .classes
@@ -132,11 +139,11 @@ impl InnerClasses {
             // A callable reference class is anonymous too, and synthetic; it is public in an inline
             // function's scope, whose callers construct it from elsewhere.
             if class.func_ref.is_some() || class.prop_ref.is_some() {
-                let public = if crate::ir_emit::enclosure::in_inline_function_scope(ir, class) {
-                    0x0001
-                } else {
-                    0
-                };
+                let public = u16::from(crate::ir_emit::inline_class_is_public(
+                    ir,
+                    class.enclosure,
+                    crate::ir_emit::enclosure::in_inline_function_scope(ir, class),
+                ));
                 specs.push(InnerClassSpec {
                     inner: identity.render(),
                     outer: None,
@@ -206,40 +213,132 @@ impl InnerClasses {
                     let class_id =
                         u32::try_from(class_id).expect("too many classes for a class id");
                     let public = u16::from(
-                        (suspend_lambda && suspend_lambda_is_public(ir, class))
+                        (suspend_lambda
+                            && crate::ir_emit::inline_class_is_public(
+                                ir,
+                                class.enclosure,
+                                suspend_lambda_has_public_constructor(ir, class),
+                            ))
                             || published_inline_lambda(ir, class)
                             || crate::suspend_inline_functions::constructed_by_method_copy(
                                 ir, class_id,
                             ),
                     );
-                    0x0008 | 0x0010 | public
+                    // A class kotlinc writes for a callable reference is synthetic, wherever it
+                    // is also the implementation of a functional interface.
+                    let reference = if class
+                        .lambda
+                        .as_ref()
+                        .is_some_and(|lambda| lambda.sam_reference)
+                    {
+                        0x1000
+                    } else {
+                        0
+                    };
+                    reference | 0x0008 | 0x0010 | public
                 } else {
                     class_access(ir, class)
                 },
             });
         }
 
-        let paths = ir
+        let mut paths = ir
             .declaration_paths
             .iter()
             .map(|(class, path)| (class.render(), path.clone()))
             .collect::<HashMap<_, _>>();
-        // kotlinc's `ClassCodegen` generates a class declared in executable code from the class
-        // whose code declares it, and lists it there: the class its `EnclosingMethod` names.
-        let declaring = ir
+        // kotlinc sorts a SAM wrapper under the file class that declares it, as the member
+        // `File.sam$Interface$0`, so it follows the lambdas of that file's functions.
+        let facade_name = type_name(facade);
+        for class in ir
             .classes
             .iter()
-            .filter(|class| {
-                class
-                    .enclosure
-                    .is_some_and(|scope| !foreign_scope(ir, scope))
-            })
+            .filter(|class| class.sam_wrapper.is_some())
+        {
+            let Some(member) = class.fq_name_id().nested_segment_within(facade_name) else {
+                continue;
+            };
+            paths
+                .entry(class.fq_name())
+                .or_insert_with(|| format!("{}.{member}", facade.replace('/', ".")));
+        }
+        // A class declared in an interface member's default argument names the interface's
+        // `$DefaultImpls` holder as its enclosing class when the member's `$default` stub is
+        // the holder's static, so the holder is one of the nested classes the class mentions.
+        for class in &ir.classes {
+            let Some(krusty::ir::IrEnclosure::DefaultFunction(function)) = class.enclosure else {
+                continue;
+            };
+            let Some(interface) = ir
+                .classes
+                .iter()
+                .find(|owner| owner.methods.contains(&function))
+                .filter(|owner| {
+                    override_results
+                        .default_stub_holders
+                        .holds_stubs_of(owner.fq_name_id())
+                })
+            else {
+                continue;
+            };
+            let holder = format!("{}$DefaultImpls", interface.fq_name_id().render());
+            if specs
+                .iter()
+                .any(|spec: &InnerClassSpec| spec.inner == holder)
+            {
+                continue;
+            }
+            specs.push(InnerClassSpec {
+                inner: holder,
+                outer: Some(interface.fq_name_id().render()),
+                name: Some("DefaultImpls".to_string()),
+                access: 0x0019,
+            });
+        }
+        // kotlinc's `ClassCodegen` generates a class declared in executable code (including a
+        // function's `ContinuationImpl`) from the class whose code declares it, and lists it there:
+        // the class its `EnclosingMethod` names.
+        // Every class the file can write has its realized enclosure computed once here, including
+        // one an inline function of another source file declares when this file compiles it from
+        // that function's body.
+        let enclosures: HashMap<TypeName, crate::ir_emit::RealizedEnclosure> = ir
+            .classes
+            .iter()
             .filter_map(|class| {
-                let (owner, _) =
+                let enclosure =
                     crate::ir_emit::class_enclosure(ir, override_results, class, facade)?;
-                Some((class.fq_name(), owner))
+                Some((class.fq_name_id(), enclosure))
             })
             .collect();
+        let mut declaring = HashMap::default();
+        let mut reference_only_declared = HashSet::default();
+        for (class_id, class) in ir.classes.iter().enumerate() {
+            let class_id = u32::try_from(class_id).expect("too many classes for a packed class id");
+            let Some(scope) = class_declaration_scope(ir, class_id, class) else {
+                continue;
+            };
+            if declared_by_another_file(ir, class) || foreign_scope(ir, scope) {
+                continue;
+            }
+            // A class with a recorded enclosure reads the realized scope computed above; a
+            // continuation class names the scope of the suspend function its machine drives.
+            let owner = match class.enclosure {
+                Some(_) => enclosures
+                    .get(&class.fq_name_id())
+                    .map(|(owner, _)| owner.clone()),
+                None => crate::ir_emit::scope_enclosure(ir, override_results, scope, facade)
+                    .map(|(owner, _)| owner),
+            };
+            if let Some(owner) = owner {
+                let fq_name = class.fq_name();
+                if class.enclosure.is_none()
+                    && ir.jvm_continuation_functions.contains_key(&class_id)
+                {
+                    reference_only_declared.insert(fq_name.clone());
+                }
+                declaring.insert(fq_name, owner);
+            }
+        }
         let source_orders = ir
             .classes
             .iter()
@@ -253,6 +352,8 @@ impl InnerClasses {
             specs: specs.into_iter().map(Rc::new).collect(),
             paths: Rc::new(paths),
             declaring: Rc::new(declaring),
+            reference_only_declared: Rc::new(reference_only_declared),
+            enclosures,
             source_orders: Rc::new(source_orders),
             call_sites: Rc::new(call_site_regenerated_lambdas(ir)),
             copied_inline_holders: Rc::new(copied_inline_capture_holders(ir, facade, lambda_modes)),
@@ -266,10 +367,19 @@ impl InnerClasses {
         }
     }
 
+    /// The realized scope `class` is declared in, as computed once for the file.
+    pub(super) fn enclosure_of(
+        &self,
+        class: &IrClass,
+    ) -> Option<&crate::ir_emit::RealizedEnclosure> {
+        self.enclosures.get(&class.fq_name_id())
+    }
+
     pub(super) fn register(&self, writer: &mut ClassWriter) {
         writer.add_inner_classes(&self.specs);
         writer.set_declaration_paths(self.paths.clone());
         writer.set_declaring_classes(self.declaring.clone());
+        writer.set_reference_only_declared(self.reference_only_declared.clone());
         writer.set_declaration_source_orders(self.source_orders.clone());
         writer.set_call_site_classes(self.call_sites.clone());
         writer.set_copied_inline_capture_holders(
@@ -289,7 +399,7 @@ impl InnerClasses {
 fn copied_inline_capture_holders(
     ir: &IrFile,
     facade: &str,
-    lambda_modes: crate::ir_emit::LambdaModes,
+    lambda_modes: crate::ir_emit::LambdaClassLookup<'_>,
 ) -> HashMap<String, HashSet<String>> {
     let mut omitted = HashMap::<String, HashSet<String>>::default();
     for class in &ir.classes {
@@ -357,7 +467,7 @@ fn independent_capture_holders(
     ir: &IrFile,
     override_results: &crate::override_results::OverrideResults,
     facade: &str,
-    lambda_modes: crate::ir_emit::LambdaModes,
+    lambda_modes: crate::ir_emit::LambdaClassLookup<'_>,
 ) -> HashMap<String, HashSet<String>> {
     let mut introduced = HashMap::<String, HashSet<String>>::default();
     for class in &ir.classes {
@@ -448,6 +558,20 @@ fn foreign_scope(ir: &IrFile, scope: krusty::ir::IrEnclosure) -> bool {
     })
 }
 
+/// The declaration scope owning `class`: its recorded enclosure, or for a continuation class,
+/// the suspend function whose machine it drives.
+pub(crate) fn class_declaration_scope(
+    ir: &IrFile,
+    class_id: krusty::ir::ClassId,
+    class: &krusty::ir::IrClass,
+) -> Option<krusty::ir::IrEnclosure> {
+    class.enclosure.or_else(|| {
+        ir.jvm_continuation_functions
+            .get(&class_id)
+            .map(|&owner| krusty::ir::IrEnclosure::Function(owner))
+    })
+}
+
 /// The inline function of another source file whose code declares `class`. That file writes the
 /// class; this one compiles it only when it inlines the function from its compiled body. A copy
 /// a call in this file specialized from such a class is this file's own.
@@ -455,17 +579,61 @@ pub(crate) fn foreign_declaration(
     ir: &IrFile,
     class: &krusty::ir::IrClass,
 ) -> Option<krusty::ir::FunId> {
+    let class_id = ir.class_id_by_name(class.fq_name);
+    // A continuation class belongs to the same file as the suspend function whose machine it drives:
+    // if that method lives on an anonymous/local class (including a call-site copy), follow that
+    // owning class so the method and its continuation never split across files.
+    if let Some(owner_fn) = class_id.and_then(|id| ir.jvm_continuation_functions.get(&id).copied())
+    {
+        if let Some(owners) = ir.class_method_owners.get(&owner_fn) {
+            let mut owner_foreign = owners
+                .iter()
+                .filter_map(|&owner| ir.classes.get(owner as usize))
+                .map(|owner_class| foreign_declaration(ir, owner_class));
+            if let Some(first) = owner_foreign.next() {
+                return owner_foreign
+                    .all(|other| other == first)
+                    .then_some(first)
+                    .flatten();
+            }
+        }
+        return enclosing_function(
+            ir,
+            krusty::ir::IrEnclosure::Function(owner_fn),
+            &|function| ir.foreign_inline_templates.contains(&function),
+        );
+    }
     let call_site_copy = class
         .lambda
         .as_ref()
         .is_some_and(|lambda| ir.specialized_functions.contains_key(&lambda.invoke))
-        || ir
-            .class_id_by_name(class.fq_name)
-            .is_some_and(|id| ir.specialized_anonymous_classes.contains_key(&id));
+        || class_id.is_some_and(|id| ir.specialized_anonymous_classes.contains_key(&id));
     if call_site_copy {
         return None;
     }
     enclosing_function(ir, class.enclosure?, &|function| {
+        ir.foreign_inline_templates.contains(&function)
+    })
+}
+
+/// The foreign inline template whose body holds the call `class` is a call-site copy for: the
+/// copy is that template's expansion, read here and written by the file that declares the
+/// template.
+pub(crate) fn foreign_copy_template(
+    ir: &IrFile,
+    class: &krusty::ir::IrClass,
+) -> Option<krusty::ir::FunId> {
+    let caller = class
+        .lambda
+        .as_ref()
+        .and_then(|lambda| ir.specialized_functions.get(&lambda.invoke))
+        .map(|copy| copy.caller)
+        .or_else(|| {
+            ir.class_id_by_name(class.fq_name)
+                .and_then(|id| ir.specialized_anonymous_classes.get(&id))
+                .map(|copy| copy.caller)
+        })??;
+    enclosing_function(ir, caller, &|function| {
         ir.foreign_inline_templates.contains(&function)
     })
 }
@@ -476,13 +644,15 @@ pub(crate) fn declared_by_another_file(ir: &IrFile, class: &krusty::ir::IrClass)
 }
 
 /// Whether `scope` is code of a function `declares` selects, or is nested in one through
-/// enclosing lambdas and classes.
+/// enclosing lambdas and classes. A lambda's implementation function is code of the scope its
+/// literal is written in, so a class declared in a lambda of the function is declared in it.
 pub(crate) fn scope_within(
     ir: &IrFile,
     scope: krusty::ir::IrEnclosure,
     declares: &dyn Fn(krusty::ir::FunId) -> bool,
 ) -> bool {
-    enclosing_function(ir, scope, declares).is_some()
+    crate::ir_emit::enclosure::enclosing_functions_with_literal_code(ir, Some(scope))
+        .any(|(function, _)| declares(function))
 }
 
 /// The function `declares` selects whose code `scope` is, or is nested in.
@@ -491,32 +661,9 @@ fn enclosing_function(
     scope: krusty::ir::IrEnclosure,
     declares: &dyn Fn(krusty::ir::FunId) -> bool,
 ) -> Option<krusty::ir::FunId> {
-    use krusty::ir::IrEnclosure;
-    let function = match scope {
-        IrEnclosure::Function(function) if !declares(function) => {
-            // A method of a local, anonymous or lambda class is code of the scope its class is
-            // declared in.
-            let class = ir
-                .classes
-                .iter()
-                .find(|class| class.methods.contains(&function))?;
-            return enclosing_function(ir, class.enclosure?, declares);
-        }
-        IrEnclosure::Function(function) => function,
-        IrEnclosure::Lambda(function) => {
-            return enclosing_function(ir, *ir.lambda_enclosures.get(&function)?, declares);
-        }
-        IrEnclosure::ClassInitializer(class)
-        | IrEnclosure::Classifier(class)
-        | IrEnclosure::Constructor { class, .. } => {
-            return enclosing_function(ir, ir.classes[class as usize].enclosure?, declares);
-        }
-        IrEnclosure::PropertyAccessor { property, setter } => {
-            crate::ir_emit::property_accessor_function(ir, property, setter)
-        }
-        IrEnclosure::File => return None,
-    };
-    declares(function).then_some(function)
+    crate::ir_emit::enclosure::enclosing_functions(ir, Some(scope))
+        .map(|(function, _)| function)
+        .find(|&function| declares(function))
 }
 
 /// The source name of a named local class: the last segment of its checked naming provenance.
@@ -545,9 +692,8 @@ fn is_suspend_lambda_class(class: &IrClass) -> bool {
     .any(|superclass| class.superclass.matches(superclass))
 }
 
-/// A suspend lambda class is public when its body can be copied into another package: it is a
-/// specialized call-site copy, or its enclosure chain reaches an inline declaration.
-pub(crate) fn suspend_lambda_is_public(ir: &IrFile, class: &IrClass) -> bool {
+/// An inline or specialized suspend lambda has a public constructor for callers in other packages.
+pub(crate) fn suspend_lambda_has_public_constructor(ir: &IrFile, class: &IrClass) -> bool {
     class
         .methods
         .iter()
@@ -558,14 +704,15 @@ pub(crate) fn suspend_lambda_is_public(ir: &IrFile, class: &IrClass) -> bool {
 /// A retained or regenerated lambda class exposed by an inline declaration. kotlinc publishes it
 /// (`ACC_PUBLIC`) because an inline caller in another package constructs it.
 fn published_inline_lambda(ir: &IrFile, class: &IrClass) -> bool {
-    class
+    let inline_reachable = class
         .lambda
         .as_ref()
         .is_some_and(|lambda| lambda.public_inline)
         || class
             .methods
             .iter()
-            .any(|method| ir.runtime_reified_lambda_implementations.contains(method))
+            .any(|method| ir.runtime_reified_lambda_implementations.contains(method));
+    crate::ir_emit::inline_class_is_public(ir, class.enclosure, inline_reachable)
 }
 
 /// Specialized lambdas regenerated into a caller. The caller's `new` does not add an
@@ -668,6 +815,8 @@ fn enclosure_reaches_inline(ir: &IrFile, start: Option<krusty::ir::IrEnclosure>)
         };
         match scope {
             krusty::ir::IrEnclosure::Function(function)
+            | krusty::ir::IrEnclosure::DefaultFunction(function)
+            | krusty::ir::IrEnclosure::VersionWrapper { function, .. }
             | krusty::ir::IrEnclosure::Lambda(function) => {
                 if !functions.insert(function) {
                     continue;
@@ -677,8 +826,8 @@ fn enclosure_reaches_inline(ir: &IrFile, start: Option<krusty::ir::IrEnclosure>)
                 {
                     return true;
                 }
-                if let Some(outer) = ir.lambda_enclosures.get(&function) {
-                    pending.push(Some(*outer));
+                if let Some(outer) = ir.lambda_written_in(function) {
+                    pending.push(Some(outer));
                 }
                 if let Some(owners) = ir.class_method_owners.get(&function) {
                     for &owner in owners {
@@ -693,6 +842,7 @@ fn enclosure_reaches_inline(ir: &IrFile, start: Option<krusty::ir::IrEnclosure>)
                 pending.push(Some(krusty::ir::IrEnclosure::Function(function)));
             }
             krusty::ir::IrEnclosure::Constructor { class, .. }
+            | krusty::ir::IrEnclosure::DefaultConstructor { class, .. }
             | krusty::ir::IrEnclosure::ClassInitializer(class)
             | krusty::ir::IrEnclosure::Classifier(class) => {
                 if classes.insert(class) {
@@ -818,6 +968,7 @@ mod tests {
                     krusty::fir::CallableId::from_raw(0),
                 ),
                 inline_callee_source_name: "update".to_string(),
+                inline_callee_default_entry: false,
                 parent: None,
                 consumed_inline_capture: false,
             },
@@ -830,7 +981,6 @@ mod tests {
             inline_origin: false,
             requires_reification: false,
             extension_receiver_label: None,
-            default_stub_owner: None,
             invoke: implementation,
             function_type: Ty::fun(Vec::new(), Ty::Unit),
             raw_supertype: false,
@@ -846,6 +996,7 @@ mod tests {
             lambda_origin: None,
             sam: None,
             sam_reference: false,
+            function_delegate: None,
         });
         ir.add_class(closure);
         implementation
@@ -857,7 +1008,11 @@ mod tests {
         realized_specialized_lambda(&mut ir, None);
 
         assert_eq!(
-            copied_inline_capture_holders(&ir, "sample/FacadeKt", LambdaModes::default(),),
+            copied_inline_capture_holders(
+                &ir,
+                "sample/FacadeKt",
+                crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
+            ),
             HashMap::from_iter([
                 (
                     "sample/FacadeKt".to_string(),
@@ -889,6 +1044,7 @@ mod tests {
                 label: None,
                 form: IrLambdaForm::Literal,
                 explicit_suspend: false,
+                restricted_receiver: false,
                 class_provenance: None,
             },
         );
@@ -905,10 +1061,10 @@ mod tests {
         });
         ir.functions[caller as usize].body = Some(own_holder);
         realized_specialized_lambda(&mut ir, Some(IrEnclosure::Lambda(caller)));
-        let modes = LambdaModes {
+        let modes = crate::ir_emit::LambdaClassLookup::Lowering(LambdaModes {
             lambdas: LambdaMode::Class,
             sam_conversions: LambdaMode::Indy,
-        };
+        });
         let copied = HashMap::from_iter([
             (
                 "sample/FacadeKt$box$1".to_string(),
@@ -954,7 +1110,7 @@ mod tests {
             &ir,
             &crate::override_results::OverrideResults::default(),
             "sample/ConsumerKt",
-            LambdaModes::default(),
+            crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
         )
         .is_empty());
     }
@@ -994,7 +1150,7 @@ mod tests {
             &ir,
             &crate::override_results::OverrideResults::default(),
             "sample/FacadeKt",
-            crate::ir_emit::LambdaModes::default(),
+            crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
         );
         assert_eq!(
             prepared.specs,
@@ -1047,7 +1203,7 @@ mod tests {
             &ir,
             &crate::override_results::OverrideResults::default(),
             "table/ownership/FacadeKt",
-            crate::ir_emit::LambdaModes::default(),
+            crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
         );
         assert_eq!(
             prepared.specs,
@@ -1098,7 +1254,7 @@ mod tests {
                 &ir,
                 &crate::override_results::OverrideResults::default(),
                 "sample/FacadeKt",
-                crate::ir_emit::LambdaModes::default(),
+                crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
             )
             .specs,
             [
@@ -1120,6 +1276,38 @@ mod tests {
     }
 
     #[test]
+    fn code_of_a_lambda_implementation_is_within_the_scope_its_literal_is_written_in() {
+        let mut ir = IrFile::default();
+        ir.functions = (0..8).map(|index| function(&format!("f{index}"))).collect();
+        // Function 6 implements a lambda written in function 4; function 7 implements one written
+        // in that lambda.
+        ir.facts_mut(6).written_in = Some(IrEnclosure::Function(4));
+        ir.facts_mut(7).written_in = Some(IrEnclosure::Function(6));
+        let declared_in_four = |function| function == 4;
+
+        assert!(scope_within(
+            &ir,
+            IrEnclosure::Function(6),
+            &declared_in_four
+        ));
+        assert!(scope_within(
+            &ir,
+            IrEnclosure::Function(7),
+            &declared_in_four
+        ));
+        assert!(!scope_within(
+            &ir,
+            IrEnclosure::Function(5),
+            &declared_in_four
+        ));
+        assert!(!scope_within(
+            &ir,
+            IrEnclosure::Function(6),
+            &|function| function == 5
+        ));
+    }
+
+    #[test]
     #[should_panic(expected = "a named local class must carry checked naming provenance")]
     fn named_local_without_provenance_is_rejected_instead_of_reparsed() {
         let mut ir = IrFile::default();
@@ -1132,7 +1320,172 @@ mod tests {
             &ir,
             &crate::override_results::OverrideResults::default(),
             "sample/FacadeKt",
-            crate::ir_emit::LambdaModes::default(),
+            crate::ir_emit::LambdaClassLookup::Lowering(crate::ir_emit::LambdaModes::default()),
         );
+    }
+
+    #[test]
+    fn continuation_of_foreign_anonymous_class_is_declared_by_another_file() {
+        let mut ir = IrFile::default();
+        let foreign_fn = ir.add_fun(function("withRunner"));
+        ir.foreign_inline_templates.insert(foreign_fn);
+
+        let anon_name = type_name("sample/ProviderKt$withRunner$r$1");
+        let anon_go = ir.add_fun(krusty::ir::IrFunction {
+            name: "go".to_string(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: false,
+            dispatch_receiver: Some(anon_name),
+            param_checks: Vec::new(),
+        });
+        let mut anon = IrClass::synthetic(anon_name);
+        anon.enclosure = Some(IrEnclosure::Function(foreign_fn));
+        anon.methods.push(anon_go);
+        let anon_id = ir.add_class(anon);
+        ir.note_class_method(anon_id, anon_go);
+
+        let foreign_cont_id = ir.add_class(IrClass::synthetic(type_name(
+            "sample/ProviderKt$withRunner$r$1$go$1",
+        )));
+        ir.jvm_continuation_functions
+            .insert(foreign_cont_id, anon_go);
+
+        let local_fn = ir.add_fun(function("callIt"));
+        let copy_name = type_name("sample/ConsumerKt$callIt$$inlined$withRunner$1");
+        let copy_go = ir.add_fun(krusty::ir::IrFunction {
+            name: "go".to_string(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: false,
+            dispatch_receiver: Some(copy_name),
+            param_checks: Vec::new(),
+        });
+        let mut copy = IrClass::synthetic(copy_name);
+        copy.enclosure = Some(IrEnclosure::Function(local_fn));
+        copy.methods.push(copy_go);
+        let copy_id = ir.add_class(copy);
+        ir.note_class_method(copy_id, copy_go);
+        ir.specialized_anonymous_classes.insert(
+            copy_id,
+            krusty::ir::IrSpecializedAnonymousClass {
+                source: anon_id,
+                order: 0,
+                caller_declaration: krusty::fir::DeclarationId::from_raw(1),
+                caller: Some(IrEnclosure::Function(local_fn)),
+                caller_is_default: false,
+                caller_source_name: "callIt".to_string(),
+                inline_callee: krusty::ir::IrInlineCallee::Module(
+                    krusty::fir::CallableId::from_raw(0),
+                ),
+                inline_callee_source_name: "withRunner".to_string(),
+                inline_callee_default_entry: false,
+                crossinline_operands: Vec::new(),
+                parent: None,
+                method_clones: Default::default(),
+                bindings: Default::default(),
+                reified_bindings: Default::default(),
+                field_count: 0,
+                property_count: 0,
+                omitted_capture_fields: 0,
+                constructor_parameters: Vec::new(),
+                caller_property_uses: Vec::new(),
+                pending_property_roots: Vec::new(),
+            },
+        );
+        let copy_cont_id = ir.add_class(IrClass::synthetic(type_name(
+            "sample/ConsumerKt$callIt$$inlined$withRunner$1$1",
+        )));
+        ir.jvm_continuation_functions.insert(copy_cont_id, copy_go);
+
+        assert!(declared_by_another_file(
+            &ir,
+            &ir.classes[foreign_cont_id as usize]
+        ));
+        assert!(!declared_by_another_file(
+            &ir,
+            &ir.classes[copy_id as usize]
+        ));
+        assert!(!declared_by_another_file(
+            &ir,
+            &ir.classes[copy_cont_id as usize]
+        ));
+
+        let foreign_copy_name = type_name("sample/ProviderKt$foreign$$inlined$withRunner$1");
+        let foreign_copy_go = ir.add_fun(krusty::ir::IrFunction {
+            name: "go".to_string(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: false,
+            dispatch_receiver: Some(foreign_copy_name),
+            param_checks: Vec::new(),
+        });
+        let mut foreign_copy = IrClass::synthetic(foreign_copy_name);
+        foreign_copy.enclosure = Some(IrEnclosure::Function(foreign_fn));
+        foreign_copy.methods.push(foreign_copy_go);
+        let foreign_copy_id = ir.add_class(foreign_copy);
+        ir.note_class_method(foreign_copy_id, foreign_copy_go);
+        ir.specialized_anonymous_classes.insert(
+            foreign_copy_id,
+            krusty::ir::IrSpecializedAnonymousClass {
+                source: anon_id,
+                order: 1,
+                caller_declaration: krusty::fir::DeclarationId::from_raw(2),
+                caller: Some(IrEnclosure::Function(foreign_fn)),
+                caller_is_default: false,
+                caller_source_name: "foreign".to_string(),
+                inline_callee: krusty::ir::IrInlineCallee::Module(
+                    krusty::fir::CallableId::from_raw(0),
+                ),
+                inline_callee_source_name: "withRunner".to_string(),
+                inline_callee_default_entry: false,
+                crossinline_operands: Vec::new(),
+                parent: None,
+                method_clones: Default::default(),
+                bindings: Default::default(),
+                reified_bindings: Default::default(),
+                field_count: 0,
+                property_count: 0,
+                omitted_capture_fields: 0,
+                constructor_parameters: Vec::new(),
+                caller_property_uses: Vec::new(),
+                pending_property_roots: Vec::new(),
+            },
+        );
+        let foreign_copy_cont_id = ir.add_class(IrClass::synthetic(type_name(
+            "sample/ProviderKt$foreign$$inlined$withRunner$1$1",
+        )));
+        ir.jvm_continuation_functions
+            .insert(foreign_copy_cont_id, foreign_copy_go);
+
+        assert!(!declared_by_another_file(
+            &ir,
+            &ir.classes[foreign_copy_id as usize]
+        ));
+        assert!(!declared_by_another_file(
+            &ir,
+            &ir.classes[foreign_copy_cont_id as usize]
+        ));
+
+        // Shared-method ownership: when two classes both from the same foreign template own the
+        // method, the continuation belongs to that foreign template; when one owner is local (or
+        // templates disagree), it must be emitted in this file.
+        let mut second_foreign = IrClass::synthetic(type_name("sample/ProviderKt$withRunner$r$2"));
+        second_foreign.enclosure = Some(IrEnclosure::Function(foreign_fn));
+        second_foreign.methods.push(anon_go);
+        let second_foreign_id = ir.add_class(second_foreign);
+        ir.note_class_method(second_foreign_id, anon_go);
+        assert!(declared_by_another_file(
+            &ir,
+            &ir.classes[foreign_cont_id as usize]
+        ));
+        ir.note_class_method(copy_id, anon_go);
+        assert!(!declared_by_another_file(
+            &ir,
+            &ir.classes[foreign_cont_id as usize]
+        ));
     }
 }

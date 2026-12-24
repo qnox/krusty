@@ -45,6 +45,7 @@ fn capture(field: u32, identity: ClassCaptureIdentity) -> IrCtorArg {
             }),
             crossinline_parameter: None,
             inlined: false,
+            shared_cell: false,
         }),
         Some(identity),
     )
@@ -137,6 +138,7 @@ fn explicit_projection() -> (IrFile, crate::ir::IrCheckedConstructorBody, u32, u
         class: child,
         ordinal: 0,
         annotations: Default::default(),
+        parameter_annotations: Vec::new(),
         parameters: Vec::new(),
         defaults: Vec::new(),
         delegation: None,

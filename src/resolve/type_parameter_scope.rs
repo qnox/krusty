@@ -73,6 +73,13 @@ impl TParams {
             .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
     }
 
+    pub(crate) fn declared_upper_bounds(&self, names: &[String]) -> Vec<Ty> {
+        names
+            .iter()
+            .map(|name| self.declared_upper_bound(name))
+            .collect()
+    }
+
     /// The semantic identity of the parameter written `name`: the identity its binding carries,
     /// or the spelling itself for a parameter bound to a substitution rather than to itself.
     pub(crate) fn identity(&self, name: &str) -> crate::types::TyParamName {
@@ -613,9 +620,11 @@ fn tparam_bound_semantic_with(
         .flatten();
     let base = parameter_reference
         .or_else(|| {
-            typeref_leaf(b, &mut |component| {
-                tparam_bound_semantic_with(component, resolve, parameter)
-            })
+            typeref_leaf(
+                b,
+                &mut |component| tparam_bound_semantic_with(component, resolve, parameter),
+                Vec::new(),
+            )
         })
         .or_else(|| {
             resolve(&b.name).map(|internal| {

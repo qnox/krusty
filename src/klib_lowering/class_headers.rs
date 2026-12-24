@@ -22,6 +22,8 @@ pub(super) struct ClassMemberHeader<'a, 'b> {
     pub(super) arena: &'b KlibIrArena,
     pub(super) function: &'b KlibIrFunction,
     pub(super) class: &'b KlibIrClass,
+    /// The bodies of the class's library, which name the file-private classes its members use.
+    pub(super) bodies: &'b KlibDeclarationBodies,
     pub(super) types: KlibTypeParameters,
     pub(super) formals: Vec<String>,
     /// The outer instance an inner class's instance holds.
@@ -38,6 +40,23 @@ pub(super) struct OuterClass<'b> {
 
 fn mismatch(detail: &str) -> KlibBodyDeclineReason {
     KlibBodyDeclineReason::SignatureMismatch(detail.to_owned())
+}
+
+/// A serialized classifier and its published metadata both declare it external.
+pub(super) fn authenticate_external_classifier(
+    contract: &KlibBodyClassContract,
+    class: &KlibIrClass,
+) -> Result<(), KlibBodyDeclineReason> {
+    if !contract.is_external
+        || !crate::metadata::semantic::class_is_external(class.base.flags)
+        || class.base.symbol.kind != KlibIrSymbolKind::Class
+        || class.base.symbol.signature != KlibIrSignature::Public(contract.signature.clone())
+    {
+        return Err(mismatch(
+            "the serialized JavaScript classifier disagrees with its external metadata",
+        ));
+    }
+    Ok(())
 }
 
 /// Semantic type conversion interns class paths, so prove the raw identity, including its mask,
@@ -120,9 +139,24 @@ pub(super) fn authenticate<'a, 'b>(
                 "the serialized class header has a non-class symbol",
             ));
         }
-        let (types, formals, outer) =
+        let (mut types, formals, outer) =
             bind_class_parameters(class, bodies, member.arena, member.class)?;
+        // A constructor or member may take a class private to its file as a parameter, which its
+        // provider names by that class's qualified name.
+        super::private_signature_classes::bind_with(
+            &mut types,
+            member.arena,
+            member.function,
+            &|signature| {
+                Ok(super::private_signature_classes::provider_name(
+                    bodies,
+                    &class.module,
+                    signature,
+                ))
+            },
+        )?;
         return Ok(ClassMemberHeader {
+            bodies,
             contract: class,
             arena: member.arena,
             function: member.function,
@@ -140,6 +174,7 @@ pub(super) fn authenticate<'a, 'b>(
     if let Some((arena, function)) = bare_function {
         authenticate_receiver(class, arena, function)?;
         return Ok(ClassMemberHeader {
+            bodies,
             contract: class,
             arena,
             function,
@@ -182,10 +217,30 @@ fn receiver_named_class() -> &'static KlibIrClass {
     })
 }
 
-/// The raw header of `identity`, a private member of `class` that no provider records. Only
-/// members of its class call a private member, so the calling member's authenticated class is
-/// the authority: the callee must be a direct member of that exact class header (an accessor in
-/// the slot of its own shape), its receiver must name that exact class, and it must be private.
+/// Whether a class member with these declaration flags, in a class with these, is one its
+/// library's metadata does not publish: a private member, an internal one, or one of an internal
+/// class. Only bodies of the library call it.
+pub(crate) fn is_unpublished_member(member_flags: u64, class_flags: u64) -> bool {
+    use crate::metadata::semantic::declaration_visibility;
+    is_unpublished(
+        declaration_visibility(member_flags),
+        declaration_visibility(class_flags),
+    )
+}
+
+/// [`is_unpublished_member`] over the two declared visibilities.
+pub(super) fn is_unpublished(
+    member: crate::types::Visibility,
+    class: crate::types::Visibility,
+) -> bool {
+    use crate::types::Visibility;
+    matches!(member, Visibility::Private | Visibility::Internal) || class == Visibility::Internal
+}
+
+/// The raw header of `identity`, a private or internal member of `class` that no provider
+/// records. The declaring class's authenticated contract is the authority: the callee must be a
+/// direct member of that exact class header (an accessor in the slot of its own shape), its
+/// receiver must name that exact class, and it must be one only its library's bodies call.
 pub(super) fn authenticate_private_member<'a, 'b>(
     class: &'a KlibBodyClassContract,
     identity: &crate::libraries::KlibDependencyCallable,
@@ -208,11 +263,9 @@ pub(super) fn authenticate_private_member<'a, 'b>(
             "the serialized class header has a non-class symbol",
         ));
     }
-    if crate::metadata::semantic::declaration_visibility(member.function.base.flags)
-        != crate::types::Visibility::Private
-    {
+    if !is_unpublished_member(member.function.base.flags, member.class.base.flags) {
         return Err(mismatch(
-            "a class member without a provider record is not private",
+            "a class member without a provider record is neither private nor internal",
         ));
     }
     authenticate_receiver(class, member.arena, member.function)?;
@@ -226,6 +279,7 @@ pub(super) fn authenticate_private_member<'a, 'b>(
         member.function,
     )?;
     Ok(ClassMemberHeader {
+        bodies,
         contract: class,
         arena: member.arena,
         function: member.function,
@@ -281,6 +335,7 @@ pub(super) fn authenticate_declared_instances_constructor<'a, 'b>(
     }
     let (types, formals, outer) = bind_class_parameters(class, bodies, member.arena, member.class)?;
     Ok(Some(ClassMemberHeader {
+        bodies,
         contract: class,
         arena: member.arena,
         function: member.function,
@@ -340,6 +395,9 @@ fn bind_class_parameters<'b>(
             return Err(mismatch(
                 "the serialized class upper bounds disagree with its provider",
             ));
+        }
+        for (&id, &bound) in parameter.supertypes.iter().zip(&bounds) {
+            types.record_bound_classifier(arena, id, bound);
         }
         if !types.record_bounds(parameters.formals[index], parameters.bounds[index].clone())
             || !types.record_variance(parameters.formals[index], parameters.variances[index])

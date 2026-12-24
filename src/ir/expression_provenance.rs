@@ -28,10 +28,14 @@ pub enum IrConcatStep {
     Plus {
         operator: bool,
         nullable_receiver: bool,
+        /// The exact dependency selected before the operands were flattened.
+        inline_dependency: Option<crate::fir::ExternalCallableId>,
     },
     /// The `Any?.toString()` extension call over the preceding value, whose receiver the parts
     /// append in its place.
-    NullableToString,
+    NullableToString {
+        inline_dependency: Option<crate::fir::ExternalCallableId>,
+    },
 }
 
 /// What a [`super::IrExpr::StringConcat`] records of the source form its parts came from.
@@ -53,6 +57,9 @@ pub enum IrWhenOrigin {
     If,
     /// A source `when`.
     When,
+    /// A null-guarded selector (`receiver?.selector`) that proves `guarded_local` non-null along
+    /// its selector branch.
+    SafeCallGuard { guarded_local: u32 },
     /// A branch the compiler builds for another construct, which names no source form.
     Synthesized,
 }

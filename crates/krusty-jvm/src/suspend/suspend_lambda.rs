@@ -19,18 +19,21 @@ use super::cps::{
     spliced_inline_suspensions, SuspendLambdaCapture, SuspendLambdaClass, SuspendLambdaMachine,
     SuspendLambdaParameters, TransformedMachine,
 };
-use super::{append_continuation, box_returns, continuation_ty, ensure_tail_return, int_ty};
-use crate::lambda_classes::{site, Site};
+use super::cps_returns::ensure_fallthrough_return;
+use super::lambda_placement::recorded_placement;
+use super::{append_continuation, box_returns, continuation_ty, int_ty};
+use crate::lambda_classes::{site, suspend_site_requires_reification, Site};
 use krusty::fx_hash::HashSet;
 use krusty::ir::{
     ClassId, ExprId, IrConst, IrCtorArg, IrExpr, IrField, IrFile, IrParameterRole, IrTypeOp,
 };
-use krusty::types::{Ty, TyKind, TypeName};
+use krusty::types::{type_name, Ty, TyKind, TypeName};
 
 #[cfg(test)]
 mod constructor_prefix_tests;
 
 const SUSPEND_LAMBDA: &str = "kotlin/coroutines/jvm/internal/SuspendLambda";
+const RESTRICTED_SUSPEND_LAMBDA: &str = "kotlin/coroutines/jvm/internal/RestrictedSuspendLambda";
 
 /// The value a captured field holds.
 struct Capture {
@@ -108,7 +111,22 @@ pub(super) fn route(
     if specialized {
         site.class = super::specialized_lambda_classes::placeholder(route.facade, fid);
     }
-    let class = declare_class(ir, &site, &captures, &parameters);
+    let requires_reification = !specialized && suspend_site_requires_reification(ir, fid, &site);
+    let Some(origin) = ir.lambda_origins.get(&fid) else {
+        krusty::trace_compiler!("suspend", "suspend lambda fid={fid}: no source form");
+        return Routed::Failed;
+    };
+    let (form, explicit_suspend) = (origin.form, origin.explicit_suspend);
+    let superclass = if origin.restricted_receiver {
+        type_name(RESTRICTED_SUSPEND_LAMBDA)
+    } else {
+        type_name(SUSPEND_LAMBDA)
+    };
+    let class = declare_class(ir, &site, &captures, &parameters, superclass);
+    if requires_reification {
+        // kotlinc constructs the declaration's class behind `needClassReification`.
+        ir.reified_anonymous_declarations.insert(class);
+    }
     let internal = site.class;
     if specialized {
         route.outputs.specialized_lambda_classes.record(fid, class);
@@ -147,7 +165,15 @@ pub(super) fn route(
             ir.add_expr(IrExpr::CurrentContinuation)
         } else {
             let this = ir.add_expr(IrExpr::GetValue(0));
-            ir.add_expr(IrExpr::type_op(IrTypeOp::Cast, this, continuation_ty()))
+            // The lambda reaches a `Continuation` slot narrowed to it; a slot the declaration
+            // types otherwise takes the lambda as it is.
+            let slot =
+                super::call_operand_realization::continuation_parameter_type(ir, suspension.call);
+            if slot == continuation_ty() {
+                ir.add_expr(IrExpr::type_op(IrTypeOp::Cast, this, slot))
+            } else {
+                this
+            }
         };
         if !append_continuation(
             ir,
@@ -162,20 +188,7 @@ pub(super) fn route(
         return Routed::Failed;
     }
     // kotlinc maps a `Unit` lambda's implicit return to the body's closing `}`.
-    let units = ensure_tail_return(ir, body, unit_return);
-    if let Some(close) = ir.function_position(fid).close_line {
-        for unit in units {
-            ir.set_source_line(unit, close);
-        }
-    }
-    let Some((form, explicit_suspend)) = ir
-        .lambda_origins
-        .get(&fid)
-        .map(|origin| (origin.form, origin.explicit_suspend))
-    else {
-        krusty::trace_compiler!("suspend", "suspend lambda fid={fid}: no source form");
-        return Routed::Failed;
-    };
+    ensure_fallthrough_return(ir, fid, body, unit_return);
     adopt_lifted_callables(ir, fid, class);
     become_invoke_suspend(ir, fid, internal);
     enclose_in_invoke_suspend(ir, fid);
@@ -258,6 +271,7 @@ pub(super) fn route(
             continuation_class: internal.render(),
             suspensions,
             fake_continuations,
+            block_continuations: Vec::new(),
             lambda: Some(SuspendLambdaMachine {
                 parameter_reads,
                 declared_spill_fields,
@@ -349,7 +363,7 @@ fn layout(
     site: &Site,
 ) -> Option<(Vec<Capture>, Vec<Parameter>, SuspendLambdaParameters)> {
     let function = &ir.functions[fid as usize];
-    let parameter_info = ir.fn_params.get(&fid)?;
+    let parameter_info = ir.facts(fid).params.as_ref()?;
     let identities = &parameter_info.identities;
     let own_from = site.captures.len();
     if ir.lambda_own_params_from.get(&fid).copied() != Some(own_from as u32)
@@ -505,14 +519,15 @@ fn declare_class(
     site: &Site,
     captures: &[Capture],
     parameters: &[Parameter],
+    superclass: TypeName,
 ) -> ClassId {
-    let mut class = krusty::ir::IrClass::synthetic(site.class);
-    class.superclass = krusty::types::type_name(SUSPEND_LAMBDA);
-    class.enclosure = ir.callable_reference_enclosures.get(&site.node).copied();
-    let arity = match site.function_type.non_null().kind() {
-        TyKind::Fun(signature) => signature.params.len() + 1,
-        _ => unreachable!("a suspend lambda has a function type"),
+    let TyKind::Fun(signature) = site.function_type.non_null().kind() else {
+        unreachable!("a suspend lambda has a function type");
     };
+    let mut class = krusty::ir::IrClass::synthetic(site.class);
+    class.superclass = superclass;
+    class.enclosure = ir.callable_reference_enclosures.get(&site.node).copied();
+    let arity = signature.params.len() + 1;
     class
         .interfaces
         .push(&krusty::jvm::names::function_interface_internal_name(arity));
@@ -628,7 +643,7 @@ fn enclose_in_invoke_suspend(ir: &mut IrFile, fid: u32) {
     for enclosure in enclosures.filter(|enclosure| **enclosure == lambda) {
         *enclosure = invoke_suspend;
     }
-    ir.lambda_enclosures.remove(&fid);
+    ir.facts_mut(fid).written_in = None;
 }
 
 /// Whether `body`, or a body an inline call splices into it, builds the value of a suspend lambda
@@ -649,7 +664,11 @@ fn builds_unrealized_suspend_lambda(ir: &IrFile, body: ExprId) -> bool {
                 ..
             } = &ir.exprs[expression as usize]
             {
-                if ir.suspend_funs.contains(impl_fn) {
+                // A lambda an inline call places in the object it constructs is realized in that
+                // object, as its member: no lifted function or continuation class stays here.
+                let retained = recorded_placement(ir, expression)
+                    .is_some_and(krusty::ir::InlineLambdaPlacement::runs_in_object);
+                if ir.suspend_funs.contains(impl_fn) && !retained {
                     return true;
                 }
                 pending.extend(inline_body.iter().copied());
@@ -701,17 +720,13 @@ fn adopt_lifted_callables(ir: &mut IrFile, fid: u32, class: ClassId) {
 
 fn become_invoke_suspend(ir: &mut IrFile, fid: u32, class: TypeName) {
     let object = Ty::nullable(Ty::obj("kotlin/Any"));
-    ir.fn_params.insert(
-        fid,
-        krusty::ir::FnParamInfo::identities(vec![krusty::ir::IrParameterIdentity::generated(
+    ir.facts_mut(fid).params = Some(krusty::ir::FnParamInfo::identities(vec![
+        krusty::ir::IrParameterIdentity::generated(
             krusty::ir::IrGeneratedParameterRole::Positional { ordinal: 0 },
             Some("$result".to_string()),
-        )]),
-    );
-    for owner in &mut ir.classes {
-        owner.methods.retain(|&method| method != fid);
-    }
-    ir.class_method_owners.remove(&fid);
+        ),
+    ]));
+    ir.detach_class_method(fid);
     let function = &mut ir.functions[fid as usize];
     function.name = "invokeSuspend".to_string();
     function.params = vec![object];
@@ -729,7 +744,7 @@ fn become_invoke_suspend(ir: &mut IrFile, fid: u32, class: TypeName) {
     ir.lifted_names.remove(&fid);
     ir.shared_capture_parameters
         .retain(|&(function, _), _| function != fid);
-    ir.fn_debug_locals.insert(fid);
+    ir.facts_mut(fid).debug_locals = true;
     // kotlinc writes no nullability annotations on a lambda class's members.
     ir.jvm_nullability_unannotated_methods.insert(fid);
 }

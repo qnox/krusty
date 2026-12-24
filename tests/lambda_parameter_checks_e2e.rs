@@ -2,8 +2,8 @@
 //! local function (`LOCAL_FUNCTION_FOR_LAMBDA`), which guards each non-null reference parameter of
 //! its own with `Intrinsics.checkNotNullParameter`: an extension receiver as `$this$<label>`, a
 //! bare `_` as `<unused var>`, an escaped `` `_` `` by its name. Captured values are not guarded,
-//! and an anonymous function (`fun(…) {}`) guards nothing. A bare `_` has no `LocalVariableTable`
-//! entry.
+//! and lifted anonymous functions (`fun(…) {}`) get those guards from Kotlin 2.5. A bare `_` has
+//! no `LocalVariableTable` entry.
 use super::common;
 
 const SOURCE: &str = "package store\n\

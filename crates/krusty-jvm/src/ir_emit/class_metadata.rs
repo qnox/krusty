@@ -45,6 +45,23 @@ pub(super) fn value_class_metadata_shape_admitted(ir: &IrFile, c: &krusty::ir::I
         && !ir.has_value_param_ctor(&c.fq_name())
 }
 
+/// `(name, descriptor)` of a property's synthetic `$annotations` marker, read from the emitted
+/// function so a value-class-mangled getter's marker is named as the class file spells it.
+pub(super) fn property_marker_signature(
+    ir: &IrFile,
+    c: &krusty::ir::IrClass,
+    source_order: u32,
+) -> Option<(String, String)> {
+    let marker = ir
+        .property_annotation_markers
+        .get(&(c.fq_name_id(), source_order))?;
+    let function = ir.functions.get(*marker as usize)?;
+    Some((
+        function.name.clone(),
+        ir_method_desc(&function.params, &function.ret),
+    ))
+}
+
 /// Compute a class's `@kotlin.Metadata` from its IR: the class's declaration record and its JVM
 /// signatures. Returns `None` for a shape the record cannot describe yet, so that class emits no
 /// `@Metadata`.
@@ -56,24 +73,41 @@ pub(super) fn build_class_metadata(
 ) -> Option<KotlinMetadata> {
     build_class_metadata_with_facts(
         ir,
-        env.override_results,
         c,
         opts,
-        env.local_delegated(),
-        env.signature_symbols,
-        env.run,
+        ClassMetadataFacts {
+            override_results: env.override_results,
+            locals: env.local_delegated(),
+            signature_symbols: env.signature_symbols,
+            run: env.run,
+            nested_classifiers: &env.nested_classifiers,
+        },
     )
+}
+
+pub(super) struct ClassMetadataFacts<'a> {
+    pub(super) override_results: &'a crate::override_results::OverrideResults,
+    pub(super) locals:
+        &'a crate::property_references::local_delegated_properties::LocalDelegatedProperties,
+    pub(super) signature_symbols: &'a dyn krusty::backend::BackendClassifierSource,
+    pub(super) run: &'a EmitRun,
+    pub(super) nested_classifiers:
+        &'a krusty::metadata::class_declarations::NestedClassifierInventory<'a>,
 }
 
 pub(super) fn build_class_metadata_with_facts(
     ir: &IrFile,
-    override_results: &crate::override_results::OverrideResults,
     c: &krusty::ir::IrClass,
     opts: &EmitOptions,
-    locals: &crate::property_references::local_delegated_properties::LocalDelegatedProperties,
-    signature_symbols: &dyn krusty::backend::BackendClassifierSource,
-    run: &EmitRun,
+    facts: ClassMetadataFacts<'_>,
 ) -> Option<KotlinMetadata> {
+    let ClassMetadataFacts {
+        override_results,
+        locals,
+        signature_symbols,
+        run,
+        nested_classifiers,
+    } = facts;
     use krusty::metadata::class_builder::build_class;
     if is_coroutine_state_machine(c) {
         return Some(KotlinMetadata {
@@ -141,6 +175,7 @@ pub(super) fn build_class_metadata_with_facts(
     let approximate_intersection = |ty| signature_formatter.declaration_approximation(ty);
     let classifier_application =
         |classifier| signature_formatter.classifier_application(classifier);
+    let declaration_names = |key| signature_symbols.classifier_declaration_name(key);
     // The JVM lists the primary constructor's annotations in its classfile order: the runtime-
     // visible ones first.
     let primary_ctor_annotations = krusty::metadata::MetadataAnnotations::with_records(
@@ -150,11 +185,11 @@ pub(super) fn build_class_metadata_with_facts(
     let secondary_ctors = record.secondary_constructors();
     // The JVM's local-class names decide which classes it lists as nested: an object in a
     // constructor's default argument is named, and listed, as a nested class of its owner.
-    let nested_names = krusty::metadata::class_declarations::nested_classifiers(ir, c);
-    let nested = nested_names.iter().map(String::as_str).collect::<Vec<_>>();
+    let nested = nested_classifiers.names(c);
     let enum_entries = record.enum_entries();
     let tail = record.tail(
         ClassTailOptions {
+            reference: ir.reference,
             param_assertions: opts.param_assertions,
             // kotlinc's `LanguageFeature.AnnotationsInMetadata` (since language level 2.4): an
             // older source-language level keeps the HAS_ANNOTATIONS flags but writes no records.
@@ -173,6 +208,7 @@ pub(super) fn build_class_metadata_with_facts(
             intersection: Some(&approximate_intersection),
             classifier_applications: &classifier_application,
             primary_ctor_annotations: Some(&primary_ctor_annotations),
+            declaration_names: Some(&declaration_names),
         },
         &secondary_ctors,
         &nested,
@@ -234,7 +270,14 @@ pub(super) fn regenerated_anonymous_metadata(
     env: &EmitEnv<'_>,
 ) -> Option<KotlinMetadata> {
     let specialization = ir.specialized_anonymous_classes.get(&class_id)?;
-    let source = ir.classes.get(specialization.source as usize)?;
+    // kotlinc copies the declared object's metadata verbatim, so a copy of a copy describes the
+    // root template, never the intermediate copy whose members already name the enclosing inline
+    // function's type parameters.
+    let mut root = specialization.source;
+    while let Some(outer) = ir.specialized_anonymous_classes.get(&root) {
+        root = outer.source;
+    }
+    let source = ir.classes.get(root as usize)?;
     let mut metadata = build_class_metadata(ir, source, opts, env)?;
     let origin = source.fq_name();
     let recorded = krusty::jvm::metadata::anonymous_origin::record_origin_name(
@@ -422,9 +465,12 @@ impl<'a> JvmClassRealization<'a> {
                 &krusty::jvm::names::type_descriptor(c.fields[0].ty),
                 member,
             ),
-            FunctionOrigin::Generated(fid) => {
-                super::super::generated_member_metadata::signature(ir, fid, record)
-            }
+            FunctionOrigin::Generated(fid) => super::super::generated_member_metadata::signature(
+                ir,
+                fid,
+                record,
+                &self.local_classifiers,
+            ),
         }
     }
 
@@ -466,7 +512,18 @@ impl<'a> JvmClassRealization<'a> {
             PropertyOrigin::Declared(index) => self.declared_property(index, record),
             // A class `const val` is its static field, read inline through its `ConstantValue`.
             PropertyOrigin::Constant(static_id) => JvmPropertySignature {
-                field: Some(JvmFieldSignature::default()),
+                // The field's descriptor is recorded when it is not the property type's own: an
+                // unsigned constant is stored as its underlying integer.
+                field: Some(JvmFieldSignature {
+                    name: None,
+                    desc: Some(krusty::jvm::names::type_descriptor(jvm_value_ty(
+                        &ir.statics[static_id as usize].ty,
+                    )))
+                    .filter(|physical| {
+                        record.spellings.ret.actualized_expect
+                            || self.requires_field_signature(record.ty, physical)
+                    }),
+                }),
                 synthetic_method: property_marker_signature(
                     ir,
                     c,
@@ -529,7 +586,7 @@ impl<'a> JvmClassRealization<'a> {
                         .override_results
                         .boxes_member_property(c.fq_name, property_index as u32);
                     let result = if boxed {
-                        Ty::nullable(property.ty)
+                        jvm_value_ty(&Ty::nullable(property.ty))
                     } else {
                         declared_property_accessor_jvm(ir, c, property_index as u32, field)
                     };
@@ -559,7 +616,12 @@ impl<'a> JvmClassRealization<'a> {
                         && property.is_var
                         && !property.has_private_default_setter()
                         && !is_jvm_field(c, &property.name))
-                    .then(|| (default_setter, format!("({})V", desc(field.ty))))
+                    .then(|| {
+                        (
+                            default_setter,
+                            format!("({})V", desc(jvm_value_ty(&field.ty))),
+                        )
+                    })
                 })
             });
         // An annotation class's and an interface's properties have no field; a companion property
@@ -661,7 +723,7 @@ impl<'a> JvmClassRealization<'a> {
     /// The primary constructor's realization of the declared `params`.
     fn primary_constructor(&self, params: &[(String, Ty)]) -> JvmConstructorSignature {
         let (ir, c) = (self.ir, self.c);
-        let desc = |t: Ty| krusty::jvm::names::type_descriptor(t);
+        let desc = |t: Ty| krusty::jvm::names::type_descriptor(jvm_value_ty(&t));
         // A local class takes its captures in their physical order.
         let arguments = super::capture_order::physical(ir, c, c.ctor_args.iter().collect());
         // A value class's primary constructor is realized as the static `constructor-impl` returning

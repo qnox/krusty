@@ -213,6 +213,99 @@ pub(in crate::resolve) fn declared_classifier_inventory(
     }
 }
 
+/// Supertype edges the declaration walk and nested-alias seeding share when they install
+/// inherited nested classifiers.
+pub(in crate::resolve) struct InheritedNestedClassifiers<'a> {
+    pub(in crate::resolve) direct_supertypes: &'a HashMap<TypeName, Vec<TypeName>>,
+    pub(in crate::resolve) interfaces: &'a crate::fx_hash::HashSet<TypeName>,
+    pub(in crate::resolve) visibility: &'a HashMap<TypeName, Visibility>,
+    pub(in crate::resolve) source: &'a dyn SymbolSource,
+}
+
+impl InheritedNestedClassifiers<'_> {
+    /// Install inherited nested classifiers for `referenced` names.
+    ///
+    /// `lexical_inheritors` is nearest first. The first inheritor that resolves a name wins.
+    /// `only_if_unbound` leaves a name that already has a binding, which is how a classifier
+    /// header keeps package and lexical bindings ahead of its own inherited fallback.
+    pub(in crate::resolve) fn extend(
+        &self,
+        class_names: &mut ClassNames,
+        referenced: &crate::fx_hash::HashSet<String>,
+        lexical_inheritors: &[TypeName],
+        only_if_unbound: bool,
+    ) {
+        for name in referenced {
+            if only_if_unbound && class_names.contains_binding(name) {
+                continue;
+            }
+            let mut inherited = crate::symbol_resolver::InheritedNestedClassifierPath::NotFound;
+            let mut first_missing_segment = None;
+            let inheriting_supertypes = |owner| {
+                source_nested_classifier_supertypes(
+                    self.direct_supertypes,
+                    self.interfaces,
+                    self.source,
+                    owner,
+                )
+            };
+            for &lexical_inheritor in lexical_inheritors {
+                match crate::symbol_resolver::inherited_nested_classifier_path(
+                    name,
+                    inheriting_supertypes(lexical_inheritor),
+                    inheriting_supertypes,
+                    |candidate| {
+                        self.visibility
+                            .get(&candidate)
+                            .copied()
+                            .is_some_and(|visibility| visibility != Visibility::Private)
+                            || crate::symbol_resolver::inherited_classifier_shape(
+                                self.source,
+                                candidate,
+                                lexical_inheritor,
+                            )
+                            .is_some()
+                    },
+                    self.source,
+                ) {
+                    crate::symbol_resolver::InheritedNestedClassifierPath::Found(resolved) => {
+                        inherited =
+                            crate::symbol_resolver::InheritedNestedClassifierPath::Found(resolved);
+                        break;
+                    }
+                    crate::symbol_resolver::InheritedNestedClassifierPath::Ambiguous => {
+                        inherited =
+                            crate::symbol_resolver::InheritedNestedClassifierPath::Ambiguous;
+                        break;
+                    }
+                    crate::symbol_resolver::InheritedNestedClassifierPath::MissingSegment(
+                        segment,
+                    ) => {
+                        first_missing_segment.get_or_insert(segment);
+                    }
+                    crate::symbol_resolver::InheritedNestedClassifierPath::NotFound => {}
+                }
+            }
+            match inherited {
+                crate::symbol_resolver::InheritedNestedClassifierPath::Found(inherited) => {
+                    class_names.insert_name(name.clone(), inherited);
+                }
+                crate::symbol_resolver::InheritedNestedClassifierPath::Ambiguous => {
+                    class_names.mark_ambiguous(name.clone());
+                }
+                crate::symbol_resolver::InheritedNestedClassifierPath::MissingSegment(_)
+                | crate::symbol_resolver::InheritedNestedClassifierPath::NotFound => {
+                    if let Some(segment) = first_missing_segment {
+                        if !class_names.contains_binding(name) {
+                            class_names.insert_unresolved_segment(name.clone(), segment);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The direct supertypes through which `owner` inherits nested classifiers during signature
 /// collection: its declared source supertypes, or its library supertypes, without interfaces.
 pub(in crate::resolve) fn source_nested_classifier_supertypes(
@@ -246,4 +339,60 @@ fn function_supertype_classifier(supertype: &crate::ast::TypeRef) -> Option<Type
             supertype.fun_suspend(),
         )
     })
+}
+
+/// Seed classifier identities from all sources before collecting any member signatures. The
+/// source provenance keeps forward references inside their declaration's fragment scope.
+pub(in crate::resolve) fn publish_source_classifier_headers(
+    table: &mut SymbolTable,
+    files: &[File],
+    compact_headers: Option<&crate::fir::StreamedHeaderModule>,
+    compact_local_contexts: Option<&[PassOneLocalClassContext]>,
+    source_direct_supertypes: &HashMap<TypeName, Vec<TypeName>>,
+) {
+    if let Some(headers) = compact_headers {
+        publish_compact_parser_classifier_identities(compact_local_contexts, files.len(), table);
+        for stub in headers
+            .stubs
+            .iter()
+            .filter(|stub| stub.kind == crate::fir::DeclarationKind::Classifier)
+        {
+            let (_, internal) = compact_classifier_identity(headers, stub)
+                .expect("a compact classifier must retain its stable identity");
+            table.source_class_headers.insert(
+                internal,
+                SourceClassHeader {
+                    source: stub.source.raw(),
+                    declaration: Some(stub.id),
+                    flags: streamed_source_class_flags(headers, stub),
+                    direct_supertypes: source_direct_supertypes
+                        .get(&internal)
+                        .cloned()
+                        .unwrap_or_default()
+                        .into(),
+                },
+            );
+        }
+    } else {
+        for (source, file) in files.iter().enumerate() {
+            for &declaration in &file.decls {
+                if let Decl::Class(class) = file.decl(declaration) {
+                    let internal = type_name(&class_internal(file, &class.name));
+                    table.source_class_headers.insert(
+                        internal,
+                        SourceClassHeader {
+                            source: source as u32,
+                            declaration: None,
+                            flags: source_class_flags(class),
+                            direct_supertypes: source_direct_supertypes
+                                .get(&internal)
+                                .cloned()
+                                .unwrap_or_default()
+                                .into(),
+                        },
+                    );
+                }
+            }
+        }
+    }
 }

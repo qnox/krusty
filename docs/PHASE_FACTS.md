@@ -95,7 +95,10 @@ Step 5 uses the same column shape, here parallel to `IrFile::functions`. `fn_dec
 whole value, so the copy sites (the implementation copy in `ir/clone.rs`, the specialized-copy
 pass in metadata handoff, the suspend-impl split) no longer list the tables. A column keyed by
 `FunId` rather than a field of `IrFunction` keeps each function's facts in one value without
-editing every site that builds an `IrFunction`. The later `fn_*` families join it the same way.
+editing every site that builds an `IrFunction`. The `fn_*` families join it the same way: `fn_params`, `fn_declared_spellings`, `fn_source_names`,
+`fn_return_value_statuses`, `fn_debug_locals`, `fn_source_order`, `fn_continuation_ordinal` and
+`fn_contracts` are one `FunctionFacts` per function (`src/ir/function_facts.rs`), and a function copy
+takes what its source states through `IrFile::inherit_function_facts`.
 The declared parameter facts (`fn_param_declared_nullable`, `fn_param_annotations`,
 `fn_param_no_infer`, `fn_varargs`, `fn_context_counts`) are one `IrDeclaredParameters` per function
 (`src/ir/declared_parameters.rs`). A pass that reshapes a function's parameters (the inline capture
@@ -159,9 +162,12 @@ bodies (accessors, bridges, default stubs, `$jvmStatic`/DefaultImpls forwarders,
 written directly as bytecode, each with its own marks from the `fn_*`, `ctor_*`, `prop_decl_lines`
 and `primary_ctor_lines` tables, where kotlinc builds IR with the declaration's offsets.
 
-The port is one module, `src/jvm/line_numbers.rs`, owning `lastLineNumber`, the no-line-number
-scope and the after-inline reset, with one entry point per kotlinc mark site above taking only the
-node's kind and its `source_line`/`end_line`. Emission calls it where kotlinc's visitor does. It
+The port is one module, `crates/krusty-jvm/src/line_numbers.rs`, over the mapper in
+`src/jvm/classfile/line_numbers/mapper.rs`, which already owns `lastLineNumber`, the no-line-number
+scope and the after-inline reset. The module gives each kotlinc mark site one entry point taking
+only the node's kind and its `source_line`/`end_line`: `line_numbers/sites.rs` has the sites that
+write an anchor (a Boolean `visitConst`, a source `visitWhen`, `visitBreakContinue`, `visitTry`),
+and the rest of the groups above follow. Emission calls it where kotlinc's visitor does. It
 replaces `mark_expression_start`, `mark_statement`, `mark_dispatch_line` and the compensations in
 `classfile/line_numbers.rs`, which keeps only the table and label normalization. It can land only
 once every node has its FIR expression's position: until then a receiver or operand without one

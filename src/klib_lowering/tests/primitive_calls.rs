@@ -591,6 +591,7 @@ fn klib_member_primitives_survive_both_frozen_views() {
         let mut ir = IrFile::default();
         ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target,
                 default_provider: None,
                 params: provider.callable.params.clone(),
@@ -598,7 +599,7 @@ fn klib_member_primitives_survive_both_frozen_views() {
                 substitutions: Vec::new(),
                 defaults: Vec::new(),
                 extension_receiver_parameter: None,
-                relational_operator: false,
+                operator: None,
             }),
             dispatch_receiver: None,
             args: Vec::new(),

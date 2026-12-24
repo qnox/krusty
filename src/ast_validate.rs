@@ -287,7 +287,7 @@ impl File {
                     self,
                     parts.iter().filter_map(|part| match part {
                         TemplatePart::Expr(id) => Some(*id),
-                        TemplatePart::Str(_) => None,
+                        TemplatePart::Str(..) => None,
                     }),
                     &label,
                 )?,
@@ -363,7 +363,7 @@ impl File {
                     }
                     exprs(self, trailing.iter().copied(), &label)?;
                 }
-                Expr::When { subject, arms } => {
+                Expr::When { subject, arms, .. } => {
                     exprs(self, subject.iter().copied(), &label)?;
                     for arm in arms {
                         exprs(
