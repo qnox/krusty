@@ -215,7 +215,7 @@ pub(crate) fn unlisted_constructor_type(
     }
 }
 
-fn open_constructor_result(
+pub(crate) fn open_constructor_result(
     selected: &SelectedConstructorDeclaration,
     owner: TypeName,
 ) -> Option<Ty> {
