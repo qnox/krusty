@@ -97,11 +97,14 @@ impl super::Emitter<'_> {
             }
             // `break`/`continue` are `Nothing`-typed: in value position (e.g. `x ?: break`) they diverge
             // — emit the jump and push nothing; the consuming branch is dead past this point.
-            IrExpr::Break { label } => {
-                self.emit_loop_transfer(e, label, true, code);
+            IrExpr::Break {
+                label,
+                inline_return,
+            } => {
+                self.emit_loop_transfer(e, label, true, *inline_return, code);
             }
             IrExpr::Continue { label } => {
-                self.emit_loop_transfer(e, label, false, code);
+                self.emit_loop_transfer(e, label, false, false, code);
             }
             IrExpr::Const(constant) => constant_emission::emit(constant, code, self.cw),
             IrExpr::ForwardedSuperArgument { .. } => {
@@ -156,6 +159,7 @@ impl super::Emitter<'_> {
                 ty,
                 interface,
                 operation,
+                declaration,
             } => {
                 let (receiver, name, ty, interface, operation) = (
                     *receiver,
@@ -172,6 +176,7 @@ impl super::Emitter<'_> {
                         name: &name,
                         ty: &ty,
                         interface,
+                        declaration: *declaration,
                     },
                     code,
                 );
@@ -201,6 +206,7 @@ impl super::Emitter<'_> {
                         name: &name,
                         ty: &ty,
                         interface,
+                        declaration: None,
                     },
                     value,
                     code,
@@ -537,6 +543,7 @@ impl super::Emitter<'_> {
                 index,
                 receiver,
                 args,
+                ..
             } => {
                 let c = &self.ir.classes[*class as usize];
                 let fid = c.methods[*index as usize];
@@ -815,7 +822,7 @@ impl super::Emitter<'_> {
                 Callee::ValueClassAdapter { .. } => {
                     unreachable!("a value-class adapter must be realized before JVM emission")
                 }
-                Callee::Local(fid) => {
+                Callee::Local { function: fid, .. } => {
                     self.emit_static_function_call(e, *fid, None, args, code);
                 }
                 Callee::ClassStatic { owner, function } => {
@@ -1800,18 +1807,18 @@ impl super::Emitter<'_> {
                         None
                     }
                 };
-                // Flow typing can prove a stable nullable scalar non-null before a later, redundant
-                // `!!`. Its checked FIR assertion remains visible, but the selected smart-cast
-                // conversion means the operand is already a physical JVM scalar by this point. A
-                // scalar cannot be null, and passing its stack word to Intrinsics.checkNotNull(Object)
-                // is invalid bytecode. The ordinary nullable-scalar shape is different: the assert
-                // sees the boxed wrapper and an enclosing coercion unboxes only after this check.
+                // An inherently primitive operand (`p: Int`, `(p as Int)!!`) is already a physical
+                // JVM scalar here and cannot be null; passing its stack word to
+                // `Intrinsics.checkNotNull(Object)` would be invalid bytecode. (Nullable operands
+                // narrowed by smart casts are asserted before their smart-cast conversion.)
                 if self.value_ty(*operand).is_jvm_scalar() {
                     return;
                 }
-                self.emit_null_assertion_check(e, check, code);
+                self.emit_null_assertion_check(e, *operand, check, code);
                 if let Some(elem) = shared_cell {
-                    self.narrow_shared_cell_element(elem, code);
+                    if !self.erased_results.contains(&e) {
+                        self.narrow_shared_cell_element(elem, code);
+                    }
                 }
                 if let Some(slot) = erased {
                     self.coerce_reference_on_stack(slot, self.value_ty(*operand), code);

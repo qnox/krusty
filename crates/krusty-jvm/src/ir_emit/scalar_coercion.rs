@@ -16,6 +16,11 @@ pub(super) fn box_prim_free(cw: &mut ClassWriter, code: &mut CodeBuilder, ty: Ty
     code.invokestatic(method, slot_words(ty) as i32, 1);
 }
 
+/// The class `box_scalar_operand` boxes a `ty` into, which its boxed values are instances of.
+pub(super) fn scalar_box_owner(ty: Ty) -> Option<&'static str> {
+    scalar_box_accessor(ty).map(|(owner, _, _)| owner)
+}
+
 fn scalar_box_accessor(ty: Ty) -> Option<(&'static str, &'static str, &'static str)> {
     Some(match ty {
         Ty::Int => ("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;"),

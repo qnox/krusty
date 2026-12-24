@@ -1308,6 +1308,7 @@ impl JvmBackend {
                 source_member_annotations,
                 dependency_callables: &dependency_callables,
                 property_realizations: &pass_facts.property_realizations,
+                super_accessors: &pass_facts.super_accessors,
                 property_reference_realizations: &pass_facts.property_reference_realizations,
                 default_call_operands: &pass_facts.default_call_operands,
                 sam_wrapper_realizations: &pass_facts.sam_wrapper_realizations,
@@ -2603,7 +2604,7 @@ mod tests {
 
         let add_suspend_call = |ir: &mut IrFile| {
             let call = ir.add_expr(krusty::ir::IrExpr::Call {
-                callee: Box::new(krusty::ir::Callee::Local(target)),
+                callee: Box::new(krusty::ir::Callee::local(target)),
                 dispatch_receiver: None,
                 args: Vec::new(),
             });

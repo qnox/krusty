@@ -10,6 +10,27 @@ mod numeric_class_tests;
 mod vararg_default_tests;
 use crate::resolve::ResolvedContextArgument;
 
+/// What a platform-value check names: the producer's description, and the Kotlin property whose
+/// read it is when the description depends on how the read is realized.
+struct PlatformValueName {
+    message: Box<str>,
+    kotlin_property: Option<Box<str>>,
+}
+
+impl PlatformValueName {
+    fn of_property(
+        property: &str,
+        message: String,
+        producer: crate::libraries::PropertyProducer,
+    ) -> Self {
+        Self {
+            message: message.into(),
+            kotlin_property: (producer == crate::libraries::PropertyProducer::KotlinAccessor)
+                .then(|| property.into()),
+        }
+    }
+}
+
 /// Name kotlinc puts in `checkNotNullExpressionValue` for one property read.
 fn property_platform_check_name(
     property: &str,
@@ -669,6 +690,18 @@ impl BodyFirChecker<'_> {
                 kind: checked_smart_cast(actual, target),
             }));
         }
+        Ok(self.selected_stored_type_conversion(value, actual, target, cause))
+    }
+
+    /// Publish the representation conversion from `actual` to `target` for a stored binding or
+    /// argument, inserting `CoerceToUnit` when an exact-`Unit` effect must materialize `Unit`.
+    pub(super) fn selected_stored_type_conversion(
+        &self,
+        value: FirExprId,
+        actual: ResolvedTy,
+        target: ResolvedTy,
+        cause: OriginId,
+    ) -> Option<FirConversion> {
         // An exact Unit-to-Unit boundary can still change representation: a Unit-returning
         // function is effect-only, while an argument, local, field, or other stored value requires
         // the language-level singleton. Record that semantic boundary in FIR instead of asking
@@ -677,12 +710,12 @@ impl BodyFirChecker<'_> {
             && target.get().canonical_semantic() == Ty::Unit
             && self.unit_effect_requires_value(value)
         {
-            return Ok(Some(FirConversion {
+            return Some(FirConversion {
                 origin: cause,
                 kind: FirConversionKind::CoerceToUnit,
-            }));
+            });
         }
-        Ok(self.selected_type_conversion(actual, target, cause))
+        self.selected_type_conversion(actual, target, cause)
     }
 
     /// Put one already-selected numeric conversion on every value edge of a conditional. Returns
@@ -1243,12 +1276,17 @@ impl BodyFirChecker<'_> {
 
     fn platform_narrowing_conversion(
         &mut self,
-        message: Option<Box<str>>,
+        name: Option<PlatformValueName>,
         cause: OriginId,
         target: ResolvedTy,
     ) -> FirConversion {
+        let (message, kotlin_property) = match name {
+            Some(name) => (Some(name.message), name.kotlin_property),
+            None => (None, None),
+        };
         let narrowing = self.body.add_platform_narrowing(FirPlatformNarrowing {
             message,
+            kotlin_property,
             site: crate::fir::FirPlatformNarrowingSite::Value,
         });
         FirConversion {
@@ -1263,21 +1301,27 @@ impl BodyFirChecker<'_> {
     /// kotlinc names the platform value by the callable that produced it. A call, including an
     /// index `get`, is `name(...)`. A Java bean property names its accessor method the same way.
     /// A declared Kotlin property is `<get-name>(...)`. A physical field is the bare field name.
-    fn platform_narrowing_message(&self, source: ExprId) -> Option<Box<str>> {
+    fn platform_narrowing_message(&self, source: ExprId) -> Option<PlatformValueName> {
+        let described = |message: Box<str>| PlatformValueName {
+            message,
+            kotlin_property: None,
+        };
         match self.file.expr(source) {
             Expr::Call { callee, .. } => match self.file.expr(*callee) {
-                Expr::Name(name) | Expr::Member { name, .. } => Some(format!("{name}(...)").into()),
+                Expr::Name(name) | Expr::Member { name, .. } => {
+                    Some(described(format!("{name}(...)").into()))
+                }
                 _ => None,
             },
-            Expr::Index { .. } => self.callable_assertion_name(source),
+            Expr::Index { .. } => self.callable_assertion_name(source).map(described),
             Expr::Member { name, .. } | Expr::Name(name) => self
                 .property_assertion_name(source)
-                .or(Some(name.clone().into_boxed_str())),
+                .or_else(|| Some(described(name.clone().into_boxed_str()))),
             _ => None,
         }
     }
 
-    fn property_assertion_name(&self, source: ExprId) -> Option<Box<str>> {
+    fn property_assertion_name(&self, source: ExprId) -> Option<PlatformValueName> {
         let spelled = match self.file.expr(source) {
             Expr::Member { name, .. } | Expr::Name(name) => Some(name.clone()),
             _ => None,
@@ -1285,33 +1329,47 @@ impl BodyFirChecker<'_> {
         if let Some(target) = self.info.resolved_super_call(source) {
             let producer = target.property_producer?;
             let property = spelled.as_deref()?;
-            return Some(
-                property_platform_check_name(property, Some(&target.name), producer).into(),
-            );
+            return Some(PlatformValueName::of_property(
+                property,
+                property_platform_check_name(property, Some(&target.name), producer),
+                producer,
+            ));
         }
-        let message = match self.info.expr_lowers.get(&source)? {
+        Some(match self.info.expr_lowers.get(&source)? {
             ExprLowering::MemberPropertyRead {
                 name,
                 accessor,
                 producer,
                 ..
-            } => property_platform_check_name(
+            } => PlatformValueName::of_property(
                 name,
-                accessor.as_ref().map(|getter| getter.name.as_str()),
+                property_platform_check_name(
+                    name,
+                    accessor.as_ref().map(|getter| getter.name.as_str()),
+                    *producer,
+                ),
                 *producer,
             ),
             ExprLowering::TopLevelPropertyGet(access)
-            | ExprLowering::ExtensionPropertyGet { access } => property_platform_check_name(
+            | ExprLowering::ExtensionPropertyGet { access } => PlatformValueName::of_property(
                 &access.property.name,
-                Some(access.property.getter.name.as_str()),
+                property_platform_check_name(
+                    &access.property.name,
+                    Some(access.property.getter.name.as_str()),
+                    access.property.producer,
+                ),
                 access.property.producer,
             ),
             ExprLowering::MemberExtensionPropertyRead { .. } => {
-                format!("<get-{}>(...)", spelled?)
+                let property = spelled?;
+                PlatformValueName::of_property(
+                    &property,
+                    format!("<get-{property}>(...)"),
+                    crate::libraries::PropertyProducer::KotlinAccessor,
+                )
             }
             _ => return None,
-        };
-        Some(message.into())
+        })
     }
 
     fn callable_assertion_name(&self, source: ExprId) -> Option<Box<str>> {

@@ -523,11 +523,13 @@ impl BodyLowering<'_> {
                 extension_receiver,
                 context_arguments,
                 adaptation,
+                type_arguments,
             } => self.checked_local_callable_reference(
                 target.clone(),
                 super::local_callables::LocalReferenceBindings {
                     extension_receiver: *extension_receiver,
                     context_arguments,
+                    type_arguments,
                 },
                 adaptation.as_deref(),
                 function_type.get(),
@@ -595,16 +597,23 @@ impl BodyLowering<'_> {
                 *reflective,
             )?,
             FirExprKind::TypeOperation {
+                operation: crate::fir::FirTypeOperation::NotNullAssertion,
+                operand,
+                target,
+            } => {
+                // A `!!` that is itself a bottom-typed expression adopts the non-null expected
+                // type its enclosing coercion carries.
+                let effective_target = bottom_assertion
+                    .map(BottomAssertionCoercion::target)
+                    .filter(|_| expression.ty.get() == Ty::Nothing)
+                    .unwrap_or(target.get());
+                self.not_null_assertion_expression(*operand, effective_target, origin)?
+            }
+            FirExprKind::TypeOperation {
                 operation,
                 operand,
                 target,
-            } => self.type_operation_expression(
-                expression,
-                *operation,
-                *operand,
-                target.get(),
-                bottom_assertion.map(BottomAssertionCoercion::target),
-            )?,
+            } => self.type_operation_expression(expression, *operation, *operand, target.get())?,
             FirExprKind::ImplicitConversion { value, conversion } => {
                 self.expression_with_conversion(*value, Some(*conversion))?
             }
@@ -1139,6 +1148,7 @@ impl BodyLowering<'_> {
                     }
                     FirJumpKind::Break { target_depth } => self.ir.add_expr(IrExpr::Break {
                         label: Some(self.control_label(*target_depth, *target)?),
+                        inline_return: false,
                     }),
                     FirJumpKind::Continue { target_depth } => self.ir.add_expr(IrExpr::Continue {
                         label: Some(self.control_label(*target_depth, *target)?),
@@ -1407,6 +1417,7 @@ impl BodyLowering<'_> {
                 extension_receiver,
                 arguments,
                 parameter_types,
+                type_arguments,
             } => {
                 let source_line = self.body.expression_debug_lines(expression_id).source;
                 let (call, declared) = self.checked_local_call(
@@ -1414,6 +1425,7 @@ impl BodyLowering<'_> {
                     *extension_receiver,
                     arguments,
                     parameter_types,
+                    type_arguments,
                 )?;
                 self.declaration_result(call, Some(declared), expression.ty.get(), source_line)
             }
@@ -2935,6 +2947,7 @@ pub(super) fn platform_null_check(
     match &narrowing.message {
         Some(message) => crate::ir::NullCheck::Named {
             message: message.to_string(),
+            kotlin_property: narrowing.kotlin_property.as_deref().map(str::to_owned),
             site,
         },
         None => crate::ir::NullCheck::Unnamed { site },
