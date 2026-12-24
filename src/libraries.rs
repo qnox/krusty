@@ -76,8 +76,8 @@ pub(crate) use call_realization::KlibBodyCallableShape;
 pub use call_realization::KlibBodyCompanionReceiver;
 pub use call_realization::{
     CFunctionAbi, CStructMember, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
-    ExternalCallableRealization, ExternalPropertyRealization, KlibBodyCallable,
-    KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
+    ExternalCallableRealization, ExternalDeclarationOrder, ExternalPropertyRealization,
+    KlibBodyCallable, KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
 };
 pub use call_sig::{map_call_sig_args, required_arity, COMPOSABLE_ANNOTATION};
