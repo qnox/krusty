@@ -74,6 +74,13 @@ when the test step fails. These are outputs of the original attempt, not diagnos
   more than it looks: kotlinc is the correctness oracle, so a change validated
   without it has been checked against an expectation rather than against the reference — which is
   exactly the mistake the differential harness exists to prevent.
+- **Test-input KLIBs are built from their sources, not committed.** `scripts/check-binary-files.sh`
+  fails on a tracked binary that `scripts/binary-files.allowlist` does not list. A fixture KLIB comes
+  from `krusty_test_support::fixture_klib`, which runs the kotlinc-js/kotlinc-wasm of the release that
+  originally wrote it. Two older releases are therefore downloaded besides the supported ones: 2.0.0
+  and 2.3.20, each with its Wasm JS standard library, only when a fixture is not already cached.
+  Integration tests record the archive under the shared reference archive; the library's unit tests
+  keep it in `fixture-klibs` under `KRUSTY_DEPS_CACHE` (default `target/cache`).
 - Use focused harness runs, not raw `cargo test`, while iterating. Standalone suites still use `./run-tests.sh --test <name> -- --nocapture`; grouped e2e tests use a test-name filter, e.g. `./run-tests.sh --test e2e lambda_e2e::lambdas_run -- --nocapture`.
 - Use `./run-tests.sh --survey --parse-only --report /tmp/krusty-parse.tsv` for the syntax-only
   conformance gate. It parses every Kotlin block independently, ignores Java fixture blocks, checks
