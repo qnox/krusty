@@ -458,6 +458,7 @@ impl<'a> BodyLowering<'a> {
 
 /// The parameters of the closure `function` that its function type states non-null although the
 /// closure declares them nullable: the function value is invoked only with the type's arguments.
+/// A type argument that admits `null` proves nothing.
 fn widened_parameters(
     function: &KlibIrFunction,
     declared: &[Ty],
@@ -470,7 +471,46 @@ fn widened_parameters(
         .regular_parameters
         .iter()
         .zip(declared.iter().zip(expected))
-        .filter(|(_, (&declared, &expected))| declared != expected && declared.is_nullable())
+        .filter(|(_, (&declared, &expected))| widens_to_non_null(declared, expected))
         .map(|(parameter, _)| parameter.base.symbol.clone())
         .collect()
+}
+
+/// Whether a closure parameter declared `declared` is invoked non-null: the function type states
+/// its argument `expected`, which must not admit `null` itself.
+fn widens_to_non_null(declared: crate::types::Ty, expected: crate::types::Ty) -> bool {
+    declared != expected && declared.is_nullable() && !expected.is_nullable()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::widens_to_non_null;
+    use crate::types::Ty;
+
+    #[test]
+    fn a_nullable_declaration_over_a_non_null_argument_is_proven() {
+        assert!(widens_to_non_null(Ty::nullable(Ty::String), Ty::String));
+        assert!(widens_to_non_null(Ty::nullable(Ty::Int), Ty::Int));
+    }
+
+    #[test]
+    fn an_argument_that_admits_null_proves_nothing() {
+        assert!(!widens_to_non_null(
+            Ty::nullable(Ty::Int),
+            Ty::nullable(Ty::Int)
+        ));
+        assert!(!widens_to_non_null(
+            Ty::nullable(Ty::String),
+            Ty::nullable(Ty::Int)
+        ));
+        assert!(!widens_to_non_null(
+            Ty::nullable(Ty::String),
+            Ty::nullable(Ty::String)
+        ));
+    }
+
+    #[test]
+    fn a_non_null_declaration_is_not_a_widening() {
+        assert!(!widens_to_non_null(Ty::String, Ty::String));
+    }
 }
