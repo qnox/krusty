@@ -509,10 +509,21 @@ impl<'t> BodyEncoder<'t> {
         }
     }
 
+    /// A call's type argument as kotlinc writes it: a projection a call binds (`k: KClass<*>`
+    /// captured as `T`) is approximated to the type it bounds, as in `TYPE_ARG T: kotlin.Any`.
+    fn approximated(ty: Ty) -> Ty {
+        match ty.kind() {
+            crate::types::TyKind::InProjection(inner)
+            | crate::types::TyKind::OutProjection(inner)
+            | crate::types::TyKind::StarProjection(inner) => inner,
+            _ => ty,
+        }
+    }
+
     fn type_arguments(&mut self, type_arguments: &[Ty], field: u32, into: &mut Pb) {
         let type_arguments = type_arguments
             .iter()
-            .map(|ty| u64::from(self.ty(*ty)))
+            .map(|ty| u64::from(self.ty(Self::approximated(*ty))))
             .collect::<Vec<_>>();
         into.field_packed_varints(field, &type_arguments);
     }
