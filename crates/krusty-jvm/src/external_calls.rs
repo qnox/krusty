@@ -661,6 +661,7 @@ fn realize_expressions(
                 ty: semantic_ret,
                 interface: false,
                 operation: Some(expression),
+                declaration: None,
             };
             continue;
         }
@@ -716,6 +717,7 @@ fn realize_expressions(
                         ty: semantic_ret,
                         interface: false,
                         operation,
+                        declaration: None,
                     };
                 }
                 ExternalCallableKind::InstanceFieldWrite if arguments.len() == 1 => {
@@ -2712,6 +2714,7 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,

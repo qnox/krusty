@@ -11,7 +11,7 @@ use crate::libraries::{
     KlibDeclarationSignature, KlibDependencyCallable, LibraryCallable, LibraryMember, PropertyInfo,
 };
 use crate::metadata::id_signature::KlibPublicIdSignature;
-use crate::types::{SemanticCallableOwner, TypeName};
+use crate::types::{SemanticCallableOwner, Ty, TypeName};
 use crate::worker_cells::SharedCell;
 
 #[derive(Default)]
@@ -32,6 +32,11 @@ struct PublishedDeclaration<'a> {
     module: Option<&'a str>,
     body: BodyContract,
     direct_c_function: Option<crate::libraries::DirectCFunction>,
+    /// The parameters the declaration's compiled entry takes after its source parameters.
+    synthetic_parameters: Box<[Ty]>,
+    /// The applier scheme the plugin recorded on the compiled declaration.
+    target_scheme: Option<Box<str>>,
+    /// Per logical parameter, whether its declared type is a `@Composable` function type.
     composable_parameters: crate::libraries::ParamFlags,
     struct_member: Option<crate::libraries::CStructMember>,
 }
@@ -107,6 +112,7 @@ impl ExternalIdentities {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
             target_scheme: None,
             companion_extension: false,
         });
@@ -156,6 +162,8 @@ impl ExternalIdentities {
                     ),
                 },
                 direct_c_function: loaded.direct_c_function.clone(),
+                synthetic_parameters: loaded.synthetic_parameters.clone(),
+                target_scheme: loaded.target_scheme.clone(),
                 composable_parameters: function.call_sig.composable_params,
                 struct_member: None,
             },
@@ -199,6 +207,8 @@ impl ExternalIdentities {
                     ),
                 },
                 direct_c_function: loaded.getter_dereference.clone(),
+                synthetic_parameters: Box::default(),
+                target_scheme: None,
                 composable_parameters: Default::default(),
                 struct_member: loaded.getter_member,
             },
@@ -236,6 +246,8 @@ impl ExternalIdentities {
                         ),
                     },
                     direct_c_function: None,
+                    synthetic_parameters: Box::default(),
+                    target_scheme: None,
                     composable_parameters: Default::default(),
                     struct_member: loaded.setter_member,
                 },
@@ -299,6 +311,8 @@ impl ExternalIdentities {
                     ..Default::default()
                 },
                 direct_c_function: None,
+                synthetic_parameters: Box::default(),
+                target_scheme: None,
                 composable_parameters: Default::default(),
                 struct_member: None,
             },
@@ -331,6 +345,8 @@ impl ExternalIdentities {
                 module,
                 body: BodyContract::default(),
                 direct_c_function: None,
+                synthetic_parameters: Box::default(),
+                target_scheme: None,
                 composable_parameters: Default::default(),
                 struct_member: None,
             },
@@ -386,6 +402,8 @@ impl ExternalIdentities {
             module,
             body,
             direct_c_function,
+            synthetic_parameters,
+            target_scheme,
             composable_parameters,
             struct_member,
         } = published;
@@ -434,7 +452,8 @@ impl ExternalIdentities {
                 .is_some_and(|defaults| defaults.as_slice().contains(&true)),
             default_parameters: body.parameter_defaults.unwrap_or_default(),
             composable_parameters,
-            target_scheme: None,
+            synthetic_parameters,
+            target_scheme,
             companion_extension: false,
         });
         self.by_signature.borrow_mut().insert(key, identity);
