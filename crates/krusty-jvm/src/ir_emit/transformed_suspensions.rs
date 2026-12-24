@@ -33,6 +33,9 @@ pub(super) struct TransformedSuspensions {
     /// The value class and carrier of each point whose resumption delivers the box.
     resumed_boxes: HashMap<ExprId, (TypeName, Ty)>,
     fake_continuations: HashSet<ExprId>,
+    /// The continuation reads that bind an inlined suspend function's `$completion`: kotlinc's
+    /// inliner stores the bare fake continuation, with no cast ahead of the store.
+    bound_continuations: HashSet<ExprId>,
     /// Points a body kept for inlining writes without markers: invokes of an inline lambda
     /// parameter, which the inlining caller replaces with the lambda's body.
     inlined: HashSet<ExprId>,
@@ -105,7 +108,12 @@ impl Emitter<'_> {
         if !self.is_fake_continuation(e) && !placed {
             return false;
         }
-        if placed {
+        if placed
+            || self
+                .transformed_suspensions
+                .bound_continuations
+                .contains(&e)
+        {
             // `addFakeContinuationMarker`: the call takes the `null` as its continuation.
             self.emit_suspend_marker(SuspendMarker::FakeContinuation, code);
             code.aconst_null();
@@ -664,6 +672,7 @@ impl Emitter<'_> {
                 .filter_map(|suspension| Some((suspension.call, suspension.resumed_box?)))
                 .collect(),
             fake_continuations: machine.fake_continuations.iter().copied().collect(),
+            bound_continuations: HashSet::default(),
             inlined: HashSet::default(),
             initializer: DeclaredInitializer::default(),
             placed_lambda: false,
@@ -750,6 +759,18 @@ impl Emitter<'_> {
         code.invokespecial(constructor, 2, 0);
         self.written_suspend_marker(SuspendMarker::AfterFakeContinuationConstructorCall, code);
         code.pop();
+    }
+
+    /// Note that `initializer` is read as an inlined suspend function's bound `$completion`.
+    pub(super) fn note_bound_continuation(&mut self, declaration: ExprId, initializer: ExprId) {
+        if matches!(
+            self.ir.debug_local_provenance(declaration),
+            Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaContinuation { depth: 1.. })
+        ) {
+            self.transformed_suspensions
+                .bound_continuations
+                .insert(initializer);
+        }
     }
 
     /// Whether `stmts` bind the continuation of a spliced suspend lambda, the lambda's own

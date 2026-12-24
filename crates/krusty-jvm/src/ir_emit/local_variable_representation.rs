@@ -646,6 +646,7 @@ impl Emitter<'_> {
         // A declaration without a source initializer holds the parser's zero placeholder. kotlinc's
         // `visitVariable` marks such a declaration before it pushes the default value.
         let default_value = is_deferred_zero(self.ir, declaration, initializer);
+        self.note_bound_continuation(declaration, initializer);
         if default_value {
             self.mark_declared_initializer_line(declaration, initializer, code);
         }
