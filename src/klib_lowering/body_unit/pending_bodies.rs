@@ -31,8 +31,9 @@ pub(super) struct PendingBody<'a> {
     /// The class's `this` symbol for an allocating constructor template, which builds and
     /// returns the instance.
     pub(super) constructor_instance: Option<&'a KlibIrSymbol>,
-    /// An abstract member: a dispatch slot without a body, of which only the parameter defaults
-    /// lower, for the default-argument entry that fills them and dispatches through the slot.
+    /// A member of which only the parameter defaults lower, for the default-argument entry that
+    /// fills them: an abstract member's dispatch slot, which has no body, or a value class's
+    /// primary entry, whose body is the box construction its allocating entry already carries.
     pub(super) abstract_slot: bool,
 }
 
@@ -157,26 +158,39 @@ pub(super) fn lower_pending_body<'a>(
                 .map(|()| lowered)
             })
     } else if let Some(local) = &body.local_body {
+        use super::super::same_library_class::LocalBody;
         match local {
-            super::super::same_library_class::LocalBody::Initialize(plan) => {
-                lowering.initialize_local(plan)
-            }
-            super::super::same_library_class::LocalBody::Member(member) => {
-                lowering.reading_local_fields(member).body(body.statements)
-            }
+            LocalBody::Initialize(plan) => lowering.initialize_local(plan).and_then(|lowered| {
+                // The constructor of a class private to its library file is lowered with the
+                // class, so its default-argument entry reads the defaults beside the class as a
+                // materialized class's does.
+                publish_constructor_defaults(
+                    body.arena,
+                    function,
+                    &body.header,
+                    builtins,
+                    ir,
+                    linker,
+                    (plan.class, None),
+                )
+                .map(|()| lowered)
+            }),
+            LocalBody::Member(member) => lowering
+                .reading_local_fields(member)
+                .body(body.statements)
+                .and_then(|lowered| {
+                    publish_parameter_defaults(
+                        body.arena,
+                        function,
+                        &body.header,
+                        builtins,
+                        ir,
+                        linker,
+                        local.member_fields().map(DefaultMemberFields::Local),
+                    )
+                    .map(|()| lowered)
+                }),
         }
-        .and_then(|lowered| {
-            publish_parameter_defaults(
-                body.arena,
-                function,
-                &body.header,
-                builtins,
-                ir,
-                linker,
-                local.member_fields().map(DefaultMemberFields::Local),
-            )
-            .map(|()| lowered)
-        })
     } else {
         match (&body.initialization, &body.value_member) {
             (Some((class, PendingInitialization::Class(plan))), _) => {

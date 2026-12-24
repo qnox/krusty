@@ -7,35 +7,8 @@ use super::common;
 const PROGRAM: &str =
     include_str!("box_regressions/crossinlineSuspendLambdaRetainedByPrivateInline.kt");
 
-/// A private suspend inline function that both invokes its suspend parameter and hands it to a
-/// suspend lambda. PLATFORM-SPECIFIC: the Wasm backend's IR expansion of such an inline function
-/// declines ("a call to an inline-only function that was not spliced"), so the program stays here
-/// rather than in the shared box regressions, which no lane may fail.
-const BOTH: &str = r#"import kotlin.coroutines.*
-
-private suspend fun <T> scoped(block: suspend () -> T): T = block()
-
-private suspend inline fun <T> twice(crossinline step: suspend () -> T): String {
-    val first = step()
-    val second = scoped { step() }
-    return "$first$second"
-}
-
-private fun <T> blocking(block: suspend () -> T): T {
-    var outcome: Result<T>? = null
-    block.startCoroutine(Continuation(EmptyCoroutineContext) { outcome = it })
-    return outcome!!.getOrThrow()
-}
-
-private class Counter(private var next: String) {
-    fun counted(): String = blocking { twice { next } }
-}
-
-fun box(): String {
-    val counted = Counter("K").counted()
-    return if (counted == "KK") "OK" else "Fail: $counted"
-}
-"#;
+const BOTH: &str =
+    include_str!("box_regressions/crossinlineSuspendLambdaInvokedAndRetainedByPrivateInline.kt");
 
 fn byte_identical(class: &str) {
     byte_identical_in("crossinline_suspend_regeneration", PROGRAM, class);
