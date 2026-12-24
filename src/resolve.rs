@@ -33309,12 +33309,6 @@ impl<'a> Checker<'a> {
             return actual;
         }
         let unbound_result = self.unbound_contextual_result_signature(argument);
-        // A conditional argument with call branches was probed without its parameter and its
-        // diagnostics captured; the selected parameter completes it as one call, so the probe's
-        // verdict is replaced by the recheck below.
-        if self.conditional_has_call_value(argument) {
-            self.postponed_diagnostics.discard(argument);
-        }
         self.commit_call_owned_conditional_branches(scope, argument, expected);
         // An argument whose recorded type already EQUALS the selected parameter has nothing left
         // for the expectation to bind: re-entering it recomputes the same type. Nested generic
