@@ -251,6 +251,28 @@ pub(super) fn declarations(
     }
     while let Some((identity, member_class)) = next_pending(&mut state, &mut visited) {
         if !visited.insert(identity.clone()) {
+            // A private member is emitted once, with the first class that reached it. Another
+            // class that calls it from outside its declaring class still needs that class
+            // declared for the call.
+            if let Some(caller) = member_class {
+                let unprovided = platform
+                    .external_callable_by_dependency(&identity)
+                    .is_none()
+                    && !externals.contains_key(&identity);
+                if let Some(declaring) = unprovided
+                    .then(|| private_member_class(platform, bodies, &identity, caller.clone()))
+                    .flatten()
+                    .filter(|declaring| declaring.classifier != caller.classifier)
+                {
+                    if !state
+                        .private_member_classes
+                        .iter()
+                        .any(|known| known.classifier == declaring.classifier)
+                    {
+                        state.private_member_classes.push(declaring);
+                    }
+                }
+            }
             continue;
         }
         // A constructor or member of an external class private to its file is the host's own: it
