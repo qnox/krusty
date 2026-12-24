@@ -162,9 +162,16 @@ pub(super) fn class_table(
         }
     }
 
+    let mut direct_methods = crate::fx_hash::HashSet::default();
     for &fid in &class.methods {
         let function = &ir.functions[fid as usize];
         if function.dispatch_receiver.is_none() || function.is_static {
+            continue;
+        }
+        // An earlier unit owns the class's table, which holds none of the members this unit adds
+        // to its final class: they are called directly.
+        if super::members::is_added_to_a_final_earlier_unit_class(class) {
+            direct_methods.insert(fid);
             continue;
         }
         let entry = if ir.has_implementation(fid) {
@@ -194,7 +201,7 @@ pub(super) fn class_table(
         });
         let override_any_replaces = override_edges
             .clone()
-            .find_map(|edge| any_slot(edge.overridden_semantic_role));
+            .find_map(|edge| any_slot(&edge.name, &edge.declared_parameters, edge.declared_result));
         if let (Some(generated), Some(overridden)) = (generated_any_replaces, override_any_replaces)
         {
             assert_eq!(
@@ -485,7 +492,7 @@ pub(super) fn class_table(
         vtable,
         slots,
         interface_bridges,
-        direct_methods: Default::default(),
+        direct_methods,
         function_invokes,
     })
 }

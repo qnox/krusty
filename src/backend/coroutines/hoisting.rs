@@ -557,15 +557,43 @@ fn hoist_stmt(
             // temporaries inside a value-bearing block on the condition itself so they run on EVERY
             // test (and, for a post-test loop, only after the first body iteration). The state flattener
             // turns that block into the header's state sequence below.
-            let cond = if expr_calls_suspend(ir, cond, suspend_set) {
+            let (cond, body) = if expr_calls_suspend(ir, cond, suspend_set) {
                 let mut prelude = Vec::new();
                 let value = hoist_expr(ir, cond, suspend_set, typing, value_types, &mut prelude);
-                ir.add_expr(IrExpr::Block {
-                    stmts: prelude,
-                    value: Some(value),
-                })
+                if post_test {
+                    let cond = ir.add_expr(IrExpr::Block {
+                        stmts: prelude,
+                        value: Some(value),
+                    });
+                    (cond, body)
+                } else {
+                    // A pre-test loop whose condition suspends tests at the top of its body, as
+                    // kotlinc's coroutine lowering does: `while (c()) body` is
+                    // `while (true) { val t = c(); if (!t) break; body }`. The suspension is then
+                    // a statement of the body, which a resumed activation can re-enter, and a
+                    // `continue` reaches the test again through the loop's top.
+                    let proceed = ir.add_expr(IrExpr::Block {
+                        stmts: Vec::new(),
+                        value: None,
+                    });
+                    let leave = ir.add_expr(IrExpr::Break {
+                        label: label.clone(),
+                    });
+                    let test = ir.add_expr(IrExpr::When {
+                        branches: vec![(Some(value), proceed), (None, leave)],
+                        origin: crate::ir::IrWhenOrigin::Synthesized,
+                    });
+                    ir.set_logical_type(test, Ty::Unit);
+                    prelude.extend([test, body]);
+                    let body = ir.add_expr(IrExpr::Block {
+                        stmts: prelude,
+                        value: None,
+                    });
+                    let always = ir.add_expr(IrExpr::Const(crate::ir::IrConst::Boolean(true)));
+                    (always, body)
+                }
             } else {
-                cond
+                (cond, body)
             };
             ir.exprs[stmt as usize] = IrExpr::While {
                 cond,
@@ -1886,7 +1914,10 @@ mod tests {
             let func_expr = ir.add_expr(IrExpr::Const(IrConst::Null));
             ir.set_logical_type(func_expr, Ty::nullable(Ty::obj_name(suspend_fn2)));
             let prior_effect = ir.add_expr(IrExpr::Call {
-                callee: Box::new(crate::ir::Callee::Local(effect_fn)),
+                callee: Box::new(crate::ir::Callee::Local {
+                    function: effect_fn,
+                    type_arguments: Box::default(),
+                }),
                 dispatch_receiver: None,
                 args: Vec::new(),
             });

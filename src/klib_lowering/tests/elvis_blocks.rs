@@ -28,6 +28,7 @@ enum Defect {
     OtherBuiltin,
     TypeArgument,
     FallbackType,
+    NullableBlock,
 }
 
 fn fixture(input: T, result: T, defect: Defect) -> Demo {
@@ -37,7 +38,12 @@ fn fixture(input: T, result: T, defect: Defect) -> Demo {
         (T::NullableAny, T::Any) => &[T::NullableAny, T::Any],
         _ => panic!("unsupported Elvis fixture types: {input:?}, {result:?}"),
     };
-    demo(&[("f", parameters, result)], move |_, body| {
+    let declared = if defect == Defect::NullableBlock {
+        input
+    } else {
+        result
+    };
+    demo(&[("f", parameters, declared)], move |_, body| {
         let value = body.param(0);
         let initializer = (defect != Defect::MissingInitializer).then_some(value);
         let flags = match defect {
@@ -139,7 +145,7 @@ fn fixture(input: T, result: T, defect: Defect) -> Demo {
             statements.insert(1, KlibIrStatement::Expression(value));
         }
         let block = body.expr(
-            result,
+            declared,
             KlibIrExprKind::Block {
                 statements,
                 origin: Some("ELVIS".to_owned()),
@@ -177,6 +183,16 @@ fn elvis_snapshots_and_branch_coercions_match_checked_fir() {
             vec![0]
         );
     }
+}
+
+#[test]
+fn an_elvis_block_typed_nullable_over_a_non_null_conditional_lowers() {
+    let fixture = fixture(T::NullableString, T::String, Defect::NullableBlock);
+    let mut unit = DependencyBodyUnit::default();
+    let function = fixture.lower(&mut unit, "f", &[]).unwrap();
+    validated(unit.ir());
+    let source = "fun f(a: String?, b: String): String? {\n return a ?: b\n}\n";
+    assert_eq!(lowered_body(&unit, function), source_body(source, "f", 2));
 }
 
 #[test]

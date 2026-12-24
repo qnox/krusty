@@ -240,7 +240,7 @@ impl IrFile {
 /// Omitted defaults are absent from the list and are not parameters the call forwards.
 fn capture_parameter_ordinals(callee: &Callee, supplied: usize) -> Option<Vec<u32>> {
     let defaults: &[u32] = match callee {
-        Callee::Local(_) | Callee::ClassStatic { .. } => &[],
+        Callee::Local { .. } | Callee::ClassStatic { .. } => &[],
         Callee::LocalWithDefaults { defaults, .. }
         | Callee::ClassStaticWithDefaults { defaults, .. } => defaults,
         _ => return None,

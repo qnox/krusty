@@ -1576,7 +1576,7 @@ mod tests {
         assert!(matches!(
             declaration.expr(*forward),
             IrExpr::Call { callee, dispatch_receiver: None, .. }
-                if **callee == Callee::Local(function)
+                if matches!(&**callee, Callee::Local { function: target, .. } if *target == function)
         ));
     }
 
