@@ -17,10 +17,31 @@ fun allowed(x: Int): Verdict? {
     return result
 }
 
+fun deniedByWhen(x: Int): Verdict? {
+    val v: Verdict? = verdict(x)
+    return when (v) {
+        is Deny -> v
+        else -> null
+    }
+}
+
+fun allowedByWhen(x: Int): Verdict? {
+    val v: Verdict? = verdict(x)
+    val result: Verdict? = when {
+        v is Allow -> v
+        else -> null
+    }
+    return result
+}
+
 fun box(): String {
     if ((denied(-1) as? Deny)?.reason != "no") return "denied"
     if (denied(1) != null) return "denied-null"
     if ((allowed(5) as? Allow)?.id != 5) return "allowed"
     if (allowed(-5) != null) return "allowed-null"
+    if ((deniedByWhen(-1) as? Deny)?.reason != "no") return "deniedByWhen"
+    if (deniedByWhen(1) != null) return "deniedByWhen-null"
+    if ((allowedByWhen(5) as? Allow)?.id != 5) return "allowedByWhen"
+    if (allowedByWhen(-5) != null) return "allowedByWhen-null"
     return "OK"
 }

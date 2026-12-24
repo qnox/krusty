@@ -220,7 +220,20 @@ impl Checker<'_> {
                             this_narrow = guarded.this_narrow.or(this_narrow);
                         }
                         let body = c.with_this_narrow(this_narrow, |c| {
-                            c.joined_branch_result(scope, arm.body, branch_wanted, has_else)
+                            let actual =
+                                c.joined_branch_result(scope, arm.body, branch_wanted, has_else);
+                            // As an `if` branch does: a smart-cast stable value is read at its
+                            // declared type under a declared expectation that accepts it.
+                            let declared = branch_wanted.expected.and_then(|expected| {
+                                c.declared_branch_read(scope, arm.body, actual, expected)
+                            });
+                            match declared {
+                                Some(declared) if declared != actual => {
+                                    c.set(arm.body, declared);
+                                    declared
+                                }
+                                _ => actual,
+                            }
                         });
                         (body, this_narrow)
                     })
