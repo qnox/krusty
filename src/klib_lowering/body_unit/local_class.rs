@@ -764,6 +764,49 @@ impl<'s> Linker<'_, 's> {
             == crate::libraries::TypeKind::Interface)
     }
 
+    /// A property of a class private to its file, read through its file-local getter: the class
+    /// the getter's receiver names owns it, and no top-level declaration does.
+    pub(super) fn link_file_local_member_property(
+        &mut self,
+        ir: &mut IrFile,
+        getter: &KlibIrSignature,
+        property: &KlibIrSymbol,
+    ) -> Result<EmittedProperty, KlibBodyDeclineReason> {
+        let Some(name) = self.sources.bodies.file_local_member_property_name(
+            &self.active_module,
+            property,
+            getter,
+        ) else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file whose getter no library declares",
+            ));
+        };
+        let name = Box::<str>::from(name);
+        let linked = self.link_local_function(ir, getter)?;
+        let (
+            Callee::Local {
+                function: getter, ..
+            },
+            Some(owner),
+        ) = (linked.callee, linked.receiver)
+        else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property of a class private to its file whose getter is not a member of this unit",
+            ));
+        };
+        if !linked.params.is_empty() || !linked.class_type_parameters.is_empty() {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property of a class private to its file whose getter takes parameters or type parameters",
+            ));
+        }
+        Ok(EmittedProperty {
+            name,
+            getter,
+            owner: Some(owner),
+            ret: linked.ret,
+        })
+    }
+
     pub(super) fn link_local_member(
         &mut self,
         ir: &mut IrFile,
