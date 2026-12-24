@@ -301,6 +301,12 @@ impl BodyLowering<'_> {
         constructor_type_arguments: u32,
         ty: Ty,
     ) -> Lowered<ExprId> {
+        if let Some(linked) = self
+            .linker
+            .link_js_external_constructor(self.ir, &access.symbol.signature)?
+        {
+            return self.js_external_construction(access, constructor_type_arguments, linked, ty);
+        }
         let operands = self.constructor_operands(
             access,
             constructor_type_arguments,
@@ -309,6 +315,46 @@ impl BodyLowering<'_> {
         )?;
         let construction = self.construct(operands, ty)?;
         Ok(self.typed(construction, ty))
+    }
+
+    /// A construction of an external class the host implements: a call of the operation that
+    /// constructs it, with every parameter supplied.
+    fn js_external_construction(
+        &mut self,
+        access: &KlibIrMemberAccess,
+        constructor_type_arguments: u32,
+        linked: super::LinkedCallee,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        if access.symbol.kind != KlibIrSymbolKind::Constructor
+            || constructor_type_arguments != 0
+            || !access.type_arguments.is_empty()
+            || linked.ret != ty
+        {
+            return Err(mismatch(
+                "a construction of an external class is typed apart from its constructor",
+            ));
+        }
+        let arguments = super::super::constructor_calls::constructor_arguments(access, false)?;
+        if arguments.len() != linked.params.len() {
+            return Err(mismatch(
+                "a constructor call passes another number of arguments than its constructor declares",
+            ));
+        }
+        let mut args = Vec::with_capacity(arguments.len());
+        for (argument, parameter) in arguments.into_iter().zip(&linked.params) {
+            let argument = argument.ok_or_else(|| {
+                mismatch("an external constructor omits a parameter without a declared default")
+            })?;
+            args.push(self.operand(argument, *parameter)?);
+        }
+        let call = self.ir.add_expr(IrExpr::Call {
+            callee: Box::new(linked.callee),
+            dispatch_receiver: None,
+            args,
+        });
+        self.ir.set_logical_type(call, ty);
+        Ok(call)
     }
 
     pub(super) fn constructor_reference_call(
