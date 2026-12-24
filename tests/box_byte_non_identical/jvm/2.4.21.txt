@@ -719,7 +719,6 @@ regressions/arrayListListIteratorInterfaces.kt
 regressions/arrayListRange.kt
 regressions/arrayListValueMembers.kt
 regressions/arrayLiteralSpread.kt
-regressions/atomicCompareExchange.kt
 regressions/collectionLiteralForTypeVariableBuiltFromOtherBound.kt
 regressions/commonSupertypeContravariant.kt
 regressions/companionBlockFunctionValueClassResult.kt
