@@ -172,8 +172,7 @@ pub(super) fn held_as_reference(source: &dyn crate::symbol_source::SymbolSource,
 }
 
 /// Whether `actual` and `expected` are the same type but for their type arguments, and so erase to
-/// one class: the same class, or function types of the same shape, a function class
-/// (`KFunction2<A, B, R>`) counting as the function type of its arity. A producer plugin that
+/// one class: the same class, or function types of the same shape. A producer plugin that
 /// rewrites a body types a value by its erased use (an atomicfu property reference is a
 /// `KMutableProperty0<Any?>` where a `KMutableProperty0<Segment<*>>` is expected), and
 /// kotlinc-native passes such a reference on unchanged.
@@ -192,12 +191,6 @@ fn erases_alike(actual: Ty, expected: Ty) -> bool {
                 && actual.context_count == expected.context_count
                 && actual.has_receiver == expected.has_receiver
                 && actual.suspend == expected.suspend
-        }
-        (TyKind::Obj(class, _), TyKind::Fun(function))
-        | (TyKind::Fun(function), TyKind::Obj(class, _)) => {
-            crate::libraries::function_classifiers::classifier(class).is_some_and(|class| {
-                class.arity() == function.params.len() && class.is_suspend() == function.suspend
-            })
         }
         _ => false,
     }
@@ -227,14 +220,6 @@ mod tests {
         assert!(differs_only_in_type_arguments(
             Ty::fun(vec![Ty::Int], property(any)),
             Ty::fun(vec![segment], segment)
-        ));
-        assert!(differs_only_in_type_arguments(
-            Ty::obj_args("kotlin/reflect/KFunction1", &[Ty::Int, segment]),
-            Ty::fun(vec![segment], any)
-        ));
-        assert!(!differs_only_in_type_arguments(
-            Ty::obj_args("kotlin/reflect/KFunction2", &[Ty::Int, segment, segment]),
-            Ty::fun(vec![segment], any)
         ));
         assert!(!differs_only_in_type_arguments(
             Ty::fun(vec![], property(any)),

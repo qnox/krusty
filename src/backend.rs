@@ -208,7 +208,7 @@ pub struct CommonIrPreparation {
     /// above have bound each call's type arguments: Native reads `kotlinx.cinterop.typeOf<T>()`
     /// as the companion of `T`. It runs ahead of the emission closure because the dependency
     /// units are cut and lowered from the bodies it leaves behind.
-    pub target_calls: Option<target_calls::TargetCallRealization>,
+    pub target_calls: Option<target_calls::TargetCalls>,
 }
 
 /// An unsupported checked shape or a failed invariant during common-IR preparation.

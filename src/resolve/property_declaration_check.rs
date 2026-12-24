@@ -126,7 +126,7 @@ impl Checker<'_> {
                 self.check_callable_type_parameter_bound(scope, bound);
             }
         }
-        self.check_duplicate_param_names(&p.context_params, p.context_params.len(), p.span);
+        self.check_duplicate_param_names(scope, &p.context_params, p.context_params.len());
         let prev_extension_receiver = self.this_extension_receiver;
         let finalized_property_facts = finalized_local_header
             .then(|| {
@@ -898,11 +898,7 @@ impl Checker<'_> {
             } else if !deferred_property_header {
                 checker.check_callable_type_parameter_bounds(scope, &bp.type_param_bounds);
             }
-            checker.check_duplicate_param_names(
-                &bp.context_params,
-                bp.context_params.len(),
-                bp.span,
-            );
+            checker.check_duplicate_param_names(scope, &bp.context_params, bp.context_params.len());
             let initializer_scope = scope.child(ScopeKind::Block);
             if body_local_class {
                 checker.declare_property_initializer_class_storage_capture(
