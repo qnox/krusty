@@ -1922,16 +1922,14 @@ mod tests {
         ir: &IrFile,
         override_results: &crate::override_results::OverrideResults,
     ) -> Vec<(Span, String)> {
-        let mut diagnostics = DiagSink::new();
+        let mut log = Vec::new();
         assert!(report_platform_declaration_clashes(
             ir,
             override_results,
-            &mut diagnostics,
+            &mut log,
         ));
-        diagnostics
-            .diags
-            .into_iter()
-            .map(|diagnostic| (diagnostic.span, diagnostic.msg))
+        log.into_iter()
+            .map(|clash| (clash.span, clash.message))
             .collect()
     }
 
