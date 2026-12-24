@@ -27,7 +27,7 @@ pub(super) fn function(
     values: (&[Result<ParameterStability, &'static str>], &[Option<u32>]),
 ) -> RestartableFunction {
     let (stabilities, lambdas) = values;
-    let names = FunctionNames::of(ir, declaration, context.package, lambdas);
+    let names = FunctionNames::of(ir, declaration, context.package, lambdas, None);
     let key = KeyPath {
         signature: &names.signature,
         package: context.package,

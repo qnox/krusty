@@ -783,7 +783,7 @@ fn instantiate(ir: &mut IrFile, runtime: &ComposeRuntime, lambda: &ComposableLam
     pass_wrapped(ir, lambda, key, created);
 }
 
-/// Replace `lambda` in its call's arguments by `wrapper`, cast to the composable calling
+/// Replace `lambda` where it is used by `wrapper`, cast to the composable calling
 /// convention. `key` is the wrapper's first argument.
 fn pass_wrapped(ir: &mut IrFile, lambda: &ComposableLambda, key: ExprId, wrapper: ExprId) {
     let value = ir.add_expr(IrExpr::type_op(
@@ -797,14 +797,7 @@ fn pass_wrapped(ir: &mut IrFile, lambda: &ComposableLambda, key: ExprId, wrapper
             ir.set_source_line(expression, lambda.opening_line);
         }
     }
-    let IrExpr::Call { args, .. } = &mut ir.exprs[lambda.call as usize] else {
-        unreachable!("a composable lambda is a call's argument");
-    };
-    let argument = args
-        .iter_mut()
-        .find(|argument| **argument == lambda.lambda)
-        .expect("the call passes the lambda");
-    *argument = value;
+    lambda.replace_with(ir, value);
 }
 
 /// The statements a group runs when it executes: `executed`, then `statements` between the trace
