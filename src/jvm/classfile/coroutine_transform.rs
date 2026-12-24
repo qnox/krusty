@@ -213,8 +213,21 @@ impl ClassWriter {
             dispatch_receiver: request.dispatch_receiver.as_deref(),
             wraps_tail_call_continuations: request.policy.wraps_tail_call_continuations,
         };
-        let transformed =
+        let mut transformed =
             transform_named_function(node, &function).map_err(|error| describe(&error))?;
+        if matches!(transformed, Transformed::TailCalls(_)) {
+            // A body that needs no state machine has no resumption to re-enter the closing line at
+            // a join behind a branch that cannot fall through: it keeps the entries codegen wrote.
+            let rejoins = source.builder.closing_rejoin_pcs();
+            if bytes == source.builder.bytes && !rejoins.is_empty() {
+                let node = self
+                    .finished_node_without_lines(method, source, bytes, &pool, rejoins)
+                    .ok_or("the finished body cannot be read")?
+                    .node;
+                transformed =
+                    transform_named_function(node, &function).map_err(|error| describe(&error))?;
+            }
+        }
         let (node, outcome) = match transformed {
             Transformed::TailCalls(node) => (*node, CoroutineOutcome::TailCalls),
             Transformed::StateMachine(machine) => (

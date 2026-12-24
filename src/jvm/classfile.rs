@@ -1990,6 +1990,9 @@ pub struct CodeBuilder {
     /// class initializers curate their final table, so they retain this provenance separately from
     /// ordinary nested-expression marks.
     inlined_line_marks: Vec<(u16, u16)>,
+    /// Offsets where a join behind a branch that cannot fall through writes the closing line
+    /// again, as a state machine's resumption does; a body that needs no state machine drops them.
+    rejoin_line_pcs: Vec<u16>,
     /// Earlier starts of copied lines, indexed in physical visit order.
     copied_line_starts: Vec<(usize, u16)>,
     /// Inlined lines met in dead code, each with the count of `line_marks` before it.
@@ -2083,6 +2086,7 @@ impl CodeBuilder {
             exceptions: Vec::new(),
             line_marks: Vec::new(),
             inlined_line_marks: Vec::new(),
+            rejoin_line_pcs: Vec::new(),
             copied_line_starts: Vec::new(),
             dropped_inlined_lines: Vec::new(),
             local_entries: Vec::new(),

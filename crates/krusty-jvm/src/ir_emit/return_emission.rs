@@ -193,9 +193,12 @@ impl Emitter<'_> {
         if let Some(line) = fallthrough_line.filter(|_| !after_frame_nop) {
             if !line_removed {
                 // A join behind a branch that cannot fall through starts the line afresh, even
-                // when the branch's own resumed code was on it.
-                if code.just_joined_after_dead_code() {
+                // when the branch's own resumed code was on it: the state machine's resumption
+                // re-enters the line (a body that needs none drops the entry again).
+                if self.transformed_suspensions.takes_points() && code.just_joined_after_dead_code()
+                {
                     code.forget_line();
+                    code.note_closing_rejoin();
                 }
                 code.mark_line(line);
             }

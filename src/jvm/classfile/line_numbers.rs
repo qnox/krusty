@@ -299,6 +299,17 @@ impl CodeBuilder {
         self.dead_line.never_returning_run = true;
     }
 
+    /// The closing line is about to be written again at a join behind a branch that cannot fall
+    /// through: the entry a state machine keeps and a body without one does not.
+    pub fn note_closing_rejoin(&mut self) {
+        self.rejoin_line_pcs.push(self.bytes.len() as u16);
+    }
+
+    /// The offsets [`Self::note_closing_rejoin`] recorded.
+    pub(crate) fn closing_rejoin_pcs(&self) -> &[u16] {
+        &self.rejoin_line_pcs
+    }
+
     /// Whether reachable code resumes right here after dead code and nothing was emitted since:
     /// the join behind a branch that can no longer fall through.
     pub fn just_joined_after_dead_code(&self) -> bool {
