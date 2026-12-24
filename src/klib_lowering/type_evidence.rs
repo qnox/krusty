@@ -106,7 +106,8 @@ pub(super) fn same_type(classes: Option<&dyn TypeOracle>, left: Ty, right: Ty) -
 }
 
 /// Whether `left` and `right` have one runtime representation, being one type but for `out`
-/// projections of their type arguments (`Box<out Any>` and `Box<Any>`).
+/// projections of their type arguments (`Box<out Any>` and `Box<Any>`) and for star-projected
+/// arguments (`KClass<*>` and `KClass<out Any>`, the capture a producer leaves uncast).
 ///
 /// This is not `same_type`: dropping `out` from an invariant slot changes what the type admits, so
 /// the two are different types. What makes the dropped projection harmless to a value is that every
@@ -138,7 +139,9 @@ pub(super) fn same_representation(left: Ty, right: Ty) -> bool {
                     .iter()
                     .zip(right_args.iter())
                     .all(|(left, right)| {
-                        same_representation(without_out(*left), without_out(*right))
+                        matches!(left.kind(), TyKind::StarProjection(_))
+                            || matches!(right.kind(), TyKind::StarProjection(_))
+                            || same_representation(without_out(*left), without_out(*right))
                     })
         }
         _ => false,
@@ -246,6 +249,11 @@ mod tests {
             Ty::obj_args("fixture/Other", &[any])
         ));
         assert!(!same_representation(holder(any), Ty::nullable(holder(any))));
+        // A star-projected argument is one representation with any other argument.
+        assert!(same_representation(
+            holder(Ty::star_projection(Ty::nullable(any))),
+            holder(Ty::out_projection(any))
+        ));
     }
 
     #[test]
