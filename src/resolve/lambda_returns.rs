@@ -529,11 +529,26 @@ impl Checker<'_> {
         self.report_return_in_implicit_expression_body(lambda, body);
         let checked = self.check_lambda_body(scope, body, coerce_return_to_unit, result_constraint);
         let unit_from_exits = self.lambda_returns.take_unit_from_exits(lambda);
-        self.record_lambda_result_enhancement(
+        let enhanced_head = self.record_lambda_result_enhancement(
             lambda,
             body,
             coerce_return_to_unit || unit_from_exits,
         );
+        // An enhanced Java result is not-null where it is produced, but the lambda's result is a
+        // type for the enclosing call's variable to take, which carries no such attribute: it is
+        // the flexible type, as kotlinc infers it (`every { Optional.of("K") }` is a
+        // `Scope<Optional<String!>!>`).
+        let checked = if !coerce_return_to_unit
+            && !unit_from_exits
+            && !matches!(result_constraint, LambdaResultConstraint::Fixed(_))
+            && !checked.admits_null()
+            && !matches!(checked, Ty::Unit | Ty::Nothing | Ty::Error)
+            && enhanced_head
+        {
+            Ty::platform_nullable(checked)
+        } else {
+            checked
+        };
         (checked, unit_from_exits)
     }
 

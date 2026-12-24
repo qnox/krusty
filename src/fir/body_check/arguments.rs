@@ -1278,6 +1278,16 @@ impl BodyFirChecker<'_> {
     fn platform_narrowing_message(&self, source: ExprId) -> Option<Box<str>> {
         match self.file.expr(source) {
             Expr::Call { callee, .. } => match self.file.expr(*callee) {
+                // A function value invoked through its operator names `invoke`, not the
+                // property or local that holds it.
+                Expr::Name(_) | Expr::Member { .. }
+                    if matches!(
+                        self.info.expr_lowers.get(&source),
+                        Some(crate::resolve::ExprLowering::Invoke { .. })
+                    ) =>
+                {
+                    Some("invoke(...)".into())
+                }
                 Expr::Name(name) | Expr::Member { name, .. } => Some(format!("{name}(...)").into()),
                 _ => None,
             },
