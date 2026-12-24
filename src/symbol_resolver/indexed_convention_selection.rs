@@ -91,6 +91,29 @@ impl SymbolResolver<'_> {
         CandidateSelection::Selected((selected, params, ret, bindings))
     }
 
+    /// The result of a selected `get` once the type a subscript is expected to yield binds the type
+    /// parameters its receiver and indices left open (`val n: Int = row["n"]` for
+    /// `operator fun <T> Row.get(name: String): T`). An argument's binding is never replaced.
+    pub(crate) fn indexed_get_result_for_expected(
+        &self,
+        selected: &FunctionInfo,
+        ret: Ty,
+        mut bindings: GSigBinds,
+        expected: Ty,
+    ) -> (Ty, GSigBinds) {
+        let semantic = selected.semantic_signature();
+        if semantic
+            .formals
+            .iter()
+            .all(|formal| bindings.contains_key(formal))
+        {
+            return (ret, bindings);
+        }
+        unify_ty(semantic.ret, expected, &mut bindings);
+        let ret = specialize_final_signature_output_type(&self.src, semantic.ret, &bindings);
+        (ret, bindings)
+    }
+
     /// Select the `set` convention used by indexed assignment. The assignment RHS binds the final
     /// value parameter even when the preceding index parameter is a vararg; ordinary positional
     /// calls deliberately do not permit that mapping.

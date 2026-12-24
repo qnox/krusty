@@ -551,6 +551,12 @@ fn native_math_floor_and_ceil_round_toward_the_right_infinity() {
 }
 
 #[test]
+fn native_index_operator_type_argument_comes_from_the_expected_type() {
+    let source = include_str!("box_regressions/indexOperatorTypeArgumentFromExpectedType.kt");
+    expect_native_klib_box(source, "indexOperatorTypeArgumentFromExpectedType");
+}
+
+#[test]
 fn native_dependency_annotation_property_read_runs() {
     let source = include_str!("box_regressions/multimodule/dependencyAnnotationPropertyRead.kt");
     super::box_reference_classes::checked_box(source, "dependencyAnnotationPropertyRead")
