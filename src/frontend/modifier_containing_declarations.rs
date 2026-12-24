@@ -12,13 +12,15 @@
 //! the modifier, so each modifier is checked here only on declarations it applies to.
 
 use super::modifier_pairs;
-use crate::ast::{ClassDecl, Decl, DeclId, File, ModifierKeyword};
+use super::modifier_targets::{Storage, Target};
+use crate::ast::{ClassDecl, ClassKind, Decl, DeclId, File, ModifierKeyword, PropDecl};
 use crate::diag::names;
 use crate::diag::{DiagSink, DiagnosticName, Span};
+use crate::features::LangFeatures;
 
 /// A `KotlinTarget` a containing declaration presents to the rule.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Target {
+enum ParentTarget {
     ClassOnly,
     LocalClass,
     AnnotationClass,
@@ -35,58 +37,61 @@ enum Target {
 /// A containing declaration's target list (`KotlinTarget.*_LIST`): the first target names it in
 /// the diagnostic. Every classifier list also holds `CLASS`, and an enum entry's `PROPERTY` and
 /// `FIELD`; no modifier's set names those, so they are left out.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Container {
-    targets: &'static [Target],
+    targets: &'static [ParentTarget],
     description: &'static str,
 }
 
 const CLASS: Container = Container {
-    targets: &[Target::ClassOnly],
+    targets: &[ParentTarget::ClassOnly],
     description: "class",
 };
 const LOCAL_CLASS: Container = Container {
-    targets: &[Target::LocalClass],
+    targets: &[ParentTarget::LocalClass],
     description: "local class",
 };
 const ANNOTATION_CLASS: Container = Container {
-    targets: &[Target::AnnotationClass],
+    targets: &[ParentTarget::AnnotationClass],
     description: "annotation class",
 };
 const INTERFACE: Container = Container {
-    targets: &[Target::Interface],
+    targets: &[ParentTarget::Interface],
     description: "interface",
 };
 const INTERFACE_COMPANION_BLOCK: Container = Container {
-    targets: &[Target::Interface, Target::InterfaceCompanionBlock],
+    targets: &[
+        ParentTarget::Interface,
+        ParentTarget::InterfaceCompanionBlock,
+    ],
     description: "interface",
 };
 const ENUM_CLASS: Container = Container {
-    targets: &[Target::EnumClass],
+    targets: &[ParentTarget::EnumClass],
     description: "enum class",
 };
 const ENUM_ENTRY: Container = Container {
-    targets: &[Target::EnumEntry],
+    targets: &[ParentTarget::EnumEntry],
     description: "enum entry",
 };
 const STANDALONE_OBJECT: Container = Container {
-    targets: &[Target::StandaloneObject, Target::Object],
+    targets: &[ParentTarget::StandaloneObject, ParentTarget::Object],
     description: "standalone object",
 };
 const COMPANION_OBJECT: Container = Container {
-    targets: &[Target::CompanionObject, Target::Object],
+    targets: &[ParentTarget::CompanionObject, ParentTarget::Object],
     description: "companion object",
 };
 const FILE: Container = Container {
-    targets: &[Target::File],
+    targets: &[ParentTarget::File],
     description: "file",
 };
 
 /// The containing targets that admit `modifier`, or `None` when the rule does not constrain it.
 /// An object literal's members see the local-class list, so `OBJECT_LITERAL` never matches here.
 /// A top-level `companion` (`CompanionBlocksAndExtensions`) is the parser's to accept or reject.
-fn admitted(modifier: ModifierKeyword) -> Option<&'static [Target]> {
-    use Target::*;
+fn admitted(modifier: ModifierKeyword) -> Option<&'static [ParentTarget]> {
+    use ParentTarget::*;
     Some(match modifier {
         ModifierKeyword::Inner => &[ClassOnly, LocalClass, EnumClass, EnumEntry],
         ModifierKeyword::Override => &[
@@ -119,93 +124,34 @@ fn admitted(modifier: ModifierKeyword) -> Option<&'static [Target]> {
     })
 }
 
-/// What a declaration is, for the modifiers kotlinc's target rule lets it carry.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Declaration {
-    Callable,
-    /// A function or property declared in the file, which `description` names the way kotlinc's
-    /// target rule does. A modifier it cannot carry is `WRONG_MODIFIER_TARGET`, not a wrong
-    /// container.
-    TopLevelCallable {
-        description: &'static str,
-    },
-    Constructor,
-    Class,
-    OtherClassifier,
-    Singleton,
-}
-
-impl Declaration {
-    fn carries(self, modifier: ModifierKeyword) -> bool {
-        match modifier {
-            ModifierKeyword::Private | ModifierKeyword::Internal | ModifierKeyword::Protected => {
-                true
-            }
-            ModifierKeyword::Override => self.is_callable(),
-            ModifierKeyword::Final => self.is_callable() || self == Declaration::Class,
-            ModifierKeyword::Inner => self == Declaration::Class,
-            ModifierKeyword::Companion => self == Declaration::Singleton,
-            _ => false,
-        }
-    }
-
-    fn is_callable(self) -> bool {
-        matches!(
-            self,
-            Declaration::Callable | Declaration::TopLevelCallable { .. }
-        )
-    }
-
-    fn of_classifier(class: &ClassDecl) -> Declaration {
-        if class.is_singleton() {
-            Declaration::Singleton
-        } else if class.kind == crate::ast::ClassKind::Class {
-            Declaration::Class
-        } else {
-            Declaration::OtherClassifier
-        }
-    }
-}
-
 /// Report each modifier written inside a declaration kind that does not admit it, in source order.
-pub(super) fn check(file: &File, diagnostics: &mut DiagSink) {
+pub(super) fn check(file: &File, features: &LangFeatures, diagnostics: &mut DiagSink) {
     let mut findings = Findings {
         file,
+        full_value_classes: features.has("FullValueClasses"),
         reports: Vec::new(),
     };
     for &id in &file.decls {
         match file.decl(id) {
             Decl::Class(class) => {
                 if let Some(container) = classifier_container(file, id) {
-                    findings.declaration(
-                        class.name_span,
-                        Declaration::of_classifier(class),
-                        container,
-                    );
+                    let own = classifier_target(file, id, class, container);
+                    findings.declaration(class.name_span, container, |_| own);
                 }
                 findings.members(class, container_of(file, id, class));
             }
             Decl::Fun(function)
                 if !function.is_companion_block_member() && is_top_level(file, id) =>
             {
-                findings.declaration(
-                    function.span,
-                    Declaration::TopLevelCallable {
-                        description: "top level function",
-                    },
-                    FILE,
-                )
+                findings.declaration(function.span, FILE, |_| Target::TopLevelFunction)
             }
             Decl::Property(property)
                 if !property.is_companion_block_member && is_top_level(file, id) =>
             {
-                findings.declaration(
-                    property.span,
-                    Declaration::TopLevelCallable {
-                        description: top_level_property_description(property),
-                    },
-                    FILE,
-                )
+                findings.declaration(property.span, FILE, |written| Target::TopLevelProperty {
+                    storage: storage(property, written),
+                    mutable: property.is_var,
+                })
             }
             _ => {}
         }
@@ -271,88 +217,128 @@ fn container_of(file: &File, id: DeclId, class: &ClassDecl) -> Container {
     }
 }
 
-/// kotlinc's `KotlinTarget` description of a top-level property by its storage.
-fn top_level_property_description(property: &crate::ast::PropDecl) -> &'static str {
-    if crate::ast::has_backing_field(property) {
-        "top level property with backing field"
-    } else if property.delegate.is_some() {
-        "top level property with delegate"
+/// How `property` stores its value, as kotlinc's target description spells it. A delegate wins,
+/// and a property written `abstract` or `expect` has no backing field whatever its initializer says.
+fn storage(property: &PropDecl, written: &[(ModifierKeyword, Span)]) -> Storage {
+    if property.delegate.is_some() {
+        Storage::Delegate
+    } else if written.iter().any(|(modifier, _)| {
+        matches!(
+            modifier,
+            ModifierKeyword::Abstract | ModifierKeyword::Expect
+        )
+    }) || !crate::ast::has_backing_field(property)
+    {
+        Storage::Absent
     } else {
-        "top level property without backing field or delegate"
+        Storage::BackingField
+    }
+}
+
+/// The target classifier `id` presents to the own-target rule, inside `container`.
+fn classifier_target(file: &File, id: DeclId, class: &ClassDecl, container: Container) -> Target {
+    let nested = container != FILE;
+    match container_of(file, id, class) {
+        own if own == ANNOTATION_CLASS => Target::AnnotationClass { nested },
+        own if own == INTERFACE => Target::Interface { nested },
+        own if own == ENUM_CLASS => Target::EnumClass { nested },
+        own if own == COMPANION_OBJECT => Target::CompanionObject,
+        own if own == STANDALONE_OBJECT => Target::StandaloneObject { nested },
+        _ => {
+            debug_assert!(class.kind == ClassKind::Class || class.kind == ClassKind::Enum);
+            Target::Class { nested }
+        }
     }
 }
 
 struct Findings<'f> {
     file: &'f File,
+    /// `FullValueClasses` lets an object be a value object.
+    full_value_classes: bool,
     reports: Vec<(Span, DiagnosticName, String)>,
 }
 
 impl Findings<'_> {
-    /// Check the modifier list found at `anchor`, a token offset that keys it, for a declaration
-    /// of kind `declaration` inside `container`.
-    fn declaration(&mut self, anchor: Span, declaration: Declaration, container: Container) {
+    /// Check the modifier list found at `anchor`, a token offset that keys it, for the declaration
+    /// `target` builds from the written modifiers, inside `container`. A modifier the declaration
+    /// cannot carry is wrong for its target; one it carries is checked against the container.
+    fn declaration(
+        &mut self,
+        anchor: Span,
+        container: Container,
+        target: impl FnOnce(&[(ModifierKeyword, Span)]) -> Target,
+    ) {
         let prefixes = &self.file.declaration_prefixes;
         let Some(prefix) = prefixes.at(anchor.lo) else {
             return;
         };
         let first_report = self.reports.len();
         let written = prefixes.keywords(prefix);
+        let target = target(written);
         for &(modifier, span) in written {
-            let Some(admitted) = admitted(modifier) else {
-                continue;
-            };
-            if !declaration.carries(modifier)
-                || container
-                    .targets
-                    .iter()
-                    .any(|target| admitted.contains(target))
-            {
-                continue;
-            }
-            self.reports.push(match declaration {
-                Declaration::TopLevelCallable { description } => (
+            if let Some(description) = target.rejection(modifier, self.full_value_classes) {
+                self.reports.push((
                     span,
                     names::WRONG_MODIFIER_TARGET,
                     format!(
                         "Modifier '{}' is not applicable to '{description}'.",
                         modifier.keyword()
                     ),
+                ));
+                continue;
+            }
+            let Some(admitted) = admitted(modifier) else {
+                continue;
+            };
+            if container
+                .targets
+                .iter()
+                .any(|container_target| admitted.contains(container_target))
+            {
+                continue;
+            }
+            self.reports.push((
+                span,
+                names::WRONG_MODIFIER_CONTAINING_DECLARATION,
+                format!(
+                    "Modifier '{}' is not applicable inside '{}'.",
+                    modifier.keyword(),
+                    container.description
                 ),
-                _ => (
-                    span,
-                    names::WRONG_MODIFIER_CONTAINING_DECLARATION,
-                    format!(
-                        "Modifier '{}' is not applicable inside '{}'.",
-                        modifier.keyword(),
-                        container.description
-                    ),
-                ),
-            });
+            ));
         }
         let reported: Vec<Span> = self.reports[first_report..]
             .iter()
             .map(|(span, ..)| *span)
             .collect();
         let declared = modifier_pairs::Declared {
-            classifier: matches!(
-                declaration,
-                Declaration::Class | Declaration::OtherClassifier | Declaration::Singleton
-            ),
+            classifier: target.is_classifier(),
         };
         let pairs =
             modifier_pairs::reports(written, &reported, declared, self.file.language.reference);
         self.reports.extend(pairs);
     }
 
+    fn member_property(&mut self, property: &PropDecl, container: Container) {
+        self.declaration(property.span, container, |written| Target::MemberProperty {
+            storage: storage(property, written),
+            mutable: property.is_var,
+        });
+    }
+
     fn members(&mut self, class: &ClassDecl, container: Container) {
         for parameter in class.props.iter().filter(|parameter| parameter.is_property) {
-            self.declaration(parameter.declaration_span, Declaration::Callable, container);
+            self.declaration(parameter.declaration_span, container, |_| {
+                Target::ConstructorProperty {
+                    mutable: parameter.is_var,
+                }
+            });
         }
         for function in &class.methods {
-            self.declaration(function.span, Declaration::Callable, container);
+            self.declaration(function.span, container, |_| Target::MemberFunction);
         }
         for property in &class.body_props {
-            self.declaration(property.span, Declaration::Callable, container);
+            self.member_property(property, container);
         }
         // Hoisted companion block members retain their lexical classifier. Later releases also
         // admit internal members in an interface's block, while ordinary interface members still
@@ -368,22 +354,23 @@ impl Findings<'_> {
                 container
             };
         for member in &class.companion_block_members {
-            let anchor = match self.file.decl(member.declaration) {
-                Decl::Fun(function) => function.span,
-                Decl::Property(property) => property.span,
-                _ => continue,
-            };
-            self.declaration(anchor, Declaration::Callable, block_container);
+            match self.file.decl(member.declaration) {
+                Decl::Fun(function) => {
+                    self.declaration(function.span, block_container, |_| Target::MemberFunction)
+                }
+                Decl::Property(property) => self.member_property(property, block_container),
+                _ => {}
+            }
         }
         for constructor in &class.secondary_ctors {
-            self.declaration(constructor.span, Declaration::Constructor, container);
+            self.declaration(constructor.span, container, |_| Target::Constructor);
         }
         for entry in &class.enum_entries {
             for function in &entry.methods {
-                self.declaration(function.span, Declaration::Callable, ENUM_ENTRY);
+                self.declaration(function.span, ENUM_ENTRY, |_| Target::MemberFunction);
             }
             for property in &entry.props {
-                self.declaration(property.span, Declaration::Callable, ENUM_ENTRY);
+                self.member_property(property, ENUM_ENTRY);
             }
         }
     }
