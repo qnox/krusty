@@ -1,3 +1,5 @@
+import kotlin.jvm.JvmName
+
 @JvmName("pickAny") fun pick(x: List<Any>) = "any"
 @JvmName("pickString") fun pick(x: List<String>) = "string"
 
