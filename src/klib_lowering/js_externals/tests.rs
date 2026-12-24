@@ -900,3 +900,44 @@ fn a_constructor_initializer_reaches_the_file_private_external_class_it_construc
         "both property initializers of Holder construct the external class: {reached:?}"
     );
 }
+
+#[test]
+fn a_class_initialization_reaches_the_file_private_external_class_it_constructs() {
+    let libraries = external_class_fixture();
+    let bodies = libraries.declaration_bodies();
+    let members = class_member_identities(&libraries);
+    let constructor = members
+        .iter()
+        .find(|(name, _)| name == "<init>")
+        .map(|(_, identity)| identity.clone())
+        .expect("the external class's constructor");
+    let hold = fixture_body(&libraries, "hold");
+    let holder = hold
+        .callables
+        .iter()
+        .find(|callee| {
+            bodies
+                .constructor_initializer_callables(callee, crate::klib_lowering::EMITTED_CALL_FORMS)
+                .contains(&constructor)
+        })
+        .expect("the constructor of the class whose initializers construct the external class");
+    let KlibDeclarationSignature::Public(signature) = &holder.declaration else {
+        panic!("a public constructor");
+    };
+    let (arena, class) = bodies
+        .module_class_declaring(
+            &holder.module,
+            &crate::metadata::klib_ir::KlibIrSignature::Public(signature.clone()),
+        )
+        .expect("the class the constructor belongs to");
+    let reached = bodies.emitted_roots_callables(
+        &holder.module,
+        arena,
+        arena.class_initializer_roots(class),
+        crate::klib_lowering::EMITTED_CALL_FORMS,
+    );
+    assert!(
+        reached.contains(&constructor),
+        "the initialization of Holder constructs the external class: {reached:?}"
+    );
+}
