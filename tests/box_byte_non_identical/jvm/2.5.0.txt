@@ -329,7 +329,6 @@ coroutines/nestedTryCatch.kt
 coroutines/overrideDefaultArgument.kt
 coroutines/recursiveSuspend.kt
 coroutines/redundantLocalsElimination/ktor_receivedMessage.kt
-coroutines/returnsUnit1.kt
 coroutines/simpleSuspendCallableReference.kt
 coroutines/stackUnwinding/inlineSuspendFunction.kt
 coroutines/stackUnwinding/rethrowInFinallyWithSuspension.kt
