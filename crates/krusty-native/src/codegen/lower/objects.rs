@@ -625,6 +625,7 @@ impl<'a> FileLowering<'a> {
                 self.define_singleton_getter(class)?;
             }
         }
+        self.define_associated_object_rows()?;
         Ok(())
     }
 

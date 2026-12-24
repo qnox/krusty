@@ -38,6 +38,7 @@ mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
 pub use declared_capabilities::ProgramDeclarations;
+mod associated_objects;
 mod atomic_accesses;
 mod functions;
 mod implementor_dispatch;
