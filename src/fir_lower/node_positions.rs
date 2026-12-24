@@ -8,7 +8,7 @@
 //! line is a backend's decision; lowering only records them.
 
 use crate::fir::{FirExprId, FirExprKind, FirExpressionDebugLines, FirStatementId};
-use crate::ir::{ExprId, IrExpr, IrNodePosition};
+use crate::ir::{ExprId, IrNodePosition};
 
 use super::BodyLowering;
 
@@ -96,17 +96,7 @@ impl BodyLowering<'_> {
             return;
         }
         if debug.source != 0 {
-            // The object an unwritten receiver reads has the offsets of the call that contains it,
-            // and kotlinc marks it where that call starts.
-            let singleton = matches!(self.ir.expr(lowered), IrExpr::SingletonValue { .. });
-            self.ir.set_source_line(
-                lowered,
-                if singleton && debug.start != 0 {
-                    debug.start
-                } else {
-                    debug.source
-                },
-            );
+            self.ir.set_source_line(lowered, debug.source);
             // A call whose operands were stored first keeps the call's line on the call itself, which
             // kotlinc marks once those operands are evaluated.
             if let Some(&call) = self.operand_bound_calls.get(&lowered) {
