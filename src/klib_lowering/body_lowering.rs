@@ -1284,8 +1284,12 @@ impl<'a> BodyLowering<'a> {
                 catches,
                 finally,
             } => {
+                // A KLIB types a `try` by where it is used; checked FIR types one whose block and
+                // every `catch` leave the function as `Nothing`.
                 let ty = self.ty(expression, "`try`")?;
-                (self.try_expression(*result, catches, *finally, ty)?, ty)
+                let leaves = ty == Ty::Unit && self.terminates(id);
+                let lowered = self.try_expression(*result, catches, *finally, ty, leaves)?;
+                (lowered, if leaves { Ty::Nothing } else { ty })
             }
             KlibIrExprKind::Vararg {
                 element_type,
@@ -1894,7 +1898,8 @@ fn unsupported<T>(form: &'static str) -> Lowered<T> {
 
 /// Whether `expected` is `actual`'s function type with some parameter or result types erased to
 /// `Any?`: the same `FunctionN` (or `SuspendFunctionN`) class and nullability, each position the
-/// same type or the top type an erased type parameter reads as.
+/// same type, the top type an erased type parameter reads as, or the same class whose type
+/// arguments are erased the same way (`KMutableProperty0<Int>` as `KMutableProperty0<Any?>`).
 fn erases_function_positions(actual: Ty, expected: Ty) -> bool {
     let (
         crate::types::TyKind::Fun(actual_signature),
@@ -1904,7 +1909,7 @@ fn erases_function_positions(actual: Ty, expected: Ty) -> bool {
         return false;
     };
     let top = Ty::nullable(Ty::obj("kotlin/Any"));
-    let position = |actual: Ty, expected: Ty| actual == expected || expected == top;
+    let position = |actual: Ty, expected: Ty| erases_type_arguments(actual, expected, top);
     actual.is_nullable() == expected.is_nullable()
         && actual_signature.params.len() == expected_signature.params.len()
         && actual_signature.suspend == expected_signature.suspend
@@ -1916,6 +1921,27 @@ fn erases_function_positions(actual: Ty, expected: Ty) -> bool {
             .iter()
             .zip(&expected_signature.params)
             .all(|(actual, expected)| position(*actual, *expected))
+}
+
+/// Whether `expected` is `actual` with some type arguments, at any depth, erased to `top`.
+fn erases_type_arguments(actual: Ty, expected: Ty, top: Ty) -> bool {
+    if actual == expected || expected == top {
+        return true;
+    }
+    let (
+        crate::types::TyKind::Obj(actual_name, actual_arguments),
+        crate::types::TyKind::Obj(expected_name, expected_arguments),
+    ) = (actual.non_null().kind(), expected.non_null().kind())
+    else {
+        return false;
+    };
+    actual.is_nullable() == expected.is_nullable()
+        && actual_name == expected_name
+        && actual_arguments.len() == expected_arguments.len()
+        && actual_arguments
+            .iter()
+            .zip(expected_arguments.iter())
+            .all(|(actual, expected)| erases_type_arguments(*actual, *expected, top))
 }
 
 /// A value typed `actual` is one of `expected` without a conversion: the same type, or the null
@@ -2213,5 +2239,32 @@ mod function_class_tests {
             function(&[Ty::obj("demo/Other")], false)
         ));
         assert!(!erases_function_positions(node, any));
+    }
+
+    #[test]
+    fn a_function_result_with_erased_type_arguments_crosses_into_its_erasure() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let property = |argument: Ty| Ty::obj_args("kotlin/reflect/KMutableProperty0", &[argument]);
+        let getter = |result: Ty| Ty::fun_with_shape(Vec::new(), result, 0, false, false);
+        // A legacy atomicfu helper takes its property reference getter at
+        // `() -> KMutableProperty0<Any?>`; the caller's lambda reads an `Int` property.
+        assert!(erases_function_positions(
+            getter(property(Ty::Int)),
+            getter(property(any))
+        ));
+        // Another class, a type argument that is not erased to the top type, or another
+        // nullability is no erasure.
+        assert!(!erases_function_positions(
+            getter(property(Ty::Int)),
+            getter(Ty::obj_args("kotlin/reflect/KMutableProperty1", &[any]))
+        ));
+        assert!(!erases_function_positions(
+            getter(property(Ty::Int)),
+            getter(property(Ty::String))
+        ));
+        assert!(!erases_function_positions(
+            getter(property(Ty::Int)),
+            getter(Ty::nullable(property(any)))
+        ));
     }
 }

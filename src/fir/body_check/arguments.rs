@@ -669,6 +669,18 @@ impl BodyFirChecker<'_> {
                 kind: checked_smart_cast(actual, target),
             }));
         }
+        Ok(self.selected_stored_type_conversion(value, actual, target, cause))
+    }
+
+    /// Publish the representation conversion from `actual` to `target` for a stored binding or
+    /// argument, inserting `CoerceToUnit` when an exact-`Unit` effect must materialize `Unit`.
+    pub(super) fn selected_stored_type_conversion(
+        &self,
+        value: FirExprId,
+        actual: ResolvedTy,
+        target: ResolvedTy,
+        cause: OriginId,
+    ) -> Option<FirConversion> {
         // An exact Unit-to-Unit boundary can still change representation: a Unit-returning
         // function is effect-only, while an argument, local, field, or other stored value requires
         // the language-level singleton. Record that semantic boundary in FIR instead of asking
@@ -677,12 +689,12 @@ impl BodyFirChecker<'_> {
             && target.get().canonical_semantic() == Ty::Unit
             && self.unit_effect_requires_value(value)
         {
-            return Ok(Some(FirConversion {
+            return Some(FirConversion {
                 origin: cause,
                 kind: FirConversionKind::CoerceToUnit,
-            }));
+            });
         }
-        Ok(self.selected_type_conversion(actual, target, cause))
+        self.selected_type_conversion(actual, target, cause)
     }
 
     /// Put one already-selected numeric conversion on every value edge of a conditional. Returns

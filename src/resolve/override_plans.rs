@@ -1469,7 +1469,11 @@ fn function_override_plans(
             resolved_signature,
             signature.is_suspend(),
         );
-        if signature.is_override() {
+        let may_override = signature.is_override()
+            || index
+                .declaration_header(declaration)
+                .is_some_and(|header| header.flags.has(DeclarationFlags::COMPILER_GENERATED));
+        if may_override {
             append_function_override_edges(
                 index,
                 source,
@@ -1677,7 +1681,10 @@ pub(crate) fn publish_checked_local_override_plans(
                         let Some(member) = index.declaration_header(declaration) else {
                             continue;
                         };
-                        if !member.flags.has(DeclarationFlags::OVERRIDE) {
+                        let may_override = member.flags.has(DeclarationFlags::OVERRIDE)
+                            || (member.kind == crate::fir::DeclarationKind::Function
+                                && member.flags.has(DeclarationFlags::COMPILER_GENERATED));
+                        if !may_override {
                             continue;
                         }
                         let Some(name) = index.declaration_name(declaration) else {
