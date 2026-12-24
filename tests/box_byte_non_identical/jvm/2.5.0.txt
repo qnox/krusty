@@ -432,9 +432,6 @@ functions/localFunctions/callBetweenLocalFunctions.kt
 functions/localFunctions/localFunctionVsLocalVariable.kt
 ieee754/asComparableToDouble.kt
 ieee754/asComparableToDouble_properIeeeComparisons.kt
-increment/classNaryGetSet.kt
-increment/classVarargGetSet.kt
-increment/classVarargGetSetEvaluationOrder.kt
 increment/genericClassWithGetSet.kt
 increment/mutableListElement.kt
 inference/capturedSelfInsideIntersection.kt
@@ -650,7 +647,6 @@ operatorConventions/BoundedGenericValueInRangeCheck.kt
 operatorConventions/compareTo/customCompareTo.kt
 operatorConventions/incDecOnObject.kt
 operatorConventions/kt14201_2.kt
-operatorConventions/overloadedSet.kt
 platformTypes/primitives/dec.kt
 platformTypes/primitives/inc.kt
 primitiveTypes/equalityWithObject/intEqualsNullableIntWithSmartCasts.kt
