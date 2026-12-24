@@ -2,6 +2,7 @@
 
 use super::*;
 
+use super::candidate_mapping_failures::{MappingRecord, RecordedFamily};
 use super::intersection_receiver_selection::IntersectionMemberResult;
 
 impl Checker<'_> {
@@ -134,6 +135,7 @@ impl Checker<'_> {
         let rejected_candidates = overloads.clone();
         let extension_offset = inner_constructors.len() + member_overloads.len();
 
+        let mut mapping = MappingRecord::default();
         let selection = self.select_callable_candidate(
             scope,
             CallArgs {
@@ -144,7 +146,10 @@ impl Checker<'_> {
             &type_arguments,
             Some(rt),
             CallResultConstraint::direct(expected),
-            overloads,
+            RecordedFamily {
+                overloads,
+                mapping: Some(&mut mapping),
+            },
         );
         let selected = match selection {
             Some(CallableCandidateSelection::Selected(selected)) => {
@@ -245,17 +250,14 @@ impl Checker<'_> {
                 return MemberSlotCall::Ambiguous;
             }
             None => {
-                let mapping_failure = self
-                    .unanimous_callable_mapping_failure(
-                        scope,
-                        call,
-                        args,
-                        &type_arguments,
-                        &member_overloads,
-                    )
-                    .map(|(failure, candidate)| {
-                        Box::new(MemberMappingFailure { failure, candidate })
-                    });
+                let member_family =
+                    inner_constructors.len()..inner_constructors.len() + member_overloads.len();
+                let mapping_failure =
+                    mapping
+                        .unanimous_failure(member_family)
+                        .map(|(failure, candidate)| {
+                            Box::new(MemberMappingFailure { failure, candidate })
+                        });
                 return MemberSlotCall::ExtensionRung {
                     extension: ExtensionRungSelection {
                         selection: None,

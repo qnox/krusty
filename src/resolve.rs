@@ -166,6 +166,7 @@ mod callable_reference_publication;
 mod callable_reference_selection;
 mod candidate_applicability;
 mod candidate_display;
+mod candidate_mapping_failures;
 mod class_literal_array_of_nothing;
 mod class_literal_receiver;
 mod class_literal_type_arguments;
