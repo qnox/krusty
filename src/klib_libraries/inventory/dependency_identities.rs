@@ -26,6 +26,18 @@ pub(super) enum Store {
     Associated { classifier: TypeName, index: usize },
 }
 
+/// Where one published property is stored: a store properties share with functions, or the
+/// private properties of a class that keeps them for exact joins only.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum PropertyStore {
+    Shared(Store),
+    /// The `index`th property private to `classifier`.
+    Private {
+        classifier: TypeName,
+        index: usize,
+    },
+}
+
 /// Where one published function is stored: a store functions share with properties, or the
 /// private top-level externals, which only functions have.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -63,7 +75,7 @@ pub(super) struct DependencyIdentities {
     /// companion extension, then class member before companion-block member.
     functions: ByIdentity<KlibPublicIdSignature, FunctionStore>,
     /// Each property by either accessor, in the same store order without private externals.
-    properties: ByIdentity<KlibAccessorIdSignature, Store>,
+    properties: ByIdentity<KlibAccessorIdSignature, PropertyStore>,
     /// Each class constructor, with the index of the constructor in its class.
     constructors: ByIdentity<KlibPublicIdSignature, (TypeName, usize)>,
     /// The classes that declare a member function or constructor, by the class's module.
@@ -150,7 +162,7 @@ impl DependencyIdentities {
                 property(
                     &loaded.module,
                     [Some(&loaded.getter), loaded.setter.as_ref()],
-                    Store::Package { package, index },
+                    PropertyStore::Shared(Store::Package { package, index }),
                 );
             }
         }
@@ -160,7 +172,7 @@ impl DependencyIdentities {
                 property(
                     &loaded.module,
                     [Some(&loaded.getter), loaded.setter.as_ref()],
-                    Store::Companion { classifier, index },
+                    PropertyStore::Shared(Store::Companion { classifier, index }),
                 );
             }
         }
@@ -169,14 +181,21 @@ impl DependencyIdentities {
                 property(
                     &loaded.module,
                     [Some(&loaded.getter), loaded.setter.as_ref()],
-                    Store::Member { classifier, index },
+                    PropertyStore::Shared(Store::Member { classifier, index }),
                 );
             }
             for (index, loaded) in class.associated_properties.iter().enumerate() {
                 property(
                     &loaded.module,
                     [Some(&loaded.getter), loaded.setter.as_ref()],
-                    Store::Associated { classifier, index },
+                    PropertyStore::Shared(Store::Associated { classifier, index }),
+                );
+            }
+            for (index, loaded) in class.private_properties.iter().enumerate() {
+                property(
+                    &loaded.module,
+                    [Some(&loaded.getter), loaded.setter.as_ref()],
+                    PropertyStore::Private { classifier, index },
                 );
             }
         }
@@ -205,9 +224,13 @@ impl DependencyIdentities {
                     owners.push(classifier);
                 }
             }
-            let accessors = class.properties.iter().flat_map(|property| {
-                std::iter::once(&property.getter).chain(property.setter.as_ref())
-            });
+            let accessors = class
+                .properties
+                .iter()
+                .chain(&class.private_properties)
+                .flat_map(|property| {
+                    std::iter::once(&property.getter).chain(property.setter.as_ref())
+                });
             for accessor in accessors {
                 let owners = entries(&mut index.accessor_owners, module, accessor);
                 if owners.last() != Some(&classifier) {
@@ -245,7 +268,7 @@ impl DependencyIdentities {
         &self,
         module: &str,
         accessor: &KlibAccessorIdSignature,
-    ) -> Option<Store> {
+    ) -> Option<PropertyStore> {
         first(&self.properties, module, accessor)
     }
 
