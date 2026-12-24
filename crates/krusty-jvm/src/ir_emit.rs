@@ -4014,9 +4014,8 @@ fn emit_unbox_impl(ir: &IrFile, cw: &mut ClassWriter, vc: &Ty, code: &mut CodeBu
     code.invokevirtual(m, 0, slot_words(u) as i32);
 }
 
-/// The target-neutral identity and selected declaration shape shared by JVM property reads and writes.
-/// Keeping these fields together prevents the two realizers from accepting subtly different owner,
-/// interface, or physical-type inputs as the semantic operation grows more metadata.
+/// The target-neutral identity and declaration shape shared by JVM property reads and writes, kept
+/// together so the two realizers accept the same owner, interface and physical-type inputs.
 struct PropertyOperation<'a> {
     expression: krusty::ir::ExprId,
     receiver: Option<krusty::ir::ExprId>,
@@ -4024,6 +4023,7 @@ struct PropertyOperation<'a> {
     name: &'a str,
     ty: &'a Ty,
     interface: bool,
+    declaration: Option<u32>,
 }
 
 struct Emitter<'a> {
@@ -4719,8 +4719,11 @@ impl<'a> Emitter<'a> {
                 unreachable!("checked operation passed jvm_can_emit without a JVM realization")
             }
             IrExpr::While { .. } => self.emit_while(e, code),
-            IrExpr::Break { label } => self.emit_loop_transfer(e, &label, true, code),
-            IrExpr::Continue { label } => self.emit_loop_transfer(e, &label, false, code),
+            IrExpr::Break {
+                label,
+                inline_return,
+            } => self.emit_loop_transfer(e, &label, true, inline_return, code),
+            IrExpr::Continue { label } => self.emit_loop_transfer(e, &label, false, false, code),
             other => {
                 self.emit_discarding_node(e, &other, code);
             }
@@ -5466,11 +5469,8 @@ impl<'a> Emitter<'a> {
                 IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf => Ty::Boolean,
                 _ => Ty::obj_name(*erased),
             },
-            IrExpr::Block { value, .. } => {
-                let Some(value) = *value else {
-                    return Ty::Unit;
-                };
-                self.value_ty(value)
+            IrExpr::Block { stmts, value } => {
+                value.map_or(Ty::Unit, |value| self.block_value_ty(e, stmts, value))
             }
             IrExpr::TypeOp {
                 op, type_operand, ..

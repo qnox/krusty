@@ -695,6 +695,16 @@ fn native_library_object_literal_reads_a_lazy_delegated_property() {
 }
 
 #[test]
+fn native_official_dependency_interface_default_calls_a_private_member_in_a_lambda_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyInterfaceDefaultCallsAPrivateMemberInALambda.kt"
+        ),
+        "DependencyInterfaceDefaultCallsAPrivateMemberInALambda",
+    );
+}
+
+#[test]
 fn native_reified_suspend_inline_extension_from_a_library_runs() {
     let source = include_str!("box_regressions/multimodule/reifiedSuspendInlineExtension.kt");
     super::box_reference_classes::checked_box(source, "reifiedSuspendInlineExtension")
@@ -2237,7 +2247,7 @@ fn native_official_dependency_class_inherits_stdlib_interface_default_through_an
 
 /// Run the shared two-module program's consumer against the library the pinned kotlinc-native
 /// produces, after kotlinc has established the program's result.
-fn run_native_against_official_producer(source: &str, stem: &str) {
+pub(super) fn run_native_against_official_producer(source: &str, stem: &str) {
     super::box_reference_classes::checked_box(source, stem)
         .expect("pinned kotlinc must run the whole producer and consumer");
     compile_native_against_official_producer(source, stem);
@@ -3685,6 +3695,8 @@ fn native_official_dependency_calls_a_default_body_of_a_private_nested_interface
     );
 }
 
+#[path = "native_dependency_constructor_arguments.rs"]
+mod dependency_constructor_arguments;
 /// A library member references the constructor of a class private to its enclosing class.
 #[test]
 fn a_native_library_references_a_private_nested_class_constructor() {
@@ -3704,5 +3716,15 @@ fn native_a_class_literal_of_nothing_is_its_own_class() {
     expect_native_klib_box(
         include_str!("box_regressions/NothingClassLiteral.kt"),
         "nativeNothingClassLiteral",
+    );
+}
+
+/// A library constructor initializes a property with an object literal whose member reads a
+/// library object.
+#[test]
+fn native_official_dependency_constructor_literal_reads_a_library_object_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyConstructorLiteralReadsObject.kt"),
+        "DependencyConstructorLiteralReadsObject",
     );
 }

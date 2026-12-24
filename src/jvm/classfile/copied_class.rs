@@ -121,6 +121,16 @@ impl ClassWriter {
         self.add_copied_method_at(method, BodyStage::Transformed)
     }
 
+    /// Declare the last copied method after the one before it. kotlinc writes the body of a
+    /// `$$forInline` copy at once and the state machine built from it when its visitor ends, so
+    /// the copy's constants precede the machine's though the machine is declared first.
+    pub(crate) fn declare_last_method_after_previous(&mut self) {
+        let last = self.methods.len();
+        if last >= 2 {
+            self.methods.swap(last - 2, last - 1);
+        }
+    }
+
     fn add_copied_method_at(
         &mut self,
         method: &ClassMethod,

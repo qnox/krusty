@@ -220,6 +220,7 @@ pub(crate) fn frame_exit(
     // `istore`/`astore` rather than at the value that precedes it.
     let exit = ir.add_expr(IrExpr::Break {
         label: Some(label.to_string()),
+        inline_return: true,
     });
     let line = ir.statement_line(source).or_else(|| ir.source_line(source));
     if let Some(line) = line {

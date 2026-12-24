@@ -99,7 +99,17 @@ fn local_declarations(ir: &IrFile, function: FunId, index: u32) -> LocalDeclarat
             IrExpr::SetValue { var, .. } if var == index => declarations.reassigned = true,
             _ => {}
         }
-        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+        // A lambda's inlined copy is the lambda's own frame, whose locals number from its own
+        // parameters: a declaration there is not one of `function`'s.
+        let inlined = match &ir.exprs[expression as usize] {
+            IrExpr::Lambda { inline_body, .. } => *inline_body,
+            _ => None,
+        };
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+            if Some(child) != inlined {
+                pending.push(child);
+            }
+        });
     }
     declarations
 }

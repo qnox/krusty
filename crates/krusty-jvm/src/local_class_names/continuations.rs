@@ -40,7 +40,13 @@ fn same_name_ordinal(ir: &IrFile, fid: u32) -> usize {
 /// A lifted lambda or local function records its enclosing callable as its source name, which is
 /// not its own identity: its continuation keeps the implementation name it was lifted under, so it
 /// cannot take the `<owner>$<enclosing>$N` name of the enclosing function's own classes.
+///
+/// A lambda converted to a functional interface is that interface's method of its class, so its
+/// continuation is named for the method it re-enters (`Owner$lambda$1$emit$1`).
 pub(crate) fn continuation_source_name(ir: &IrFile, fid: u32) -> &str {
+    if let Some(method) = sam_method_implemented_by(ir, fid) {
+        return method;
+    }
     if ir.lambda_origins.contains_key(&fid) || ir.lifted_functions.contains_key(&fid) {
         return &ir.functions[fid as usize].name;
     }
@@ -54,6 +60,17 @@ pub(crate) fn continuation_source_name(ir: &IrFile, fid: u32) -> &str {
             &ir.functions[fid as usize].name
         }
     }
+}
+
+/// The name of the functional interface method that the realized lambda class `fid` implements.
+fn sam_method_implemented_by(ir: &IrFile, fid: u32) -> Option<&str> {
+    ir.classes.iter().find_map(|class| {
+        let lambda = class
+            .lambda
+            .as_ref()
+            .filter(|lambda| lambda.invoke == fid)?;
+        lambda.sam.as_ref().map(|target| target.method.as_str())
+    })
 }
 
 /// The 1-based `$N` the continuation class of `fid` takes in its `<owner>$<function>` sequence.
