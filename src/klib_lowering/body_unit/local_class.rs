@@ -20,7 +20,7 @@ impl<'s> Linker<'_, 's> {
     pub(super) fn install_class(
         &mut self,
         ir: &mut IrFile,
-        prepared: Box<super::super::same_library_class::PreparedLocalClass<'s>>,
+        mut prepared: Box<super::super::same_library_class::PreparedLocalClass<'s>>,
         constructor: Option<&KlibDependencyCallable>,
     ) -> Result<super::super::same_library_class::LocalConstructor, KlibBodyDeclineReason> {
         if ir.class_id_by_name(prepared.classifier).is_some() {
@@ -33,10 +33,15 @@ impl<'s> Linker<'_, 's> {
         let superclass = match &prepared.superclass {
             Some(superclass) => {
                 let (declaration, target) = match superclass.constructor {
-                    super::super::same_library_class::SuperclassConstructor::Local(signature) => (
-                        self.link_local_constructor(ir, signature)?.declaration,
-                        None,
-                    ),
+                    super::super::same_library_class::SuperclassConstructor::Local(signature) => {
+                        let linked = self.link_local_constructor(ir, signature)?;
+                        if linked.ordinal != 0 {
+                            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                                "a superclass delegation to a secondary constructor of a non-public class",
+                            ));
+                        }
+                        (linked.declaration, None)
+                    }
                     super::super::same_library_class::SuperclassConstructor::Library {
                         signature,
                         classifier,
@@ -175,6 +180,19 @@ impl<'s> Linker<'_, 's> {
         if let Some(constructor) = constructor {
             self.classes.insert(constructor.clone(), class_id);
         }
+        let secondaries = self.install_local_secondaries(
+            ir,
+            &super::local_secondaries::SecondaryOwner {
+                class: class_id,
+                arena: prepared.arena,
+                declaring: prepared.declaring,
+                self_type: prepared.self_type,
+                primary: &constructor_signature,
+                stored: &prepared.stored,
+                properties: &prepared.properties,
+            },
+            std::mem::take(&mut prepared.secondaries),
+        )?;
         for member in prepared.members {
             let function = declare_function(ir, &member.header);
             self.publish_member_signature(ir, &prepared.key.module, function, &member)?;
@@ -320,6 +338,7 @@ impl<'s> Linker<'_, 's> {
             declaration: prepared.declaration.clone(),
             access: prepared.access,
             object: prepared.object,
+            ordinal: 0,
         };
         self.local_classes.insert(
             prepared.key,
@@ -331,6 +350,7 @@ impl<'s> Linker<'_, 's> {
                     declaration: prepared.declaration,
                     access: prepared.access,
                     object: prepared.object,
+                    secondaries,
                 }),
                 formals: prepared.formals,
                 supertypes: prepared.supertypes,
@@ -940,25 +960,14 @@ fn class_constructor(
     arena: &crate::metadata::klib_ir::tree::KlibIrArena,
     class: &crate::metadata::klib_ir::tree::KlibIrClass,
 ) -> Result<KlibIrSignature, KlibBodyDeclineReason> {
-    let mut found = None;
-    for member in &class.members {
-        let crate::metadata::klib_ir::tree::KlibIrMember::Function(id) = member else {
-            continue;
-        };
-        let function = arena.function(*id);
-        if !function.constructor {
-            continue;
-        }
-        if found.is_some() {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a non-public class with another constructor",
-            ));
-        }
-        found = Some(function.base.symbol.signature.clone());
-    }
-    found.ok_or(KlibBodyDeclineReason::UnsupportedOperation(
-        "a call of a file-private declaration",
-    ))
+    Ok(
+        super::super::same_library_secondary::constructors(arena, class)?
+            .primary
+            .base
+            .symbol
+            .signature
+            .clone(),
+    )
 }
 
 impl<'s> Linker<'_, 's> {
