@@ -416,7 +416,10 @@ pub(crate) fn boxed_property_override_result(
     }
     for edge in ir.property_overrides.get(owner).into_iter().flatten() {
         if edge.implementation_getter.is_none()
-            && edge.implementation == krusty::fir::ResolvedPropertyOverrideTarget::Module(property)
+            && edge.implementation.checked()
+                == Some(krusty::fir::ResolvedPropertyOverrideTarget::Module(
+                    property,
+                ))
             && property_override_boxes_scalar(callables, *owner, edge)?
         {
             return Ok(Some(declared.ty));
@@ -445,7 +448,8 @@ fn box_scalar_property_overrides(
             results.boxed.insert(forwarder);
             continue;
         }
-        let krusty::fir::ResolvedPropertyOverrideTarget::Module(property) = edge.implementation
+        let Some(krusty::fir::ResolvedPropertyOverrideTarget::Module(property)) =
+            edge.implementation.checked()
         else {
             continue;
         };

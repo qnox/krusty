@@ -64,7 +64,7 @@ fn build_safe_call_ir(diverging_selector: bool, explicit_unit_null: bool) -> IrF
         thrown
     } else {
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(consume)),
+            callee: Box::new(Callee::local(consume)),
             dispatch_receiver: None,
             args: vec![coerced],
         });
@@ -99,7 +99,7 @@ fn build_safe_call_ir(diverging_selector: bool, explicit_unit_null: bool) -> IrF
     ir.safe_calls.insert(safe_call_block);
 
     let after_call: ExprId = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(after)),
+        callee: Box::new(Callee::local(after)),
         dispatch_receiver: None,
         args: Vec::new(),
     });

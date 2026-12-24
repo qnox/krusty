@@ -64,6 +64,7 @@ mod local_increments;
 mod operator_containment;
 mod outer_values;
 mod session;
+mod static_c_function;
 #[cfg(test)]
 mod substitution_tests;
 pub use session::BodyCheckSession;
@@ -1561,14 +1562,12 @@ impl BodyFirChecker<'_> {
                                 enclosing_depth,
                                 binding,
                             } => {
-                                let origin = self.expression_origin(expression)?;
-                                self.body.add_capture(FirCapture {
-                                    origin,
+                                self.capture_outer_read(
+                                    expression,
                                     enclosing_depth,
-                                    source: FirCaptureSource::Value(binding.value),
-                                    ty: binding.ty,
-                                    shared_cell: false,
-                                });
+                                    binding,
+                                    name,
+                                )?;
                                 return self.checked_storage_read_with_declared_type(
                                     expression,
                                     binding.ty,
@@ -2382,6 +2381,7 @@ impl BodyFirChecker<'_> {
                 name,
                 ty,
                 init,
+                ..
             } => {
                 let initializer =
                     self.with_lambda_binding(name, |checker| checker.expression(*init))?;
@@ -2426,7 +2426,7 @@ impl BodyFirChecker<'_> {
                     conversion,
                 }
             }
-            Stmt::LocalLateinit { name, ty } => {
+            Stmt::LocalLateinit { name, ty, .. } => {
                 let local_ty = self.info.resolved_type(ty).ok_or_else(|| {
                     self.failure(Some(ty.span), BodyCheckFailureKind::UnresolvedTypeSyntax)
                 })?;
@@ -2485,13 +2485,13 @@ impl BodyFirChecker<'_> {
                             enclosing_depth,
                             binding,
                         } => {
-                            self.body.add_capture(FirCapture {
+                            self.capture_outer_write(
+                                statement,
                                 origin,
                                 enclosing_depth,
-                                source: FirCaptureSource::Value(binding.value),
-                                ty: binding.ty,
-                                shared_cell: true,
-                            });
+                                binding,
+                                name,
+                            );
                             let checked = self.expression(*value)?;
                             let cause = self.expression_origin(*value)?;
                             FirExprKind::CapturedValueWrite {
