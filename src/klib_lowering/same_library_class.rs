@@ -18,6 +18,7 @@
 //! A class private to its enclosing class is linked the same way. Its signatures are public, but
 //! no provider publishes it and no other library names it.
 
+mod member_override;
 use super::class_initialization::{record_initializer, InitializationStep};
 use super::class_storage::{member_field, stored_field};
 use super::constructor_calls::{require_constructor_kind, ConstructorDeclaration};
@@ -42,6 +43,7 @@ use crate::metadata::semantic::{
     class_is_value, class_kind, declaration_modality, declaration_visibility, KotlinModality,
 };
 use crate::types::{Ty, TyKind, TypeName, TypeVariance, Visibility};
+pub(super) use member_override::{substitute_applied_signature, MemberOverride};
 
 /// The module and file-local signature that identify one declaration inside one library.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
@@ -221,63 +223,6 @@ pub(super) struct PreparedMember<'a> {
     pub(super) runtime_binding: Option<crate::ir::RuntimeBinding>,
     /// Whether the member is declared without an implementation.
     pub(super) is_abstract: bool,
-}
-
-/// An overridden member, joined by its checked dependency identity.
-///
-/// `declared_*` is the declaration's signature with its own type parameters. `applied_*` is that
-/// signature after substituting the implementing type's supertype arguments. Neither is the
-/// implementation member's signature.
-pub(super) struct MemberOverride {
-    pub(super) identity: KlibDependencyCallable,
-    pub(super) owner: TypeName,
-    pub(super) declared_parameters: Vec<Ty>,
-    pub(super) declared_result: Ty,
-    pub(super) applied_parameters: Vec<Ty>,
-    pub(super) applied_result: Ty,
-    pub(super) semantic_role: Option<crate::types::SemanticCallRole>,
-    pub(super) is_interface: bool,
-}
-
-/// `parameters` and `result` after substituting each declaring type parameter in `formals` with
-/// the supertype argument in the same position. A parameter the arguments do not mention stays.
-/// The two lists are one substitution: a different count is not a signature.
-pub(super) fn substitute_applied_signature(
-    parameters: &[Ty],
-    result: Ty,
-    formals: &[Ty],
-    arguments: &[Ty],
-) -> Result<(Vec<Ty>, Ty), KlibBodyDeclineReason> {
-    if formals.len() != arguments.len() {
-        return Err(mismatch(
-            "an override's declaring type has another number of type arguments",
-        ));
-    }
-    if formals.is_empty() {
-        return Ok((parameters.to_vec(), result));
-    }
-    let mut bindings = HashMap::default();
-    for (formal, argument) in formals.iter().copied().zip(arguments.iter().copied()) {
-        let Some(name) = formal.ty_param_name() else {
-            return Err(mismatch(
-                "a declaring type parameter is not a type parameter",
-            ));
-        };
-        if bindings
-            .insert(crate::types::TyParamName::new(name), argument)
-            .is_some()
-        {
-            return Err(mismatch("a declaring type repeats a type parameter"));
-        }
-    }
-    Ok((
-        parameters
-            .iter()
-            .copied()
-            .map(|parameter| crate::types::ty_subst_applied_arguments(parameter, &bindings))
-            .collect(),
-        crate::types::ty_subst_applied_arguments(result, &bindings),
-    ))
 }
 
 /// The override edge of an object member to the declaration `identity`, which the producer
@@ -1890,6 +1835,18 @@ fn authenticate_supertypes(
             return Err(unsupported("a non-public supertype"));
         };
         match bodies.public_class(module, signature) {
+            // The language declares a function classifier; no library serializes it.
+            LocatedClass::Missing if matches!(ty.kind(), TyKind::Fun(_)) => {
+                let classifier = crate::libraries::function_classifiers::supertype_classifier(ty);
+                let TyKind::Obj(name, _) = classifier.kind() else {
+                    return Err(mismatch("a function type has no function classifier"));
+                };
+                interfaces.push(AdmittedInterface {
+                    name,
+                    arguments: classifier.type_args().to_vec(),
+                });
+                supertypes.push(classifier);
+            }
             LocatedClass::Missing => {
                 return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
                     "a supertype this library does not authenticate",
@@ -2117,6 +2074,13 @@ fn member_overrides(
             return Err(unsupported(
                 "an override of a declaration other than a function",
             ));
+        }
+        // The invocation of a function type the class implements is published by the unit that
+        // installs the class, as no library serializes it.
+        if super::function_type_invoke::FunctionTypeInvoke::of(scope.declarations, symbol)?
+            .is_some()
+        {
+            continue;
         }
         // A member of a non-public interface the class implements is no published declaration:
         // it is the member the installed interface declares, whether the interface is private to
