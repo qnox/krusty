@@ -48,6 +48,7 @@ pub(crate) fn attach_dependency_function_realization(
     function.callable.semantic_role = match semantic_role {
         Some(
             crate::types::SemanticCallRole::KotlinCharSequenceIterator
+            | crate::types::SemanticCallRole::KotlinIteratorIdentity
             | crate::types::SemanticCallRole::IntrinsicConstNumeric(_)
             | crate::types::SemanticCallRole::IntrinsicConstString(_)
             | crate::types::SemanticCallRole::KotlinSuspendCoroutine,
@@ -76,10 +77,37 @@ pub(crate) fn function_semantic_role(
     {
         return Some(SemanticCallRole::KotlinCharSequenceIterator);
     }
+    if iterator_identity(facts) {
+        return Some(SemanticCallRole::KotlinIteratorIdentity);
+    }
     if suspend_coroutine(facts) {
         return Some(SemanticCallRole::KotlinSuspendCoroutine);
     }
     None
+}
+
+/// `operator fun <T> Iterator<T>.iterator(): Iterator<T>`, the `kotlin.collections` extension
+/// that returns its receiver.
+fn iterator_identity(facts: &BuiltinFunctionDeclaration<'_>) -> bool {
+    let Some(receiver) = facts.receiver else {
+        return false;
+    };
+    facts.package.matches("kotlin/collections")
+        && facts.name == "iterator"
+        && facts.kind == FnKind::Extension
+        && facts.params.is_empty()
+        && facts.context_count == 0
+        && facts.type_parameter_count == 1
+        && facts.vararg.is_none()
+        && !facts.is_suspend
+        && facts.is_operator
+        && !facts.is_infix
+        && receiver.type_args().len() == 1
+        && receiver.type_args()[0].is_ty_param()
+        && receiver
+            .obj_parts()
+            .is_some_and(|(class, _)| class == crate::types::wk::iterator())
+        && facts.ret == receiver
 }
 
 fn plain(facts: &BuiltinFunctionDeclaration<'_>, kind: FnKind) -> bool {
@@ -1683,6 +1711,64 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn iterator_identity_role_requires_the_complete_stdlib_declaration() {
+        let value = Ty::ty_param("T", Ty::nullable(Ty::obj_name(crate::types::wk::any())));
+        let iterator = Ty::obj_args_name(crate::types::wk::iterator(), &[value]);
+        let declaration = BuiltinFunctionDeclaration {
+            package: crate::types::type_name("kotlin/collections"),
+            name: "iterator",
+            kind: FnKind::Extension,
+            receiver: Some(iterator),
+            params: &[],
+            ret: iterator,
+            context_count: 0,
+            type_parameter_count: 1,
+            vararg: None,
+            is_suspend: false,
+            is_operator: true,
+            is_infix: false,
+        };
+        assert_eq!(
+            function_semantic_role(&declaration),
+            Some(crate::types::SemanticCallRole::KotlinIteratorIdentity)
+        );
+        let list = Ty::obj_args("kotlin/collections/List", &[value]);
+        for (why, declaration) in [
+            (
+                "another package",
+                BuiltinFunctionDeclaration {
+                    package: crate::types::type_name("fixture"),
+                    ..declaration
+                },
+            ),
+            (
+                "another receiver class",
+                BuiltinFunctionDeclaration {
+                    receiver: Some(list),
+                    ret: list,
+                    ..declaration
+                },
+            ),
+            (
+                "a result that is not the receiver",
+                BuiltinFunctionDeclaration {
+                    ret: Ty::obj_args_name(crate::types::wk::iterator(), &[Ty::String]),
+                    ..declaration
+                },
+            ),
+            (
+                "no operator modifier",
+                BuiltinFunctionDeclaration {
+                    is_operator: false,
+                    ..declaration
+                },
+            ),
+        ] {
+            assert_eq!(function_semantic_role(&declaration), None, "{why}");
+        }
     }
 
     #[test]

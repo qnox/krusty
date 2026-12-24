@@ -18,21 +18,24 @@ impl<'s> Linker<'_, 's> {
             return Ok(linked);
         }
         if let Some(linked) = self.js_external(ir, &identity) {
-            return Ok(LinkedAccessorCall::Function(linked));
+            return Ok(LinkedAccessorCall::Function(Box::new(linked)));
         }
         // An accessor the unit emits is called as any function of the unit is: a member of a class
         // it materializes, as the class's other members are, or a top-level accessor.
         if let Some(linked) = self.installed_member(ir, &identity)? {
-            return Ok(LinkedAccessorCall::Function(linked));
+            return Ok(LinkedAccessorCall::Function(Box::new(linked)));
         }
         if let Some(linked) = self.materialized_member_accessor(ir, &identity)? {
-            return Ok(LinkedAccessorCall::Function(linked));
+            return Ok(LinkedAccessorCall::Function(Box::new(linked)));
         }
         if let Some(linked) = self.private_class_member(ir, &identity)? {
-            return Ok(LinkedAccessorCall::Function(linked));
+            return Ok(LinkedAccessorCall::Function(Box::new(linked)));
+        }
+        if let Some(linked) = self.private_interface_member(ir, &identity)? {
+            return Ok(LinkedAccessorCall::Function(Box::new(linked)));
         }
         if let Some(linked) = self.top_level_accessor(ir, &identity)? {
-            return Ok(LinkedAccessorCall::Function(linked));
+            return Ok(LinkedAccessorCall::Function(Box::new(linked)));
         }
         // Retained exports, target plans, and checked virtual dispatch slots authorize use
         // of the provider's exact property contract.

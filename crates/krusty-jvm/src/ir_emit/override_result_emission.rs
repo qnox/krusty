@@ -12,7 +12,7 @@ use super::scalar_coercion::{box_prim_free, unbox_prim_from};
 use super::signature_formatter::{JvmSignatureFormatter, MethodSignatureParts};
 use super::{
     discard, ir_method_desc, ir_ty_to_jvm, jvm_declared_ty, jvm_is_erased_top, method_descriptor,
-    method_signature, type_descriptor, CodeBuilder, EmitEnv, Emitter,
+    method_signature, ty_from_descriptor_ret, type_descriptor, CodeBuilder, EmitEnv, Emitter,
 };
 use crate::collection_override_signatures::OverrideSignature;
 use crate::override_results::OverrideResults;
@@ -133,7 +133,7 @@ impl Emitter<'_> {
         }
     }
     /// The primitive Kotlin result of call `e`, when its callee's JVM result is the wrapper.
-    fn boxed_call_result(&self, e: ExprId) -> Option<Ty> {
+    pub(super) fn boxed_call_result(&self, e: ExprId) -> Option<Ty> {
         self.override_results.boxed_call_result(self.ir, e)
     }
 
@@ -170,10 +170,23 @@ impl Emitter<'_> {
             self.coerce_reference_on_stack(Ty::Unit, Ty::obj("kotlin/Unit"), code);
             return;
         }
-        self.emit_physical_value_node(e, node, code);
         if let Some(primitive) = self.boxed_call_result(e) {
+            let inserted = self.erased_results.insert(e);
+            self.emit_physical_value_node(e, node, code);
+            if inserted {
+                self.erased_results.remove(&e);
+            }
             let wrapper = jvm_declared_ty(&Ty::nullable(primitive));
-            unbox_prim_from(self.cw, code, wrapper, primitive);
+            let on_stack = self
+                .ir
+                .jvm_overridden_call_realizations
+                .get(&e)
+                .map(|realization| ty_from_descriptor_ret(&realization.descriptor))
+                .filter(|ty| ty.is_reference())
+                .unwrap_or(wrapper);
+            unbox_prim_from(self.cw, code, on_stack, primitive);
+        } else {
+            self.emit_physical_value_node(e, node, code);
         }
     }
 
@@ -189,7 +202,11 @@ impl Emitter<'_> {
         let Some(primitive) = self.boxed_call_result(e) else {
             return false;
         };
+        let inserted = self.erased_results.insert(e);
         self.emit_physical_value_node(e, node, code);
+        if inserted {
+            self.erased_results.remove(&e);
+        }
         discard(jvm_declared_ty(&Ty::nullable(primitive)), code);
         true
     }
@@ -203,6 +220,16 @@ impl Emitter<'_> {
             self.emit_value(value, code);
             return;
         }
+        // A suspend function returns its callee's `Object` as it is: the copied frame of a
+        // suspend inline call that is the returned value narrows nothing.
+        if ret == Ty::obj("java/lang/Object") {
+            if let Some(body) = self.erased_copied_body(value) {
+                self.erased_results.insert(body);
+                self.emit_value(value, code);
+                self.erased_results.remove(&body);
+                return;
+            }
+        }
         let returned = self.value_ty(value);
         if returned.is_jvm_scalar()
             && !returned.is_unsigned()
@@ -215,14 +242,66 @@ impl Emitter<'_> {
             // is the identity pair; a primitive consumer of the same value still unboxes.
             if self.emit_retained_wrapper(value, code).is_some()
                 || self.emit_retained_array_element(value, code).is_some()
+                || self.emit_erased_invocation_wrapper(value, returned, ret, code)
             {
                 return;
             }
             self.emit_value(value, code);
             box_prim_free(self.cw, code, returned);
+        } else if let Some(primitive) = ret
+            .non_null()
+            .unboxed_primitive()
+            .filter(|_| ret == returned)
+        {
+            if !self.emit_erased_invocation_wrapper(value, primitive, ret, code) {
+                self.emit_value_as(value, ret, code);
+            }
         } else {
             self.emit_value_as(value, ret, code);
         }
+    }
+
+    /// Return a function value's invocation as the wrapper this return declares. `invoke` already
+    /// produces an erased reference of that wrapper's value; kotlinc narrows it to the wrapper
+    /// instead of unboxing it to box it again.
+    fn emit_erased_invocation_wrapper(
+        &mut self,
+        value: ExprId,
+        primitive: Ty,
+        wrapper: Ty,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        let mut value = value;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = self.ir.expr(value)
+        {
+            if type_operand.non_null() != primitive.non_null() {
+                return false;
+            }
+            value = *arg;
+        }
+        let IrExpr::InvokeFunction { ret, .. } = self.ir.expr(value) else {
+            return false;
+        };
+        if ret.non_null() != primitive
+            || self.transformed_result(value).is_some()
+            || self.machine_suspensions.contains_key(&value)
+            || self.erased_results.contains(&value)
+        {
+            return false;
+        }
+        self.erased_results.insert(value);
+        self.emit_value(value, code);
+        self.erased_results.remove(&value);
+        let class = self
+            .cw
+            .class_ref(&krusty::jvm::names::instanceof_internal_name(wrapper));
+        code.checkcast(class);
+        true
     }
 
     /// Return the reference slot under a checked declaration-result coercion directly from a

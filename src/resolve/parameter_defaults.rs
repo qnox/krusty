@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use krusty_core::maven_version::ComparableVersion;
 
-use super::{Checker, CheckerScope, PlatformNarrowing};
+use super::{Checker, CheckerScope, PlatformNarrowing, ScopeKind};
 use crate::ast::{AnnotationRef, ExprId};
 use crate::diag::{names::INVALID_DEFAULT_VALUE_DEPENDENCY, Span};
 use crate::fir::{DeclarationId, DeclarationKind};
@@ -328,51 +328,56 @@ impl Checker<'_> {
             .enumerate()
         {
             if let Some(default) = parameter.default {
-                let policy_depth = self.push_declaration_policies(
-                    scope,
-                    parameter.annotations,
-                    parameter.annotation_args,
-                );
-                if self.signature_defaults_only {
-                    self.signature_default_expression_depth += 1;
-                }
-                let active_versions = &mut self.default_parameter_checks.active_versions;
-                let version_depth = active_versions.len();
-                if let Some(versions) = &versions {
-                    active_versions.push(ActiveDefaultVersion {
-                        parameters: versions.clone(),
-                        position,
-                    });
-                }
-                self.expect_default_argument(scope, default, ty);
-                if matches!(
-                    flow,
-                    ParameterDefaultFlow::Constructor {
-                        annotation: Some(_)
+                self.with_scoped_capture_identities(|checker| {
+                    let policy_depth = checker.push_declaration_policies(
+                        scope,
+                        parameter.annotations,
+                        parameter.annotation_args,
+                    );
+                    if checker.signature_defaults_only {
+                        checker.signature_default_expression_depth += 1;
                     }
-                ) {
-                    self.check_annotation_parameter_default_constness(default);
-                    // Scalar annotation defaults are evaluated in the checked constant context.
-                    // Publish the result where checked FIR already reads folded constant roots,
-                    // before codegen or constructor-call defaults consume the same expression.
-                    if let Some(constant) = super::constant_evaluation::checked_constant_expression(
-                        self.checked_constant_context(),
-                        default,
-                        ty,
+                    let active_versions = &mut checker.default_parameter_checks.active_versions;
+                    let version_depth = active_versions.len();
+                    if let Some(versions) = &versions {
+                        active_versions.push(ActiveDefaultVersion {
+                            parameters: versions.clone(),
+                            position,
+                        });
+                    }
+                    checker.expect_default_argument(scope, default, ty);
+                    if matches!(
+                        flow,
+                        ParameterDefaultFlow::Constructor {
+                            annotation: Some(_)
+                        }
                     ) {
-                        self.resolved_constants.insert(default, constant);
+                        checker.check_annotation_parameter_default_constness(default);
+                        // Scalar annotation defaults are evaluated in the checked constant context.
+                        // Publish the result where checked FIR already reads folded constant roots,
+                        // before codegen or constructor-call defaults consume the same expression.
+                        if let Some(constant) =
+                            super::constant_evaluation::checked_constant_expression(
+                                checker.checked_constant_context(),
+                                default,
+                                ty,
+                            )
+                        {
+                            checker.resolved_constants.insert(default, constant);
+                        }
                     }
-                }
-                self.default_parameter_checks
-                    .active_versions
-                    .truncate(version_depth);
-                if flow.checks_definite_assignment() {
-                    self.finish_executable_root(default);
-                }
-                if self.signature_defaults_only {
-                    self.signature_default_expression_depth -= 1;
-                }
-                self.active_lexical_policies.truncate(policy_depth);
+                    checker
+                        .default_parameter_checks
+                        .active_versions
+                        .truncate(version_depth);
+                    if flow.checks_definite_assignment() {
+                        checker.finish_executable_root(default);
+                    }
+                    if checker.signature_defaults_only {
+                        checker.signature_default_expression_depth -= 1;
+                    }
+                    checker.active_lexical_policies.truncate(policy_depth);
+                });
             }
             if let Some(identity) = identity {
                 self.default_parameter_checks
@@ -380,6 +385,34 @@ impl Checker<'_> {
                     .remove(&identity);
             }
         }
+    }
+
+    pub(super) fn check_primary_constructor_defaults(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        class: &crate::ast::ClassDecl,
+        parameter_types: &[Ty],
+        class_declaration: Option<DeclarationId>,
+    ) {
+        let constructor_suppression_depth = self.active_lexical_policies.len();
+        if let Some(annotations) = class.primary_ctor_annotations.as_deref() {
+            self.push_declaration_policies(scope, annotations, &class.primary_ctor_annotation_args);
+        }
+        let defaults_scope = scope.child(ScopeKind::Block);
+        let scope = &defaults_scope;
+        self.with_scoped_capture_identities(|checker| {
+            checker.with_this_unavailable(|checker| {
+                checker.check_parameter_defaults(
+                    scope,
+                    class.props.iter().map(DeclaredParameter::from),
+                    parameter_types,
+                    checker.default_constructor_declaration(class_declaration, None),
+                    ParameterDefaultFlow::primary_constructor(class),
+                );
+            });
+        });
+        self.active_lexical_policies
+            .truncate(constructor_suppression_depth);
     }
 
     pub(super) fn check_secondary_constructor_defaults(

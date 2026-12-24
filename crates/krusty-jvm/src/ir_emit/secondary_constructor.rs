@@ -272,6 +272,7 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
             e.this_uninitialized = true;
             e.regeneration_site = Some(super::bytecode_inline_call::RegenerationSite::constructor(
                 &sc_desc,
+                super::metadata_policy::in_public_inline_scope(ir, c.enclosure),
                 env.signature_symbols,
             ));
             // A secondary constructor can own the class-initialization body when no primary
@@ -433,8 +434,30 @@ impl SecondaryConstructorEmitter<'_, '_, '_> {
                 &mut sctor,
             );
             target_jvm_tys.splice(0..0, forwarded.iter().copied());
+            let target_prefix_count = if delegates_to_this {
+                forwarded.len()
+            } else {
+                ir.class_id_by_name(target_owner).map_or(0, |id| {
+                    ir.classes[id as usize].constructor_prefix_count as usize
+                })
+            };
+            let target_source_count = target_jvm_tys
+                .len()
+                .checked_sub(target_prefix_count)
+                .unwrap_or(target_jvm_tys.len());
+            let mask_shift = if sc.default_parameters.is_empty() {
+                0
+            } else if delegates_to_this {
+                super::constructor_defaults::class_constructor_default_mask_shift(c)
+            } else {
+                super::constructor_defaults::superclass_default_mask_shift(
+                    ir,
+                    c.fq_name_id(),
+                    target_owner,
+                )
+            };
             let semantic_default_masks =
-                constructor_default_masks(&sc.default_parameters, target_jvm_tys.len());
+                constructor_default_masks(&sc.default_parameters, target_source_count, mask_shift);
             let emitted_default_masks = if semantic_default_masks.is_empty() {
                 default_masks
             } else {

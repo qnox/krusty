@@ -65,7 +65,7 @@ pub use default_lambda::load as load_default_lambda;
 pub use default_masks::{expand as expand_default_masks, DefaultMasks, ExtractedDefaultLambda};
 pub use functional_arguments::{keeps_lambda_as_value, lambda_placements};
 pub use inline_scopes::InlineScopes;
-pub use lambda_expansion::{Lambda, SourceLines};
+pub use lambda_expansion::{Lambda, SourceLines, ValueClassCoercion};
 pub use name_generator::ClassNameGenerators;
 pub use object_regeneration::{AnonymousObjects, ObjectLambda, RegeneratedObject};
 pub use parameters::{Binding, Parameter, Parameters};
@@ -167,6 +167,12 @@ pub fn inline(
     default_lambda::store_captured_values(&mut node, parameters, lambdas)?;
     try_blocks::move_try_starts_to_their_first_instruction(&mut node)?;
     let mut node = preprocess_node_before_inline(node, parameters)?;
+    // kotlinc drops an `@InlineOnly` body's line numbers after the pre-splice temporary fold: a
+    // line's label between `astore t` and `aload x; aload t` keeps that temporary in the body.
+    if inline_only {
+        node.nodes
+            .retain(|entry| !matches!(entry, Node::Line { .. }));
+    }
     preparation::remove_fake_variable_initializations(&mut node);
     returns::normalize_local_returns(&mut node)?;
     let constructors =

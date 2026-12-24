@@ -9,7 +9,7 @@ use crate::plugins::runtime_declarations::{
     record_requirements, BoundRuntimeFunction, PluginRuntime, RuntimeDeclaration, RuntimeFunction,
     RuntimeRequirement, CONSTRUCTOR_NAME,
 };
-use crate::types::{type_name, Ty};
+use crate::types::{type_name, Ty, TypeName};
 
 const INTERNAL_PACKAGE: &str = "kotlinx/serialization/internal";
 const SERIAL_DESCRIPTOR: &str = "kotlinx/serialization/descriptors/SerialDescriptor";
@@ -50,11 +50,27 @@ pub(super) struct SerializationRuntime {
     pub(super) serialization_exception: BoundRuntimeFunction,
     /// `kotlin.lazy(mode, initializer)`, which builds each cached child serializer.
     pub(super) lazy: BoundRuntimeFunction,
+    /// The getter of the `KSerializer<T>.nullable` extension property.
+    pub(super) nullable_serializer: BoundRuntimeFunction,
+    /// `createSimpleEnumSerializer(serialName, values)`.
+    pub(super) enum_simple: BoundRuntimeFunction,
+    /// `createAnnotatedEnumSerializer(serialName, values, names, entryAnnotations,
+    /// classAnnotations)`.
+    pub(super) enum_annotated: BoundRuntimeFunction,
     /// `Lazy.value`'s getter.
     pub(super) lazy_value: BoundRuntimeFunction,
     /// The encoder and decoder members the generated `serialize` and `deserialize` call, by the
     /// interface that declares each and its name.
     codec: Vec<CodecFunction>,
+    /// The constructors of the runtime serializers a file constructs over its element serializers.
+    standard_constructors: Vec<StandardConstructor>,
+}
+
+/// One bound runtime serializer constructor.
+#[derive(Clone, Debug)]
+struct StandardConstructor {
+    class: TypeName,
+    function: BoundRuntimeFunction,
 }
 
 /// One bound `Encoder`, `CompositeEncoder`, `Decoder` or `CompositeDecoder` member.
@@ -63,6 +79,21 @@ struct CodecFunction {
     owner: &'static str,
     name: &'static str,
     function: BoundRuntimeFunction,
+}
+
+const BUILTINS_PACKAGE: &str = "kotlinx/serialization/builtins";
+
+/// `KSerializer<T>` of `val <T : Any> KSerializer<T>.nullable`.
+fn nullable_receiver() -> Ty {
+    Ty::obj_args(KSERIALIZER, &[Ty::ty_param("T", Ty::obj("kotlin/Any"))])
+}
+
+/// `KSerializer<T?>`, the result of that property.
+fn nullable_result() -> Ty {
+    Ty::obj_args(
+        KSERIALIZER,
+        &[Ty::nullable(Ty::ty_param("T", Ty::obj("kotlin/Any")))],
+    )
 }
 
 pub(super) const LAZY: &str = "kotlin/Lazy";
@@ -76,6 +107,47 @@ pub(super) const ENCODER: &str = "kotlinx/serialization/encoding/Encoder";
 pub(super) const COMPOSITE_ENCODER: &str = "kotlinx/serialization/encoding/CompositeEncoder";
 pub(super) const DECODER: &str = "kotlinx/serialization/encoding/Decoder";
 pub(super) const COMPOSITE_DECODER: &str = "kotlinx/serialization/encoding/CompositeDecoder";
+
+pub(super) const REFERENCE_ARRAY_SERIALIZER: &str =
+    "kotlinx/serialization/internal/ReferenceArraySerializer";
+
+/// The runtime serializers constructed over the serializers of a type's arguments, with how many
+/// `KSerializer` operands each constructor takes.
+const STANDARD_SERIALIZER_CONSTRUCTORS: [(&str, usize); 6] = [
+    ("kotlinx/serialization/internal/ArrayListSerializer", 1),
+    ("kotlinx/serialization/internal/LinkedHashSetSerializer", 1),
+    ("kotlinx/serialization/internal/LinkedHashMapSerializer", 2),
+    ("kotlinx/serialization/internal/PairSerializer", 2),
+    ("kotlinx/serialization/internal/TripleSerializer", 3),
+    ("kotlinx/serialization/internal/MapEntrySerializer", 2),
+];
+
+/// The constructor requirements for every runtime serializer a file may construct.
+fn standard_constructor_signatures() -> Vec<(&'static str, Vec<Ty>)> {
+    let any = Ty::nullable(Ty::obj("kotlin/Any"));
+    let serializer_of = |name: &str| Ty::obj_args(KSERIALIZER, &[Ty::ty_param(name, any)]);
+    let mut signatures: Vec<_> = STANDARD_SERIALIZER_CONSTRUCTORS
+        .into_iter()
+        .map(|(class, arity)| {
+            let operands = ["A", "B", "C"][..arity]
+                .iter()
+                .map(|name| serializer_of(name))
+                .collect();
+            (class, operands)
+        })
+        .collect();
+    // `ReferenceArraySerializer<T : Any, E : T?>(KClass<T>, KSerializer<E>)`.
+    let element_class = Ty::ty_param("T", Ty::obj("kotlin/Any"));
+    let element = Ty::ty_param("E", Ty::nullable(element_class));
+    signatures.push((
+        REFERENCE_ARRAY_SERIALIZER,
+        vec![
+            Ty::obj_args("kotlin/reflect/KClass", &[element_class]),
+            Ty::obj_args(KSERIALIZER, &[element]),
+        ],
+    ));
+    signatures
+}
 
 /// The primitives `encode<T>Element` and `decode<T>Element` take and return directly, with the
 /// two member names.
@@ -308,6 +380,47 @@ impl SerializationRuntime {
                 ret: Ty::obj_args(LAZY, &[strategy_type_variable()]),
                 appended: Vec::new(),
             })?,
+            nullable_serializer: runtime.function(&RuntimeFunction {
+                declaration: RuntimeDeclaration::PackageExtensionGetter(type_name(
+                    BUILTINS_PACKAGE,
+                )),
+                name: "nullable",
+                params: vec![nullable_receiver()],
+                ret: nullable_result(),
+                appended: Vec::new(),
+            })?,
+            enum_simple: runtime.function(&RuntimeFunction {
+                declaration: RuntimeDeclaration::Package(type_name(INTERNAL_PACKAGE)),
+                name: "createSimpleEnumSerializer",
+                params: vec![
+                    Ty::String,
+                    Ty::obj_args("kotlin/Array", &[enum_type_variable()]),
+                ],
+                ret: Ty::obj_args(KSERIALIZER, &[enum_type_variable()]),
+                appended: Vec::new(),
+            })?,
+            enum_annotated: runtime.function(&RuntimeFunction {
+                declaration: RuntimeDeclaration::Package(type_name(INTERNAL_PACKAGE)),
+                name: "createAnnotatedEnumSerializer",
+                params: vec![
+                    Ty::String,
+                    Ty::obj_args("kotlin/Array", &[enum_type_variable()]),
+                    Ty::obj_args("kotlin/Array", &[Ty::nullable(Ty::String)]),
+                    Ty::obj_args(
+                        "kotlin/Array",
+                        &[Ty::nullable(Ty::obj_args(
+                            "kotlin/Array",
+                            &[Ty::obj("kotlin/Annotation")],
+                        ))],
+                    ),
+                    Ty::nullable(Ty::obj_args(
+                        "kotlin/Array",
+                        &[Ty::obj("kotlin/Annotation")],
+                    )),
+                ],
+                ret: Ty::obj_args(KSERIALIZER, &[enum_type_variable()]),
+                appended: Vec::new(),
+            })?,
             lazy_value: runtime.function(&RuntimeFunction {
                 declaration: RuntimeDeclaration::MemberGetter(type_name(LAZY)),
                 name: "value",
@@ -331,7 +444,32 @@ impl SerializationRuntime {
                     })
                 })
                 .collect::<Result<_, String>>()?,
+            standard_constructors: standard_constructor_signatures()
+                .into_iter()
+                .map(|(class, params)| {
+                    let class = type_name(class);
+                    Ok(StandardConstructor {
+                        class,
+                        function: runtime.function(&RuntimeFunction {
+                            declaration: RuntimeDeclaration::Constructor(class),
+                            name: CONSTRUCTOR_NAME,
+                            params,
+                            ret: Ty::obj_name(class),
+                            appended: Vec::new(),
+                        })?,
+                    })
+                })
+                .collect::<Result<_, String>>()?,
         })
+    }
+
+    /// The bound constructor of the runtime serializer `class`.
+    pub(super) fn standard_constructor(&self, class: TypeName) -> &BoundRuntimeFunction {
+        self.standard_constructors
+            .iter()
+            .find(|constructor| constructor.class == class)
+            .map(|constructor| &constructor.function)
+            .unwrap_or_else(|| panic!("`{class}` is not a bound runtime serializer"))
     }
 
     /// The bindings recorded for the file.
@@ -351,6 +489,7 @@ impl SerializationRuntime {
     ) -> ExprId {
         let call = ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target: function.target,
                 default_provider: None,
                 params: function.params.clone(),
@@ -364,6 +503,82 @@ impl SerializationRuntime {
             args,
         });
         ir.set_logical_type(call, function.ret);
+        call
+    }
+
+    /// Pass the checked type arguments `arguments` to `call`, a call of a generic bound
+    /// declaration, in the declaration's own formal order.
+    pub(super) fn with_type_arguments(
+        ir: &mut IrFile,
+        call: ExprId,
+        function: &BoundRuntimeFunction,
+        arguments: &[Ty],
+    ) -> ExprId {
+        let IrExpr::Call { callee, .. } = &mut ir.exprs[call as usize] else {
+            unreachable!("a generic runtime call is a call")
+        };
+        let Callee::External {
+            target,
+            params,
+            ret,
+            substitutions,
+            ..
+        } = &mut **callee
+        else {
+            unreachable!("a bound runtime call has an external callee")
+        };
+        let target = *target;
+        // The checked call carries the declaration's signature at the type arguments it passes,
+        // each bound to the declaration's type parameter at its position.
+        let bindings: crate::fx_hash::HashMap<String, Ty> = function
+            .type_parameters
+            .iter()
+            .zip(arguments)
+            .map(|(formal, &value)| (formal.as_str().to_owned(), value))
+            .collect();
+        let declared_params: Box<[Ty]> = params.as_slice().into();
+        let declared_ret = *ret;
+        let instantiate = |ty: Ty| crate::types::ty_subst_applied_arguments(ty, &bindings);
+        for parameter in params.iter_mut() {
+            *parameter = instantiate(*parameter);
+        }
+        *ret = instantiate(*ret);
+        let result = *ret;
+        *substitutions = arguments
+            .iter()
+            .enumerate()
+            .map(|(ordinal, &value)| {
+                crate::ir::IrCheckedSubstitution::dependency_argument(target, ordinal as u32, value)
+            })
+            .collect();
+        ir.set_logical_type(call, result);
+        // The declaration's own, uninstantiated signature is what a target passes and returns: a
+        // value-class argument stays boxed in a type-variable slot and its result is unboxed
+        // only after the call.
+        ir.call_declared_params.insert(call, declared_params);
+        if !declared_ret.is_nullable() {
+            ir.call_declared_ret.insert(call, declared_ret);
+        }
+        call
+    }
+
+    /// A call of the bound extension `function` on `receiver`, which is the declaration's first
+    /// parameter, carried as the call's receiver like a checked call of an extension.
+    pub(super) fn extension_call(
+        ir: &mut IrFile,
+        function: &BoundRuntimeFunction,
+        receiver: ExprId,
+    ) -> ExprId {
+        let call = Self::call(ir, function, Some(receiver), Vec::new());
+        let IrExpr::Call { callee, .. } = &mut ir.exprs[call as usize] else {
+            unreachable!("`call` builds a call")
+        };
+        let Callee::External { params, .. } = &mut **callee else {
+            unreachable!("`call` builds an external callee")
+        };
+        // A checked source call of an extension carries its receiver as the dispatch receiver and
+        // lists the parameters after it.
+        params.remove(0);
         call
     }
 
@@ -424,6 +639,17 @@ impl SerializationRuntime {
     }
 }
 
+/// The `T : Enum<T>` of `createSimpleEnumSerializer` and `createAnnotatedEnumSerializer`.
+fn enum_type_variable() -> Ty {
+    Ty::ty_param(
+        "T",
+        Ty::obj_args(
+            "kotlin/Enum",
+            &[Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")))],
+        ),
+    )
+}
+
 /// The `T` of `SerializationStrategy<T>` and `DeserializationStrategy<T>`.
 fn strategy_type_variable() -> Ty {
     Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")))
@@ -443,17 +669,15 @@ pub(super) fn record(
     rejections: &mut Vec<crate::plugins::PluginRejection>,
 ) {
     let serializable = type_name(super::SERIALIZABLE_FQ);
-    let Some(first) = ir.classes.iter().find(|class| {
+    let declares_serializable = ir.classes.iter().find(|class| {
         class
             .applied_annotations
             .applications()
             .any(|annotation| annotation.internal == serializable)
-    }) else {
-        return;
-    };
-    match SerializationRuntime::bind(runtime) {
-        Ok(bound) => ir.plugin_facts.record(bound),
-        Err(why) => {
+    });
+    match (SerializationRuntime::bind(runtime), declares_serializable) {
+        (Ok(bound), _) => ir.plugin_facts.record(bound),
+        (Err(why), Some(first)) => {
             let start = crate::plugins::line_start(source.text, first.decl_line);
             rejections.push(crate::plugins::PluginRejection {
                 refusal: false,
@@ -461,6 +685,9 @@ pub(super) fn record(
                 message: why,
             });
         }
+        // A file that declares no serializable class generates no serializer of its own. When the
+        // runtime is absent it cannot call it either, so there is nothing to refuse.
+        (Err(_), None) => {}
     }
 }
 
@@ -485,6 +712,7 @@ impl SerializationRuntime {
 pub(super) fn record_for_test(ir: &mut IrFile) {
     let bound = |ret: Ty, params: Vec<Ty>, raw| BoundRuntimeFunction {
         target: crate::ir::ExternalCallableId::from_raw(raw),
+        type_parameters: Vec::new(),
         params,
         ret,
     };
@@ -498,6 +726,7 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
         ),
         add_element: BoundRuntimeFunction {
             target: TEST_ADD_ELEMENT,
+            type_parameters: Vec::new(),
             params: vec![Ty::String, Ty::Boolean],
             ret: Ty::Unit,
         },
@@ -529,6 +758,17 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
             13,
         ),
         lazy_value: bound(strategy_type_variable(), Vec::new(), 14),
+        nullable_serializer: bound(nullable_result(), vec![nullable_receiver()], 15),
+        enum_simple: bound(
+            Ty::obj(KSERIALIZER),
+            vec![Ty::String, Ty::obj("kotlin/Array")],
+            16,
+        ),
+        enum_annotated: bound(
+            Ty::obj(KSERIALIZER),
+            vec![Ty::String, Ty::obj("kotlin/Array")],
+            17,
+        ),
         codec: codec_signatures()
             .into_iter()
             .enumerate()
@@ -536,6 +776,14 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
                 owner,
                 name,
                 function: bound(ret, params, 100 + index as u32),
+            })
+            .collect(),
+        standard_constructors: standard_constructor_signatures()
+            .into_iter()
+            .enumerate()
+            .map(|(index, (class, params))| StandardConstructor {
+                class: type_name(class),
+                function: bound(Ty::obj(class), params, 200 + index as u32),
             })
             .collect(),
         missing_field: bound(Ty::Unit, vec![Ty::Int, Ty::Int, Ty::Null], 4),
@@ -549,4 +797,32 @@ pub(super) fn record_for_test(ir: &mut IrFile) {
             5,
         ),
     });
+}
+
+#[cfg(test)]
+mod enum_factory_requirement_tests {
+    use super::*;
+
+    #[test]
+    fn an_enum_serializer_is_built_by_the_runtimes_factory_declarations() {
+        let factories = requirements()
+            .iter()
+            .filter(|requirement| requirement.name.ends_with("EnumSerializer"))
+            .map(|requirement| {
+                (
+                    requirement.declaration,
+                    requirement.name,
+                    requirement.params.len(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let package = RuntimeDeclaration::Package(type_name(INTERNAL_PACKAGE));
+        assert_eq!(
+            factories,
+            vec![
+                (package, "createSimpleEnumSerializer", 2),
+                (package, "createAnnotatedEnumSerializer", 5),
+            ]
+        );
+    }
 }

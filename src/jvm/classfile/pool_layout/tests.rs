@@ -232,7 +232,7 @@ fn an_orphaned_descriptor_keeps_name_and_type_component_order() {
         code.ireturn();
     });
     let after = writer.cp.slot_count();
-    writer.set_enclosing_method("Owner", "outer", "()V");
+    writer.set_enclosure("Owner", Some(("outer", "()V")));
     let class = writer.finish();
     let relaid = [RelaidMethod {
         index: 0,
@@ -289,6 +289,46 @@ fn an_orphaned_descriptor_settles_after_the_header_of_a_method_without_code_entr
             .unwrap_or_else(|| panic!("{entry} in {entries:?}"))
     };
     assert_eq!(position("g") + 1, position("()V"), "{entries:?}");
+}
+
+#[test]
+fn an_orphaned_descriptor_settles_before_the_annotation_types_of_its_header() {
+    // A removed instruction originally interned `()V`. Its first remaining user is the descriptor
+    // of `g`, whose own annotation type follows the header. An attribute name (`Deprecated`,
+    // `RuntimeVisibleAnnotations`) is interned only when the writer writes the attribute, so it
+    // does not end the orphan: ASM interns `()V` ahead of the annotation type.
+    let mut writer = ClassWriter::new("T", "java/lang/Object");
+    let before = writer.cp.slot_count();
+    writer.reserve_descriptor("()V");
+    add_static(&mut writer, "f", "()I", |code, writer| {
+        code.push_int(1, writer);
+        code.ireturn();
+    });
+    let after = writer.cp.slot_count();
+    writer.reserve_method_name("g");
+    add_static(&mut writer, "g", "()V", |code, _| code.ret_void());
+    writer.mark_method_deprecated("g", "()V");
+    writer.add_method_visible_marker_annotation("g", "()V", "LMarker;");
+    writer.set_source_file(Some("T.kt".to_string()));
+    let class = writer.finish();
+    let relaid = [RelaidMethod {
+        index: 0,
+        added: before + 1..after + 1,
+        leading: Vec::new(),
+        interned: after + 1..after + 1,
+    }];
+    let laid_out = relaid_class(&class, &relaid, Unnamed::Dropped, &[], &[])
+        .expect("the class reads")
+        .expect("the orphan moves behind `g`");
+    let entries = pool(&laid_out);
+    let position = |entry: &str| {
+        entries
+            .iter()
+            .position(|candidate| candidate == entry)
+            .unwrap_or_else(|| panic!("{entry} in {entries:?}"))
+    };
+    assert_eq!(position("g") + 1, position("()V"), "{entries:?}");
+    assert!(position("()V") < position("LMarker;"), "{entries:?}");
 }
 
 #[test]
@@ -765,4 +805,85 @@ fn the_default_constructor_descriptor_follows_the_primary_pool_range() {
     // A method's range ends at the last slot it interned; the default stub's header follows it.
     assert_eq!(primary_end, last_primary_local);
     assert_eq!(primary_end + 1, writer.cp.utf8(descriptor));
+}
+
+#[test]
+fn an_orphaned_descriptor_before_method_annotations_settles_ahead_of_the_annotation_not_its_attribute_name(
+) {
+    // Rewritten `f` orphans `()Ljava/lang/String;`, which `box()` first keeps right between its
+    // method name `"box"` and its method annotation descriptor `"LNotNull;"`. Even though `"Code"`
+    // and `"RuntimeVisibleAnnotations"` are interned at the end of the constant pool and appear in
+    // `visit_order()` ahead of the annotation payload, those serialization-time attribute names must
+    // not delay the orphan to the end of the pool.
+    let mut writer = ClassWriter::new("T", "java/lang/Object");
+    let before = writer.cp.slot_count();
+    writer.reserve_descriptor("()Ljava/lang/String;");
+    add_static(&mut writer, "f", "()V", |code, _| code.ret_void());
+    let after = writer.cp.slot_count();
+    let str_desc = "()Ljava/lang/String;";
+    add_static(&mut writer, "box", str_desc, |code, writer| {
+        code.push_string("OK", writer);
+        code.areturn();
+    });
+    writer.add_method_visible_marker_annotation("box", str_desc, "LNotNull;");
+    let class = writer.finish();
+    let relaid = [RelaidMethod {
+        index: 0,
+        added: before + 1..after + 1,
+        leading: Vec::new(),
+        interned: after + 1..after + 1,
+    }];
+    let laid_out = relaid_class(&class, &relaid, Unnamed::Dropped, &[], &[])
+        .expect("the class reads")
+        .expect("the orphaned descriptor moves to box()'s header");
+    let entries = pool(&laid_out);
+    let position = |entry: &str| {
+        entries
+            .iter()
+            .position(|candidate| candidate == entry)
+            .unwrap_or_else(|| panic!("{entry} in {entries:?}"))
+    };
+    assert_eq!(position("box") + 1, position(str_desc), "{entries:?}");
+    assert_eq!(position(str_desc) + 1, position("LNotNull;"), "{entries:?}");
+    assert!(
+        position("LNotNull;") < position("RuntimeVisibleAnnotations"),
+        "{entries:?}"
+    );
+}
+
+#[test]
+fn an_orphaned_entry_in_a_trailing_class_attribute_settles_before_attribute_names() {
+    // Rewritten `f` orphans `"T.kt"`, which `SourceFile` first keeps as the class's trailing
+    // visit-time attribute payload. Because `SourceFile` is serialized last among attributes used
+    // here, `"T.kt"` must settle right after `g`'s code entries and ahead of `"Code"` / `"SourceFile"`.
+    let mut writer = ClassWriter::new("T", "java/lang/Object");
+    let before = writer.cp.slot_count();
+    writer.cp.utf8("T.kt");
+    writer.set_source_file(Some("T.kt".to_string()));
+    add_static(&mut writer, "f", "()V", |code, _| code.ret_void());
+    let after = writer.cp.slot_count();
+    add_static(&mut writer, "g", "()Ljava/lang/String;", |code, writer| {
+        code.push_string("hi", writer);
+        code.areturn();
+    });
+    let class = writer.finish();
+    let relaid = [RelaidMethod {
+        index: 0,
+        added: before + 1..after + 1,
+        leading: Vec::new(),
+        interned: after + 1..after + 1,
+    }];
+    let laid_out = relaid_class(&class, &relaid, Unnamed::Dropped, &[], &[])
+        .expect("the class reads")
+        .expect("the orphaned SourceFile payload moves after g()'s code");
+    let entries = pool(&laid_out);
+    let position = |entry: &str| {
+        entries
+            .iter()
+            .position(|candidate| candidate == entry)
+            .unwrap_or_else(|| panic!("{entry} in {entries:?}"))
+    };
+    assert!(position("String hi") < position("T.kt"), "{entries:?}");
+    assert!(position("T.kt") < position("Code"), "{entries:?}");
+    assert!(position("T.kt") < position("SourceFile"), "{entries:?}");
 }

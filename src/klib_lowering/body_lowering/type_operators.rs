@@ -31,6 +31,9 @@ impl BodyLowering<'_> {
             KlibIrTypeOperator::SamConversion => return self.sam_conversion(operand, argument, ty),
             KlibIrTypeOperator::ImplicitCast => return self.implicit_cast(target, argument, ty),
             KlibIrTypeOperator::SafeCast => return self.safe_cast(target, argument, ty),
+            KlibIrTypeOperator::ImplicitCoercionToUnit => {
+                return self.coercion_to_unit(target, argument, ty)
+            }
             KlibIrTypeOperator::InstanceOf | KlibIrTypeOperator::NotInstanceOf => {
                 if ty != Ty::Boolean {
                     return Err(mismatch("an `is` check is not typed `Boolean`"));
@@ -84,6 +87,25 @@ impl BodyLowering<'_> {
             self.ir.written_casts.insert(lowered);
         }
         Ok(self.typed(lowered, ty))
+    }
+
+    /// `argument` evaluated for its effect, as a `Unit` value: the coercion kotlinc states where a
+    /// value of another type stands for `Unit`, such as the result of a callable reference adapted
+    /// to a function type that returns `Unit`. An operand that never completes stays itself.
+    fn coercion_to_unit(&mut self, target: Ty, argument: KlibIrExprId, ty: Ty) -> Lowered<ExprId> {
+        if target != Ty::Unit || ty != Ty::Unit {
+            return Err(mismatch("a coercion to `Unit` is typed apart from `Unit`"));
+        }
+        let lowered = self.expression(argument)?;
+        if self.lowered_type(lowered) == Ty::Nothing {
+            return Ok(lowered);
+        }
+        let unit = self.ir.add_expr(IrExpr::UnitInstance);
+        let block = self.ir.add_expr(IrExpr::Block {
+            stmts: vec![lowered],
+            value: Some(unit),
+        });
+        Ok(self.typed(block, Ty::Unit))
     }
 
     /// What a cast to `target` checks when `target` is a type parameter, from the bounds this
@@ -156,10 +178,15 @@ impl BodyLowering<'_> {
         let arg = self.expression(argument)?;
         let actual = self.lowered_type(arg);
         let erased = self.cast_erasure(target, true)?;
+        let shape = crate::ir::SafeCastShape {
+            erased,
+            same_erased_upper_bound: self.linker.same_erased_upper_bound(actual, target),
+            reified_target: self.header.is_reified(target.non_null()),
+        };
         let locals = &mut self.locals;
         let cast = self
             .ir
-            .safe_cast(arg, actual, target, erased, || locals.anonymous_slot());
+            .safe_cast(arg, actual, target, shape, || locals.anonymous_slot());
         Ok(self.typed(cast, ty))
     }
 
@@ -262,10 +289,35 @@ impl BodyLowering<'_> {
         value: ExprId,
         expected: Ty,
     ) -> Lowered<ExprId> {
-        if !self.reads_foreign_type_parameter(id) {
+        if !self.reads_foreign_type_parameter(id)
+            && !self.function_class_used_as_function_type(value, expected)
+            && !self.nullable_read_of_expected(value, expected)
+        {
             return Err(KlibBodyDeclineReason::ImplicitConversion);
         }
         self.implicit_cast_of(value, expected, expected)
+    }
+
+    /// Whether `value` is an instance of a function class used as the function type `expected`
+    /// of the same arity and suspendness, such as a class implementing `Function2<A, B, Any?>` used as
+    /// `(A, B) -> Unit`. A producer plugin that builds the function through a call serializes the
+    /// use without its cast, and the result type argument the class applies differs from the one
+    /// the use states, which no runtime carrier tells apart.
+    fn function_class_used_as_function_type(&self, value: ExprId, expected: Ty) -> bool {
+        matches!(expected.non_null().kind(), TyKind::Fun(_))
+            && self.is_supertype_of(Self::star_projected(expected), self.lowered_type(value))
+    }
+
+    /// Whether `value` is the nullable `expected?` used where `expected` is wanted, of a class held
+    /// as a reference on every target. A producer plugin that rewrites a body (Compose reassigns its
+    /// `$composer` parameter from `startRestartGroup`) serializes the use without a cast;
+    /// kotlinc-native passes the reference on unchecked, so the use reads as a smart cast.
+    fn nullable_read_of_expected(&self, value: ExprId, expected: Ty) -> bool {
+        let actual = self.lowered_type(value);
+        actual.is_nullable()
+            && !expected.is_nullable()
+            && actual.non_null() == expected
+            && self.linker.held_as_reference(expected)
     }
 
     /// Whether the KLIB type of `id` is another declaration's type parameter, which this body
@@ -313,7 +365,10 @@ impl BodyLowering<'_> {
             _ => None,
         };
         let parameters = self.header.type_parameters();
-        self.linker.is_subtype(parameters, target, actual)
+        // Every type is a subtype of `Any?`, and of `Any` once its nullability is dropped: a
+        // type test on a value read at the root type narrows it to any type, a primitive included.
+        (actual.non_null() == Ty::obj_name(crate::types::wk::any()) && !target.is_nullable())
+            || self.linker.is_subtype(parameters, target, actual)
             // Any class can implement an interface besides its own supertypes, so a value of a
             // class type narrows to every interface: `this is CachedNames` on a
             // `SerialDescriptor` smart casts it to the unrelated interface.
@@ -356,10 +411,13 @@ impl BodyLowering<'_> {
 
     /// `ty`'s classifier with every type argument a star projection.
     fn star_projected(ty: Ty) -> Ty {
-        let TyKind::Obj(name, arguments) = ty.non_null().kind() else {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        // A function type stands for the function classifier it is an instance of.
+        let classifier =
+            crate::libraries::function_classifiers::supertype_classifier(ty.non_null());
+        let TyKind::Obj(name, arguments) = classifier.kind() else {
             return ty;
         };
-        let any = Ty::nullable(Ty::obj("kotlin/Any"));
         let stars = arguments
             .iter()
             .map(|_| Ty::star_projection(any))

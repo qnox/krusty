@@ -105,7 +105,13 @@ impl OverrideStatics {
                 dispatch_receiver: Some(receiver),
                 args,
             } if let Callee::Virtual {
-                target: Some(IrVirtualTarget::Function(target)),
+                target:
+                    Some(
+                        IrVirtualTarget::Function(target)
+                        | IrVirtualTarget::DelegatedFunction {
+                            overridden: target, ..
+                        },
+                    ),
                 ..
             } = &**call_callee =>
             {
@@ -116,6 +122,7 @@ impl OverrideStatics {
                 index,
                 receiver,
                 args,
+                ..
             } => {
                 let function = *ir
                     .classes

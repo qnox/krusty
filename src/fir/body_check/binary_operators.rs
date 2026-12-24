@@ -132,6 +132,18 @@ impl BodyFirChecker<'_> {
             .copied()
             .unwrap_or_else(|| [lhs, rhs].map(|operand| self.info.semantic_ty(operand)))
             .map(equality_operand_type);
+        // A primitive-typed call result that carries kotlinc's `EnhancedNullability` (a Java
+        // `E!` bound to `Int`, as `ArrayList<Int>.get` returns it) may still be null at run time,
+        // so equality compares it as it does `Int?`: a null check, then the unbox. A floating
+        // operand stays a plain float: kotlinc compares it by `Number.floatValue` and IEEE order.
+        // The checker records the read at the wrapper as an implicit conversion of that operand;
+        // lowering only realizes it.
+        let enhanced = [(lhs, lhs_ty), (rhs, rhs_ty)].map(|(operand, ty)| {
+            (self.info.enhanced_values.contains(&operand) && !matches!(ty, Ty::Float | Ty::Double))
+                .then(|| ty.nullable_boxed().filter(|wrapper| *wrapper != ty))
+                .flatten()
+        });
+        let [lhs_ty, rhs_ty] = [enhanced[0].unwrap_or(lhs_ty), enhanced[1].unwrap_or(rhs_ty)];
         crate::trace_compiler!(
             "fir",
             "checked equality expression={expression:?} lhs={lhs_ty:?} rhs={rhs_ty:?}"
@@ -159,25 +171,45 @@ impl BodyFirChecker<'_> {
             };
             return Ok(FirExprKind::NullableNumericComparison {
                 operation,
-                lhs: self.expression(lhs)?,
-                rhs: self.expression(rhs)?,
+                lhs: self.equality_operand(lhs, enhanced[0])?,
+                rhs: self.equality_operand(rhs, enhanced[1])?,
                 lhs_primitive: resolved(self, lhs, lhs_primitive)?,
                 rhs_primitive: resolved(self, rhs, rhs_primitive)?,
                 comparison: resolved(self, expression, comparison)?,
             });
         }
 
-        let operands = lhs_ty
-            .nullable_primitive()
-            .filter(|primitive| *primitive == rhs_ty)
-            .map(|primitive| (lhs, rhs, primitive, true))
-            .or_else(|| {
-                rhs_ty
-                    .nullable_primitive()
-                    .filter(|primitive| *primitive == lhs_ty)
-                    .map(|primitive| (rhs, lhs, primitive, false))
-            });
-        let Some((nullable, primitive, primitive_ty, nullable_first)) = operands else {
+        let match_nullable_against_primitive =
+            |nullable_side, nullable_ty: Ty, primitive_side, primitive_ty: Ty, nullable_first| {
+                let nullable_prim = nullable_ty.nullable_primitive()?;
+                if nullable_prim == primitive_ty {
+                    return Some((
+                        nullable_side,
+                        primitive_side,
+                        nullable_prim,
+                        primitive_ty,
+                        nullable_first,
+                    ));
+                }
+                primitive_ty
+                    .is_numeric()
+                    .then(|| Ty::promote(nullable_prim, primitive_ty))
+                    .flatten()
+                    .filter(|&comparison| matches!(comparison, Ty::Float | Ty::Double))
+                    .map(|comparison| {
+                        (
+                            nullable_side,
+                            primitive_side,
+                            comparison,
+                            primitive_ty,
+                            nullable_first,
+                        )
+                    })
+            };
+        let operands = match_nullable_against_primitive(lhs, lhs_ty, rhs, rhs_ty, true)
+            .or_else(|| match_nullable_against_primitive(rhs, rhs_ty, lhs, lhs_ty, false));
+        let Some((nullable, primitive, comparison, primitive_source_ty, nullable_first)) = operands
+        else {
             return self.builtin_binary_expression(expression, source_operation, lhs, rhs);
         };
         // Unsigned values do not have one JVM slot. A parameter or property of `UInt` is the
@@ -185,21 +217,73 @@ impl BodyFirChecker<'_> {
         // Unboxing here would compare those as carriers and swap the source operands. The
         // comparison stays in source order; the JVM backend picks `areEqual`, `equals-impl`, or a
         // null-safe unbox from the slots it emits.
-        if primitive_ty.is_unsigned() {
+        if comparison.is_unsigned() {
             return self.builtin_binary_expression(expression, source_operation, lhs, rhs);
+        }
+        let comparison_span = self
+            .file
+            .expr_span(primitive)
+            .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+        let comparison_resolved = self.resolved_type(comparison_span, comparison)?;
+        let nullable_expr =
+            self.equality_operand(nullable, enhanced[usize::from(!nullable_first)])?;
+        let mut primitive_expr =
+            self.equality_operand(primitive, enhanced[usize::from(nullable_first)])?;
+        if primitive_source_ty != comparison {
+            let origin = self
+                .body
+                .expr(primitive_expr)
+                .map(|checked| checked.origin)
+                .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+            primitive_expr = self.body.add_implicit_conversion(
+                primitive_expr,
+                comparison_resolved,
+                FirConversion {
+                    origin,
+                    kind: FirConversionKind::NumericWidening {
+                        to: comparison_resolved,
+                    },
+                },
+            );
         }
         Ok(FirExprKind::NullablePrimitiveComparison {
             operation,
-            nullable: self.expression(nullable)?,
-            primitive: self.expression(primitive)?,
-            primitive_ty: self.resolved_type(
-                self.file
-                    .expr_span(primitive)
-                    .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?,
-                primitive_ty,
-            )?,
+            nullable: nullable_expr,
+            primitive: primitive_expr,
+            primitive_ty: comparison_resolved,
             nullable_first,
         })
+    }
+
+    /// An equality operand read at `wrapper` when the checker selected that view of it (an
+    /// enhanced primitive-typed call result compared as its nullable wrapper), else as checked.
+    fn equality_operand(
+        &mut self,
+        operand: ExprId,
+        wrapper: Option<Ty>,
+    ) -> Result<FirExprId, BodyCheckFailure> {
+        let value = self.expression(operand)?;
+        let Some(wrapper) = wrapper else {
+            return Ok(value);
+        };
+        let span = self
+            .file
+            .expr_span(operand)
+            .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+        let to = self.resolved_type(span, wrapper)?;
+        let origin = self
+            .body
+            .expr(value)
+            .map(|checked| checked.origin)
+            .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+        Ok(self.body.add_implicit_conversion(
+            value,
+            to,
+            FirConversion {
+                origin,
+                kind: FirConversionKind::NullabilityWidening { to },
+            },
+        ))
     }
 
     pub(super) fn builtin_binary_expression(
@@ -340,6 +424,7 @@ impl BodyFirChecker<'_> {
             lhs,
             rhs,
             zero_divisor,
+            source_operator: true,
         })
     }
 }

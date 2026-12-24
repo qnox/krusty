@@ -663,6 +663,71 @@ fn try_lowers_as_the_source_try_does() {
     assert_eq!(lowered(&demo, "f", &[]), source_body(&source, "f", 2));
 }
 
+/// A `try` whose body and every handler throw leaves the function on every path, so a function
+/// whose result is not `Unit` needs no `return` after it.
+#[test]
+fn a_try_that_never_completes_ends_a_function_without_a_return() {
+    let demo = demo(&[("f", &[T::Throwable], T::Int)], |_, body| {
+        let a = body.param(0);
+        let thrown = body.throw(a);
+        let attempt = body.block(vec![KlibIrStatement::Expression(thrown)], T::Nothing);
+        let caught = body.try_catch(
+            attempt,
+            |body, parameter| {
+                let thrown = body.get(parameter, T::Throwable);
+                let thrown = body.throw(thrown);
+                body.block(vec![KlibIrStatement::Expression(thrown)], T::Nothing)
+            },
+            T::Nothing,
+        );
+        Some(vec![KlibIrStatement::Expression(caught)])
+    });
+    let source = format!(
+        "{THROWABLE}fun f(e: Throwable): Int {{\n try {{ throw e }} catch (local1001: Throwable) {{ throw local1001 }}\n}}\n"
+    );
+    assert_eq!(lowered(&demo, "f", &[]), source_body(&source, "f", 1));
+}
+
+#[test]
+fn a_valued_body_ending_in_a_try_whose_paths_all_leave_lowers_as_its_source_does() {
+    let shapes: [Shape; 1] = [("f", &[T::Int, T::Throwable], T::Int)];
+    let demo = demo(&shapes, |_, body| {
+        let a = body.param(0);
+        let returned = body.ret(a);
+        let attempt = body.block(vec![returned], T::Unit);
+        let caught = body.try_catch(
+            attempt,
+            |body, parameter| {
+                let thrown = body.get(parameter, T::Throwable);
+                let thrown = body.throw(thrown);
+                body.block(vec![KlibIrStatement::Expression(thrown)], T::Nothing)
+            },
+            T::Unit,
+        );
+        Some(vec![KlibIrStatement::Expression(caught)])
+    });
+    let source = format!(
+        "{THROWABLE}fun f(a: Int, e: Throwable): Int {{\n try {{ return a }} catch (local2001: Throwable) {{ throw local2001 }}\n}}\n"
+    );
+    assert_eq!(lowered(&demo, "f", &[]), source_body(&source, "f", 2));
+}
+
+#[test]
+fn a_valued_body_ending_in_a_try_whose_catch_can_end_declines() {
+    let shapes: [Shape; 1] = [("f", &[T::Int, T::Throwable], T::Int)];
+    let demo = demo(&shapes, |_, body| {
+        let a = body.param(0);
+        let returned = body.ret(a);
+        let attempt = body.block(vec![returned], T::Unit);
+        let caught = body.try_catch(attempt, |body, _| body.block(Vec::new(), T::Unit), T::Unit);
+        Some(vec![KlibIrStatement::Expression(caught)])
+    });
+    assert_eq!(
+        demo.declined("f", &[]),
+        "the KLIB body of `demo.f` (it ends without a `return`)"
+    );
+}
+
 #[test]
 fn a_constructor_call_requires_an_exact_serialized_constructor() {
     let demo = demo(&[("f", &[T::Throwable], T::Nothing)], |_, body| {
@@ -784,17 +849,25 @@ fn a_concatenation_of_literals_lowers_as_its_folded_source_does() {
     }
 }
 
+/// A constant of another type than `String` in a template is folded into the literal text around
+/// it, as checked FIR lowering folds it.
 #[test]
-fn a_string_template_checked_fir_folds_declines() {
+fn a_template_constant_of_another_type_folds_into_its_text_as_source_does() {
     let demo = demo(&[("f", &[T::Int], T::String)], |_, body| {
+        let first = body.string("n=");
         let one = body.int(1);
+        let flag = body.boolean(true);
         let a = body.param(0);
-        let value = body.concat(vec![one, a]);
+        let value = body.concat(vec![first, one, flag, a]);
         Some(vec![body.ret(value)])
     });
     assert_eq!(
-        demo.declined("f", &[]),
-        "the KLIB body of `demo.f` (it uses a string template with a constant of another type)"
+        lowered(&demo, "f", &[]),
+        source_body(
+            "fun f(a: Int): String {\n return \"n=${1}${true}$a\"\n}\n",
+            "f",
+            1
+        )
     );
 }
 

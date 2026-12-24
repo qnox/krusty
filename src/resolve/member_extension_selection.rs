@@ -1,3 +1,4 @@
+use super::member_extension_instantiation::ResultPreference;
 use super::*;
 use crate::types::TyKind;
 
@@ -151,6 +152,15 @@ pub(super) fn retain_inapplicable_delegate_convention(
     }
 }
 
+/// How an applicable member extension ranks: its applicability rank, and the result preferences
+/// overload selection narrows by before receiver specificity.
+#[derive(Clone, Copy)]
+pub(super) struct CandidateScore {
+    pub(super) rank: (usize, std::cmp::Reverse<usize>, bool),
+    pub(super) result: ResultPreference,
+}
+
+/// Keeps the candidates the selection admits and that the shared result preferences favor.
 pub(super) fn retain_selected(
     candidates: &mut Vec<MemberExtensionFunctionCandidate>,
     selection: MemberExtensionSelection,
@@ -158,6 +168,7 @@ pub(super) fn retain_selected(
     if selection.admits_only_operators() {
         candidates.retain(|candidate| candidate.is_operator);
     }
+    ResultPreference::retain_preferred(candidates, |candidate| candidate.score.result);
 }
 
 /// A formal's call-site solution, or `None` when it is still the formal itself.
@@ -406,7 +417,10 @@ pub(super) fn candidate(
         diagnostic_candidate: shape.diagnostic_candidate.clone(),
         priority: shape.priority,
         dispatch_receiver: shape.dispatch_receiver,
-        score: instantiated.score,
+        score: CandidateScore {
+            rank: instantiated.score,
+            result: instantiated.result_preference,
+        },
         physical_receiver: shape.function.physical_receiver,
         extension_receiver: instantiated.extension_receiver,
         params: instantiated.logical_params,
@@ -482,6 +496,8 @@ impl MemberExtensionFunctionCandidate {
             name: self.physical_name.clone(),
             params: self.params.clone(),
             physical_params: self.physical_params.clone(),
+            declared_params: self.declared_params.clone().into_boxed_slice(),
+            inline_modifiers: self.call_sig.inline_modifiers.clone().into_boxed_slice(),
             context_args: self.context_args.clone(),
             ret: self.ret,
             physical_ret: self.physical_ret,
@@ -627,7 +643,18 @@ impl Checker<'_> {
                 args,
                 arg_tys,
             },
-            SelectedParameters::new(&validation_params, &validation_params, None),
+            SelectedParameters::new(
+                CalleeDeclaration::Signature(CalleeSignature {
+                    name,
+                    params: &validation_params,
+                    call_sig: &candidate.call_sig,
+                    context_count: 0,
+                    ret: candidate.ret,
+                }),
+                &validation_params,
+                &validation_params,
+                None,
+            ),
             &candidate.call_sig,
             None,
         ) {
@@ -742,8 +769,14 @@ pub(super) fn member_extension_lambda_shape_with(
             .iter()
             .any(|count| *count > 0)
             .then_some(context_counts);
-        plans.push((shape.priority, instantiated.score, lambda_shape));
+        plans.push((
+            shape.priority,
+            instantiated.score,
+            instantiated.result_preference,
+            lambda_shape,
+        ));
     }
+    ResultPreference::retain_preferred(&mut plans, |plan| plan.2);
     let maximal = maximal_member_extensions(oracle, &plans, |(priority, ..)| *priority);
     let Some(best_score) = maximal.iter().map(|index| plans[*index].1).max() else {
         return MemberExtensionLambdaShape::Absent;
@@ -754,10 +787,10 @@ pub(super) fn member_extension_lambda_shape_with(
     let Some(selected) = best.next() else {
         return MemberExtensionLambdaShape::Absent;
     };
-    if best.any(|index| plans[index].2 != plans[selected].2) {
+    if best.any(|index| plans[index].3 != plans[selected].3) {
         return MemberExtensionLambdaShape::Ambiguous;
     }
-    MemberExtensionLambdaShape::Selected(Box::new(plans.swap_remove(selected).2))
+    MemberExtensionLambdaShape::Selected(Box::new(plans.swap_remove(selected).3))
 }
 
 #[cfg(test)]

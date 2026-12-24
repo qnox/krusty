@@ -40,7 +40,8 @@ use super::super::objects::REFERENCE;
 use super::super::runtime::Runtime;
 use super::callable_registry::CallableRegistry;
 use super::classes::{
-    accessor_function, field_carrier, Accessor, BridgedMember, FileClasses, OverrideBridge,
+    accessor_function, field_carrier, field_getter_results, Accessor, BridgedMember, FileClasses,
+    OverrideBridge,
 };
 use super::laid_out_classes::{
     BridgeRejection, DependencyImplementation, ResultAdapter, SignatureAdapters,
@@ -453,6 +454,24 @@ impl FileRecorder<'_, '_, '_> {
                 )
                 .map(Some)
             }
+            InterfaceEntry::Slot(Slot::DeclaredBridge {
+                parameters,
+                result,
+                target_slot,
+                target,
+            }) => {
+                let implementation = match target_slot {
+                    Some(slot) => self.slot_function(*slot)?,
+                    None => self.slot_entry(&Slot::Function(*target))?,
+                };
+                let target = &ir.functions[*target as usize];
+                self.thunk(
+                    (parameters, *result),
+                    (&target.params, target.ret),
+                    implementation,
+                )
+                .map(Some)
+            }
             InterfaceEntry::Slot(Slot::AccessorBridge {
                 declared,
                 implemented,
@@ -582,6 +601,19 @@ impl FileRecorder<'_, '_, '_> {
                     self.declined("an inherited slot with no function of another file")
                 })
             }
+            // A runtime exception's own `message` or `cause`: the reader of its storage, which
+            // the class table holds at the slot every such table shares.
+            Slot::ThrowableMember(member) => {
+                let function = self.program.runtime.exceptions.reader(*member);
+                let ty = self.program.runtime.objects.throwable_slot_types
+                    [(member.slot() - krusty::backend::class_tables::ANY_SLOTS) as usize];
+                let signature = self
+                    .program
+                    .module
+                    .func_signature(ty)
+                    .ok_or("a runtime exception reader with no signature")?;
+                Ok((function, signature))
+            }
             Slot::Function(function) => {
                 let index = self
                     .recording
@@ -598,11 +630,12 @@ impl FileRecorder<'_, '_, '_> {
             }
             Slot::FieldGetter { class, field } | Slot::FieldSetter { class, field } => {
                 let setter = matches!(slot, Slot::FieldSetter { .. });
-                let value = field_carrier(self.program.module, ir, *class, *field)?;
                 let signature = if setter {
+                    let value = field_carrier(self.program.module, ir, *class, *field)?;
                     (vec![REFERENCE, value], Vec::new())
                 } else {
-                    (vec![REFERENCE], vec![value])
+                    let results = field_getter_results(self.program.module, ir, *class, *field)?;
+                    (vec![REFERENCE], results)
                 };
                 let ty = self
                     .program
@@ -718,7 +751,9 @@ impl FileRecorder<'_, '_, '_> {
                     self.program.runtime.unit_object(self.program.module),
                 ));
             }
-            ([ValType::Ref { .. }], []) if implemented.1 == Ty::Nothing => adapters.diverges = true,
+            // An override returning `Nothing` never returns, so whatever carrier the declared result has
+            // is never produced.
+            ([_], []) if implemented.1 == Ty::Nothing => adapters.diverges = true,
             (declared, implementation) if declared == implementation => {}
             _ => return Err(unadapted()),
         }
@@ -851,7 +886,7 @@ impl FileRecorder<'_, '_, '_> {
                 });
                 form.emit_box(&mut code, scratch);
             }
-            ([ValType::Ref { .. }], []) if adapters.diverges => {
+            ([_], []) if adapters.diverges => {
                 code.unreachable();
             }
             ([wide], []) if *wide == REFERENCE => {
@@ -1379,10 +1414,12 @@ impl FileRecorder<'_, '_, '_> {
         let (placed, slot) = match interface_number {
             Some(number) => (numbered.get(&number).cloned(), None),
             None => {
+                // The slot is the one of the declaration the accessor realizes, which an edge
+                // for each further declaration it overrides shares.
                 let key = if setter {
-                    SlotKey::Setter(edge.overridden)
+                    SlotKey::Setter(edge.implementation)
                 } else {
-                    SlotKey::Getter(edge.overridden)
+                    SlotKey::Getter(edge.implementation)
                 };
                 match self.classes.tables.slot(owner, &key) {
                     Some(slot) => (Some(self.slot_function(slot)?), Some(slot)),

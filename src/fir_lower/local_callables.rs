@@ -43,7 +43,7 @@ impl BodyLowering<'_> {
             else {
                 continue;
             };
-            let (function, owner) = self.predeclare_local_function(body, *callable)?;
+            let (function, owner) = self.predeclare_local_function(body, *callable, false)?;
             if *suspend && !self.ir.suspend_funs.contains(&function) {
                 self.ir.suspend_funs.push(function);
             }
@@ -132,6 +132,7 @@ impl BodyLowering<'_> {
                 unit_as_value: false,
                 retain_inline_template: false,
                 tailrec,
+                direct_inlined: false,
             };
             let lowered = self.lower_nested_function(body, function, enclosure, enclosure, form)?;
             self.ir.functions[function as usize].body = Some(lowered.callable);
@@ -166,6 +167,10 @@ impl BodyLowering<'_> {
                 self.ir
                     .binding_read_stability
                     .insert(holder, crate::ir::IrBindingStability::Stable);
+            } else if capture.direct_mutable {
+                self.ir
+                    .binding_read_stability
+                    .insert(holder, crate::ir::IrBindingStability::Mutable);
             }
             Ok(holder)
         }
@@ -204,12 +209,44 @@ impl BodyLowering<'_> {
         Ok(self.ir.add_expr(IrExpr::GetValue(capture.slot)))
     }
 
+    pub(super) fn captured_value_write(
+        &mut self,
+        enclosing_depth: u32,
+        source: crate::fir::LocalValueId,
+        value: ExprId,
+        origin: crate::fir::OriginId,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let capture = self
+            .capture_slots
+            .get(&(enclosing_depth, crate::fir::FirCaptureSource::Value(source)))
+            .cloned()
+            .ok_or(FirLoweringFailure::MissingCapture {
+                enclosing_depth,
+                source: crate::fir::FirCaptureSource::Value(source),
+            })?;
+        if capture.shared_cell {
+            Ok(self.shared_cell_write(capture.slot, capture.ty, value))
+        } else if capture.direct_mutable {
+            Ok(self.ir.add_expr(IrExpr::SetValue {
+                var: capture.slot,
+                value,
+            }))
+        } else {
+            Err(FirLoweringFailure::UnsharedCaptureWrite {
+                origin,
+                enclosing_depth,
+                source,
+            })
+        }
+    }
+
     pub(super) fn checked_local_call(
         &mut self,
         target: FirLocalCallableRef,
         extension_receiver: Option<crate::fir::FirReceiver>,
         arguments: &[crate::fir::FirCallArgument],
         parameter_types: &[crate::fir::ResolvedTy],
+        type_arguments: &[crate::fir::ResolvedTy],
     ) -> Result<(ExprId, Ty), FirLoweringFailure> {
         let (realization, external) = self.local_function(&target)?;
         let captures = if external {
@@ -281,12 +318,14 @@ impl BodyLowering<'_> {
             let source = self.converted_type(*source, *conversion)?;
             *value = self.coerce_to_declared(*value, source, declared);
         }
+        let type_arguments = type_arguments.iter().map(|ty| ty.get()).collect::<Vec<_>>();
         let call = self.materialize_local_call(
             &target,
             &realization,
             captures,
             extension_receiver,
             &lowered,
+            &type_arguments,
         )?;
         let declared = self.ir.functions[realization.function as usize].ret;
         Ok((call, declared))
@@ -299,7 +338,21 @@ impl BodyLowering<'_> {
         captures: Vec<ExprId>,
         extension_receiver: Option<ExprId>,
         arguments: &[crate::ir::IrCheckedArgument],
+        type_arguments: &[Ty],
     ) -> Result<ExprId, FirLoweringFailure> {
+        let expected_type_arguments = self
+            .ir
+            .signatures
+            .get(&realization.function)
+            .map_or(0, |signature| signature.declared_type_parameters().count());
+        if type_arguments.len() != expected_type_arguments {
+            return Err(FirLoweringFailure::MissingLocalTypeArguments {
+                function: realization.function,
+                expected: expected_type_arguments,
+                actual: type_arguments.len(),
+            });
+        }
+        let type_arguments = type_arguments.to_vec().into_boxed_slice();
         let logical_count = self.ir.functions[realization.function as usize]
             .params
             .len()
@@ -392,6 +445,7 @@ impl BodyLowering<'_> {
                     Callee::LocalWithDefaults {
                         function: realization.function,
                         defaults: default_arguments.clone(),
+                        type_arguments: type_arguments.clone(),
                     },
                     |owner| Callee::ClassStaticWithDefaults {
                         owner,
@@ -403,14 +457,16 @@ impl BodyLowering<'_> {
             )
         } else {
             (
-                realization
-                    .owner
-                    .map_or(Callee::Local(realization.function), |owner| {
-                        Callee::ClassStatic {
-                            owner,
-                            function: realization.function,
-                        }
-                    }),
+                realization.owner.map_or(
+                    Callee::Local {
+                        function: realization.function,
+                        type_arguments,
+                    },
+                    |owner| Callee::ClassStatic {
+                        owner,
+                        function: realization.function,
+                    },
+                ),
                 physical
                     .into_iter()
                     .collect::<Option<Vec<_>>>()
@@ -436,8 +492,9 @@ impl BodyLowering<'_> {
         suspend: bool,
         // Whether the lambda implements a functional interface method that returns `Unit`.
         unit_method: bool,
+        direct_inlined: bool,
     ) -> Result<ExprId, FirLoweringFailure> {
-        let (function, owner) = self.predeclare_local_function(body, callable)?;
+        let (function, owner) = self.predeclare_local_function(body, callable, direct_inlined)?;
         if let Some(inferred) = body.inferred_result_type() {
             self.ir
                 .lambda_inferred_results
@@ -481,10 +538,10 @@ impl BodyLowering<'_> {
         // nevertheless the semantic caller of an inline expansion in its body. A plain lambda is
         // not a declaration scope, so declarations it contains still belong to the enclosing scope;
         // a suspend lambda may be one, and the backend that realizes it decides.
+        if let Some(outer) = self.enclosure {
+            self.ir.facts_mut(function).written_in = Some(outer);
+        }
         let declaration_enclosure = if suspend {
-            if let Some(outer) = self.enclosure {
-                self.ir.lambda_enclosures.insert(function, outer);
-            }
             Some(crate::ir::IrEnclosure::Lambda(function))
         } else {
             self.enclosure
@@ -495,6 +552,7 @@ impl BodyLowering<'_> {
             unit_as_value,
             retain_inline_template: true,
             tailrec: false,
+            direct_inlined,
         };
         let lowered = self.lower_nested_function(
             body,
@@ -574,6 +632,7 @@ impl BodyLowering<'_> {
         let LocalReferenceBindings {
             extension_receiver,
             context_arguments,
+            type_arguments,
         } = bindings;
         let (realization, external) = self.local_function(&target)?;
         let captures = if external {
@@ -605,6 +664,7 @@ impl BodyLowering<'_> {
                 contexts: &contexts,
                 captures: &captures,
                 extension_receiver,
+                type_arguments,
             },
             adaptation,
             reference_ty,
@@ -628,6 +688,7 @@ impl BodyLowering<'_> {
             contexts: bound_contexts,
             captures: bound_captures,
             extension_receiver: bound_extension_receiver,
+            type_arguments,
         } = bound;
         // The adapter takes the bound context arguments first, then the local function's
         // captures, then a bound extension receiver, then its own parameters.
@@ -828,12 +889,14 @@ impl BodyLowering<'_> {
         } else {
             None
         };
+        let type_arguments = type_arguments.iter().map(|ty| ty.get()).collect::<Vec<_>>();
         let call = self.materialize_local_call(
             target,
             realization,
             wrapper_captures,
             wrapper_extension_receiver,
             &arguments,
+            &type_arguments,
         )?;
         let selected_result = self.ir.functions[realization.function as usize].ret;
         let body = self
@@ -982,6 +1045,15 @@ impl BodyLowering<'_> {
                         );
                     }
                 }
+                // A class-storage capture at depth 0 is supplied by the member body reading its
+                // own instance's field; deeper it is a callable's captured copy of that value.
+                if depth == 0 {
+                    if let crate::fir::FirCaptureSource::ClassStorage { owner, field } =
+                        capture.source
+                    {
+                        return self.class_storage_read(owner, field);
+                    }
+                }
                 let slot = if depth == 0 {
                     self.value_slot(capture.source.value().ok_or(
                         FirLoweringFailure::MissingCapture {
@@ -1063,10 +1135,32 @@ impl BodyLowering<'_> {
             .is_some_and(|function| self.ir.foreign_inline_templates.contains(&function))
     }
 
+    fn capture_uses_shared_cell(&self, capture: &FirCapture, direct_inlined: bool) -> bool {
+        if !capture.shared_cell {
+            return false;
+        }
+        if !direct_inlined {
+            return true;
+        }
+        if capture.enclosing_depth == 0 {
+            match capture.source {
+                crate::fir::FirCaptureSource::Value(source) => {
+                    self.shared_local_type(source).is_some()
+                }
+                _ => true,
+            }
+        } else {
+            self.capture_slots
+                .get(&(capture.enclosing_depth - 1, capture.source))
+                .is_some_and(|enclosing| enclosing.shared_cell)
+        }
+    }
+
     fn predeclare_local_function(
         &mut self,
         body: &FirBody,
         callable: LocalCallableId,
+        direct_inlined: bool,
     ) -> Result<(crate::ir::FunId, Option<crate::types::TypeName>), FirLoweringFailure> {
         let result = body
             .result_type()
@@ -1151,7 +1245,7 @@ impl BodyLowering<'_> {
             None
         };
         for (ordinal, capture) in body.captures().iter().enumerate() {
-            if capture.shared_cell {
+            if self.capture_uses_shared_cell(capture, direct_inlined) {
                 self.ir.shared_capture_parameters.insert(
                     (function, body.value_capture_position(ordinal)),
                     capture.ty.get(),
@@ -1286,9 +1380,11 @@ impl BodyLowering<'_> {
             (None, crate::fir::FirCaptureSource::Value(value)) => {
                 Ok(self.crossinline_parameter_slot(value))
             }
-            (None, crate::fir::FirCaptureSource::ConstructorPrefix { owner, field }) => {
-                self.class_capture_crossinline_parameter(owner, field)
-            }
+            (
+                None,
+                crate::fir::FirCaptureSource::ConstructorPrefix { owner, field }
+                | crate::fir::FirCaptureSource::ClassStorage { owner, field },
+            ) => self.class_capture_crossinline_parameter(owner, field),
             (Some(depth), source) => self
                 .capture_slots
                 .get(&(depth, source))
@@ -1336,6 +1432,7 @@ impl BodyLowering<'_> {
             unit_as_value,
             retain_inline_template,
             tailrec,
+            direct_inlined,
         } = form;
         #[cfg(feature = "trace")]
         super::body_trace::trace_checked_body(body, self.index);
@@ -1365,12 +1462,14 @@ impl BodyLowering<'_> {
                         "a lifted callable publishes one captured-value identity per capture"
                     ),
                 };
+                let shared_cell = self.capture_uses_shared_cell(capture, direct_inlined);
                 Ok((
                     (capture.enclosing_depth, capture.source),
                     CaptureSlot {
                         slot: body.value_capture_position(slot),
                         ty: capture.ty,
-                        shared_cell: capture.shared_cell,
+                        shared_cell,
+                        direct_mutable: direct_inlined && capture.shared_cell && !shared_cell,
                         stable: self.capture_source_is_stable(capture),
                         crossinline_parameter: self.captured_crossinline_parameter(capture)?,
                         declared,
@@ -1417,6 +1516,9 @@ impl BodyLowering<'_> {
         nested.realize_local_functions()?;
         let mut defaults = vec![None; local_function_parameters(body).len()];
         nested.in_default_argument = true;
+        if !body.default_values().is_empty() {
+            nested.enclosure = super::default_enclosure(declaration_enclosure);
+        }
         for default in body.default_values() {
             let mut logical = default.parameter as usize;
             if body.receiver_type().is_some()
@@ -1437,6 +1539,7 @@ impl BodyLowering<'_> {
             };
             *slot = Some(nested.expression(default.value)?);
         }
+        nested.enclosure = declaration_enclosure;
         nested.in_default_argument = false;
         if defaults.iter().any(Option::is_some) {
             let parameters = nested
@@ -1522,6 +1625,9 @@ struct NestedCallableForm {
     /// The body is also kept as the template its inline call sites splice (a lambda's).
     retain_inline_template: bool,
     tailrec: bool,
+    /// Whether this lambda is spliced directly at its sole invocation/array-init site without
+    /// introducing a surviving closure or frame.
+    direct_inlined: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1714,7 +1820,8 @@ fn captured_declaration(
                 },
             }
         }
-        crate::fir::FirCaptureSource::ConstructorPrefix { owner, field } => {
+        crate::fir::FirCaptureSource::ConstructorPrefix { owner, field }
+        | crate::fir::FirCaptureSource::ClassStorage { owner, field } => {
             let class = ir
                 .checked_classifier_classes
                 .get(&owner)
@@ -1950,18 +2057,18 @@ pub(super) fn record_lifting_sites(
     body: &FirBody,
     index: &crate::fir::ResolvedModuleIndex,
     ir: &mut crate::ir::IrFile,
-) {
+) -> Result<(), super::FirLoweringFailure> {
     let declaration = crate::fir::DeclarationId::from_raw(body.owner().raw());
     let Some(source) = index
         .declaration_anchor(declaration)
         .map(|anchor| anchor.source)
     else {
-        return;
+        return Ok(());
     };
     let Some(source_order) = index.source_order(declaration) else {
-        return;
+        return Ok(());
     };
-    let container = super::root_enclosure(index, ir, declaration);
+    let container = super::root_enclosure(index, ir, declaration)?;
     let mut sites = Vec::new();
     body.collect_lifting_sites(&mut sites);
     for site in sites {
@@ -1994,12 +2101,14 @@ pub(super) fn record_lifting_sites(
             },
         );
     }
+    Ok(())
 }
 
 /// What a checked local callable reference binds at its own site.
 pub(super) struct LocalReferenceBindings<'a> {
     pub(super) extension_receiver: Option<crate::fir::FirReceiver>,
     pub(super) context_arguments: &'a [crate::fir::FirReceiver],
+    pub(super) type_arguments: &'a [crate::fir::ResolvedTy],
 }
 
 /// The lowered values a local callable reference captures: the reference site's context
@@ -2008,6 +2117,7 @@ struct LocalReferenceValues<'a> {
     contexts: &'a [ExprId],
     captures: &'a [ExprId],
     extension_receiver: Option<ExprId>,
+    type_arguments: &'a [crate::fir::ResolvedTy],
 }
 
 /// Shared lambda origin specification recorded for both source-checked lambdas and plugin lambdas.

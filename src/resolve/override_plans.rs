@@ -10,6 +10,7 @@ mod inherited_defaults;
 mod inherited_status;
 mod member_slots;
 mod published_recheck;
+pub(super) mod realizers;
 
 pub(super) use published_recheck::published_function_override_matches;
 
@@ -834,6 +835,7 @@ fn publish_inherited_interface_property_plans(
                     implementation: implementation_target,
                     implementation_owner: implementation.owner,
                     overridden,
+                    overridden_external_property: applied.getter.external_property_identity,
                     overridden_owner: supertype.classifier,
                     overridden_is_interface: true,
                     name: name.clone().into_boxed_str(),
@@ -1007,6 +1009,7 @@ fn append_property_override_edges(
                 implementation: implementation_target,
                 implementation_owner,
                 overridden,
+                overridden_external_property: applied.getter.external_property_identity,
                 overridden_owner: supertype.classifier,
                 overridden_is_interface,
                 name: name.into(),
@@ -1466,7 +1469,11 @@ fn function_override_plans(
             resolved_signature,
             signature.is_suspend(),
         );
-        if signature.is_override() {
+        let may_override = signature.is_override()
+            || index
+                .declaration_header(declaration)
+                .is_some_and(|header| header.flags.has(DeclarationFlags::COMPILER_GENERATED));
+        if may_override {
             append_function_override_edges(
                 index,
                 source,
@@ -1674,7 +1681,10 @@ pub(crate) fn publish_checked_local_override_plans(
                         let Some(member) = index.declaration_header(declaration) else {
                             continue;
                         };
-                        if !member.flags.has(DeclarationFlags::OVERRIDE) {
+                        let may_override = member.flags.has(DeclarationFlags::OVERRIDE)
+                            || (member.kind == crate::fir::DeclarationKind::Function
+                                && member.flags.has(DeclarationFlags::COMPILER_GENERATED));
+                        if !may_override {
                             continue;
                         }
                         let Some(name) = index.declaration_name(declaration) else {

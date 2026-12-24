@@ -57,10 +57,11 @@ pub(super) fn finalize_defaults(ir: &mut IrFile) -> Result<(), FirFileLoweringFa
     Ok(())
 }
 
-/// Decide where each construction is evaluated. kotlinc substitutes an omitted element's
-/// declaration default at the construction, so a construction inside that default runs in the
-/// scopes of every construction omitting the element, transitively; one inside a default nothing
-/// here omits runs nowhere in this source.
+/// Decide where each construction is evaluated. kotlinc generates an annotation's `$annotationImpl$`
+/// implementation (including its default constructor covering every declared default) inside its
+/// instantiating scope, so any nested annotation construction inside a declared default of an
+/// instantiated annotation runs in that instantiating scope even if the caller supplied every
+/// argument explicitly; one inside a default of an uninstantiated annotation runs nowhere here.
 pub(super) fn assign_evaluation_scopes(ir: &mut IrFile) {
     let mut roots = ir
         .annotation_constructions
@@ -85,17 +86,15 @@ pub(super) fn assign_evaluation_scopes(ir: &mut IrFile) {
         .filter(|expression| !in_defaults.contains(expression))
         .collect::<Vec<_>>();
     while let Some(consumer) = pending.pop() {
-        let IrExpr::New { defaults, .. } = ir.expr(consumer) else {
-            continue;
-        };
         let construction = &ir.annotation_constructions[&consumer];
-        let omitted = defaults
+        let defaults = construction
+            .defaults
             .iter()
-            .filter_map(|parameter| construction.defaults.get(*parameter as usize).copied())
             .flatten()
+            .copied()
             .collect::<Vec<_>>();
         let scopes = construction.scopes.clone();
-        for nested in constructions_under(ir, omitted) {
+        for nested in constructions_under(ir, defaults) {
             let Some(construction) = ir.annotation_constructions.get_mut(&nested) else {
                 continue;
             };
@@ -181,9 +180,9 @@ fn element_value_with_bindings(
             stmts,
             value: Some(value),
         } => operand_bound_value(ir, stmts, *value, declared, bindings)?,
-        IrExpr::EnumEntry { classifier, name } => {
-            AnnoValue::enum_entry(*classifier, name.to_string())
-        }
+        IrExpr::EnumEntry {
+            classifier, name, ..
+        } => AnnoValue::enum_entry(*classifier, name.to_string()),
         IrExpr::KClassLiteral {
             classifier: Some(classifier),
             value: None,
@@ -405,6 +404,7 @@ mod tests {
                 members: vec![("value".into(), Ty::Int)],
                 defaults: vec![Some(closed)],
                 scopes: vec![None],
+                external: false,
             },
         );
 
@@ -443,6 +443,7 @@ mod tests {
                 members: vec![("value".into(), Ty::Int)],
                 defaults: vec![None],
                 scopes: vec![None],
+                external: false,
             },
         );
 
@@ -452,5 +453,122 @@ mod tests {
                 interface
             ))
         );
+    }
+
+    #[test]
+    fn assign_evaluation_scopes_propagates_to_explicitly_constructed_annotation_defaults() {
+        let leaf = type_name("sample/Leaf");
+        let branch = type_name("sample/Branch");
+        let unused = type_name("sample/Unused");
+        let caller = type_name("sample/Caller");
+        let mut ir = IrFile::default();
+
+        let leaf_in_branch_default = ir.add_expr(IrExpr::New {
+            internal: leaf,
+            args: Vec::new(),
+            ctor_params: None,
+            declared_params: None,
+            ctor_desc: None,
+            external_target: None,
+            defaults: Box::new([]),
+            default_prefix_count: 0,
+        });
+        let leaf_in_unused_default = ir.add_expr(IrExpr::New {
+            internal: leaf,
+            args: Vec::new(),
+            ctor_params: None,
+            declared_params: None,
+            ctor_desc: None,
+            external_target: None,
+            defaults: Box::new([]),
+            default_prefix_count: 0,
+        });
+        let explicit_leaf = ir.add_expr(IrExpr::New {
+            internal: leaf,
+            args: Vec::new(),
+            ctor_params: None,
+            declared_params: None,
+            ctor_desc: None,
+            external_target: None,
+            defaults: Box::new([]),
+            default_prefix_count: 0,
+        });
+        // `Branch(explicit_leaf)` supplies its parameter explicitly (`defaults` empty), so `Branch`'s
+        // generated implementation still emits a default constructor referencing `leaf_in_branch_default`.
+        let branch_call = ir.add_expr(IrExpr::New {
+            internal: branch,
+            args: vec![explicit_leaf],
+            ctor_params: Some(vec![Ty::obj_name(leaf)]),
+            declared_params: None,
+            ctor_desc: None,
+            external_target: None,
+            defaults: Box::new([]),
+            default_prefix_count: 0,
+        });
+
+        let empty_prov =
+            crate::libraries::AnnotationArgumentProvenance::from_selected(0, &[], &[]).unwrap();
+        let branch_prov =
+            crate::libraries::AnnotationArgumentProvenance::from_selected(1, &[0], &[]).unwrap();
+
+        ir.annotation_constructions.insert(
+            leaf_in_branch_default,
+            crate::ir::IrAnnotationConstruction {
+                interface: leaf,
+                members: Vec::new(),
+                arguments: empty_prov.clone(),
+                defaults: Vec::new(),
+                scopes: vec![None],
+                external: false,
+            },
+        );
+        ir.annotation_constructions.insert(
+            leaf_in_unused_default,
+            crate::ir::IrAnnotationConstruction {
+                interface: leaf,
+                members: Vec::new(),
+                arguments: empty_prov.clone(),
+                defaults: Vec::new(),
+                scopes: vec![None],
+                external: false,
+            },
+        );
+        ir.annotation_constructions.insert(
+            explicit_leaf,
+            crate::ir::IrAnnotationConstruction {
+                interface: leaf,
+                members: Vec::new(),
+                arguments: empty_prov,
+                defaults: Vec::new(),
+                scopes: vec![Some(caller)],
+                external: false,
+            },
+        );
+        ir.annotation_constructions.insert(
+            branch_call,
+            crate::ir::IrAnnotationConstruction {
+                interface: branch,
+                members: vec![("leaf".into(), Ty::obj_name(leaf))],
+                arguments: branch_prov,
+                defaults: vec![Some(leaf_in_branch_default)],
+                scopes: vec![Some(caller)],
+                external: false,
+            },
+        );
+
+        let mut unused_decl = crate::ir::IrClass::synthetic(unused);
+        unused_decl.is_annotation = true;
+        ir.classes.push(unused_decl);
+        ir.insert_class_ctor_defaults_name(unused, vec![Some(leaf_in_unused_default)]);
+
+        assign_evaluation_scopes(&mut ir);
+
+        assert_eq!(
+            ir.annotation_constructions[&leaf_in_branch_default].scopes,
+            vec![Some(caller)]
+        );
+        assert!(ir.annotation_constructions[&leaf_in_unused_default]
+            .scopes
+            .is_empty());
     }
 }

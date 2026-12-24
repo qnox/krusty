@@ -12,8 +12,10 @@ pub(super) enum BoxOp {
     Unbox(TypeName),
     UnboxNull(TypeName),
     Narrow(TypeName),
-    /// Render a non-null unboxed value as text through its class's static `toString-impl`.
-    StringOf(TypeName),
+    /// Render a non-null unboxed value as text through its class's static `toString-impl`. The
+    /// call is built at the offsets of the concatenation the value is a part of, as kotlinc's
+    /// inline-class lowering builds it.
+    StringOf(TypeName, ExprId),
     /// Render a nullable unboxed value as text: `"null"` when null, else `toString-impl`.
     StringOfNull(TypeName),
 }
@@ -29,8 +31,15 @@ impl BoxOp {
     }
 }
 
-/// Replace the unboxed value at `id` with `X.toString-impl(value)`.
-pub(super) fn to_string_wrap(ir: &mut IrFile, id: ExprId, x: TypeName, under: &Under) {
+/// Replace the unboxed value at `id` with `X.toString-impl(value)`, a call at the offsets of the
+/// concatenation `concat` it renders a part of.
+pub(super) fn to_string_wrap(
+    ir: &mut IrFile,
+    id: ExprId,
+    concat: ExprId,
+    x: TypeName,
+    under: &Under,
+) {
     let new_id = clone_below_representation_wrapper(ir, id);
     let u = under.get(&x).map(|t| erase(t, under)).unwrap_or(Ty::Error);
     ir.exprs[id as usize] = IrExpr::Call {
@@ -43,6 +52,7 @@ pub(super) fn to_string_wrap(ir: &mut IrFile, id: ExprId, x: TypeName, under: &U
         dispatch_receiver: None,
         args: vec![new_id],
     };
+    ir.copy_position(concat, id);
     ir.set_physical_type(id, Ty::String);
     // The part is still a value-class operand: its text is appended as that type, not as a String.
     ir.set_logical_type(id, Ty::obj_name(x));

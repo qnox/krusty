@@ -99,7 +99,25 @@ pub(super) fn emit(
     let temps = elements
         .iter()
         .any(|&element| emitter.spills_operand_prefix(element))
-        .then(|| emitter.spill_to_temps(elements, code));
+        .then(|| {
+            if !(elements.len() == 1 && spreads[0]) && !element_type.is_jvm_scalar() {
+                elements
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &element)| {
+                        let ty = if spreads[index] {
+                            emitter.emit_value(element, code);
+                            emitter.value_ty(element)
+                        } else {
+                            emitter.emit_reference_array_element(element, code)
+                        };
+                        emitter.spill_operand(element, ty, code)
+                    })
+                    .collect()
+            } else {
+                emitter.spill_to_temps(elements, code)
+            }
+        });
     if elements.len() == 1 && spreads[0] {
         if element_type.is_jvm_scalar() {
             emit_primitive_copy(emitter, element_type, elements[0], temps.as_deref(), code);
@@ -461,13 +479,16 @@ fn emit_reference_spread(
     for (index, &element) in elements.iter().enumerate() {
         mark_array_line(emitter, array, code);
         load(builder_ty, builder_slot, code);
-        if let Some(temps) = temps {
+        let produced = if let Some(temps) = temps {
             let (slot, ty, _) = temps[index];
             load(ty, slot, code);
-        } else {
+            ty
+        } else if spreads[index] {
             emitter.emit_value(element, code);
-        }
-        let produced = temps.map_or_else(|| emitter.value_ty(element), |temps| temps[index].1);
+            emitter.value_ty(element)
+        } else {
+            emitter.emit_reference_array_element(element, code)
+        };
         let method = if spreads[index] {
             emitter
                 .cw
@@ -551,10 +572,15 @@ pub(super) fn emit_packed_array(
         mark_array_line(emitter, array, code);
         load(array_type, slot, code);
         code.push_int(index as i32, emitter.cw);
-        emitter.emit_value(element, code);
+        let produced = if reference_array {
+            emitter.emit_reference_array_element(element, code)
+        } else {
+            emitter.emit_value(element, code);
+            emitter.value_ty(element)
+        };
         // A nullable unsigned element is already the boxed value (or null). Boxing again calls
         // `box-impl` on a reference.
-        box_reference_scalar(emitter, box_element, emitter.value_ty(element), code);
+        box_reference_scalar(emitter, box_element, produced, code);
         code.array_store(store_op, width);
     }
 
@@ -575,7 +601,17 @@ fn emit_packed_array_through_temps(
     let array_type = array.ty;
     let element_type = array_jvm_element(array_type);
     let reference_array = array_type.is_reference_array();
-    let temps = emitter.spill_to_temps(elements, code);
+    let temps = if reference_array {
+        elements
+            .iter()
+            .map(|&element| {
+                let ty = emitter.emit_reference_array_element(element, code);
+                emitter.spill_operand(element, ty, code)
+            })
+            .collect()
+    } else {
+        emitter.spill_to_temps(elements, code)
+    };
 
     mark_array_line(emitter, array, code);
     code.push_int(elements.len() as i32, emitter.cw);
@@ -611,4 +647,147 @@ fn emit_packed_array_through_temps(
     load(jvm_array_type, slot, code);
     emitter.release_temporary(array_lease);
     emitter.release_operand_spills(&temps);
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ir_emit::invariant_tests::emit_for_test;
+    use crate::ir_emit::EmitRun;
+    use krusty::ir::{Callee, IrExpr, IrFile, IrFunction, IrIntrinsic, IrKlibChecks, IrTypeOp};
+    use krusty::jvm::classreader::read_method_code;
+    use krusty::types::Ty;
+
+    fn add_erased_fizz(ir: &mut IrFile) -> u32 {
+        let param = ir.add_expr(IrExpr::GetValue(0));
+        let returned = ir.add_expr(IrExpr::Return(Some(param)));
+        ir.add_fun(IrFunction {
+            name: "fizz".into(),
+            params: vec![Ty::obj("java/lang/Object")],
+            ret: Ty::obj("java/lang/Object"),
+            body: Some(returned),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![None],
+        })
+    }
+
+    fn erased_generic_call(ir: &mut IrFile, fizz: u32, arg: u32) -> u32 {
+        let call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Local {
+                function: fizz,
+                type_arguments: Box::default(),
+            }),
+            dispatch_receiver: None,
+            args: vec![arg],
+        });
+        ir.set_physical_type(call, Ty::obj("java/lang/Object"));
+        ir.add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, call, Ty::Int))
+    }
+
+    #[test]
+    fn reference_array_stores_keep_erased_generic_call_results_in_object_slot() {
+        let mut ir = IrFile::default();
+        let fizz = add_erased_fizz(&mut ir);
+        let obj_arg = ir.add_expr(IrExpr::GetValue(0));
+        let element = erased_generic_call(&mut ir, fizz, obj_arg);
+        let array = ir.add_expr(IrExpr::Vararg {
+            array_type: Ty::obj_args("kotlin/Array", &[Ty::Int]),
+            spreads: vec![false],
+            elements: vec![element],
+            spreads_read_when_filled: IrKlibChecks::default(),
+        });
+        let returned = ir.add_expr(IrExpr::Return(Some(array)));
+        ir.add_fun(IrFunction {
+            name: "pack".into(),
+            params: vec![Ty::obj("java/lang/Object")],
+            ret: Ty::obj_args("kotlin/Array", &[Ty::Int]),
+            body: Some(returned),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![None],
+        });
+
+        let target_array = ir.add_expr(IrExpr::GetValue(0));
+        let index = ir.add_expr(IrExpr::Const(krusty::ir::IrConst::Int(0)));
+        let set_arg = ir.add_expr(IrExpr::GetValue(1));
+        let set_value = erased_generic_call(&mut ir, fizz, set_arg);
+        let store = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Intrinsic {
+                operation: IrIntrinsic::ArraySet,
+                ret: Ty::Unit,
+            }),
+            dispatch_receiver: Some(target_array),
+            args: vec![index, set_value],
+        });
+        let ret_unit = ir.add_expr(IrExpr::Return(None));
+        let set_body = ir.add_expr(IrExpr::Block {
+            stmts: vec![store, ret_unit],
+            value: None,
+        });
+        ir.add_fun(IrFunction {
+            name: "writeAt".into(),
+            params: vec![
+                Ty::obj_args("kotlin/Array", &[Ty::Int]),
+                Ty::obj("java/lang/Object"),
+            ],
+            ret: Ty::Unit,
+            body: Some(set_body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![None, None],
+        });
+
+        let run = EmitRun::default();
+        let classes = emit_for_test(&ir, "ArraySlotFixtureKt", &run)
+            .unwrap_or_else(|| panic!("emission failed: {:?}", run.emit_error()));
+        let (_, facade) = classes
+            .iter()
+            .find(|(name, _)| name == "ArraySlotFixtureKt")
+            .expect("facade class");
+
+        // iconst_1; anewarray Integer; astore_1; aload_1; iconst_0; aload_0; invokestatic fizz; aastore; aload_1; areturn
+        let pack = read_method_code(facade, "pack", "(Ljava/lang/Object;)[Ljava/lang/Integer;")
+            .expect("pack code");
+        assert_eq!(pack.code.len(), 14, "pack bytecode: {:02x?}", pack.code);
+        assert_eq!(
+            [
+                pack.code[0],
+                pack.code[1],
+                pack.code[4],
+                pack.code[5],
+                pack.code[6],
+                pack.code[7],
+                pack.code[8],
+                pack.code[11],
+                pack.code[12],
+                pack.code[13],
+            ],
+            [0x04, 0xbd, 0x4c, 0x2b, 0x03, 0x2a, 0xb8, 0x53, 0x2b, 0xb0]
+        );
+
+        // aload_0; iconst_0; aload_1; invokestatic fizz; aastore; return
+        let write_at = read_method_code(
+            facade,
+            "writeAt",
+            "([Ljava/lang/Integer;Ljava/lang/Object;)V",
+        )
+        .expect("writeAt code");
+        assert_eq!(
+            write_at.code.len(),
+            8,
+            "writeAt bytecode: {:02x?}",
+            write_at.code
+        );
+        assert_eq!(
+            [
+                write_at.code[0],
+                write_at.code[1],
+                write_at.code[2],
+                write_at.code[3],
+                write_at.code[6],
+                write_at.code[7],
+            ],
+            [0x2a, 0x03, 0x2b, 0xb8, 0x53, 0xb1]
+        );
+    }
 }

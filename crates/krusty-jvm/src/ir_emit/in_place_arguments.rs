@@ -18,6 +18,9 @@ pub(super) trait EmittedShape {
     fn plain_equality(&self, equality: u32) -> bool;
     /// A type operation is written as its operand and its check or cast, with no temporary.
     fn plain_type_operation(&self, operation: u32) -> bool;
+    /// A function value's invocation is written as its operands and one `invoke`: it is not a
+    /// suspension point and no inline body replaces it.
+    fn plain_function_invocation(&self, invocation: u32) -> bool;
 }
 
 impl EmittedShape for Emitter<'_> {
@@ -39,11 +42,18 @@ impl EmittedShape for Emitter<'_> {
                 arg,
                 ..
             } => {
-                self.non_null_cast_check(*arg, self.value_ty(*arg))
+                self.non_null_cast_check(operation, *arg, self.value_ty(*arg))
                     != super::type_operation_emission::NonNullCastCheck::Temporary
             }
             _ => true,
         }
+    }
+
+    fn plain_function_invocation(&self, invocation: u32) -> bool {
+        !self.machine_suspensions.contains_key(&invocation)
+            && !self.ir.suspend_calls.contains_key(&invocation)
+            && !self.ir.inline_regions.contains(&invocation)
+            && self.transformed_result(invocation).is_none()
     }
 
     fn plain_invoke(&self, call: u32) -> bool {
@@ -68,7 +78,7 @@ impl EmittedShape for Emitter<'_> {
                 args,
                 ..
             } => match &**callee {
-                Callee::Local(function) | Callee::ClassStatic { function, .. } => {
+                Callee::Local { function, .. } | Callee::ClassStatic { function, .. } => {
                     !self.ir.suspend_funs.contains(function)
                 }
                 Callee::Static {
@@ -191,6 +201,13 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
                 .is_none_or(|receiver| evaluates_without_local_writes(ir, receiver, shape))
                 && arguments_movable(ir, args, shape)
         }
+        // `aload g; invokeinterface invoke; checkcast`: a function value's invocation over its
+        // operands stores nothing, as kotlinc's `check(g() == 21)` keeps the comparison in place.
+        IrExpr::InvokeFunction { func, args, .. }
+            if shape.plain_function_invocation(expression) =>
+        {
+            evaluates_without_local_writes(ir, *func, shape) && arguments_movable(ir, args, shape)
+        }
         IrExpr::MethodCall { receiver, args, .. } if shape.plain_invoke(expression) => {
             evaluates_without_local_writes(ir, *receiver, shape)
                 && args.iter().all(|argument| {
@@ -289,6 +306,9 @@ mod tests {
             true
         }
         fn plain_type_operation(&self, _: u32) -> bool {
+            true
+        }
+        fn plain_function_invocation(&self, _: u32) -> bool {
             true
         }
     }

@@ -1606,7 +1606,6 @@ mod tests {
             inline_origin: false,
             requires_reification: false,
             extension_receiver_label: receiver_label.map(str::to_owned),
-            default_stub_owner: None,
             invoke: function,
             function_type: Ty::obj("demo/ExtSam"),
             raw_supertype: false,

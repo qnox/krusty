@@ -139,6 +139,7 @@ impl<'s> Linker<'_, 's> {
             index: 0,
             receiver,
             args,
+            type_arguments: Box::default(),
         });
         ir.set_logical_type(initialize, Ty::Unit);
         ir.classes[class_id as usize].init_body = Some(initialize);
@@ -176,7 +177,7 @@ impl<'s> Linker<'_, 's> {
         }
         for member in prepared.members {
             let function = declare_function(ir, &member.header);
-            self.publish_continuation_member(ir, &prepared.key.module, function, &member)?;
+            self.publish_member_signature(ir, &prepared.key.module, function, &member)?;
             let declaration = match &member.signature {
                 KlibIrSignature::Public(signature) => {
                     Some(KlibDeclarationSignature::Public(signature.clone()))
@@ -223,8 +224,21 @@ impl<'s> Linker<'_, 's> {
                 }
                 self.functions.insert(identity, function);
             }
-            ir.classes[class_id as usize].methods.push(function);
-            ir.note_class_method(class_id, function);
+            // An inline member is expanded into every call and never dispatched, as one of a
+            // class the library publishes is, so the class carries no method for it.
+            if super::inline_functions::declares_inline(member.function) {
+                super::inline_functions::declare(
+                    ir,
+                    function,
+                    member.function,
+                    &member.header,
+                    None,
+                    &mut |name| self.is_interface(name),
+                )?;
+            } else {
+                ir.classes[class_id as usize].methods.push(function);
+                ir.note_class_method(class_id, function);
+            }
             self.local_functions.insert(
                 super::super::same_library_class::LocalIdentity {
                     module: prepared.key.module.clone(),
@@ -472,6 +486,9 @@ impl<'s> Linker<'_, 's> {
         ir: &mut IrFile,
         prepared: Box<super::super::same_library_class::PreparedLocalInterface<'s>>,
     ) -> Result<(), KlibBodyDeclineReason> {
+        for interface in &prepared.local_interfaces {
+            self.install_local_interface(ir, interface)?;
+        }
         if ir.class_id_by_name(prepared.classifier).is_some() {
             return Err(KlibBodyDeclineReason::SignatureMismatch(
                 "different dependency identities claim the same materialized classifier".to_owned(),
@@ -494,7 +511,7 @@ impl<'s> Linker<'_, 's> {
         ir.record_declared_class_self_type(prepared.classifier, prepared.self_type);
         for member in prepared.members {
             let function = declare_function(ir, &member.header);
-            self.publish_continuation_member(ir, &prepared.key.module, function, &member)?;
+            self.publish_member_signature(ir, &prepared.key.module, function, &member)?;
             ir.classes[class_id as usize].methods.push(function);
             ir.note_class_method(class_id, function);
             self.local_functions.insert(
@@ -508,6 +525,34 @@ impl<'s> Linker<'_, 's> {
                     formals: member.formals.clone(),
                 },
             );
+            if !member.is_abstract {
+                // A default implementation reads no field: an interface stores none.
+                self.pending.push_back(PendingBody {
+                    identity: self.active_identity.clone(),
+                    arena: prepared.arena,
+                    symbol: member.symbol,
+                    statements: member.statements,
+                    header: member.header,
+                    function,
+                    initialization: None,
+                    value_member: None,
+                    local_body: Some(super::super::same_library_class::LocalBody::Member(
+                        super::super::same_library_class::LocalMemberFields {
+                            class: class_id,
+                            declaring: prepared.declaring,
+                            receiver: prepared.self_type,
+                            fields: Vec::new(),
+                            properties: Vec::new(),
+                            outer: None,
+                            enclosing: None,
+                            value: false,
+                        },
+                    )),
+                    static_initialization: None,
+                    constructor_instance: None,
+                    abstract_slot: false,
+                });
+            }
             publish_overrides(
                 ir,
                 prepared.classifier,
@@ -553,7 +598,7 @@ impl<'s> Linker<'_, 's> {
             .iter()
             .map(|name| {
                 super::super::function_lowering::continuation_type_parameter(types, name, |bound| {
-                    self.continuation_bound_is_interface(module, types, bound)
+                    self.bound_is_interface(module, types, bound)
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -570,14 +615,14 @@ impl<'s> Linker<'_, 's> {
         Ok(())
     }
 
-    fn publish_continuation_member(
+    fn publish_member_signature(
         &self,
         ir: &mut IrFile,
         module: &str,
         function: FunId,
         member: &super::super::same_library_class::PreparedMember<'_>,
     ) -> Result<(), KlibBodyDeclineReason> {
-        if member.header.suspends() && !member.formals.is_empty() {
+        if !member.formals.is_empty() {
             let types = member.header.type_parameters();
             let type_params = member
                 .formals
@@ -586,7 +631,7 @@ impl<'s> Linker<'_, 's> {
                     super::super::function_lowering::continuation_type_parameter(
                         types,
                         name.as_str(),
-                        |bound| self.continuation_bound_is_interface(module, types, bound),
+                        |bound| self.bound_is_interface(module, types, bound),
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -604,16 +649,19 @@ impl<'s> Linker<'_, 's> {
         Ok(())
     }
 
-    fn continuation_bound_is_interface(
+    pub(super) fn bound_is_interface(
         &self,
         module: &str,
         types: &super::super::klib_types::KlibTypeParameters,
         name: TypeName,
     ) -> Result<bool, KlibBodyDeclineReason> {
         use crate::klib_libraries::LocatedClass;
+        if let Some(record) = self.sources.declarations.classifier(name) {
+            return Ok(record.is_interface());
+        }
         let missing = || {
             KlibBodyDeclineReason::SignatureMismatch(format!(
-                "a continuation bound `{name:?}` has no exact serialized class declaration"
+                "a type-parameter bound `{name:?}` has no exact serialized class declaration"
             ))
         };
         let bodies = self.sources.bodies;
@@ -623,7 +671,7 @@ impl<'s> Linker<'_, 's> {
                 LocatedClass::Missing => return Err(missing()),
                 LocatedClass::Several => {
                     return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
-                        "multiple libraries serialize continuation bound `{name:?}`"
+                        "multiple libraries serialize type-parameter bound `{name:?}`"
                     )));
                 }
             },

@@ -1095,6 +1095,7 @@ mod tests {
             compiler_intrinsic: None,
             semantic_role: None,
             overridden_declarations: Box::new([]),
+            overridden_interface_slots: Box::new([]),
             builtin_implementations: Box::new([]),
             member_realization: MemberRealization::Dispatch,
             params: vec![Ty::String, Ty::Int],
@@ -1134,6 +1135,7 @@ mod tests {
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
+            contract: None,
         }
     }
 
@@ -1574,7 +1576,7 @@ mod tests {
         assert!(matches!(
             declaration.expr(*forward),
             IrExpr::Call { callee, dispatch_receiver: None, .. }
-                if **callee == Callee::Local(function)
+                if matches!(&**callee, Callee::Local { function: target, .. } if *target == function)
         ));
     }
 

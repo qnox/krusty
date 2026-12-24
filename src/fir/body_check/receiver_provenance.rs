@@ -267,6 +267,56 @@ impl BodyFirChecker<'_> {
         }
     }
 
+    /// The concrete enum-entry subclass type for an entry declaration that owns a body.
+    pub(super) fn enum_entry_instance_type(
+        &self,
+        owner: DeclarationId,
+        span: Option<Span>,
+    ) -> Result<Option<ResolvedTy>, BodyCheckFailure> {
+        let Some(anchor) = self.index.declaration_anchor(owner) else {
+            return Ok(None);
+        };
+        if anchor.kind != DeclarationKind::EnumEntry || !self.index.enum_entry_has_body(owner) {
+            return Ok(None);
+        }
+        let Some((enum_classifier, entry_name)) = self
+            .index
+            .enclosing_classifier(owner)
+            .zip(self.index.declaration_name(owner))
+        else {
+            return Ok(None);
+        };
+        let ty = Ty::obj_name(enum_classifier.classifier.nested_child(entry_name));
+        ResolvedTy::new(ty)
+            .map(Some)
+            .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))
+    }
+
+    /// Narrow an enum-typed implicit receiver (`Enum`) to the enclosing entry's own subclass
+    /// (`Enum$ENTRY`) when checked inside an entry body, preserving explicit casts/views to
+    /// another type.
+    pub(super) fn receiver_instance_type(
+        &self,
+        owner: Option<DeclarationId>,
+        fallback: ResolvedTy,
+        span: Option<Span>,
+    ) -> Result<ResolvedTy, BodyCheckFailure> {
+        let Some(owner) = owner else {
+            return Ok(fallback);
+        };
+        let Some(entry_ty) = self.enum_entry_instance_type(owner, span)? else {
+            return Ok(fallback);
+        };
+        let Some(enum_classifier) = self.index.enclosing_classifier(owner) else {
+            return Ok(fallback);
+        };
+        if fallback.get().non_null().kotlin_class_internal() == Some(enum_classifier.classifier) {
+            Ok(entry_ty)
+        } else {
+            Ok(fallback)
+        }
+    }
+
     pub(super) fn current_storage_owner(&self) -> Option<DeclarationId> {
         let mut declaration = DeclarationId::from_raw(self.body.owner().raw());
         loop {

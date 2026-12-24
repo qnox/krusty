@@ -1331,3 +1331,37 @@ fn only_a_value_class_component_keeps_its_stability_for_another_module() {
         PropertyReadStability::Unstable
     );
 }
+
+#[test]
+fn classifier_annotations_preserve_identities_and_class_literal_arguments() {
+    use crate::metadata::semantic::{AnnotationApplication, AnnotationArgument};
+    use crate::types::AnnotationValue;
+
+    let mut plain = in_memory_class(1);
+    let serializable = type_name("kotlinx/serialization/Serializable");
+    let custom_serializer = type_name("p/ReadingSerializer");
+    plain.annotations = vec![AnnotationApplication {
+        identity: serializable,
+        arguments: vec![(
+            "with".to_owned(),
+            AnnotationArgument::Value(AnnotationValue::Class(Ty::obj_name(custom_serializer))),
+        )],
+    }];
+    let libraries = KlibLibraries::from_packages(vec![(
+        segments(&["p"]),
+        package_with_classes(vec![("p/Reading", plain)]),
+    )])
+    .expect("in-memory annotated class is signable");
+    let shape = libraries
+        .classifier(type_name("p/Reading"))
+        .expect("the annotated class is published");
+    assert_eq!(shape.annotations.len(), 1);
+    assert_eq!(shape.annotations[0].annotation, serializable);
+    assert_eq!(
+        shape.annotations[0].arguments,
+        vec![(
+            "with".to_owned(),
+            AnnotationValue::Class(Ty::obj_name(custom_serializer))
+        )]
+    );
+}
