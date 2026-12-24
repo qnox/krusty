@@ -176,6 +176,21 @@ impl Checker<'_> {
         }
     }
 
+    /// The type the value a `return` hands to its function has at that boundary. A smart-cast
+    /// stable value is read at its declared type when the function's result type already accepts
+    /// it, as a call argument is: kotlinc narrows it only where its consumer needs the narrower
+    /// type.
+    pub(super) fn returned_value_type(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        value: ExprId,
+        checked: Ty,
+        expected: Ty,
+    ) -> Ty {
+        self.record_unnarrowed_argument(scope, value, checked, expected);
+        self.recorded_expression_type_for_expected(scope, value, checked, expected)
+    }
+
     /// The type of the operand of a cast. A cast takes its operand as `Any?`, so kotlinc casts a
     /// smart-cast stable value from the value itself, not from its smart-cast view: after
     /// `list !is MutableList<*>` returns, `list as MutableList<String>` reads `list` again for the

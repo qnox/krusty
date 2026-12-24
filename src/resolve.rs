@@ -40,6 +40,7 @@ mod class_names;
 mod diagnostic_function;
 use diagnostic_function::DiagnosticFunction;
 mod common_supertype;
+mod declaration_conflicts;
 use class_capture_discovery::*;
 mod argument_mapping_site;
 mod constructor_callable_references;
@@ -1274,8 +1275,6 @@ pub struct TypeInfo {
     /// Exact function signature of each callable-reference expression, captured before an expected
     /// reflection type changes its nominal type. Consumers never recover arity from a classifier name.
     pub callable_reference_types: HashMap<ExprId, Ty>,
-    /// The function type a member reference on a star-projected receiver is realized with: its
-    /// input positions carry the star's upper bound where the checked type reads `Nothing`.
     pub callable_reference_realized_types: HashMap<ExprId, Ty>,
     /// References whose value must implement Kotlin's reflection interfaces. This decision is
     /// recorded when the natural/expected reflection type is selected and survives later expected-
@@ -3247,6 +3246,9 @@ impl TypeInfo {
         self.expr_types[e.0 as usize].platform_lower_bound()
     }
 
+    pub fn callable_reference_is_reflective(&self, e: ExprId) -> bool {
+        self.reflective_callable_references.contains(&e)
+    }
     pub fn local_fun(&self, stmt_id: StmtId) -> Option<&LocalFunInfo> {
         match self.stmt_lowers.get(&stmt_id)? {
             StmtLowering::LocalFunction(info) => Some(info.as_ref()),
@@ -12949,6 +12951,7 @@ impl<'a> Checker<'a> {
                 name,
                 ty,
                 init,
+                ..
             } => self.stmt_local(scope, s, is_var, name, ty, init),
             Stmt::LocalDelegate {
                 is_var,
@@ -12956,6 +12959,7 @@ impl<'a> Checker<'a> {
                 ty,
                 delegate,
                 by_span,
+                ..
             } => self.stmt_local_delegate(
                 scope,
                 s,
@@ -12964,13 +12968,7 @@ impl<'a> Checker<'a> {
                 delegate,
                 DelegateConventionSite::local(by_span, is_var, self.file.language.reference),
             ),
-            Stmt::LocalLateinit { name, ty } => {
-                if self.declared_in_current_scope(scope, &name) {
-                    self.diags.error(
-                        self.file.stmt_spans[s.0 as usize],
-                        format!("krusty: conflicting local declaration '{name}'"),
-                    );
-                }
+            Stmt::LocalLateinit { name, ty, .. } => {
                 // A `lateinit var` is a non-null mutable local; reads before assignment may throw.
                 let prop_ty = self.type_ref_ty(scope, &ty);
                 if prop_ty == Ty::Error {
@@ -12987,6 +12985,7 @@ impl<'a> Checker<'a> {
                     },
                 );
                 self.local_properties.record(flow_identity, true);
+                self.record_local_statement_declaration(scope, s, prop_ty, true);
             }
             Stmt::Destructure { entries, init } => self.stmt_destructure(scope, s, entries, init),
             Stmt::IncDec { name, dec, prefix } => self.stmt_inc_dec(scope, s, name, dec, prefix),
@@ -13188,12 +13187,6 @@ impl<'a> Checker<'a> {
         // exit, restoring the outer mapping (verified). Only a same-scope *redeclaration* is
         // rejected (kotlinc errors on it too — conflicting declarations). An unnamed local
         // (`val _ = ...`) binds no name, so it can neither conflict nor be conflicted with.
-        if name != "_" && self.declared_in_current_scope(scope, &name) {
-            self.diags.error(
-                self.file.stmt_spans[s.0 as usize],
-                format!("krusty: conflicting local declaration '{name}'"),
-            );
-        }
         let declared = ty.as_ref().map(|r| self.type_ref_ty(scope, r));
         // An UNRESOLVED annotation must fail the file, not silently bind `Error`: the local
         // would otherwise take its initializer's shape while every use site's checks are
@@ -13316,6 +13309,7 @@ impl<'a> Checker<'a> {
             },
         );
         self.local_properties.record(flow_identity, is_var);
+        self.record_local_statement_declaration(scope, s, bound_ty, is_var);
         if stable_reference_val {
             self.local_properties
                 .record_initializer_narrowing(flow_identity, bind);
@@ -13353,12 +13347,6 @@ impl<'a> Checker<'a> {
         delegate: ExprId,
         mut site: DelegateConventionSite,
     ) {
-        if self.declared_in_current_scope(scope, &name) {
-            self.diags.error(
-                self.file.stmt_spans[s.0 as usize],
-                format!("krusty: conflicting local declaration '{name}'"),
-            );
-        }
         // Type-check the delegate; the property's type is the annotation, else the delegate's
         // `getValue` return type.
         let explicit_property_ty = ty.as_ref().map(|r| {
@@ -13396,6 +13384,7 @@ impl<'a> Checker<'a> {
             },
         );
         self.local_properties.record(flow_identity, site.is_var);
+        self.record_local_statement_declaration(scope, s, prop_ty, site.is_var);
         let storage_ty = self
             .delegate_provide_targets
             .get(&delegate)
@@ -14155,7 +14144,7 @@ impl<'a> Checker<'a> {
         match e {
             Some(ex) => {
                 let t = self.expr_declared(scope, ex, rt);
-                let actual = self.recorded_expression_type_for_expected(scope, ex, t, rt);
+                let actual = self.returned_value_type(scope, ex, t, rt);
                 self.narrow_platform_value(rt, ex, PlatformNarrowing::Declaration);
                 self.expect_assignable(rt, actual, self.span(ex), "return");
             }
@@ -14239,6 +14228,7 @@ impl<'a> Checker<'a> {
         );
         let owned_type_parameters =
             self.publish_function_type_parameter_owner(&annotation_scope, f);
+        self.check_duplicate_param_names(&semantic_signature_scope, &f.params, f.context_count);
         // Collect outer local names. A parameter hides an outer same-spelled binding only after
         // its own default has been checked, so capture discovery applies that declaration order
         // below instead of removing every parameter up front.
@@ -19541,12 +19531,13 @@ fun box(): String {
 
     #[test]
     fn context_property_rejects_duplicate_parameter_names() {
-        err_contains(
+        let conflict = "Conflicting declarations:\nscope: Scope\nscope: Scope";
+        let (errors, _) = check(
             "class Scope\n\
              context(scope: Scope, scope: Scope)\n\
              val current: Scope get() = scope",
-            "conflicting declaration: parameter 'scope' is declared more than once",
         );
+        assert_eq!(errors, [conflict, conflict]);
     }
 
     #[test]
@@ -21144,10 +21135,9 @@ fun use() {
     fn rejects_latent_miscompiles() {
         // Same-scope redeclaration is rejected (kotlinc errors too); legal nested-scope shadowing
         // (`var x` inside a block) is accepted — each declaration gets its own slot.
-        err_contains(
-            "fun box(): String { var x = 1; var x = 2; return \"OK\" }",
-            "conflicting local declaration",
-        );
+        let conflict = "Conflicting declarations:\nlocal var x: Int\nlocal var x: Int";
+        let (errors, _) = check("fun box(): String { var x = 1; var x = 2; return \"OK\" }");
+        assert_eq!(errors, [conflict, conflict]);
         ok("fun box(): String { var x = 1; if (1>0) { var x = 2; x.toString() }; return \"OK\" }");
         // Production streaming preserves source initialization order, so the legacy AST emitter's
         // old capability rejection must not leak into the production frontend.
@@ -22911,6 +22901,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         resolved_declaration_type_parameters: HashMap::default(),
         lexical_type_parameter_bounds: Default::default(),
         local_overload_clashes: Default::default(),
+        declaration_conflicts: Default::default(),
         applied_annotations: Default::default(),
         bound_annotation_identities: HashMap::default(),
         ret_ty: Ty::Unit,
@@ -23864,6 +23855,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
             },
         );
     }
+    c.report_declaration_conflicts();
     c.narrow_value_class_receivers();
     c.narrow_script_template_receivers();
     c.publish_member_declaring_receivers();
@@ -23892,8 +23884,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         }
     };
     c.approximate_selected_call_results();
-    let callable_reference_realized_types =
-        captured_call_results::approximate_reference_types(c.callable_reference_realized_types());
+    let callable_reference_realized_types = c.callable_reference_realized_types();
     let Checker {
         selected_external_members: _,
         receiver_captures: _,
@@ -24682,6 +24673,8 @@ struct Checker<'a> {
     /// inventory while their bodies are checked.
     lexical_type_parameter_bounds: type_parameter_bounds::LexicalBoundsIndex,
     local_overload_clashes: local_overload_clash::LocalOverloadClashes,
+    /// The declarations of each scope, grouped when the file is checked.
+    declaration_conflicts: declaration_conflicts::DeclarationConflicts,
     applied_annotations: annotation_applications::CheckedAnnotationApplications,
     /// Exact Pass-1 binding for each annotation occurrence owned by a bounded metadata fragment.
     /// The fragment consumes this handoff directly instead of reopening the temporary module
@@ -28742,12 +28735,6 @@ impl<'a> Checker<'a> {
         scope.local_narrowing(name)
     }
 
-    /// Whether `name` is already declared in the *innermost* (current) scope — a conflicting
-    /// redeclaration (kotlinc rejects it). A declaration in an *outer* scope is legal shadowing.
-    fn declared_in_current_scope(&self, scope: &CheckerScope<'_>, name: &str) -> bool {
-        scope.declared_here(name, Ns::Value)
-    }
-
     /// The innermost local function named `name` — its LAST overload, the most recent declaration.
     fn lookup_local_fun(
         &self,
@@ -30342,26 +30329,20 @@ impl<'a> Checker<'a> {
     /// narrowed type, and the lowerer emits the `checkcast`/unbox from its generic per-expression
     /// coercion (`info.ty(e)` against the property's physical type). Re-validated against the
     /// CURRENT scope state — a changed binding or an unstable step drops the narrowing.
+    /// Record a parameter list, whose declarations conflict with each other by name.
     fn check_duplicate_param_names(
         &mut self,
+        scope: &CheckerScope<'_>,
         params: &[Param],
         anonymous_prefix: usize,
-        span: Span,
     ) {
-        let mut seen = crate::fx_hash::HashSet::default();
+        let list = scope::ScopeFrame::next();
         for (index, parameter) in params.iter().enumerate() {
             if index < anonymous_prefix && parameter.name == "_" {
                 continue;
             }
-            if !seen.insert(parameter.name.as_str()) {
-                self.diags.error(
-                    span,
-                    format!(
-                        "conflicting declaration: parameter '{}' is declared more than once",
-                        parameter.name
-                    ),
-                );
-            }
+            let ty = self.type_ref_ty_silent(scope, &parameter.ty);
+            self.record_value_parameter_declaration(list, parameter, ty);
         }
     }
 
@@ -39442,19 +39423,10 @@ impl<'a> Checker<'a> {
         trailing: Option<ExprId>,
     ) -> Ty {
         let t = {
-            if let Some(candidates) = self.file.incdec_accesses.get(&e).map(|a| &a.operands) {
-                let runtime_operands = candidates
-                    .iter()
-                    .copied()
-                    .filter(|operand| {
-                        !matches!(self.file.expr(*operand), Expr::Name(name) if is_super_qualifier(name))
-                            && matches!(
-                                self.qualifier(scope, QualifierInput::Expression(*operand)),
-                                Ok(ResolvedQualifier::Value)
-                                    | Err(QualifierError::NotANameChain { .. })
-                            )
-                    })
-                    .collect();
+            if let Some(access) = self.file.incdec_accesses.get(&e) {
+                let runtime_operands = incdec_runtime_operands(self.file, access, |operand| {
+                    self.qualifier(scope, QualifierInput::Expression(operand))
+                });
                 self.expr_lowers
                     .insert(e, ExprLowering::IncDecAccessOperands(runtime_operands));
             }
@@ -40586,11 +40558,9 @@ impl<'a> Checker<'a> {
                         return self.set(e, ty);
                     }
                     if candidates.len() > 1 {
-                        self.diags.error(
+                        self.diags.report_error(
                             self.member_name_span(e, &name),
-                            format!(
-                                "overload resolution ambiguity for callable reference '{name}'"
-                            ),
+                            Self::ambiguous_candidates_message(&name, &candidates),
                         );
                         return self.set(e, Ty::Error);
                     }
