@@ -1,5 +1,6 @@
 use super::fixtures::{
-    add_method, class, field, function, record_external_interface_override, record_override,
+    add_method, class, field, function, record_any_override, record_external_interface_override,
+    record_override,
 };
 use super::*;
 use crate::ir::IrFile;
@@ -43,6 +44,47 @@ fn a_root_table_is_kotlin_any_by_role() {
     );
     assert_eq!(tables.table(point).superclass, None);
     assert_eq!(tables.table(point).first_field, 0);
+}
+
+#[test]
+fn an_override_of_an_any_member_takes_its_fixed_slot_from_the_declared_signature_alone() {
+    let mut ir = IrFile::default();
+    let point = class(&mut ir, "Point", "kotlin/Any", 0);
+    let to_string = add_method(
+        &mut ir,
+        point,
+        function("toString", "Point", vec![], Ty::String, false),
+    );
+    let equals = add_method(
+        &mut ir,
+        point,
+        function(
+            "equals",
+            "Point",
+            vec![Ty::nullable(Ty::obj_name(crate::types::wk::any()))],
+            Ty::Boolean,
+            false,
+        ),
+    );
+    let unrelated = add_method(
+        &mut ir,
+        point,
+        function("hashCode", "Point", vec![], Ty::Long, false),
+    );
+    record_any_override(&mut ir, point, to_string, vec![], Ty::String);
+    record_any_override(
+        &mut ir,
+        point,
+        equals,
+        vec![Ty::nullable(Ty::obj_name(crate::types::wk::any()))],
+        Ty::Boolean,
+    );
+    // A declaration whose declared result is not `hashCode`'s `Int` is no `kotlin.Any` member.
+    record_any_override(&mut ir, point, unrelated, vec![], Ty::Long);
+    let tables = tables(&ir).expect("tables");
+    assert_eq!(tables.slot(point, &SlotKey::Function(equals)), Some(0));
+    assert_eq!(tables.slot(point, &SlotKey::Function(to_string)), Some(2));
+    assert_ne!(tables.slot(point, &SlotKey::Function(unrelated)), Some(1));
 }
 
 #[test]
@@ -324,6 +366,23 @@ fn an_installed_interface_extending_another_installed_one_is_refused() {
         Err(
             "an installed interface extending one with module-wide numbers (`Derived`)".to_string()
         )
+    );
+}
+
+#[test]
+fn an_installed_interface_extending_an_installed_one_without_members_is_numbered() {
+    let mut ir = IrFile::default();
+    let (_, _) = installed_interface(&mut ir, "Base", &[]);
+    let (derived, members) = installed_interface(&mut ir, "Derived", &["take"]);
+    ir.classes[derived as usize]
+        .interfaces
+        .push_name(crate::types::type_name("Base"));
+    let numbered = tables(&ir).expect("a base without members shares no number");
+    assert_eq!(
+        numbered
+            .numbers
+            .number(super::module_slots::PlanKey::Installed(members[0])),
+        Some(0)
     );
 }
 

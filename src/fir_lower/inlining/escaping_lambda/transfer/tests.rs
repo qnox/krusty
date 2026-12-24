@@ -1278,7 +1278,10 @@ fn captured_lambda_forwarded_to_compiled_inline_call_rebinds_captures() {
 
     let forwarded_read = ir.add_expr(IrExpr::GetValue(0));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(callee)),
+        callee: Box::new(Callee::Local {
+            function: callee,
+            type_arguments: Box::default(),
+        }),
         dispatch_receiver: None,
         args: vec![forwarded_read],
     });
@@ -1409,6 +1412,7 @@ fn inline_call_site_fixture(
     let forwarded_read = ir.add_expr(IrExpr::GetValue(0));
     let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target: crate::fir::ExternalCallableId::from_raw(0),
             default_provider: None,
             params: vec![fn_ty],

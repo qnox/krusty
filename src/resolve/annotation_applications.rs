@@ -194,11 +194,7 @@ impl Checker<'_> {
     ) -> usize {
         let policy_depth =
             self.push_declaration_policies(scope, &function.annotations, &function.annotation_args);
-        self.check_jvm_static_function(
-            scope,
-            function,
-            super::declaration_rules::JvmStaticHost::Elsewhere,
-        );
+        self.check_function_declaration(scope, function, super::checkers::FunctionHost::Elsewhere);
         for (annotation, arguments) in function.annotations.iter().zip(&function.annotation_args) {
             self.check_non_property_annotation_application(
                 scope,
@@ -890,8 +886,9 @@ impl Checker<'_> {
                     None,
                 );
                 if sites.is_empty() && !self.suppresses_diagnostic("WRONG_ANNOTATION_TARGET") {
-                    self.diags.error(
+                    self.diags.error_named(
                         Span::new(annotation.at, annotation.span.hi),
+                        crate::diag::names::WRONG_ANNOTATION_TARGET,
                         wrong_annotation_target_message(description, targets),
                     );
                     self.discard_annotation_application(annotation);
@@ -989,10 +986,16 @@ impl Checker<'_> {
         let use_site = annotation.property_site.map_or_else(String::new, |site| {
             format!(" and use-site target '@{}'", site.keyword())
         });
-        self.diags.error(
+        let name = if annotation.property_site.is_some() {
+            crate::diag::names::WRONG_ANNOTATION_TARGET_WITH_USE_SITE_TARGET
+        } else {
+            crate::diag::names::WRONG_ANNOTATION_TARGET
+        };
+        self.diags.error_named(
             Span::new(annotation.at, annotation.span.hi),
+            name,
             format!(
-                "this annotation is not applicable to target '{target_description}'{use_site}. \
+                "This annotation is not applicable to target '{target_description}'{use_site}. \
                  Applicable targets: {applicable}"
             ),
         );
@@ -1231,8 +1234,9 @@ impl Checker<'_> {
             let targets = self
                 .diagnostic_annotation_targets(classifier)
                 .unwrap_or(crate::types::AnnotationTargets::DEFAULT);
-            self.diags.error(
+            self.diags.error_named(
                 Span::new(annotation.at, annotation.span.hi),
+                crate::diag::names::WRONG_ANNOTATION_TARGET,
                 wrong_annotation_target_message("initializer", targets),
             );
             self.discard_annotation_application(annotation);

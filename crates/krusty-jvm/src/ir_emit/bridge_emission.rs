@@ -7,10 +7,10 @@
 
 use super::{
     box_prim_free, emit_num_conv, emit_return, emit_value_class_box_adapter,
-    emit_value_class_unbox_adapter, ir_ty_to_jvm, jvm_declared_ty, jvm_function_params, jvm_tys,
-    jvm_value_ty, load, local_variable_desc, method_descriptor, slot_words, type_descriptor,
-    unbox_prim_from, verif_for_jvm_free, ClassWriter, CodeBuilder, EmitEnv, EmitRun,
-    JvmSignatureFormatter, VerifType,
+    emit_value_class_unbox_adapter, jvm_declared_ty, jvm_function_params, jvm_tys, jvm_value_ty,
+    load, local_variable_desc, method_descriptor, slot_words, type_descriptor, unbox_prim_from,
+    verif_for_jvm_free, ClassWriter, CodeBuilder, EmitEnv, EmitRun, JvmSignatureFormatter,
+    VerifType,
 };
 use krusty::ir::IrFile;
 use krusty::types::Ty;
@@ -59,7 +59,7 @@ fn finish_bridge(
         }
     } else if packs_arguments || erased_copy {
         run.finish_code::<{ 0x0001 | 0x0010 | 0x0040 | 0x1000 }>(cw, name, desc, code, locals);
-    } else if owner_is_interface && (bridge.special || bridge.collection_barrier.is_some()) {
+    } else if owner_is_interface && (bridge.special || bridge.barrier_plan.is_some()) {
         // A special collection bridge is a concrete JVM default even when its Kotlin member is
         // abstract. Interfaces cannot make it final, and kotlinc leaves it non-synthetic. This
         // includes mapped property entries such as `Collection.size`, which have no type barrier.
@@ -292,7 +292,8 @@ pub(super) fn emit_bridges(
             continue;
         }
         stub_bridges.emit_before(bridge_position(ir, c, b), c, cw);
-        let descriptor = method_descriptor(&jvm_tys(&b.erased_params), ir_ty_to_jvm(&b.erased_ret));
+        let descriptor =
+            method_descriptor(&jvm_tys(&b.erased_params), jvm_declared_ty(&b.erased_ret));
         if env.collection_members.inherited_bridges.replaces_ordinary(
             c.fq_name_id(),
             &b.name,
@@ -391,7 +392,7 @@ fn emit_planned_bridge(
         && b.barrier_plan.is_some()
     {
         let target = bridge_target_result(class.ir, class.class, class.override_results, b);
-        let erased = ir_ty_to_jvm(&b.erased_ret);
+        let erased = jvm_declared_ty(&b.erased_ret);
         if target.is_reference() && erased.is_reference() && target != erased {
             for realization in [
                 BridgeRealization::ErasedCopy,
@@ -405,12 +406,12 @@ fn emit_planned_bridge(
     if b.special
         && !class.class.is_interface
         && b.kind == krusty::ir::BridgeKind::Function
-        && b.collection_barrier.is_none()
+        && b.barrier_plan.is_none()
         && b.target_ret.is_none()
     {
         if adapted {
             let target = bridge_target_result(class.ir, class.class, class.override_results, b);
-            if target != ir_ty_to_jvm(&b.erased_ret) {
+            if target != jvm_declared_ty(&b.erased_ret) {
                 emit_bridge(
                     class,
                     cw,
@@ -445,7 +446,7 @@ fn emit_planned_bridge(
                 .filter(|&function| class.override_results.boxes(function))
                 .map(|function| class.ir.functions[function as usize].ret)
                 .unwrap_or(b.concrete_ret);
-            if ir_ty_to_jvm(&special_ret) != ir_ty_to_jvm(&b.erased_ret) {
+            if jvm_declared_ty(&special_ret) != jvm_declared_ty(&b.erased_ret) {
                 let special = krusty::ir::Bridge {
                     erased_ret: special_ret,
                     ..b.clone()
@@ -483,9 +484,9 @@ fn emit_planned_bridge(
     let narrower_result = b.special
         && !adapted
         && !class.class.is_interface
-        && ir_ty_to_jvm(&b.concrete_ret).is_reference()
-        && ir_ty_to_jvm(&b.erased_ret).is_reference()
-        && ir_ty_to_jvm(&b.concrete_ret) != ir_ty_to_jvm(&b.erased_ret)
+        && jvm_declared_ty(&b.concrete_ret).is_reference()
+        && jvm_declared_ty(&b.erased_ret).is_reference()
+        && jvm_declared_ty(&b.concrete_ret) != jvm_declared_ty(&b.erased_ret)
         && b.target_ret.is_none();
     let special = krusty::ir::Bridge {
         erased_ret: b.concrete_ret,
@@ -605,7 +606,10 @@ fn emit_bridge(
     let (er, cr) = if realization == BridgeRealization::TargetResult {
         (tr, tr)
     } else {
-        (ir_ty_to_jvm(&b.erased_ret), ir_ty_to_jvm(&b.concrete_ret))
+        (
+            jvm_declared_ty(&b.erased_ret),
+            jvm_declared_ty(&b.concrete_ret),
+        )
     };
     let erased_desc = method_descriptor(&ep, er);
     // A special bridge carries its result's generic signature (unless its JVM return is scalar,
@@ -643,12 +647,32 @@ fn emit_bridge(
     }
     let pw: u16 = ep.iter().map(|t| slot_words(*t)).sum();
     let mut code = CodeBuilder::new(1 + pw);
-    // kotlinc copies the annotations of the declaration a bridge forwards to onto the bridge.
+    // kotlinc copies the annotations of the declaration a bridge forwards to onto the bridge. The
+    // bridge of a function a compiler plugin gave parameters (Compose's `$composer` and `$changed`)
+    // keeps only the runtime-visible ones: the binary-retained annotations, the plugin's own
+    // among them, stay on the function.
     let target_annotations = entry.is_none().then(|| {
         b.target_function
-            .and_then(|function| ir.function_annotations.get(&function))
+            .or(b.forwarded_member)
+            .and_then(|function| {
+                let annotations = ir.function_annotations.get(&function)?;
+                Some(if ir.plugin_extended_signatures.contains(&function) {
+                    std::borrow::Cow::Owned(krusty::ir::DeclarationAnnotations::new(
+                        annotations
+                            .iter()
+                            .filter(|annotation| {
+                                annotation.retention == krusty::types::AnnotationRetention::Runtime
+                            })
+                            .cloned()
+                            .collect(),
+                    ))
+                } else {
+                    std::borrow::Cow::Borrowed(annotations)
+                })
+            })
     });
-    if let Some(annotations) = target_annotations.flatten() {
+    let target_annotations = target_annotations.flatten();
+    if let Some(annotations) = target_annotations.as_deref() {
         cw.reserve_method_pool_with_annotations(
             &b.name,
             &erased_desc,
@@ -690,7 +714,11 @@ fn emit_bridge(
             &erased_desc,
             header.signature.as_deref(),
             &header.annotation_types(),
-            &krusty::ir::DeclarationAnnotations::default(),
+            // The entry is the member seen through the box, so it carries the member's own
+            // declaration annotations (an inherited `@IgnorableReturnValue` among them).
+            b.target_function
+                .and_then(|function| ir.function_annotations.get(&function))
+                .unwrap_or(&krusty::ir::DeclarationAnnotations::default()),
             &header.reflected,
         );
     }
@@ -769,15 +797,20 @@ fn emit_bridge(
             emit_value_class_unbox_adapter(cw, &mut code, plan.owner, *ct, plan.null_preserving);
         } else if et != ct {
             if et.is_reference() && ct.is_reference() {
-                let ci = cw.class_ref(&krusty::jvm::names::instanceof_internal_name(*ct));
-                code.checkcast(ci);
+                if !krusty::jvm::names::same_type_descriptor(*et, *ct)
+                    && krusty::jvm::names::instanceof_internal_name(*ct) != "java/lang/Object"
+                {
+                    let ci = cw.class_ref(&krusty::jvm::names::instanceof_internal_name(*ct));
+                    code.checkcast(ci);
+                }
             } else if et.is_reference() && ct.is_jvm_scalar() {
                 unbox_prim_from(cw, &mut code, *et, *ct);
             } else if et.is_jvm_scalar() && ct.is_reference() {
                 // The erased slot is a PRIMITIVE but the concrete override takes the generic
-                // reference (`B.foo(int)` bridged onto `foo(t: T)="…"` erased to `Object`):
-                // box the scalar before delegating, exactly as kotlinc's bridge does.
-                box_prim_free(cw, &mut code, *et);
+                // reference (`B.foo(int)` bridged onto `foo(t: T)="…"` erased to `Object` or a
+                // narrower bound such as `Number`): box the scalar and cast to that bound, as
+                // kotlinc's bridge does.
+                emit_boxed_scalar_bridge_adapter(cw, &mut code, *et, *ct);
             } else if et.is_jvm_scalar() && ct.is_jvm_scalar() {
                 emit_num_conv(*et, *ct, &mut code);
             }
@@ -810,7 +843,11 @@ fn emit_bridge(
             code.invokevirtual(m, argw, slot_words(tr) as i32);
         }
     }
-    if b.target_ret.is_some() && tr != cr {
+    if b.target_ret.is_some()
+        && tr != cr
+        && !krusty::jvm::names::same_type_descriptor(tr, cr)
+        && krusty::jvm::names::instanceof_internal_name(cr) != "java/lang/Object"
+    {
         // A CPS target returns Object while this bridge must recover a reference value-class
         // carrier before `box-impl`. Scalar carriers arrive already boxed and never take this path.
         debug_assert!(tr.is_reference() && cr.is_reference());
@@ -856,14 +893,11 @@ fn emit_bridge(
             code.invokevirtual(unbox, 0, slot_words(er) as i32);
         }
     } else if cr != er {
-        // A `Nothing` target method has JVM return type `Ljava/lang/Void;`, which behaves as a
-        // reference carrier in bridge return adaptation (unboxed for primitives, cast for non-`Object`
-        // references, popped before `return` for `Unit`).
-        let cr_is_ref = cr.is_reference() || cr == Ty::Nothing;
+        let cr_is_ref = cr.is_reference();
         if er == Ty::Unit && cr_is_ref {
             code.pop();
         } else if er.is_reference() && cr.is_jvm_scalar() {
-            box_prim_free(cw, &mut code, cr);
+            emit_boxed_scalar_bridge_adapter(cw, &mut code, cr, er);
         } else if er.is_jvm_scalar() && cr.is_jvm_scalar() {
             emit_num_conv(cr, er, &mut code);
         } else if cr == Ty::Unit && er.is_reference() {
@@ -892,12 +926,7 @@ fn emit_bridge(
                 return;
             }
             unbox_prim_from(cw, &mut code, cr, er);
-        } else if er.is_reference()
-            && (!er.is_array() || !cr.is_array())
-            && cr_is_ref
-            && !krusty::jvm::names::same_type_descriptor(cr, er)
-            && krusty::jvm::names::instanceof_internal_name(er) != "java/lang/Object"
-        {
+        } else if er.is_reference() && cr_is_ref {
             // kotlinc's bridge materializes the delegated result at its own return type, and
             // `StackValue.coerce` casts between two different reference types unless the target is
             // `Object`: it does not consult the class hierarchy. So a `String` override bridged to
@@ -905,8 +934,7 @@ fn emit_bridge(
             // bridged to a narrower declaration and `Nothing`/`Nothing?`'s `Void` bridged to a
             // narrower class/interface/array. A bridge returning `Object` or an array
             // (`Array<String>` over `Array<out Any>`) takes the result as it is.
-            let ci = cw.class_ref(&krusty::jvm::names::instanceof_internal_name(er));
-            code.checkcast(ci);
+            emit_reference_bridge_cast(cw, &mut code, cr, er);
         }
     }
     let offsets = BridgeCodeOffsets {
@@ -929,7 +957,13 @@ fn emit_bridge(
             owner_is_interface: c.is_interface,
         },
     );
-    if let Some(annotations) = target_annotations.flatten() {
+    let declared = target_annotations.as_deref().or_else(|| {
+        entry.and_then(|_| {
+            b.target_function
+                .and_then(|function| ir.function_annotations.get(&function))
+        })
+    });
+    if let Some(annotations) = declared {
         super::function_annotations::emit_declared(cw, annotations, &b.name, &erased_desc);
     }
     if !parameter_annotations.is_empty() {
@@ -1119,7 +1153,8 @@ pub(super) fn emit_value_class_interface_entries(
         {
             continue;
         }
-        let descriptor = method_descriptor(&jvm_tys(&b.erased_params), ir_ty_to_jvm(&b.erased_ret));
+        let descriptor =
+            method_descriptor(&jvm_tys(&b.erased_params), jvm_declared_ty(&b.erased_ret));
         let header = EntryHeader::of(ir, formatter, member, b, &descriptor, env);
         let class = ClassBridges::new(ir, c, env);
         emit_bridge(
@@ -1142,7 +1177,7 @@ fn emit_inherited_collection_bridge(
     bridge: &crate::inherited_collection_bridges::InheritedCollectionBridge,
 ) {
     let params = jvm_tys(&bridge.parameters);
-    let ret = ir_ty_to_jvm(&bridge.result);
+    let ret = jvm_declared_ty(&bridge.result);
     let descriptor = method_descriptor(&params, ret);
     if cw.has_method(&bridge.name, &descriptor) {
         return;
@@ -1206,7 +1241,7 @@ fn emit_inherited_collection_bridge(
                     let method = cw.methodref(&owner, "box-impl", &box_descriptor);
                     code.invokestatic(method, i32::from(slot_words(*ty)), 1);
                 } else if ty.is_jvm_scalar() && super_param.is_reference() {
-                    box_prim_free(cw, &mut code, *ty);
+                    emit_boxed_scalar_bridge_adapter(cw, &mut code, *ty, *super_param);
                 }
                 slot += slot_words(*ty);
             }
@@ -1364,6 +1399,43 @@ fn emit_inherited_collection_bridge(
     );
 }
 
+/// Emit a `checkcast` from one reference bridge value to a distinct, non-`Object` reference
+/// target, matching `kotlinc`'s `StackValue.coerce` rule for bridge parameters and returns
+/// (leaving array-to-array conversions uncast).
+pub(super) fn emit_reference_bridge_cast(
+    cw: &mut ClassWriter,
+    code: &mut CodeBuilder,
+    source: Ty,
+    target: Ty,
+) {
+    if target.is_reference()
+        && source.is_reference()
+        && (!target.is_array() || !source.is_array())
+        && !krusty::jvm::names::same_type_descriptor(source, target)
+        && krusty::jvm::names::instanceof_internal_name(target) != "java/lang/Object"
+    {
+        let class_name = krusty::jvm::names::instanceof_internal_name(target);
+        let class_ref = cw.class_ref(&class_name);
+        code.checkcast(class_ref);
+    }
+}
+
+/// Box a scalar bridge operand or result and cast the wrapper to a narrower non-`Object` reference
+/// target (such as `Integer` to `Number` or `Comparable`). Unsigned scalars (`UInt.box-impl`)
+/// keep the `box-impl` result without an extra cast, matching `kotlinc`.
+pub(super) fn emit_boxed_scalar_bridge_adapter(
+    cw: &mut ClassWriter,
+    code: &mut CodeBuilder,
+    scalar: Ty,
+    target: Ty,
+) {
+    box_prim_free(cw, code, scalar);
+    if !scalar.is_unsigned() {
+        let boxed = jvm_declared_ty(&Ty::nullable(scalar));
+        emit_reference_bridge_cast(cw, code, boxed, target);
+    }
+}
+
 pub(super) fn adapt_inherited_result(
     cw: &mut ClassWriter,
     code: &mut CodeBuilder,
@@ -1375,15 +1447,9 @@ pub(super) fn adapt_inherited_result(
     }
     match (source.is_jvm_scalar(), target.is_jvm_scalar()) {
         (true, true) => emit_num_conv(source, target, code),
-        (true, false) => box_prim_free(cw, code, source),
+        (true, false) => emit_boxed_scalar_bridge_adapter(cw, code, source, target),
         (false, true) => unbox_prim_from(cw, code, source, target),
-        (false, false) => {
-            let target_descriptor = type_descriptor(target);
-            if target_descriptor != "Ljava/lang/Object;" {
-                let class_name = krusty::jvm::names::instanceof_internal_name(target);
-                code.checkcast(cw.class_ref(&class_name));
-            }
-        }
+        (false, false) => emit_reference_bridge_cast(cw, code, source, target),
     }
 }
 
@@ -1484,7 +1550,7 @@ fn emit_inherited_failure(
             load(ty, parameter_slot(params, index), code);
             // A scalar default answers the boxed result (`getOrDefault(Object, int): Integer`).
             if ty.is_jvm_scalar() && result.is_reference() {
-                box_prim_free(cw, code, ty);
+                emit_boxed_scalar_bridge_adapter(cw, code, ty, result);
                 emit_return(result, code);
             } else {
                 emit_return(ty, code);

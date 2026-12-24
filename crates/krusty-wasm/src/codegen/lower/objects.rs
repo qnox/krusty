@@ -44,7 +44,7 @@ mod override_bridges;
 mod root_any;
 mod unrealized_members;
 
-pub(super) use unrealized_members::holds_unprinted_values;
+pub(super) use unrealized_members::UnprintedValues;
 
 #[cfg(test)]
 mod tests;
@@ -248,17 +248,7 @@ impl Body<'_> {
         self.allocate(class)?;
         self.code.local_tee(object);
         for (index, (arg, param)) in args.iter().zip(params).enumerate() {
-            let element = self.ir.classes[class as usize]
-                .ctor_args
-                .get(index)
-                .and_then(|argument| argument.field_index)
-                .and_then(|field| {
-                    self.ir
-                        .shared_class_capture_fields
-                        .get(&(class, field))
-                        .copied()
-                });
-            if let Some(element) = element {
+            if let Some(element) = self.ir.constructor_shared_cell_element(class, index) {
                 self.pass_shared_capture(*arg, element)?;
             } else {
                 self.argument(*arg, param)?;
@@ -437,7 +427,12 @@ impl Body<'_> {
             return self.direct_method_call(class, function, receiver, args);
         }
         let tables = &self.file_classes()?.tables;
-        if tables.table(class).direct_methods.contains(&function) {
+        // A private interface member reaches no implementor's table: it is the member itself
+        // that runs.
+        if tables.table(class).direct_methods.contains(&function)
+            || (self.ir.classes[class as usize].is_interface
+                && self.ir.method_visibility(function) == krusty::types::Visibility::Private)
+        {
             return self.direct_method_call(class, function, receiver, args);
         }
         let key = function_key(self.ir, class, function);
@@ -1300,6 +1295,20 @@ impl Body<'_> {
         operation: u32,
         receiver: u32,
     ) -> Result<(), Unsupported> {
+        // A generated member's declaration is recorded on the node: it has no checked property.
+        if let IrExpr::PropertyRead {
+            owner,
+            declaration: Some(declaration),
+            ..
+        } = self.ir.expr(operation)
+        {
+            let class = self
+                .ir
+                .class_id_by_name(*owner)
+                .ok_or_else(|| "a generated property read on an undeclared class".to_string())?;
+            self.read_member_property(class, *declaration as usize, receiver)?;
+            return Ok(());
+        }
         let target = self.realized_property(operation)?;
         self.property_read(Some(operation), target, Some(receiver))
     }
@@ -1386,42 +1395,13 @@ impl Body<'_> {
             entry.ty
         } else {
             let (class, index) = self.member_property(operation, target)?;
-            let property = self.ir.classes[class as usize].properties[index].clone();
-            let receiver =
-                receiver.ok_or_else(|| format!("a receiver-less read of `{}`", property.name))?;
-            match self.member_access(class, index, AccessorRole::Getter) {
-                Some(MemberPropertyAccess::Dispatch(slot)) => {
-                    self.dispatch(class, slot, receiver, &[], &[], None)?;
-                }
-                Some(MemberPropertyAccess::Accessor(getter)) => {
-                    self.direct_member_call(getter, receiver, &[])?;
-                }
-                Some(MemberPropertyAccess::Field(field)) => {
-                    self.guarded_field_read(receiver, class, field)?;
-                    // The field keeps its storage type (and stores `Unit` fields as a reference).
-                    // Callers of the read see the public type: the checker lowers a read of the
-                    // field itself as a field access, so a property read that remains is the
-                    // default getter.
-                    let raw = property
-                        .storage_ty
-                        .unwrap_or(self.ir.classes[class as usize].fields[field as usize].ty);
-                    let stored = if raw == Ty::Unit {
-                        Ty::nullable(Ty::Unit)
-                    } else {
-                        raw
-                    };
-                    if stored != property.ty {
-                        self.coerce_emitted_value(stored, property.ty)?;
-                    }
-                }
-                None => {
-                    return Err(format!(
-                        "a property with neither storage nor a getter (`{}`)",
-                        property.name
-                    ))
-                }
-            }
-            property.ty
+            let receiver = receiver.ok_or_else(|| {
+                format!(
+                    "a receiver-less read of `{}`",
+                    self.ir.classes[class as usize].properties[index].name
+                )
+            })?;
+            self.read_member_property(class, index, receiver)?
         };
         if let Some(id) = operation {
             match self.type_of(id)? {
@@ -1433,6 +1413,50 @@ impl Body<'_> {
             }
         }
         Ok(())
+    }
+
+    /// A member property read of `class`'s property `index` through its getter, dispatch slot or
+    /// field; the type it leaves on the stack is the property's declared type.
+    fn read_member_property(
+        &mut self,
+        class: ClassId,
+        index: usize,
+        receiver: u32,
+    ) -> Result<Ty, Unsupported> {
+        let property = self.ir.classes[class as usize].properties[index].clone();
+        match self.member_access(class, index, AccessorRole::Getter) {
+            Some(MemberPropertyAccess::Dispatch(slot)) => {
+                self.dispatch(class, slot, receiver, &[], &[], None)?;
+            }
+            Some(MemberPropertyAccess::Accessor(getter)) => {
+                self.direct_member_call(getter, receiver, &[])?;
+            }
+            Some(MemberPropertyAccess::Field(field)) => {
+                self.guarded_field_read(receiver, class, field)?;
+                // The field keeps its storage type (and stores `Unit` fields as a reference).
+                // Callers of the read see the public type: the checker lowers a read of the
+                // field itself as a field access, so a property read that remains is the
+                // default getter.
+                let raw = property
+                    .storage_ty
+                    .unwrap_or(self.ir.classes[class as usize].fields[field as usize].ty);
+                let stored = if raw == Ty::Unit {
+                    Ty::nullable(Ty::Unit)
+                } else {
+                    raw
+                };
+                if stored != property.ty {
+                    self.coerce_emitted_value(stored, property.ty)?;
+                }
+            }
+            None => {
+                return Err(format!(
+                    "a property with neither storage nor a getter (`{}`)",
+                    property.name
+                ))
+            }
+        }
+        Ok(property.ty)
     }
 
     /// How an access to property `index` of `class` is carried out, through this file's tables.
@@ -2064,6 +2088,7 @@ pub(super) fn define_class_functions(
                 ordinal: 0,
             };
             body.enter_constructor(id)?;
+            body.shared_cell_constructor_parameters(id, class.ctor_args.len())?;
             body.primary_constructor(id)?;
             let lowered = body.finish();
             let carriers = constructor_carriers(module, ir, id, &parameters)?;
@@ -2089,6 +2114,7 @@ pub(super) fn define_class_functions(
                 ordinal: ordinal as u32 + 1,
             };
             body.enter_constructor(id)?;
+            body.shared_cell_constructor_parameters(id, secondary.prefix_params.len())?;
             body.secondary_constructor(id, ordinal)?;
             let lowered = body.finish();
             let carriers = constructor_carriers(module, ir, id, &parameters)?;

@@ -6,6 +6,7 @@
 //! bridge the physical result to the property's Kotlin type. Keeping it apart is what lets the
 //! selection be read without the emission underneath it.
 
+use super::null_assertions::PropertyReadRealization;
 use super::*;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -51,35 +52,184 @@ pub(super) struct PropertyOwners {
     pub(super) access: TypeName,
 }
 
+/// How `emit_static_field_receiver` handles the source receiver of a property read or write
+/// realized as a direct static field (`PropertyAccess::Field { is_static: true, .. }`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum StaticFieldReceiverRule {
+    /// Direct backing-field read (`private` property, `@JvmField`, companion property, or external
+    /// static field): the receiver is a pure qualifier and is never evaluated.
+    DropQualifier,
+    /// Direct backing-field write (`private` property, `private set` write, deferred `val` init
+    /// write, `@JvmField` write, companion property write, or external static field write): drop
+    /// pure locals and in-class singleton qualifiers; evaluate and discard any other receiver.
+    DirectFieldWrite,
+    /// Inlined `@JvmStatic` property accessor on a named object: drop pure locals and in-class
+    /// singleton qualifiers; evaluate and discard effectful receivers.
+    InlinedStaticAccessor,
+    /// Inlined non-private default instance getter or setter on a non-companion named object:
+    /// emit and discard any non-local receiver (including `O.INSTANCE` inside `<clinit>` /
+    /// `@JvmStatic` / inline lambdas, and effectful receivers).
+    InlinedInstanceAccessor,
+}
+
 impl Emitter<'_> {
-    /// Whether a static property write retains its source receiver's effects. Ordinary companion
-    /// properties are instance-shaped lookup coordinates over hoisted private storage, so their
-    /// receiver disappears. A `@JvmField` realization is a true static-field write and evaluates
-    /// an explicit receiver before `putstatic`, as does an external field whose local declaration
-    /// is unavailable.
-    pub(super) fn static_property_write_evaluates_receiver(
+    fn singleton_owner_matches(&self, classifier: TypeName, access_owner: TypeName) -> bool {
+        singleton_instance_load::published_singleton(
+            self.ir,
+            classifier,
+            crate::singleton_storage::of(self.classifiers, classifier),
+        )
+        .is_some_and(|published| {
+            let (loaded_owner, _) = singleton_instance_load::loaded_instance(
+                self.self_companion,
+                classifier,
+                published,
+            );
+            loaded_owner == access_owner
+        })
+    }
+
+    /// Whether `receiver` loads `access_owner`'s own published singleton instance (either through
+    /// `<clinit>`/`@JvmStatic`'s unbound singleton receiver value or through a singleton/static
+    /// expression).
+    fn reads_published_singleton_of(
         &self,
-        operation: krusty::ir::ExprId,
+        receiver: krusty::ir::ExprId,
+        access_owner: TypeName,
     ) -> bool {
-        let Some(crate::property_realizations::PropertyRealization::Local(property)) =
-            self.property_realizations.get(operation)
-        else {
-            return true;
+        match self.ir.expr(receiver) {
+            IrExpr::GetValue(value) => self
+                .singleton_receiver_value(*value)
+                .is_some_and(|classifier| self.singleton_owner_matches(classifier, access_owner)),
+            IrExpr::SingletonValue { classifier } => {
+                self.singleton_owner_matches(*classifier, access_owner)
+            }
+            IrExpr::ExternalStaticField { owner, .. } => *owner == access_owner,
+            IrExpr::ExternalStaticInstance { owner, ty, .. } => {
+                *owner == access_owner
+                    || self
+                        .self_companion
+                        .is_some_and(|companion| companion == *ty && companion == access_owner)
+            }
+            IrExpr::StaticInstance { owner, ty, .. } => {
+                self.ir
+                    .classes
+                    .get(*owner as usize)
+                    .is_some_and(|class| class.fq_name == access_owner)
+                    || self.ir.classes.get(*ty as usize).is_some_and(|class| {
+                        self.self_companion.is_some_and(|companion| {
+                            companion == class.fq_name && companion == access_owner
+                        })
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    /// Select the kotlinc receiver-evaluation rule for a property operation realized as a direct
+    /// static field (`PropertyAccess::Field { is_static: true, .. }`).
+    pub(super) fn static_field_receiver_rule(
+        &self,
+        operation: &PropertyOperation<'_>,
+        write: bool,
+    ) -> StaticFieldReceiverRule {
+        let local_target = match self.property_realizations.get(operation.expression) {
+            Some(crate::property_realizations::PropertyRealization::Local(property_id)) => {
+                let layout = self
+                    .ir
+                    .property_layout_at(operation.expression, *property_id)
+                    .expect("a realized property retains its checked specialization");
+                match layout.as_ref() {
+                    Some(krusty::ir::IrLocalPropertyLayout::Member {
+                        class, property, ..
+                    }) => {
+                        let class_decl = &self.ir.classes[*class as usize];
+                        Some((class_decl, class_decl.properties.get(*property as usize)))
+                    }
+                    _ => None,
+                }
+            }
+            Some(crate::property_realizations::PropertyRealization::Physical(_)) => None,
+            None => self
+                .ir
+                .classes
+                .iter()
+                .find(|class| class.fq_name == operation.owner)
+                .map(|class| {
+                    let declared = class
+                        .properties
+                        .iter()
+                        .find(|property| property.name == operation.name);
+                    (class, declared)
+                }),
         };
-        let layout = self
-            .ir
-            .property_layout_at(operation, *property)
-            .expect("a realized property retains its checked specialization");
-        let Some(krusty::ir::IrLocalPropertyLayout::Member {
-            class, property, ..
-        }) = layout.as_ref()
-        else {
-            return true;
+        let fallback = if write {
+            StaticFieldReceiverRule::DirectFieldWrite
+        } else {
+            StaticFieldReceiverRule::DropQualifier
         };
-        let companion = self.ir.classes[*class as usize].fq_name;
-        self.ir
-            .jvm_companion_property_static(companion, *property)
-            .is_none_or(|static_| self.ir.is_jvm_field_static(static_))
+        let Some((class_decl, declared)) = local_target else {
+            return fallback;
+        };
+        if class_decl.is_companion {
+            return fallback;
+        }
+        let Some(declared) = declared else {
+            return fallback;
+        };
+        if is_jvm_field(class_decl, &declared.name) {
+            return fallback;
+        }
+        let side = if write {
+            PropertyAccessorSide::Setter
+        } else {
+            PropertyAccessorSide::Getter
+        };
+        if jvm_static_members::singleton_static_accessor(class_decl, declared, side) {
+            return StaticFieldReceiverRule::InlinedStaticAccessor;
+        }
+        if !declared.is_private
+            && (!write || (declared.is_var && !declared.has_private_default_setter()))
+        {
+            return StaticFieldReceiverRule::InlinedInstanceAccessor;
+        }
+        fallback
+    }
+
+    /// Emit and discard (or elide) the source receiver of a property operation realized as a direct
+    /// static field (`getstatic` / `putstatic`) according to `rule`.
+    pub(super) fn emit_static_field_receiver(
+        &mut self,
+        receiver: krusty::ir::ExprId,
+        access_owner: TypeName,
+        rule: StaticFieldReceiverRule,
+        code: &mut CodeBuilder,
+    ) {
+        match rule {
+            StaticFieldReceiverRule::DropQualifier => {}
+            StaticFieldReceiverRule::DirectFieldWrite
+            | StaticFieldReceiverRule::InlinedStaticAccessor => {
+                if self.operand_runs_no_code(receiver) {
+                    return;
+                }
+                let inside_owner = matches!(
+                    self.static_owner,
+                    Some(crate::private_static_access::StaticOwner::Class(owner))
+                        if owner == access_owner
+                );
+                if inside_owner && self.reads_published_singleton_of(receiver, access_owner) {
+                    return;
+                }
+                self.emit_value(receiver, code);
+                code.pop();
+            }
+            StaticFieldReceiverRule::InlinedInstanceAccessor => {
+                if !self.operand_runs_no_code(receiver) {
+                    self.emit_value(receiver, code);
+                    code.pop();
+                }
+            }
+        }
     }
 
     /// Emit the source receiver according to an already-selected property realization. Instance
@@ -100,13 +250,22 @@ impl Emitter<'_> {
     ) {
         if takes_receiver {
             self.emit_value(receiver, code);
+            let receiver_ty = self.value_ty(receiver);
+            let enum_entry_receiver = receiver_ty
+                .non_null()
+                .obj_internal()
+                .and_then(|name| self.ir.class_id_by_name(name))
+                .is_some_and(|class| self.ir.classes[class as usize].is_enum_entry);
             let bound_slot = expected
                 .non_null()
                 .obj_internal()
                 .and_then(|owner| self.bound_receiver_slot(receiver, owner));
             match bound_slot {
-                Some(slot) => self.coerce_reference_on_stack(self.value_ty(receiver), slot, code),
-                None => self.narrow_on_stack(self.value_ty(receiver), *expected, code),
+                Some(slot) => self.coerce_reference_on_stack(receiver_ty, slot, code),
+                None if enum_entry_receiver => {
+                    self.coerce_reference_on_stack(receiver_ty, *expected, code)
+                }
+                None => self.narrow_on_stack(receiver_ty, *expected, code),
             }
             return;
         }
@@ -130,22 +289,7 @@ impl Emitter<'_> {
         // A receiverless realization does not make the receiver expression disappear. Elide only
         // an expression that runs no code, or a singleton/static read of the very owner whose
         // static access initializes it anyway; every other receiver is evaluated and popped.
-        let initializes_owner = match self.ir.expr(receiver) {
-            IrExpr::SingletonValue { classifier } => singleton_instance_load::published_singleton(
-                self.ir,
-                *classifier,
-                crate::singleton_storage::of(self.classifiers, *classifier),
-            )
-            .is_some_and(|published| published.owner == access_owner),
-            IrExpr::ExternalStaticField { owner, .. }
-            | IrExpr::ExternalStaticInstance { owner, .. } => *owner == access_owner,
-            IrExpr::StaticInstance { owner, .. } => self
-                .ir
-                .classes
-                .get(*owner as usize)
-                .is_some_and(|class| class.fq_name == access_owner),
-            _ => false,
-        };
+        let initializes_owner = self.reads_published_singleton_of(receiver, access_owner);
         // Inside the owner the instance is already published, so naming it is not initializing it.
         let inside_owner = matches!(
             self.static_owner,
@@ -225,6 +369,86 @@ impl Emitter<'_> {
         }
     }
 
+    pub(super) fn select_property_read_access(
+        &self,
+        operation: &PropertyOperation<'_>,
+    ) -> krusty::jvm::inline::PropertyAccess {
+        use krusty::jvm::inline::PropertyAccess;
+        let receiver_class = self.ir.dispatch_classes.get(&operation.expression).copied();
+        let selected = self
+            .ir
+            .property_selected_accessors
+            .get(&operation.expression);
+        let stamped = self
+            .ir
+            .property_accessor_jvm_realizations
+            .get(&operation.expression);
+        let physical = stamped
+            .map(|(_, physical)| physical)
+            .or_else(|| selected.map(|(_, physical)| physical))
+            .or_else(|| {
+                self.ir
+                    .property_declaration_types
+                    .get(&operation.expression)
+            });
+        if let Some(realization) = self.property_realizations.get(operation.expression) {
+            let selected_accessor = selected.map(|(name, _)| name.as_str());
+            if let Some(mut access) =
+                self.realized_property_read_access(operation, realization, selected_accessor)
+            {
+                self.retarget_explicit_backing_read(operation, &mut access);
+                return access;
+            }
+        }
+        if let Some(access) = self
+            .ir
+            .property_external_accessors
+            .get(&operation.expression)
+            .and_then(|accessor| self.bodies.external_property_access(*accessor))
+        {
+            return access;
+        }
+        if let Some(mut access) = self.declared_property_read_access(
+            operation.owner,
+            operation.name,
+            operation
+                .declaration
+                .map(|declaration| declaration as usize),
+            selected.map(|(name, _)| name.as_str()),
+            operation.interface,
+            receiver_class,
+        ) {
+            self.retarget_explicit_backing_read(operation, &mut access);
+            return access;
+        }
+        if let Some(access) = self
+            .bodies
+            .property_read_access(operation.owner, operation.name)
+        {
+            return access;
+        }
+        PropertyAccess::Accessor {
+            is_private: false,
+            owner: operation.owner,
+            name: stamped
+                .map(|(name, _)| name.clone())
+                .or_else(|| selected.map(|(name, _)| name.clone()))
+                .unwrap_or_else(|| krusty::names::property_getter_name(operation.name)),
+            descriptor: method_descriptor(
+                &[],
+                ir_ty_to_jvm(&crate::annotation_kclass::annotation_member_read_type(
+                    self.classifiers,
+                    operation.owner,
+                    stored_value_ty(*physical.unwrap_or(operation.ty)),
+                )),
+            ),
+            is_static: false,
+            is_interface: operation.interface
+                || self.bodies.owner_is_interface_name(operation.owner),
+            static_receiver: None,
+        }
+    }
+
     /// Emit one already-chosen realization of a property read: push the receiver (or drop it, when the
     /// realization takes none), perform the field load or accessor call, and bridge the physical result to
     /// the property read's Kotlin type.
@@ -246,18 +470,13 @@ impl Emitter<'_> {
         let receiver = operation.receiver;
         let ty = operation.ty;
         let exact_field = matches!(&access, PropertyAccess::Field { .. });
-        // Kotlin treats the expression to the left of a static `@JvmField` READ as a qualifier and
-        // does not evaluate it.  A write is observably different and still evaluates an explicit
-        // receiver before `putstatic`; that rule remains in `emit_property_write`. A static
-        // member's own receiver is the object instance, which kotlinc loads and discards.
-        let receiver_is_static_field_qualifier = matches!(
+        let reads_static_field = matches!(
             &access,
             PropertyAccess::Field {
                 is_static: true,
                 ..
             }
-        ) && !receiver
-            .is_some_and(|receiver| self.reads_singleton_receiver(receiver));
+        );
         let access_owner = match &access {
             PropertyAccess::Field { owner, .. }
             | PropertyAccess::Accessor { owner, .. }
@@ -278,22 +497,27 @@ impl Emitter<'_> {
         if exact_field {
             self.mark_expression_start(operation.expression, code);
         }
-        if let Some(receiver) = receiver.filter(|_| !receiver_is_static_field_qualifier) {
-            self.emit_property_receiver(
-                receiver,
-                PropertyOwners {
-                    lookup: operation.owner,
-                    access: access_owner,
-                },
-                takes_receiver,
-                &receiver_ty,
-                if proxy_read {
-                    PropertyReceiverUse::ProxyRead
-                } else {
-                    PropertyReceiverUse::Read
-                },
-                code,
-            );
+        if let Some(receiver) = receiver {
+            if reads_static_field {
+                let rule = self.static_field_receiver_rule(operation, false);
+                self.emit_static_field_receiver(receiver, access_owner, rule, code);
+            } else {
+                self.emit_property_receiver(
+                    receiver,
+                    PropertyOwners {
+                        lookup: operation.owner,
+                        access: access_owner,
+                    },
+                    takes_receiver,
+                    &receiver_ty,
+                    if proxy_read {
+                        PropertyReceiverUse::ProxyRead
+                    } else {
+                        PropertyReceiverUse::Read
+                    },
+                    code,
+                );
+            }
         } else if takes_receiver {
             self.run.set_emit_error(format!(
                 "receiver-less property realization requires an instance receiver: {}",
@@ -317,6 +541,12 @@ impl Emitter<'_> {
                 if let Some(method) = exported {
                     code.invokestatic(method, 1, slot.words());
                 } else {
+                    if !is_static {
+                        self.record_property_read_realization(
+                            operation.expression,
+                            PropertyReadRealization::Named(name.clone()),
+                        );
+                    }
                     let fref = self.cw.fieldref(&owner, &name, &descriptor);
                     if is_static {
                         code.getstatic(fref, slot.words());
@@ -400,6 +630,10 @@ impl Emitter<'_> {
                 let m = self.cw.methodref(&owner, &name, &descriptor);
                 self.mark_dispatch_line(operation.expression, code);
                 code.invokestatic(m, arguments, words);
+                self.record_property_read_realization(
+                    operation.expression,
+                    PropertyReadRealization::Named(format!("{name}(...)")),
+                );
                 if words == 0 {
                     return;
                 }
@@ -650,14 +884,14 @@ impl Emitter<'_> {
         }
     }
 
-    /// `access$get<X>$p` / `access$set<X>$p` for the exact local property this inline template
-    /// must not name. The checked operation identity reaches its declaration layout directly;
-    /// emitted owner and field spellings remain classfile output facts, never lookup keys.
-    pub(super) fn exporting_instance_field_method(
-        &mut self,
+    fn exporting_instance_field_accessor_shape(
+        &self,
         operation: krusty::ir::ExprId,
         write: bool,
-    ) -> Option<u16> {
+    ) -> Option<(
+        crate::private_static_access::StaticOwner,
+        static_accessors::FieldAccessorShape,
+    )> {
         if !self.export_private_calls {
             return None;
         }
@@ -679,11 +913,9 @@ impl Emitter<'_> {
             return None;
         };
         let planned = self.run.static_accessor_plan.borrow();
-        static_accessors::cross_class_backing_field_method(
-            self.cw,
+        static_accessors::cross_class_backing_field_accessor_shape(
             self.ir,
             self.run,
-            &self.facade,
             &planned,
             None,
             static_accessors::BackingFieldAccess {
@@ -692,6 +924,34 @@ impl Emitter<'_> {
                 write,
             },
         )
+    }
+
+    pub(super) fn has_exporting_instance_field_method(
+        &self,
+        operation: krusty::ir::ExprId,
+        write: bool,
+    ) -> bool {
+        self.exporting_instance_field_accessor_shape(operation, write)
+            .is_some()
+    }
+
+    /// `access$get<X>$p` / `access$set<X>$p` for the exact local property this inline template
+    /// must not name. The checked operation identity reaches its declaration layout directly;
+    /// emitted owner and field spellings remain classfile output facts, never lookup keys.
+    pub(super) fn exporting_instance_field_method(
+        &mut self,
+        operation: krusty::ir::ExprId,
+        write: bool,
+    ) -> Option<u16> {
+        let (owner, shape) = self.exporting_instance_field_accessor_shape(operation, write)?;
+        Some(static_accessors::static_methodref(
+            self.cw,
+            self.ir,
+            &self.facade,
+            owner,
+            &shape.name,
+            &shape.descriptor,
+        ))
     }
 
     /// Store into an already-selected field. An exported inline template calls `access$set<X>$p`
@@ -852,5 +1112,180 @@ mod tests {
         };
         assert!(accessor_takes_receiver(&recorded));
         assert_eq!(accessor_receiver_ty(&recorded, owner), Ty::Int);
+    }
+
+    #[test]
+    fn static_field_receiver_rules_cover_object_and_companion_property_kinds() {
+        use crate::ir_emit::invariant_tests::emit_for_test;
+        use crate::ir_emit::EmitRun;
+        use krusty::ir::{
+            AnnoRetention, AppliedAnnotation, DeclarationAnnotations, IrClass, IrConst, IrField,
+            IrFile, IrProperty, IrPropertyModifiers, IrPropertyOrigin, RetainedAnnotation,
+        };
+        use krusty::jvm::classreader::{read_method_code, C};
+        use krusty::types::{
+            type_name, AnnotationSemanticFacts, ClassifierDeclarationName, Visibility,
+        };
+
+        let mut ir = IrFile::default();
+        let owner = type_name("TestObj");
+        let mut class = IrClass::synthetic(owner);
+        class.declaration_name = Some(ClassifierDeclarationName::TopLevel {
+            package: type_name(""),
+            name: "TestObj".into(),
+        });
+        class.is_object = true;
+        class.is_source_declared = true;
+
+        let jvm_static_annotations = || {
+            DeclarationAnnotations::new(vec![RetainedAnnotation {
+                retention: AnnoRetention::Runtime,
+                annotation: AppliedAnnotation {
+                    internal: type_name("kotlin/jvm/JvmStatic"),
+                    values: Vec::new(),
+                    written_order: None,
+                },
+                facts: AnnotationSemanticFacts::default(),
+            }])
+        };
+
+        let mut add_prop = |name: &str,
+                            is_var: bool,
+                            is_private: bool,
+                            setter_visibility: Visibility,
+                            is_jvm_field: bool,
+                            is_jvm_static: bool| {
+            let field_idx = class.fields.len() as u32;
+            let mut field = IrField::new(name.into(), Ty::obj("java/lang/String"));
+            field.flags = field.flags.with_is_final(!is_var);
+            class.fields.push(field);
+            let mut property = IrProperty {
+                name: name.into(),
+                origin: IrPropertyOrigin::Declaration,
+                declaration_span: None,
+                diagnostic_span: None,
+                getter_diagnostic_span: None,
+                setter_diagnostic_span: None,
+                context_params: Vec::new(),
+                source_order: field_idx,
+                decl_line: 0,
+                accessor_lines: Default::default(),
+                ty: Ty::obj("java/lang/String"),
+                type_params: Vec::new(),
+                visibility: if is_private {
+                    Visibility::Private
+                } else {
+                    Visibility::Public
+                },
+                return_value_status: Default::default(),
+                annotations: if is_jvm_field {
+                    vec![type_name("kotlin/jvm/JvmField")].into_boxed_slice()
+                } else {
+                    Box::new([])
+                },
+                initializer: None,
+                has_constant_initializer: false,
+                storage_ty: None,
+                backing_field: Some(field_idx),
+                is_var,
+                is_open: false,
+                dispatched: false,
+                modifiers: IrPropertyModifiers::default(),
+                delegate_field: None,
+                is_private,
+                setter_visibility,
+                getter: None,
+                setter: None,
+                needs_access_bridge: false,
+                accessor_annotations: Default::default(),
+            };
+            if is_jvm_static {
+                property.accessor_annotations.getter = jvm_static_annotations();
+                if is_var {
+                    property.accessor_annotations.setter = jvm_static_annotations();
+                }
+            }
+            class.properties.push(property);
+        };
+
+        add_prop("privVal", false, true, Visibility::Private, false, false);
+        add_prop("pubVal", false, false, Visibility::Public, false, false);
+        add_prop("pubPrivSet", true, false, Visibility::Private, false, false);
+        add_prop("jfVar", true, false, Visibility::Public, true, false);
+        add_prop("jsVar", true, false, Visibility::Public, false, true);
+
+        let mut stmts = Vec::new();
+        for prop_name in ["privVal", "pubVal", "pubPrivSet", "jfVar", "jsVar"] {
+            let r = ir.add_expr(IrExpr::SingletonValue { classifier: owner });
+            stmts.push(ir.add_expr(IrExpr::PropertyRead {
+                receiver: Some(r),
+                owner,
+                name: prop_name.into(),
+                ty: Ty::obj("java/lang/String"),
+                interface: false,
+                operation: None,
+                declaration: None,
+            }));
+        }
+        for prop_name in ["pubPrivSet", "jfVar", "jsVar"] {
+            let r = ir.add_expr(IrExpr::SingletonValue { classifier: owner });
+            let v = ir.add_expr(IrExpr::Const(IrConst::String("x".into())));
+            stmts.push(ir.add_expr(IrExpr::PropertyWrite {
+                receiver: Some(r),
+                owner,
+                name: prop_name.into(),
+                value: v,
+                ty: Ty::obj("java/lang/String"),
+                interface: false,
+                operation: None,
+            }));
+        }
+        let body = ir.add_expr(IrExpr::Block { stmts, value: None });
+        class.init_body = Some(body);
+        ir.add_class(class);
+        krusty::metadata::class_declarations::record_all(&mut ir);
+
+        let run = EmitRun::default();
+        let classes = emit_for_test(&ir, "TestObjKt", &run)
+            .unwrap_or_else(|| panic!("emitted classes: {:?}", run.emit_error()));
+        let (_, obj_bytes) = classes
+            .iter()
+            .find(|(name, _)| name == "TestObj")
+            .expect("emits TestObj class");
+        let clinit_code =
+            read_method_code(obj_bytes, "<clinit>", "()V").expect("TestObj.<clinit> present");
+        let bytes = &clinit_code.code;
+        let mut instance_loads = 0usize;
+        let mut pc = 0usize;
+        while pc < bytes.len() {
+            let op = bytes[pc];
+            match op {
+                0x01..=0x11 | 0x57 | 0x59 | 0xb1 => pc += 1,
+                0x12 => pc += 2,
+                0xbb | 0xb7 | 0xb3 => pc += 3,
+                0xb2 => {
+                    let cp_index = u16::from_be_bytes([bytes[pc + 1], bytes[pc + 2]]) as usize;
+                    if let Some(&C::Fieldref(_, nat_index)) = clinit_code.source_cp.get(cp_index) {
+                        if let Some(&C::NameAndType(name_index, _)) =
+                            clinit_code.source_cp.get(nat_index as usize)
+                        {
+                            if let Some(C::Utf8(field_name)) =
+                                clinit_code.source_cp.get(name_index as usize)
+                            {
+                                if field_name == "INSTANCE" {
+                                    instance_loads += 1;
+                                }
+                            }
+                        }
+                    }
+                    pc += 3;
+                }
+                other => panic!("unexpected opcode 0x{other:02x} at pc {pc}: {bytes:?}"),
+            }
+        }
+        assert_eq!(
+            instance_loads, 2,
+            "expected exactly 2 `getstatic INSTANCE` loads (for `pubVal` and `pubPrivSet` reads), got {instance_loads}"
+        );
     }
 }

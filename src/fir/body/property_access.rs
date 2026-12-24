@@ -119,14 +119,18 @@ pub enum FirPropertyReferenceTarget {
         /// without a setter.
         setter_substitutions: Box<[FirTypeSubstitution]>,
     },
-    /// A read-only property of a dependency class whose getter the unit emits as a function of
-    /// its own, as the one a KLIB body lowering reaches in the class it materializes. The
-    /// property is named by the declaration's own spelling, since no provider selected it, and
-    /// read by calling the emitted `getter` on the instance the reference binds or is given.
+    /// A property of a dependency class whose accessors the unit emits as functions of their
+    /// own, as the one a KLIB body lowering reaches in the class it materializes. The property
+    /// is named by the declaration's own spelling, since no provider selected it, read by
+    /// calling the emitted `getter` on the instance the reference binds or is given, and
+    /// written by calling the emitted `setter` when it has one.
     Emitted {
-        reflection_owner: ResolvedTy,
+        /// The class the property is a member of; `None` for a top-level property, which no
+        /// receiver reads.
+        reflection_owner: Option<ResolvedTy>,
         name: Box<str>,
         getter: crate::ir::FunId,
+        setter: Option<crate::ir::FunId>,
         property_type: ResolvedTy,
     },
 }

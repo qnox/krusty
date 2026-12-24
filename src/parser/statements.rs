@@ -124,9 +124,17 @@ impl Parser<'_> {
             self.bump();
             self.bump();
             let name = self.ident_or_error("variable name");
+            let name_span = self.declaration_name_span;
             self.expect(TokenKind::Colon, "':'");
             let ty = self.parse_type();
-            return self.finish_stmt(Stmt::LocalLateinit { name, ty }, start);
+            return self.finish_stmt(
+                Stmt::LocalLateinit {
+                    name,
+                    name_span,
+                    ty,
+                },
+                start,
+            );
         }
         if self.at(TokenKind::Ident)
             && self.keyword_text("context")

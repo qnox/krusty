@@ -131,15 +131,21 @@ impl Checker<'_> {
         };
         let (lhs, rhs) = (numeric(actual[0]), numeric(actual[1]));
         let classified = match Ty::promote(lhs, rhs) {
+            // IEEE 754 equality keeps any smart-cast operand of the comparison's floating type at
+            // the nullable wrapper (`Float?`/`Double?`) whenever its pre-smart-cast declaration was
+            // nullable (`Any?`, `Number?`, `Double?`), and reads every other operand at its
+            // smart-cast type.
+            Some(comparison @ (Ty::Float | Ty::Double)) => [0, 1].map(|side| {
+                if numeric(actual[side]) == comparison
+                    && declared[side].is_some_and(Ty::is_nullable)
+                {
+                    Ty::nullable(comparison)
+                } else {
+                    actual[side]
+                }
+            }),
             // A number converted to the comparison type is read at its smart-cast type.
             Some(comparison) if [lhs, rhs] != [comparison; 2] => actual,
-            // IEEE 754 equality keeps a nullable floating declaration (`Double?` compares with
-            // `Double` as `Double?`) and reads any other operand at its smart-cast type.
-            Some(Ty::Float | Ty::Double) => [0, 1].map(|side| {
-                declared[side]
-                    .filter(|declared| declared.nullable_primitive().is_some())
-                    .unwrap_or(actual[side])
-            }),
             _ => [0, 1].map(|side| declared[side].unwrap_or(actual[side])),
         };
         // A call or member access operand's own record is its receiver's, never its value's.
@@ -168,6 +174,21 @@ impl Checker<'_> {
             let declared = self.unnarrowed_read_type(scope, argument, (actual, expected), false);
             self.record_unnarrowed_read(argument, declared);
         }
+    }
+
+    /// The type the value a `return` hands to its function has at that boundary. A smart-cast
+    /// stable value is read at its declared type when the function's result type already accepts
+    /// it, as a call argument is: kotlinc narrows it only where its consumer needs the narrower
+    /// type.
+    pub(super) fn returned_value_type(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        value: ExprId,
+        checked: Ty,
+        expected: Ty,
+    ) -> Ty {
+        self.record_unnarrowed_argument(scope, value, checked, expected);
+        self.recorded_expression_type_for_expected(scope, value, checked, expected)
     }
 
     /// The type of the operand of a cast. A cast takes its operand as `Any?`, so kotlinc casts a

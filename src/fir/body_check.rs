@@ -64,6 +64,7 @@ mod local_increments;
 mod operator_containment;
 mod outer_values;
 mod session;
+mod static_c_function;
 #[cfg(test)]
 mod substitution_tests;
 pub use session::BodyCheckSession;
@@ -382,6 +383,20 @@ fn check_body_unit_with_parameters_and_defaults(
         });
     }
     let mut checker = BodyFirChecker::new(unit, owner, root_span, origins, session);
+    if let Some(root) = root {
+        let declaration = DeclarationId::from_raw(owner.raw());
+        checker.property_reference_delegate =
+            crate::resolve::capture_field_order::is_property_reference_delegate(
+                file,
+                &checker.info.context_args,
+                root,
+            ) && index.declaration_anchor(declaration).is_some_and(|anchor| {
+                anchor.kind == DeclarationKind::Property
+                    && index.declaration_header(declaration).is_some_and(|header| {
+                        header.flags.has(crate::fir::DeclarationFlags::DELEGATED)
+                    })
+            });
+    }
     if let Some(storage) = property_storage_type {
         checker
             .body
@@ -608,6 +623,9 @@ struct BodyFirChecker<'a> {
     /// Constructor delegation and constructor-owned defaults execute before local-class capture
     /// fields are readable from `this`; capture accesses in those regions use prefix parameters.
     constructor_prefix_capture_access: bool,
+    /// Whether this body is a `by receiver::prop` delegate expression, whose receiver is copied
+    /// into generated member accessors and therefore cannot stay constructor-parameter-only.
+    property_reference_delegate: bool,
     /// Whether an anonymous-super argument is being evaluated in its enclosing scope.
     hoist_anonymous_super_argument: bool,
     construction_site_receiver_frames: Vec<crate::ast::DeclId>,
@@ -996,6 +1014,7 @@ impl BodyFirChecker<'_> {
             owned_receiver_count: u32::from(has_dispatch_receiver),
             outer_receiver_frames: Vec::new(),
             constructor_prefix_capture_access: false,
+            property_reference_delegate: false,
             hoist_anonymous_super_argument: false,
             construction_site_receiver_frames: Vec::new(),
             operator_selection: None,
@@ -1543,14 +1562,12 @@ impl BodyFirChecker<'_> {
                                 enclosing_depth,
                                 binding,
                             } => {
-                                let origin = self.expression_origin(expression)?;
-                                self.body.add_capture(FirCapture {
-                                    origin,
+                                self.capture_outer_read(
+                                    expression,
                                     enclosing_depth,
-                                    source: FirCaptureSource::Value(binding.value),
-                                    ty: binding.ty,
-                                    shared_cell: false,
-                                });
+                                    binding,
+                                    name,
+                                )?;
                                 return self.checked_storage_read_with_declared_type(
                                     expression,
                                     binding.ty,
@@ -1719,6 +1736,11 @@ impl BodyFirChecker<'_> {
                                 .as_deref()
                                 .cloned()
                                 .map(|names| self.body.add_cast_parameter_names(names)),
+                            narrowed_operand: self
+                                .info
+                                .unnarrowed_dispatch_calls
+                                .contains_key(operand)
+                                .then(|| self.info.semantic_ty(*operand)),
                         },
                         _ => FirCastPlan::default(),
                     };
@@ -1729,7 +1751,10 @@ impl BodyFirChecker<'_> {
                             FirTypeOperation::Cast(plan)
                         },
                         operand: self.expression(*operand)?,
-                        target: self.resolved_type(ty.span, target)?,
+                        target: self.resolved_type(
+                            ty.span,
+                            self.cast_target_with_inferred_arguments(expression, target),
+                        )?,
                     }
                 }
                 Expr::Unary { op, operand } => {
@@ -2356,6 +2381,7 @@ impl BodyFirChecker<'_> {
                 name,
                 ty,
                 init,
+                ..
             } => {
                 let initializer =
                     self.with_lambda_binding(name, |checker| checker.expression(*init))?;
@@ -2400,7 +2426,7 @@ impl BodyFirChecker<'_> {
                     conversion,
                 }
             }
-            Stmt::LocalLateinit { name, ty } => {
+            Stmt::LocalLateinit { name, ty, .. } => {
                 let local_ty = self.info.resolved_type(ty).ok_or_else(|| {
                     self.failure(Some(ty.span), BodyCheckFailureKind::UnresolvedTypeSyntax)
                 })?;
@@ -2459,13 +2485,13 @@ impl BodyFirChecker<'_> {
                             enclosing_depth,
                             binding,
                         } => {
-                            self.body.add_capture(FirCapture {
+                            self.capture_outer_write(
+                                statement,
                                 origin,
                                 enclosing_depth,
-                                source: FirCaptureSource::Value(binding.value),
-                                ty: binding.ty,
-                                shared_cell: true,
-                            });
+                                binding,
+                                name,
+                            );
                             let checked = self.expression(*value)?;
                             let cause = self.expression_origin(*value)?;
                             FirExprKind::CapturedValueWrite {

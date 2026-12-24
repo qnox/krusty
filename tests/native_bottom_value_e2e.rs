@@ -14,8 +14,8 @@ use super::common::expect_native_box;
 
 #[test]
 fn a_substituted_generic_bottom_value_runs_and_falls_through() {
-    // `materialize()` is inferred at `Nothing` because the lambda's result is coerced to `Unit`.
-    // Its body runs — the appended "K" is the proof — and `test` returns normally afterwards.
+    // kotlinc rejects unannotated `n.let { materialize() }` (`cannot infer type for type parameter 'R'` / `'K'`);
+    // `materialize<Nothing>()` returns a value substituted to `Nothing`, runs its body ("K"), and `test` returns normally.
     expect_native_box(
         "var result = \"fail\"\n\
          fun <K> materialize(): K {\n\
@@ -24,7 +24,7 @@ fn a_substituted_generic_bottom_value_runs_and_falls_through() {
          }\n\
          fun test(n: Number) {\n\
          \x20   n.let {\n\
-         \x20       materialize()\n\
+         \x20       materialize<Nothing>()\n\
          \x20   }\n\
          }\n\
          fun box(): String {\n\

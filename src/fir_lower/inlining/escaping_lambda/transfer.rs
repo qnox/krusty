@@ -246,7 +246,12 @@ pub(in super::super) fn apply(
         ir.specialized_expansion_order
             .entry(specialized)
             .or_insert(copy);
-        if let Some(caller) = state.caller {
+        let caller_enclosure = if state.caller_is_default {
+            super::super::super::default_enclosure(state.caller)
+        } else {
+            state.caller
+        };
+        if let Some(caller) = caller_enclosure {
             ir.callable_reference_enclosures.insert(copy, caller);
         }
         let retained_inline_body = match ir.expr(copy) {
@@ -1972,6 +1977,7 @@ fn remap_provenance(
         | crate::ir::IrDebugLocalProvenance::InlineCallableReferenceParameter { .. }
         | crate::ir::IrDebugLocalProvenance::DeadDefaultBranch
         | crate::ir::IrDebugLocalProvenance::DefaultLambdaBranch
+        | crate::ir::IrDebugLocalProvenance::DefaultLambdaParameter { .. }
         | crate::ir::IrDebugLocalProvenance::FunctionFrameMarker
         | crate::ir::IrDebugLocalProvenance::AccessorFrameMarker { .. } => None,
     }

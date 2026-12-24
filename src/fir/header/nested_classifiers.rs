@@ -181,18 +181,18 @@ pub(super) fn nested_classifier_owners(
                         let Decl::Class(candidate_class) = file.decl(candidate) else {
                             return None;
                         };
-                        let (index, entry) = candidate_class
+                        let (index, _) = candidate_class
                             .enum_entries
                             .iter()
                             .enumerate()
                             .find(|(_, entry)| entry.span == *entry_range)?;
-                        Some(ids.intern(DeclarationAnchor {
+                        Some(super::executable_owners::intern_enum_entry_anchor(
                             source,
-                            range: entry.span,
-                            owner: Some(parent),
-                            kind: DeclarationKind::EnumEntry,
-                            sibling: u32::try_from(index).expect("too many enum entries"),
-                        }))
+                            ids,
+                            parent,
+                            &candidate_class.enum_entries,
+                            index,
+                        ))
                     })
                 });
             // A script's class starts where its first member may, so containment alone cannot tell
@@ -235,6 +235,15 @@ pub(super) fn nested_classifier_owners(
             kind: DeclarationKind::Classifier,
             sibling,
         });
+        for (entry_index, entry) in class.enum_entries.iter().enumerate() {
+            ids.intern(DeclarationAnchor {
+                source,
+                range: entry.span,
+                owner: Some(id),
+                kind: DeclarationKind::EnumEntry,
+                sibling: u32::try_from(entry_index).expect("too many enum entries"),
+            });
+        }
         stable.insert(declaration, id);
         if let Some(owner) = owner {
             owners.insert(declaration, owner);

@@ -32,11 +32,9 @@ use std::path::{Component, Path, PathBuf};
 
 use crate::abi::AbiFingerprint;
 use crate::cache::CacheKey;
-use crate::digest::{digest_bytes, Digest, Hasher};
-
-/// Bumped whenever the on-disk shape or the manifest grammar changes. Entries under an older
-/// version directory are simply never consulted.
-pub const STORE_FORMAT_VERSION: u32 = 3;
+use crate::digest::digest_bytes;
+pub use krusty_artifacts::manifest::STORE_FORMAT_VERSION;
+use krusty_artifacts::manifest::{FileRecord, Manifest};
 
 /// One module's cached output.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,7 +132,7 @@ impl ArtifactStore {
 
         Ok(Ok(CachedModule {
             artifacts,
-            abi: parsed.abi,
+            abi: AbiFingerprint::from_digest(parsed.abi),
         }))
     }
 
@@ -180,7 +178,7 @@ impl ArtifactStore {
         std::fs::create_dir_all(staging.join("files"))?;
 
         let mut manifest = Manifest {
-            abi: entry.abi,
+            abi: entry.abi.digest(),
             files: Vec::with_capacity(entry.artifacts.len()),
         };
         for (path, bytes) in &entry.artifacts {
@@ -310,83 +308,6 @@ fn unique_suffix() -> u64 {
             .wrapping_mul(0x9e37_79b9_7f4a_7c15)
 }
 
-#[derive(Debug)]
-struct FileRecord {
-    path: String,
-    length: usize,
-    content: Digest,
-}
-
-#[derive(Debug)]
-struct Manifest {
-    abi: AbiFingerprint,
-    files: Vec<FileRecord>,
-}
-
-impl Manifest {
-    /// Line-oriented and hand-written: the crate takes no serialization dependency, and a format a
-    /// human can read in a cache directory is worth more here than a compact one.
-    fn render(&self) -> String {
-        let mut out = format!(
-            "version {STORE_FORMAT_VERSION}\nabi {}\ncount {}\n",
-            self.abi,
-            self.files.len()
-        );
-        for record in &self.files {
-            out.push_str(&format!(
-                "file {} {} {}\n",
-                record.length, record.content, record.path
-            ));
-        }
-        out.push_str(&format!("integrity {}\nend\n", self.integrity()));
-        out
-    }
-
-    fn parse(text: &str) -> Option<Self> {
-        let mut lines = text.lines();
-        let version = lines.next()?.strip_prefix("version ")?;
-        if version.trim() != STORE_FORMAT_VERSION.to_string() {
-            return None;
-        }
-        let abi = Digest::parse_hex(lines.next()?.strip_prefix("abi ")?.trim())?;
-        let count: usize = lines.next()?.strip_prefix("count ")?.trim().parse().ok()?;
-        let mut files = Vec::with_capacity(count);
-        for _ in 0..count {
-            let line = lines.next()?;
-            let rest = line.strip_prefix("file ")?;
-            // `length content path`, where path may itself contain spaces.
-            let (length, rest) = rest.split_once(' ')?;
-            let (content, path) = rest.split_once(' ')?;
-            files.push(FileRecord {
-                path: path.to_string(),
-                length: length.parse().ok()?,
-                content: Digest::parse_hex(content)?,
-            });
-        }
-        let integrity = Digest::parse_hex(lines.next()?.strip_prefix("integrity ")?.trim())?;
-        if lines.next()? != "end" || lines.next().is_some() {
-            return None;
-        }
-        let manifest = Self {
-            abi: AbiFingerprint::from_digest(abi),
-            files,
-        };
-        (manifest.integrity() == integrity).then_some(manifest)
-    }
-
-    fn integrity(&self) -> Digest {
-        let mut hasher = Hasher::new();
-        hasher.nested("abi", self.abi.digest());
-        hasher.count("files", self.files.len());
-        for record in &self.files {
-            hasher.text("path", &record.path);
-            hasher.field("length", &(record.length as u64).to_le_bytes());
-            hasher.nested("content", record.content);
-        }
-        hasher.finish()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,6 +351,46 @@ mod tests {
 
     fn key(value: u64) -> CacheKey {
         CacheKey::from_digest(digest_bytes(&value.to_le_bytes()))
+    }
+
+    #[test]
+    fn stored_artifact_uses_the_same_key_and_manifest_as_a_download() {
+        use krusty_artifacts::{manifest::whole_output_abi, ArtifactKeyInputs};
+        let key = ArtifactKeyInputs {
+            phase: "klib-direct-body-facts",
+            format: "2",
+            compiler_generation: b"compiler",
+            target: "target-neutral-klib",
+            linked_inputs: b"ordered library snapshot",
+            configuration: b"",
+        }
+        .key();
+        let payload = b"library facts".to_vec();
+        let files = vec![FileRecord {
+            path: "direct-body-image.bin".into(),
+            length: payload.len(),
+            content: digest_bytes(&payload),
+        }];
+        let publication = Manifest {
+            abi: whole_output_abi(
+                "direct KLIB body facts",
+                &files,
+                |record| &record.path,
+                |record| record.content,
+            ),
+            files,
+        };
+        let entry = CachedModule {
+            artifacts: vec![(publication.files[0].path.clone(), payload)],
+            abi: AbiFingerprint::from_digest(publication.abi),
+        };
+        let temp = TempDir::new("download");
+        let store = ArtifactStore::open(temp.path()).expect("open");
+        store.put(key, &entry).expect("put");
+        let text = std::fs::read_to_string(store.entry_dir(key).join("MANIFEST")).unwrap();
+        assert_eq!(text, publication.render());
+        assert_eq!(Manifest::parse(&text), Some(publication));
+        assert_eq!(store.get(key).unwrap().unwrap(), entry);
     }
 
     #[test]

@@ -48,6 +48,16 @@ globalThis.hostReferences = (visit) => {
     return visit(first, second).total();
 };
 
+globalThis.hostCompose = (transform) => {
+    const composed = transform((value) => value + 1);
+    if (typeof composed !== "function") throw new Error("expected a function");
+    return composed(5);
+};
+
+globalThis.hostFunctionResult = () => () => 7;
+
+globalThis.hostFactory = (visit) => visit(() => () => 20);
+
 globalThis.hostNarrowCallback = (visit) => visit(255, 65535);
 
 globalThis.hostMaybeInt = (value) => (value === null ? null : value + 1);

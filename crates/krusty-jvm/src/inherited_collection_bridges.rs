@@ -257,9 +257,18 @@ fn synthesize(
     } else if sources.is_empty() {
         dependency_faces.extend(applied_builtin_faces(classpath, start));
     }
-    let source_specifications = bridge_members_of(classpath, source_faces, SlotMapping::Kotlin);
-    let dependency_specifications =
-        bridge_members_of(classpath, dependency_faces, dependency_slots);
+    let source_specifications = bridge_members_of(
+        classpath,
+        source_faces,
+        SlotMapping::Kotlin,
+        jdk_members_are_java(ir),
+    );
+    let dependency_specifications = bridge_members_of(
+        classpath,
+        dependency_faces,
+        dependency_slots,
+        jdk_members_are_java(ir),
+    );
     if source_specifications.is_empty() && dependency_specifications.is_empty() {
         return Ok(BridgeSelection::default());
     }
@@ -281,6 +290,7 @@ fn synthesize(
             classpath,
             source_builtin_faces(ir, classpath, node),
             SlotMapping::Kotlin,
+            jdk_members_are_java(ir),
         );
         for (specification, method) in
             source_members(ir, override_results, node, &node_specifications)?
@@ -304,6 +314,8 @@ fn synthesize(
                 method,
                 class_bindings: node.bindings.clone(),
                 declared_parameter_names: None,
+                preceding_parameter_names: None,
+                from_preceding_interface: false,
                 kotlin_declared: true,
                 interface_default: false,
                 slots: SlotMapping::Kotlin,
@@ -415,6 +427,8 @@ fn synthesize(
                 },
                 class_bindings: node.bindings.clone(),
                 declared_parameter_names: declared_parameter_names(classpath, &node.info, method),
+                preceding_parameter_names: None,
+                from_preceding_interface: false,
                 kotlin_declared: kotlin_node,
                 interface_default: interface,
                 slots,
@@ -452,11 +466,21 @@ fn synthesize(
     });
 
     let preceding = members_of_preceding_interfaces(ir, classpath, class);
+    for member in &mut found {
+        if let Some(matched) = preceding.iter().find(|entry| {
+            entry.physical_name == member.method.name
+                && entry.descriptor == member.method.descriptor
+        }) {
+            member.preceding_parameter_names = matched.parameter_names.clone();
+            member.from_preceding_interface = true;
+        }
+    }
     found.sort_by_key(|member| {
         preceding
             .iter()
-            .position(|(name, descriptor)| {
-                *name == member.method.name && *descriptor == member.method.descriptor
+            .position(|entry| {
+                entry.physical_name == member.method.name
+                    && entry.descriptor == member.method.descriptor
             })
             .unwrap_or(usize::MAX)
     });
@@ -490,10 +514,11 @@ fn bridge_members_of(
     classpath: &Classpath,
     faces: Vec<Ty>,
     slots: SlotMapping,
+    jdk_members_are_java: bool,
 ) -> Vec<BridgeMember> {
     let mut specifications = Vec::<BridgeMember>::new();
     for face in faces {
-        for member in builtin_bridge_members(classpath, face, slots) {
+        for member in builtin_bridge_members(classpath, face, slots, jdk_members_are_java) {
             if !specifications.iter().any(|known| {
                 known.physical_name == member.physical_name && known.descriptor == member.descriptor
             }) {
@@ -700,15 +725,21 @@ fn source_members<'a>(
     Ok(members)
 }
 
-/// The `(name, descriptor)` of every bridged member the interfaces listed before the superclass
-/// declare, in kotlinc's order: fake overrides follow the supertype declaration order, and a member
-/// keeps the place of the first supertype whose scope has it, whichever supertype implements it.
+struct PrecedingInterfaceMember {
+    physical_name: String,
+    descriptor: String,
+    parameter_names: Option<Vec<String>>,
+}
+
+/// Every bridged member the interfaces listed before the superclass declare, in kotlinc's order:
+/// fake overrides follow the supertype declaration order, and a member keeps the place and
+/// parameter names of the first supertype whose scope has it, whichever supertype implements it.
 fn members_of_preceding_interfaces(
     ir: &IrFile,
     classpath: &Classpath,
     class: &IrClass,
-) -> Vec<(String, String)> {
-    let mut members: Vec<(String, String)> = Vec::new();
+) -> Vec<PrecedingInterfaceMember> {
+    let mut members: Vec<PrecedingInterfaceMember> = Vec::new();
     let interfaces = class
         .supertypes
         .iter()
@@ -718,29 +749,100 @@ fn members_of_preceding_interfaces(
         let Some(owner) = supertype.non_null().obj_internal() else {
             continue;
         };
-        let face = if classpath.builtin_class_gsig_name(owner).is_some() {
-            Some(*supertype)
-        } else {
-            ir.classifier_hierarchies
-                .get(&owner)
-                .into_iter()
-                .flatten()
-                .find(|entry| {
+        let faces = if classpath.builtin_class_gsig_name(owner).is_some() {
+            vec![*supertype]
+        } else if let Some(entries) = ir.classifier_hierarchies.get(&owner) {
+            entries
+                .iter()
+                .filter(|entry| {
                     classpath
                         .builtin_class_gsig_name(entry.classifier)
                         .is_some()
                 })
                 .map(|entry| entry.applied)
+                .collect()
+        } else {
+            applied_builtin_faces(classpath, *supertype)
         };
-        let Some(face) = face else { continue };
-        for member in builtin_bridge_members(classpath, face, SlotMapping::Kotlin) {
-            let key = (member.physical_name, member.descriptor);
-            if !members.contains(&key) {
-                members.push(key);
+        for face in faces {
+            for member in builtin_bridge_members(
+                classpath,
+                face,
+                SlotMapping::Kotlin,
+                jdk_members_are_java(ir),
+            ) {
+                if members.iter().any(|known| {
+                    known.physical_name == member.physical_name
+                        && known.descriptor == member.descriptor
+                }) {
+                    continue;
+                }
+                let parameter_names = match preceding_java_interface_declared_parameter_names(
+                    ir,
+                    classpath,
+                    *supertype,
+                    &member.physical_name,
+                    &member.descriptor,
+                ) {
+                    Some(java_names) => java_names,
+                    None => Some(member.parameter_names),
+                };
+                members.push(PrecedingInterfaceMember {
+                    physical_name: member.physical_name,
+                    descriptor: member.descriptor,
+                    parameter_names,
+                });
             }
         }
     }
     members
+}
+
+/// If a non-builtin Java interface in the preceding interface hierarchy redeclares `name descriptor`,
+/// its own classfile parameter names (often absent, yielding `None` -> `p0`) win over the Kotlin
+/// builtin's names, matching kotlinc.
+fn preceding_java_interface_declared_parameter_names(
+    ir: &IrFile,
+    classpath: &Classpath,
+    start: Ty,
+    name: &str,
+    descriptor: &str,
+) -> Option<Option<Vec<String>>> {
+    let mut pending = VecDeque::from([start]);
+    let mut seen = HashSet::default();
+    while let Some(applied) = pending.pop_front() {
+        let Some(owner) = applied.non_null().obj_internal() else {
+            continue;
+        };
+        let jvm_owner = krusty::jvm::jvm_class_map::to_jvm_type_name(owner);
+        if !seen.insert(jvm_owner) {
+            continue;
+        }
+        if krusty::jvm::jvm_class_map::jvm_to_kotlin_builtin_metadata_name(jvm_owner).is_some() {
+            continue;
+        }
+        if let Some(info) = classpath.find_name(jvm_owner) {
+            if info.meta.is_present() {
+                pending.extend(kotlin_supertypes(&info, applied));
+            } else {
+                if info
+                    .methods
+                    .iter()
+                    .any(|method| method.name == name && method.descriptor == descriptor)
+                {
+                    return Some(classpath.java_member_parameter_names(
+                        info.this_class,
+                        name,
+                        descriptor,
+                    ));
+                }
+                pending.extend(applied_supertypes(&info, applied));
+            }
+        } else if let Some(entries) = ir.classifier_hierarchies.get(&owner) {
+            pending.extend(entries.iter().map(|entry| entry.applied));
+        }
+    }
+    None
 }
 
 #[derive(Clone)]
@@ -832,6 +934,12 @@ struct FoundMember {
     class_bindings: HashMap<String, Ty>,
     /// The declaration's parameter names, when the provider has them.
     declared_parameter_names: Option<Vec<String>>,
+    /// Parameter names inherited from a Kotlin collection interface listed before a Java
+    /// superclass.
+    preceding_parameter_names: Option<Vec<String>>,
+    /// Whether the member's position and scope come from an interface listed before the
+    /// superclass.
+    from_preceding_interface: bool,
     /// Declared by a Kotlin class under its Kotlin name, so not renamed there.
     kotlin_declared: bool,
     /// An interface default the superclass chain inherits; these follow the chain's members.
@@ -1102,6 +1210,15 @@ fn applied_supertypes(info: &ClassInfo, applied: Ty) -> Vec<Ty> {
         .collect()
 }
 
+/// Whether a mutable-only JDK member a Kotlin collection base leaves inherited is the Java
+/// declaration of kotlinc's mapped scope ([`Quirk::MutableOnlyJdkMemberKeepsKotlinSlots`]).
+///
+/// [`Quirk::MutableOnlyJdkMemberKeepsKotlinSlots`]: krusty::kotlin_version::Quirk::MutableOnlyJdkMemberKeepsKotlinSlots
+fn jdk_members_are_java(ir: &IrFile) -> bool {
+    !ir.reference
+        .has(krusty::kotlin_version::Quirk::MutableOnlyJdkMemberKeepsKotlinSlots)
+}
+
 /// How a builtin member's type-parameter slots map onto the inherited JVM member.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SlotMapping {
@@ -1113,6 +1230,7 @@ fn builtin_bridge_members(
     classpath: &Classpath,
     start: Ty,
     slots: SlotMapping,
+    jdk_members_are_java: bool,
 ) -> Vec<BridgeMember> {
     let mut members = Vec::new();
     let mut pending = VecDeque::from([start]);
@@ -1154,8 +1272,12 @@ fn builtin_bridge_members(
             }
             // A mutable-only JDK member the builtin declares (`MutableMap.remove(key, value)`) is a
             // Java declaration in kotlinc's mapped scope: its positions are platform types, boxed
-            // and null-accepting whatever language the superclass is written in.
+            // and null-accepting whatever language the superclass is written in. Kotlin 2.4 still
+            // gives it the Kotlin slots ([`Quirk::MutableOnlyJdkMemberKeepsKotlinSlots`]).
+            //
+            // [`Quirk::MutableOnlyJdkMemberKeepsKotlinSlots`]: krusty::kotlin_version::Quirk::MutableOnlyJdkMemberKeepsKotlinSlots
             let jdk_origin = declaration.platform_dependent
+                && jdk_members_are_java
                 && crate::read_only_collection_stubs::is_mutable_only_jdk_member(
                     krusty::jvm::jvm_class_map::to_jvm_type_name(declaration.declaration_owner),
                     &declaration.physical_name,
@@ -1290,29 +1412,32 @@ fn order_members(found: Vec<FoundMember>) -> Vec<FoundMember> {
             continue;
         }
         used[index] = true;
+        let preceding_group = found[index].from_preceding_interface;
         let default_group = found[index].interface_default;
-        grouped.push((default_group, found[index].clone()));
+        grouped.push((preceding_group, default_group, found[index].clone()));
         let name = &found[index].specification.source_name;
         for later in index + 1..found.len() {
             if !used[later] && found[later].specification.source_name == *name {
                 used[later] = true;
-                grouped.push((default_group, found[later].clone()));
+                grouped.push((preceding_group, default_group, found[later].clone()));
             }
         }
     }
     // Stable: each rank keeps the grouped order.
-    grouped.sort_by_key(|(default_group, member)| {
-        if *default_group {
-            2
+    grouped.sort_by_key(|(preceding_group, default_group, member)| {
+        if *preceding_group {
+            0
+        } else if *default_group {
+            3
         } else if member.kotlin_declared
             || member.specification.physical_name == member.specification.source_name
         {
-            0
-        } else {
             1
+        } else {
+            2
         }
     });
-    grouped.into_iter().map(|(_, member)| member).collect()
+    grouped.into_iter().map(|(_, _, member)| member).collect()
 }
 
 /// What the superclasses of a class already publish, which its own bridges must not repeat.
@@ -1491,16 +1616,23 @@ fn member_bridges(
     let mut bridges = vec![InheritedCollectionBridge {
         name: emitted_name.clone(),
         parameters: entry_parameters,
-        // A Java method has no parameter names to keep (kotlinc's generated `p0`); a Kotlin fake
-        // override, or an interface default the builtin declares, keeps the builtin's.
-        parameter_names: match (&member.declared_parameter_names, specification.slots) {
-            (Some(names), _) => names.clone(),
-            (None, SlotMapping::JavaReferences) if !member.interface_default => {
-                (0..specification.parameters.len())
-                    .map(crate::parameter_names::inherited_collection_specialized_local)
-                    .collect()
-            }
-            (None, _) => specification.parameter_names.clone(),
+        // A Java method has no parameter names to keep (kotlinc's generated `p0`); a preceding Kotlin
+        // collection interface, a Kotlin fake override, or an interface default the builtin
+        // declares, keeps the builtin's.
+        parameter_names: match (
+            member.preceding_parameter_names.as_ref().filter(|_| {
+                !member.kotlin_declared && specification.slots == SlotMapping::JavaReferences
+            }),
+            &member.declared_parameter_names,
+            specification.slots,
+        ) {
+            (Some(names), _, _) => names.clone(),
+            (None, Some(names), _) => names.clone(),
+            (None, None, SlotMapping::JavaReferences) if !member.interface_default => (0
+                ..specification.parameters.len())
+                .map(crate::parameter_names::inherited_collection_specialized_local)
+                .collect(),
+            (None, None, _) => specification.parameter_names.clone(),
         },
         result: specialized_result,
         // The entry is the fake override itself, signed at its specialized types with each

@@ -264,7 +264,11 @@ fn materialize_delegation(
             let parameter_index = declared_parameter_index(declaration, ir, class, parameter)?;
             ir.classes[class as usize].fields[field as usize].ty =
                 ir.classes[class as usize].ctor_args[parameter_index].ty;
-            parameter_stores.push(parameter_initializer(ir, class, field, parameter_index)?);
+            let store = parameter_initializer(ir, class, field, parameter_index)?;
+            if let Some(line) = delegation.delegate_line {
+                ir.set_source_line(store, line);
+            }
+            parameter_stores.push(store);
         }
         ResolvedInterfaceDelegateSource::SyntheticConstructorParameter(parameter) => {
             let parameter_index = parameter as usize;
@@ -738,6 +742,7 @@ fn delegate_member_call(
             operand: result,
             check: crate::ir::NullCheck::Named {
                 message: name.to_string(),
+                kotlin_property: None,
                 site: crate::ir::NullCheckSite::Value,
             },
         }),
@@ -844,6 +849,7 @@ pub(super) fn delegated_call(
         }
         ResolvedDelegatedCallTarget::External(target) => (
             Callee::External {
+                delegated_forwarder: None,
                 target: *target,
                 default_provider: None,
                 params: semantic_parameters.clone(),

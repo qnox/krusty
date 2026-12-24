@@ -293,6 +293,12 @@ impl Emitter<'_> {
         let ty = self.value_ty(part);
         let object = Ty::obj("java/lang/Object");
         if !ty.is_reference() {
+            // A generic declaration's result read as a primitive reaches the bootstrap as the box
+            // the declaration returns, as kotlinc passes it, with no cast or unboxing.
+            if let Some((result, slot)) = self.erased_scalar_result(part) {
+                self.emit_value(result, code);
+                return slot;
+            }
             self.emit_value(part, code);
             return ty;
         }

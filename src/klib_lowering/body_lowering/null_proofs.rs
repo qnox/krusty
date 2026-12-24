@@ -8,7 +8,9 @@
 
 use super::safe_calls::NullProvenRead;
 use super::BodyLowering;
-use crate::metadata::klib_ir::tree::{KlibIrExprId, KlibIrExprKind, KlibIrStatement};
+use crate::metadata::klib_ir::tree::{
+    KlibIrExprId, KlibIrExprKind, KlibIrStatement, KlibIrTypeOperator,
+};
 use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbolKind};
 
 use super::super::ir_builtins::{BuiltinCallDisposition, BuiltinOperator};
@@ -45,6 +47,26 @@ impl BodyLowering<'_> {
             !self.writes_value(&evaluated, symbol) && !self.writes_value(region, symbol)
         });
         proofs
+    }
+
+    /// The reads `condition` proves non-null in `result`, the branch it guards. A block result
+    /// drops a mutable local's proof at its first store ([`Self::end_written_proofs`]), so the
+    /// local is proven for the statements before that store; any other result holds the proof
+    /// only when nothing in it can store to the local.
+    pub(super) fn branch_condition_proofs(
+        &self,
+        condition: KlibIrExprId,
+        result: KlibIrExprId,
+    ) -> Vec<NullProvenRead> {
+        let is_block = matches!(
+            self.arena.expr(result).kind,
+            KlibIrExprKind::Block { origin: None, .. }
+        );
+        if is_block {
+            self.region_condition_proofs(condition, true, &[])
+        } else {
+            self.region_condition_proofs(condition, true, &[KlibIrStatement::Expression(result)])
+        }
     }
 
     fn collect_condition_proofs(
@@ -95,6 +117,26 @@ impl BodyLowering<'_> {
                     _ => {}
                 }
             }
+            // `x is T` for a non-null `T` holds only for a value that is not null, and `x !is T`
+            // fails exactly then.
+            KlibIrExprKind::TypeOperator {
+                operator,
+                operand,
+                argument,
+            } => {
+                let holds = match operator {
+                    KlibIrTypeOperator::InstanceOf => outcome,
+                    KlibIrTypeOperator::NotInstanceOf => !outcome,
+                    _ => return,
+                };
+                if holds
+                    && self
+                        .semantic(*operand)
+                        .is_ok_and(|tested| !tested.is_nullable())
+                {
+                    proofs.extend(self.tested_value_proof(*argument, mutable));
+                }
+            }
             // `a && b` holds only when both do; `a || b` fails only when both fail.
             KlibIrExprKind::When {
                 branches,
@@ -124,10 +166,24 @@ impl BodyLowering<'_> {
     /// The proof a test of `read` gives, when `read` is a read of a stable value: a parameter or
     /// an immutable local, whose narrowing no assignment can end. With `mutable`, a `var` no
     /// nested declaration captures qualifies as well.
-    fn tested_value_proof(&self, read: KlibIrExprId, mutable: bool) -> Option<NullProvenRead> {
+    pub(super) fn tested_value_proof(
+        &self,
+        read: KlibIrExprId,
+        mutable: bool,
+    ) -> Option<NullProvenRead> {
+        if let Some(getter @ NullProvenRead::Getter { .. }) =
+            NullProvenRead::from_read(self.arena, read)
+        {
+            return Some(getter);
+        }
         let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(read).kind else {
             return None;
         };
+        // A compiler temporary that names a stable value (a `when` subject) is read as that value,
+        // so its test proves the value itself.
+        if let Some((_, initializer)) = self.compiler_alias(symbol) {
+            return self.tested_value_proof(initializer, mutable);
+        }
         self.stable_value_proof(symbol, mutable)
     }
 
@@ -287,6 +343,31 @@ impl BodyLowering<'_> {
         }
     }
 
+    /// The reads the contract of the call `expression` proves non-null for the code after
+    /// it: `requireNotNull(value)` declares `returns() implies (value != null)`, so once it
+    /// returns, kotlinc serializes the later smart-cast reads of `value` as bare reads.
+    fn contract_proofs(&self, expression: KlibIrExprId) -> Vec<NullProvenRead> {
+        let KlibIrExprKind::Call {
+            access,
+            super_qualifier: None,
+        } = &self.arena.expr(expression).kind
+        else {
+            return Vec::new();
+        };
+        let KlibIrSignature::Public(callee) = &access.symbol.signature else {
+            return Vec::new();
+        };
+        let Ok(positions) = self.linker.non_null_after_return(callee) else {
+            return Vec::new();
+        };
+        let arguments = super::calls::arguments(access);
+        positions
+            .into_iter()
+            .filter_map(|position| arguments.get(position).copied().flatten())
+            .filter_map(|read| self.tested_value_proof(read, false))
+            .collect()
+    }
+
     /// The reads that `statement` proves non-null for the rest of its block: the conditions of the
     /// leading branches of an `if` that leave the block are false once control gets past it.
     pub(super) fn exit_guard_proofs(&self, statement: &KlibIrStatement) -> Vec<NullProvenRead> {
@@ -300,6 +381,10 @@ impl BodyLowering<'_> {
         } = &self.arena.expr(id).kind
         {
             id = *argument;
+        }
+        let contract = self.contract_proofs(id);
+        if !contract.is_empty() {
+            return contract;
         }
         let KlibIrExprKind::When {
             branches,

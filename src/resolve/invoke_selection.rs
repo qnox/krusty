@@ -582,6 +582,10 @@ impl Checker<'_> {
             })
             .collect::<Vec<_>>();
         if !member_extensions.is_empty() {
+            super::member_extension_instantiation::ResultPreference::retain_preferred(
+                &mut member_extensions,
+                |candidate| candidate.1.result_preference,
+            );
             let mut maximal = member_extension_selection::maximal_member_extensions(
                 self,
                 &member_extensions,
@@ -912,7 +916,12 @@ impl Checker<'_> {
                 args,
                 arg_tys,
             },
-            SelectedParameters::new(&shape.params, &shape.params, None),
+            SelectedParameters::new(
+                CalleeDeclaration::Function(&selected.info),
+                &shape.params,
+                &shape.params,
+                None,
+            ),
             &shape.call_sig,
             None,
         ) {
@@ -1090,7 +1099,18 @@ impl Checker<'_> {
                 args,
                 arg_tys,
             },
-            SelectedParameters::new(&validation_params, &validation_params, None),
+            SelectedParameters::new(
+                CalleeDeclaration::Signature(CalleeSignature {
+                    name: "invoke",
+                    params: &validation_params,
+                    call_sig: &candidate.call_sig,
+                    context_count: 0,
+                    ret: candidate.ret,
+                }),
+                &validation_params,
+                &validation_params,
+                None,
+            ),
             &candidate.call_sig,
             None,
         ) {
@@ -1425,7 +1445,12 @@ impl Checker<'_> {
                             args,
                             arg_tys,
                         },
-                        SelectedParameters::new(&shape.params, &shape.params, None),
+                        SelectedParameters::new(
+                            CalleeDeclaration::Function(&selected.info),
+                            &shape.params,
+                            &shape.params,
+                            None,
+                        ),
                         &shape.call_sig,
                         None,
                     ) {
@@ -1618,7 +1643,12 @@ impl Checker<'_> {
                             args,
                             arg_tys,
                         },
-                        SelectedParameters::new(&shape.params, &shape.params, None),
+                        SelectedParameters::new(
+                            CalleeDeclaration::Function(&selected.info),
+                            &shape.params,
+                            &shape.params,
+                            None,
+                        ),
                         &shape.call_sig,
                         None,
                     ) {

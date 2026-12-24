@@ -5,18 +5,21 @@ use crate::klib_libraries::KlibDeclarationBodies;
 use crate::libraries::{
     ExternalCallableKind, KlibAccessorRole, KlibBodyCallable, KlibDependencyCallable,
 };
+use crate::metadata::id_signature::KlibDeclarationSignature;
 use crate::metadata::klib_ir::tree::{
-    KlibIrAnnotation, KlibIrArena, KlibIrFunction, KlibIrNullability, KlibIrType,
+    KlibIrAnnotation, KlibIrArena, KlibIrFunction, KlibIrMember, KlibIrNullability, KlibIrType,
     KlibIrTypeArgument, KlibIrTypeId,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::symbol_source::SymbolSource;
-use crate::types::{Ty, TyKind};
+use crate::types::{Ty, TyKind, TypeName};
 
 use super::decline::KlibBodyDeclineReason;
 use super::function_lowering::{
-    external_class_method_header, raw_function_header, FunctionHeader, HeaderPurpose,
+    external_class_method_header, local_member_header, raw_function_header, FunctionHeader,
+    HeaderPurpose,
 };
+use super::klib_types::{semantic_type_in, KlibTypeParameters};
 
 #[derive(Clone, Debug)]
 pub(crate) struct JsExternalDeclaration {
@@ -59,16 +62,140 @@ pub(crate) fn authenticate_file_private_global(
         &function.name,
     )?;
     let header = raw_function_header(None, HeaderPurpose::External, arena, function)?;
-    external_declaration(
+    let mut declaration = external_declaration(
         source,
         bodies,
         arena,
         function,
         IrJsExternalOperation::GlobalCall { name },
-        &header,
+        Shape::of(&header)?,
+        &function.name,
+    )?;
+    declaration.operation.package = declaring_package(bodies, identity)?;
+    Ok(Some(declaration))
+}
+
+/// The constructor or method of a class private to its file that is `external`: the host
+/// implements it, so its serialized declaration has no body. Its class is the one its own
+/// serialization declares, joined by the exact producer slot, and it is never materialized.
+pub(crate) fn authenticate_file_private_class_member(
+    source: &dyn SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Result<Option<JsExternalDeclaration>, KlibBodyDeclineReason> {
+    if !bodies.is_wasm_js_module(&identity.module) {
+        return Ok(None);
+    }
+    let KlibDeclarationSignature::FileLocal { file, slot } = identity.declaration else {
+        return Ok(None);
+    };
+    let signature = KlibIrSignature::FileLocal { file, slot };
+    let Some((arena, class)) = bodies.module_class_declaring(&identity.module, &signature) else {
+        return Ok(None);
+    };
+    if !crate::metadata::semantic::class_is_external(class.base.flags) {
+        return Ok(None);
+    }
+    // A property accessor of the class is not a function member, and stays unsupported.
+    let Some(function) = class.members.iter().find_map(|member| {
+        match member {
+            KlibIrMember::Function(id) => Some(arena.function(*id)),
+            _ => None,
+        }
+        .filter(|function| function.base.symbol.signature == signature)
+    }) else {
+        return Ok(None);
+    };
+    let resolve = |classifier: &KlibIrSignature| {
+        super::same_library_class::classifier(bodies, &identity.module, classifier)
+    };
+    let Some(class_name) = resolve(&class.base.symbol.signature)? else {
+        return Ok(None);
+    };
+    if function.body.is_some()
+        || !class.type_parameters.is_empty()
+        || !function.type_parameters.is_empty()
+        || function.extension_receiver.is_some()
+        || !function.context_parameters.is_empty()
+        || function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0
+        || class
+            .base
+            .annotations
+            .iter()
+            .chain(&function.base.annotations)
+            .any(|annotation| module_annotation(&annotation.access.symbol))
+    {
+        return Err(unsupported(
+            "a file-private JavaScript external class member of an unsupported shape",
+        ));
+    }
+    let receiver_ty = Ty::obj_name(class_name);
+    let types = KlibTypeParameters::default();
+    if function.constructor {
+        let params = function
+            .regular_parameters
+            .iter()
+            .map(|parameter| semantic_type_in(arena, &types, parameter.ty, &resolve))
+            .collect::<Result<Vec<_>, _>>()?;
+        if semantic_type_in(arena, &types, function.return_type, &resolve)? != receiver_ty
+            || function.dispatch_receiver.is_some()
+        {
+            return Err(mismatch(
+                "a file-private external constructor does not construct its class",
+            ));
+        }
+        let name = external_name(arena, &class.base.annotations, &class.name)?;
+        return external_declaration(
+            source,
+            bodies,
+            arena,
+            function,
+            IrJsExternalOperation::Construct { name },
+            Shape {
+                params: &params,
+                ret: receiver_ty,
+                receiver: None,
+                local_class: Some(class_name),
+            },
+            &class.name,
+        )
+        .and_then(|declaration| with_declaring_package(bodies, identity, declaration))
+        .map(Some);
+    }
+    let header = local_member_header(function, arena, &types, receiver_ty, &resolve)?;
+    if header.suspends() {
+        return Err(unsupported(
+            "a file-private JavaScript external class member of an unsupported shape",
+        ));
+    }
+    let (params, ret, _, _, receiver) = header.linked_signature();
+    let name = external_name(arena, &function.base.annotations, &function.name)?;
+    external_declaration(
+        source,
+        bodies,
+        arena,
+        function,
+        IrJsExternalOperation::Method { name },
+        Shape {
+            params,
+            ret,
+            receiver,
+            local_class: Some(class_name),
+        },
         &function.name,
     )
+    .and_then(|declaration| with_declaring_package(bodies, identity, declaration))
     .map(Some)
+}
+
+/// `declaration` placed in the package `identity` is declared in.
+fn with_declaring_package(
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+    mut declaration: JsExternalDeclaration,
+) -> Result<JsExternalDeclaration, KlibBodyDeclineReason> {
+    declaration.operation.package = declaring_package(bodies, identity)?;
+    Ok(declaration)
 }
 
 pub(crate) fn authenticate(
@@ -206,40 +333,91 @@ pub(crate) fn authenticate(
         return Ok(None);
     };
 
-    external_declaration(
+    let mut declaration = external_declaration(
         source,
         bodies,
         arena,
         function,
         operation,
-        &header,
+        Shape::of(&header)?,
         selected.name(),
-    )
-    .map(Some)
+    )?;
+    declaration.operation.package = declaring_package(bodies, identity)?;
+    Ok(Some(declaration))
 }
 
+/// The package `identity` is declared in: a public signature's own, or the package of the file a
+/// declaration private to its file stands in.
+fn declaring_package(
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+) -> Result<Vec<String>, KlibBodyDeclineReason> {
+    Ok(match &identity.declaration {
+        KlibDeclarationSignature::Public(signature) => signature.package().segments().to_vec(),
+        KlibDeclarationSignature::Accessor(signature) => {
+            signature.property().package().segments().to_vec()
+        }
+        KlibDeclarationSignature::FileLocal { file, .. } => bodies
+            .module_file_package(&identity.module, *file)
+            .map(<[String]>::to_vec)
+            .ok_or(KlibBodyDeclineReason::Unjoined)?,
+    })
+}
+
+/// The operands of an external declaration as Kotlin types them.
+struct Shape<'a> {
+    params: &'a [Ty],
+    ret: Ty,
+    receiver: Option<Ty>,
+    /// The class of the same library, private to its file, that the declaration belongs to.
+    local_class: Option<TypeName>,
+}
+
+impl<'a> Shape<'a> {
+    fn of(header: &'a FunctionHeader) -> Result<Self, KlibBodyDeclineReason> {
+        let (params, ret, context_count, extension, receiver) = header.linked_signature();
+        if context_count != 0 || extension || header.suspends() {
+            return Err(unsupported(
+                "a JavaScript external declaration with an unsupported call shape",
+            ));
+        }
+        Ok(Self {
+            params,
+            ret,
+            receiver,
+            local_class: None,
+        })
+    }
+}
+
+/// `local_class` is the class of the same library, private to its file, that the declaration's
+/// receiver and result may name: it crosses as the host object it stands for.
 fn external_declaration(
     source: &dyn SymbolSource,
     bodies: &KlibDeclarationBodies,
     arena: &KlibIrArena,
     function: &KlibIrFunction,
     operation: IrJsExternalOperation,
-    header: &FunctionHeader,
+    shape: Shape<'_>,
     name: &str,
 ) -> Result<JsExternalDeclaration, KlibBodyDeclineReason> {
-    let (params, ret, context_count, extension, receiver) = header.linked_signature();
+    let Shape {
+        params,
+        ret,
+        receiver,
+        local_class,
+    } = shape;
     if params.len() != function.regular_parameters.len()
         || receiver.is_some() != function.dispatch_receiver.is_some()
-        || context_count != 0
-        || extension
-        || header.suspends()
         || !function.type_parameters.is_empty()
         || function.regular_parameters.iter().any(|parameter| {
             parameter.vararg_element_type.is_some() || parameter.default_value.is_some()
         })
         || match &operation {
             IrJsExternalOperation::GlobalGet { .. } => !params.is_empty() || receiver.is_some(),
-            IrJsExternalOperation::GlobalCall { .. } => receiver.is_some(),
+            IrJsExternalOperation::GlobalCall { .. } | IrJsExternalOperation::Construct { .. } => {
+                receiver.is_some()
+            }
             IrJsExternalOperation::Method { .. } => receiver.is_none(),
         }
     {
@@ -257,6 +435,7 @@ fn external_declaration(
             &mut callbacks,
             serialized.ty,
             ty,
+            local_class,
         )?);
     }
     for (parameter, &ty) in function.regular_parameters.iter().zip(params) {
@@ -267,6 +446,7 @@ fn external_declaration(
             &mut callbacks,
             parameter.ty,
             ty,
+            local_class,
         )?);
     }
     let result = crossing(
@@ -276,12 +456,8 @@ fn external_declaration(
         &mut callbacks,
         function.return_type,
         ret,
+        local_class,
     )?;
-    if matches!(result, IrJsExternalType::Function { .. }) {
-        return Err(unsupported(
-            "a JavaScript external declaration that returns a function",
-        ));
-    }
     Ok(JsExternalDeclaration {
         name: name.to_owned(),
         operation: IrJsExternal {
@@ -289,6 +465,7 @@ fn external_declaration(
             parameters,
             result,
             callbacks,
+            package: Vec::new(),
         },
         receiver,
         params: params.to_vec(),
@@ -303,10 +480,20 @@ fn crossing(
     callbacks: &mut Vec<IrJsExternalCallback>,
     raw: KlibIrTypeId,
     ty: Ty,
+    local_class: Option<TypeName>,
 ) -> Result<IrJsExternalType, KlibBodyDeclineReason> {
     let value = ty.non_null();
     if IrJsExternalType::crosses_by_value(ty) {
         return Ok(IrJsExternalType::Kotlin(ty));
+    }
+    // The external class of this library that the declaration belongs to has no public
+    // classifier; its type was resolved from the serialized one, so it names that class.
+    if local_class.is_some_and(
+        |local| matches!(value.kind(), TyKind::Obj(owner, arguments) if arguments.is_empty() && owner == local),
+    ) {
+        return Ok(IrJsExternalType::Reference {
+            nullable: value != ty,
+        });
     }
     if let TyKind::Fun(signature) = value.kind() {
         return function_crossing(source, bodies, arena, callbacks, (raw, ty), signature);
@@ -341,7 +528,8 @@ fn crossing(
 }
 
 /// A plain function type crosses as a JavaScript function that calls the Kotlin function value.
-/// Its components cross by value, as an external declaration's own operands of Kotlin types do.
+/// Its components cross as an external declaration's own operands do: by value, as a reference, or as
+/// a function.
 fn function_crossing(
     source: &dyn SymbolSource,
     bodies: &KlibDeclarationBodies,
@@ -390,30 +578,16 @@ fn function_crossing(
                 "a JavaScript external function type has a star argument",
             ));
         };
-        let crossed = crossing(source, bodies, arena, callbacks, *raw, component)?;
-        if matches!(crossed, IrJsExternalType::Function { .. }) {
-            return Err(unsupported(
-                "a JavaScript external function type with a function component",
-            ));
-        }
-        components.push(crossed);
+        components.push(crossing(
+            source, bodies, arena, callbacks, *raw, component, None,
+        )?);
     }
     let result = components.pop().expect("a function type has a result");
     let callback = IrJsExternalCallback {
         parameters: components,
         result,
     };
-    let index = callbacks
-        .iter()
-        .position(|existing| *existing == callback)
-        .unwrap_or_else(|| {
-            callbacks.push(callback);
-            callbacks.len() - 1
-        });
-    Ok(IrJsExternalType::Function {
-        nullable: value != ty,
-        callback: index as u32,
-    })
+    Ok(callback.register(callbacks, value != ty))
 }
 
 fn external_global_name(
@@ -466,7 +640,8 @@ fn target_annotation(symbol: &KlibIrSymbol) -> bool {
         && matches!(&symbol.signature, KlibIrSignature::Public(signature)
         if matches!(signature.package().segments(), [first, second, ..]
                 if first == "kotlin" && second == "wasm")
-            || (signature.package().segments() == ["kotlin", "js"]
+            || ((signature.package().segments() == ["kotlin"]
+                || signature.package().segments() == ["kotlin", "js"])
                 && signature.declaration().segments() == ["JsFun", "<init>"]))
 }
 
