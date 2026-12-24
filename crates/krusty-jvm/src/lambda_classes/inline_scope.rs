@@ -55,8 +55,9 @@ impl InlineScopes {
             let scope = ir
                 .callable_reference_enclosures
                 .get(&node)
-                .or_else(|| ir.lambda_enclosures.get(impl_fn));
-            if let Some(&scope) = scope {
+                .copied()
+                .or_else(|| ir.lambda_written_in(*impl_fn));
+            if let Some(scope) = scope {
                 lambda_scopes
                     .entry(*impl_fn)
                     .or_default()

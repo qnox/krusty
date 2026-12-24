@@ -55,6 +55,8 @@
 //! * `krusty_workers.c` is the part of `kotlin.native.concurrent.Worker` that parks and wakes a
 //!   thread (`current`, `park`, `executeAfter`, `processQueue`) and the `ExternalRCRef` handles its
 //!   jobs travel in, which is what kotlinx.coroutines' `runBlocking` waits on.
+//! * `krusty_platform.c` answers the `Konan_Platform_*` entries `kotlin.native.Platform` reads the
+//!   target's facts through: processors, endianness, operating system and architecture.
 //! * `krusty_start.c` is the process boundary: `_start`, which with no C library the runtime must
 //!   supply itself, the arguments and environment the kernel leaves on the initial stack, and
 //!   standard input's lines. Text from outside is decoded from UTF-8 here, ill-formed bytes and all,

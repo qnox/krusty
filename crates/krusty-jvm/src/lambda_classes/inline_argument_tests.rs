@@ -30,7 +30,7 @@ fn inline_arguments_follow_each_recorded_call_kind_and_modifier() {
     let ordinary = ir.add_expr(IrExpr::UnitInstance);
     for (argument, classpath_site) in [(classpath, true), (same_module, false), (ordinary, false)] {
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(static_callee)),
+            callee: Box::new(Callee::local(static_callee)),
             dispatch_receiver: None,
             args: vec![argument],
         });
@@ -41,7 +41,7 @@ fn inline_arguments_follow_each_recorded_call_kind_and_modifier() {
         }
     }
     let overlapping = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(static_callee)),
+        callee: Box::new(Callee::local(static_callee)),
         dispatch_receiver: None,
         args: vec![ordinary],
     });
@@ -53,6 +53,7 @@ fn inline_arguments_follow_each_recorded_call_kind_and_modifier() {
         index: 0,
         receiver: ordinary,
         args: vec![Some(compiled), Some(noinline)],
+        type_arguments: Box::default(),
     });
     ir.record_compiled_inline_call(call, method_callee);
     ir.call_declared_params
@@ -133,6 +134,7 @@ fn external_inline_call_arguments_distinguish_inline_noinline_generic_and_receiv
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
+            klib_compiled_function_parameters: None,
             target_scheme: None,
         }
     };

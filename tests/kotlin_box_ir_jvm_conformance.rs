@@ -971,6 +971,16 @@ fn atomicfu_atomic_arrays_are_byte_identical_to_kotlinc() {
     );
 }
 
+/// The shared delegated-atomic regression's JVM classes are kotlinc's and its atomicfu plugin's,
+/// byte for byte: a property delegated to an atomic is the atomic's volatile field.
+#[test]
+fn atomicfu_delegated_property_is_byte_identical_to_kotlinc() {
+    assert_plugin_case_matches_kotlinc(
+        include_str!("box_regressions/multimodule/atomicfuDependencyDelegatedProperty.kt"),
+        "atomicfuDependencyDelegatedProperty",
+    );
+}
+
 /// Each Compose fixture, JVM-only and so outside the portable box regressions, compiles to exactly
 /// the classes the reference compiler and its Compose plugin emit, byte for byte, and both builds
 /// pass its `box()`, which composes and recomposes the transformed functions through a recording
@@ -1003,6 +1013,118 @@ fn compose_cross_file_calls_are_byte_identical_to_kotlinc() {
 #[test]
 fn compose_result_functions_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("resultFunctions");
+}
+
+#[test]
+fn compose_result_callbacks_preserve_the_compiled_abi_and_trace_order() {
+    let stem = "resultCallbackParameters";
+    let source = krusty::conformance::prepare_test_source(
+        include_str!("fixtures/compose/resultCallbackParameters.kt"),
+        krusty::conformance::TestTarget::Jvm,
+    );
+    box_reference_classes::checked_prepared_box(&source, stem)
+        .expect("the reference compiler compiles the ABI fixture and its box() returns OK");
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let compiled = compile_box_case(&source, stem, &classpath, Some(jdk.as_path()), &|_| {})
+        .expect("krusty compiles the ABI fixture");
+    let box_class = find_box_class(&compiled.flat).expect("the fixture emits box()");
+    assert_eq!(
+        common::run_box(&compiled.flat, &box_class, &classpath).as_deref(),
+        Some("OK"),
+    );
+}
+
+#[test]
+fn compose_result_callbacks_reject_value_escapes_and_unplanned_invocations() {
+    let source = r#"// WITH_STDLIB
+// WITH_COMPOSE
+import androidx.compose.runtime.Composable
+
+@Composable
+fun returnValue(callback: @Composable () -> String): Any = callback
+
+@Composable
+fun alias(callback: @Composable () -> String): String {
+    val local = callback
+    return local()
+}
+
+private fun ordinary(value: Any): Any = value
+
+@Composable
+fun passValue(callback: @Composable () -> String): Any = ordinary(callback)
+
+@Composable
+fun branch(flag: Boolean, callback: @Composable () -> String): String =
+    if (flag) callback() else "skipped"
+"#;
+    let source =
+        krusty::conformance::prepare_test_source(source, krusty::conformance::TestTarget::Jvm);
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let Err(CompileFailure::Rejected { errors, .. }) = compile_box_case(
+        &source,
+        "resultCallbackUses",
+        &classpath,
+        Some(jdk.as_path()),
+        &|_| {},
+    ) else {
+        panic!("the Compose transform rejects unsupported uses of a result callback");
+    };
+    let value_escape = "krusty's Compose compiler plugin does not support a composable lambda \
+        parameter used other than by calling it or passing it to a composable lambda parameter yet; \
+        compile this module with kotlinc";
+    let unplanned_invocation = "krusty's Compose compiler plugin does not support a composable \
+        callback invocation outside a supported expression yet; compile this module with kotlinc";
+    assert_eq!(
+        errors,
+        [
+            value_escape,
+            value_escape,
+            value_escape,
+            unplanned_invocation
+        ]
+    );
+}
+
+#[test]
+fn compose_result_callbacks_reject_source_arguments() {
+    let source = r#"// WITH_STDLIB
+// WITH_COMPOSE
+import androidx.compose.runtime.Composable
+
+@Composable
+fun evaluate(block: @Composable () -> String): String = block()
+
+@Composable
+fun decorate(prefix: String, block: @Composable (Int) -> String): String = prefix + block(7)
+
+@Composable
+fun screen() {
+    evaluate { "first" }
+    decorate("prefix:") { "second$it" }
+}
+"#;
+    let source =
+        krusty::conformance::prepare_test_source(source, krusty::conformance::TestTarget::Jvm);
+    let classpath = common::classpath_jars_for(&source);
+    let jdk = common::jdk_modules();
+    let Err(CompileFailure::Rejected { errors, .. }) = compile_box_case(
+        &source,
+        "resultCallbackSourceArguments",
+        &classpath,
+        Some(jdk.as_path()),
+        &|_| {},
+    ) else {
+        panic!("the Compose transform rejects a source argument for a result callback");
+    };
+    let source_argument =
+        "krusty's Compose compiler plugin does not support a source argument for \
+        a composable callback with a result yet; compile this module with kotlinc";
+    let lambda = "krusty's Compose compiler plugin does not support a lambda in a composable \
+        function yet; compile this module with kotlinc";
+    assert_eq!(errors, [lambda, source_argument, source_argument]);
 }
 
 #[test]
@@ -1181,6 +1303,11 @@ fn compose_member_functions_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_abstract_members_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("abstractMembers");
+}
+
+#[test]
 fn compose_member_call_stability_follows_tracked_order_like_kotlinc() {
     assert_compose_fixture_matches_kotlinc("memberRuntimeStability");
 }
@@ -1201,6 +1328,11 @@ fn compose_call_arguments_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_calls_as_call_arguments_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("callsAsCallArguments");
+}
+
+#[test]
 fn compose_stored_lambdas_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("storedLambdas");
 }
@@ -1208,6 +1340,21 @@ fn compose_stored_lambdas_are_byte_identical_to_kotlinc() {
 #[test]
 fn compose_root_package_keys_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("rootPackageKeys");
+}
+
+#[test]
+fn compose_captured_call_arguments_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("capturedCallArguments");
+}
+
+#[test]
+fn compose_initializer_stability_arguments_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("initializerStabilityArguments");
+}
+
+#[test]
+fn compose_generic_class_members_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("genericClassMembers");
 }
 
 #[test]

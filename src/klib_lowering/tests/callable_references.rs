@@ -8,6 +8,7 @@ use crate::libraries::ExternalCallableRealization;
 mod bound_extensions;
 mod constructor_references;
 mod private_sealed_class;
+mod smart_cast_generic_value;
 
 struct ProducerDirectory(PathBuf);
 
@@ -119,15 +120,26 @@ fn reference_declarations(
         }
         pending.extend(
             crate::klib_lowering::emitted_body(libraries.declaration_bodies(), &identity)
+                .unwrap()
                 .callables
                 .iter()
                 .cloned(),
         );
         if let Some(declaration) = libraries.external_callable_by_dependency(&identity) {
             declarations.push(declaration);
-        } else {
-            assert!(DependencyBodyUnit::default()
-                .folds_common_builtin(&identity, &KlibCalleeFacts::default()));
+        } else if libraries
+            .declaration_bodies()
+            .file_local_function(&identity)
+            .is_none()
+        {
+            // Every callee that is no provider declaration is a folded builtin, or a file-local
+            // function of its own library (a private class's member, a local function), which is
+            // lowered with the library's own bodies.
+            assert!(
+                DependencyBodyUnit::default()
+                    .folds_common_builtin(&identity, &KlibCalleeFacts::default()),
+                "{identity:?} is neither a provider declaration, a file-local function, nor a folded builtin"
+            );
         }
     }
     declarations

@@ -32,7 +32,7 @@ mod shared_trees;
 mod struct_members;
 mod target_intrinsics;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::language_version::LanguageVersion;
 use crate::metadata::semantic::KotlinPackage;
@@ -42,8 +42,8 @@ use crate::types::TypeName;
 pub use archives::OpenedKlibLibraries;
 pub use archives::{KlibLibrariesOpenError, KlibLibraryInput, KlibStdlibSemantics};
 pub(crate) use declaration_bodies::{
-    member_signature, EmittedBody, KlibCalleeOrigin, LocatedClass, LocatedMember,
-    LocatedStaticField,
+    member_signature, EmittedBody, EmittedRootsReach, KlibCalleeOrigin, LocatedClass,
+    LocatedMember, LocatedStaticField,
 };
 pub use declaration_bodies::{
     KlibBodyLibrary, KlibDeclarationBodies, KlibDeclarationBodiesError, KlibSignatureLink,

@@ -1067,6 +1067,15 @@ pub struct KlibIrFunction {
 }
 
 impl KlibIrFunction {
+    /// Whether a value parameter of this function serializes a default a call may leave it to.
+    pub fn declares_default(&self) -> bool {
+        self.context_parameters
+            .iter()
+            .chain(&self.extension_receiver)
+            .chain(&self.regular_parameters)
+            .any(|parameter| parameter.default_value.is_some())
+    }
+
     pub(crate) fn is_primary_constructor(&self) -> bool {
         const PRIMARY: u64 = 1 << 15;
         self.constructor && self.base.flags & PRIMARY != 0
@@ -1149,6 +1158,20 @@ impl KlibIrMember {
             | Self::AnonymousInitializer { .. }
             | Self::TypeAlias(_) => false,
         }
+    }
+}
+
+impl KlibIrMember {
+    /// Whether `function` is a member of the class this declaration is, or of a class nested in
+    /// it, or an accessor of a property of one: a function declared in a class body, never a
+    /// function local to a body.
+    pub fn declares_class_member(&self, arena: &KlibIrArena, function: KlibIrFunctionId) -> bool {
+        let Self::Class(class) = self else {
+            return false;
+        };
+        arena.class(*class).members.iter().any(|member| {
+            member.declares_top_level(function) || member.declares_class_member(arena, function)
+        })
     }
 }
 

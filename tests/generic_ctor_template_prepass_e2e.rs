@@ -13,22 +13,11 @@
 //! in the lambda's return position, so the checked body has to feed it back.
 use super::common;
 
-const STORE: &str = "package repro\n\
-    class Wrapper<T>(val name: String)\n\
-    class Store<ROOT, DOMAIN>(\n\
-        private val wrapper: Wrapper<ROOT>,\n\
-        private val empty: ROOT,\n\
-        private val toDomain: (ROOT) -> DOMAIN,\n\
-        private val toRoot: (DOMAIN) -> ROOT,\n\
-    ) {\n\
-        fun domain(): DOMAIN = toDomain(empty)\n\
-        fun roundTrip(domain: DOMAIN): ROOT = toRoot(domain)\n\
-        fun label(): String = wrapper.name\n\
-    }\n";
+const STORE: &str =
+    include_str!("box_regressions/aConstructorLambdaTakesItsParameterFromTheExpectedResult.kt");
 
-const TYPES: &str = "package repro\n\
-    class Entry(val id: String)\n\
-    class RootDto(val entries: List<Entry>)\n";
+const TYPES: &str =
+    include_str!("box_regressions/aConstructorLambdaTakesItsParameterFromTheExpectedResult.kt");
 
 #[test]
 fn member_property_constructor_lambda_takes_its_parameter_from_a_sibling_argument() {
@@ -54,7 +43,11 @@ fn member_property_constructor_lambda_takes_its_parameter_from_a_sibling_argumen
             return \"OK\"\n\
         }\n";
     common::expect_box_ok_files_with_stdlib(
-        &[("Store.kt", STORE), ("Types.kt", TYPES), ("Main.kt", MAIN)],
+        &[
+            ("Store.kt", &common::program_file(STORE, "Store.kt")),
+            ("Types.kt", &common::program_file(TYPES, "Types.kt")),
+            ("Main.kt", MAIN),
+        ],
         "ctor lambda parameter from a sibling argument",
     );
 }
@@ -81,7 +74,11 @@ fn named_arguments_out_of_declaration_order_bind_across_files() {
             return \"OK\"\n\
         }\n";
     common::expect_box_ok_files_with_stdlib(
-        &[("Store.kt", STORE), ("Types.kt", TYPES), ("Main.kt", MAIN)],
+        &[
+            ("Store.kt", &common::program_file(STORE, "Store.kt")),
+            ("Types.kt", &common::program_file(TYPES, "Types.kt")),
+            ("Main.kt", MAIN),
+        ],
         "named ctor arguments out of declaration order, cross-file",
     );
 }

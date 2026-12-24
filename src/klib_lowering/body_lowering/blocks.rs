@@ -12,7 +12,7 @@ use crate::ir::{ExprId, IrExpr, IrFile};
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrBranch, KlibIrExprId, KlibIrExprKind, KlibIrStatement, KlibIrTypeOperator,
 };
-use crate::metadata::klib_ir::KlibIrSymbol;
+use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::Ty;
 
 use super::super::class_initialization::ConstructorDelegation;
@@ -20,6 +20,13 @@ use super::super::decline::KlibBodyDeclineReason;
 use super::super::function_lowering::FunctionHeader;
 use super::super::ir_builtins::IrBuiltinOperators;
 use super::super::same_library_class::LocalMemberFields;
+
+/// The allocating constructor's source return target and its initialized instance.
+#[derive(Clone)]
+pub(super) struct ConstructedReturn {
+    pub(super) target: KlibIrSymbol,
+    pub(super) instance: KlibIrSymbol,
+}
 
 impl<'a> BodyLowering<'a> {
     /// The function's body. Checked FIR lowering lowers a block body as the source block, typed
@@ -47,11 +54,13 @@ impl<'a> BodyLowering<'a> {
 
     /// The body of a constructor template: the instance the constructor's delegation builds, then
     /// the constructor's own statements run on it, then the instance as the result. The instance
-    /// is a local named by the class's own `this` symbol, which the statements read.
+    /// is a local named by the class's own `this` symbol, which the statements read. Any
+    /// storage for that local becomes available only after the delegation.
     pub(in super::super) fn constructor_template_body(
         mut self,
         this: &KlibIrSymbol,
         statements: &[KlibIrStatement],
+        with_instance_fields: impl FnOnce(Self, Ty) -> Self,
     ) -> Lowered<ExprId> {
         let ConstructorDelegation {
             prefix: temporaries,
@@ -72,6 +81,11 @@ impl<'a> BodyLowering<'a> {
             named: false,
         });
         prefix.push(instance);
+        self = with_instance_fields(self, instance_type);
+        self.constructed_return = Some(ConstructedReturn {
+            target: self.function.symbol.clone(),
+            instance: this.clone(),
+        });
         let run = self.block_with_prefix(prefix, rest)?;
         let read = self.read(this)?;
         let returned = self.ir.add_expr(IrExpr::Return(Some(read)));
@@ -88,6 +102,32 @@ impl<'a> BodyLowering<'a> {
         self.ir.callable_scopes.insert(source);
         self.ir.callable_scopes.insert(body);
         Ok(body)
+    }
+
+    /// The operand of an allocating constructor return. Its source operand is evaluated as
+    /// Unit, and normal completion returns the initialized instance instead.
+    pub(super) fn constructed_return_value(
+        &mut self,
+        target: &KlibIrSymbol,
+        value: KlibIrExprId,
+        expected: Ty,
+    ) -> Lowered<Option<ExprId>> {
+        let Some(instance) = self
+            .constructed_return
+            .as_ref()
+            .filter(|constructed| &constructed.target == target)
+            .map(|constructed| constructed.instance.clone())
+        else {
+            return Ok(None);
+        };
+        let effect = self.operand(value, Ty::Unit)?;
+        let result = self.read(&instance)?;
+        let result = self.typed(result, expected);
+        let block = self.ir.add_expr(IrExpr::Block {
+            stmts: vec![effect],
+            value: Some(result),
+        });
+        Ok(Some(self.typed(block, expected)))
     }
 
     /// A parameter's default, lowered as checked FIR lowers the source default: a value of the
@@ -249,6 +289,9 @@ impl BodyLowering<'_> {
         let mut suspended = Vec::new();
         let lowered = (|| {
             for statement in leading {
+                if self.is_contract_declaration(statement) {
+                    continue;
+                }
                 suspended.extend(self.suspend_written_proofs(statement));
                 stmts.push(self.statement(statement)?);
                 suspended.extend(self.end_written_proofs(statement));
@@ -318,6 +361,30 @@ impl BodyLowering<'_> {
             } => origin != "FOR_LOOP",
             _ => true,
         }
+    }
+
+    /// Whether `statement` is a `contract { .. }` block. It describes the function to the
+    /// compiler and does no work at run time, so kotlinc's backends remove it from a deserialized
+    /// body before lowering; the call of its builder is never reached. The callee is the exact
+    /// `kotlin.contracts.contract` declaration, joined by its public identity.
+    fn is_contract_declaration(&self, statement: &KlibIrStatement) -> bool {
+        let KlibIrStatement::Expression(id) = statement else {
+            return false;
+        };
+        let KlibIrExprKind::Call {
+            access,
+            super_qualifier: None,
+        } = &self.arena.expr(*id).kind
+        else {
+            return false;
+        };
+        access.symbol.kind == KlibIrSymbolKind::Function
+            && matches!(
+                &access.symbol.signature,
+                KlibIrSignature::Public(callee)
+                    if callee.package().segments() == ["kotlin", "contracts"]
+                        && callee.declaration().segments() == ["contract"]
+            )
     }
 
     fn is_jump_statement(&self, statement: &KlibIrStatement) -> bool {

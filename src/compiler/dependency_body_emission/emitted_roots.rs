@@ -270,20 +270,22 @@ pub(super) fn declarations(
             })
             .flatten()
             .map(|(caller, declaring)| {
-                if caller
-                    .as_ref()
-                    .is_none_or(|caller| declaring.classifier != caller.classifier)
-                    && !state
-                        .private_member_classes
-                        .iter()
-                        .any(|known| known.classifier == declaring.classifier)
+                // A member of the caller's own materialized class is emitted with it. An
+                // interface's private member is no member of the caller's own class: the caller
+                // emits no members, so the class is recorded for it.
+                if caller.as_ref().is_none_or(|caller| {
+                    declaring.classifier != caller.classifier || !caller.emits_members()
+                }) && !state
+                    .private_member_classes
+                    .iter()
+                    .any(|known| known.classifier == declaring.classifier)
                 {
                     state.private_member_classes.push(declaring.clone());
                 }
                 declaring
             })
         {
-            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             state.pending.extend(
                 emitted
                     .callables
@@ -346,7 +348,7 @@ pub(super) fn declarations(
                     state.private_member_classes.push(class.clone());
                 }
             }
-            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             state.pending.extend(
                 emitted
                     .callables
@@ -368,7 +370,7 @@ pub(super) fn declarations(
         if (bodies.is_library_private(&identity) || unpublished_internal)
             && !externals.contains_key(&identity)
         {
-            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             state.pending.extend(
                 emitted
                     .callables
@@ -434,7 +436,7 @@ pub(super) fn declarations(
             match platform.external_callable_by_dependency(&identity) {
                 Some(declaration) => declaration,
                 None if raw_header_capability && known_target.is_none() && !known_callable => {
-                    let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+                    let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
                     state.pending.extend(
                         emitted
                             .callables
@@ -761,7 +763,7 @@ pub(super) fn declarations(
             if let Some(class) = member_object(platform, &identity) {
                 walk_declared_instances(platform, bodies, &facts, class, &mut state)?;
             }
-            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             // A local class's superclass delegation links its constructor in the delegation role,
             // which the closure decides as the unit's linker does.
             for delegation in &emitted.superclass_delegations {
@@ -791,9 +793,11 @@ pub(super) fn declarations(
                 }
             }
             hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
+            // A default member of an interface calls the private members of its interface as a
+            // member of a materialized class calls those of its class.
             let member_class = selected
                 .class_contract()
-                .filter(|class| class.emits_members())
+                .filter(|class| class.emits_members() || class.emits_default_members())
                 .cloned();
             state.pending.extend(
                 emitted
@@ -811,7 +815,7 @@ pub(super) fn declarations(
             selected.kind() == ExternalCallableKind::Member
                 && bodies.function_has_body(&identity) == Some(false),
         ) {
-            let emitted = crate::klib_lowering::emitted_body(bodies, &identity);
+            let emitted = crate::klib_lowering::emitted_body(bodies, &identity)?;
             state.pending.extend(
                 emitted
                     .callables
@@ -819,6 +823,29 @@ pub(super) fn declarations(
                     .cloned()
                     .map(|callee| (callee, Some(class.clone()))),
             );
+        }
+        // A call of an abstract member of an ordinary class dispatches through the class's table,
+        // which the unit numbers once it materializes the class, though the program constructs
+        // none of its subclasses: the class's own constructors root it, as a member with a body
+        // does.
+        if !emits_body
+            && selected.kind() == ExternalCallableKind::Member
+            && bodies.function(&identity).is_some_and(|(_, function)| {
+                crate::metadata::semantic::declaration_modality(function.base.flags)
+                    == crate::metadata::semantic::KotlinModality::Abstract
+            })
+        {
+            if let Some(class) = selected.class_contract().filter(|class| {
+                class.kind == crate::libraries::TypeKind::Class
+                    && !class.is_value
+                    && class.emits_members()
+            }) {
+                state.pending.extend(
+                    ordinary_class_constructors(platform, bodies, &facts, class)?
+                        .into_iter()
+                        .map(|constructor| (constructor, None)),
+                );
+            }
         }
         if !state
             .declarations
@@ -1524,8 +1551,8 @@ fn is_materialized_class_member(
 }
 
 /// The initialization edges of the object `class`, when its admitted initialization materializes
-/// it. Its private primary constructor has no provider declaration: the object's own members
-/// carry its class, and only its declaration creates its instance.
+/// it. The object's own members carry its class, and only its declaration creates its instance
+/// through its exact primary constructor.
 fn declared_instances_initialization(
     platform: &dyn SemanticPlatform,
     bodies: &KlibDeclarationBodies,
@@ -1657,7 +1684,7 @@ pub(super) fn read_object_initializations(
             .constructor_initialization_objects(identity, bodies)
             .map_err(|reason| format!("an invalid class initialization: {reason:?}"))?
     } else {
-        bodies.emitted_body_objects(identity, crate::klib_lowering::EMITTED_CALL_FORMS)
+        bodies.emitted_body_objects(identity, crate::klib_lowering::EMITTED_CALL_FORMS)?
     };
     let mut edges = Vec::new();
     for class in objects
@@ -2036,5 +2063,43 @@ mod tests {
             .map(|(_, target, _)| target)
             .collect::<HashSet<_>>();
         assert_eq!(actual, expected);
+    }
+
+    /// A non-public member of a public class that its library serializes with a body, as one no
+    /// provider records is, is called by a body of any class, and by a top-level function, of that
+    /// library: the emission walk resolves each internal member to its declaring class from a
+    /// caller that is another class and from a caller that is none, and refuses a private member
+    /// from both (only its own class calls those).
+    #[test]
+    fn an_unrecorded_member_is_emitted_with_its_class_for_any_caller() {
+        let (libraries, holder, other, members) =
+            crate::klib_libraries::tests::unrecorded_members::non_public_member_library();
+        let bodies = libraries.declaration_bodies();
+        assert_ne!(other.classifier, holder.classifier);
+        let mut internal = 0;
+        for identity in &members {
+            let from_top_level = unpublished_member_class(&libraries, bodies, identity);
+            if is_private_member(bodies, identity) {
+                assert!(
+                    from_top_level.is_none(),
+                    "{identity:?} is private, so no top-level function calls it"
+                );
+                continue;
+            }
+            internal += 1;
+            let from_top_level = from_top_level.unwrap_or_else(|| {
+                panic!("{identity:?} is internal, so a top-level body may call it")
+            });
+            let from_other_class =
+                private_member_class(&libraries, bodies, identity, other.clone()).unwrap_or_else(
+                    || panic!("{identity:?} is internal, so another class's body may call it"),
+                );
+            assert_eq!(from_top_level.classifier, holder.classifier);
+            assert_eq!(from_other_class.classifier, holder.classifier);
+        }
+        assert!(
+            internal > 0,
+            "Holder declares an internal member with a body"
+        );
     }
 }

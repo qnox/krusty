@@ -11,6 +11,7 @@
 use krusty::types::any_member::AnyMember;
 use krusty::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
 
+mod kotlin_native_externals;
 mod regex_decomposition;
 
 /// Exact selected declaration owner as the native runtime tables see it.
@@ -298,16 +299,6 @@ pub(super) fn map_thunk_guards_bridge(
         && matches!(name, "get" | "containsKey" | "containsValue")
 }
 
-/// Whether a superclass is `kotlin.Number`, the other base the runtime owns that a source class
-/// may extend.
-///
-/// It carries NO state — every member it declares is an abstract conversion — so a subclass of it
-/// is laid out exactly as a subclass of `kotlin.Any` is, and the descriptor exists already: boxed
-/// primitives point at it so that `is Number` has something to compare.
-pub(super) fn is_number_base(owner: krusty::types::TypeName) -> bool {
-    classifier_matches(owner, "kotlin/Number")
-}
-
 /// How a `Throwable` constructor's single parameter supplies the message.
 pub(super) enum ThrowableMessage {
     /// `message: String?` — the string IS the message, and a `null` stays `null`.
@@ -445,24 +436,10 @@ pub(super) fn runtime_function(signature: FunctionSignature<'_>) -> Option<Strin
     if signature.owner.package_matches("kotlin/text/regex") {
         return regex_decomposition::runtime_function(signature);
     }
-    if signature.owner.package_matches("kotlin/native/internal") {
-        return match (
-            signature.name,
-            signature.params,
-            signature.ret.canonical_semantic(),
-        ) {
-            ("parseDoubleImpl", [digits, Ty::Int], Ty::Double)
-                if classifier_is(*digits, "kotlin/String") =>
-            {
-                Some("kt_parse_double_impl".to_string())
-            }
-            ("parseFloatImpl", [digits, Ty::Int], Ty::Float)
-                if classifier_is(*digits, "kotlin/String") =>
-            {
-                Some("kt_parse_float_impl".to_string())
-            }
-            _ => None,
-        };
+    if signature.owner.package_matches("kotlin/native")
+        || signature.owner.package_matches("kotlin/native/internal")
+    {
+        return kotlin_native_externals::runtime_function(signature);
     }
     if signature.owner.package_matches("kotlin/math") {
         return match (
@@ -1589,6 +1566,7 @@ pub(super) fn scalar_member(
             ("toDouble" | "doubleValue", []) => {
                 Some(("kt_number_to_double", vec![reference], Ty::Double))
             }
+            ("toChar", []) => Some(("kt_number_to_char", vec![reference], Ty::Char)),
             _ => None,
         };
     }

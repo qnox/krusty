@@ -21,6 +21,7 @@ pub use mangling::{
     DeclarationContainer, ManglingError, Placement, PropertyShape, SignatureType,
     TypeParameterShape, TypeView,
 };
+pub(crate) use metadata_declarations::compiled_property_setter_signature;
 pub use metadata_declarations::{
     compiled_constructor_signature, compiled_function_signature, constructor_signature,
     enum_class_member_signatures, member_property_accessor_signature, member_signature,
@@ -183,14 +184,11 @@ impl KlibPublicIdSignature {
     /// as metadata. This conversion stays at that serialization boundary and walks the interned
     /// nesting relation; it never renders a name and parses it back for lookup.
     pub(crate) fn classifier(classifier: crate::types::TypeName) -> Self {
-        let mut classes = vec![classifier.nested_segment_ref().to_owned()];
-        let mut outer = classifier;
-        while let Some(parent) = outer.nested_owner() {
-            classes.push(parent.nested_segment_ref().to_owned());
-            outer = parent;
-        }
-        classes.reverse();
-        let package = outer
+        let classes = checked_types::kotlin_class_path(classifier)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let package = classifier
             .package()
             .split('/')
             .filter(|segment| !segment.is_empty())

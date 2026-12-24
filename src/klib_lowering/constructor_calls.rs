@@ -60,31 +60,6 @@ pub(super) fn secondary_body<'a>(
     super::class_initialization::constructor_delegation(arena, statements).map(Some)
 }
 
-/// Whether the serialized parameter type `serialized` is the declared one `declared`. A compiler
-/// plugin can widen a function type of a constructor before serializing it (Compose adds
-/// `Composer` and `Int` before the result of a `@Composable` function type), which metadata still
-/// states as written; compiled-entry pairing proves the declaration's identity by mangling.
-fn parameter_agrees(declared: crate::types::Ty, serialized: crate::types::Ty) -> bool {
-    use crate::types::TyKind;
-    if declared == serialized {
-        return true;
-    }
-    let (TyKind::Fun(declared_signature), TyKind::Fun(serialized_signature)) =
-        (declared.non_null().kind(), serialized.non_null().kind())
-    else {
-        return false;
-    };
-    declared.is_nullable() == serialized.is_nullable()
-        && declared_signature.context_count == serialized_signature.context_count
-        && declared_signature.has_receiver == serialized_signature.has_receiver
-        && declared_signature.suspend == serialized_signature.suspend
-        && declared_signature.ret == serialized_signature.ret
-        && serialized_signature.params.len() > declared_signature.params.len()
-        && serialized_signature
-            .params
-            .starts_with(&declared_signature.params)
-}
-
 pub(super) fn authenticate(
     selected: KlibBodyCallable<'_>,
     bodies: &KlibDeclarationBodies,
@@ -155,7 +130,7 @@ pub(super) fn authenticate(
             Some(parameters) => {
                 parameters[index] == KlibIrSignatureType::read(header.arena, parameter.ty)
             }
-            None => parameter_agrees(selected.params()[index], ty),
+            None => selected.params()[index] == ty,
         };
         if parameter.base.symbol.kind != KlibIrSymbolKind::ValueParameter
             || !symbols.insert(&parameter.base.symbol)
@@ -507,6 +482,35 @@ impl ConstructorDeclaration {
             })
     }
 
+    /// The declared parameters of the constructor, each type parameter of its class read at the
+    /// bound the class declares it with, and the class's type parameters: the site a
+    /// star-projected argument of a call is captured at.
+    pub(super) fn capture_formals(&self) -> (Vec<Ty>, Vec<crate::types::TyParamName>) {
+        let mut names = Vec::new();
+        let mut bindings = HashMap::default();
+        for (formal, bounds) in self
+            .class_parameters
+            .formals
+            .iter()
+            .zip(self.class_parameters.bounds.iter())
+        {
+            let TyKind::TyParam(name, _) = formal.kind() else {
+                continue;
+            };
+            bindings.insert(
+                name,
+                Ty::ty_param(name.as_str(), declared_upper_bound(bounds)),
+            );
+            names.push(name);
+        }
+        let parameters = self
+            .params
+            .iter()
+            .map(|declared| crate::types::ty_subst_formals(*declared, &names, &bindings))
+            .collect();
+        (parameters, names)
+    }
+
     pub(super) fn instantiate(
         &self,
         arguments: &[Ty],
@@ -587,6 +591,16 @@ impl ConstructorDeclaration {
                 argument_expectation(*declared, parameter, &applied)
             })
             .collect())
+    }
+}
+
+/// The upper bound a class type parameter declares: the one bound, the intersection of several,
+/// or `Any?` when it declares none.
+fn declared_upper_bound(bounds: &[Ty]) -> Ty {
+    match bounds {
+        [] => Ty::nullable(Ty::obj_name(crate::types::wk::any())),
+        [bound] => *bound,
+        bounds => Ty::intersection(bounds),
     }
 }
 
@@ -694,6 +708,30 @@ mod tests {
         for constructor in [other_owner, other_index, other_result, defaulted] {
             assert!(!constructor.is_reference_array_initializer());
         }
+    }
+
+    #[test]
+    fn a_capture_site_reads_a_class_parameter_at_its_whole_declared_bound() {
+        let any = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+        let left = Ty::obj("demo/Left");
+        let right = Ty::obj("demo/Right");
+        let formals = vec![
+            Ty::ty_param("demo.Carrier.A", any),
+            Ty::ty_param("demo.Carrier.B", any),
+            Ty::ty_param("demo.Carrier.C", any),
+        ];
+        let mut carrier = declaration(formals.clone(), vec![vec![left, right], vec![left], vec![]]);
+        carrier.params = formals;
+        let (parameters, _) = carrier.capture_formals();
+        let bounds: Vec<Option<Ty>> = parameters.iter().map(|ty| ty.ty_param_bound()).collect();
+        assert_eq!(
+            bounds,
+            vec![
+                Some(Ty::intersection(&[left, right])),
+                Some(left),
+                Some(any)
+            ]
+        );
     }
 
     #[test]

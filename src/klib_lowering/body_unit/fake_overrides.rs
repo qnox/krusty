@@ -61,7 +61,7 @@ pub(super) fn inherited_member(linker: &Linker<'_, '_>, callee: &KlibIrSignature
             .sources
             .bodies
             .module_inherited_public_member(&linker.active_module, callee)
-            .map_err(KlibBodyDeclineReason::UnsupportedDeclaration),
+            .map_err(|detail| KlibBodyDeclineReason::SignatureMismatch(detail.to_owned())),
         KlibCalleeOrigin::Exact(_) | KlibCalleeOrigin::Ambiguous => Ok(None),
     }
 }
@@ -73,7 +73,7 @@ pub(super) fn inherited_member(linker: &Linker<'_, '_>, callee: &KlibIrSignature
 pub(crate) fn emitted_body(
     bodies: &KlibDeclarationBodies,
     identity: &KlibDependencyCallable,
-) -> std::sync::Arc<crate::klib_libraries::EmittedBody> {
+) -> Result<std::sync::Arc<crate::klib_libraries::EmittedBody>, &'static str> {
     bodies.lowered_body(identity, || derive_emitted_body(bodies, identity))
 }
 
@@ -81,7 +81,7 @@ pub(crate) fn emitted_body(
 pub(crate) fn derive_emitted_body(
     bodies: &KlibDeclarationBodies,
     identity: &KlibDependencyCallable,
-) -> crate::klib_libraries::EmittedBody {
+) -> Result<crate::klib_libraries::EmittedBody, &'static str> {
     bodies.emitted_body(identity, super::super::EMITTED_CALL_FORMS, &|callee| {
         resolve_inherited_local_member(bodies, &identity.module, callee)
             .ok()
