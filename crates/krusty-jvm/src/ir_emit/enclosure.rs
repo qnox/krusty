@@ -438,6 +438,7 @@ fn function_owner(ir: &IrFile, function: krusty::ir::FunId, facade: &str) -> Str
                 .get(&function)
                 .map(|&(owner, _)| owner)
         })
+        .or_else(|| ir.companion_blocks.foreign_declaring_class(function))
         .or_else(|| {
             ir.classes
                 .iter()
