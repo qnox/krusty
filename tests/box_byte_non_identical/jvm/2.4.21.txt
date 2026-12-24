@@ -446,9 +446,6 @@ ieee754/asComparableToDouble.kt
 ieee754/asComparableToDouble_properIeeeComparisons.kt
 ieee754/comparableTypeCast.kt
 increment/arrayElement.kt
-increment/classNaryGetSet.kt
-increment/classVarargGetSet.kt
-increment/classVarargGetSetEvaluationOrder.kt
 increment/classWithGetSet.kt
 increment/genericClassWithGetSet.kt
 increment/mutableListElement.kt

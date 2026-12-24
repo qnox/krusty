@@ -61,6 +61,21 @@ pub(super) enum QualifierInput<'a> {
     Root(&'a str),
 }
 
+/// Whether an expanded `++`/`--` operand evaluates to a runtime value that must be bound once
+/// before the read and write. Property accesses treat a classifier prefix (`A.x++`, `Host.y++`)
+/// as a static qualifier; index accesses (`A[1]++`, `Host[1]++`, `m[Key]++`) evaluate object
+/// and companion classifiers as runtime singleton values.
+pub(super) fn is_incdec_runtime_operand(
+    qualifier: Result<ResolvedQualifier, QualifierError>,
+    index_access: bool,
+) -> bool {
+    match qualifier {
+        Ok(ResolvedQualifier::Value) | Err(QualifierError::NotANameChain { .. }) => true,
+        Ok(ResolvedQualifier::Classifier(_)) => index_access,
+        Ok(ResolvedQualifier::Package(_)) | Err(_) => false,
+    }
+}
+
 pub(super) fn classifier_identity<S: SymbolSource + ?Sized>(
     source: &S,
     namespace: SymbolNamespace,
@@ -432,5 +447,62 @@ mod tests {
                 Some(1),
             )),
         );
+    }
+
+    #[test]
+    fn incdec_runtime_operand_spills_classifiers_only_for_index_accesses() {
+        let classifier = crate::types::type_name("example/Singleton");
+        let package = crate::types::type_name("example");
+
+        assert!(is_incdec_runtime_operand(
+            Ok(ResolvedQualifier::Value),
+            false
+        ));
+        assert!(is_incdec_runtime_operand(
+            Ok(ResolvedQualifier::Value),
+            true
+        ));
+        assert!(is_incdec_runtime_operand(
+            Err(QualifierError::NotANameChain {
+                expression: ExprId(0),
+            }),
+            false,
+        ));
+        assert!(is_incdec_runtime_operand(
+            Err(QualifierError::NotANameChain {
+                expression: ExprId(0),
+            }),
+            true,
+        ));
+
+        assert!(!is_incdec_runtime_operand(
+            Ok(ResolvedQualifier::Classifier(classifier)),
+            false,
+        ));
+        assert!(is_incdec_runtime_operand(
+            Ok(ResolvedQualifier::Classifier(classifier)),
+            true,
+        ));
+
+        for index_access in [false, true] {
+            assert!(!is_incdec_runtime_operand(
+                Ok(ResolvedQualifier::Package(package)),
+                index_access,
+            ));
+            assert!(!is_incdec_runtime_operand(
+                Err(QualifierError::UnresolvedSegment {
+                    expression: None,
+                    name: "Missing".to_string(),
+                }),
+                index_access,
+            ));
+            assert!(!is_incdec_runtime_operand(
+                Err(QualifierError::AmbiguousRoot {
+                    expression: None,
+                    name: "Clash".to_string(),
+                }),
+                index_access,
+            ));
+        }
     }
 }

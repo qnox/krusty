@@ -39446,16 +39446,20 @@ impl<'a> Checker<'a> {
         trailing: Option<ExprId>,
     ) -> Ty {
         let t = {
-            if let Some(candidates) = self.file.incdec_accesses.get(&e).map(|a| &a.operands) {
-                let runtime_operands = candidates
+            if let Some(access) = self.file.incdec_accesses.get(&e) {
+                let index_access = matches!(
+                    self.file.stmt(access.store),
+                    Stmt::AssignIndex { .. } | Stmt::AssignSafeIndex { .. }
+                );
+                let runtime_operands = access
+                    .operands
                     .iter()
                     .copied()
                     .filter(|operand| {
                         !matches!(self.file.expr(*operand), Expr::Name(name) if is_super_qualifier(name))
-                            && matches!(
+                            && is_incdec_runtime_operand(
                                 self.qualifier(scope, QualifierInput::Expression(*operand)),
-                                Ok(ResolvedQualifier::Value)
-                                    | Err(QualifierError::NotANameChain { .. })
+                                index_access,
                             )
                     })
                     .collect();
