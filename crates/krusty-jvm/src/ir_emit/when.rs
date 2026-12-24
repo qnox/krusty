@@ -328,7 +328,7 @@ impl Emitter<'_> {
             code.nop();
         }
         // A folded chain's shared null exit is the innermost guard's `null`.
-        let chain_null = self.safe_call_chain_null_results.remove(&null_path);
+        let chain_null = self.safe_call_chains.take_null_result(null_path);
         // Only a plain `null` outcome is replaced; an elvis fused into the guard keeps its fallback.
         let null_arm = chain_null
             .filter(|_| {
@@ -615,7 +615,10 @@ impl Emitter<'_> {
                 if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))
                     && matches!(
                         self.erased_reference_result(body),
-                        Some(super::operand_representation::ErasedResult::SharedCell { .. })
+                        Some(
+                            super::operand_representation::ErasedResult::SharedCell { .. }
+                                | super::operand_representation::ErasedResult::SharedCellAssertion,
+                        )
                     )
                 {
                     self.emit_consumed_operand(body, code)

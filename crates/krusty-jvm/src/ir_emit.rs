@@ -749,12 +749,13 @@ fn attach_synth_nullability(
                 let fid = ir
                     .data_class_member(c.fq_name_id(), IrDataClassMemberRole::Component(i as u32))
                     .expect("a data-class component records its generated identity");
-                // Like a private `copy`, a private `componentN` carries no Java nullability
-                // annotation. Its Kotlin nullability remains authoritative in `@Metadata`.
-                if ir.method_visibility(fid).is_private() {
+                let function = &ir.functions[fid as usize];
+                // Private `copy`/`componentN` and void `componentN()V` omit Java return nullability.
+                if ir.method_visibility(fid).is_private()
+                    || jvm_declared_ty(&function.ret) == Ty::Unit
+                {
                     continue;
                 }
-                let function = &ir.functions[fid as usize];
                 cw.set_method_nullability(
                     &function.name,
                     &ir_method_desc(&function.params, &function.ret),
@@ -4103,11 +4104,7 @@ struct Emitter<'a> {
     /// The exact selector currently emitted by a safe-call guard. Its copied inline frame may
     /// need to adapt a value before the selector joins the null arm.
     active_safe_call_selector: Option<safe_calls::ActiveSafeCallSelector>,
-    /// The `null` of the innermost guard linked into each folded chain's shared null exit.
-    safe_call_chain_null_results: HashMap<Label, u32>,
-    /// The safe-call blocks nested inside a chain whose outermost block already marked the chain.
-    safe_call_chain_members: HashSet<u32>,
-    /// Folded safe-call chain temporaries and non-null value-class guards across this body.
+    /// Folded safe-call chain exits, members and value-class guards across this body.
     safe_call_chains: safe_calls::SafeCallChainState,
     /// Every `Variable` index → the JVM type of the slot it owns (file-wide); a `value_ty(GetValue)`
     /// fallback for a slot not registered in `slots` (queried before its declaration emits, or after
@@ -4316,8 +4313,6 @@ impl<'a> Emitter<'a> {
             safe_call_null_exits: HashMap::default(),
             stack_resident_value: None,
             active_safe_call_selector: None,
-            safe_call_chain_null_results: HashMap::default(),
-            safe_call_chain_members: HashSet::default(),
             safe_call_chains: safe_calls::SafeCallChainState::default(),
             var_types: collect_body_var_types(ir, roots.iter().copied()),
             value_stores: non_null_operands::ValueStores::collect(ir, &roots),
@@ -5470,11 +5465,8 @@ impl<'a> Emitter<'a> {
                 IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf => Ty::Boolean,
                 _ => Ty::obj_name(*erased),
             },
-            IrExpr::Block { value, .. } => {
-                let Some(value) = *value else {
-                    return Ty::Unit;
-                };
-                self.value_ty(value)
+            IrExpr::Block { stmts, value } => {
+                value.map_or(Ty::Unit, |value| self.block_value_ty(e, stmts, value))
             }
             IrExpr::TypeOp {
                 op, type_operand, ..

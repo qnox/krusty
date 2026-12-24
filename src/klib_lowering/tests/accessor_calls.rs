@@ -445,7 +445,13 @@ fn a_generic_top_level_getter_the_unit_emits_is_called_as_a_generic_function() {
             _ => None,
         })
         .collect::<Vec<_>>();
-    let [(call, crate::ir::Callee::Local(callee))] = calls.as_slice() else {
+    let [(
+        call,
+        crate::ir::Callee::Local {
+            function: callee, ..
+        },
+    )] = calls.as_slice()
+    else {
         panic!("one call of the emitted getter: {calls:?}")
     };
     assert_eq!(*callee, getter);

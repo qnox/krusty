@@ -284,6 +284,7 @@ mod tests {
                 kind: DiagnosticKind::Compiler,
                 msg: "broken".to_string(),
                 file: 0,
+                notes: Vec::new(),
             }],
             text_hash: hash,
             text: "x".to_string(),
@@ -367,6 +368,7 @@ mod tests {
             kind: DiagnosticKind::Compiler,
             msg: message,
             file: 0,
+            notes: Vec::new(),
         }
     }
 

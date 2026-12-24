@@ -46,6 +46,10 @@ pub(super) struct OperandLines {
     /// consumer marks its source line before unboxing (e.g., `&&`/`||`/`!` unboxing an inlined
     /// generic Boolean result before the jump).
     pub(super) pre_unbox_line: Option<(ExprId, ExprId, u32)>,
+    /// How each emitted property read was physically realized, by that read, for the platform-value
+    /// check that may wrap it (see [`Emitter::emit_null_assertion_check`]).
+    pub(super) property_read_realizations:
+        krusty::fx_hash::HashMap<ExprId, super::null_assertions::PropertyReadRealization>,
 }
 
 fn first_block_expression(ir: &IrFile, block: ExprId) -> ExprId {
