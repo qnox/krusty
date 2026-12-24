@@ -514,6 +514,12 @@ impl Expansion {
                     )
                 })?;
                 let copy = self.default_copy(ir, default, &frame, &bindings)?;
+                // A default lambda's implementation belongs to the inline function, which every
+                // call omitting the argument expands. An earlier expansion consumed it, which
+                // cleared its body; the body it had is the one that runs here.
+                if let IrExpr::Lambda { impl_fn, .. } = ir.expr(copy) {
+                    ir.restore_consumed_lambda_body(*impl_fn);
+                }
                 if spliced && matches!(ir.expr(copy), IrExpr::Lambda { sam: None, .. }) {
                     self.lambda(ir, copy, &mut statements)?
                 } else {
