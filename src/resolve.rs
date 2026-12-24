@@ -30745,20 +30745,8 @@ impl<'a> Checker<'a> {
             }
         }
         self.record_type_parameter_declarations(cl.span.lo, &cl.type_params);
-        // Duplicate enum entry names (`enum class E { A, B, A }`) are illegal.
-        {
-            let mut seen = crate::fx_hash::HashSet::default();
-            for entry in &cl.enum_entries {
-                if !seen.insert(entry.name.as_str()) {
-                    self.diags.error(
-                        cl.span,
-                        format!(
-                            "conflicting declaration: enum entry '{}' is declared more than once",
-                            entry.name
-                        ),
-                    );
-                }
-            }
+        if let Some(enum_class) = current_owner.filter(|_| cl.is_enum()) {
+            self.record_enum_entry_declarations(enum_class, &cl.enum_entries);
         }
         // An `abstract` member is only allowed in an abstract class, an interface, or an enum
         // class (whose entries override the abstract member per-entry) — kotlinc rejects it in a

@@ -40,6 +40,8 @@ pub(in crate::resolve) enum ConflictSpace {
     ValueParameters,
     /// The type parameters of one declaration.
     TypeParameters,
+    /// The entries of one enum class.
+    EnumEntries,
 }
 
 /// One declaration of a conflicting group.
@@ -54,6 +56,16 @@ pub(in crate::resolve) struct GroupedDeclaration {
 /// always holds at least two.
 pub(in crate::resolve) struct ConflictGroup {
     pub(in crate::resolve) declarations: Vec<GroupedDeclaration>,
+    pub(in crate::resolve) listing: GroupListing,
+}
+
+/// What a member's message lists of its group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::resolve) enum GroupListing {
+    /// Every member, the one reported included.
+    EveryMember,
+    /// The other members of the group only.
+    OtherMembers,
 }
 
 /// A member of a class, as the class-level checks see it.
