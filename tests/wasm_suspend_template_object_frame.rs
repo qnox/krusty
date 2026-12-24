@@ -1,50 +1,11 @@
 //! A specialized copy of an inline function's anonymous object keeps the type parameters of the
 //! function that encloses the template, so a suspend frame inside it names declared parameters on
-//! every Wasm target. The program is kept here, not in `tests/box_regressions`, until the JVM
-//! backend regenerates its inlined crossinline suspend lambdas the way kotlinc does, which a
-//! portable regression needs to be byte-identical.
+//! every Wasm target.
 
 use super::*;
 
-const SOURCE: &str = r#"// WITH_STDLIB
-import kotlin.coroutines.*
-
-interface Flow<out T> {
-    suspend fun collect(collector: FlowCollector<T>)
-}
-
-fun interface FlowCollector<in T> {
-    suspend fun emit(value: T)
-}
-
-inline fun <T> unsafeFlow(crossinline block: suspend FlowCollector<T>.() -> Unit): Flow<T> {
-    return object : Flow<T> {
-        override suspend fun collect(collector: FlowCollector<T>) {
-            collector.block()
-        }
-    }
-}
-
-inline fun <T, R> Flow<T>.unsafeTransform(
-    crossinline transform: suspend FlowCollector<R>.(value: T) -> Unit
-): Flow<R> = unsafeFlow {
-    collect { value -> return@collect transform(value) }
-}
-
-fun builder(block: suspend () -> Unit) {
-    block.startCoroutine(Continuation(EmptyCoroutineContext) { it.getOrThrow() })
-}
-
-fun box(): String {
-    var result = "init"
-    builder {
-        unsafeFlow { emit("O") }
-            .unsafeTransform<String, String> { emit(it + "K") }
-            .collect { result = it }
-    }
-    return result
-}
-"#;
+const SOURCE: &str =
+    include_str!("box_regressions/suspendInlineTemplateObjectKeepsTemplateTypeParameter.kt");
 
 #[test]
 fn specialized_template_object_frame_names_the_template_type_parameters() {
