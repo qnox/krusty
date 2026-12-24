@@ -17,18 +17,8 @@ site/public/krusty.png  # site brand image
 #
 # Temporary: built from readable sources; remove each line when its generator lands.
 tests/fixtures/klib_composable_parameter_flags/host.klib  # test KLIB input
-tests/fixtures/klib_copy_member_defaults/copyDefaults.klib  # test KLIB input
-tests/fixtures/klib_defined_iterator_binding/iteratorLoop.klib  # test KLIB input
 tests/fixtures/klib_dynamic/signatures.klib  # test KLIB input
 tests/fixtures/klib_function_type_annotations/annotations.klib  # test KLIB input
-tests/fixtures/klib_inherited_bound_member/inheritedBound.klib  # test KLIB input
-tests/fixtures/klib_legacy_constructor_reference/constructorReference.klib  # test KLIB input
-tests/fixtures/klib_legacy_mutable_loop_guard/mutableLoopGuard.klib  # test KLIB input
-tests/fixtures/klib_legacy_negated_membership/membership.klib  # test KLIB input
-tests/fixtures/klib_legacy_private_generic_reference/privateGenericReference.klib  # test KLIB input
-tests/fixtures/klib_legacy_value_secondary_construction/valueSecondary.klib  # test KLIB input
-tests/fixtures/klib_legacy_value_secondary_returns/earlyReturn.klib  # test KLIB input
-tests/fixtures/klib_non_null_safe_snapshot/smartCastSafe.klib  # test KLIB input
 tests/fixtures/klib_private_member/holder.klib  # test KLIB input
 tests/fixtures/klib_signatures/signatures.klib  # test KLIB input
 tests/fixtures/klib_wasm_js_external/host.klib  # test KLIB input
