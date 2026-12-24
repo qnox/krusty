@@ -14084,7 +14084,12 @@ impl<'a> Checker<'a> {
             let ReturnTarget::Lambda(lambda) = target else {
                 unreachable!("the labelled lambda-return branch checked its target")
             };
-            self.record_labelled_lambda_exit(target, true, e.is_none());
+            self.record_labelled_lambda_exit(
+                target,
+                true,
+                e.is_none(),
+                self.file.stmt_spans[s.0 as usize],
+            );
             let returned = match e {
                 Some(expression) => self.check_lambda_return_value(scope, expression, lambda),
                 None => {
@@ -36011,7 +36016,12 @@ impl<'a> Checker<'a> {
                     }
                 };
                 self.expr_return_targets.insert(e, target);
-                self.record_labelled_lambda_exit(target, label.is_some(), value.is_none());
+                self.record_labelled_lambda_exit(
+                    target,
+                    label.is_some(),
+                    value.is_none(),
+                    self.span(e),
+                );
                 if let Some(v) = value {
                     let returned = if label.is_none() || matches!(target, ReturnTarget::Function) {
                         self.expr_expected(scope, v, self.ret_ty)
@@ -36536,6 +36546,7 @@ impl<'a> Checker<'a> {
                         .unwrap_or_else(|| unshaped_lambdas::untyped_ty(&uninferrable, i))
                 })
                 .collect();
+            self.report_valueless_exits_in_tail_literal(e, body, bret);
             let ret = self.lambda_ret_ty(scope, e, body, bret, unit_from_exits);
             // A `suspend { … }` literal (the parser marked it) is a suspend function type —
             // `suspend () -> Unit` erases to `Function1` at runtime (trailing `Continuation`),

@@ -101,6 +101,8 @@ pub(super) struct LambdaReturnScopes {
     /// start of the return, with that lambda. Whether the call is the built-in `suspend` is known
     /// only once it is selected, so [`Checker::report_returns_to_builtin_suspend`] decides.
     implicit_label_returns: HashMap<u32, (ExprId, Span)>,
+    /// The valueless `return@label` exits bound to each lambda, by start offset.
+    valueless_exit_spans: HashMap<ExprId, HashMap<u32, Span>>,
 }
 
 impl Default for LambdaReturnScopes {
@@ -122,6 +124,7 @@ impl Default for LambdaReturnScopes {
             contextual_java_sam_constructor: None,
             unit_coerced_tails: HashSet::default(),
             implicit_label_returns: HashMap::default(),
+            valueless_exit_spans: HashMap::default(),
         }
     }
 }
@@ -583,11 +586,47 @@ impl Checker<'_> {
         target: ReturnTarget,
         labelled: bool,
         valueless: bool,
+        span: Span,
     ) {
         if labelled {
             if let ReturnTarget::Lambda(lambda) = target {
                 self.lambda_returns.record_lambda_exit(lambda, valueless);
+                if valueless {
+                    self.lambda_returns
+                        .valueless_exit_spans
+                        .entry(lambda)
+                        .or_default()
+                        .insert(span.lo, span);
+                }
             }
+        }
+    }
+
+    /// A lambda whose last statement is itself a lambda literal takes that literal's type as its
+    /// result before its other exits are checked, so a valueless `return@label` written inside the
+    /// literal (which yields `Unit`) is a `RETURN_TYPE_MISMATCH` against it.
+    pub(super) fn report_valueless_exits_in_tail_literal(
+        &mut self,
+        lambda: ExprId,
+        body: ExprId,
+        tail: Ty,
+    ) {
+        let literal = super::conditional_branch::branch_value_expression(self.file, body);
+        if !matches!(self.file.expr(literal), Expr::Lambda { .. }) {
+            return;
+        }
+        let literal_span = self.span(literal);
+        let mut exits: Vec<Span> = self
+            .lambda_returns
+            .valueless_exit_spans
+            .get(&lambda)
+            .into_iter()
+            .flat_map(|exits| exits.values().copied())
+            .filter(|exit| literal_span.lo <= exit.lo && exit.hi <= literal_span.hi)
+            .collect();
+        exits.sort_by_key(|exit| exit.lo);
+        for exit in exits {
+            self.expect_assignable(tail, Ty::Unit, exit, "return");
         }
     }
 
@@ -716,6 +755,7 @@ impl Checker<'_> {
                 }
             }
             LambdaResultConstraint::Open | LambdaResultConstraint::CallOwned => {
+                self.report_valueless_exits_in_tail_literal(lambda, body, tail);
                 self.semantic_lambda_result(body, inferred, has_value_returns)
             }
         }
