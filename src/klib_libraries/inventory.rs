@@ -62,6 +62,9 @@ pub(super) struct ArchivePackageInput {
     pub(super) module: Option<String>,
     pub(super) intrinsic_platform: Option<TargetIntrinsicPlatform>,
     pub(super) native_interop_library: bool,
+    /// The serialized IR functions of the fragment's library, which pair a function with its
+    /// compiled entry.
+    pub(super) compiled: super::compiled_entries::CompiledEntries,
 }
 
 /// One package fragment before target-stdlib facts are attached.
@@ -287,6 +290,7 @@ impl PackageInventory {
                         module,
                         intrinsic_platform: None,
                         native_interop_library: false,
+                        compiled: Default::default(),
                     },
                 )
                 .collect(),
