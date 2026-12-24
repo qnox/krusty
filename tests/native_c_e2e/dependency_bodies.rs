@@ -1592,3 +1592,74 @@ fn a_source_initializes_and_destroys_a_condition_variable_allocated_in_mem_scope
         "a `pthread_cond_t` allocated by `memScoped` is initialized and destroyed in place"
     );
 }
+
+// PLATFORM-SPECIFIC: `platform.posix` is the Kotlin/Native platform library.
+const COND_HOLDER_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.nativeHeap
+import kotlinx.cinterop.ptr
+import platform.posix.*
+
+interface Probe {
+    fun roundTrip(): Int
+}
+
+class Latch : Probe {
+    override fun roundTrip(): Int {
+        val condition = nativeHeap.alloc<pthread_cond_t>()
+        val initialized = pthread_cond_init(condition.ptr, null)
+        val destroyed = pthread_cond_destroy(condition.ptr)
+        return initialized + destroyed
+    }
+}
+
+fun probe(): Probe = Latch()
+";
+
+const COND_HOLDER_CONSUMER: &str = "\
+import lib.probe
+
+fun box(): String = if (probe().roundTrip() == 0) \"OK\" else \"fail\"
+";
+
+#[test]
+fn a_library_member_that_dispatch_reaches_allocates_a_struct_in_one_unit() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, COND_HOLDER_PRODUCER, COND_HOLDER_CONSUMER),
+        "OK\n"
+    );
+    let producer = scratch.0.join("producer");
+    std::fs::create_dir_all(&producer).expect("create the producer directory");
+    let library = official_library(&producer, COND_HOLDER_PRODUCER, &[])
+        .expect("the Kotlin/Native distribution built the oracle");
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(posix),
+            KlibLibraryInput::dependency(library),
+        ],
+        COND_HOLDER_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "a struct a dispatched library member allocates is laid out with its superclasses in the \
+         unit that holds the member, not in a unit cut while that one is being lowered"
+    );
+}
