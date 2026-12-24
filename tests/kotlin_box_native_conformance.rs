@@ -3643,6 +3643,15 @@ fn native_official_dependency_override_of_an_interface_member_takes_its_defaults
     );
 }
 
+/// A library body adapts a function value's `invoke` reference to a `Unit`-returning function type.
+#[test]
+fn native_official_dependency_adapts_a_function_value_invoke() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyAdaptsAFunctionValueInvoke.kt"),
+        "DependencyBodyAdaptsAFunctionValueInvoke",
+    );
+}
+
 #[test]
 fn native_calls_a_member_a_library_class_inherits_by_interface_delegation() {
     let portable = include_str!("box_regressions/multimodule/libraryInterfaceDelegation.kt");
