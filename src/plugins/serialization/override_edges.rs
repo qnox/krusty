@@ -142,3 +142,67 @@ pub(super) fn publish(
             });
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plugins::serialization::runtime_bindings::{self, SerializationRuntime};
+
+    /// `KSerializer.descriptor` overrides the descriptor of both strategies, and a library body
+    /// calls it through whichever interface it was handed: each declaration needs an edge to the
+    /// one generated getter, which realizes one property declaration.
+    #[test]
+    fn a_generated_descriptor_overrides_the_descriptor_of_each_interface_declaring_it() {
+        let mut ir = IrFile::default();
+        runtime_bindings::record_for_test(&mut ir);
+        let runtime = SerializationRuntime::of(&ir);
+        let serializer = crate::types::type_name("sample/Box$$serializer");
+        let members = GeneratedSerializerMembers {
+            descriptor: 1,
+            serialize: 2,
+            deserialize: 3,
+            child_serializers: 4,
+            type_parameter_serializers: 5,
+        };
+        publish(&mut ir, serializer, Ty::Int, members, &runtime);
+        let edges = ir
+            .property_overrides
+            .get(&serializer)
+            .expect("the serializer publishes its descriptor edges");
+        let owners = edges
+            .iter()
+            .map(|edge| edge.overridden_owner)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            owners,
+            [
+                KSERIALIZER,
+                SERIALIZATION_STRATEGY,
+                DESERIALIZATION_STRATEGY
+            ]
+            .map(crate::types::type_name)
+        );
+        let overridden = edges.iter().map(|edge| edge.overridden).collect::<Vec<_>>();
+        assert_eq!(
+            overridden,
+            [
+                &runtime.serializer_descriptor,
+                &runtime.serialization_strategy_descriptor,
+                &runtime.deserialization_strategy_descriptor,
+            ]
+            .map(
+                |descriptor| crate::ir::ResolvedPropertyOverrideTarget::External(descriptor.target)
+            )
+        );
+        for edge in edges {
+            assert_eq!(edge.implementation_getter, Some(1));
+            assert_eq!(
+                edge.implementation,
+                crate::ir::ResolvedPropertyOverrideTarget::External(
+                    runtime.serializer_descriptor.target
+                )
+                .into()
+            );
+        }
+    }
+}
