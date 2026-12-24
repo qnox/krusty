@@ -2030,6 +2030,34 @@ KRef kt_class_literal(const KType *type) {
 
 const KType *kt_class_type(KRef literal) { return ((const KClass *)literal)->described; }
 
+/* ---- associated objects ---------------------------------------------------------------------- */
+
+/* One row per class annotated with an `@AssociatedObjectKey` annotation naming an `object`: the
+   annotated class, the annotation class, and the function answering the object. The compiler
+   writes rows into the `kt_associated` section of every object file and the link lays them end to
+   end between these two symbols, so a lookup is a scan over exactly the rows the program declares
+   and a program with none scans nothing. A row names descriptors by address, never by name. */
+typedef struct KAssociatedObject {
+    const KType *owner;
+    const KType *key;
+    KRef (*object)(void);
+} KAssociatedObject;
+
+extern const KAssociatedObject __start_kt_associated[];
+extern const KAssociatedObject __stop_kt_associated[];
+
+KRef kt_find_associated_object(KRef klass, KRef key) {
+    const KType *owner = ((const KClass *)klass)->described;
+    const KType *wanted = ((const KClass *)key)->described;
+    for (const KAssociatedObject *row = __start_kt_associated; row != __stop_kt_associated;
+         row++) {
+        if (row->owner == owner && row->key == wanted) {
+            return row->object();
+        }
+    }
+    return NULL;
+}
+
 KRef kt_class_of(KRef value) {
     if (value == NULL) {
         kt_null_receiver();

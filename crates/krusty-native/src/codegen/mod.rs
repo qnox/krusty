@@ -302,6 +302,7 @@ impl Backend for CraneliftBackend {
             || declaration.native_c_integer_conversion().is_some()
             || declaration.native_memory_access().is_some()
             || declaration.is_native_pointer_size()
+            || declaration.is_associated_object_lookup()
     }
 
     fn realizes_dependency_getter(

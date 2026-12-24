@@ -93,6 +93,29 @@ impl DependencyCallableSignature<'_> {
             && signature.declaration().segments() == ["getPointerSize"]
     }
 
+    /// `kotlin.native.internal.findAssociatedObject`, which `KClass.findAssociatedObject` of the
+    /// stdlib calls: `internal fun KClass<*>.findAssociatedObject(keyClass: KClass<*>): Any?`. The
+    /// stdlib body reads a class's type information through its own `KClass` implementation, so a
+    /// target that builds its classes differently answers the lookup itself.
+    pub fn is_associated_object_lookup(self) -> bool {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return false;
+        };
+        let is_class = |ty: &Ty| {
+            !ty.is_nullable()
+                && ty
+                    .nominal_classifier()
+                    .is_some_and(|class| class.matches("kotlin/reflect/KClass"))
+        };
+        self.owner == SemanticCallableOwner::Package(type_name("kotlin/native/internal"))
+            && self.name == "findAssociatedObject"
+            && self.kind == ExternalCallableKind::Extension
+            && matches!(self.parameters, [receiver, key] if is_class(receiver) && is_class(key))
+            && self.result == Ty::nullable(Ty::obj_name(crate::types::wk::any()))
+            && signature.package().segments() == ["kotlin", "native", "internal"]
+            && signature.declaration().segments() == ["findAssociatedObject"]
+    }
+
     /// `kotlinx.cinterop.typeOf<T>(): CVariable.Type`, which a Kotlin/Native build answers with
     /// the companion object of `T`.
     pub fn is_cvariable_type_of(self) -> bool {

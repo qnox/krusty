@@ -7,10 +7,6 @@ annotations/instances/AnnotationInstantiationWithArray.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
 annotations/instances/inInlineFunction.kt
 annotations/instances/multimoduleTypeParams.kt
-associatedObjects/associatedObjectNested.kt
-associatedObjects/findAssociatedObject.kt
-associatedObjects/findAssociatedObjectAndDCE.kt
-associatedObjects/findAssociatedObjectLazyness.kt
 basics/kt7972.kt
 basics/superGetterCall.kt
 basics/superSetterCall.kt
