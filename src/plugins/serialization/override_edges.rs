@@ -114,8 +114,10 @@ pub(super) fn publish(
             .entry(serializer)
             .or_default()
             .push(IrPropertyOverride {
+                // One generated getter realizes one property declaration, the one it implements
+                // from `KSerializer`; the edges differ in the declaration each one overrides.
                 implementation: (crate::ir::ResolvedPropertyOverrideTarget::External(
-                    overridden.target,
+                    runtime.serializer_descriptor.target,
                 ))
                 .into(),
                 implementation_getter: Some(members.descriptor),
