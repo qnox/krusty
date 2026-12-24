@@ -523,6 +523,7 @@ mod tests {
             ir.add_expr(IrExpr::EnumEntry {
                 classifier: enum_name,
                 name: "A".into(),
+                self_receiver: None,
             }),
             ir.add_expr(IrExpr::StaticInstance {
                 owner: 0,
