@@ -24,6 +24,7 @@ use crate::metadata::klib_ir::{
 use crate::types::{type_name_child, TypeName};
 
 mod body_facts;
+mod callee_reach;
 mod direct_member_slots;
 mod inheritance;
 mod signature_links;
@@ -283,6 +284,14 @@ struct LocalClassSeeds<'a> {
     sams: Vec<&'a KlibIrSymbol>,
     entries: Vec<&'a KlibIrSymbol>,
     supers: Vec<&'a KlibIrSymbol>,
+}
+
+/// What the roots of a class initialization reach: see [`KlibDeclarationBodies::emitted_roots_reach`].
+#[derive(Default)]
+pub(crate) struct EmittedRootsReach {
+    pub(crate) callables: Vec<KlibDependencyCallable>,
+    /// The library classes whose declared instance a root reads: objects and enum classes.
+    pub(crate) objects: Vec<KlibPublicIdSignature>,
 }
 
 /// Distinct inventories from one authenticated emitted-body traversal. Declaration roots never
@@ -1805,12 +1814,7 @@ impl KlibDeclarationBodies {
         arena
             .call_symbols_in_body(function)
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
+            .filter_map(|declaration| self.reached_callee(&identity.module, &declaration))
             .collect()
     }
 
@@ -1913,12 +1917,7 @@ impl KlibDeclarationBodies {
                     let resolved = inherited(&symbol.signature);
                     declaration_signature(resolved.as_ref().unwrap_or(&symbol.signature))
                 })
-                .filter_map(
-                    |declaration| match self.linked_origin(module, &declaration) {
-                        KlibCalleeOrigin::Exact(callee) => Some(callee),
-                        KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                    },
-                )
+                .filter_map(|declaration| self.reached_callee(module, &declaration))
                 .collect()
         };
         let mut callables = resolve(&identity.module, inventory.callables, inherited);
@@ -2114,17 +2113,19 @@ impl KlibDeclarationBodies {
         )
     }
 
-    /// What the callable edges reached from `roots`, expressions of `arena`, a class's arena in
-    /// `module`, include once each local class they construct or read is materialized.
-    pub(crate) fn emitted_roots_callables(
+    /// What the expressions `roots` of `arena`, a class's arena in `module`, reach once each local
+    /// class they construct or read is materialized: the callable edges, and the library classes
+    /// whose declared instances they read as values, an object's or an enum entry's, with the
+    /// members of those local classes included. One walk answers both.
+    pub(crate) fn emitted_roots_reach(
         &self,
         module: &str,
         arena: &KlibIrArena,
         roots: Vec<crate::metadata::klib_ir::tree::KlibIrExprId>,
         forms: crate::metadata::klib_ir::tree::EmittedCallForms,
-    ) -> Vec<KlibDependencyCallable> {
+    ) -> EmittedRootsReach {
         let Some(&library) = self.modules.get(module) else {
-            return Vec::new();
+            return EmittedRootsReach::default();
         };
         let trees = &self.libraries[library];
         let seeds = LocalClassSeeds {
@@ -2134,17 +2135,27 @@ impl KlibDeclarationBodies {
             entries: arena.emitted_enum_entry_symbols_from(roots.clone(), forms),
             supers: arena.emitted_super_call_symbols_from(roots, forms),
         };
-        self.inventory_with_local_classes(module, trees, seeds, forms)
+        let inventory = self.inventory_with_local_classes(module, trees, seeds, forms);
+        let mut objects: Vec<KlibPublicIdSignature> = Vec::new();
+        for symbol in &inventory.objects {
+            if let KlibIrSignature::Public(signature) = &symbol.signature {
+                if !objects.contains(signature) {
+                    objects.push(signature.clone());
+                }
+            }
+        }
+        for class in self.enum_entry_classes(module, inventory.enum_entries.iter().copied()) {
+            if !objects.contains(&class) {
+                objects.push(class);
+            }
+        }
+        let callables = inventory
             .callables
             .into_iter()
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
-            .collect()
+            .filter_map(|declaration| self.reached_callee(module, &declaration))
+            .collect();
+        EmittedRootsReach { callables, objects }
     }
 
     /// The inventory of `seeds` with every local class they construct, or local object whose
@@ -2263,12 +2274,7 @@ impl KlibDeclarationBodies {
             .emitted_callable_symbols_from(arena.class_initializer_roots(class), forms)
             .into_iter()
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
+            .filter_map(|declaration| self.reached_callee(&identity.module, &declaration))
             .collect()
     }
 

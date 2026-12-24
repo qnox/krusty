@@ -173,6 +173,7 @@ pub(super) enum LocalLink<'a> {
 
 /// One member function, declared before its body is lowered so an initializer can call it.
 pub(super) struct PreparedMember<'a> {
+    pub(super) function: &'a KlibIrFunction,
     pub(super) signature: KlibIrSignature,
     pub(super) symbol: &'a KlibIrSymbol,
     pub(super) statements: &'a [KlibIrStatement],
@@ -743,7 +744,7 @@ impl DeclaredClassModel<'_> {
             None
         };
         let resolve = |signature: &KlibIrSignature| classifier(self.bodies, self.module, signature);
-        class_formals(arena, class, outer, &resolve).ok()
+        class_formals(arena, self.bodies, self.module, class, outer, &resolve).ok()
     }
 }
 
@@ -910,7 +911,7 @@ pub(super) fn linked_member(
 ) -> super::body_lowering::LinkedCallee {
     let declared = &ir.functions[function as usize];
     super::body_lowering::LinkedCallee {
-        callee: crate::ir::Callee::Local(function),
+        callee: crate::ir::Callee::local(function),
         receiver: Some(class.self_type),
         params: declared.params.clone(),
         ret: declared.ret,
@@ -1124,7 +1125,7 @@ fn prepare_interface<'a>(
         variances: _,
         bounds,
         // An interface is never inner, so no outer instance's type parameters are its own.
-    } = class_formals(arena, class, None, &resolve)?;
+    } = class_formals(arena, source.bodies, source.module, class, None, &resolve)?;
     let AuthenticatedSupertypes {
         supertypes,
         interfaces,
@@ -1273,6 +1274,7 @@ fn prepare_abstract_member<'a>(
         installed: installed_overrides,
     } = member_overrides(function, scope)?;
     Ok(PreparedMember {
+        function,
         signature: function.base.symbol.signature.clone(),
         symbol: &function.base.symbol,
         statements,
@@ -1332,7 +1334,7 @@ fn prepare<'a>(
         ),
         None => None,
     };
-    let formals = class_formals(arena, class, outer, &resolve)?;
+    let formals = class_formals(arena, source.bodies, source.module, class, outer, &resolve)?;
     prepare_class(
         source,
         ClassDeclaration {
@@ -2035,6 +2037,7 @@ fn prepare_member<'a>(
         installed: installed_overrides,
     } = member_overrides(function, scope)?;
     Ok(PreparedMember {
+        function,
         signature: function.base.symbol.signature.clone(),
         symbol: &function.base.symbol,
         statements,
@@ -2349,9 +2352,14 @@ fn local_superclass_roots(scope: &MemberScope<'_>) -> Vec<Ty> {
         let Some((arena, class)) = scope.bodies.module_local_class(scope.module, &signature) else {
             break;
         };
-        let Ok(ClassFormals { types, formals, .. }) =
-            class_formals(arena, class, None, scope.resolve)
-        else {
+        let Ok(ClassFormals { types, formals, .. }) = class_formals(
+            arena,
+            scope.bodies,
+            scope.module,
+            class,
+            None,
+            scope.resolve,
+        ) else {
             break;
         };
         let Some(arguments) = applied
@@ -2433,6 +2441,8 @@ struct ClassFormals {
 
 fn class_formals(
     arena: &KlibIrArena,
+    bodies: &KlibDeclarationBodies,
+    module: &str,
     class: &KlibIrClass,
     outer: Option<&KlibIrClass>,
     resolve: &dyn Fn(&KlibIrSignature) -> Result<Option<TypeName>, KlibBodyDeclineReason>,
@@ -2498,6 +2508,9 @@ fn class_formals(
             return Err(mismatch("a non-public class repeats a type parameter"));
         }
     }
+    // A field or bound may name another public declaration's own type parameter, as a plugin
+    // wrote it; it reads as that parameter's erasure.
+    super::foreign_type_parameters::bind(&mut types, arena, bodies, module)?;
     Ok(ClassFormals {
         types,
         formals,

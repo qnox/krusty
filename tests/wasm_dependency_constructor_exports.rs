@@ -887,6 +887,14 @@ fn wasm_official_root_package_dependency_declarations_run_their_bodies() {
     );
 }
 
+#[test]
+fn wasm_official_dependency_anonymous_object_overrides_its_root_member() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyAnonymousObjectRootOverride.kt"),
+        "DependencyAnonymousObjectRootOverride",
+    );
+}
+
 /// An official producer's anonymous object inherits an interface default that only dispatch
 /// reaches: the consumer declares the inherited body and implements the member with it.
 #[test]
@@ -996,6 +1004,28 @@ fn wasm_official_dependency_file_private_class_inherited_property_runs() {
         include_str!("box_regressions/multimodule/dependencyFilePrivateClassInheritedProperty.kt"),
         "DependencyFilePrivateClassInheritedProperty",
     );
+}
+
+/// A library function ends in a `try` all of whose paths leave it.
+#[test]
+fn wasm_library_ends_in_a_try_whose_every_path_leaves_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyEndsInATryWhoseEveryPathLeaves.kt");
+    let stem = "DependencyEndsInATryWhoseEveryPathLeaves";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library body ending in a try on {}",
+            target.name()
+        );
+    }
 }
 
 /// An official producer dispatches serialized calls to interface default property accessors,
@@ -1252,6 +1282,29 @@ fn wasm_library_calls_a_generic_member_inherited_through_a_private_class_runs() 
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
             "a generic member inherited through a private class on {}",
+            target.name()
+        );
+    }
+}
+
+/// A library body converts a function-typed value to a suspend function type.
+#[test]
+fn wasm_library_dependency_body_converts_a_function_value_to_suspend_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyConvertsAFunctionValueToSuspend.kt"
+    );
+    let stem = "DependencyBodyConvertsAFunctionValueToSuspend";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "DependencyBodyConvertsAFunctionValueToSuspend on {}",
             target.name()
         );
     }

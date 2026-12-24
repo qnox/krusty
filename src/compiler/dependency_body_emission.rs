@@ -1179,6 +1179,25 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             }
         }
 
+        // A retained range declaration is represented as a checked construction while the
+        // common counted-loop preparation can still consume it. Realize any remaining range
+        // value through that frozen declaration before computing the executable root closure.
+        if let Err(error) = crate::backend::range_constructions::realize(
+            &mut support.ir,
+            &support.callables,
+            &target_represents_classifier,
+        ) {
+            release_unit_reservations(
+                support_state,
+                &published,
+                &materialized,
+                &statics,
+                &initialized_files,
+            );
+            diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
+            return Vec::new();
+        }
+
         // A common lowering may introduce real external calls (for example, continuation
         // resumption). Close those calls through the same provider-backed walk before lowering
         // this unit. Recursion emits dependencies first and sees this unit's reserved exports as
@@ -1897,10 +1916,12 @@ impl BodylessExternalPreparation<'_, '_> {
                 return false;
             }
         }
-        // An abstract member of a non-public interface of its own library has no provider
-        // declaration: the unit installs the interface with that member, which every call of it
-        // dispatches through.
-        if self.bodies.is_library_private(&callee) {
+        // An abstract member of a non-public interface of its own library, or of a class private to
+        // its library file, has no provider declaration: the unit lowers that classifier whole, so
+        // the member is a slot of its dispatch table, which every call of it dispatches through.
+        if self.bodies.is_library_private(&callee)
+            || self.bodies.is_abstract_member_of_local_class(&callee)
+        {
             return true;
         }
         // An abstract member has no body on any target: a call of it dispatches through its

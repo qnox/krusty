@@ -168,9 +168,20 @@ impl BodyLowering<'_> {
         }
         let mut args = Vec::with_capacity(arguments.len());
         let mut defaults = Vec::new();
+        let (declared, formals) = declaration.capture_formals();
         for (ordinal, (argument, parameter)) in arguments.into_iter().zip(&params).enumerate() {
             match argument {
-                Some(argument) => args.push(self.operand(argument, *parameter)?),
+                Some(argument) => {
+                    let site =
+                        declared
+                            .get(ordinal)
+                            .map(|&declared_parameter| super::CaptureSite {
+                                declared: declared_parameter,
+                                parameters: &declared,
+                                formals: &formals,
+                            });
+                    args.push(self.operand_capturing(argument, *parameter, site)?)
+                }
                 // A default's ordinal counts the value parameters, after an outer instance.
                 None if declaration.default_allowed(ordinal) => {
                     defaults.push((ordinal - usize::from(declaration.enclosing_instance)) as u32)
@@ -388,11 +399,12 @@ impl BodyLowering<'_> {
         // An allocating entry runs the selected constructor in this unit.
         if let Some(function) = body {
             let callee = if defaults.is_empty() {
-                Callee::Local(function)
+                Callee::local(function)
             } else {
                 Callee::LocalWithDefaults {
                     function,
                     defaults: defaults.into_boxed_slice(),
+                    type_arguments: Box::default(),
                 }
             };
             return Ok(self.ir.add_expr(IrExpr::Call {

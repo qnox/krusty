@@ -191,6 +191,36 @@ impl KlibDeclarationBodies {
         Ok(())
     }
 
+    /// Every serialized declaration the member `declaration` of a class stands for: itself when
+    /// a module serializes it, else each declaration its fake override inherits; and, as
+    /// kotlinc's fake-override builder does, the member each other direct supertype of the
+    /// class (`supertypes`) declares with the same signature, which the class's member
+    /// overrides although the serialized overridden symbols name only one declaration.
+    pub(crate) fn inherited_declarations(
+        &self,
+        body_module: &str,
+        declaration: &KlibDeclarationSignature,
+        supertypes: &[KlibPublicIdSignature],
+    ) -> Result<Vec<KlibDependencyCallable>, ()> {
+        let mut found = self.inherited(body_module, declaration)?;
+        for supertype in supertypes {
+            let Some(member) = as_member_of(declaration, supertype) else {
+                continue;
+            };
+            if member == *declaration {
+                continue;
+            }
+            for inherited in self.inherited(body_module, &member)? {
+                if !found.contains(&inherited) {
+                    found.push(inherited);
+                }
+            }
+        }
+        // Each of them overrides the declarations it redeclares in turn.
+        self.extend_overridden_closure(&mut found).map_err(|_| ())?;
+        Ok(found)
+    }
+
     /// The nearest declaration the function `identity` overrides that declares a default, when
     /// `identity` itself is an override: a call leaving such a parameter out reaches the default
     /// through that declaration, while the override stays the selected callee.
@@ -835,23 +865,10 @@ impl KlibDeclarationBodies {
                 }
                 KlibIrSignature::TypeParameter { .. } => None,
             })
+            // `wanted` already chose the member functions; the linkage rule is the one shared with
+            // the callee edges.
             .filter_map(|declaration| {
-                match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(function) => Some(function),
-                    // A public signature of a class private to its library is linked as a
-                    // file-local declaration of the library itself.
-                    KlibCalleeOrigin::Missing
-                        if self
-                            .module_local_function(&identity.module, &ir_signature(&declaration))
-                            .is_some() =>
-                    {
-                        Some(KlibDependencyCallable {
-                            module: identity.module.clone(),
-                            declaration,
-                        })
-                    }
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                }
+                self.reached_callable(&identity.module, &declaration, |_| true)
             })
             .collect()
     }

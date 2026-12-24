@@ -101,6 +101,22 @@ pub(super) fn score(
     })
 }
 
+/// Bound type arguments for a local function call in declaration-formal order.
+pub(super) fn bound_local_type_arguments(
+    signature: &Signature,
+    bindings: &crate::symbol_resolver::GSigBinds,
+) -> Box<[Ty]> {
+    let Some(generic) = signature.generic_sig.as_ref() else {
+        return Box::default();
+    };
+    generic
+        .formals
+        .iter()
+        .filter_map(|formal| bindings.get(formal.as_str()).copied())
+        .collect::<Vec<_>>()
+        .into_boxed_slice()
+}
+
 /// The syntactic call a lexical callable is being specialized for.
 pub(super) struct LexicalCallArguments<'a> {
     pub(super) args: &'a [ExprId],
@@ -284,6 +300,45 @@ enum class Mode {
                 .get(&call)
                 .map(|selected| selected.arguments()),
             Some([Some(Ty::String)].as_slice())
+        );
+    }
+
+    #[test]
+    fn local_context_parameter_call_binds_open_formal() {
+        let source = "\
+// LANGUAGE: +ContextParameters
+class Slot<V>(val value: V)
+fun Slot<String>.run(): String {
+    context(s: Slot<T>)
+    fun <T> pick(): Slot<T> = s
+    return pick().value
+}
+";
+        let mut diagnostics = DiagSink::new();
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("checked TypeInfo");
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let call = file
+            .expr_arena
+            .iter()
+            .enumerate()
+            .find_map(|(index, expr)| {
+                matches!(
+                    expr,
+                    Expr::Call { callee, .. }
+                        if matches!(file.expr(*callee), Expr::Name(name) if name == "pick")
+                )
+                .then_some(ExprId(index as u32))
+            })
+            .expect("pick call");
+        assert_eq!(
+            match info.resolved_calls.get(&call) {
+                Some(super::ResolvedCall::LocalFunction(local)) => {
+                    Some(local.type_arguments.as_ref())
+                }
+                _ => None,
+            },
+            Some([Ty::String].as_slice())
         );
     }
 

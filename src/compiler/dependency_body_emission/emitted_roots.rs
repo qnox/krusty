@@ -270,13 +270,15 @@ pub(super) fn declarations(
             })
             .flatten()
             .map(|(caller, declaring)| {
-                if caller
-                    .as_ref()
-                    .is_none_or(|caller| declaring.classifier != caller.classifier)
-                    && !state
-                        .private_member_classes
-                        .iter()
-                        .any(|known| known.classifier == declaring.classifier)
+                // A member of the caller's own materialized class is emitted with it. An
+                // interface's private member is no member of the caller's own class: the caller
+                // emits no members, so the class is recorded for it.
+                if caller.as_ref().is_none_or(|caller| {
+                    declaring.classifier != caller.classifier || !caller.emits_members()
+                }) && !state
+                    .private_member_classes
+                    .iter()
+                    .any(|known| known.classifier == declaring.classifier)
                 {
                     state.private_member_classes.push(declaring.clone());
                 }
@@ -791,9 +793,11 @@ pub(super) fn declarations(
                 }
             }
             hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
+            // A default member of an interface calls the private members of its interface as a
+            // member of a materialized class calls those of its class.
             let member_class = selected
                 .class_contract()
-                .filter(|class| class.emits_members())
+                .filter(|class| class.emits_members() || class.emits_default_members())
                 .cloned();
             state.pending.extend(
                 emitted
@@ -2015,7 +2019,6 @@ fn walk_value_class_overrides(
 mod tests {
     use super::*;
     use crate::ir::{IrFile, IrFunction};
-    use crate::symbol_source::SymbolSource;
     use crate::types::Ty;
 
     #[test]
@@ -2062,21 +2065,17 @@ mod tests {
         assert_eq!(actual, expected);
     }
 
-    /// The Compose runtime's `Recomposer` members that no provider records are called by a body of
-    /// any class, and by a top-level function, of their library: the emission walk resolves each
-    /// to `Recomposer` from a caller that is another class and from a caller that is none, and
-    /// refuses the same member when it is private (only its own class calls those).
+    /// A non-public member of a public class that its library serializes with a body, as one no
+    /// provider records is, is called by a body of any class, and by a top-level function, of that
+    /// library: the emission walk resolves each internal member to its declaring class from a
+    /// caller that is another class and from a caller that is none, and refuses a private member
+    /// from both (only its own class calls those).
     #[test]
     fn an_unrecorded_member_is_emitted_with_its_class_for_any_caller() {
-        let (libraries, recomposer, members) =
-            crate::klib_libraries::tests::unrecorded_members::recomposer_unrecorded_members();
+        let (libraries, holder, other, members) =
+            crate::klib_libraries::tests::unrecorded_members::non_public_member_library();
         let bodies = libraries.declaration_bodies();
-        let other = libraries
-            .klib_body_class_contract(crate::types::type_name(
-                "androidx/compose/runtime/CompositionImpl",
-            ))
-            .expect("the runtime publishes CompositionImpl");
-        assert_ne!(other.classifier, recomposer.classifier);
+        assert_ne!(other.classifier, holder.classifier);
         let mut internal = 0;
         for identity in &members {
             let from_top_level = unpublished_member_class(&libraries, bodies, identity);
@@ -2095,12 +2094,12 @@ mod tests {
                 private_member_class(&libraries, bodies, identity, other.clone()).unwrap_or_else(
                     || panic!("{identity:?} is internal, so another class's body may call it"),
                 );
-            assert_eq!(from_top_level.classifier, recomposer.classifier);
-            assert_eq!(from_other_class.classifier, recomposer.classifier);
+            assert_eq!(from_top_level.classifier, holder.classifier);
+            assert_eq!(from_other_class.classifier, holder.classifier);
         }
         assert!(
             internal > 0,
-            "Recomposer declares an internal member with a body that no provider records"
+            "Holder declares an internal member with a body"
         );
     }
 }
