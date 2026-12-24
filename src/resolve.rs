@@ -39447,22 +39447,9 @@ impl<'a> Checker<'a> {
     ) -> Ty {
         let t = {
             if let Some(access) = self.file.incdec_accesses.get(&e) {
-                let index_access = matches!(
-                    self.file.stmt(access.store),
-                    Stmt::AssignIndex { .. } | Stmt::AssignSafeIndex { .. }
-                );
-                let runtime_operands = access
-                    .operands
-                    .iter()
-                    .copied()
-                    .filter(|operand| {
-                        !matches!(self.file.expr(*operand), Expr::Name(name) if is_super_qualifier(name))
-                            && is_incdec_runtime_operand(
-                                self.qualifier(scope, QualifierInput::Expression(*operand)),
-                                index_access,
-                            )
-                    })
-                    .collect();
+                let runtime_operands = incdec_runtime_operands(self.file, access, |operand| {
+                    self.qualifier(scope, QualifierInput::Expression(operand))
+                });
                 self.expr_lowers
                     .insert(e, ExprLowering::IncDecAccessOperands(runtime_operands));
             }

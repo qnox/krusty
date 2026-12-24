@@ -1,6 +1,6 @@
 //! Left-to-right qualified-name resolution over the common symbol-source boundary.
 
-use crate::ast::ExprId;
+use crate::ast::{Expr, ExprId, File, IncDecAccess, Stmt};
 use crate::libraries::ClassifierDeclaration;
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::TypeName;
@@ -61,11 +61,33 @@ pub(super) enum QualifierInput<'a> {
     Root(&'a str),
 }
 
+/// Collect the expanded `++`/`--` operands that evaluate to runtime values and must be bound once
+/// before the read and write.
+pub(super) fn incdec_runtime_operands(
+    file: &File,
+    access: &IncDecAccess,
+    mut resolve_qualifier: impl FnMut(ExprId) -> Result<ResolvedQualifier, QualifierError>,
+) -> Vec<ExprId> {
+    let index_access = matches!(
+        file.stmt(access.store),
+        Stmt::AssignIndex { .. } | Stmt::AssignSafeIndex { .. }
+    );
+    access
+        .operands
+        .iter()
+        .copied()
+        .filter(|operand| {
+            !matches!(file.expr(*operand), Expr::Name(name) if super::super_calls::is_super_qualifier(name))
+                && is_incdec_runtime_operand(resolve_qualifier(*operand), index_access)
+        })
+        .collect()
+}
+
 /// Whether an expanded `++`/`--` operand evaluates to a runtime value that must be bound once
 /// before the read and write. Property accesses treat a classifier prefix (`A.x++`, `Host.y++`)
 /// as a static qualifier; index accesses (`A[1]++`, `Host[1]++`, `m[Key]++`) evaluate object
 /// and companion classifiers as runtime singleton values.
-pub(super) fn is_incdec_runtime_operand(
+fn is_incdec_runtime_operand(
     qualifier: Result<ResolvedQualifier, QualifierError>,
     index_access: bool,
 ) -> bool {
