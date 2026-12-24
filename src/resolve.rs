@@ -14283,12 +14283,20 @@ impl<'a> Checker<'a> {
         }
         // Resolve the lifted method's erased parameter types; `generic_sig` below retains the same
         // declaration with symbolic formals for call-site inference.
-        let params =
-            self.local_parameter_types(&annotation_scope, &physical_signature_scope, &f.params);
-        let receiver = f
-            .receiver
-            .as_ref()
-            .map(|receiver| self.type_ref_ty(&physical_signature_scope, receiver));
+        // With type parameters the semantic view below resolves and checks the same references.
+        let physical_checked_apart = !f.type_params.is_empty();
+        let (params, receiver) = self.with_physical_view(physical_checked_apart, |checker| {
+            let params = checker.local_parameter_types(
+                &annotation_scope,
+                &physical_signature_scope,
+                &f.params,
+            );
+            let receiver = f
+                .receiver
+                .as_ref()
+                .map(|receiver| checker.type_ref_ty(&physical_signature_scope, receiver));
+            (params, receiver)
+        });
         // The lifted callable's physical signature is erased, but its body and defaults see the
         // declaration-owned symbolic parameters: otherwise `fun <T> reference(): List<T>.() -> T =
         // List<T>::item` expects `Any` while the selected reference carries the local `T` identity.
@@ -14351,7 +14359,9 @@ impl<'a> Checker<'a> {
 
         // Resolve return type: explicit annotation, else infer from expression body.
         let (ret_ty, semantic_ret_ty) = if let Some(r) = &f.ret {
-            let physical = self.type_ref_ty(&physical_signature_scope, r);
+            let physical = self.with_physical_view(!f.type_params.is_empty(), |checker| {
+                checker.type_ref_ty(&physical_signature_scope, r)
+            });
             let semantic = if f.type_params.is_empty() {
                 physical
             } else {
