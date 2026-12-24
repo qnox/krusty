@@ -282,7 +282,6 @@ coroutines/kt51530.kt
 coroutines/kt51718.kt
 coroutines/kt56407.kt
 coroutines/kt82803.kt
-coroutines/localCallableRef.kt
 coroutines/localDelegate.kt
 coroutines/localFunctions/named/defaultArgument.kt
 coroutines/localFunctions/named/stateMachine.kt
