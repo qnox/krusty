@@ -125,6 +125,9 @@ impl BodyLowering<'_> {
                 if let Some(suspension) = self.linker.unintercepted_suspension(&signature)? {
                     return self.unintercepted_suspension_call(suspension, access, ty);
                 }
+                if let Some(reflection) = self.linker.enum_reflection(&signature)? {
+                    return self.enum_reflection_call(reflection, access, ty);
+                }
                 if let Some(intrinsic) = self.linker.continuation_intrinsic(&signature)? {
                     return self.continuation_intrinsic_call(intrinsic, access, ty);
                 }
@@ -1516,6 +1519,67 @@ impl BodyLowering<'_> {
                 "a continuation intrinsic call has another operand shape",
             )),
         }
+    }
+
+    /// A call of `enumValueOf<T>(name)` or `enumValues<T>()`: the common
+    /// operation on the enum the type argument names, which inline specialization binds when the
+    /// argument is a reified parameter of the body.
+    fn enum_reflection_call(
+        &mut self,
+        selected: super::super::enum_reflection::EnumReflectionCall,
+        access: &KlibIrMemberAccess,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        use super::super::enum_reflection::EnumReflection;
+        let [Some(type_argument)] = access.type_arguments.as_slice() else {
+            return Err(mismatch(
+                "an enum reflection call has another type-argument shape",
+            ));
+        };
+        let classifier = self.semantic(*type_argument)?;
+        let mut bindings = crate::fx_hash::HashMap::default();
+        bindings.insert(selected.formal, classifier);
+        let substitute = |ty: Ty| crate::types::ty_subst_formals(ty, &[selected.formal], &bindings);
+        let params = selected
+            .params
+            .iter()
+            .map(|&ty| substitute(ty))
+            .collect::<Vec<_>>();
+        let result = substitute(selected.result);
+        let operands = self.call_operands(
+            access,
+            ty,
+            CalleeShape {
+                receiver: None,
+                params: &params,
+                ret: result,
+                declared_result: selected.result,
+                context_count: 0,
+                class_type_parameters: &[],
+                parameter_defaults: &[],
+                vararg: None,
+                declaration: None,
+            },
+        )?;
+        let operation = match selected.operation {
+            EnumReflection::ValueOf => IrIntrinsic::EnumValueOf {
+                classifier,
+                inline_dependency: None,
+            },
+            EnumReflection::Values => IrIntrinsic::EnumValues {
+                classifier,
+                inline_dependency: None,
+            },
+        };
+        let call = self.ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Intrinsic {
+                operation,
+                ret: operands.ret,
+            }),
+            dispatch_receiver: None,
+            args: operands.args,
+        });
+        Ok(self.typed(call, operands.ret))
     }
 
     /// `interceptedIntrinsic<T>(cont)`, expanded as kotlinc's `BuiltInsLowering` expands it:

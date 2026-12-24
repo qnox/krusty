@@ -1710,6 +1710,17 @@ impl BodylessExternalPreparation<'_, '_> {
                 return false;
             }
         }
+        match self.capabilities.callees.enum_reflection(&callee) {
+            Ok(Some(_)) => return true,
+            Ok(None) => {}
+            Err(reason) => {
+                self.diags.error(
+                    Span::new(0, 0),
+                    format!("invalid KLIB enum reflection intrinsic: {reason:?}"),
+                );
+                return false;
+            }
+        }
         match self.capabilities.callees.continuation_intrinsic(&callee) {
             Ok(Some(_)) => return true,
             Ok(None) => {}
