@@ -28,43 +28,6 @@ enum ClassScope {
 }
 
 impl KlibDeclarationBodies {
-    /// The public member the file-local fake override `signature` of `module` stands for: a
-    /// member a class private to its file inherits from a public superclass, which is a call of
-    /// that provider member. `Ok(None)` when `signature` is no fake override, inherits no single
-    /// declaration, or inherits one the library keeps private to its file. A walk that cannot
-    /// read the hierarchy is an error, not one of those answers.
-    pub(crate) fn module_inherited_public_member(
-        &self,
-        module: &str,
-        signature: &KlibIrSignature,
-    ) -> Result<Option<KlibIrSignature>, &'static str> {
-        let Some(&library) = self.modules.get(module) else {
-            return Ok(None);
-        };
-        // The fake override's id is the one it would have in a public class.
-        let Some(identity) = self.libraries[library].file_private_identity(signature) else {
-            return Ok(None);
-        };
-        let Ok(inherited) = <[KlibDependencyCallable; 1]>::try_from(
-            self.overridden_declarations(module, &identity)?,
-        ) else {
-            return Ok(None);
-        };
-        let [inherited] = inherited;
-        let KlibCalleeOrigin::Exact(_) =
-            self.callee_origin(&inherited.module, &inherited.declaration)
-        else {
-            return Ok(None);
-        };
-        Ok(match inherited.declaration {
-            KlibDeclarationSignature::Public(public) => Some(KlibIrSignature::Public(public)),
-            KlibDeclarationSignature::Accessor(accessor) => {
-                Some(KlibIrSignature::Accessor(accessor))
-            }
-            KlibDeclarationSignature::FileLocal { .. } => None,
-        })
-    }
-
     /// The one serialized declaration the fake override `declaration` inherits. Of several
     /// inherited declarations, only one with a body is the implementation it inherits; more than
     /// one is ambiguous. When none has a body, the fake override is abstract and stands for the
@@ -270,23 +233,27 @@ impl KlibDeclarationBodies {
         };
         let mut overridden = Vec::new();
         for symbol in &declaration.overridden {
-            // An overridden declaration private to its file has no member signature; it is
-            // joined by its file-local identity and closed over what it overrides in turn.
-            let closure = match member_signature(&symbol.signature) {
-                Some(signature) => self.overridden_closure(&identity.module, &signature)?,
+            let signature = match member_signature(&symbol.signature) {
+                Some(signature) => signature,
+                // A member of a class private to its library file names its overridden
+                // declaration by file-local slot. Only a declaration that supplies a default
+                // could answer here, and a file-local one has no public signature to name.
                 None => {
-                    const NOT_A_MEMBER: &str =
-                        "an override names a declaration that is not a member";
-                    let file_local =
-                        member_keys::member_identity(self, &identity.module, &symbol.signature)?
-                            .filter(|file_local| self.function(file_local).is_some())
-                            .ok_or(NOT_A_MEMBER)?;
-                    let mut found = vec![file_local];
-                    self.extend_overridden_closure(&mut found)?;
-                    found
+                    let KlibIrSignature::FileLocal { .. } = &symbol.signature else {
+                        return Err("an override names a declaration that is not a member");
+                    };
+                    let (_, local) = self
+                        .module_local_function(&identity.module, &symbol.signature)
+                        .ok_or("an override names a declaration that is not a member")?;
+                    if local.declares_default() {
+                        return Err(
+                            "an override of a file-local declaration that declares a default",
+                        );
+                    }
+                    continue;
                 }
             };
-            for found in closure {
+            for found in self.overridden_closure(&identity.module, &signature)? {
                 if !overridden.contains(&found) {
                     overridden.push(found);
                 }
