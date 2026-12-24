@@ -1916,7 +1916,10 @@ mod tests {
             let func_expr = ir.add_expr(IrExpr::Const(IrConst::Null));
             ir.set_logical_type(func_expr, Ty::nullable(Ty::obj_name(suspend_fn2)));
             let prior_effect = ir.add_expr(IrExpr::Call {
-                callee: Box::new(crate::ir::Callee::Local(effect_fn)),
+                callee: Box::new(crate::ir::Callee::Local {
+                    function: effect_fn,
+                    type_arguments: Box::default(),
+                }),
                 dispatch_receiver: None,
                 args: Vec::new(),
             });

@@ -388,11 +388,12 @@ impl BodyLowering<'_> {
         // An allocating entry runs the selected constructor in this unit.
         if let Some(function) = body {
             let callee = if defaults.is_empty() {
-                Callee::Local(function)
+                Callee::local(function)
             } else {
                 Callee::LocalWithDefaults {
                     function,
                     defaults: defaults.into_boxed_slice(),
+                    type_arguments: Box::default(),
                 }
             };
             return Ok(self.ir.add_expr(IrExpr::Call {
