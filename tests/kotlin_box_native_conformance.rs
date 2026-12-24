@@ -3706,3 +3706,13 @@ fn native_a_class_literal_of_nothing_is_its_own_class() {
         "nativeNothingClassLiteral",
     );
 }
+
+/// A library constructor initializes a property with an object literal whose member reads a
+/// library object.
+#[test]
+fn native_official_dependency_constructor_literal_reads_a_library_object_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyConstructorLiteralReadsObject.kt"),
+        "DependencyConstructorLiteralReadsObject",
+    );
+}
