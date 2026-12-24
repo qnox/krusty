@@ -118,7 +118,25 @@ impl ProductionSignatureSemantics<'_> {
                     owner: declaration,
                     source: anchor.source,
                 };
-                self.record_scoped_argument_constraints(scope, &[expected.get()], &[actual.get()]);
+                // A variable of a call inside the tail that nothing has solved yet is not a type
+                // the builder can see: it is fixed against the frame's solution when the tail is
+                // completed again, and relating it now would leak it into the frame's bounds.
+                let mut tail_parameters = crate::fx_hash::HashSet::default();
+                crate::types::collect_type_parameters(actual.get(), &mut tail_parameters);
+                let unsolved = match self.lexically_visible_type_parameters(scope) {
+                    Ok(visible) => tail_parameters
+                        .into_iter()
+                        .filter(|parameter| !visible.contains(*parameter))
+                        .map(crate::types::TyParamName::new)
+                        .collect::<Vec<_>>(),
+                    Err(_) => Vec::new(),
+                };
+                self.record_scoped_call_constraints(
+                    scope,
+                    &[expected.get()],
+                    &[actual.get()],
+                    &unsolved,
+                );
             }
             return Ok(actual);
         }
