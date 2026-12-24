@@ -275,6 +275,7 @@ fn mode_class() -> KlibIrDeclarationTree {
 
 fn mode_contract() -> KlibBodyClassContract {
     KlibBodyClassContract {
+        struct_type: None,
         module: "demo".into(),
         signature: KlibPublicIdSignature::classifier(mode()),
         classifier: mode(),
@@ -480,6 +481,7 @@ fn an_enum_constant_omitting_a_defaulted_parameter_lowers_and_realizes_defaults(
         declaration: KlibIrMember::Class(class),
     };
     let flag_contract = KlibBodyClassContract {
+        struct_type: None,
         module: "demo".into(),
         signature: KlibPublicIdSignature::classifier(flag_name),
         classifier: flag_name,
@@ -628,6 +630,7 @@ fn an_enum_constant_omitting_a_parameter_without_default_is_rejected() {
         declaration: KlibIrMember::Class(class),
     };
     let contract = KlibBodyClassContract {
+        struct_type: None,
         module: "demo".into(),
         signature: KlibPublicIdSignature::classifier(flag_name),
         classifier: flag_name,

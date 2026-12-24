@@ -76,5 +76,6 @@ pub(crate) fn serialized_class_contract(
         primary_constructor,
         primary_constructor_visibility,
         compiled_constructors: Default::default(),
+        struct_type: None,
     })
 }
