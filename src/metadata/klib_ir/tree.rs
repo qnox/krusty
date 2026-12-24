@@ -20,7 +20,7 @@ use crate::metadata::klib_ir::KlibIrSignature;
 use std::sync::Arc;
 
 mod emitted_callables;
-pub(crate) use emitted_callables::EmittedCallForms;
+pub(crate) use emitted_callables::{EmittedCallForms, KlibTypeArgument};
 mod lexical_values;
 
 macro_rules! arena_id {
