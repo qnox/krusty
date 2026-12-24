@@ -4,11 +4,9 @@
 //! from the property, so a type-use `@Contextual` of a type with no serializer of its own left the
 //! plugin's placeholders and the whole file was rejected as "not yet supported by the IR backend".
 //!
-//! PLATFORM-SPECIFIC (for now): kotlinx.serialization ships Native and Wasm runtimes, but no box
-//! lane provisions or links one, and the Native backend rejects a call into a non-stdlib KLIB
-//! (`Json.encodeToString` is "not supported by the native backend yet"). Until those lanes can
-//! compile against the runtime KLIB, these programs run through the JVM differential here instead
-//! of from `tests/box_regressions/`; they move there once every lane can run them.
+//! The whole-program form of these cases is the shared regression
+//! `tests/box_regressions/serialization/typeUseContextual.kt`, which runs on every lane. The tests
+//! here keep the `Json` wire-format checks, which need the JSON runtime and the JVM differential.
 
 use super::serialization_test_support::both_compilers_box;
 
@@ -68,4 +66,11 @@ fun box(): String {{\n\
         both_compilers_box(&main, "type_use_contextual_argument"),
         "OK"
     );
+}
+
+/// The shared all-lane program, run against kotlinc on the JVM.
+#[test]
+fn the_shared_type_use_contextual_program_runs_on_the_jvm() {
+    const SHARED: &str = include_str!("box_regressions/serialization/typeUseContextual.kt");
+    assert_eq!(both_compilers_box(SHARED, "type_use_contextual_shared"), "OK");
 }

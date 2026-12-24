@@ -894,7 +894,7 @@ fn emit_constructed_standard_serializer(
     serializer: TypeName,
     arguments: Vec<ElementSerializerPlan>,
 ) -> ExprId {
-    let arguments = arguments
+    let arguments: Vec<ExprId> = arguments
         .into_iter()
         .map(|argument| {
             let argument = emit_element_serializer(ir, argument);
@@ -907,7 +907,7 @@ fn emit_constructed_standard_serializer(
     super::runtime_bindings::SerializationRuntime::construct(
         ir,
         serializer,
-        runtime.standard_constructor(serializer),
+        runtime.standard_constructor(serializer, arguments.len()),
         arguments,
     )
 }
@@ -962,7 +962,7 @@ fn emit_element_serializer(ir: &mut IrFile, plan: ElementSerializerPlan) -> Expr
             super::runtime_bindings::SerializationRuntime::construct(
                 ir,
                 class_name,
-                runtime.standard_constructor(class_name),
+                runtime.standard_constructor(class_name, 2),
                 vec![class, serializer],
             )
         }

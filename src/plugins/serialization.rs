@@ -855,11 +855,7 @@ fn contextual_serializer_for(ir: &mut IrFile, is_contextual: bool, ty: &Ty) -> O
 /// `kind` is CONTEXTUAL; the actual serializer is resolved from the `SerializersModule` at run time.
 fn build_contextual_serializer(ir: &mut IrFile, classifier: TypeName) -> ExprId {
     let kclass = cached_serializer::kclass_literal(ir, classifier);
-    ir.new_external(
-        "kotlinx/serialization/ContextualSerializer",
-        "(Lkotlin/reflect/KClass;)V",
-        vec![kclass],
-    )
+    construct_contextual_serializer(ir, vec![kclass])
 }
 
 /// `new ContextualSerializer(<type>::class, fallback, typeArgumentsSerializers)` — the serializer
@@ -871,10 +867,19 @@ fn build_contextual_property_serializer(
     type_arguments: ExprId,
 ) -> ExprId {
     let kclass = cached_serializer::kclass_literal(ir, classifier);
-    ir.new_external(
-        "kotlinx/serialization/ContextualSerializer",
-        "(Lkotlin/reflect/KClass;Lkotlinx/serialization/KSerializer;[Lkotlinx/serialization/KSerializer;)V",
-        vec![kclass, fallback, type_arguments],
+    construct_contextual_serializer(ir, vec![kclass, fallback, type_arguments])
+}
+
+/// `new ContextualSerializer(arguments…)` through the runtime constructor the file bound for that
+/// many operands, which every target resolves from the runtime library itself.
+fn construct_contextual_serializer(ir: &mut IrFile, arguments: Vec<ExprId>) -> ExprId {
+    let class = type_name(runtime_bindings::CONTEXTUAL_SERIALIZER);
+    let runtime = runtime_bindings::SerializationRuntime::of(ir);
+    runtime_bindings::SerializationRuntime::construct(
+        ir,
+        class,
+        runtime.standard_constructor(class, arguments.len()),
+        arguments,
     )
 }
 
