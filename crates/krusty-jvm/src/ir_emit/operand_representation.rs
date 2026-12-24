@@ -132,19 +132,14 @@ impl Emitter<'_> {
         value
     }
 
-    /// Emit `expression` and materialize it at the consumer's declared type.
-    pub(super) fn emit_value_as(
-        &mut self,
+    /// Whether the consumer of `expression`, which converts it to `expected`, narrows the value
+    /// from the erased slot the call leaves instead of from the type the call is read at.
+    pub(super) fn consumer_narrows_erased_result(
+        &self,
         expression: krusty::ir::ExprId,
         expected: Ty,
-        code: &mut CodeBuilder,
-    ) {
-        // A checked implicit coercion can name the call-site substitution even though the value
-        // still occupies the declaration's erased bound. Let this consumer choose whether that
-        // bound needs narrowing; eagerly emitting the coercion can cast `Comparable` to `String`
-        // and then back to `Comparable` for a function that returns the bound itself.
-        let mut distributed = false;
-        let source = if matches!(
+    ) -> bool {
+        matches!(
             self.erased_reference_result(expression),
             Some(
                 ErasedResult::Invocation
@@ -169,7 +164,22 @@ impl Emitter<'_> {
                 inner: ErasedBlockValue::Coerced { slot },
                 ..
             }) if jvm_is_erased_top(ir_ty_to_jvm(&slot)) && ir_ty_to_jvm(&expected).is_reference()
-        ) {
+        )
+    }
+
+    /// Emit `expression` and materialize it at the consumer's declared type.
+    pub(super) fn emit_value_as(
+        &mut self,
+        expression: krusty::ir::ExprId,
+        expected: Ty,
+        code: &mut CodeBuilder,
+    ) {
+        // A checked implicit coercion can name the call-site substitution even though the value
+        // still occupies the declaration's erased bound. Let this consumer choose whether that
+        // bound needs narrowing; eagerly emitting the coercion can cast `Comparable` to `String`
+        // and then back to `Comparable` for a function that returns the bound itself.
+        let mut distributed = false;
+        let source = if self.consumer_narrows_erased_result(expression, expected) {
             self.emit_consumed_operand(expression, code)
         } else {
             distributed = self.emit_value_distributing(expression, expected, code);
