@@ -1468,8 +1468,6 @@ compiler/testData/diagnostics/tests/declarationChecks/FunctionWithMissingNames.k
 compiler/testData/diagnostics/tests/declarationChecks/LocalVariableWithNoTypeInformation.kt
 compiler/testData/diagnostics/tests/declarationChecks/MultiDeclarationErrors.kt
 compiler/testData/diagnostics/tests/declarationChecks/MultiDeclarationErrorsOld.kt
-compiler/testData/diagnostics/tests/declarationChecks/RedeclarationsInMultiDecl.kt
-compiler/testData/diagnostics/tests/declarationChecks/RedeclarationsInMultiDeclOld.kt
 compiler/testData/diagnostics/tests/declarationChecks/ScalaLikeNamedFun.kt
 compiler/testData/diagnostics/tests/declarationChecks/VarianceOnFunctionAndPropertyTypeParameters.kt
 compiler/testData/diagnostics/tests/declarationChecks/ambiguousObjectExpressionType.kt
@@ -1483,8 +1481,6 @@ compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/
 compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/ForLoopComponentFunctionMissingOld.kt
 compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/ForLoopMissingLoopParameter.kt
 compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/ForLoopMissingLoopParameterOld.kt
-compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/RedeclarationInForLoop.kt
-compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/RedeclarationInForLoopOld.kt
 compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/destructuringDeclarationAssignedUnresolved.kt
 compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/destructuringDeclarationAssignedUnresolvedOld.kt
 compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/destructuringDeclarationMissingInitializer.kt
@@ -3950,8 +3946,6 @@ compiler/testData/diagnostics/tests/overload/ConflictingOverloadsValsDifferentTy
 compiler/testData/diagnostics/tests/overload/ConstructorVsFunOverload.kt
 compiler/testData/diagnostics/tests/overload/LocalFunctions.kt
 compiler/testData/diagnostics/tests/overload/OverloadingByTypeParameterNullability.kt
-compiler/testData/diagnostics/tests/overload/RedeclarationThroughDestructuring.kt
-compiler/testData/diagnostics/tests/overload/RedeclarationThroughDestructuringOld.kt
 compiler/testData/diagnostics/tests/overload/TypeParameterMultipleBounds.kt
 compiler/testData/diagnostics/tests/overload/conflictingOverloadsWithContextParameters.kt
 compiler/testData/diagnostics/tests/overload/disambiguateByFailedAbstractClassCheck.kt
@@ -4287,7 +4281,6 @@ compiler/testData/diagnostics/tests/redeclarations/TopLevelPropertyVsClassifier.
 compiler/testData/diagnostics/tests/redeclarations/TypeAliasCtorVsFun.kt
 compiler/testData/diagnostics/tests/redeclarations/TypeAliasVsClass.kt
 compiler/testData/diagnostics/tests/redeclarations/TypeAliasVsProperty.kt
-compiler/testData/diagnostics/tests/redeclarations/forInStringWithIndexNameBasedDestructuringFullForm.kt
 compiler/testData/diagnostics/tests/redeclarations/interfaceTypeParameters.kt
 compiler/testData/diagnostics/tests/redeclarations/kotlinClassJavaClassNestedRedeclaration.kt
 compiler/testData/diagnostics/tests/redeclarations/kotlinClassJavaClassRedeclaration.kt
@@ -6039,7 +6032,6 @@ compiler/testData/diagnostics/testsWithStdLib/streams/wrongNullability.kt
 compiler/testData/diagnostics/testsWithStdLib/targetedBuiltIns/blackListed.kt
 compiler/testData/diagnostics/testsWithStdLib/trailingComma/noDisambiguation.kt
 compiler/testData/diagnostics/testsWithStdLib/tryCatch/assignTry.kt
-compiler/testData/diagnostics/testsWithStdLib/tryCatch/catchRedeclaration.kt
 compiler/testData/diagnostics/testsWithStdLib/tryCatch/correctSmartcasts.kt
 compiler/testData/diagnostics/testsWithStdLib/tryCatch/falsePositiveSmartcasts.kt
 compiler/testData/diagnostics/testsWithStdLib/tryCatch/tryExpression.kt
