@@ -34084,7 +34084,7 @@ impl<'a> Checker<'a> {
             .map(crate::types::TyParamName::from)
             .zip(bindings.iter().copied())
             .filter(|(_, binding)| *binding != Ty::Error)
-            .collect::<HashMap<_, _>>();
+            .collect::<crate::types::TyParamBindings>();
         let captured_bindings =
             self.source_constructor_captured_bindings(scope, class, bound_outer);
         seeded.extend(captured_bindings.iter().map(|(name, ty)| (*name, *ty)));
@@ -34306,7 +34306,7 @@ impl<'a> Checker<'a> {
             .map(crate::types::TyParamName::from)
             .zip(bindings.iter().copied())
             .filter(|(_, binding)| *binding != Ty::Error)
-            .collect::<HashMap<_, _>>();
+            .collect::<crate::types::TyParamBindings>();
         crate::symbol_resolver::seed_unbound_constructor_result_from_symbols(
             &self.fed_source(),
             class.internal_name(),
@@ -34469,7 +34469,7 @@ impl<'a> Checker<'a> {
             .iter()
             .map(crate::types::TyParamName::from)
             .zip(bindings.iter().copied())
-            .collect::<HashMap<_, _>>();
+            .collect::<crate::types::TyParamBindings>();
         constructor_bindings.extend(captured_bindings.iter().map(|(name, ty)| (*name, *ty)));
         if let Some(written) = explicit_refs.as_ref() {
             let declaration = self
@@ -34646,7 +34646,7 @@ impl<'a> Checker<'a> {
     ) -> crate::types::TyParamBindings {
         let captured = &class.captured_type_parameters.type_params;
         if captured.is_empty() {
-            return HashMap::default();
+            return Default::default();
         }
         if let Some(outer_owner) = class.inner_of {
             let applied_outer = bound_outer
@@ -43134,7 +43134,7 @@ impl<'a> Checker<'a> {
                 && class.ctor_param_shapes.len() == class.ctor_params.len()
                 && self.symbolic_signature_inference
             {
-                let mut bindings = HashMap::default();
+                let mut bindings = crate::types::TyParamBindings::default();
                 let arg_names = self.file.call_arg_names.get(&call.0);
                 for (source_index, argument) in args.iter().enumerate() {
                     let parameter_index = arg_names

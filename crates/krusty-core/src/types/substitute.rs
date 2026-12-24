@@ -6,7 +6,111 @@ use crate::types::TyKind;
 use super::{intern, Ty, TyParamName};
 
 /// A substitution of type parameters, keyed by their semantic identity.
-pub type TyParamBindings = HashMap<TyParamName, Ty>;
+///
+/// The map reads and writes like the plain `HashMap` it wraps. It also records which formals are
+/// *open*: a formal whose binding rests only on upper constraints is the tightest upper bound seen
+/// so far, not a fixed type, so its declared bounds intersect with it instead of being violated by
+/// it. The solver that produces the binding is the one place that knows this, so the fact travels
+/// with the bindings to every bound check.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TyParamBindings {
+    map: HashMap<TyParamName, Ty>,
+    open: crate::fx_hash::HashSet<TyParamName>,
+}
+
+impl TyParamBindings {
+    /// Whether `formal`'s binding rests only on upper constraints.
+    pub fn is_open(&self, formal: &str) -> bool {
+        self.open.contains(formal) && self.map.contains_key(formal)
+    }
+
+    /// Record that `formal`'s binding rests only on upper constraints.
+    pub fn mark_open(&mut self, formal: TyParamName) {
+        self.open.insert(formal);
+    }
+
+    /// The formals whose binding rests only on upper constraints.
+    pub fn open_formals(&self) -> impl Iterator<Item = &TyParamName> {
+        self.open.iter()
+    }
+
+    /// Bind every formal of `inferred` that is still unbound here, keeping the formals it records
+    /// as open.
+    pub fn bind_missing(&mut self, inferred: Self) {
+        let Self { map, open } = inferred;
+        for (formal, actual) in map {
+            let is_open = open.contains(&formal);
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.map.entry(formal.clone())
+            {
+                slot.insert(actual);
+                if is_open {
+                    self.open.insert(formal);
+                }
+            }
+        }
+    }
+
+    /// Take the open formals of `other` that are still bound here.
+    pub fn absorb_open(&mut self, other: &Self) {
+        for formal in &other.open {
+            if self.map.contains_key(formal.as_str()) {
+                self.open.insert(formal.clone());
+            }
+        }
+    }
+}
+
+impl std::ops::Deref for TyParamBindings {
+    type Target = HashMap<TyParamName, Ty>;
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+
+impl std::ops::DerefMut for TyParamBindings {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.map
+    }
+}
+
+impl FromIterator<(TyParamName, Ty)> for TyParamBindings {
+    fn from_iter<I: IntoIterator<Item = (TyParamName, Ty)>>(iter: I) -> Self {
+        Self {
+            map: iter.into_iter().collect(),
+            open: Default::default(),
+        }
+    }
+}
+
+impl Extend<(TyParamName, Ty)> for TyParamBindings {
+    fn extend<I: IntoIterator<Item = (TyParamName, Ty)>>(&mut self, iter: I) {
+        self.map.extend(iter);
+    }
+}
+
+impl IntoIterator for TyParamBindings {
+    type Item = (TyParamName, Ty);
+    type IntoIter = <HashMap<TyParamName, Ty> as IntoIterator>::IntoIter;
+    fn into_iter(self) -> Self::IntoIter {
+        self.map.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a TyParamBindings {
+    type Item = (&'a TyParamName, &'a Ty);
+    type IntoIter = <&'a HashMap<TyParamName, Ty> as IntoIterator>::IntoIter;
+    fn into_iter(self) -> Self::IntoIter {
+        self.map.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut TyParamBindings {
+    type Item = (&'a TyParamName, &'a mut Ty);
+    type IntoIter = <&'a mut HashMap<TyParamName, Ty> as IntoIterator>::IntoIter;
+    fn into_iter(self) -> Self::IntoIter {
+        self.map.iter_mut()
+    }
+}
 
 fn compose_in_projection(inner: Ty) -> Ty {
     match inner.kind() {

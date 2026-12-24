@@ -977,6 +977,7 @@ pub(crate) fn merge_generic_bindings_from(
     inferred: GSigBinds,
 ) {
     bindings.retain(|_, actual| !actual.mentions_error());
+    let open = inferred.clone();
     for (formal, actual) in inferred {
         if actual.mentions_error() {
             continue;
@@ -1000,6 +1001,9 @@ pub(crate) fn merge_generic_bindings_from(
             || merge_inferred_ty(None, actual),
             |current| merge_inferred_ty_from_symbols(source, current, actual),
         );
+        if open.is_open(formal.as_str()) {
+            bindings.mark_open(formal.clone());
+        }
         bindings.insert(formal, merged);
     }
     // Join bottom bindings against `where`-clause subtype constraints (`ifBlank { null }` binds
@@ -1051,6 +1055,7 @@ pub(crate) fn merge_call_argument_bindings(
     bindings: &mut GSigBinds,
     inferred: GSigBinds,
 ) {
+    let open = inferred.clone();
     for (formal, actual) in inferred {
         let Some(formal_index) = signature
             .formals
@@ -1107,6 +1112,9 @@ pub(crate) fn merge_call_argument_bindings(
                 |current| merge_inferred_ty_from_symbols(Some(source), current, actual),
             ),
         };
+        if open.is_open(formal.as_str()) {
+            bindings.mark_open(formal.clone());
+        }
         bindings.insert(formal, merged);
     }
     // Direct declaration dependencies are stronger than an upper bound's erased/applied
@@ -1766,10 +1774,9 @@ pub(crate) fn infer_generic_call_bindings_with_receiver_from_symbols(
     let formals = inferred.upper_only.iter().cloned().collect::<Vec<_>>();
     for formal in formals {
         let binding = inferred.denotable_upper_binding(source, &formal);
-        inferred
-            .bindings
-            .entry(crate::types::TyParamName::new(&formal))
-            .or_insert(binding);
+        let formal = crate::types::TyParamName::new(&formal);
+        inferred.bindings.entry(formal.clone()).or_insert(binding);
+        inferred.bindings.mark_open(formal);
     }
     inferred.bindings
 }
