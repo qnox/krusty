@@ -2048,6 +2048,12 @@ impl<'s> CallLinker for Linker<'_, 's> {
             {
                 return Ok(linked);
             }
+            if let Some(linked) = self
+                .private_interface_member(ir, &identity)
+                .map_err(callee_declined)?
+            {
+                return Ok(linked);
+            }
         }
         if let Some(linked) = self
             .installed_member(ir, &identity)

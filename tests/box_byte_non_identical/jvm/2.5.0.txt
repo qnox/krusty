@@ -9,7 +9,6 @@ annotations/instances/AnnotationInstantiationWithArray.kt
 annotations/instances/annotationInstancesEmptyDefaultLowered.kt
 annotations/instances/annotationWithTypeParameters.kt
 annotations/instances/inInlineFunction.kt
-annotations/instances/instanceEquality.kt
 annotations/instances/multimoduleTypeParams.kt
 annotations/instances/repeatableInstantiation.kt
 annotations/instances/varargInAnnotationParameterInstantiation.kt
@@ -51,7 +50,6 @@ bridges/fakeOverrideWithSeveralSuperDeclarations.kt
 bridges/internalMethodOverrideInOtherModule.kt
 bridges/kt46389.kt
 bridges/kt74377.kt
-bridges/methodWithDefaultParameter.kt
 bridges/special.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
 callableReference/adaptedReferences/contextPropertyWithSam.kt
@@ -170,9 +168,6 @@ contextParameters/callableReferences/contextual/boundContextArguments.kt
 contextParameters/callableReferences/contextual/equality.kt
 contextParameters/callableReferences/contextual/fakeOverride.kt
 contextParameters/callableReferences/contextual/jvmStaticObjectFunction.kt
-contextParameters/callableReferences/contextual/nullableContextArg.kt
-contextParameters/callableReferences/contextual/propertyEquality.kt
-contextParameters/callableReferences/contextual/shapes.kt
 contextParameters/callableReferences/contextual/throughInline.kt
 contextParameters/contextualAnonymousFunAsAnExpression.kt
 contextParameters/explicitPassing.kt
@@ -192,7 +187,6 @@ contracts/kt45236.kt
 controlStructures/breakContinueInExpressions/inlineWithStack.kt
 controlStructures/breakContinueInExpressions/inlinedBreakContinue/continueInTryBlock.kt
 controlStructures/breakContinueInExpressions/inlinedBreakContinue/initializerBlock.kt
-controlStructures/breakContinueInExpressions/inlinedBreakContinue/lambdaPassedToInlineFunction.kt
 controlStructures/forInArray/forInDoubleArrayWithUpcast.kt
 controlStructures/forInArray/forInInlineClassArrayWithUpcast.kt
 controlStructures/kt2416.kt
@@ -214,25 +208,6 @@ coroutines/controlFlow/labeledWhile.kt
 coroutines/controlFlow/throwFromCatch.kt
 coroutines/controlFlow/throwFromFinally.kt
 coroutines/controlFlow_finally1.kt
-coroutines/controlFlow_finally2.kt
-coroutines/controlFlow_finally3.kt
-coroutines/controlFlow_finally4.kt
-coroutines/controlFlow_finally5.kt
-coroutines/controlFlow_finally6.kt
-coroutines/controlFlow_finally7.kt
-coroutines/controlFlow_if1.kt
-coroutines/controlFlow_if2.kt
-coroutines/controlFlow_inline1.kt
-coroutines/controlFlow_inline2.kt
-coroutines/controlFlow_inline3.kt
-coroutines/controlFlow_tryCatch1.kt
-coroutines/controlFlow_tryCatch2.kt
-coroutines/controlFlow_tryCatch3.kt
-coroutines/controlFlow_tryCatch4.kt
-coroutines/controlFlow_tryCatch5.kt
-coroutines/controlFlow_while1.kt
-coroutines/controlFlow_while2.kt
-coroutines/correctOrder1.kt
 coroutines/createCoroutinesOnManualInstances.kt
 coroutines/crossInlineWithCapturedOuterReceiver.kt
 coroutines/deepRecursiveFunction.kt
@@ -298,7 +273,6 @@ coroutines/kt51718.kt
 coroutines/kt56407.kt
 coroutines/kt82803.kt
 coroutines/kt86095.kt
-coroutines/localCallableRef.kt
 coroutines/localDelegate.kt
 coroutines/localFunctions/named/defaultArgument.kt
 coroutines/localFunctions/named/stateMachine.kt
@@ -326,7 +300,6 @@ coroutines/suspendFunctionAsCoroutine/inlineTwoReceivers.kt
 coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
 coroutines/suspendInlineReference.kt
 coroutines/suspendLambdaInInterface.kt
-coroutines/suspendLambdaWithFieldShadowingCoroutineImplField.kt
 coroutines/suspendTwoProblematicExpressionsInOneCoroutine.kt
 coroutines/suspendWhileContinueInsideElvisWithFinally.kt
 coroutines/tailCallOptimizations/crossinline.kt
@@ -353,8 +326,6 @@ cycles/cycle_for.kt
 dataClasses/dnnInPropertyType.kt
 dataClasses/propertyOfDnnType.kt
 dataClasses/toString/arrayParams.kt
-dataClasses/toString/unitComponent.kt
-dataClasses/unitComponent.kt
 deadCodeElimination/intersectingVariableRange.kt
 defaultArguments/captureInTailrec.kt
 defaultArguments/kt36853_nestedObject.kt
@@ -410,7 +381,6 @@ enum/kt20651_inlineLambda.kt
 enum/kt46605.kt
 enum/kt7257.kt
 enum/kt7257_anonObjectInit.kt
-enum/loop.kt
 enum/superCallInEnumLiteral.kt
 evaluate/intrinsicConst/bitwiseOperations.kt
 evaluate/intrinsicConst/companions.kt
@@ -444,7 +414,6 @@ fullValueClasses/construction.kt
 fullValueClasses/crossModuleRepresentationBridges.kt
 fullValueClasses/inapplicableTypes.kt
 fullValueClasses/kt70461.kt
-fullValueClasses/recursive.kt
 funInterface/castFromAny.kt
 funInterface/contravariantIntersectionType.kt
 funInterface/contravariantIntersectionTypeWithNonTrivialCommonSupertype.kt
@@ -563,7 +532,6 @@ inlineClasses/checkBoxingForNonLocalAndLabeledReturns.kt
 inlineClasses/checkBoxingForNonLocalAndLabeledReturnsGeneric.kt
 inlineClasses/checkBoxingOnLocalVariableAssignments.kt
 inlineClasses/checkBoxingOnLocalVariableAssignmentsGeneric.kt
-inlineClasses/checkCallingMembersInsideInlineClassGeneric.kt
 inlineClasses/checkCastToInlineClass.kt
 inlineClasses/checkCastToInlineClassGeneric.kt
 inlineClasses/constructorCallableReferenceGeneric.kt
@@ -572,10 +540,8 @@ inlineClasses/correctBoxingForBranchExpressionsGeneric.kt
 inlineClasses/crossinlineWithInlineClassInParameterGeneric.kt
 inlineClasses/defaultFunctionsFromAnyForInlineClass.kt
 inlineClasses/defaultFunctionsFromAnyForInlineClassGeneric.kt
-inlineClasses/defaultParameterValues/defaultParameterValuesOfInlineClassTypeBoxingGeneric.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFun.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunGeneric.kt
-inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
 inlineClasses/dnnInValue.kt
 inlineClasses/equalityChecksGenericValueClassWrappingValueClass.kt
 inlineClasses/equalityForIndyLambdaParameter.kt
@@ -657,15 +623,8 @@ ktype/ktype1_basics1.kt
 ktype/nonReified_class.kt
 ktype/nonReified_fun.kt
 ktype/nonReified_reifiedUpperBound.kt
-lambda/lambda10.kt
-lambda/lambda4.kt
-lambda/lambda8.kt
-lambda/lambda9.kt
 lambda/lambda_kt49360_withFlow.kt
-lambda/lambda_kt80285.kt
 lateinit/innerIsInitialized.kt
-lateinit/isInitialized.kt
-lateinit/localNotInitialized.kt
 localClass/localFunctionInLocalClass.kt
 localClasses/closureWithSelfInstantiation.kt
 localClasses/inLocalExtensionFunction.kt
@@ -693,8 +652,6 @@ multiplatform/k2/migratedOldTests/mpp_optional_expectation.kt
 nonLocalReturns/returnInsideTwoLambdas.kt
 nonLocalReturns/suspendConversion.kt
 objects/compoundAssignmentToArrayAccessToExtensionPropertyImportedFromObject.kt
-objects/flist.kt
-objects/objectLiteral.kt
 objects/objectVsClassInitialization_kt5291.kt
 objects/selfReferenceToCompanionObjectInInlineLambdaInSuperConstructorCall.kt
 objects/selfReferenceToInterfaceCompanionObjectInAnonymousObjectInSuperConstructorCall.kt
@@ -752,7 +709,6 @@ regressions/arrayListListIteratorInterfaces.kt
 regressions/arrayListRange.kt
 regressions/arrayListValueMembers.kt
 regressions/arrayLiteralSpread.kt
-regressions/atomicCompareExchange.kt
 regressions/callableReferenceNameReadsEvaluateTheirBoundValue.kt
 regressions/collectionLiteralForTypeVariableBuiltFromOtherBound.kt
 regressions/commonSupertypeContravariant.kt
@@ -766,7 +722,6 @@ regressions/contextParameters/contextualReferenceValueClassContext.kt
 regressions/contextParameters/localFunctionContextReferences.kt
 regressions/crossFileInlineWhenMapping.kt
 regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
-regressions/dataClassEqualsAndHashCode.kt
 regressions/dataClassInRegularFunctionWithTypeParameters.kt
 regressions/dependencyMemberExtensionPropertyCarrier.kt
 regressions/emptyArrayOfConstructorDelegation.kt
@@ -798,7 +753,6 @@ regressions/knownPrimaryConstructorRoles.kt
 regressions/kt10143.kt
 regressions/kt15196.kt
 regressions/kt2470.kt
-regressions/kt344.kt
 regressions/kt47279.kt
 regressions/libraryClassInheritedDefaults.kt
 regressions/libraryObjectValues.kt
@@ -942,7 +896,5 @@ versionOverloads/memberTrailingLambdas.kt
 versionOverloads/valueClassSecondaryConstructor.kt
 wasmStringSwitch/typeOperatorSafeCast.kt
 when/enumOptimization/nestedWhenInCondition.kt
-when/kt45081.kt
 when/noElseCoerceToUnit.kt
-when/nullableWhen.kt
 when/stringOptimization/temporaryVarInWhenByStringIsDisposedProperly.kt
