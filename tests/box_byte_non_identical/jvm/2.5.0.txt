@@ -897,5 +897,4 @@ versionOverloads/valueClassSecondaryConstructor.kt
 wasmStringSwitch/typeOperatorSafeCast.kt
 when/enumOptimization/nestedWhenInCondition.kt
 when/noElseCoerceToUnit.kt
-when/nullableWhen.kt
 when/stringOptimization/temporaryVarInWhenByStringIsDisposedProperly.kt
