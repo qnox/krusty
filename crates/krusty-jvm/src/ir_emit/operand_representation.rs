@@ -600,12 +600,26 @@ impl Emitter<'_> {
         &self,
         mut expression: krusty::ir::ExprId,
     ) -> Option<(krusty::ir::ExprId, Ty)> {
-        while let Some(inner) = self
-            .ir
-            .negated_operand(expression)
-            .and_then(|neg| self.ir.negated_operand(neg))
-        {
-            expression = inner;
+        loop {
+            if let Some(inner) = self
+                .ir
+                .negated_operand(expression)
+                .and_then(|neg| self.ir.negated_operand(neg))
+            {
+                expression = inner;
+            } else if let krusty::ir::IrExpr::Block {
+                stmts,
+                value: Some(inner),
+            } = self.ir.expr(expression)
+            {
+                // A lambda body's value: a block of no statements around the coercion.
+                if !stmts.is_empty() {
+                    return None;
+                }
+                expression = *inner;
+            } else {
+                break;
+            }
         }
         let krusty::ir::IrExpr::TypeOp {
             op: krusty::ir::IrTypeOp::ImplicitCoercion,

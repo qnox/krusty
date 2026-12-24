@@ -150,7 +150,6 @@ companionBlocksAndExtensions/constProperties.kt
 companionBlocksAndExtensions/inline_block.kt
 companionBlocksAndExtensions/innerClasses.kt
 companionBlocksAndExtensions/interfaceInlineWithDefaultArgument.kt
-companionBlocksAndExtensions/interfacePrivatePropertiesAccessFromInline.kt
 companionBlocksAndExtensions/propertyDelegation_block.kt
 companionBlocksAndExtensions/throwingInitializersCompanionExtensions.kt
 companionBlocksAndExtensions/throwingInitializersMixedCompanions.kt
@@ -177,7 +176,6 @@ contextParameters/kt51290.kt
 contextParameters/kt52213.kt
 contextParameters/kt52967.kt
 contextParameters/kt53551.kt
-contextParameters/kt58476.kt
 contextParameters/kt65953.kt
 contextParameters/kt66368.kt
 contextParameters/suspendContextParemetersWithExtension.kt
@@ -199,7 +197,6 @@ coroutines/await.kt
 coroutines/beginWithException.kt
 coroutines/beginWithExceptionNoHandleException.kt
 coroutines/bridges/interfaceGenericDefault.kt
-coroutines/captureMutableLocalVariableInsideCoroutineBlock.kt
 coroutines/controlFlow/doWhileWithInline.kt
 coroutines/controlFlow/forWithStep.kt
 coroutines/controlFlow/labeledWhile.kt
@@ -735,9 +732,6 @@ regressions/inlineObjectRegeneratesNestedObjectWithSuperArgument.kt
 regressions/inlinePropertyReferenceIdentity.kt
 regressions/interfaceDelegateCaptureLifetimes.kt
 regressions/interfaceDelegationForwardsHiddenDeprecatedMembers.kt
-regressions/interfacePrivateCompanionBlockFirstUse.kt
-regressions/interfacePrivateCompanionBlockFirstUseMainFirst.kt
-regressions/interfacePrivateCompanionBlockProperties.kt
 regressions/intersectionArgumentFixedByInvariantSibling.kt
 regressions/invisibleJavaFieldYieldsToExtensionProperty.kt
 regressions/klibIndicesBounds.kt
