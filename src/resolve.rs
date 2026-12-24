@@ -36161,12 +36161,7 @@ impl<'a> Checker<'a> {
                 self.record_flexible_alias(e, operand, true);
                 narrowed
             }
-            Expr::Throw { operand } => {
-                // The operand is checked against `Throwable`, as kotlinc does, so a generic call in
-                // it (`throw a()`) infers its type argument from that expectation.
-                self.expr_expected(scope, operand, Ty::obj("kotlin/Throwable"));
-                Ty::Nothing
-            }
+            Expr::Throw { operand } => self.check_throw_operand(scope, operand),
             Expr::Return { value, label } => {
                 let target = self.lambda_returns.target(label.as_deref());
                 self.check_return_target(
