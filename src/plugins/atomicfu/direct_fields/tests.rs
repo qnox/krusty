@@ -100,6 +100,7 @@ fn capturing_an_atomic_receiver_does_not_overwrite_an_existing_argument_binding(
                 field: 0,
                 value: AtomicValue::Int,
                 op: AtomicOp::GetAndSet,
+                delegated: false,
             }],
             representation,
         );
@@ -186,6 +187,7 @@ fn native_atomic_array_elements_are_read_and_written_atomically() {
                 field: 0,
                 value: AtomicValue::Int,
                 op,
+                delegated: false,
             });
         }
         let root = ir.add_expr(IrExpr::Block {

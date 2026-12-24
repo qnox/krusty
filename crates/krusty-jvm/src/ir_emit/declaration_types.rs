@@ -16,7 +16,7 @@ pub(super) fn instance_jvm_ty(ir: &IrFile, expr: ExprId, nominal: krusty::types:
         .map_or(Ty::obj_name(nominal), |physical| jvm_value_ty(&physical))
 }
 
-pub(super) fn jvm_function_params(ir: &IrFile, function: krusty::ir::FunId) -> Vec<Ty> {
+pub(crate) fn jvm_function_params(ir: &IrFile, function: krusty::ir::FunId) -> Vec<Ty> {
     let mut parameters = jvm_tys(&ir.functions[function as usize].params);
     for (parameter, physical) in parameters.iter_mut().enumerate() {
         let ordinal = u32::try_from(parameter).expect("too many JVM function parameters");

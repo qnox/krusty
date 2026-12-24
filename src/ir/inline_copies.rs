@@ -301,6 +301,18 @@ impl IrFile {
         )
     }
 
+    /// Whether `expression` is the `Unit` value a checked coercion produced after its effect,
+    /// rather than a `Unit` the source wrote.
+    pub fn is_unit_coercion_value(&self, expression: ExprId) -> bool {
+        matches!(
+            self.fir_origins.get(&expression),
+            Some(IrNodeOrigin::Synthetic {
+                kind: crate::fir::SyntheticOriginKind::UnitCoercion,
+                ..
+            })
+        )
+    }
+
     pub(crate) fn mark_inline_result_boundary(&mut self, expression: ExprId) {
         self.inline_expansions.result_boundaries.insert(expression);
     }

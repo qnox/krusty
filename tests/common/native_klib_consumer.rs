@@ -43,6 +43,17 @@ pub fn kotlinc_native_friend_program_against(
     friends: &[usize],
     main: &str,
 ) -> String {
+    kotlinc_native_program_in_environment(libraries, friends, main, &[])
+}
+
+/// [`kotlinc_native_friend_program_against`] with the variables `environment` set in the program's
+/// process environment, which the recording keys on as well.
+pub fn kotlinc_native_program_in_environment(
+    libraries: &[&Path],
+    friends: &[usize],
+    main: &str,
+    environment: &[(&str, &str)],
+) -> String {
     let root = provisioned_root();
     let identities = library_identities(libraries);
     let mut sources = vec![("Main.kt", main)];
@@ -54,6 +65,11 @@ pub fn kotlinc_native_friend_program_against(
     let friend_keys = friends
         .iter()
         .map(|index| format!("-friend-modules library-{index}"))
+        .chain(
+            environment
+                .iter()
+                .map(|(name, value)| format!("environment {name}={value}")),
+        )
         .collect::<Vec<_>>();
     let files = recorded(
         CompilationTarget::Native,
@@ -85,7 +101,9 @@ pub fn kotlinc_native_friend_program_against(
                 compile.status,
                 compile.stderr
             );
-            let run = run_program_bounded(Command::new(work.join("consumer.kexe")));
+            let mut program = Command::new(work.join("consumer.kexe"));
+            program.envs(environment.iter().copied());
+            let run = run_program_bounded(program);
             assert!(
                 run.status.success(),
                 "the kotlinc-native consumer program exited with {}:\nstdout:\n{}\nstderr:\n{}",

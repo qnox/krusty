@@ -449,7 +449,9 @@ fn property_reference_target(
             property_type,
             ..
         } => {
-            resolved_ty(reflection_owner, names);
+            if let Some(owner) = reflection_owner {
+                resolved_ty(owner, names);
+            }
             resolved_ty(property_type, names);
         }
         crate::fir::FirPropertyReferenceTarget::External {
@@ -743,7 +745,10 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
             tys(params, names);
             *ret = ty(*ret, names);
         }
-        Callee::Local(_) | Callee::LocalDefault(_) | Callee::LocalWithDefaults { .. } => {}
+        Callee::Local { type_arguments, .. } | Callee::LocalWithDefaults { type_arguments, .. } => {
+            tys(type_arguments, names);
+        }
+        Callee::LocalDefault(_) => {}
     }
 }
 
@@ -935,6 +940,7 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
             *ret = ty(*ret, names);
         }
         IrExpr::Lambda { sam: Some(sam), .. } => sam_target(sam, names),
+        IrExpr::MethodCall { type_arguments, .. } => tys(type_arguments, names),
         IrExpr::Try {
             catches, result, ..
         } => {
@@ -967,7 +973,6 @@ fn remap_expression(expression: &mut IrExpr, names: &IdentityRemap<'_>) {
         | IrExpr::SetField { .. }
         | IrExpr::GetStatic(_)
         | IrExpr::SetStatic { .. }
-        | IrExpr::MethodCall { .. }
         | IrExpr::StaticInstance { .. }
         | IrExpr::UnitInstance
         | IrExpr::NoResult
@@ -1679,6 +1684,14 @@ impl super::IrFile {
             function.receiver = function.receiver.map(|value| ty(value, names));
             package_type_parameters(&mut function.type_params, names);
             declared_spellings(&mut function.spellings, names);
+            if let Some(external) = &mut function.external {
+                for annotation in &mut external.annotations {
+                    name(&mut annotation.identity, names);
+                }
+                for annotation in &mut external.file_annotations {
+                    name(annotation, names);
+                }
+            }
         }
         for property in &mut self.package_properties {
             property.ty = ty(property.ty, names);
@@ -2509,7 +2522,7 @@ mod tests {
             param_checks: Vec::new(),
         });
         let reachable_inline_body = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -2521,7 +2534,7 @@ mod tests {
             inline_body: Some(reachable_inline_body),
         });
         let other_inline_body = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -2558,11 +2571,11 @@ mod tests {
         assert!(matches!(
             ir.expr(reachable_inline_body),
             IrExpr::Call { callee: call_callee, .. }
-                if matches!(&**call_callee, Callee::Local(function) if *function == detached[0].target)));
+                if matches!(&**call_callee, Callee::Local { function, .. } if *function == detached[0].target)));
         assert!(matches!(
             ir.expr(other_inline_body),
             IrExpr::Call { callee: call_callee, .. }
-                if matches!(&**call_callee, Callee::Local(function) if *function == implementation)));
+                if matches!(&**call_callee, Callee::Local { function, .. } if *function == implementation)));
         assert!(ir.inline_only_fns.contains(&implementation));
         assert!(ir.must_inline_lambdas.contains(&implementation));
         assert!(!ir.inline_only_fns.contains(&detached[0].target));
@@ -2593,7 +2606,7 @@ mod tests {
             param_checks: Vec::new(),
         });
         let reachable_inline_body = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -2605,7 +2618,7 @@ mod tests {
             inline_body: Some(reachable_inline_body),
         });
         let other_inline_body = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -2642,11 +2655,11 @@ mod tests {
         assert!(matches!(
             ir.expr(reachable_inline_body),
             IrExpr::Call { callee: call_callee, .. }
-                if matches!(&**call_callee, Callee::Local(function) if *function == detached[0].target)));
+                if matches!(&**call_callee, Callee::Local { function, .. } if *function == detached[0].target)));
         assert!(matches!(
             ir.expr(other_inline_body),
             IrExpr::Call { callee: call_callee, .. }
-                if matches!(&**call_callee, Callee::Local(function) if *function == implementation)));
+                if matches!(&**call_callee, Callee::Local { function, .. } if *function == implementation)));
         assert!(ir.inline_only_fns.contains(&implementation));
         assert!(ir.must_inline_lambdas.contains(&implementation));
         // A splice consumed the source's body, so the copy is that consumed implementation too.
@@ -2745,12 +2758,12 @@ mod tests {
             },
         );
         let reachable = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
         let other = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -2769,11 +2782,11 @@ mod tests {
         assert!(matches!(
             ir.expr(reachable),
             IrExpr::Call { callee: call_callee, .. }
-                if matches!(&**call_callee, Callee::Local(function) if *function == detached[0].target)));
+                if matches!(&**call_callee, Callee::Local { function, .. } if *function == detached[0].target)));
         assert!(matches!(
             ir.expr(other),
             IrExpr::Call { callee: call_callee, .. }
-                if matches!(&**call_callee, Callee::Local(function) if *function == implementation)));
+                if matches!(&**call_callee, Callee::Local { function, .. } if *function == implementation)));
         assert_eq!(
             ir.functions[detached[0].target as usize].params,
             vec![Ty::obj_name(target)]
@@ -2818,7 +2831,7 @@ mod tests {
             },
         );
         let reachable = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -2836,7 +2849,7 @@ mod tests {
         assert!(matches!(
             ir.expr(reachable),
             IrExpr::Call { callee: call_callee, .. }
-                if matches!(&**call_callee, Callee::Local(function) if *function == detached[0].target)));
+                if matches!(&**call_callee, Callee::Local { function, .. } if *function == detached[0].target)));
         assert_eq!(
             ir.functions[detached[0].target as usize].params,
             vec![Ty::obj_name(target)]

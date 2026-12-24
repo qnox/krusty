@@ -156,9 +156,15 @@ impl<'a> BodyLowering<'a> {
             .and_then(|arity| u8::try_from(arity).ok())
             .ok_or_else(|| mismatch("a closure has too many invocation parameters"))?;
         let type_parameters = self.closure_type_parameters(ty)?;
+        let captured_type_parameters = self.closure_captured_type_parameters(
+            &header.params()[..inputs.captures.len()],
+            &type_parameters,
+        )?;
         let implementation = declare_function(self.ir, &header);
         self.ir
             .record_lambda_type_parameters(implementation, type_parameters);
+        self.ir
+            .record_lambda_closure_type_parameters(implementation, captured_type_parameters);
         if signature.suspend {
             self.ir.suspend_funs.push(implementation);
         }
@@ -209,7 +215,14 @@ impl<'a> BodyLowering<'a> {
     ) -> Lowered<ClosureInputs> {
         let mut inputs = ClosureInputs::default();
         let mut seen = HashSet::default();
-        for symbol in self.lexical_inputs(self.arena.lexical_references_in_body(function)) {
+        let return_value = self
+            .constructed_return
+            .as_ref()
+            .map(|returned| (&returned.target, &returned.instance));
+        let references = self
+            .arena
+            .lexical_references_with_return_value(function, return_value);
+        for symbol in self.lexical_inputs(references) {
             if !seen.insert(symbol.clone()) {
                 continue;
             }
@@ -385,6 +398,15 @@ impl<'a> BodyLowering<'a> {
             .instance_storage
             .as_ref()
             .and_then(super::instance_storage::InstanceStorageFrame::nested);
+        lowering.constructed_return = self
+            .constructed_return
+            .as_ref()
+            .filter(|constructed| {
+                enclosing_returns
+                    .iter()
+                    .any(|(target, _)| target == &constructed.target)
+            })
+            .cloned();
         lowering.enclosing_returns = enclosing_returns;
         lowering.null_proven = inherited;
         lowering.object_members = self.object_members.clone();
@@ -399,6 +421,37 @@ impl<'a> BodyLowering<'a> {
     fn closure_type_parameters(&mut self, ty: Ty) -> Lowered<Vec<IrTypeParameter>> {
         let mut names = Vec::new();
         type_parameters_named_by(ty, &mut names);
+        self.close_over_bounds(&mut names, true)
+    }
+
+    /// The declarations of the formals the closure's captured values name that its function type
+    /// does not, as checked FIR records a source lambda's closure parameters: the callable around
+    /// the lambda declares them, and the frame the lambda runs in publishes them. A formal no
+    /// enclosing declaration of this body declares is left out.
+    fn closure_captured_type_parameters(
+        &mut self,
+        captured: &[Ty],
+        declared: &[IrTypeParameter],
+    ) -> Lowered<Vec<IrTypeParameter>> {
+        let mut names = Vec::new();
+        for &ty in captured {
+            type_parameters_named_by(ty, &mut names);
+        }
+        names.retain(|name| {
+            !declared
+                .iter()
+                .any(|parameter| parameter.semantic_name == *name)
+        });
+        self.close_over_bounds(&mut names, false)
+    }
+
+    /// The declarations of `names`, followed by those their bounds name. `strict` declines a name
+    /// no enclosing declaration declares; otherwise such a name is skipped.
+    fn close_over_bounds(
+        &mut self,
+        names: &mut Vec<&'static str>,
+        strict: bool,
+    ) -> Lowered<Vec<IrTypeParameter>> {
         let header = self.header;
         let types = header.type_parameters();
         let mut parameters = Vec::with_capacity(names.len());
@@ -406,13 +459,16 @@ impl<'a> BodyLowering<'a> {
         while let Some(&name) = names.get(next) {
             next += 1;
             let Some(declared) = types.declared_bounds(name) else {
-                return Err(mismatch(
-                    "a closure's function type names a formal no enclosing declaration declares",
-                ));
+                if strict {
+                    return Err(mismatch(
+                        "a closure's function type names a formal no enclosing declaration declares",
+                    ));
+                }
+                continue;
             };
             let mut bounds = Vec::with_capacity(declared.len());
             for &bound in declared {
-                type_parameters_named_by(bound, &mut names);
+                type_parameters_named_by(bound, names);
                 // A bound naming another type parameter names no classifier.
                 let interface = match bound.non_null().kotlin_class_internal() {
                     Some(classifier) => self.linker.is_interface(classifier)?,

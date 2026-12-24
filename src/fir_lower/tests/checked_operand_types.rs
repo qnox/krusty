@@ -223,7 +223,7 @@ fn unit_materialization_is_positionless_while_non_unit_coercion_keeps_offsets() 
         let IrExpr::Call { callee, .. } = ir.expr(*effect) else {
             continue;
         };
-        if let Callee::Local(fid) = &**callee {
+        if let Callee::Local { function: fid, .. } = &**callee {
             match ir.functions[*fid as usize].name.as_str() {
                 "sideEffect" => {
                     assert_eq!(ir.source_line(*unit), None);
