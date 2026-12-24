@@ -40,7 +40,8 @@ impl TyParamBindings {
         let Self { map, open } = inferred;
         for (formal, actual) in map {
             let is_open = open.contains(&formal);
-            if let std::collections::hash_map::Entry::Vacant(slot) = self.map.entry(formal) {
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.map.entry(formal.clone())
+            {
                 slot.insert(actual);
                 if is_open {
                     self.open.insert(formal);
@@ -53,7 +54,7 @@ impl TyParamBindings {
     pub fn absorb_open(&mut self, other: &Self) {
         for formal in &other.open {
             if self.map.contains_key(formal.as_str()) {
-                self.open.insert(*formal);
+                self.open.insert(formal.clone());
             }
         }
     }
