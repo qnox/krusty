@@ -3535,6 +3535,16 @@ enum LocalExtensionSelection {
     Ambiguous,
 }
 
+enum BareLocalSelection {
+    None,
+    Direct(Box<LexicalCallable>),
+    Extension {
+        receiver: ImplicitReceiver,
+        selected: Box<SelectedLocalExtension>,
+    },
+    Ambiguous,
+}
+
 #[derive(Clone, Copy)]
 struct MemberCallArguments<'a> {
     values: &'a [CallArgKind],
@@ -41292,9 +41302,152 @@ impl<'a> Checker<'a> {
         rung: &[LexicalCallable],
         request: LocalExtensionSelectionRequest<'_>,
     ) -> LocalExtensionSelection {
-        let applicable = candidate_applicability::Tower::new()
-            .level(self.rank_local_extensions_in_rung(scope, rung, request));
-        bare_local_selection::choose_local_extension(applicable.unwrap_or_default())
+        let LocalExtensionSelectionRequest {
+            receiver,
+            args,
+            arg_tys,
+            argument_names,
+            trailing_lambda,
+            supplied_type_arguments,
+        } = request;
+        let mut applicable = Vec::new();
+        for callable in rung {
+            let LexicalCallableOrigin::Local(statement) = callable.origin else {
+                continue;
+            };
+            let Stmt::LocalFun(function) = self.file.stmt(statement) else {
+                continue;
+            };
+            if supplied_type_arguments
+                .is_some_and(|supplied| supplied != function.type_params.len())
+            {
+                continue;
+            }
+            let Some(signature) =
+                local_extension_applicability::applicable_local_extension_signature(
+                    &self.fed_source(),
+                    &callable.signature,
+                    receiver,
+                    |actual, bound| self.generic_bound_admits(actual, bound),
+                    |actual, expected| self.receiver_is_assignable(actual, expected),
+                )
+            else {
+                continue;
+            };
+            let Some(scored) = local_call_applicability::score(
+                self,
+                scope,
+                &signature,
+                args,
+                arg_tys,
+                argument_names,
+                trailing_lambda,
+            ) else {
+                continue;
+            };
+            let signature = scored.signature;
+            let context_count = signature.context_count.min(signature.params.len());
+            let Some(context_args) =
+                self.select_context_arguments(scope, &signature.params[..context_count])
+            else {
+                continue;
+            };
+            applicable.push((
+                scored.rank,
+                statement,
+                signature,
+                context_args,
+                scored.bindings,
+            ));
+        }
+        let Some(best) = applicable.iter().map(|(score, ..)| *score).max() else {
+            return LocalExtensionSelection::None;
+        };
+        let mut selected = applicable.into_iter().filter(|(score, ..)| *score == best);
+        let (_, statement, signature, context_args, bindings) =
+            selected.next().expect("non-empty best set");
+        if selected.next().is_some() {
+            return LocalExtensionSelection::Ambiguous;
+        }
+        LocalExtensionSelection::Selected(Box::new(SelectedLocalExtension {
+            statement,
+            signature,
+            context_args,
+            bindings,
+        }))
+    }
+
+    fn select_bare_local_candidate(
+        &self,
+        scope: &CheckerScope<'_>,
+        rungs: &[Vec<LexicalCallable>],
+        args: &[ExprId],
+        arg_tys: &[Ty],
+        argument_names: Option<&[Option<String>]>,
+        trailing_lambda: bool,
+    ) -> BareLocalSelection {
+        for rung in rungs {
+            let applicable = rung
+                .iter()
+                .filter(|candidate| match candidate.origin {
+                    LexicalCallableOrigin::Local(statement) => {
+                        matches!(self.file.stmt(statement), Stmt::LocalFun(function) if function.receiver.is_none())
+                    }
+                    LexicalCallableOrigin::Member { .. } => true,
+                })
+                .filter_map(|candidate| {
+                    let signature = &candidate.signature;
+                    let scored = local_call_applicability::score(
+                        self,
+                        scope,
+                        signature,
+                        args,
+                        arg_tys,
+                        argument_names,
+                        trailing_lambda,
+                    )?;
+                    let context_count = scored.signature.context_count.min(scored.signature.params.len());
+                    self.select_context_arguments(scope, &scored.signature.params[..context_count])
+                        .map(|_| (scored.rank, candidate.clone()))
+                })
+                .collect::<Vec<_>>();
+            if let Some(best) = applicable.iter().map(|(score, _)| *score).max() {
+                let mut selected = applicable
+                    .into_iter()
+                    .filter(|(score, _)| *score == best)
+                    .map(|(_, candidate)| candidate);
+                let candidate = selected.next().expect("non-empty best set");
+                return if selected.next().is_some() {
+                    BareLocalSelection::Ambiguous
+                } else {
+                    BareLocalSelection::Direct(Box::new(candidate))
+                };
+            }
+
+            for receiver in self.implicit_receivers(scope) {
+                match self.select_local_extension_candidate_in_rung(
+                    scope,
+                    rung,
+                    LocalExtensionSelectionRequest {
+                        receiver: receiver.ty,
+                        args,
+                        arg_tys,
+                        argument_names,
+                        trailing_lambda,
+                        supplied_type_arguments: None,
+                    },
+                ) {
+                    LocalExtensionSelection::None => {}
+                    LocalExtensionSelection::Ambiguous => {
+                        return BareLocalSelection::Ambiguous;
+                    }
+                    LocalExtensionSelection::Selected(selected) => {
+                        return BareLocalSelection::Extension { receiver, selected };
+                    }
+                }
+            }
+        }
+        BareLocalSelection::None
     }
 
     fn bin_err(&mut self, lt: Ty, rt: Ty, span: Span) -> Ty {
