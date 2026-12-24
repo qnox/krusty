@@ -1,7 +1,8 @@
 // TARGET_BACKEND: JVM
-// PLATFORM-SPECIFIC: the line count feeds the JVM source map and the continuation's debug metadata;
-// Native and Wasm have neither, and a suspending call through a default argument is not what this
-// program is about.
+// PLATFORM-SPECIFIC: the bug is in the JVM-only line count that feeds the source map and the
+// continuation's debug metadata (`l`/`nl`). Native and Wasm have neither, and their KLIB lanes
+// decline this program for a different, unrelated reason ("a suspend function that suspends"),
+// so it cannot show the regression there.
 // A default value an interface declares in a long file leaves the line count of the implementing
 // file alone, so the inlined suspension point there resumes on that file's own line.
 // FILE: api.kt
