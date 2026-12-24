@@ -656,7 +656,15 @@ impl Checker<'_> {
                 let result = super::conditional_branch::branch_value_expression(self.file, body);
                 self.expect_lambda_value(lambda, result, expected, produced);
                 // The tail is committed to the result position as a labelled `return` is.
-                self.narrow_platform_value(expected, body, super::PlatformNarrowing::Declaration);
+                // A result the call infers from the body is the body's own type, which accepts
+                // what the body produces, a Java value enhanced to not-null included.
+                if !self.lambda_result_is_inferred(lambda) {
+                    self.narrow_platform_value(
+                        expected,
+                        body,
+                        super::PlatformNarrowing::Declaration,
+                    );
+                }
                 // A lambda whose every result is `Unit` (a statement tail such as an assignment or
                 // a declaration, an `else`-less `if`, a `Unit` call) returns `Unit` itself, a
                 // subtype of the expected function type, as kotlinc infers it. Likewise, an
