@@ -946,7 +946,10 @@ const INTERFACE_DELEGATE_STORE_LINE: &str =
 #[test]
 fn a_reified_class_literal_leaves_its_line_to_the_member_read() {
     let source = CLASS_LITERAL_RECEIVER_LINE;
-    for class in ["ClassLiteralReceiverLineKt", "ClassLiteralReceiverLineKt$a$1"] {
+    for class in [
+        "ClassLiteralReceiverLineKt",
+        "ClassLiteralReceiverLineKt$a$1",
+    ] {
         common::byte_diff_against_kotlinc_cp(
             "ClassLiteralReceiverLine",
             source,
