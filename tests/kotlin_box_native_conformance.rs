@@ -3551,6 +3551,15 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
     );
 }
 
+/// A library function ends in a `try` all of whose paths leave it.
+#[test]
+fn native_official_dependency_ends_in_a_try_whose_every_path_leaves_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyEndsInATryWhoseEveryPathLeaves.kt"),
+        "DependencyEndsInATryWhoseEveryPathLeaves",
+    );
+}
+
 /// A library body calls an override and leaves out arguments an interface member declares.
 #[test]
 fn native_official_dependency_override_of_an_interface_member_takes_its_defaults() {
