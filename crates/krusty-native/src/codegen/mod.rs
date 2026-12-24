@@ -269,7 +269,7 @@ impl Backend for CraneliftBackend {
             property_reference_values: false,
             number_reads: krusty::backend::number_reads::NumberReads::NonNullAlways,
             target_calls: Some(krusty::backend::target_calls::TargetCalls {
-                realize: realize_target_calls,
+                realize: ktype_arguments::realize_target_calls,
                 bound_objects: interop_type_of::companions,
             }),
         })
@@ -964,16 +964,6 @@ pub const COUNTED_LOOPS: krusty::backend::counted_loops::CountedLoopPolicy =
         inlining: krusty::backend::counted_loops::HeaderInlining::None,
         until_steps: krusty::backend::counted_loops::UntilSteps::Counted,
     };
-
-/// The calls this target realizes itself: `typeOf` as a companion read and `KType.arguments` as a
-/// projection list built from the arrays of the receiver's `typeOf` object.
-fn realize_target_calls(
-    ir: &mut krusty::ir::IrFile,
-    facts: &krusty::backend::target_calls::TargetCallFacts<'_>,
-) -> Result<(), String> {
-    interop_type_of::realize(ir, facts)?;
-    ktype_arguments::realize(ir, facts)
-}
 
 #[cfg(test)]
 mod tests {

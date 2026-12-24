@@ -339,7 +339,7 @@ pub(super) fn prepare_common_ir(
         let type_of_targets = crate::backend::target_calls::type_of_targets(&file.ir, provider);
         let ktype_arguments_targets =
             crate::backend::target_calls::ktype_arguments_targets(&file.ir, provider);
-        let projection_list = crate::backend::target_calls::projection_list(provider);
+        let projection_list = projection_list(provider);
         (calls.realize)(
             &mut file.ir,
             &crate::backend::target_calls::TargetCallFacts {
@@ -443,4 +443,18 @@ pub(super) fn prepare_common_ir(
         })?;
     file.callables = callables;
     Ok(())
+}
+
+/// The stdlib constructor that builds a `KType`'s `arguments`, as a file-level runtime
+/// construction, when the platform declares it.
+fn projection_list(
+    provider: &dyn crate::libraries::SemanticPlatform,
+) -> Option<crate::ir::IrRuntimeConstruction> {
+    crate::resolve::selected_ktype_projection_list(provider).map(|construction| {
+        crate::ir::IrRuntimeConstruction {
+            classifier: construction.classifier,
+            constructor: construction.constructor,
+            parameters: construction.parameters.to_vec(),
+        }
+    })
 }
