@@ -1593,6 +1593,7 @@ impl Parser<'_> {
                 let is_var = self.at(TokenKind::KwVar);
                 self.bump(); // 'val' / 'var'
                 let name = self.ident_or_error("variable name");
+                let name_span = self.declaration_name_span;
                 let ty = if self.eat(TokenKind::Colon) {
                     Some(self.parse_type())
                 } else {
@@ -1611,6 +1612,7 @@ impl Parser<'_> {
                     Stmt::Local {
                         is_var,
                         name: name.clone(),
+                        name_span,
                         ty,
                         init,
                     },

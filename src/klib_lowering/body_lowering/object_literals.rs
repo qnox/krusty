@@ -1165,11 +1165,13 @@ impl<'a> BodyLowering<'a> {
                         }
                         None => None,
                     };
+                    let property_ordinal =
+                        self.ir.classes[class_id as usize].properties.len() as u32;
                     let dispatched = self.record_property_override(
                         &name,
                         &getter,
                         fun,
-                        owner,
+                        (owner, property_ordinal),
                         &supertypes,
                         ret,
                     )?;
@@ -1546,15 +1548,14 @@ impl<'a> BodyLowering<'a> {
         name: &str,
         getter: &KlibIrFunction,
         fun: FunId,
-        owner: TypeName,
+        (owner, property): (TypeName, u32),
         supertypes: &ObjectSupertypes,
         ty: Ty,
     ) -> Lowered<bool> {
         use crate::fir::ResolvedPropertyOverrideTarget;
         let mut dispatched = false;
-        // The getter realizes one declaration, the first it overrides; each declaration a fake
-        // override stands for is an edge it overrides.
-        let mut realized = None;
+        // The getter is the implementation of every edge it overrides; each declaration a fake
+        // override stands for is one edge.
         let mut records = Vec::new();
         for symbol in &getter.overridden {
             for record in self.linker.dependency_overrides(
@@ -1582,13 +1583,15 @@ impl<'a> BodyLowering<'a> {
                 continue;
             }
             let target = ResolvedPropertyOverrideTarget::External(external);
-            let realized = *realized.get_or_insert(target);
             self.ir
                 .property_overrides
                 .entry(owner)
                 .or_default()
                 .push(IrPropertyOverride {
-                    implementation: realized,
+                    implementation: crate::ir::IrPropertyImplementation::Lexical {
+                        owner,
+                        property,
+                    },
                     implementation_getter: Some(fun),
                     implementation_setter: None,
                     implementation_owner: owner,
