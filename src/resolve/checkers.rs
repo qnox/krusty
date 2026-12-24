@@ -38,6 +38,8 @@ pub(in crate::resolve) enum ConflictSpace {
     LocalVariables,
     /// The value parameters of one parameter list.
     ValueParameters,
+    /// The type parameters of one declaration.
+    TypeParameters,
 }
 
 /// One declaration of a conflicting group.

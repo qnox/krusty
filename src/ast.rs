@@ -2024,6 +2024,11 @@ pub struct File {
     /// [`Self::type_annotations`]: `class C<@Ann T>` annotates the declaration of `T`, not a type use.
     pub declaration_type_parameter_annotations:
         crate::fx_hash::HashMap<u32, Vec<AnnotatedTypeParameter>>,
+    /// The name identifier of each declaration type parameter, in source order, keyed by the exact
+    /// start of the owning declaration's signature like
+    /// [`Self::declaration_type_parameter_annotations`]. kotlinc reports a conflicting type
+    /// parameter there.
+    pub type_parameter_name_spans: crate::fx_hash::HashMap<u32, Vec<crate::diag::Span>>,
     /// The declaring type parameter of each upper bound, keyed by the start of the bound's type
     /// reference: `<T : B>` and `where T : B` both map `B` to the parameter as `<…>` wrote it,
     /// annotations and inline bound included, which is where kotlinc reports about the parameter.
