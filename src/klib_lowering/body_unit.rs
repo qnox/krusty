@@ -1847,9 +1847,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         let identity = match self.file_local_origin(file, slot) {
             KlibCalleeOrigin::Exact(identity) => identity,
             KlibCalleeOrigin::Missing => {
-                return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                    "a property private to its file whose getter no library declares",
-                ))
+                return self.link_file_local_member_property(ir, getter, property)
             }
             KlibCalleeOrigin::Ambiguous => {
                 return Err(KlibBodyDeclineReason::UnsupportedOperation(
