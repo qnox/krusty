@@ -25,7 +25,10 @@ fn function_owner(ir: &IrFile, function: u32, facade: &str) -> Option<String> {
         // or facade that file declares it in.
         None if ir.foreign_inline_templates.contains(&function) => Some(
             match (
-                ir.functions.get(function as usize)?.dispatch_receiver,
+                ir.functions
+                    .get(function as usize)?
+                    .dispatch_receiver
+                    .or_else(|| ir.companion_blocks.foreign_declaring_class(function)),
                 ir.foreign_template_facade(function),
             ) {
                 (Some(owner), _) | (None, Some(owner)) => {

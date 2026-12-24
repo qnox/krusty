@@ -3,7 +3,7 @@
 
 use crate::ir::{FunId, IrFile};
 use crate::plugins::PluginRejection;
-use crate::types::{Ty, TyKind, TypeName};
+use crate::types::{FnSig, Ty, TyKind, TypeName};
 
 use super::super::restart_groups::SLOTS_PER_INT;
 use super::unsupported;
@@ -18,6 +18,18 @@ pub(super) fn composable_arity(
     index: usize,
     composable: TypeName,
 ) -> Option<u32> {
+    let signature = declared_composable_callback(ir, function, index, composable)?;
+    matches!(signature.ret.kind(), TyKind::Unit).then_some(signature.params.len() as u32)
+}
+
+/// The checked callback signature of parameter `index` of `function`, whatever it returns, before
+/// Compose adds operands for the composer and change mask.
+pub(super) fn declared_composable_callback(
+    ir: &IrFile,
+    function: FunId,
+    index: usize,
+    composable: TypeName,
+) -> Option<&'static FnSig> {
     // `index` counts the declared value parameters, so an extension receiver ahead of them in the
     // physical parameters is skipped.
     let receiver = usize::from(ir.extension_receiver_fns.contains(&function));
@@ -29,7 +41,7 @@ pub(super) fn composable_arity(
         .declared_spellings
         .as_ref()
         .and_then(|spellings| spellings.params.get(index))?;
-    composable_function_arity(ty, spelled, composable)
+    composable_function_signature(ty, spelled, composable)
 }
 
 /// The values the `invoke` of the result of `function` takes before the composer, when its declared
@@ -44,21 +56,23 @@ pub(super) fn composable_return_arity(
         .declared_spellings
         .as_ref()
         .map(|spellings| &spellings.ret)?;
-    composable_function_arity(ir.functions[function as usize].ret, spelled, composable)
+    let signature =
+        composable_function_signature(ir.functions[function as usize].ret, spelled, composable)?;
+    matches!(signature.ret.kind(), TyKind::Unit).then_some(signature.params.len() as u32)
 }
 
-/// The values the `invoke` of a value of type `ty`, spelled `spelled`, takes before the composer,
-/// when it is a composable function type returning `Unit` that the transform implements.
-fn composable_function_arity(
+/// The signature of a value of type `ty`, spelled `spelled`, when it is a composable function type
+/// the transform implements the calling convention of: fewer than ten values, which need no second
+/// `$changed` word.
+fn composable_function_signature(
     ty: Ty,
     spelled: &crate::ir::Spelled,
     composable: TypeName,
-) -> Option<u32> {
+) -> Option<&'static FnSig> {
     let TyKind::Fun(signature) = ty.kind() else {
         return None;
     };
-    (matches!(signature.ret.kind(), TyKind::Unit)
-        && signature.context_count == 0
+    (signature.context_count == 0
         && !signature.suspend
         && signature.params.len() < SLOTS_PER_INT
         && matches!(
@@ -70,7 +84,7 @@ fn composable_function_arity(
             .args
             .iter()
             .any(|argument| spelled_mentions(argument, composable)))
-    .then_some(signature.params.len() as u32)
+    .then_some(signature)
 }
 
 /// Reject every declared type that names a composable function type, except the parameters
