@@ -23,6 +23,8 @@ use super::box_ratchet::Platform;
 
 #[path = "kotlin_box_native_conformance/overrides.rs"]
 mod overrides;
+#[path = "kotlin_box_native_conformance/function_type_classes.rs"]
+mod function_type_classes;
 #[path = "kotlin_box_native_conformance/projected_library_types.rs"]
 mod projected_library_types;
 
@@ -3586,15 +3588,6 @@ fn native_official_dependency_override_of_an_interface_member_takes_its_defaults
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults.kt"),
         "DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults",
-    );
-}
-
-/// A library body adapts a function value's `invoke` reference to a `Unit`-returning function type.
-#[test]
-fn native_official_dependency_adapts_a_function_value_invoke() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyBodyAdaptsAFunctionValueInvoke.kt"),
-        "DependencyBodyAdaptsAFunctionValueInvoke",
     );
 }
 
