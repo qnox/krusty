@@ -51,8 +51,8 @@ fn every_call_regenerates_the_objects_of_the_callee_like_kotlinc() {
     }
 }
 
-const FLOW_MAP: &str = include_str!("box_regressions/suspendAdaptedCallableReferenceInline.kt");
-const FLOW_MAP_STEM: &str = "suspend_adapted_callable_reference_inline";
+const FLOW_MAP: &str = include_str!("box_regressions/flowMapRegeneratedFromPublicCrossinline.kt");
+const FLOW_MAP_STEM: &str = "flow_map_regenerated_from_public_crossinline";
 
 #[test]
 fn a_flow_map_over_callable_references_runs() {
@@ -67,7 +67,7 @@ fn a_flow_map_over_callable_references_runs() {
 
 #[test]
 fn a_flow_map_over_callable_references_regenerates_its_objects_like_kotlinc() {
-    let facade = "Suspend_adapted_callable_reference_inlineKt";
+    let facade = "Flow_map_regenerated_from_public_crossinlineKt";
     let classes = [
         format!("{facade}$map$$inlined$unsafeTransform$1"),
         format!("{facade}$map$$inlined$unsafeTransform$1$2"),
