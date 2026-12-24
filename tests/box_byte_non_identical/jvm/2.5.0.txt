@@ -411,7 +411,6 @@ enum/kt46605.kt
 enum/kt7257.kt
 enum/kt7257_anonObjectInit.kt
 enum/loop.kt
-enum/superCallInEnumLiteral.kt
 evaluate/intrinsicConst/bitwiseOperations.kt
 evaluate/intrinsicConst/companions.kt
 evaluate/intrinsicConst/equals_after.kt
@@ -640,7 +639,6 @@ inlineClasses/valueClassInstanceOfNumberAndComparableInInlineFunction.kt
 inlineEvaluationOrder/for.kt
 inlineStdlib/callableRefToFunInCurrentModule.kt
 innerClass/inCallableReferenceLHSclassReference.kt
-innerClass/qualifiedThis.kt
 innerNested/superConstructorCall/localClassOuterDiffersFromInnerOuter.kt
 innerNested/superConstructorCall/objectExtendsClassVararg.kt
 innerNested/superConstructorCall/objectExtendsInnerOfLocalVarargAndDefault.kt
@@ -872,7 +870,6 @@ sam/constructors/sameWrapperClass2.kt
 sam/constructors/suspendSamConstructorAdaptation.kt
 sam/kt64116.kt
 sam/samWithNullableUpperBound.kt
-secondaryConstructors/enums.kt
 secondaryConstructors/localClasses.kt
 smartCasts/implicitMemberReceiver.kt
 smartCasts/kt44932.kt
