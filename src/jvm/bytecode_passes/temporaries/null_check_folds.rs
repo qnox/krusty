@@ -434,6 +434,7 @@ pub(super) fn place_after_pops(
         let mut late: Vec<Node> = Vec::new();
         let mut lines = Vec::new();
         let mut standing = Vec::new();
+        let mut at_or_after_own = Vec::new();
         for (k, &at) in run.iter().enumerate() {
             match body.list.node(at).clone() {
                 Node::Label(label) if held.contains(&label) => {}
@@ -443,6 +444,9 @@ pub(super) fn place_after_pops(
                 }
                 Node::Label(label) => {
                     standing.push(label);
+                    if k >= own {
+                        at_or_after_own.push(label);
+                    }
                     if k > own {
                         pinned.insert(label);
                         late.push(Node::Label(label));
@@ -456,10 +460,18 @@ pub(super) fn place_after_pops(
                 Node::Insn(_) => unreachable!("a run holds labels and line numbers"),
             }
         }
+        // A scope that ends in front of the folded jumps' own label ends before the `pop` too,
+        // unless a line number stands in the run: the line and the bounds described by the run's
+        // labels then move together.
+        let ending_after_pop = if lines.is_empty() {
+            at_or_after_own
+        } else {
+            standing.clone()
+        };
         let bounded = method
             .local_variables
             .iter()
-            .any(|local| standing.contains(&local.start) || standing.contains(&local.end));
+            .any(|local| standing.contains(&local.start) || ending_after_pop.contains(&local.end));
         if !lines.is_empty() || bounded {
             let debug = method.new_label();
             pinned.insert(debug);
@@ -473,7 +485,7 @@ pub(super) fn place_after_pops(
                 if standing.contains(&local.start) {
                     local.start = debug;
                 }
-                if standing.contains(&local.end) {
+                if ending_after_pop.contains(&local.end) {
                     local.end = debug;
                 }
             }

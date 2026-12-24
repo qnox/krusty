@@ -30,7 +30,8 @@
 //! - `value_classes` — inline/value-class transform (`jvm/value_classes.rs`).
 //! - `splice` — inline-function bytecode splicing (`jvm/ir_emit.rs`).
 //! - `cache` — classpath cache hit-rate summary (`jvm/classpath.rs`), emitted once at end of a run.
-//! - `bytecode` — bytecode rewrites of a finished method (`jvm/classfile/method_rewrite.rs`).
+//! - `bytecode` — bytecode rewrites of a finished method (`jvm/classfile/method_rewrite.rs`), and the
+//!   node list of a method before each cleanup pass (`jvm/bytecode_passes/pipeline.rs`).
 //! - `slots` — local-slot releases that break the frame's stack discipline
 //!   (`jvm/ir_emit/frame_map.rs`).
 //! - `native` — native lowering decisions (`native/codegen/lower.rs`).

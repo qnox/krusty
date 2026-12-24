@@ -947,12 +947,13 @@ impl Translation<'_> {
                 dispatch_receiver,
                 args,
             } => self.call(expression, callee, *dispatch_receiver, args),
-            // A virtual call of a member this file's class declares, with every argument given.
+            // A virtual call of a member this file's class declares.
             IrExpr::MethodCall {
                 class,
                 index,
                 receiver,
                 args,
+                type_arguments,
             } => {
                 let function = *ir
                     .classes
@@ -965,10 +966,18 @@ impl Translation<'_> {
                     .map(u32::try_from)
                     .collect::<Result<Box<[u32]>, _>>()
                     .ok()?;
+                let type_arguments = type_arguments.clone();
                 let callee = if defaults.is_empty() {
-                    Callee::Local(function)
+                    Callee::Local {
+                        function,
+                        type_arguments,
+                    }
                 } else {
-                    Callee::LocalWithDefaults { function, defaults }
+                    Callee::LocalWithDefaults {
+                        function,
+                        defaults,
+                        type_arguments,
+                    }
                 };
                 let args = args.iter().flatten().copied().collect::<Vec<_>>();
                 self.call(expression, &callee, Some(*receiver), &args)
@@ -1675,8 +1684,32 @@ impl Translation<'_> {
         let mut omitted: (&[u32], Vec<Ty>) = (&[], Vec::new());
         let mut type_arguments = Vec::new();
         let (target, ty) = match callee {
-            Callee::Local(function) | Callee::LocalWithDefaults { function, .. } => {
+            Callee::Local {
+                function,
+                type_arguments: local_type_arguments,
+            }
+            | Callee::LocalWithDefaults {
+                function,
+                type_arguments: local_type_arguments,
+                ..
+            } => {
                 local = true;
+                type_arguments = self.local_type_arguments(*function, local_type_arguments)?;
+                let generic = ir.signatures.get(function);
+                let bindings = generic
+                    .filter(|_| !type_arguments.is_empty())
+                    .map(|generic| {
+                        let formals = generic
+                            .declared_type_parameters()
+                            .map(|formal| formal.semantic_name.clone())
+                            .collect::<Vec<_>>();
+                        let map = formals
+                            .iter()
+                            .cloned()
+                            .zip(type_arguments.iter().copied())
+                            .collect::<crate::fx_hash::HashMap<_, _>>();
+                        (formals, map)
+                    });
                 if let Callee::LocalWithDefaults { defaults, .. } = callee {
                     let declared = ir.declared_parameters(*function);
                     // The ordinals of a receiver's or a context parameter's function do not count
@@ -1684,26 +1717,28 @@ impl Translation<'_> {
                     if ir.extension_receiver_fns.contains(function) || declared.context_count != 0 {
                         return None;
                     }
-                    omitted = (
-                        defaults,
-                        ir.functions.get(*function as usize)?.params.clone(),
-                    );
-                }
-                // A call of a generic function passes its type arguments, which common IR does not
-                // record on a local call yet.
-                if ir
-                    .signatures
-                    .get(function)
-                    .is_some_and(|generic| !generic.type_params.is_empty())
-                {
-                    return None;
+                    let parameters = match (&bindings, generic) {
+                        (Some((formals, bindings)), Some(generic)) => generic
+                            .params
+                            .iter()
+                            .map(|ty| crate::types::ty_subst_formals(*ty, formals, bindings))
+                            .collect(),
+                        _ => ir.functions.get(*function as usize)?.params.clone(),
+                    };
+                    omitted = (defaults, parameters);
                 }
                 let (signature, receiver) = self.scope.declarations.get(*function)?;
                 // A member takes its dispatch receiver, and a top-level function takes none.
                 if receiver.is_some() != dispatch_receiver.is_some() {
                     return None;
                 }
-                (signature.clone(), ir.functions.get(*function as usize)?.ret)
+                let fallback_ret = match (&bindings, generic.and_then(|generic| generic.ret)) {
+                    (Some((formals, bindings)), Some(ret)) => {
+                        crate::types::ty_subst_formals(ret, formals, bindings)
+                    }
+                    _ => ir.functions.get(*function as usize)?.ret,
+                };
+                (signature.clone(), fallback_ret)
             }
             Callee::External {
                 target,
@@ -1818,7 +1853,7 @@ impl Translation<'_> {
             _ => return None,
         };
         let vararg = match callee {
-            Callee::Local(function) | Callee::LocalWithDefaults { function, .. } => ir
+            Callee::Local { function, .. } | Callee::LocalWithDefaults { function, .. } => ir
                 .declared_parameters(*function)
                 .vararg
                 .map(|vararg| vararg.index),
@@ -1845,15 +1880,33 @@ impl Translation<'_> {
                 arguments.push(self.absent(*parameters.get(index)?)?);
                 continue;
             }
-            let argument = supplied.next()?;
-            let argument = match ir.expr(*argument) {
+            let mut argument = *supplied.next()?;
+            if ir
+                .declaration_argument_boundaries
+                .get(&expression)
+                .is_some_and(|boundaries| {
+                    boundaries
+                        .iter()
+                        .any(|boundary| boundary.argument == argument && boundary.retarget_coercion)
+                })
+            {
+                if let IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } = ir.expr(argument)
+                {
+                    argument = *arg;
+                }
+            }
+            let argument = match ir.expr(argument) {
                 IrExpr::Vararg {
                     array_type,
                     spreads,
                     elements,
                     ..
                 } if vararg == Some(index) => self.vararg(*array_type, spreads, elements)?,
-                _ => self.expr(*argument)?,
+                _ => self.expr(argument)?,
             };
             arguments.push(argument);
         }
@@ -1861,9 +1914,13 @@ impl Translation<'_> {
             (true, Some(_)) => self.received_on(target, arguments.first().copied())?,
             _ => target,
         };
-        if let (Callee::Local(function), None) = (callee, dispatch_receiver) {
-            if let Some(expansion) = self.inline_local_call(*function, &target, &arguments, ty) {
-                return Some(expansion);
+        if let (Callee::Local { function, .. }, None) = (callee, dispatch_receiver) {
+            // A generic call passes type arguments the inline expansion does not carry.
+            if type_arguments.is_empty() {
+                if let Some(expansion) = self.inline_local_call(*function, &target, &arguments, ty)
+                {
+                    return Some(expansion);
+                }
             }
         }
         if let Callee::External {
@@ -1893,6 +1950,29 @@ impl Translation<'_> {
                 origin: None,
             },
         )
+    }
+
+    /// The type arguments a call of this file's `function` passes, in the order of its own type
+    /// parameters. `None` unless the call records one supported non-reified type for every own
+    /// formal parameter of `function`.
+    fn local_type_arguments(&self, function: crate::ir::FunId, recorded: &[Ty]) -> Option<Vec<Ty>> {
+        let formals = self
+            .scope
+            .ir
+            .signatures
+            .get(&function)
+            .map(|signature| signature.declared_type_parameters().collect::<Vec<_>>())
+            .unwrap_or_default();
+        if formals.is_empty() {
+            return recorded.is_empty().then(Vec::new);
+        }
+        if recorded.len() != formals.len()
+            || formals.iter().any(|formal| formal.reified)
+            || recorded.iter().any(|ty| !self.supported(*ty))
+        {
+            return None;
+        }
+        Some(recorded.to_vec())
     }
 
     /// The type arguments a call of the library function `callable` passes, in the order of the

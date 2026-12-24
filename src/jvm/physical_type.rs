@@ -360,7 +360,10 @@ pub fn ir_ty_to_jvm(t: &Ty) -> Ty {
         // A nullable occurrence keeps its `?` on the bound, as kotlinc's type mapper does: `T?` over
         // `T : Int` is `Integer`, never `int`.
         TyKind::TyParam(_, bound) if t.admits_null() => ir_ty_to_jvm(&Ty::nullable(bound)),
-        TyKind::TyParam(_, bound) => ir_ty_to_jvm(&bound),
+        TyKind::TyParam(_, bound) => match ir_ty_to_jvm(&bound) {
+            Ty::Unit => Ty::obj("kotlin/Unit"),
+            erased => erased,
+        },
         // `T & Any` is non-null semantically, but its JVM representation is still the type
         // parameter's erased bound. Keep the original `T` intact until this backend boundary so a
         // nullable primitive bound continues to erase to its wrapper rather than its scalar.
@@ -578,6 +581,15 @@ mod tests {
             crate::jvm::names::type_descriptor(unrelated),
             "Ljava/lang/Object;"
         );
+    }
+
+    #[test]
+    fn unit_bounded_type_parameter_erases_to_unit_object() {
+        let bound = Ty::ty_param("T", Ty::Unit);
+        let chained = Ty::ty_param("U", bound);
+        assert_eq!(super::ir_ty_to_jvm(&bound), Ty::obj("kotlin/Unit"));
+        assert_eq!(super::ir_ty_to_jvm(&chained), Ty::obj("kotlin/Unit"));
+        assert_eq!(super::ir_ty_to_jvm(&Ty::Unit), Ty::Unit);
     }
 
     #[test]
