@@ -210,6 +210,17 @@ pub(crate) enum KlibCalleeOrigin {
     Ambiguous,
 }
 
+/// What one file-local function slot of a module declares.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FileLocalFunctionKind {
+    /// A top-level function, or an accessor of a top-level property, private to its file.
+    TopLevel,
+    /// A member of a class its tree declares.
+    ClassMember,
+    /// No declaration of the module has the slot.
+    Undeclared,
+}
+
 /// Two library inputs claim one module identity, or duplicate one declaration inside it.
 ///
 /// The signature is boxed so a conflict stays a small `Result` error. The signature is only
@@ -1193,6 +1204,32 @@ impl KlibDeclarationBodies {
             }
         }
         Ok(found)
+    }
+
+    /// What the file-local function slot `file`/`slot` of `module` declares: a top-level function or
+    /// accessor private to its file, or a member of a class its tree declares.
+    pub(crate) fn file_local_function_kind(
+        &self,
+        module: &str,
+        file: u32,
+        slot: u32,
+    ) -> FileLocalFunctionKind {
+        let signature = KlibIrSignature::FileLocal { file, slot };
+        let Some(&library) = self.modules.get(module) else {
+            return FileLocalFunctionKind::Undeclared;
+        };
+        let library = &self.libraries[library];
+        if library.file_private_function(&signature).is_some() {
+            FileLocalFunctionKind::TopLevel
+        } else if library
+            .classes_declaring_function(&signature)
+            .next()
+            .is_some()
+        {
+            FileLocalFunctionKind::ClassMember
+        } else {
+            FileLocalFunctionKind::Undeclared
+        }
     }
 
     /// The name of the property of a class private to its file that `module` serializes with the

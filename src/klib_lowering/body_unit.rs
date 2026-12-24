@@ -26,7 +26,8 @@ use super::receiver_members::is_receiver_member;
 use crate::fir::ExternalCallableId;
 use crate::ir::{Callee, FunId, IrFile};
 use crate::klib_libraries::{
-    KlibCalleeOrigin, KlibDeclarationBodies, KlibIntrinsicCallable, KlibIntrinsicFacts,
+    FileLocalFunctionKind, KlibCalleeOrigin, KlibDeclarationBodies, KlibIntrinsicCallable,
+    KlibIntrinsicFacts,
 };
 use crate::libraries::{KlibBodyCallable, KlibDeclarationSignature, KlibDependencyCallable};
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
@@ -1804,10 +1805,27 @@ impl<'s> CallLinker for Linker<'_, 's> {
                 "a property private to its file whose getter is not file-local",
             ));
         };
+        match self
+            .sources
+            .bodies
+            .file_local_function_kind(&self.active_module, file, slot)
+        {
+            FileLocalFunctionKind::TopLevel => {}
+            FileLocalFunctionKind::ClassMember => {
+                return self.link_file_local_member_property(ir, getter, property)
+            }
+            FileLocalFunctionKind::Undeclared => {
+                return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                    "a property private to its file whose getter no library declares",
+                ))
+            }
+        }
         let identity = match self.file_local_origin(file, slot) {
             KlibCalleeOrigin::Exact(identity) => identity,
             KlibCalleeOrigin::Missing => {
-                return self.link_file_local_member_property(ir, getter, property)
+                return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                    "a property private to its file whose getter no library declares",
+                ))
             }
             KlibCalleeOrigin::Ambiguous => {
                 return Err(KlibBodyDeclineReason::UnsupportedOperation(
