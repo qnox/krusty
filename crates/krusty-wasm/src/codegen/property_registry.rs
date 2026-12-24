@@ -165,7 +165,6 @@ impl PropertyRegistry {
                 || declaration.flags.has(DeclarationFlags::EXPECT)
                 || declaration.flags.has(DeclarationFlags::CONST)
                 || classifier.is_interface
-                || classifier.is_annotation
                 || classifier.is_local_class
                 || classifier.is_anonymous_object
                 || classifier.is_enum_entry
@@ -200,6 +199,7 @@ impl PropertyRegistry {
                         krusty::ir::IrClassifierKind::Class
                             | krusty::ir::IrClassifierKind::Object
                             | krusty::ir::IrClassifierKind::Enum
+                            | krusty::ir::IrClassifierKind::Annotation
                     )
                 )
                 || !matches!(
