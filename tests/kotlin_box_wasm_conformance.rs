@@ -26,8 +26,8 @@ const DECLINE_PREFIX: &str = "krusty: the wasm backend does not support ";
 /// The oldest Node.js whose WebAssembly runs WasmGC modules without flags.
 const MINIMUM_NODE: u32 = 22;
 
-struct WasmLane {
-    target: WasmTarget,
+pub(super) struct WasmLane {
+    pub(super) target: WasmTarget,
 }
 
 impl WasmLane {
@@ -1147,7 +1147,7 @@ fn kotlin_codegen_box_wasm_wasi_conformance() {
     });
 }
 
-fn focused_wasm_lane_available(lane: &WasmLane, stem: &str) -> bool {
+pub(super) fn focused_wasm_lane_available(lane: &WasmLane, stem: &str) -> bool {
     let Some(reason) = lane.unavailable() else {
         return true;
     };
@@ -3597,6 +3597,8 @@ fn wasm_library_dependency_body_reads_annotation_property_runs() {
     }
 }
 
+#[path = "wasm_dependency_constructor_arguments.rs"]
+mod dependency_constructor_arguments;
 #[test]
 fn wasm_library_references_a_private_nested_class_constructor_runs() {
     let source = include_str!(
