@@ -4,8 +4,6 @@
 # Regenerate both exact inventories with KRUSTY_BLESS_BOX_EXPECTATIONS=1 on a full local
 # native-klib run. The lists only shrink.
 annotations/instances/AnnotationInstantiationWithArray.kt
-annotations/instances/annotationInstancesEmptyDefaultLowered.kt
-annotations/instances/inInlineFunction.kt
 annotations/instances/multimoduleTypeParams.kt
 basics/kt7972.kt
 basics/superGetterCall.kt
@@ -27,7 +25,6 @@ callableReference/funInterfaceConstructor/funInterfaceConstructorEquality.kt
 callableReference/function/local/enumExtendsTrait.kt
 casts/kt80795.kt
 classes/kt2566_2.kt
-collections/clashWithInternalMapMethod.kt
 collections/inheritFromAbstractMutableListInt.kt
 compileKotlinAgainstKotlin/interfaceDelegationAndBridgesProcessing.kt
 compileKotlinAgainstKotlin/jvm8/defaults/enable/superPropAccess.kt

@@ -134,6 +134,7 @@ where
                         kind: DiagnosticKind::Compiler,
                         msg: "analysis worker returned an incomplete source set".to_string(),
                         file: 0,
+                        notes: Vec::new(),
                     }],
                     &open.text,
                     &mut diagnostic_budget,

@@ -128,9 +128,6 @@ fn plan(declaration: &PropertyDeclaration) -> Result<PropertyAbi, Unsupported> {
             OwnerKind::Interface if flags.has(DeclarationFlags::CONST) => {
                 return Err("a cross-file interface constant".into());
             }
-            OwnerKind::Annotation => {
-                return Err("a cross-file annotation property".into());
-            }
             // A classifier constant is folded at its uses and stored as a static of the
             // classifier, not as a member of its instance.
             OwnerKind::Concrete | OwnerKind::Value if flags.has(DeclarationFlags::CONST) => {
@@ -141,11 +138,12 @@ fn plan(declaration: &PropertyDeclaration) -> Result<PropertyAbi, Unsupported> {
             OwnerKind::Value if !declaration.parameters.is_empty() => {
                 return Err("a cross-file extension or context property of a value class".into());
             }
-            OwnerKind::Concrete | OwnerKind::Value | OwnerKind::Interface => {
-                PropertyPlacement::Member {
-                    owner: owner.classifier,
-                }
-            }
+            OwnerKind::Concrete
+            | OwnerKind::Value
+            | OwnerKind::Interface
+            | OwnerKind::Annotation => PropertyPlacement::Member {
+                owner: owner.classifier,
+            },
         },
     };
     Ok(PropertyAbi {
