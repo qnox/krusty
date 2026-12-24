@@ -9,8 +9,8 @@ open class MyClass {
 fun overload(e: MyEnum): String = "enum:" + e.name
 fun overload(c: MyClass): String = "class"
 
-fun resolvedByEnum(): String = overload(MyEnum.EnumValue1)
-fun resolvedByClass(): String = overload(MyClass.InheritorObject)
+fun resolvedByEnum(): String = overload(EnumValue1)
+fun resolvedByClass(): String = overload(InheritorObject)
 
 fun box(): String {
     val e = resolvedByEnum()
