@@ -21,6 +21,8 @@ use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 use super::box_lane::{self, Lane, ModuleCase, Outcome};
 use super::box_ratchet::Platform;
 
+#[path = "kotlin_box_native_conformance/overrides.rs"]
+mod overrides;
 #[path = "kotlin_box_native_conformance/projected_library_types.rs"]
 mod projected_library_types;
 
@@ -615,18 +617,6 @@ fn native_library_body_calls_its_own_suspend_function() {
 fn native_count_trailing_zero_bits_reaches_the_runtime() {
     let source = include_str!("box_regressions/countTrailingZeroBits.kt");
     expect_native_klib_box(source, "nativeCountTrailingZeroBits");
-}
-
-#[test]
-fn native_class_member_overriding_an_interface_member_dispatches_virtually() {
-    let source = include_str!("box_regressions/classMemberOverridesInterfaceMember.kt");
-    expect_native_klib_box(source, "nativeClassMemberOverridesInterfaceMember");
-}
-
-#[test]
-fn native_generic_member_extension_var_override_stores_the_unboxed_value() {
-    let source = include_str!("box_regressions/memberExtensionVarGenericOverride.kt");
-    expect_native_klib_box(source, "nativeMemberExtensionVarGenericOverride");
 }
 
 #[test]
