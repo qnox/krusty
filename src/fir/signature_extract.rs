@@ -1535,6 +1535,7 @@ impl SignatureConstraintExtractor {
                             ty: None,
                             init,
                             is_var,
+                            ..
                         } => {
                             let value = self.expression(file, *init, scope, origin)?;
                             effects.push(value);
@@ -1554,8 +1555,9 @@ impl SignatureConstraintExtractor {
                                     ty: Some(ty),
                                     init,
                                     is_var,
+                                    ..
                                 } => (name, ty, Some(*init), !is_var),
-                                Stmt::LocalLateinit { name, ty } => (name, ty, None, false),
+                                Stmt::LocalLateinit { name, ty, .. } => (name, ty, None, false),
                                 _ => unreachable!("the outer pattern admits only typed locals"),
                             };
                             let value = self.compact_type(ty, scope, origin);
@@ -1733,6 +1735,7 @@ impl SignatureConstraintExtractor {
                             ty,
                             delegate,
                             by_span,
+                            ..
                         } => {
                             let expected =
                                 ty.as_ref().map(|ty| self.compact_type(ty, scope, origin));

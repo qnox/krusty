@@ -34,7 +34,9 @@ pub(crate) use sites::{
     SiteMark,
 };
 
-pub(crate) use intrinsic_calls::{inversion_mask_line, states_line_before_operands};
+pub(crate) use intrinsic_calls::{
+    inversion_mask_line, is_elvis_operand, states_line_before_operands,
+};
 
 use crate::default_call_operands::DefaultCallOperands;
 use krusty::fir::SyntheticOriginKind;

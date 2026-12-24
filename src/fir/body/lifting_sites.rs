@@ -42,6 +42,12 @@ impl FirLiftingSite {
             in_parameter_default: site.in_parameter_default,
         }
     }
+
+    pub fn is_local_function(&self) -> bool {
+        self.path.last().is_some_and(|step| {
+            step.kind == crate::lifting_provenance::LiftingCallableKind::LocalFunction
+        })
+    }
 }
 
 impl super::FirBody {
