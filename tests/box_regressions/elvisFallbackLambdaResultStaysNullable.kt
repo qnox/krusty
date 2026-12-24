@@ -15,5 +15,17 @@ fun nonNull(cached: Info?): Long {
 }
 
 fun box(): String =
-    if (parent(null, 3) == 3L && parent(null, 0) == -1L && parent(Info(9), 0) == 9L && nonNull(null) == 7L) "OK"
+    if (parent(null, 3) == 3L && parent(null, 0) == -1L && parent(Info(9), 0) == 9L && nonNull(null) == 7L && literalFallbacksBox()) "OK"
     else "fail"
+
+fun take(x: Long) = x
+
+fun literalFallbacks(n: Long?, m: Int?): Long {
+    val plain = n ?: 0
+    val declared: Long = n ?: 0
+    val argument = take(n ?: 0)
+    val narrow = m ?: 0
+    return plain + declared + argument + narrow
+}
+
+fun literalFallbacksBox(): Boolean = literalFallbacks(null, null) == 0L && literalFallbacks(2L, 3) == 9L
