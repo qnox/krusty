@@ -86,7 +86,12 @@ when the test step fails. These are outputs of the original attempt, not diagnos
 - `gate` is a Cargo *profile* (`--profile gate`), never a target directory. `--target-dir target/gate`
   or `CARGO_TARGET_DIR=target/gate` silently builds the *dev* profile into `target/gate/debug`; the
   harness refuses that shape. It also prunes orphan `*.rcgu.o` codegen temporaries (left by any rustc
-  killed mid-build) older than six hours before building — cargo never garbage-collects `target/`
+  killed mid-build) older than six hours before building, and old incremental sessions: per
+  `<profile>/incremental/<crate>-<hash>/` it keeps the newest finalized session and any younger than
+  `KRUSTY_TARGET_PRUNE_SESSION_HOURS` (default 24), and deletes the rest. It never touches a `-working`
+  session, a session whose rustc `s-<stamp>-<id>.lock` is held (probed with `flock -n`), a symlink, or
+  anything outside the target dir. `KRUSTY_TARGET_PRUNE_DRY_RUN=1` lists what would go without deleting
+  (`scripts/test-target-hygiene.sh`, run by `just lint-tests`). Cargo never garbage-collects `target/`
   itself, so stale profile/feature variants still need an occasional
   `cargo clean -p krusty -p krusty-cli -p krusty-lsp --profile gate` (drops only workspace crates,
   keeps third-party deps).
