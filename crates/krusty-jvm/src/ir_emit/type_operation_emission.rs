@@ -647,7 +647,7 @@ impl Emitter<'_> {
     /// Emit an implicit coercion's producer exactly as ordinary type-operation emission does, but
     /// leave its consumer-side adaptation pending. Copied inline-result boundaries use the
     /// returned physical type to finish that adaptation after their debug locals have closed.
-    fn emit_implicit_coercion_operand(
+    pub(super) fn emit_implicit_coercion_operand(
         &mut self,
         arg: ExprId,
         type_operand: Ty,
@@ -794,7 +794,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn emit_implicit_coercion(
+    pub(super) fn emit_implicit_coercion(
         &mut self,
         arg: ExprId,
         type_operand: Ty,
