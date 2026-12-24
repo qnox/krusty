@@ -3528,10 +3528,10 @@ enum LocalExtensionSelection {
 
 enum BareLocalSelection {
     None,
-    Direct(LexicalCallable),
+    Direct(Box<LexicalCallable>),
     Extension {
         receiver: ImplicitReceiver,
-        selected: SelectedLocalExtension,
+        selected: Box<SelectedLocalExtension>,
     },
     Ambiguous,
 }
@@ -9533,7 +9533,7 @@ impl<'a> Checker<'a> {
                 let mut selected_local_extension = None;
                 let local_function = if local_applicability_known {
                     match bare_local_selection {
-                        BareLocalSelection::Direct(selected) => Some(selected),
+                        BareLocalSelection::Direct(selected) => Some(*selected),
                         BareLocalSelection::Extension { receiver, selected } => {
                             selected_local_extension = Some((receiver, selected));
                             None
@@ -9833,7 +9833,7 @@ impl<'a> Checker<'a> {
                         signature,
                         context_args,
                         bindings,
-                    } = selected;
+                    } = *selected;
                     let type_arguments =
                         local_call_applicability::bound_local_type_arguments(&signature, &bindings);
                     let context_count = signature.context_count.min(signature.params.len());
@@ -41626,7 +41626,7 @@ impl<'a> Checker<'a> {
                 return if selected.next().is_some() {
                     BareLocalSelection::Ambiguous
                 } else {
-                    BareLocalSelection::Direct(candidate)
+                    BareLocalSelection::Direct(Box::new(candidate))
                 };
             }
 
@@ -41648,10 +41648,7 @@ impl<'a> Checker<'a> {
                         return BareLocalSelection::Ambiguous;
                     }
                     LocalExtensionSelection::Selected(selected) => {
-                        return BareLocalSelection::Extension {
-                            receiver,
-                            selected: *selected,
-                        };
+                        return BareLocalSelection::Extension { receiver, selected };
                     }
                 }
             }

@@ -1002,7 +1002,7 @@ pub(crate) fn merge_generic_bindings_from(
             |current| merge_inferred_ty_from_symbols(source, current, actual),
         );
         if open.is_open(formal.as_str()) {
-            bindings.mark_open(formal.clone());
+            bindings.mark_open(formal);
         }
         bindings.insert(formal, merged);
     }
@@ -1113,7 +1113,7 @@ pub(crate) fn merge_call_argument_bindings(
             ),
         };
         if open.is_open(formal.as_str()) {
-            bindings.mark_open(formal.clone());
+            bindings.mark_open(formal);
         }
         bindings.insert(formal, merged);
     }
@@ -1775,7 +1775,7 @@ pub(crate) fn infer_generic_call_bindings_with_receiver_from_symbols(
     for formal in formals {
         let binding = inferred.denotable_upper_binding(source, &formal);
         let formal = crate::types::TyParamName::new(&formal);
-        inferred.bindings.entry(formal.clone()).or_insert(binding);
+        inferred.bindings.entry(formal).or_insert(binding);
         inferred.bindings.mark_open(formal);
     }
     inferred.bindings
