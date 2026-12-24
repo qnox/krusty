@@ -35872,7 +35872,16 @@ impl<'a> Checker<'a> {
         // expectations belonging to callables that cannot both be selected.
         let provider_member_expectations = shaping.provider;
         let shaping_provider_parameters = shaping.provider_parameters;
-        args.iter()
+        // An inline callee splices its lambdas into the caller's frame, so a captured local stays
+        // directly assignable and `break`/`continue` reach the enclosing loop exactly as on the
+        // qualified path.
+        let allow_lambda_mutation = (0..args.len()).any(|argument| {
+            shaped_argument_inlining(module_shape.as_ref(), shape.as_ref(), argument) == Some(true)
+        });
+        let previous_lambda_mutation =
+            std::mem::replace(&mut self.allow_lambda_mutation, allow_lambda_mutation);
+        let checked: Vec<Ty> = args
+            .iter()
             .enumerate()
             .map(|(i, &x)| {
                 if let Some(inlined) =
@@ -36047,7 +36056,9 @@ impl<'a> Checker<'a> {
                     }
                 }
             })
-            .collect()
+            .collect();
+        self.allow_lambda_mutation = previous_lambda_mutation;
+        checked
     }
 
     fn expr_inner(
