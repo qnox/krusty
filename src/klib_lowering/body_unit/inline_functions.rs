@@ -22,7 +22,7 @@ use super::super::function_lowering::{function_header, prepared_inline_header, F
 use super::super::inline_templates::compiled_expansion_modes;
 
 /// Whether the serialized `function` is inline: every call of it is expanded, never made.
-fn declares_inline(function: &KlibIrFunction) -> bool {
+pub(super) fn declares_inline(function: &KlibIrFunction) -> bool {
     function.base.flags & crate::metadata::function_flags::IS_INLINE != 0
 }
 
@@ -383,7 +383,7 @@ fn inline_callee(ir: &IrFile, site: ExprId) -> Result<Option<FunId>, KlibBodyDec
         return Ok(None);
     };
     match **callee {
-        Callee::Local(function) | Callee::LocalWithDefaults { function, .. } => {
+        Callee::Local { function, .. } | Callee::LocalWithDefaults { function, .. } => {
             Ok(ir.inline_only_fns.contains(&function).then_some(function))
         }
         _ => Ok(None),

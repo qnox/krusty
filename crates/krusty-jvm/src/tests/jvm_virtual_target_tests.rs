@@ -27,7 +27,7 @@ fn virtual_calls(ir: &IrFile) -> Vec<(TypeName, String, Option<IrVirtualTarget>)
                 ..
             } = &**call_callee =>
             {
-                Some((*owner, name.clone(), *target))
+                Some((*owner, name.clone(), target.clone()))
             }
             _ => None,
         })
