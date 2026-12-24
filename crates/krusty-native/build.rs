@@ -68,6 +68,7 @@ const SOURCES: &[&str] = &[
     "krusty_gc.c",
     "krusty_threads.c",
     "krusty_workers.c",
+    "krusty_platform.c",
     "krusty_start.c",
     "krusty_posix_thread.c",
     "krusty_posix_io.c",

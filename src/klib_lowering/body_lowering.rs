@@ -622,19 +622,22 @@ pub(super) trait CallLinker {
     /// changing the independent operand-coercion capability.
     fn constructor_bound(&self, parameters: &KlibTypeParameters, argument: Ty, bound: Ty) -> bool;
 
-    /// The dependency declaration a prepared object's member overrides, when `symbol` names one.
+    /// The dependency declarations a prepared object's member overrides, when `symbol` names
+    /// them.
     ///
-    /// The record is the shared override: the declaring classifier, and the declared and applied
-    /// signatures. `supertypes` are the object's. `property` selects a getter edge rather than a
-    /// function edge. `None` leaves the member without an edge.
-    fn dependency_override(
+    /// Each record is a shared override: the declaring classifier, and the declared and applied
+    /// signatures. A symbol naming a fake override yields one record for each declaration it
+    /// inherits. `supertypes` are the object's, `declared_supertypes` its serialized ones. `property` selects getter edges rather than
+    /// function edges. No record leaves the member without an edge.
+    fn dependency_overrides(
         &self,
         symbol: &KlibIrSymbol,
         supertypes: &[Ty],
+        declared_supertypes: &[crate::metadata::id_signature::KlibPublicIdSignature],
         property: bool,
-    ) -> Lowered<Option<super::same_library_class::MemberOverride>> {
-        let _ = (symbol, supertypes, property);
-        Ok(None)
+    ) -> Lowered<Vec<super::same_library_class::MemberOverride>> {
+        let _ = (symbol, supertypes, declared_supertypes, property);
+        Ok(Vec::new())
     }
 
     /// The provider callable `identity` publishes an override edge as.
@@ -657,6 +660,14 @@ pub(super) trait CallLinker {
     /// declaration source plans no such cast.
     fn same_erased_upper_bound(&self, operand: Ty, target: Ty) -> bool {
         let _ = (operand, target);
+        false
+    }
+
+    /// Whether values of `ty` are references on every target, so a nullable value of its
+    /// classifier and a non-null one share one representation: a class that is neither a
+    /// primitive nor a value class. A linker with no declaration source cannot tell.
+    fn held_as_reference(&self, ty: Ty) -> bool {
+        let _ = ty;
         false
     }
 }

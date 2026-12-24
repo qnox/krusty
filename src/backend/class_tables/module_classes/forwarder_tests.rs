@@ -57,7 +57,7 @@ fn forwarder(parameters: Vec<Ty>, result: Ty, realizes: ForwardedMember) -> Modu
         result,
         suspend: false,
         realizes: vec![realizes].into_boxed_slice(),
-        overridden_role: None,
+        any_member: None,
     }
 }
 
@@ -157,7 +157,7 @@ fn a_forwarder_cannot_choose_between_distinct_inherited_class_slots() {
             result: Ty::String,
             suspend: false,
             realizes: targets.into_iter().map(ForwardedMember::Function).collect(),
-            overridden_role: None,
+            any_member: None,
         }],
     );
     assert!(plan
@@ -241,7 +241,7 @@ fn a_forwarder_of_a_redeclared_any_member_answers_at_its_fixed_slot() {
             result: Ty::Boolean,
             suspend: false,
             realizes: vec![ForwardedMember::Function(interface_equals)].into_boxed_slice(),
-            overridden_role: Some(SemanticCallRole::KotlinAnyEquals),
+            any_member: Some(crate::types::any_member::AnyMember::Equals),
         }],
     );
     let base = plan.table(TypeName::from("Base")).unwrap().unwrap();
