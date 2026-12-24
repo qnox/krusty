@@ -40,7 +40,7 @@ fun box(): String {
     if (bound.hashCode() != DnnBound<String?, String>("x", "y").hashCode()) return "Fail bound hash"
 
     val explicit = DnnExplicitBound<String?, String, String>(text("x"), text("y"), text("z"))
-    if (explicit.copy().z != "z" || explicit != DnnExplicitBound<String?, String, String>(text("x"), text("y"), text("z"))) {
+    if (explicit.copy(z = "w").z != "w" || explicit != DnnExplicitBound<String?, String, String>(text("x"), text("y"), text("z"))) {
         return "Fail explicit"
     }
 
