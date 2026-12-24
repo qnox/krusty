@@ -65,7 +65,7 @@ fn file() -> (IrFile, u32) {
 
 fn call(ir: &mut IrFile, function: u32) -> ExprId {
     ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(function)),
+        callee: Box::new(Callee::local(function)),
         dispatch_receiver: None,
         args: Vec::new(),
     })
@@ -493,7 +493,7 @@ fn two_suspensions_in_one_statement_decline() {
     let first = call(&mut ir, leaf);
     let second = call(&mut ir, leaf);
     let outer = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(leaf)),
+        callee: Box::new(Callee::local(leaf)),
         dispatch_receiver: None,
         args: vec![first, second],
     });

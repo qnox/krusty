@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use super::scalar_coercion::{semantic_scalar_adapter, unbox_prim_from};
 use super::{jvm_declared_ty, EmitRun, Emitter};
 use crate::suspend::{ContinuationMetadata, TransformedMachine};
-use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
+use krusty::ir::{Callee, ExprId, IrExpr, IrFile, IrTypeOp};
 use krusty::jvm::bytecode::CodegenMarker;
 use krusty::jvm::bytecode_passes::coroutines::markers::SuspendMarker;
 use krusty::jvm::bytecode_passes::coroutines::CoroutinePolicy;
@@ -75,11 +75,17 @@ pub(super) enum SuspensionResult {
 }
 
 impl Emitter<'_> {
-    /// The declared result of `e` when it is a suspension point the transformer takes.
     /// Whether kotlinc's coroutine transformer builds this method's machine: its suspension
-    /// markers are then the transformer's stand-in instructions.
+    /// markers are then written as the body's own markers (stand-ins unless kept for inlining).
     pub(super) fn transformer_owns_method(&self) -> bool {
         !self.transformed_suspensions.results.is_empty()
+    }
+
+    /// Whether suspension `InlineMarker.mark` calls in this body use internal stand-in opcodes for
+    /// this class's coroutine transformer rather than real `InlineMarker` calls for an inlining
+    /// caller.
+    pub(super) fn uses_suspend_marker_stand_ins(&self) -> bool {
+        self.transformer_owns_method() && !self.transformed_suspensions.kept_for_inlining
     }
 
     pub(super) fn transformed_result(&self, e: ExprId) -> Option<Ty> {
@@ -91,12 +97,17 @@ impl Emitter<'_> {
     /// A suspend lambda's placed body reads every continuation as one: kotlinc compiled it as a
     /// lambda method of its own.
     pub(super) fn emit_fake_continuation(&mut self, e: ExprId, code: &mut CodeBuilder) -> bool {
-        if !self.is_fake_continuation(e) && !self.transformed_suspensions.placed_lambda {
+        // A body kept for inlining has no machine of its own: a lambda written in it, which kotlinc
+        // compiles as a method of its own, reads the continuation as the fake one.
+        let in_kept_lambda =
+            self.transformed_suspensions.kept_for_inlining && self.continuation_is_lambda_value();
+        let placed = self.transformed_suspensions.placed_lambda || in_kept_lambda;
+        if !self.is_fake_continuation(e) && !placed {
             return false;
         }
-        if self.transformed_suspensions.placed_lambda {
+        if placed {
             // `addFakeContinuationMarker`: the call takes the `null` as its continuation.
-            code.suspend_marker(SuspendMarker::FakeContinuation as i32, self.cw);
+            self.emit_suspend_marker(SuspendMarker::FakeContinuation, code);
             code.aconst_null();
         } else {
             self.load_fake_continuation(code);
@@ -172,7 +183,7 @@ impl Emitter<'_> {
 
     /// kotlinc's fake continuation, cast to the interface the block's parameter and the probe take.
     pub(super) fn load_fake_continuation(&mut self, code: &mut CodeBuilder) {
-        code.suspend_marker(SuspendMarker::FakeContinuation as i32, self.cw);
+        self.emit_suspend_marker(SuspendMarker::FakeContinuation, code);
         code.aconst_null();
         let continuation = self.cw.class_ref("kotlin/coroutines/Continuation");
         code.checkcast(continuation);
@@ -274,7 +285,7 @@ impl Emitter<'_> {
 
     /// The copied inline body `e` reads, under implicit coercions, when the body returns a
     /// suspension point's erased `Object` result as its declaration does.
-    fn erased_copied_body(&self, mut e: ExprId) -> Option<ExprId> {
+    pub(super) fn erased_copied_body(&self, mut e: ExprId) -> Option<ExprId> {
         while let IrExpr::TypeOp {
             op: IrTypeOp::ImplicitCoercion,
             arg,
@@ -291,7 +302,7 @@ impl Emitter<'_> {
         };
         (self.ir.is_inline_result_boundary(e)
             && self.erases_copied_frame_result(e)
-            && self.erased_suspension_point(*value).is_some())
+            && self.copied_frame_suspension_point(*value).is_some())
         .then_some(e)
     }
 
@@ -364,7 +375,7 @@ impl Emitter<'_> {
             IrExpr::NotNullAssert { operand, check } => {
                 let (operand, check) = (*operand, check.clone());
                 self.emit_erased_suspension(operand, code);
-                self.emit_null_assertion_check(e, &check, code);
+                self.emit_null_assertion_check(e, operand, &check, code);
                 return;
             }
             IrExpr::TypeOp {
@@ -405,31 +416,45 @@ impl Emitter<'_> {
             }
             return;
         }
-        code.suspend_marker(SuspendMarker::BeforeSuspend as i32, self.cw);
+        self.emit_suspend_marker(SuspendMarker::BeforeSuspend, code);
         if result == Ty::Unit || self.ir.logical_type(e) == Some(Ty::Unit) {
-            code.suspend_marker(SuspendMarker::BeforeSuspendUnitCall as i32, self.cw);
+            self.emit_suspend_marker(SuspendMarker::BeforeSuspendUnitCall, code);
         }
+    }
+
+    /// Whether `e` is an inline call whose body the splice writes into this method: the splice
+    /// brackets it after the call's own operands are bound, as kotlinc's `inlineCall` does, so the
+    /// caller's stack is not saved ahead of them.
+    fn is_spliced_inline_call(&self, e: ExprId) -> bool {
+        matches!(
+            self.ir.expr(e),
+            IrExpr::Call { callee, .. }
+                if matches!(&**callee, Callee::Static { inline, .. } if inline.can_inline())
+        )
     }
 
     /// Open suspension point `e`, before its arguments. A block has no invoke to mark: it is the
     /// point from its first instruction.
     pub(super) fn open_transformed_suspension(&mut self, e: ExprId, code: &mut CodeBuilder) {
-        if self.transformed_suspensions.results.contains_key(&e) && self.is_marked(e) {
+        if self.transformed_suspensions.results.contains_key(&e)
+            && self.is_marked(e)
+            && !self.is_spliced_inline_call(e)
+        {
             code.inline_call_marker(true);
         }
         if self.is_transformed_block(e) {
-            code.suspend_marker(SuspendMarker::BeforeSuspend as i32, self.cw);
+            self.emit_suspend_marker(SuspendMarker::BeforeSuspend, code);
             // The primitive's result kind: `Unit`, or a type parameter an inlining call site may
             // bind to `Unit` (`bind_generic_suspend_call_to_unit`).
             if self.transformed_result(e) == Some(Ty::Unit) {
-                code.suspend_marker(SuspendMarker::BeforeSuspendUnitCall as i32, self.cw);
+                self.emit_suspend_marker(SuspendMarker::BeforeSuspendUnitCall, code);
             } else if self
                 .ir
                 .intrinsic_suspension_points
                 .get(&e)
                 .is_some_and(|point| point.result.non_null().is_ty_param())
             {
-                code.suspend_marker(SuspendMarker::BeforeSuspendGenericCall as i32, self.cw);
+                self.emit_suspend_marker(SuspendMarker::BeforeSuspendGenericCall, code);
             }
             // The primitive is an inline function: kotlinc's inliner opens its body with a `nop`.
             code.nop();
@@ -453,6 +478,9 @@ impl Emitter<'_> {
             return;
         };
         let block = self.is_transformed_block(e);
+        if result == Ty::Nothing {
+            code.note_never_returning_call();
+        }
         if block && !code.is_dead() {
             // The primitive's body returns its result after the probe: the inliner replaces that
             // return with `nop; goto end` (`MethodInliner.processReturns`).
@@ -462,13 +490,15 @@ impl Emitter<'_> {
             code.bind(end);
         }
         if self.is_marked(e) {
-            code.suspend_marker(SuspendMarker::AfterSuspend as i32, self.cw);
+            self.emit_suspend_marker(SuspendMarker::AfterSuspend, code);
             if let Some(&(value_class, carrier)) =
                 self.transformed_suspensions.resumed_boxes.get(&e)
             {
                 self.unbox_on_resume(value_class, carrier, code);
             }
-            code.inline_call_marker(false);
+            if !self.is_spliced_inline_call(e) {
+                code.inline_call_marker(false);
+            }
         } else if self.transformed_suspensions.kept_for_inlining && result == Ty::Unit {
             // The invoke of an inline lambda parameter returning `Unit` in a body kept for
             // inlining: the lambda replaces it, and kotlinc marks where its result is on the stack.
@@ -523,7 +553,7 @@ impl Emitter<'_> {
     /// `Object` that keeps the direct path's type, between the markers. The transformer copies
     /// what precedes the cast to the resume path and deletes the rest.
     fn unbox_on_resume(&mut self, value_class: TypeName, carrier: Ty, code: &mut CodeBuilder) {
-        code.suspend_marker(SuspendMarker::BeforeUnboxInlineClass as i32, self.cw);
+        self.emit_suspend_marker(SuspendMarker::BeforeUnboxInlineClass, code);
         super::value_class_adapters::emit_value_class_unbox_adapter(
             self.cw,
             code,
@@ -533,7 +563,7 @@ impl Emitter<'_> {
         );
         let object = self.cw.class_ref("java/lang/Object");
         code.checkcast(object);
-        code.suspend_marker(SuspendMarker::AfterUnboxInlineClass as i32, self.cw);
+        self.emit_suspend_marker(SuspendMarker::AfterUnboxInlineClass, code);
     }
 
     /// Arm the emission of a function the transformer takes: its suspension points, and the
@@ -590,20 +620,31 @@ impl Emitter<'_> {
         slot: u16,
     ) -> (TransformedSuspensions, Option<u16>) {
         let continuation = self.continuation_slot.replace(slot);
+        // The points of the frame the lambda is placed in stay points: a transformer that owns
+        // it takes the lambda's suspensions as its own once they are placed.
+        let caller = &self.transformed_suspensions;
+        let mut results = caller.results.clone();
+        results.extend(
+            machine
+                .suspensions
+                .iter()
+                .map(|suspension| (suspension.call, suspension.result)),
+        );
+        let mut resumed_boxes = caller.resumed_boxes.clone();
+        resumed_boxes.extend(
+            machine
+                .suspensions
+                .iter()
+                .filter_map(|suspension| Some((suspension.call, suspension.resumed_box?))),
+        );
+        let mut fake_continuations = caller.fake_continuations.clone();
+        fake_continuations.extend(machine.fake_continuations.iter().copied());
         let suspensions = std::mem::replace(
             &mut self.transformed_suspensions,
             TransformedSuspensions {
-                results: machine
-                    .suspensions
-                    .iter()
-                    .map(|suspension| (suspension.call, suspension.result))
-                    .collect(),
-                resumed_boxes: machine
-                    .suspensions
-                    .iter()
-                    .filter_map(|suspension| Some((suspension.call, suspension.resumed_box?)))
-                    .collect(),
-                fake_continuations: machine.fake_continuations.iter().copied().collect(),
+                results,
+                resumed_boxes,
+                fake_continuations,
                 placed_lambda: true,
                 ..TransformedSuspensions::default()
             },
@@ -677,6 +718,16 @@ impl Emitter<'_> {
         self.written_suspend_marker(SuspendMarker::AfterInlineSuspend, code);
     }
 
+    /// `InlineMarker.mark(marker)`: the real call in a body kept for inlining (no coroutine
+    /// transformer runs over it), and the internal stand-in instruction otherwise.
+    fn emit_suspend_marker(&mut self, marker: SuspendMarker, code: &mut CodeBuilder) {
+        if self.transformed_suspensions.kept_for_inlining {
+            self.written_suspend_marker(marker, code);
+        } else {
+            code.suspend_marker(marker as i32, self.cw);
+        }
+    }
+
     /// `InlineMarker.mark(marker)` as the call the class file holds: no transformer runs over a
     /// body kept for inlining, so nothing else writes its markers out.
     fn written_suspend_marker(&mut self, marker: SuspendMarker, code: &mut CodeBuilder) {
@@ -713,7 +764,10 @@ impl Emitter<'_> {
 
     /// Whether suspension point `e` is written between its markers.
     fn is_marked(&self, e: ExprId) -> bool {
+        // A call inlined from its callee's compiled body is no suspension point: the body's own
+        // calls carry the markers, and the call only hands it the fake continuation.
         !self.transformed_suspensions.inlined.contains(&e)
+            && self.ir.compiled_inline_call(e).is_none()
     }
 
     /// Mark the read of a suspend lambda's parameter from its field, just stored by declaration
@@ -722,11 +776,7 @@ impl Emitter<'_> {
         if !self.suspend_lambda_parameter_reads.contains(&e) {
             return;
         }
-        if self.transformed_suspensions.kept_for_inlining {
-            self.written_suspend_marker(SuspendMarker::SuspendLambdaParameter, code);
-        } else {
-            code.suspend_marker(SuspendMarker::SuspendLambdaParameter as i32, self.cw);
-        }
+        self.emit_suspend_marker(SuspendMarker::SuspendLambdaParameter, code);
     }
 }
 

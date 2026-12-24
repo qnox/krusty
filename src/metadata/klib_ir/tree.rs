@@ -978,6 +978,15 @@ pub struct KlibIrFunction {
 }
 
 impl KlibIrFunction {
+    /// Whether a value parameter of this function serializes a default a call may leave it to.
+    pub fn declares_default(&self) -> bool {
+        self.context_parameters
+            .iter()
+            .chain(&self.extension_receiver)
+            .chain(&self.regular_parameters)
+            .any(|parameter| parameter.default_value.is_some())
+    }
+
     /// The synthetic body of an enum's compiler-generated member (`values`, `valueOf` or the
     /// `entries` getter): the producer's own record that the backend provides the implementation.
     pub fn enum_special_member(&self) -> Option<KlibIrSyntheticBody> {

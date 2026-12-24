@@ -25,6 +25,23 @@ pub struct IrJsExternalCallback {
     pub result: IrJsExternalType,
 }
 
+impl IrJsExternalCallback {
+    /// Register the checked crossing contract, using one ordinal for equal callback shapes.
+    pub fn register(self, callbacks: &mut Vec<Self>, nullable: bool) -> IrJsExternalType {
+        let index = callbacks
+            .iter()
+            .position(|known| *known == self)
+            .unwrap_or_else(|| {
+                callbacks.push(self);
+                callbacks.len() - 1
+            });
+        IrJsExternalType::Function {
+            nullable,
+            callback: index as u32,
+        }
+    }
+}
+
 impl IrJsExternalType {
     /// Whether a value of `ty` crosses by value, as Kotlin/Wasm's JavaScript interop passes it: a
     /// number, `Char` (its code), `Long` (a `BigInt`), the unsigned integers (their unsigned value),
@@ -73,4 +90,7 @@ pub struct IrJsExternal {
     pub result: IrJsExternalType,
     /// The function values the operands cross as, by `Function::callback`.
     pub callbacks: Vec<IrJsExternalCallback>,
+    /// The package of the external declaration, which qualifies the class kotlinc-wasm gives a
+    /// function value that wraps a JavaScript function this declaration passes.
+    pub package: Vec<String>,
 }

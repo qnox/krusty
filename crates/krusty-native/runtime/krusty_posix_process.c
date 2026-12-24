@@ -60,6 +60,9 @@ static long kt_processors(void) {
     return count > 0 ? count : 1;
 }
 
+/* `kotlin.native.Platform.availableProcessors` reads this: the processors the process may run on. */
+kt_int kt_platform_available_processors(void) { return (kt_int)kt_processors(); }
+
 int getpagesize(void) { return (int)kt_auxiliary_value(KT_AT_PAGESZ, 4096); }
 
 long sysconf(int name) {

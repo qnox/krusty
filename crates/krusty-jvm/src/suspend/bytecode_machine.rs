@@ -115,15 +115,25 @@ pub(super) fn route(
             return Routed::Failed;
         }
     }
-    if let Some(close) = ir.function_position(fid).close_line {
-        let own_result = route.context.orig_rets[fid as usize];
-        let tail_calls: Vec<ExprId> = suspensions
-            .iter()
-            .filter(|suspension| unit_return || suspension.result == own_result)
-            .map(|suspension| suspension.call)
-            .collect();
-        return_tail_calls(ir, body, &tail_calls, unit_return, close);
-    }
+    // The line kotlinc marks a suspend function's tail returns at, by function shape. A block body
+    // falls off its closing brace, which the function records. An expression body has no brace:
+    // the return lowering appends after its expression carries the expression's end line.
+    let tail_return_line = match ir.function_position(fid).close_line {
+        Some(close) => Some(close),
+        None => match ir.expr(body) {
+            IrExpr::Block { stmts, .. } => stmts
+                .last()
+                .and_then(|&last| ir.implicit_return_end_line(last)),
+            _ => None,
+        },
+    };
+    let own_result = route.context.orig_rets[fid as usize];
+    let tail_calls: Vec<ExprId> = suspensions
+        .iter()
+        .filter(|suspension| unit_return || suspension.result == own_result)
+        .map(|suspension| suspension.call)
+        .collect();
+    return_tail_calls(ir, body, &tail_calls, unit_return, tail_return_line);
     if !box_returns(ir, body) {
         return Routed::Failed;
     }

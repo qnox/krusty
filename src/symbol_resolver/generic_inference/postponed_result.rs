@@ -246,6 +246,26 @@ fn bind_concrete_parameter(
                     bind_concrete_parameter(nested, shape, actual, outer_formals, binds)
                 })
         }
+        // A function type relates its parameters and result the way a classifier relates its
+        // arguments: `(T) -> T` produced where `(String) -> R` is expected fixes `T = String`.
+        TyKind::Fun(shape) => {
+            let TyKind::Fun(actual) = actual.kind() else {
+                return true;
+            };
+            if shape.params.len() != actual.params.len()
+                || shape.has_receiver != actual.has_receiver
+            {
+                return true;
+            }
+            shape
+                .params
+                .iter()
+                .zip(actual.params.iter())
+                .all(|(&shape, &actual)| {
+                    bind_concrete_parameter(nested, shape, actual, outer_formals, binds)
+                })
+                && bind_concrete_parameter(nested, shape.ret, actual.ret, outer_formals, binds)
+        }
         _ => true,
     }
 }

@@ -118,6 +118,7 @@ impl BodyFirChecker<'_> {
             self.body
                 .add_platform_narrowing(crate::fir::FirPlatformNarrowing {
                     message: Some(message),
+                    kotlin_property: None,
                     site: crate::fir::FirPlatformNarrowingSite::Value,
                 }),
         )
