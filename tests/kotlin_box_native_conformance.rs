@@ -2169,6 +2169,16 @@ fn native_official_dependency_interface_call_leaving_defaults_runs_the_default_e
     );
 }
 
+/// A library body passes a star-projected class value where its own unchecked cast named the
+/// class with an argument.
+#[test]
+fn native_official_dependency_passes_a_star_projected_class() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyPassesStarProjectedClass.kt"),
+        "DependencyBodyPassesStarProjectedClass",
+    );
+}
+
 /// A library body tests for a sealed interface private to its file and calls a member of it.
 #[test]
 fn native_official_dependency_uses_private_sealed_interface() {
@@ -3560,6 +3570,9 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
         "nativeLibraryValueClasses",
     );
 }
+
+#[path = "native_dependency_projected_arguments.rs"]
+mod dependency_projected_arguments;
 
 /// A library function ends in a `try` all of whose paths leave it.
 #[test]
