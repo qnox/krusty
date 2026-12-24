@@ -948,6 +948,22 @@ pub trait SignatureSemantics:
         })
     }
 
+    /// Whether `expected` (a contextual function's expected result) names variables a builder
+    /// frame of `declaration` solves, so its tail can be completed against the frame's solution.
+    fn expects_scoped_solution(&self, _declaration: DeclarationId, _expected: ResolvedTy) -> bool {
+        false
+    }
+
+    /// `expected` with the variables of `declaration`'s builder frame replaced by what the frame
+    /// has collected, when that leaves no variable open.
+    fn solved_scoped_expectation(
+        &self,
+        _declaration: DeclarationId,
+        _expected: ResolvedTy,
+    ) -> Option<ResolvedTy> {
+        None
+    }
+
     fn make_contextual_function_type(
         &self,
         _function: ContextualFunctionSite,

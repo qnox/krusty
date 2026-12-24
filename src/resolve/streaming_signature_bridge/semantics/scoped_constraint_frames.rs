@@ -183,6 +183,29 @@ impl ProductionSignatureSemantics<'_> {
         None
     }
 
+    /// `ty` with the variables of `declaration`'s active builder frame replaced by what the frame
+    /// has collected so far. `None` when `ty` names none of the frame's variables.
+    pub(in crate::resolve::streaming_signature_bridge) fn scoped_frame_solution(
+        &self,
+        declaration: crate::fir::DeclarationId,
+        ty: Ty,
+    ) -> Option<Ty> {
+        let (owner, index) = self.active_scoped_constraint_frame(declaration)?;
+        let inputs = self.scoped_frames.inputs.borrow();
+        let mut formals = crate::fx_hash::HashSet::default();
+        for input in inputs.get(&owner)?.get(index)? {
+            crate::types::collect_type_parameters(*input, &mut formals);
+        }
+        let mut mentioned = crate::fx_hash::HashSet::default();
+        crate::types::collect_type_parameters(ty, &mut mentioned);
+        if !mentioned.iter().any(|name| formals.contains(name)) {
+            return None;
+        }
+        let active = self.scoped_frames.active.borrow();
+        let bindings = active.get(&owner)?.get(index)?;
+        Some(crate::symbol_resolver::ty_subst_keep_unbound(ty, bindings))
+    }
+
     pub(super) fn push_scoped_receiver(
         &self,
         declaration: crate::fir::DeclarationId,
@@ -302,7 +325,7 @@ impl ProductionSignatureSemantics<'_> {
     /// own type variables: a relation between one of them and a builder variable
     /// (`wrap(this)` relating `X` to `E`) is solved by the callee's own inference and is not a
     /// bound of the builder variable.
-    pub(super) fn record_scoped_call_constraints(
+    pub(in crate::resolve::streaming_signature_bridge) fn record_scoped_call_constraints(
         &self,
         scope: crate::fir::SignatureScope,
         parameters: &[Ty],
