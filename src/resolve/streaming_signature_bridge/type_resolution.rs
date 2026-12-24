@@ -257,9 +257,15 @@ impl ProductionSignatureSemantics<'_> {
             };
             return self.record_source_diagnostic_at(owner.0, owner.1, span, message);
         }
-        let segment = match miss {
-            Some(crate::symbol_resolver::ClassifierMiss::Unresolved(segment)) => segment.name,
-            _ => spelling.to_string(),
+        let (segment, span) = match miss {
+            Some(crate::symbol_resolver::ClassifierMiss::Unresolved(segment)) => {
+                let span = self
+                    .headers
+                    .syntax
+                    .type_segment_span(owner.1, span, segment.index);
+                (segment.name, span)
+            }
+            _ => (spelling.to_string(), span),
         };
         self.record_source_diagnostic_at(
             owner.0,

@@ -2802,9 +2802,12 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             None => {
                                 if !compact_local_header {
                                     let segment = class_names.unresolved_segment(s);
+                                    let written =
+                                        supertype_reference_span(&classifier_header, c.span, s);
                                     diags.report_error(
-                                        // An unresolved supertype is diagnosed at its own source span.
-                                        supertype_reference_span(&classifier_header, c.span, s),
+                                        // An unresolved supertype is diagnosed at the failing
+                                        // segment of its own source span.
+                                        class_names.type_segment_span(written, segment.index),
                                         crate::diagnostic_wording::unresolved_type_reference(
                                             &segment.name,
                                         ),

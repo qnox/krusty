@@ -145,6 +145,9 @@ impl Parser<'_> {
                 }
                 let segments = self.parse_qualified_name_segments();
                 let callee_span = segments.last().map(|(_, span)| *span);
+                self.file
+                    .type_segment_spans
+                    .record(sup_span, segments.iter().map(|(_, span)| *span).collect());
                 let name = segments
                     .into_iter()
                     .map(|(segment, _)| segment)

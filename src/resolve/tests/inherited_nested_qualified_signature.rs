@@ -15,7 +15,7 @@ fn inherited_nested_classifier_suffix_does_not_inherit_from_root_superclass() {
     assert_eq!(diagnostic.severity, crate::diag::Severity::Error);
     assert_eq!(
         &source[diagnostic.span.lo as usize..diagnostic.span.hi as usize],
-        "Dir"
+        "Sub"
     );
 }
 

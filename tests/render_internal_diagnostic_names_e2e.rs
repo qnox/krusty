@@ -838,6 +838,44 @@ val r = ::p
                 "val p: String",
             ],
         },
+        // An unresolved qualified type is reported at the segment that failed, wherever the type is
+        // written: a parameter, a local, a cast, a type argument, a base class or an interface.
+        Case {
+            file: "QualifiedPositions.kt",
+            source: "\
+open class S { class M }
+class D : S()
+object A { object B { class C } }
+fun f1(x: D.M) {}
+fun f2(x: A.B.Z) {}
+fun f3(x: A.Q.C) {}
+fun f4(x: Zz.B.C) {}
+fun f5(x: kotlin.collections.Nope) {}
+fun f6(x: A.A.A) {}
+fun g() { val a: D.M? = null; val b: A.Q.C? = null; val c = null as A.B.Z? }
+class H : A.Q.C()
+interface J
+class K : A.Q.C, J
+interface L : A.B.Z
+val p: List<A.Q.C> = TODO()
+",
+            arguments: &[],
+            diagnostics: &[
+                "QualifiedPositions.kt:4:13: error: [UNRESOLVED_REFERENCE] Unresolved reference 'M'.",
+                "QualifiedPositions.kt:5:15: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Z'.",
+                "QualifiedPositions.kt:6:13: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Q'.",
+                "QualifiedPositions.kt:7:11: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Zz'.",
+                "QualifiedPositions.kt:8:30: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Nope'.",
+                "QualifiedPositions.kt:9:13: error: [UNRESOLVED_REFERENCE] Unresolved reference 'A'.",
+                "QualifiedPositions.kt:10:20: error: [UNRESOLVED_REFERENCE] Unresolved reference 'M'.",
+                "QualifiedPositions.kt:10:40: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Q'.",
+                "QualifiedPositions.kt:10:73: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Z'.",
+                "QualifiedPositions.kt:11:13: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Q'.",
+                "QualifiedPositions.kt:13:13: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Q'.",
+                "QualifiedPositions.kt:14:19: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Z'.",
+                "QualifiedPositions.kt:15:15: error: [UNRESOLVED_REFERENCE] Unresolved reference 'Q'.",
+            ],
+        },
         // A block body that can reach its end where a value is required: kotlinc reports it at the
         // body's closing brace, for functions, accessors and local functions alike.
         Case {
