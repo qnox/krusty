@@ -175,10 +175,25 @@ fn a_member_function_reports_its_conflicting_parameters() {
     );
 }
 
+/// Unnamed locals bind nothing, so two of them never conflict. The feature is a language feature of
+/// 2.5; an earlier kotlinc rejects it, and krusty must reject exactly what that kotlinc does.
+#[test]
+fn unnamed_locals_do_not_conflict() {
+    let source = "fun f() {\n    val _ = 1\n    val _ = 2\n}\n";
+    if krusty::kotlin_version::environment_release()
+        >= krusty::kotlin_version::KotlinVersion::V2_5_0
+    {
+        assert_accepted(source);
+    } else {
+        let (krusty, reference) = both_compilers(source);
+        assert_eq!(krusty, reference, "krusty differs from kotlinc");
+    }
+}
+
 #[test]
 fn shadowing_an_outer_name_is_not_a_conflict() {
     assert_accepted(
-        "fun f(a: Int) {\n    val b = 1\n    run {\n        val b = 2\n        val a = 3\n    }\n    try {\n        val a = 1\n    } catch (e: Exception) {\n        val e = 1\n    }\n    for (i in 1..2) {\n        val i = 0\n    }\n    val _ = 1\n    val _ = 2\n}\n",
+        "fun f(a: Int) {\n    val b = 1\n    run {\n        val b = 2\n        val a = 3\n    }\n    try {\n        val a = 1\n    } catch (e: Exception) {\n        val e = 1\n    }\n    for (i in 1..2) {\n        val i = 0\n    }\n}\n",
     );
 }
 
