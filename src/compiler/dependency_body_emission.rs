@@ -530,13 +530,14 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         .and_then(|preparation| preparation.target_calls)
         .and_then(|calls| calls.added_constructors)
         .map(|added| {
+            let projection_list = super::backend_handoff::projection_list(platform);
             let reachable: Vec<_> = runtime
                 .iter()
                 .filter_map(|root| root.klib_body_callable())
                 .chain(ordinary.iter().cloned())
                 .collect();
             emitted_roots::rewrite_added_constructors(platform, bodies, &reachable, &|callee| {
-                added(platform, callee)
+                added(callee, projection_list.as_ref())
             })
         })
         .unwrap_or_default();

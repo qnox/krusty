@@ -258,7 +258,7 @@ impl BodyGraph {
                 // members' edges are frozen before a rewrite introduces the construction.
                 if crate::backend::target_calls::is_ktype_arguments_getter(&realization) {
                     pending.extend(
-                        crate::resolve::selected_ktype_projection_list(source)
+                        crate::resolve::ktype_selection::selected_projection_list(source)
                             .and_then(|construction| {
                                 source.external_callable(construction.constructor)
                             })
