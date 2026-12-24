@@ -109,7 +109,7 @@ impl Body<'_> {
 
     /// The global holding `classifier`'s record, named here: a classifier this file declares
     /// from the facts common IR recorded for it, any other from its published declaration name.
-    fn type_info(&mut self, classifier: TypeName) -> Result<u32, Unsupported> {
+    pub(super) fn type_info(&mut self, classifier: TypeName) -> Result<u32, Unsupported> {
         let names = match self.ir.class_id_by_name(classifier) {
             Some(class) => declared_class(self.ir, class),
             None => published_classifier(self.classifiers, classifier).ok_or_else(|| {

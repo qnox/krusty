@@ -133,18 +133,30 @@ impl DependencyCallableSignature<'_> {
         let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
             return false;
         };
-        let is_class = |ty: &Ty| {
-            !ty.is_nullable()
-                && ty
-                    .nominal_classifier()
-                    .is_some_and(|class| class.matches("kotlin/reflect/KClass"))
-        };
         self.owner == SemanticCallableOwner::Package(type_name("kotlin/native/internal"))
             && self.name == "findAssociatedObject"
             && self.kind == ExternalCallableKind::Extension
-            && matches!(self.parameters, [receiver, key] if is_class(receiver) && is_class(key))
+            && matches!(self.parameters, [receiver, key] if is_kclass(receiver) && is_kclass(key))
             && self.result == Ty::nullable(Ty::obj_name(crate::types::wk::any()))
             && signature.package().segments() == ["kotlin", "native", "internal"]
+            && signature.declaration().segments() == ["findAssociatedObject"]
+    }
+
+    /// `kotlin.wasm.internal.findAssociatedObject`, which `KClass.findAssociatedObject` of the
+    /// Wasm stdlib calls: `internal fun findAssociatedObject(klass: KClass<*>, key: KClass<*>):
+    /// Any?`. The stdlib body reads a class's type id through its own `KClass` implementation and
+    /// asks a getter function a module descriptor registers, so a target that builds its classes
+    /// and its module differently answers the lookup itself.
+    pub fn is_wasm_associated_object_lookup(self) -> bool {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return false;
+        };
+        self.owner == SemanticCallableOwner::Package(type_name("kotlin/wasm/internal"))
+            && self.name == "findAssociatedObject"
+            && self.kind == ExternalCallableKind::TopLevel
+            && matches!(self.parameters, [klass, key] if is_kclass(klass) && is_kclass(key))
+            && self.result == Ty::nullable(Ty::obj_name(crate::types::wk::any()))
+            && signature.package().segments() == ["kotlin", "wasm", "internal"]
             && signature.declaration().segments() == ["findAssociatedObject"]
     }
 
@@ -166,4 +178,12 @@ impl DependencyCallableSignature<'_> {
             && signature.package().segments() == ["kotlinx", "cinterop"]
             && signature.declaration().segments() == ["typeOf"]
     }
+}
+
+/// A non-null `kotlin.reflect.KClass<*>`.
+fn is_kclass(ty: &Ty) -> bool {
+    !ty.is_nullable()
+        && ty
+            .nominal_classifier()
+            .is_some_and(|class| class.matches("kotlin/reflect/KClass"))
 }
