@@ -14,9 +14,9 @@ fn both_compilers(source: &str) -> (Vec<ObservedError>, Vec<ObservedError>) {
         &["-Xrender-internal-diagnostic-names".to_string()],
     );
     assert_eq!(
-        result.reference_code, 1,
-        "kotlinc exited {} rather than rejecting {source:?}: {}",
-        result.reference_code, result.reference_stderr
+        result.krusty_code, result.reference_code,
+        "krusty exited {} while kotlinc exited {} for {source:?}:\nkrusty: {}\nkotlinc: {}",
+        result.krusty_code, result.reference_code, result.krusty_stderr, result.reference_stderr
     );
     (
         complete_errors(&result.krusty_stderr, true),
@@ -175,19 +175,13 @@ fn a_member_function_reports_its_conflicting_parameters() {
     );
 }
 
-/// Unnamed locals bind nothing, so two of them never conflict. The feature is a language feature of
-/// 2.5; an earlier kotlinc rejects it, and krusty must reject exactly what that kotlinc does.
+/// Unnamed locals bind nothing, so two of them never conflict. kotlinc is the oracle on every
+/// release: compare krusty's exit code and complete error report against it.
 #[test]
 fn unnamed_locals_do_not_conflict() {
     let source = "fun f() {\n    val _ = 1\n    val _ = 2\n}\n";
-    if krusty::kotlin_version::environment_release()
-        >= krusty::kotlin_version::KotlinVersion::V2_5_0
-    {
-        assert_accepted(source);
-    } else {
-        let (krusty, reference) = both_compilers(source);
-        assert_eq!(krusty, reference, "krusty differs from kotlinc");
-    }
+    let (krusty, reference) = both_compilers(source);
+    assert_eq!(krusty, reference, "krusty differs from kotlinc");
 }
 
 #[test]
