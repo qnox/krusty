@@ -2222,6 +2222,43 @@ fn formal_is_lambda_result(signature: &GenericSig, formal: &str) -> bool {
         })
 }
 
+/// `X?` expected as `A?` bounds `X` by `A?` from above (`X <: A?`), not `X = A`. Wherever the
+/// declared result and the expectation meet at a nullable lambda-result variable, in the result
+/// itself or in a type argument (`Pair<X?, Int>`), the variable keeps the expectation's null half
+/// so a lambda that returns `A?` is its evidence instead of being rejected against `A`.
+fn keep_expected_null_halves(
+    signature: &GenericSig,
+    declared: Ty,
+    expected: Ty,
+    bindings: &mut GSigBinds,
+) {
+    match (declared.kind(), expected.kind()) {
+        (TyKind::Nullable(declared_inner), TyKind::Nullable(expected_inner)) => {
+            if let TyKind::TyParam(name, _) | TyKind::Var(name, _) = declared_inner.kind() {
+                if formal_is_lambda_result(signature, name.as_str())
+                    && bindings.get(name.as_str()).copied() == Some(expected.non_null())
+                {
+                    bindings.insert(name, expected);
+                }
+            } else {
+                keep_expected_null_halves(signature, declared_inner, expected_inner, bindings);
+            }
+        }
+        (TyKind::Obj(declared_owner, declared_arguments), TyKind::Obj(owner, arguments))
+            if declared_owner == owner =>
+        {
+            for (&declared, &expected) in declared_arguments.iter().zip(arguments) {
+                keep_expected_null_halves(signature, declared, expected, bindings);
+            }
+        }
+        (TyKind::OutProjection(declared), TyKind::OutProjection(expected))
+        | (TyKind::InProjection(declared), TyKind::InProjection(expected)) => {
+            keep_expected_null_halves(signature, declared, expected, bindings);
+        }
+        _ => {}
+    }
+}
+
 fn infer_generic_return_bindings_impl(
     source: Option<&dyn SymbolSource>,
     generic_sig: &GenericSig,
@@ -2250,18 +2287,7 @@ fn infer_generic_return_bindings_impl(
     bindings.retain(|formal, _| {
         known.contains_key(formal) || !formal_is_lambda_result(generic_sig, formal)
     });
-    // `X?` expected as `A?` bounds `X` by `A?` from above: `X <: A?`, not `X = A`. A lambda that
-    // returns `A?` is the variable's evidence, so the expectation keeps its null half.
-    if let TyKind::Nullable(inner) = generic_sig.ret.kind() {
-        if let TyKind::TyParam(name, _) | TyKind::Var(name, _) = inner.kind() {
-            if expected.is_nullable()
-                && formal_is_lambda_result(generic_sig, name.as_str())
-                && bindings.get(name.as_str()).copied() == Some(expected.non_null())
-            {
-                bindings.insert(name, expected);
-            }
-        }
-    }
+    keep_expected_null_halves(generic_sig, generic_sig.ret, expected, &mut bindings);
     if bindings.is_empty() {
         return None;
     }
