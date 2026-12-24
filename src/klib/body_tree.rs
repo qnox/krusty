@@ -835,6 +835,21 @@ impl Translation<'_> {
     }
 
     fn expr(&mut self, expression: ExprId) -> Option<BodyExprId> {
+        let written = self.expr_unnamed(expression);
+        if written.is_none() {
+            crate::trace_compiler!(
+                "lower",
+                "the KLIB body writer cannot write expression {expression}: {}",
+                format!("{:?}", self.scope.ir.expr(expression))
+                    .chars()
+                    .take(240)
+                    .collect::<String>()
+            );
+        }
+        written
+    }
+
+    fn expr_unnamed(&mut self, expression: ExprId) -> Option<BodyExprId> {
         let ir = self.scope.ir;
         // A primitive lowering expanded in place is serialized as the call kotlinc writes.
         if let Some(kept) = ir
@@ -1697,6 +1712,24 @@ impl Translation<'_> {
         dispatch_receiver: Option<ExprId>,
         args: &[ExprId],
     ) -> Option<BodyExprId> {
+        let written = self.call_unnamed(expression, callee, dispatch_receiver, args);
+        if written.is_none() {
+            crate::trace_compiler!(
+                "lower",
+                "the KLIB body writer cannot write the call {expression} of {}",
+                format!("{callee:?}").chars().take(240).collect::<String>()
+            );
+        }
+        written
+    }
+
+    fn call_unnamed(
+        &mut self,
+        expression: ExprId,
+        callee: &Callee,
+        dispatch_receiver: Option<ExprId>,
+        args: &[ExprId],
+    ) -> Option<BodyExprId> {
         if let Callee::Intrinsic {
             operation:
                 IrIntrinsic::NullableAnyToString {
@@ -2084,7 +2117,6 @@ impl Translation<'_> {
             };
             let slot = arguments.get_mut(ordinal as usize)?;
             if owner != callable
-                || substitution.reified
                 || !substitution.additional_bounds.is_empty()
                 || slot.is_some()
                 || !self.supported(substitution.value)

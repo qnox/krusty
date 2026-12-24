@@ -64,9 +64,16 @@ impl DependencyInlineTemplates for KlibInlineTemplates {
         if selected.compiled_parameters().is_some() {
             return None;
         }
+        // An inline function expands from its prepared-inline copy, and a constructor, which is
+        // never inline, from its declaration. The hierarchy the expansion reads is frozen from
+        // the same copy, because the types of that body are the ones it checks.
+        let prepared = match realization.kind {
+            crate::libraries::ExternalCallableKind::Constructor => bodies.bodies(),
+            _ => bodies.inline_bodies(),
+        };
         let checked = crate::resolve::for_checked_klib_bodies(
             self.platform.as_ref(),
-            bodies.bodies(),
+            prepared,
             [selected],
             // A template reads only the checked type hierarchy, never builtin implementations.
             &[],
@@ -79,12 +86,6 @@ impl DependencyInlineTemplates for KlibInlineTemplates {
             source: self.platform.as_ref(),
             dependency_facts: &checked,
             compiler_implemented: &|callee| self.compiler_implemented(callee),
-        };
-        // An inline function expands from its prepared-inline copy, and a constructor, which is
-        // never inline, from its declaration.
-        let prepared = match realization.kind {
-            crate::libraries::ExternalCallableKind::Constructor => bodies.bodies(),
-            _ => bodies.inline_bodies(),
         };
         let Some(template) = lower_inline_template(ir, &realization, prepared, callees) else {
             crate::trace_compiler!(

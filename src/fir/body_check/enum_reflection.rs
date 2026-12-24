@@ -37,7 +37,10 @@ pub(super) fn reified_parameter_operation<E>(
         }
         Some(CompilerIntrinsic::EnumEntries) => (
             ret.non_null().type_args().first().copied(),
-            |classifier, _| FirIntrinsic::EnumEntries { classifier },
+            |classifier, inline_dependency| FirIntrinsic::EnumEntries {
+                classifier,
+                inline_dependency,
+            },
         ),
         _ => return Ok(None),
     };

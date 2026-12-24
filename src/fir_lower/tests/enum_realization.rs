@@ -487,6 +487,7 @@ fn the_enum_entries_intrinsic_calls_the_entries_getter() {
         callee: Box::new(Callee::Intrinsic {
             operation: crate::ir::IrIntrinsic::EnumEntries {
                 classifier: Ty::obj_name(shade),
+                inline_dependency: None,
             },
             ret: entries_type(shade),
         }),

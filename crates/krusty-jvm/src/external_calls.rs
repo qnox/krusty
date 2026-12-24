@@ -1220,6 +1220,7 @@ fn realize_expressions(
                 });
                 Some(krusty::ir::IrIntrinsic::EnumEntries {
                     classifier: classifier.ok_or(target)?,
+                    inline_dependency: None,
                 })
             }
             // The declaration's only type parameter is the whole operand. Its checked value keeps

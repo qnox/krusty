@@ -389,6 +389,7 @@ fn intrinsic_type_operand_mut(operation: &mut IrIntrinsic) -> Option<&mut Ty> {
         }
         | IrIntrinsic::EnumEntries {
             classifier: operand,
+            ..
         }
         | IrIntrinsic::GeneratedPropertyEquals { ty: operand }
         | IrIntrinsic::Ieee754Equals { operand }
