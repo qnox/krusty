@@ -2250,6 +2250,18 @@ fn infer_generic_return_bindings_impl(
     bindings.retain(|formal, _| {
         known.contains_key(formal) || !formal_is_lambda_result(generic_sig, formal)
     });
+    // `X?` expected as `A?` bounds `X` by `A?` from above: `X <: A?`, not `X = A`. A lambda that
+    // returns `A?` is the variable's evidence, so the expectation keeps its null half.
+    if let TyKind::Nullable(inner) = generic_sig.ret.kind() {
+        if let TyKind::TyParam(name, _) | TyKind::Var(name, _) = inner.kind() {
+            if expected.is_nullable()
+                && formal_is_lambda_result(generic_sig, name.as_str())
+                && bindings.get(name.as_str()).copied() == Some(expected.non_null())
+            {
+                bindings.insert(name, expected);
+            }
+        }
+    }
     if bindings.is_empty() {
         return None;
     }
