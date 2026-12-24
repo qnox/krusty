@@ -416,7 +416,6 @@ compiler/testData/diagnostics/tests/callableReference/constraintFromLHSWithCorre
 compiler/testData/diagnostics/tests/callableReference/deprecateTopLevelReferenceWithCompanionLHS.kt
 compiler/testData/diagnostics/tests/callableReference/expectedTypeAsSubtypeOfFunctionType.kt
 compiler/testData/diagnostics/tests/callableReference/function/abstractClassConstructors.kt
-compiler/testData/diagnostics/tests/callableReference/function/ambiguityTopLevelVsTopLevel.kt
 compiler/testData/diagnostics/tests/callableReference/function/ambiguityTopLevelVsTopLevelGeneric.kt
 compiler/testData/diagnostics/tests/callableReference/function/annotationClassConstructor.kt
 compiler/testData/diagnostics/tests/callableReference/function/empty.kt
@@ -458,7 +457,6 @@ compiler/testData/diagnostics/tests/callableReference/kt34314.kt
 compiler/testData/diagnostics/tests/callableReference/kt34314_lambda.kt
 compiler/testData/diagnostics/tests/callableReference/kt37530.kt
 compiler/testData/diagnostics/tests/callableReference/kt46437.kt
-compiler/testData/diagnostics/tests/callableReference/kt49038.kt
 compiler/testData/diagnostics/tests/callableReference/kt52503.kt
 compiler/testData/diagnostics/tests/callableReference/kt55373.kt
 compiler/testData/diagnostics/tests/callableReference/memberExtensionsImportedFromObjectsUnsupported.kt
@@ -479,7 +477,6 @@ compiler/testData/diagnostics/tests/callableReference/propertyOfNestedGenericCla
 compiler/testData/diagnostics/tests/callableReference/referenceToCompanionObjectMemberViaClassNameCompatibility.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/adaptedReferenceAgainstReflectionType.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/ambiguityWhenNoApplicableCallableReferenceCandidate.kt
-compiler/testData/diagnostics/tests/callableReference/resolve/ambiguousWithVararg.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/byGenericArgType.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/byValType.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/callableReferenceToVarargWithOverload.kt
@@ -494,7 +491,6 @@ compiler/testData/diagnostics/tests/callableReference/resolve/multipleOutersAndM
 compiler/testData/diagnostics/tests/callableReference/resolve/overloads.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/resolveReferenceAgainstKFunctionAndKPrpoerty.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/valVsFun.kt
-compiler/testData/diagnostics/tests/callableReference/resolve/withAs.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/withExtFun.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/withGenericFun.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/withPlaceholderTypes.kt
@@ -2484,7 +2480,6 @@ compiler/testData/diagnostics/tests/inference/fixationOrder/inputTypesFirst.kt
 compiler/testData/diagnostics/tests/inference/fixationOrder/inputTypesFirstSimplified.kt
 compiler/testData/diagnostics/tests/inference/fixationOrder/inputTypesFirstSimplifiedFeatureDisabled.kt
 compiler/testData/diagnostics/tests/inference/fixationOrder/onesForOutputTypesPostponed.kt
-compiler/testData/diagnostics/tests/inference/fixationOrder/revisableAtomVsPCLA.kt
 compiler/testData/diagnostics/tests/inference/flexibleConstraints.kt
 compiler/testData/diagnostics/tests/inference/flexibleTypeAtRightSideOfElvis.kt
 compiler/testData/diagnostics/tests/inference/forks/failForkPointWhenNoneOfThemSuccessful.kt
@@ -5407,7 +5402,6 @@ compiler/testData/diagnostics/testsWithStdLib/annotations/useSiteTargetOnExpress
 compiler/testData/diagnostics/testsWithStdLib/assert/cast.kt
 compiler/testData/diagnostics/testsWithStdLib/assert/safeCall.kt
 compiler/testData/diagnostics/testsWithStdLib/assignmentWithWrongLhs.kt
-compiler/testData/diagnostics/testsWithStdLib/callableReferences/beyoundCalls.kt
 compiler/testData/diagnostics/testsWithStdLib/callableReferences/companions.kt
 compiler/testData/diagnostics/testsWithStdLib/callableReferences/differentLevels.kt
 compiler/testData/diagnostics/testsWithStdLib/callableReferences/fromBasicDiagnosticTests/ambiguityWhenNoApplicableCallableReferenceCandidate.kt

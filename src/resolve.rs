@@ -40567,11 +40567,9 @@ impl<'a> Checker<'a> {
                         return self.set(e, ty);
                     }
                     if candidates.len() > 1 {
-                        self.diags.error(
+                        self.diags.report_error(
                             self.member_name_span(e, &name),
-                            format!(
-                                "overload resolution ambiguity for callable reference '{name}'"
-                            ),
+                            Self::ambiguous_candidates_message(&name, &candidates),
                         );
                         return self.set(e, Ty::Error);
                     }
