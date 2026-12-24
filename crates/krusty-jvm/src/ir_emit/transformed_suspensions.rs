@@ -478,6 +478,9 @@ impl Emitter<'_> {
             return;
         };
         let block = self.is_transformed_block(e);
+        if result == Ty::Nothing {
+            code.note_never_returning_call();
+        }
         if block && !code.is_dead() {
             // The primitive's body returns its result after the probe: the inliner replaces that
             // return with `nop; goto end` (`MethodInliner.processReturns`).
