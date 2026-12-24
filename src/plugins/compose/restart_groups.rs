@@ -606,6 +606,11 @@ fn add_lambda_composer_parameters(ir: &mut IrFile, lambda: &ComposableLambda) {
     *arity = composer_arity(lambda.parameters.len());
     // The value is called through the runtime's wrapper, never inlined.
     let template = inline_body.take();
+    // The lambda is a function of the values it is called with and the composer and `$changed`.
+    ir.set_logical_type(
+        lambda.lambda,
+        runtime::composable_function(&lambda.parameter_types()),
+    );
     if let Some(template) = template {
         retire_library_calls(ir, template);
     }
