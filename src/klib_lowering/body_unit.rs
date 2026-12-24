@@ -1202,6 +1202,21 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.selected_coroutine_context(signature)
     }
 
+    fn enum_reflection(
+        &self,
+        signature: &KlibDeclarationSignature,
+    ) -> Result<Option<super::enum_reflection::EnumReflectionCall>, KlibBodyDeclineReason> {
+        let identity = match self
+            .sources
+            .bodies
+            .linked_origin(&self.active_module, signature)
+        {
+            KlibCalleeOrigin::Exact(identity) => identity,
+            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => return Ok(None),
+        };
+        self.sources.callees.enum_reflection(&identity)
+    }
+
     fn unintercepted_suspension(
         &self,
         signature: &KlibDeclarationSignature,
