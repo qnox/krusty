@@ -1903,8 +1903,14 @@ impl BodylessExternalPreparation<'_, '_> {
         }
         // An abstract member of a non-public interface of its own library has no provider
         // declaration: the unit installs the interface with that member, which every call of it
-        // dispatches through.
-        if self.bodies.is_library_private(&callee) {
+        // dispatches through. A private member the provider publishes (an external its runtime
+        // implements) is that declaration instead.
+        if self.bodies.is_library_private(&callee)
+            && self
+                .platform
+                .external_callable_by_dependency(&callee)
+                .is_none()
+        {
             return true;
         }
         // An abstract member has no body on any target: a call of it dispatches through its
