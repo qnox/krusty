@@ -302,7 +302,9 @@ impl Emitter<'_> {
     pub(super) fn unit_return_fallthrough(&self, transfer: ExprId, frame: &str) -> Option<Label> {
         let (trailing, fallthrough) = self.inline_returns.fallthrough_for(frame, transfer)?;
         match self.ir.expr(trailing) {
-            IrExpr::Break { label: Some(found) } if found == frame => Some(fallthrough),
+            IrExpr::Break {
+                label: Some(found), ..
+            } if found == frame => Some(fallthrough),
             _ => None,
         }
     }

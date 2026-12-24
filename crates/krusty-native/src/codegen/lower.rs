@@ -1616,7 +1616,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             } => {
                 self.bottom_value(producer, completion.diverges_when_discarded())?;
             }
-            IrExpr::Break { label } => {
+            IrExpr::Break { label, .. } => {
                 let index = self.loop_index(label.as_deref(), "break")?;
                 let target = self.loops[index].break_block;
                 self.run_finallys_for_jump(index)?;

@@ -577,6 +577,11 @@ impl BodyLowering<'_> {
                 *reflective,
             )?,
             FirExprKind::TypeOperation {
+                operation: FirTypeOperation::NotNullAssertion,
+                operand,
+                target,
+            } => self.not_null_assertion_expression(*operand, target.get(), origin)?,
+            FirExprKind::TypeOperation {
                 operation,
                 operand,
                 target,
@@ -598,20 +603,7 @@ impl BodyLowering<'_> {
                 };
                 match operation {
                     FirTypeOperation::NotNullAssertion => {
-                        let asserted = self.ir.add_expr(IrExpr::NotNullAssert {
-                            operand,
-                            check: crate::ir::NullCheck::Source,
-                        });
-                        if operand_ty != target.get() {
-                            self.ir.set_logical_type(asserted, operand_ty.non_null());
-                            self.ir.add_expr(IrExpr::type_op(
-                                IrTypeOp::ImplicitCoercion,
-                                asserted,
-                                target.get(),
-                            ))
-                        } else {
-                            asserted
-                        }
+                        unreachable!("handled before lowering the operand")
                     }
                     FirTypeOperation::SafeCast(plan) => {
                         self.safe_cast_expression(operand_id, target.get(), plan)?
@@ -1179,6 +1171,7 @@ impl BodyLowering<'_> {
                     }
                     FirJumpKind::Break { target_depth } => self.ir.add_expr(IrExpr::Break {
                         label: Some(self.control_label(*target_depth, *target)?),
+                        inline_return: false,
                     }),
                     FirJumpKind::Continue { target_depth } => self.ir.add_expr(IrExpr::Continue {
                         label: Some(self.control_label(*target_depth, *target)?),
@@ -2179,7 +2172,7 @@ impl BodyLowering<'_> {
     /// The `Unit` is the compiler's own, never a source `Unit` expression: it is recorded as such
     /// on the node (`cause` is the checked boundary that made it), so a consumer that drops a
     /// coercion's value reads that fact instead of inferring provenance from the node's shape.
-    fn unit_value_after_effect(
+    pub(super) fn unit_value_after_effect(
         &mut self,
         effect: ExprId,
         positioned: bool,
@@ -2969,6 +2962,7 @@ pub(super) fn platform_null_check(
     match &narrowing.message {
         Some(message) => crate::ir::NullCheck::Named {
             message: message.to_string(),
+            kotlin_property: narrowing.kotlin_property.as_deref().map(str::to_owned),
             site,
         },
         None => crate::ir::NullCheck::Unnamed { site },
