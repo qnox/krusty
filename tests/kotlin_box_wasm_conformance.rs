@@ -2057,6 +2057,34 @@ fn wasm_library_body_reads_annotation_property_runs() {
     );
 }
 
+#[test]
+fn wasm_library_bodies_smart_cast_and_call_super_of_their_own_library() {
+    let programs = [
+        (
+            "DependencyBodySmartCastsGenericValue",
+            include_str!("box_regressions/multimodule/DependencyBodySmartCastsGenericValue.kt"),
+        ),
+        (
+            "DependencyBodySmartCastsStableProperty",
+            include_str!("box_regressions/multimodule/DependencyBodySmartCastsStableProperty.kt"),
+        ),
+        (
+            "DependencyBodySuperCallsMethodOfLibraryClass",
+            include_str!(
+                "box_regressions/multimodule/DependencyBodySuperCallsMethodOfLibraryClass.kt"
+            ),
+        ),
+        (
+            "DependencyBodySuperCallsOpenAndFinalMembersOfLibraryClass",
+            include_str!(
+                "box_regressions/multimodule/DependencyBodySuperCallsOpenAndFinalMembersOfLibraryClass.kt"
+            ),
+        ),
+    ];
+    for (stem, source) in programs {
+        assert_wasm_multimodule_program_runs(source, stem, stem);
+    }
+}
 // PLATFORM-SPECIFIC: Wasm's checked-access default and host trap are independent of the portable
 // reference-array value/identity/effect-order case in the shared box inventory.
 const REFERENCE_ARRAY_BOUNDS: &str = r#"fun captured(index: Int): Throwable? {
@@ -2903,6 +2931,9 @@ fn an_eager_initialization_property_initializes_its_file_at_start() {
 
 #[path = "wasm_unsigned_decimal.rs"]
 mod unsigned_decimal;
+
+#[path = "wasm_value_class_collection_delegation.rs"]
+mod value_class_collection_delegation;
 
 #[path = "wasm_console_output.rs"]
 mod console_output;

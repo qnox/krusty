@@ -125,27 +125,50 @@ pub(super) fn number(
         .collect::<HashSet<_>>();
     let mut segments = HashMap::<(&IrLiftingSequence, u32), String>::default();
     let mut containers = HashMap::<(&IrLiftingSequence, u32), String>::default();
+    // Distinct declarations whose JVM container names sanitize to one identifier (`fun `a @`()`
+    // and `fun `a #`()` -> `a__`) share one top-level numbering scope in declaration source
+    // order, matching kotlinc's `LocalDeclarationsLowering`. Callables nested inside a lambda keep
+    // their enclosing lambda's own scope (`(sequence, scope)`).
+    let mut grouped = HashMap::<(krusty::fir::SourceFileId, &str, String), Vec<_>>::default();
     for (sequence, entries) in &ir.lifting_sequences {
-        let mut scopes = HashMap::<(String, Option<u32>), (u32, HashSet<&str>)>::default();
+        for (&position, entry) in entries {
+            let container = container_segment(ir, entry.container, &sequence.container);
+            grouped
+                .entry((sequence.source, sequence.owner.as_ref(), container))
+                .or_default()
+                .push((sequence, position, entry));
+        }
+    }
+    for ((_source, _owner, container), mut ordered) in grouped {
+        let mut scopes =
+            HashMap::<Option<(&IrLiftingSequence, u32)>, (u32, HashSet<&str>)>::default();
+        let multiple_sequences = ordered.iter().any(|&(seq, _, _)| seq != ordered[0].0);
         // kotlinc's value-class lowering appends the primary `constructor-impl`, which runs the
         // `init` blocks, after the class's other declarations, so what it lifts numbers after what
         // a secondary constructor's `constructor-impl` lifts. `order` is source order otherwise,
         // including a SAM adapter inserted between two source callables.
-        let mut ordered = entries.iter().collect::<Vec<_>>();
-        ordered.sort_by_key(|(&position, entry)| {
+        ordered.sort_by_key(|&(sequence, position, entry)| {
+            let declaration_order = if multiple_sequences {
+                entry_source_order(ir, sequence, entry.container)
+            } else {
+                0
+            };
             (
                 in_primary_value_class_constructor(ir, entry.container),
+                declaration_order,
                 entry.order,
                 position,
+                sequence.container.as_ref(),
             )
         });
-        for (&position, entry) in ordered {
-            let container = container_segment(ir, entry.container, &sequence.container);
+        for &(sequence, position, entry) in &ordered {
             containers.insert((sequence, position), container.clone());
             if !entry.lifted {
                 continue;
             }
-            let (next, used) = scopes.entry((container, entry.scope)).or_default();
+            let (next, used) = scopes
+                .entry(entry.scope.map(|scope| (sequence, scope)))
+                .or_default();
             let segment = match entry.kind {
                 krusty::lifting_provenance::LiftingCallableKind::Lambda
                 | krusty::lifting_provenance::LiftingCallableKind::LocalDelegatedPropertyAccessor =>
@@ -334,6 +357,20 @@ pub(crate) fn realize(
     }
 }
 
+/// Source order of the container declaration holding an entry, used to order distinct declarations
+/// that share a sanitized container name.
+fn entry_source_order(
+    ir: &IrFile,
+    sequence: &IrLiftingSequence,
+    container: Option<IrEnclosure>,
+) -> u32 {
+    container
+        .and_then(|container| container_function(ir, container))
+        .and_then(|function| ir.facts(function).source_order.as_ref().copied())
+        .or_else(|| ir.lifting_sequence_source_order.get(sequence).copied())
+        .unwrap_or(u32::MAX)
+}
+
 /// The outermost declaration's name as the first segment: the JVM name the value-class pass gave
 /// `container`'s function, else the source `name`.
 fn container_segment(ir: &IrFile, container: Option<IrEnclosure>, name: &str) -> String {
@@ -519,10 +556,15 @@ fn unnamed_segment(scope: Option<u32>, inline_delegate: bool, next: &mut u32) ->
 
 #[cfg(test)]
 mod tests {
+    use super::{is_unnamed_initializer, segment_spelling, unnamed_segment};
+    use krusty::compiler::emit_analyzed;
+    use krusty::diag::DiagSink;
+    use krusty::features::Session;
     use krusty::fir::SourceFileId;
     use krusty::ir::{IrEnclosure, IrLiftingSequence};
-
-    use super::{is_unnamed_initializer, segment_spelling, unnamed_segment};
+    use krusty::jvm::class_node::ClassNode;
+    use krusty::jvm::jvm_libraries::JvmLibraries;
+    use krusty::source::SourceInput;
 
     #[test]
     fn unnamed_initializers_match_only_init_sequences_outside_constructors() {
@@ -561,6 +603,117 @@ mod tests {
             &prop_seq,
             Some(IrEnclosure::ClassInitializer(0)),
         ));
+    }
+
+    fn method_names(bytes: &[u8]) -> Vec<String> {
+        ClassNode::read(bytes)
+            .expect("valid emitted class")
+            .methods
+            .into_iter()
+            .map(|method| method.name)
+            .collect()
+    }
+
+    #[test]
+    fn sanitized_colliding_containers_share_top_level_counter_only_within_same_source_and_owner() {
+        let inputs = [
+            SourceInput::kotlin(
+                r#"
+                fun `test @`(): () -> () -> String = { { "O" } }
+                fun `test #`(): () -> () -> String = { { "K" } }
+
+                fun `mix @`(): String {
+                    val f = { "a" }
+                    fun g() = "b"
+                    return f() + g()
+                }
+                fun `mix #`(): String {
+                    val f = { "c" }
+                    fun g() = "d"
+                    return f() + g()
+                }
+
+                class Host {
+                    fun `m @`(): () -> String = { "1" }
+                    fun `m #`(): () -> String = { "2" }
+                    fun `test !`(): () -> String = { "3" }
+                }
+                "#,
+            )
+            .with_file_stem("First"),
+            SourceInput::kotlin(
+                r#"
+                fun `test !`(): () -> String = { "other_file" }
+                "#,
+            )
+            .with_file_stem("Second"),
+        ];
+        let stems = ["First".to_string(), "Second".to_string()];
+        let mut paths = Vec::new();
+        if let Some(stdlib) = krusty::jvm::kotlin_stdlib_jar() {
+            paths.push(stdlib);
+        }
+        if let Some(jdk) = krusty::jvm::classpath::platform_jdk_modules(None) {
+            paths.push(jdk);
+        }
+        let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(paths));
+        let mut diagnostics = DiagSink::new();
+        let analysis = krusty::frontend::analyze_source_set_in_and_prepare(
+            &inputs,
+            krusty::frontend::PlatformProvider::jvm(Box::new(
+                JvmLibraries::new(classpath.clone()).expect("JVM provider initialization"),
+            )),
+            &Session::default(),
+            |files, symbols| krusty::jvm::prepare_module_symbols(files, &stems, symbols),
+            &mut diagnostics,
+        );
+        let outputs = emit_analyzed(
+            analysis,
+            &stems,
+            &crate::JvmBackend::new(classpath),
+            &mut diagnostics,
+        );
+        assert!(
+            !diagnostics.has_errors(),
+            "unexpected diagnostics: {:?}",
+            diagnostics
+                .diags
+                .iter()
+                .map(|diagnostic| &diagnostic.msg)
+                .collect::<Vec<_>>()
+        );
+
+        let by_path: krusty::fx_hash::HashMap<_, _> = outputs.into_iter().collect();
+        let first_methods = method_names(&by_path["FirstKt.class"]);
+        for expected in [
+            "test__$lambda$0$0",
+            "test__$lambda$0",
+            "test__$lambda$1$0",
+            "test__$lambda$1",
+            "mix__$g",
+            "mix__$g$2",
+            "mix__$lambda$0",
+            "mix__$lambda$1",
+        ] {
+            assert!(
+                first_methods.iter().any(|name| name == expected),
+                "missing {expected} in {first_methods:?}"
+            );
+        }
+
+        let host_methods = method_names(&by_path["Host.class"]);
+        for expected in ["m__$lambda$0", "m__$lambda$1", "test__$lambda$0"] {
+            assert!(
+                host_methods.iter().any(|name| name == expected),
+                "missing {expected} in {host_methods:?}"
+            );
+        }
+
+        let second_methods = method_names(&by_path["SecondKt.class"]);
+        assert!(
+            second_methods.iter().any(|name| name == "test__$lambda$0"),
+            "missing test__$lambda$0 in {second_methods:?}"
+        );
     }
 
     #[test]
