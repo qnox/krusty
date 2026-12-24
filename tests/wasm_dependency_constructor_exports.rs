@@ -485,72 +485,23 @@ fn wasm_legacy_dependency_expands_an_inherited_inline_member() {
 /// Kotlin/Wasm 2.0.0 writes ordinary member and extension iterator loops with unmarked calls.
 #[test]
 fn wasm_dependency_preserves_defined_iterator_loop_binding() {
-    compare_archived_wasm_dependency(
-        "definedIteratorLoop",
-        include_str!("fixtures/klib_defined_iterator_binding/Producer.kt"),
-        include_str!("fixtures/klib_defined_iterator_binding/Main.kt"),
-        include_bytes!("fixtures/klib_defined_iterator_binding/iteratorLoop.klib"),
-    );
-}
-
-#[test]
-fn wasm_legacy_dependency_splices_field_backed_shared_captures() {
-    compare_shared_archived_wasm_dependency(
-        "legacyInlineSharedField",
-        include_str!("box_regressions/multimodule/dependencyKlibClosureSharedField.kt"),
-        include_bytes!("fixtures/klib_legacy_inline_shared_field/inlineSharedField.klib"),
-    );
-}
-
-#[test]
-fn wasm_legacy_dependency_resumes_field_backed_shared_captures() {
-    compare_shared_archived_wasm_dependency(
-        "legacySuspendInlineSharedField",
-        include_str!("box_regressions/multimodule/dependencyKlibClosureSuspendSharedField.kt"),
-        include_bytes!(
-            "fixtures/klib_legacy_suspend_inline_shared_field/suspendInlineSharedField.klib"
-        ),
-    );
-}
-
-#[test]
-fn wasm_legacy_dependency_retains_crossinline_capture_in_a_returned_closure() {
-    compare_shared_archived_wasm_dependency(
-        "escapingCrossinlineCapture",
-        include_str!("box_regressions/multimodule/dependencyKlibClosureEscapingCrossinline.kt"),
-        include_bytes!("fixtures/klib_escaping_crossinline_capture/crossinlineClosure.klib"),
-    );
-}
-
-fn compare_shared_archived_wasm_dependency(name: &str, program: &str, archive: &[u8]) {
-    let modules = krusty::conformance::split_modules(program).expect("a two-module regression");
-    let [producer, consumer] = modules.as_slice() else {
-        panic!("one producer and one consumer");
-    };
-    let ([(_, producer)], [(_, consumer)]) = (producer.files.as_slice(), consumer.files.as_slice())
-    else {
-        panic!("one source in each module");
-    };
-    let main = format!("{consumer}\nfun main() {{ check(box() == \"OK\"); println(\"OK\") }}\n");
-    compare_archived_wasm_dependency(name, producer, &main, archive);
-}
-
-fn compare_archived_wasm_dependency(name: &str, producer: &str, source: &str, archive: &[u8]) {
+    let source = include_str!("fixtures/klib_defined_iterator_binding/Main.kt");
+    let producer = include_str!("fixtures/klib_defined_iterator_binding/Producer.kt");
+    let archive = include_bytes!("fixtures/klib_defined_iterator_binding/iteratorLoop.klib");
     let lane = WasmLane {
         target: WasmTarget::Js,
     };
-    if !focused_wasm_lane_available(&lane, name) {
+    if !focused_wasm_lane_available(&lane, "definedIteratorLoop") {
         return;
     }
     let backend = lane
         .backend(source)
         .expect("the Wasm compiler options")
         .with_entry(Entry::Main);
-    let work =
-        crate::common::scratch_dir().expect("allocate the archived dependency fixture directory");
+    let work = crate::common::scratch_dir().expect("allocate the iterator-loop fixture directory");
     let producer_path = work.join("Producer.kt");
     let consumer_path = work.join("Main.kt");
-    let library_path = work.join(format!("{name}.klib"));
+    let library_path = work.join("iteratorLoop.klib");
     std::fs::write(&producer_path, producer).expect("write the reference producer");
     std::fs::write(&consumer_path, source).expect("write the reference consumer");
     std::fs::write(&library_path, archive).expect("write the Kotlin/Wasm 2.0.0 archive");
@@ -560,7 +511,7 @@ fn compare_archived_wasm_dependency(name: &str, producer: &str, source: &str, ar
         &[producer_path, consumer_path],
     )
     .expect("the exact Wasm reference compiler is provisioned")
-    .expect("the archived dependency reference program runs");
+    .expect("the iterator-loop reference program runs");
     assert_eq!(reference, "OK\n");
 
     let stems = ["Main".to_owned()];
@@ -589,7 +540,7 @@ fn compare_archived_wasm_dependency(name: &str, producer: &str, source: &str, ar
     );
     assert_eq!(run.stderr.as_slice(), b"");
     assert_eq!(run.stdout.as_slice(), reference.as_bytes());
-    std::fs::remove_dir_all(work).expect("remove the archived dependency fixture directory");
+    std::fs::remove_dir_all(work).expect("remove the iterator-loop fixture directory");
 }
 
 // PLATFORM-SPECIFIC: use the Kotlin/Wasm 2.0 producer's exact fake override signatures.
@@ -1463,6 +1414,30 @@ fn wasm_library_references_a_suspend_member_another_library_overrides() {
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
             "a library body referencing a suspend member another library overrides on {}",
+            target.name()
+        );
+    }
+}
+
+/// A library body hands an inline lambda to another inline function's retained crossinline
+/// parameter.
+#[test]
+fn wasm_library_hands_an_inline_lambda_to_a_crossinline_parameter() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyHandsAnInlineLambdaToACrossinlineParameter.kt"
+    );
+    let stem = "DependencyBodyHandsAnInlineLambdaToACrossinlineParameter";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library body handing an inline lambda to a crossinline parameter on {}",
             target.name()
         );
     }

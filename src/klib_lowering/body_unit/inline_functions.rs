@@ -389,6 +389,19 @@ fn inline_callee(ir: &IrFile, site: ExprId) -> Result<Option<FunId>, KlibBodyDec
     }
 }
 
+/// The expansion modes of the inline function `callee`: a callee that records none cannot be
+/// walked, which is a decline, not an absence of inlined arguments.
+fn recorded_expansion_modes(
+    ir: &IrFile,
+    callee: FunId,
+) -> Result<&[InlineExpansionMode], KlibBodyDeclineReason> {
+    ir.inline_expansion_modes(callee).ok_or_else(|| {
+        KlibBodyDeclineReason::SignatureMismatch(
+            "an inline function records no expansion mode for its parameters".to_owned(),
+        )
+    })
+}
+
 /// A lambda passed for an inlined parameter: its implementation and the caller's locals holding
 /// the values it captured.
 #[derive(Clone)]
@@ -507,10 +520,13 @@ impl Expansion {
             // captures it, is created: only a parameter the body invokes is expanded in place.
             let crossinline =
                 modifiers.get(ordinal) == Some(&crate::types::InlineParameterModifier::Crossinline);
+            let slot_in_body = (ordinal_base + ordinal) as u32;
+            // A parameter the body hands to another inline function's crossinline parameter, which
+            // that function keeps as a value, is created here as well.
             let spliced = mode == InlineExpansionMode::Splice
-                && !(crossinline
-                    && (used_as_value(ir, body, (ordinal_base + ordinal) as u32)
-                        || lambda_captures(ir, body, (ordinal_base + ordinal) as u32)));
+                && !((crossinline && used_as_value(ir, body, slot_in_body))
+                    || lambda_captures(ir, body, slot_in_body)?)
+                && !passed_to_retained_crossinline(ir, body, slot_in_body, &mut Vec::new())?;
             let slot = if omitted.contains(&ordinal_id) {
                 let default = defaults.get(ordinal).copied().flatten().ok_or_else(|| {
                     KlibBodyDeclineReason::SignatureMismatch(
@@ -961,6 +977,83 @@ fn shared_capture_slot(
     }
 }
 
+/// Whether `body` passes the parameter `slot` on to a crossinline parameter of another inline
+/// function that function's body reads as a value, as the comparator a sort builds from its
+/// selector retains it: the lambda is then a value of the outer call too. `visiting` holds the
+/// inline functions being examined, so a recursive one is not followed again.
+fn passed_to_retained_crossinline(
+    ir: &IrFile,
+    body: ExprId,
+    slot: u32,
+    visiting: &mut Vec<FunId>,
+) -> Result<bool, KlibBodyDeclineReason> {
+    let mut pending = vec![body];
+    let mut seen = HashSet::default();
+    while let Some(expression) = pending.pop() {
+        if !seen.insert(expression) {
+            continue;
+        }
+        if let IrExpr::Call {
+            dispatch_receiver,
+            args,
+            ..
+        } = ir.expr(expression)
+        {
+            if let Some(callee) = inline_callee(ir, expression)? {
+                if !visiting.contains(&callee) {
+                    let modes = recorded_expansion_modes(ir, callee)?;
+                    let modifiers = ir
+                        .facts(callee)
+                        .params
+                        .as_ref()
+                        .map(|info| info.inline_modifiers.clone())
+                        .unwrap_or_default();
+                    let base = usize::from(dispatch_receiver.is_some());
+                    let callee_body = Expansion::body(ir, callee)?;
+                    visiting.push(callee);
+                    let mut retained = false;
+                    for (position, argument) in args.iter().enumerate() {
+                        // A published body passes the lambda under an implicit coercion to its
+                        // function type.
+                        let mut value = *argument;
+                        while let IrExpr::TypeOp {
+                            op: IrTypeOp::ImplicitCoercion,
+                            arg,
+                            ..
+                        } = ir.expr(value)
+                        {
+                            value = *arg;
+                        }
+                        let passed = matches!(
+                            ir.expr(value),
+                            IrExpr::GetValue(read) if *read == slot
+                        ) && modes.get(position) == Some(&InlineExpansionMode::Splice);
+                        if !passed {
+                            continue;
+                        }
+                        let parameter = (base + position) as u32;
+                        let crossinline = modifiers.get(position)
+                            == Some(&crate::types::InlineParameterModifier::Crossinline);
+                        if (crossinline && used_as_value(ir, callee_body, parameter))
+                            || lambda_captures(ir, callee_body, parameter)?
+                            || passed_to_retained_crossinline(ir, callee_body, parameter, visiting)?
+                        {
+                            retained = true;
+                            break;
+                        }
+                    }
+                    visiting.pop();
+                    if retained {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    Ok(false)
+}
+
 /// Whether `body` reads the parameter `slot` as a value: anywhere but the callee of an invocation
 /// and the capture list of a lambda, which an expansion binds to the same lambda.
 fn used_as_value(ir: &IrFile, body: ExprId, slot: u32) -> bool {
@@ -1029,8 +1122,39 @@ fn suspension_lambda(ir: &IrFile, site: ExprId) -> Option<(FunId, &[ExprId], &[E
     Some((*impl_fn, captures, args))
 }
 
-/// Whether an evaluated lambda captures the frame's slot. A lambda body has its own slots.
-fn lambda_captures(ir: &IrFile, root: ExprId, slot: u32) -> bool {
+/// Whether a lambda the expansion keeps captures the frame's slot. A lambda body has its own
+/// slots. A lambda handed to an inline function's inlined parameter is expanded in place, so what
+/// it captures is read from the frame there and does not make the slot a value; one a published,
+/// already expanded template creates for a value (a comparator's selector) does.
+fn lambda_captures(ir: &IrFile, root: ExprId, slot: u32) -> Result<bool, KlibBodyDeclineReason> {
+    let mut inlined = HashSet::default();
+    let mut pending = vec![root];
+    let mut seen = HashSet::default();
+    while let Some(expression) = pending.pop() {
+        if !seen.insert(expression) {
+            continue;
+        }
+        if let IrExpr::Call { args, .. } = ir.expr(expression) {
+            if let Some(callee) = inline_callee(ir, expression)? {
+                let modes = recorded_expansion_modes(ir, callee)?;
+                for (position, argument) in args.iter().enumerate() {
+                    if modes.get(position) == Some(&InlineExpansionMode::Splice) {
+                        let mut value = *argument;
+                        while let IrExpr::TypeOp {
+                            op: IrTypeOp::ImplicitCoercion,
+                            arg,
+                            ..
+                        } = ir.expr(value)
+                        {
+                            value = *arg;
+                        }
+                        inlined.insert(value);
+                    }
+                }
+            }
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
     let mut pending = vec![(root, false)];
     let mut seen = HashSet::default();
     while let Some((expression, in_capture)) = pending.pop() {
@@ -1049,7 +1173,8 @@ fn lambda_captures(ir: &IrFile, root: ExprId, slot: u32) -> bool {
             continue;
         }
         match ir.expr(expression) {
-            IrExpr::GetValue(read) if in_capture && *read == slot => return true,
+            IrExpr::GetValue(read) if in_capture && *read == slot => return Ok(true),
+            IrExpr::Lambda { .. } if inlined.contains(&expression) => {}
             IrExpr::Lambda { captures, .. } => {
                 pending.extend(captures.iter().map(|&capture| (capture, true)));
             }
@@ -1058,7 +1183,7 @@ fn lambda_captures(ir: &IrFile, root: ExprId, slot: u32) -> bool {
             }),
         }
     }
-    false
+    Ok(false)
 }
 
 /// Whether the tree under `root` reads the local `slot`.
@@ -1122,8 +1247,8 @@ mod tests {
         });
         ir.mark_unintercepted_suspension(suspension, Ty::Int, None);
 
-        assert!(!lambda_captures(&ir, suspension, slot));
-        assert!(lambda_captures(&ir, lambda, slot));
-        assert!(!lambda_captures(&ir, lambda, slot + 1));
+        assert_eq!(lambda_captures(&ir, suspension, slot), Ok(false));
+        assert_eq!(lambda_captures(&ir, lambda, slot), Ok(true));
+        assert_eq!(lambda_captures(&ir, lambda, slot + 1), Ok(false));
     }
 }
