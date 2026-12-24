@@ -617,7 +617,6 @@ ir/kt52677.kt
 ir/serializationRegressions/anonFakeOverride.kt
 javaInterop/objectMethods/cloneableClassWithoutClone.kt
 jdk/kt1397.kt
-kclass/kclass1.kt
 ktype/ktype1_basics1.kt
 ktype/nonReified_class.kt
 ktype/nonReified_fun.kt
@@ -685,7 +684,6 @@ ranges/kt37370.kt
 ranges/kt37370a.kt
 ranges/unsigned/nullableLoopParameter/progressionExpression.kt
 reflection/functions/genericOverriddenFunction.kt
-reflection/kClassCompanion.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithInline.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithoutInline.kt
 reflection/types/innerGenericArguments.kt
@@ -801,18 +799,15 @@ regressions/valueClassNullableNestedToString.kt
 regressions/valueClassWritableComputedProperty.kt
 regressions/valueClassWritablePropertyAcrossFiles.kt
 regressions/varargReferenceTypeVariableInput.kt
-regressions/wasmClassLiterals.kt
 reified/arraysReification/jaggedArray.kt
 reified/arraysReification/jaggedDeep.kt
 reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
-reified/capture.kt
 reified/catchParameter/tryCatchReifiedType.kt
 reified/kt16445.kt
 reified/kt36237.kt
 reified/reifiedIntersectionTypeArgument.kt
 reified/reifiedIntersectionTypeArgumentCrossModule.kt
-reified/reifiedTypeArgumentWithIntersectionTypeAsTypeArgument.kt
 reified/sameIndexRecursive.kt
 safeCall/kt3430.kt
 safeCall/parenthesizedSafeCallsAndOperators.kt

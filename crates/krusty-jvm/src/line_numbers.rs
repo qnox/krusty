@@ -101,6 +101,7 @@ pub(crate) fn marks_line_at_start(ir: &IrFile, expression: ExprId) -> bool {
         // `visitClassReference` marks no line: a class literal leaves its line to the next operand
         // that marks one.
         | IrExpr::KClassLiteral { value: None, .. }
+        | IrExpr::ReifiedClassMarker { kclass: true, .. }
         // An `invokedynamic` concatenation has no constructor to mark. The `StringBuilder` form
         // marks its own `new`; the first operand marks an indy concatenation.
         | IrExpr::StringConcat(..) => false,
