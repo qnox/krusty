@@ -68,6 +68,10 @@ pub(in crate::frontend) struct Counterparts<'a> {
     /// Each `expect` classifier's own name and shape, for an incompatibility with its `actual`.
     pub(in crate::frontend) expect_classifiers:
         &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, ExpectClassifier>,
+    /// Each `actual` callable or property whose result type is not its `expect`'s, with that
+    /// `expect`.
+    pub(in crate::frontend) incompatible_results:
+        &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
     /// The type-parameter list and supertypes of each incompatible `expect` classifier.
     pub(in crate::frontend) expect_headers: &'a crate::fx_hash::HashMap<
         crate::fir::DeclarationId,
@@ -495,9 +499,6 @@ pub(in crate::frontend) fn expect_members(
         let source = crate::fir::SourceFileId::from_raw(index as u32);
         let identities = headers.source_declarations(source);
         for expectation in &file.expect_decls {
-            let Decl::Class(class) = file.decl(expectation.declaration) else {
-                continue;
-            };
             let Some(owner) = file
                 .decls
                 .iter()
@@ -505,6 +506,30 @@ pub(in crate::frontend) fn expect_members(
                 .and_then(|slot| identities.get(slot).copied())
             else {
                 continue;
+            };
+            let class = match file.decl(expectation.declaration) {
+                Decl::Class(class) => class,
+                // A top-level callable has no owner to take a modality from: it is `final`.
+                Decl::Fun(function) => {
+                    rendered.insert(
+                        owner,
+                        format!(
+                            "{} final {}",
+                            visibility(function.visibility),
+                            expected::written_function(function, "expect"),
+                        ),
+                    );
+                    continue;
+                }
+                Decl::Property(property) => {
+                    if let Some(written) = expected::written_property(property, "expect") {
+                        rendered.insert(
+                            owner,
+                            format!("{} final {written}", visibility(property.visibility)),
+                        );
+                    }
+                    continue;
+                }
             };
             let interface =
                 class.kind == crate::ast::ClassKind::Interface || class.is_fun_interface;
@@ -836,6 +861,14 @@ pub(super) fn report(
         // internal error at its own name, so a declaration the source wrote never disappears
         // because a lookup returned nothing.
         let stable = actual.declaration;
+        if let Some((stable, &expect)) = stable.and_then(|stable| {
+            counterparts
+                .incompatible_results
+                .get_key_value(&stable)
+                .map(|(_, expect)| (stable, expect))
+        }) {
+            actual.report_incompatible_result(stable, expect, counterparts, &declarations, diags);
+        }
         match stable
             .ok_or("has no stable declaration identity")
             .and_then(|stable| {
@@ -915,6 +948,40 @@ fn type_parameter_mismatch_expect(
 }
 
 impl UnmatchedActual {
+    /// This declaration is paired with `expect` and writes another result type than it.
+    fn report_incompatible_result(
+        &self,
+        stable: crate::fir::DeclarationId,
+        expect: crate::fir::DeclarationId,
+        counterparts: &Counterparts<'_>,
+        declarations: &ResolvedDeclarations<'_>,
+        diags: &mut DiagSink,
+    ) {
+        let rendered = self.render(stable, declarations).and_then(|actual| {
+            counterparts
+                .expect_members
+                .get(&expect)
+                .cloned()
+                .ok_or("has an expect counterpart whose syntax was not read")
+                .map(|expect| (expect, actual))
+        });
+        match rendered {
+            Ok((expect, actual)) => diags.error_named(
+                self.name,
+                crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_RETURN_TYPE,
+                crate::diagnostic_wording::expect_actual_incompatible(
+                    &expect,
+                    &actual,
+                    "the return types are different",
+                ),
+            ),
+            Err(unreachable) => diags.internal_error(
+                self.name,
+                format!("internal error: this actual declaration {unreachable}"),
+            ),
+        }
+    }
+
     /// The incompatibility between this classifier, already rendered as `actual`, and the
     /// `expect` it declares another number of type parameters than.
     fn incompatible_classifier(
