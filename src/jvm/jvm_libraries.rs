@@ -3659,6 +3659,15 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
         self.inherited_accessor_properties_for(source, receiver, property)
     }
 
+    fn kotlin_receiver_synthetic_setter(
+        &self,
+        source: &dyn crate::symbol_source::SymbolSource,
+        receiver: Ty,
+        property: &crate::libraries::PropertyInfo,
+    ) -> Option<crate::libraries::PropertyInfo> {
+        self.kotlin_receiver_synthetic_setter(source, receiver, property)
+    }
+
     fn builtin_type_internal(&self, simple_name: &str) -> Option<String> {
         // Collection built-ins keep their `kotlin/collections/…` identity (read-only vs mutable);
         // normalize any JVM spelling the mapping returns back to the Kotlin identity so the core IR

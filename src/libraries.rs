@@ -818,6 +818,18 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
         PropertySet::default()
     }
 
+    /// The writable face of a read-only synthetic accessor `property` seen through a Kotlin
+    /// receiver whose scope declares the paired setter. Targets without accessor-property interop
+    /// return nothing.
+    fn kotlin_receiver_synthetic_setter(
+        &self,
+        _source: &dyn crate::symbol_source::SymbolSource,
+        _receiver: Ty,
+        _property: &PropertyInfo,
+    ) -> Option<PropertyInfo> {
+        None
+    }
+
     /// Resolve a built-in type's SIMPLE name (`List`, `Map`, `Comparable`) to its front-end internal
     /// name, when the local type-reference resolver has no classpath/import context. The source owns
     /// this because built-in identity may come from compiled library metadata.
