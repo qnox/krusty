@@ -916,7 +916,7 @@ impl BodyLowering<'_> {
         let linked = self
             .linker
             .link_local_function(self.ir, &access.symbol.signature)?;
-        if !matches!(linked.callee, Callee::Local(_)) || linked.receiver.is_none() {
+        if !matches!(linked.callee, Callee::Local { .. }) || linked.receiver.is_none() {
             return unsupported(
                 "a `super` call of a member of a file-private class this unit does not lower",
             );
