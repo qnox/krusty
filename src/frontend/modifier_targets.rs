@@ -39,6 +39,8 @@ pub(super) enum Target {
     AnnotationClass { nested: bool },
     StandaloneObject { nested: bool },
     CompanionObject,
+    PropertyGetter,
+    PropertySetter,
 }
 
 const TOP_LEVEL_FUNCTION: &[ModifierKeyword] = &[
@@ -309,6 +311,12 @@ impl Target {
                     || (nested && modifier == Expect)
             }
             Target::CompanionObject => COMPANION_OBJECT.contains(&modifier),
+            // The grammar takes any modifier list before `get`/`set`; an accessor admits only a
+            // visibility, `inline` and `external`.
+            Target::PropertyGetter | Target::PropertySetter => !matches!(
+                modifier,
+                Public | Private | Internal | Protected | Inline | External
+            ),
         };
         rejected.then(|| self.description(modifier))
     }
@@ -381,6 +389,8 @@ impl Target {
             Target::AnnotationClass { .. } => "annotation class",
             Target::StandaloneObject { .. } => "standalone object",
             Target::CompanionObject => "companion object",
+            Target::PropertyGetter => "property getter",
+            Target::PropertySetter => "property setter",
         }
     }
 }
