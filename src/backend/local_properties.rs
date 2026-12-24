@@ -340,6 +340,7 @@ fn property_read(
                     ty: *ty,
                     interface: *interface,
                     operation: Some(operation),
+                    declaration: None,
                 });
             }
             let class_declaration = &ir.classes[*class as usize];

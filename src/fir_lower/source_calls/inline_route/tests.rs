@@ -144,19 +144,23 @@ fun box(): String {
 
 // A literal reading an inline parameter of its enclosing function is no reason to expand: the
 // compiled body holds the parameter as an ordinary function value the literal captures, and the
-// inliner that regenerates the objects of a caller's call binds it to the caller's literal. Only
-// a literal that also holds a lambda of its own (`forwardsDeeper`) keeps its call expanded
-// (`InlineParameterInNestedLiteral`), until the backend regenerates the class of that lambda.
-// A literal of the function's own, or one reading a `noinline` parameter, is never expanded.
-// An anonymous context parameter binds no value, and the parameters after it are still recognized.
+// inliner that regenerates the objects of a caller's call binds it to the caller's literal, with
+// the class of any lambda nested in the literal (`forwardsDeeper`). A literal of the function's
+// own, or one reading a `noinline` parameter, is never expanded either. An anonymous context
+// parameter binds no value, and the parameters after it are still recognized.
 #[test]
-fn only_literals_reading_an_inline_parameter_and_holding_a_lambda_stay_expanded() {
+fn a_literal_reading_an_inline_parameter_takes_a_compiled_body_however_deep() {
     let ir = lowered_for_compiled_bodies(INLINE_PARAMETER_LITERALS);
-    let (compiled, expanded) = routed_bodies(&ir);
-    for name in ["forwards", "forwardsInContext", "ownLiteral", "notInlined"] {
+    let (compiled, _) = routed_bodies(&ir);
+    for name in [
+        "forwards",
+        "forwardsInContext",
+        "forwardsDeeper",
+        "ownLiteral",
+        "notInlined",
+    ] {
         assert!(compiled.contains(&name), "{name}: {compiled:?}");
     }
-    assert!(expanded.contains(&"forwardsDeeper"), "{expanded:?}");
 }
 
 #[test]

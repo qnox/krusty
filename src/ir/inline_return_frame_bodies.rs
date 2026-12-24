@@ -54,6 +54,7 @@ mod tests {
         };
         let exit = ir.add_expr(IrExpr::Break {
             label: Some("frame".to_string()),
+            inline_return: false,
         });
         let body = ir.add_expr(IrExpr::Block {
             stmts: vec![evaluation, exit],

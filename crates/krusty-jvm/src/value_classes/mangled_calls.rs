@@ -237,7 +237,7 @@ mod tests {
         ir.property_overrides.insert(
             deleg,
             vec![IrPropertyOverride {
-                implementation: prop_target,
+                implementation: prop_target.into(),
                 implementation_getter: Some(20),
                 implementation_setter: Some(21),
                 implementation_owner: deleg,
