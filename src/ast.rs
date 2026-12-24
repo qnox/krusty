@@ -1931,6 +1931,9 @@ pub struct File {
     /// Names of type parameters written as underscores only and without back-ticks. Every type
     /// parameter introduces its name, so unlike a local's bare `_` none is an unused binding.
     pub unescaped_underscore_type_parameters: Vec<Span>,
+    /// Start offset of each type reference written as underscores only and without back-ticks.
+    /// kotlinc reports one that resolves to a type parameter named so.
+    pub unescaped_underscore_type_references: crate::fx_hash::HashSet<u32>,
     /// The EXPLICIT label a lambda literal was written with (`list.forEach outer@{ … }`), keyed by the
     /// lambda's `ExprId.0`. A labelled lambda REPLACES the implicit label (the callee's name) a
     /// `return@name` inside it targets, so the splicer must register `outer`, not `forEach`. Absent ⇒
@@ -2110,6 +2113,7 @@ impl File {
         self.suspend_lambdas = Default::default();
         self.unescaped_underscore_names = Default::default();
         self.unescaped_underscore_type_parameters = Default::default();
+        self.unescaped_underscore_type_references = Default::default();
         self.lambda_labels = Default::default();
         self.lambda_call_labels = Default::default();
         self.destructuring = Default::default();

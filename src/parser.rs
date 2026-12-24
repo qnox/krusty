@@ -3234,6 +3234,11 @@ impl<'a> Parser<'a> {
         } else if self.at(TokenKind::Ident) {
             let mut name = self.text().to_string();
             let mut segment = 0;
+            if name.bytes().all(|byte| byte == b'_') && !self.escaped_ident() {
+                self.file
+                    .unescaped_underscore_type_references
+                    .insert(self.tok().span.lo);
+            }
             self.bump();
             // A qualified type name — a nested class `Outer.Inner` (registered as `Outer.Inner`) or a
             // package-qualified type (`kotlin.reflect.KClass`). Consume the dotted path.
