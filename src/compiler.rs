@@ -1617,6 +1617,23 @@ fn consume_body_group(
                     ),
                 );
             }
+            crate::fir::CheckedBodyDriverFailure::Check(crate::fir::BodyCheckFailure {
+                span,
+                kind: crate::fir::BodyCheckFailureKind::StaticCFunctionCaptures(uses),
+            }) => {
+                let message = if uses.is_empty() {
+                    "kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda"
+                } else {
+                    "kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda, but captures at:"
+                };
+                diags.lowering_error(
+                    span.unwrap_or_else(|| Span::new(0, 0)),
+                    message,
+                    uses.iter()
+                        .map(|(span, name)| (*span, name.to_string()))
+                        .collect(),
+                );
+            }
             _ => diags.internal_error(
                 Span::new(0, 0),
                 format!("internal error: checked FIR construction failed: {error:?}"),
