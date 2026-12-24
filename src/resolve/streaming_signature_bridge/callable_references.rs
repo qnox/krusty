@@ -73,11 +73,17 @@ impl ProductionSignatureSemantics<'_> {
             selected.is_extension(),
             selected.callable.suspend,
         );
-        let published = self
-            .table
-            .libraries
-            .function_reference_type(function)
-            .unwrap_or(function);
+        self.reference_type(function, false)
+    }
+
+    /// A reference's published type: its reflective `KFunctionN<..>`, unless `keep_shape`.
+    fn reference_type(
+        &self,
+        function: Ty,
+        keep_shape: bool,
+    ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
+        let reflective = self.table.libraries.function_reference_type(function);
+        let published = reflective.filter(|_| !keep_shape).unwrap_or(function);
         crate::fir::ResolvedTy::new(published).map_err(|_| Self::failure())
     }
 
@@ -147,6 +153,7 @@ impl ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         candidates: Vec<crate::libraries::FunctionInfo>,
         expected: &'static crate::types::FnSig,
+        keep_shape: bool,
         demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         let selected =
@@ -154,7 +161,7 @@ impl ProductionSignatureSemantics<'_> {
         let [selected] = selected.as_slice() else {
             return Err(Self::failure());
         };
-        crate::fir::ResolvedTy::new(*selected).map_err(|_| Self::failure())
+        self.reference_type(*selected, keep_shape)
     }
 
     /// Function types of the receiver-less candidates applicable to `expected`, one entry per
