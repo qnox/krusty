@@ -438,7 +438,6 @@ finally/returnNullFromInlined.kt
 finally/someStuff.kt
 fir/contextSensitiveResolution/otherExpressionKindsPosition.kt
 fir/functionsDifferInTypeParameterBounds3.kt
-fir/localInvokeExtension.kt
 fp/remainderMixedIntFp.kt
 fullValueClasses/construction.kt
 fullValueClasses/crossModuleRepresentationBridges.kt
