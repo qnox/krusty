@@ -958,3 +958,23 @@ fn a_local_default_stub_maps_to_its_declaration_line() {
 }
 
 const LOCAL_DEFAULT_STUB_LINE: &str = include_str!("box_regressions/localDefaultStubLine.kt");
+
+/// A literal piece of a multi-line template is a constant at its own offsets: it marks the line its
+/// text starts on, and the append that follows goes back to the template's line.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn a_template_literal_piece_marks_the_line_its_text_starts_on() {
+    let source = MULTILINE_TEMPLATE_LITERAL_LINE;
+    common::byte_diff_against_kotlinc_cp(
+        "MultilineTemplateLiteralLine",
+        source,
+        "MultilineTemplateLiteralLineKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("the reference kotlinc is provisioned")
+    .unwrap_or_else(|why| panic!("{why}"));
+    common::expect_box_same_as_kotlinc(source, "MultilineTemplateLiteralLineBox");
+}
+
+const MULTILINE_TEMPLATE_LITERAL_LINE: &str =
+    include_str!("box_regressions/multilineTemplateLiteralLine.kt");
