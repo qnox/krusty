@@ -23,6 +23,7 @@ Options:
     -linker-options -> additional linker options (allows to add several options separated by spaces) { String }
     -nopack [false] -> Don't pack the produced library into a klib file
     -no-default-libs [false] -> don't link the libraries from dist/klib automatically
+    -library, -l -> a library the .def file's `depends` names, whose types this library refers to { String }
     -Xmodule-name -> A full name of the library used for dependency resolution { String }
     -Xccall-mode [direct] -> CCall mode; krusty generates @CCall.Direct only { direct }
     -Xstock-only-signatures -> for a replacement of a Kotlin/Native platform library, the file of the
@@ -50,6 +51,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     let mut no_pack = false;
     let mut module_name = None;
     let mut stock_only_signatures = None;
+    let mut libraries = Vec::new();
     let mut arguments = arguments.iter();
     while let Some(argument) = arguments.next() {
         let (name, joined) = match argument.split_once('=') {
@@ -85,6 +87,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
             // `-no-default-libs` makes.
             "-no-default-libs" | "-nodefaultlibs" => {}
             "-Xmodule-name" => module_name = Some(value()?),
+            "-library" | "-l" => libraries.push(PathBuf::from(value()?)),
             "-Xstock-only-signatures" => stock_only_signatures = Some(PathBuf::from(value()?)),
             "-Xccall-mode" => match value()?.as_str() {
                 "direct" => {}
@@ -129,6 +132,7 @@ pub fn parse(arguments: &[String]) -> Result<Invocation, String> {
     options.no_pack = no_pack;
     options.module_name = module_name;
     options.stock_only_signatures = stock_only_signatures;
+    options.libraries = libraries;
     Ok(Invocation::Build(Box::new(options)))
 }
 

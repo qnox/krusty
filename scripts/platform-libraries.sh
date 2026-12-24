@@ -21,10 +21,14 @@ krusty="$3"
 root="$4"
 dir="$5"
 
-# The libraries krusty makes, as `<target> <def name>` pairs.
+# A library records the Kotlin release it was built for, which krusty takes from here.
+export KRUSTY_LANGUAGE_VERSION="$version"
+
+# The libraries krusty makes, as `<target> <def name>` pairs. One a library depends on comes first.
 libraries=(
   "linux_x64 posix"
   "linux_x64 iconv"
+  "linux_x64 linux"
 )
 
 # The signatures a library declares, one per line, read with the tool the release ships: Kotlin 2.4
@@ -58,13 +62,20 @@ make() {
     local def="$root/konan/platformDef/$target/$name.def"
     local stock="$root/klib/platform/$target/$module"
     local first="$work/$target-$name"
-    "$krusty" cinterop -def "$def" -target "$target" -Xmodule-name "$module" -nopack -o "$first"
+    # A library the .def file depends on (`depends = posix`) is one made earlier in this list.
+    local dependencies=()
+    while read -r dependency; do
+      dependencies+=(-library "$out/$version/$target/org.jetbrains.kotlin.native.platform.$dependency.klib")
+    done < <(sed -n 's/^depends *= *//p' "$def" | tr ' ' '\n' | sed '/^$/d')
+    "$krusty" cinterop -def "$def" -target "$target" -Xmodule-name "$module" -nopack \
+      ${dependencies[@]+"${dependencies[@]}"} -o "$first"
     declared_signatures "$root" "$stock" | LC_ALL=C sort -u > "$first.stock"
     declared_signatures "$root" "$first" | LC_ALL=C sort -u > "$first.krusty"
     LC_ALL=C comm -23 "$first.stock" "$first.krusty" > "$first.stock-only"
     mkdir -p "$out/$version/$target"
     "$krusty" cinterop -def "$def" -target "$target" -Xmodule-name "$module" \
-      -Xstock-only-signatures "$first.stock-only" -o "$out/$version/$target/$module.klib"
+      ${dependencies[@]+"${dependencies[@]}"} -Xstock-only-signatures "$first.stock-only" \
+      -o "$out/$version/$target/$module.klib"
   done
 }
 

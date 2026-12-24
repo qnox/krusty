@@ -21,6 +21,26 @@ const HEADERS: &[(&str, &str)] = &[
         include_str!("include/__stdarg___gnuc_va_list.h"),
     ),
     (
+        "__stdarg___va_copy.h",
+        include_str!("include/__stdarg___va_copy.h"),
+    ),
+    (
+        "__stdarg_header_macro.h",
+        include_str!("include/__stdarg_header_macro.h"),
+    ),
+    (
+        "__stdarg_va_arg.h",
+        include_str!("include/__stdarg_va_arg.h"),
+    ),
+    (
+        "__stdarg_va_copy.h",
+        include_str!("include/__stdarg_va_copy.h"),
+    ),
+    (
+        "__stdarg_va_list.h",
+        include_str!("include/__stdarg_va_list.h"),
+    ),
+    (
         "__stddef_header_macro.h",
         include_str!("include/__stddef_header_macro.h"),
     ),

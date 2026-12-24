@@ -18,6 +18,8 @@ use krusty::metadata::decode::Pb;
 use krusty::metadata::fragment_text::render_fragment;
 
 const HEADERS: &[(&str, &str)] = &[
+    ("base.h", include_str!("testdata/base.h")),
+    ("dependent.h", include_str!("testdata/dependent.h")),
     ("basics.h", include_str!("testdata/basics.h")),
     ("defcode.h", include_str!("testdata/defcode.h")),
     ("enumconstants.h", include_str!("testdata/enumconstants.h")),
@@ -34,7 +36,19 @@ const HEADERS: &[(&str, &str)] = &[
 /// The library a `.def` file describes, built for x86-64 Linux and written below a fresh
 /// directory named after it.
 fn build(name: &str, def: &str) -> PathBuf {
+    build_depending_on(name, def, &[])
+}
+
+/// [`build`] of a library whose `.def` file `depends` on the libraries at `libraries`.
+fn build_depending_on(name: &str, def: &str, libraries: &[&Path]) -> PathBuf {
     let def = DefFile::parse(def);
+    let depends = def
+        .list("depends", "linux", "linux_x64")
+        .expect("a depends list");
+    let libraries: Vec<PathBuf> = libraries
+        .iter()
+        .map(|library| library.to_path_buf())
+        .collect();
     let writer = interop_library(InteropRequest {
         def: &def,
         unique_name: name,
@@ -45,6 +59,8 @@ fn build(name: &str, def: &str) -> PathBuf {
         stamp: KlibStamp::new(KotlinVersion::V2_4_21, LanguageVersion::V2_4),
         extra_headers: Vec::new(),
         extra_compiler_options: Vec::new(),
+        dependencies: super::super::tool::dependencies(&depends, &libraries)
+            .expect("reads the dependencies"),
     })
     .expect("builds the library");
     let root = std::env::temp_dir().join(format!("cinterop-{name}-{}", std::process::id()));
@@ -113,7 +129,10 @@ fn render_module(bytes: &[u8]) -> String {
 }
 
 fn assert_matches_reference(name: &str, def: &str, expected: &str) {
-    let root = build(name, def);
+    assert_rendering_matches(name, build(name, def), expected);
+}
+
+fn assert_rendering_matches(name: &str, root: PathBuf, expected: &str) {
     let actual = render_library(&root);
     std::fs::remove_dir_all(&root).expect("removes the library");
     if actual != expected {
@@ -195,5 +214,21 @@ fn a_global_beside_a_struct_and_a_global_spelled_like_its_renamed_name() {
         "globalcollision",
         include_str!("testdata/globalcollision.def"),
         include_str!("testdata/globalcollision.expected"),
+    );
+}
+
+#[test]
+fn a_type_of_a_dependencys_header_is_that_librarys_declaration() {
+    let base = build("base", include_str!("testdata/base.def"));
+    let root = build_depending_on(
+        "dependent",
+        include_str!("testdata/dependent.def"),
+        &[&base],
+    );
+    std::fs::remove_dir_all(&base).expect("removes the dependency");
+    assert_rendering_matches(
+        "dependent",
+        root,
+        include_str!("testdata/dependent.expected"),
     );
 }
