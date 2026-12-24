@@ -25,7 +25,7 @@ impl BodyLowering<'_, '_, '_> {
             .callable(property.getter)?
             .direct_c_function
             .clone()
-            .filter(DirectCFunction::is_dereferenced)
+            .filter(|function| function.is_dereferenced() || function.is_global())
     }
 
     /// The value a call of `function` points to, as `result`.
@@ -40,8 +40,14 @@ impl BodyLowering<'_, '_, '_> {
                 "a read of the C global behind `{symbol}` as `{result:?}`, which has no value"
             ));
         };
-        let Some(address) = self.runtime_call(symbol, &[], Ty::Long, &[])? else {
-            return Err(declined!("the address `{symbol}` returns is not a value"));
+        let address = if function.is_global() {
+            let data = self.file.import_data(symbol)?;
+            self.data_address(data)
+        } else {
+            let Some(address) = self.runtime_call(symbol, &[], Ty::Long, &[])? else {
+                return Err(declined!("the address `{symbol}` returns is not a value"));
+            };
+            address
         };
         Ok(Some(self.builder.ins().load(
             clif,
