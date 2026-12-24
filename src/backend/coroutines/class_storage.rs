@@ -377,7 +377,7 @@ impl MachineStorage for ContinuationFields {
                 match &mut **callee {
                     Callee::Local { function, .. } | Callee::ClassStatic { function, .. }
                         if self.suspend_functions.contains(function) => {}
-                    Callee::External { params, ret, .. } => {
+                    Callee::External { params, ret, .. } | Callee::Super { params, ret, .. } => {
                         params.push(continuation_ty);
                         *ret = any;
                     }

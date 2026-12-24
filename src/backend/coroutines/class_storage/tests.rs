@@ -85,3 +85,59 @@ fn suspend_function_value_keeps_source_result_and_gets_one_machine_continuation(
         assert!(!ir.suspend_calls.contains_key(&source));
     }
 }
+
+/// `super.collect(collector)` of a dependency's suspend member takes the continuation like a
+/// call of it through its receiver does: one more parameter and an `Any?` result.
+#[test]
+fn a_super_call_of_a_suspend_member_gets_the_machine_continuation() {
+    let class_name = crate::types::type_name("machine/GeneratedContinuation");
+    let class_ty = Ty::obj_name(class_name);
+    let mut ir = IrFile::default();
+    let class = ir.add_class(crate::ir::IrClass::synthetic(class_name));
+    let receiver = ir.add_expr(IrExpr::GetValue(1));
+    let source = ir.add_expr(IrExpr::Call {
+        callee: Box::new(crate::ir::Callee::Super {
+            qualifier: crate::types::type_name("lib/Base"),
+            owner: crate::types::type_name("lib/Base"),
+            dispatch_owner: crate::types::type_name("lib/Derived"),
+            enclosing_dispatch: false,
+            kind: crate::ir::IrSuperCallKind::Function,
+            name: "collect".to_string(),
+            params: vec![Ty::Int],
+            ret: Ty::Unit,
+            interface: false,
+            realization: crate::libraries::MemberRealization::Dispatch,
+            descriptor: String::new(),
+            declaration: None,
+            defaults: Vec::new(),
+            source_member: None,
+        }),
+        dispatch_receiver: Some(receiver),
+        args: Vec::new(),
+    });
+    ir.suspend_calls.insert(source, Ty::Unit);
+    let fields = ContinuationFields {
+        class,
+        machine_ty: class_ty,
+        label: 0,
+        result: 1,
+        runtime: runtime(),
+        suspend_functions: HashSet::default(),
+    };
+
+    let lowered = fields
+        .call_with_continuation(&mut ir, source)
+        .expect("a super call of a suspend member has a CPS call shape");
+
+    let IrExpr::Call { callee, args, .. } = ir.expr(lowered) else {
+        panic!("a CPS super call remains a call");
+    };
+    let crate::ir::Callee::Super { params, ret, .. } = &**callee else {
+        panic!("the callee stays a super call");
+    };
+    let continuation = continuation_passing(Ty::Unit).0;
+    assert_eq!(params, &[Ty::Int, continuation]);
+    assert_eq!(*ret, Ty::nullable(Ty::obj_name(crate::types::wk::any())));
+    assert_eq!(args.len(), 1);
+    assert!(matches!(ir.expr(args[0]), IrExpr::GetValue(0)));
+}
