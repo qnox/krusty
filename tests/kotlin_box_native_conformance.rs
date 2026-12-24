@@ -557,6 +557,12 @@ fn native_inline_lambda_jumps_through_a_safe_call() {
 }
 
 #[test]
+fn native_inline_call_result_member_read_suspends() {
+    let source = include_str!("box_regressions/suspendInlineCallResultMemberRead.kt");
+    expect_native_klib_box(source, "suspendInlineCallResultMemberRead");
+}
+
+#[test]
 fn native_dependency_annotation_property_read_runs() {
     let source = include_str!("box_regressions/multimodule/dependencyAnnotationPropertyRead.kt");
     super::box_reference_classes::checked_box(source, "dependencyAnnotationPropertyRead")

@@ -894,6 +894,25 @@ fn hoist_expr(
             }
         }
     }
+    // A suspending value `try` (under its result coercions) in an operand position, such as the
+    // receiver of `runCatching { suspend() }.isSuccess`, becomes a statement `try` assigning one
+    // fresh local, which the enclosing expression then reads. The ordered-operand planner has
+    // already snapshotted every earlier operand, so lifting it into `prelude` keeps Kotlin's
+    // evaluation order, exactly as for a value conditional above.
+    if suspending_value_try(ir, e, suspend_set).is_some() {
+        if let Some(ty) = spliced_value_try_type(ir, e) {
+            if let Some((declaration, value_try, value)) =
+                bind_value_try_to_fresh_local(ir, typing.representation, e, &ty, suspend_set)
+            {
+                if let IrExpr::Variable { index, .. } = ir.exprs[declaration as usize] {
+                    value_types.insert(index, ty);
+                }
+                prelude.push(declaration);
+                prelude.push(value_try);
+                return value;
+            }
+        }
+    }
     match ir.exprs[e as usize].clone() {
         // Unconditional value nodes: recurse, rewriting children.
         IrExpr::PrimitiveBinOp { lhs, rhs, .. } => {
