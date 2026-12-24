@@ -178,6 +178,7 @@ fn a_self_call_under_a_not_null_assertion_replaces_its_return() {
         operand: call,
         check: crate::ir::NullCheck::Named {
             message: "step(n)".to_string(),
+            kotlin_property: None,
             site: crate::ir::NullCheckSite::Value,
         },
     });

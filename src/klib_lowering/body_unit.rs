@@ -1584,6 +1584,21 @@ impl<'s> CallLinker for Linker<'_, 's> {
         )
     }
 
+    fn classifier_parameter_variance(
+        &self,
+        owner: TypeName,
+        index: usize,
+    ) -> crate::types::TypeVariance {
+        crate::assignable::TypeOracle::type_param_variance(
+            &super::same_library_class::MaterializedClassModel {
+                classes: self.local_classes,
+                public: self.sources.callees.class_type_oracle(),
+            },
+            owner,
+            index,
+        )
+    }
+
     fn link_constructor(
         &mut self,
         ir: &mut IrFile,
@@ -2043,6 +2058,12 @@ impl<'s> CallLinker for Linker<'_, 's> {
         if declaration.dispatch_receiver.is_some() && selected.is_none() {
             if let Some(linked) = self
                 .private_class_member(ir, &identity)
+                .map_err(callee_declined)?
+            {
+                return Ok(linked);
+            }
+            if let Some(linked) = self
+                .private_interface_member(ir, &identity)
                 .map_err(callee_declined)?
             {
                 return Ok(linked);
