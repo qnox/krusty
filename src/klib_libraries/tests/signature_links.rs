@@ -10,15 +10,16 @@ use crate::metadata::id_signature::KlibAccessorIdSignature;
 fn whole_program_archives(
     libraries: &[krusty_test_support::fixture_klib::ProgramLibrary<'_>],
 ) -> std::path::PathBuf {
-    use krusty_test_support::fixture_klib::{cached_wasm_js_program, WHOLE_PROGRAM_RELEASE};
-    let release = crate::kotlin_version::KotlinVersion::parse(WHOLE_PROGRAM_RELEASE)
-        .expect("a Kotlin release");
+    use krusty_test_support::fixture_klib::{cached_wasm_js_program, whole_program_release};
+    let producing_release = whole_program_release();
+    let release =
+        crate::kotlin_version::KotlinVersion::parse(&producing_release).expect("a Kotlin release");
     let stdlib = crate::toolchain::kotlin_stdlib_klib_for_release(
         crate::compilation_target::CompilationTarget::WasmJs,
         release,
     )
     .expect("the Kotlin/Wasm JS standard library of the producing release");
-    cached_wasm_js_program(WHOLE_PROGRAM_RELEASE, &stdlib, libraries)
+    cached_wasm_js_program(&producing_release, &stdlib, libraries)
         .expect("build the whole-program fixture archives")
 }
 

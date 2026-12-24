@@ -7,5 +7,5 @@ description = "Shared invocation ownership and JVM launcher output filtering for
 license = "Apache-2.0"
 
 [dependencies]
-# Packs a fixture library the way `zip -0` does.
-zip = { version = "9", default-features = false, features = ["deflate"] }
+# Packs a fixture library the way `zip -0` does: stored entries only, so no compression feature.
+zip = { version = "9", default-features = false }

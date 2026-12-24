@@ -91,7 +91,7 @@ pub fn wasm_js_program_klibs(
 /// The `owner` and `caller` archives of `tests/fixtures/klib_whole_program_link`.
 pub fn wasm_whole_program_link() -> BTreeMap<String, Vec<u8>> {
     wasm_js_program_klibs(
-        fixture_klib::WHOLE_PROGRAM_RELEASE,
+        &fixture_klib::whole_program_release(),
         &fixture_klib::whole_program_link_libraries(),
     )
 }
@@ -99,7 +99,7 @@ pub fn wasm_whole_program_link() -> BTreeMap<String, Vec<u8>> {
 /// The four archives of `tests/fixtures/klib_whole_program_inheritance`.
 pub fn wasm_whole_program_inheritance() -> BTreeMap<String, Vec<u8>> {
     wasm_js_program_klibs(
-        fixture_klib::WHOLE_PROGRAM_RELEASE,
+        &fixture_klib::whole_program_release(),
         &fixture_klib::whole_program_inheritance_libraries(),
     )
 }
