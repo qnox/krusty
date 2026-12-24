@@ -49,8 +49,17 @@ impl EmittedShape for Emitter<'_> {
         }
     }
 
+    /// An invocation of a function type beyond the numbered `FunctionN` interfaces passes its
+    /// arguments in an array that kotlinc fills through a temporary, so it keeps the stored path.
     fn plain_function_invocation(&self, invocation: u32) -> bool {
-        !self.machine_suspensions.contains_key(&invocation)
+        let numbered_arity = match self.ir.expr(invocation) {
+            IrExpr::InvokeFunction { args, .. } => {
+                args.len() <= krusty::jvm::names::MAX_NUMBERED_FUNCTION_ARITY
+            }
+            _ => true,
+        };
+        numbered_arity
+            && !self.machine_suspensions.contains_key(&invocation)
             && !self.ir.suspend_calls.contains_key(&invocation)
             && !self.ir.inline_regions.contains(&invocation)
             && self.transformed_result(invocation).is_none()
