@@ -1339,6 +1339,10 @@ pub(super) fn compact(file: &mut File) {
         .into_iter()
         .filter_map(|old| statements.get(&old).copied())
         .collect();
+    file.generated_locals = std::mem::take(&mut file.generated_locals)
+        .into_iter()
+        .filter_map(|old| statements.get(&old).copied())
+        .collect();
     file.statement_labels = std::mem::take(&mut file.statement_labels)
         .into_iter()
         .filter_map(|(old, label)| statements.get(&old).copied().map(|new| (new, label)))

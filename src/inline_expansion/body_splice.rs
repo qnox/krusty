@@ -322,6 +322,7 @@ fn finish_expansion(
     }
     let fallthrough = ir.add_expr(IrExpr::Break {
         label: Some(label.clone()),
+        inline_return: false,
     });
     let loop_body = ir.add_expr(IrExpr::Block {
         stmts: vec![cloned_root, fallthrough],

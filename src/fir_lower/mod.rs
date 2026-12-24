@@ -482,8 +482,6 @@ struct BodyLowering<'a> {
     inline_declaration: Option<crate::ir::IrInlineDeclaration>,
     /// The values of this body that hold an inline parameter of that declaration.
     inline_parameter_values: source_calls::InlineParameterValues,
-    /// The lambdas and local functions written in this body that read one of those values.
-    callables_reading_inline_parameters: crate::fx_hash::HashSet<crate::ir::FunId>,
     declaration_lambda: Option<crate::ir::FunId>,
     /// Whether the expression currently being lowered belongs to a default-argument fragment.
     in_default_argument: bool,
@@ -882,7 +880,6 @@ impl<'a> BodyLowering<'a> {
             allows_empty_inline_caller_name: false,
             inline_declaration: None,
             inline_parameter_values: Default::default(),
-            callables_reading_inline_parameters: Default::default(),
             declaration_lambda: None,
             in_default_argument: body.is_default_fragment(),
             in_interface_delegation_initializer: false,

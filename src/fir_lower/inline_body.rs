@@ -1313,6 +1313,7 @@ impl BodyLowering<'_> {
         });
         let exit = self.ir.add_expr(IrExpr::Break {
             label: Some(label.clone()),
+            inline_return: true,
         });
         let try_body = self.ir.add_expr(IrExpr::Block {
             stmts: vec![store_result, exit],
