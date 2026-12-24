@@ -4,7 +4,7 @@
 //! carries its own parameters, its own delegation, and its own source lines, and every later phase
 //! that needs one of those reads it from here.
 
-use super::{AnnotationRef, ExprId, Param, Span};
+use super::{AnnotationRef, ClassDecl, ExprId, Param, Span};
 use crate::types::Visibility;
 
 /// A secondary constructor `constructor(params) [: this(args) | : super(args)] [{ body }]`.
@@ -145,4 +145,33 @@ impl CtorDelegationCall {
             trailing_lambda,
         }
     }
+}
+
+/// A class with NO primary constructor names its base class WITHOUT parentheses — `class D : Base {
+/// constructor(): super(…) }` — because the base arguments come from each secondary `super(…)`. The
+/// parser parks every parenless supertype in `supertypes` and promotes only the ones naming a class
+/// declared in the SAME FILE (`fixup_parenless_base_classes`); it cannot see another source file or
+/// a classpath, where a base class and an interface look identical. Semantic callers pass one
+/// origin-neutral `is_base_class` query and get back the supertype that is really the base.
+pub fn parenless_base_supertype(
+    class: &ClassDecl,
+    mut is_base_class: impl FnMut(&str) -> bool,
+) -> Option<&str> {
+    if class.primary_ctor_annotations.is_some() || class.base_class.is_some() {
+        return None;
+    }
+    let delegates_to_super = class.secondary_ctors.iter().any(|constructor| {
+        matches!(
+            constructor.delegation,
+            CtorDelegation::Super(_) | CtorDelegation::None
+        )
+    });
+    if !delegates_to_super {
+        return None;
+    }
+    class
+        .supertypes
+        .iter()
+        .map(|supertype| supertype.name.as_str())
+        .find(|name| is_base_class(name))
 }
