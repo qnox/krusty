@@ -675,7 +675,6 @@ compiler/testData/diagnostics/tests/multiplatform/headerClass/equalsOverrideInAc
 compiler/testData/diagnostics/tests/multiplatform/headerClass/expectFunInterface.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/extendExpectedClassWithoutExplicitOverrideOfMethod.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/extraHeaderOnMembers.kt
-compiler/testData/diagnostics/tests/multiplatform/headerClass/modalityCheckForExplicitAndImplicitOverride.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/morePermissiveVisibilityOnActual.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/morePermissiveVisibilityOnActualViaTypeAlias_openMember.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/noImplKeywordOnMember.kt

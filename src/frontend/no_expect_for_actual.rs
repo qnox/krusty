@@ -231,42 +231,65 @@ pub(super) fn report_unmarked_implementations(
                 .and_then(|slots| slots.get(&declaration))
                 .and_then(|slot| source.decls.get(*slot))
         };
-        let name = if anchor.kind == crate::fir::DeclarationKind::Constructor {
-            // A constructor has no name: kotlinc points at its signature, or at the whole
-            // declaration of a secondary one.
-            anchor
-                .owner
-                .and_then(declaration_slot)
-                .and_then(|parsed| match source.decl(*parsed) {
-                    Decl::Class(class) => match anchor.sibling {
-                        0 => class.primary_constructor_signature_span,
-                        sibling => class
-                            .secondary_ctors
-                            .get(sibling as usize - 1)
-                            .map(|constructor| constructor.declaration_span),
-                    },
-                    _ => None,
+        let name =
+            if anchor.kind == crate::fir::DeclarationKind::Constructor {
+                // A constructor has no name: kotlinc points at its signature, or at the whole
+                // declaration of a secondary one.
+                anchor.owner.and_then(declaration_slot).and_then(|parsed| {
+                    match source.decl(*parsed) {
+                        Decl::Class(class) => match anchor.sibling {
+                            0 => class.primary_constructor_signature_span,
+                            sibling => class
+                                .secondary_ctors
+                                .get(sibling as usize - 1)
+                                .map(|constructor| constructor.declaration_span),
+                        },
+                        _ => None,
+                    }
                 })
-        } else {
-            declaration_slot(declaration)
-                .map(|parsed| match source.decl(*parsed) {
-                    Decl::Fun(function) => function.name_span,
-                    Decl::Property(property) => property.name_span,
-                    Decl::Class(class) => class.name_span,
-                })
-                // A type ALIAS rides a list of its own, and the inventory interns it at its
-                // position in that list.
-                .or_else(|| {
-                    (anchor.kind == crate::fir::DeclarationKind::TypeAlias)
-                        .then(|| {
-                            source
-                                .type_alias_decls
+            } else if anchor.owner.is_some()
+                && matches!(
+                    anchor.kind,
+                    crate::fir::DeclarationKind::Function | crate::fir::DeclarationKind::Property
+                )
+            {
+                // A member is named at the name it wrote, found in its owner's own lists by the
+                // position the inventory interned it at.
+                anchor.owner.and_then(declaration_slot).and_then(|parsed| {
+                    match source.decl(*parsed) {
+                        Decl::Class(class) => match anchor.kind {
+                            crate::fir::DeclarationKind::Function => class
+                                .methods
                                 .get(anchor.sibling as usize)
-                                .map(|alias| alias.name_span)
-                        })
-                        .flatten()
+                                .map(|function| function.name_span),
+                            _ => class
+                                .body_props
+                                .get(anchor.sibling as usize)
+                                .map(|property| property.name_span),
+                        },
+                        _ => None,
+                    }
                 })
-        };
+            } else {
+                declaration_slot(declaration)
+                    .map(|parsed| match source.decl(*parsed) {
+                        Decl::Fun(function) => function.name_span,
+                        Decl::Property(property) => property.name_span,
+                        Decl::Class(class) => class.name_span,
+                    })
+                    // A type ALIAS rides a list of its own, and the inventory interns it at its
+                    // position in that list.
+                    .or_else(|| {
+                        (anchor.kind == crate::fir::DeclarationKind::TypeAlias)
+                            .then(|| {
+                                source
+                                    .type_alias_decls
+                                    .get(anchor.sibling as usize)
+                                    .map(|alias| alias.name_span)
+                            })
+                            .flatten()
+                    })
+            };
         let Some(name) = name else {
             continue;
         };

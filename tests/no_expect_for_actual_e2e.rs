@@ -2817,3 +2817,23 @@ fn an_expect_constructor_with_several_compatible_actuals_is_named_ambiguous_actu
         &["AMBIGUOUS_ACTUALS"],
     );
 }
+
+/// A function or property of an `actual` class that answers an `expect` member without writing
+/// `actual` is named at its own name; the member that does write it stays silent.
+#[test]
+fn a_member_that_answers_an_expect_member_without_actual_is_named_actual_missing() {
+    assert_named_identical(
+        named_split_reports(
+            "NamedActualMissingMember",
+            &[(
+                "common.kt",
+                "expect class Foo {\n    fun bar(): String\n    val baz: Int\n    fun qux(): Int\n}\n",
+            )],
+            &[(
+                "platform.kt",
+                "actual class Foo {\n    fun bar(): String = \"bar\"\n    val baz: Int = 1\n    actual fun qux(): Int = 2\n}\n",
+            )],
+        ),
+        &["ACTUAL_MISSING", "ACTUAL_MISSING"],
+    );
+}

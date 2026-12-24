@@ -119,8 +119,15 @@ pub(super) fn unmarked_actuals(
                             .stub(pair.actual)
                             .is_some_and(|stub| !stub.flags.has(DeclarationFlags::ACTUAL))
                 }
-                // A member's `actual` is recorded on the member itself, and no member check
-                // reads it yet.
+                // A function or property of an `actual` class that answers an `expect` member
+                // without writing `actual`. A member of a classifier that did not itself write
+                // `actual` (the target of an `actual typealias`) is that classifier's own.
+                (Some(owner), DeclarationKind::Function | DeclarationKind::Property) => {
+                    writes_actual(owner)
+                        && headers
+                            .stub(pair.actual)
+                            .is_some_and(|stub| !stub.flags.has(DeclarationFlags::ACTUAL))
+                }
                 (Some(_), _) => false,
             }
         })

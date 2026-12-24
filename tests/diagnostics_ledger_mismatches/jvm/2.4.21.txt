@@ -3651,7 +3651,6 @@ compiler/testData/diagnostics/tests/multiplatform/headerClass/headerClassWithFun
 compiler/testData/diagnostics/tests/multiplatform/headerClass/implDataClass.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/inheritanceByDelegationInExpectClass.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/memberPropertyKinds.kt
-compiler/testData/diagnostics/tests/multiplatform/headerClass/modalityCheckForExplicitAndImplicitOverride.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/morePermissiveVisibilityOnActual.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/morePermissiveVisibilityOnActualViaTypeAlias_openMember.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/nestedClasses.kt
