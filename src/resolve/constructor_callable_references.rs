@@ -286,7 +286,25 @@ impl Checker<'_> {
         if !shape.mentions_ty_param() {
             return self.expr_expected(scope, argument, shape);
         }
-        let actuals = typed_args.borrow().clone();
+        // A sibling producer whose own variables are still open (`idF()` typed `(T) -> T`) is not
+        // evidence for this constructor's variables: unifying its provisional result would bind
+        // them to the producer's private variable and complete this argument against it. It
+        // constrains the constructor in the postponed-producer round once selection ran.
+        let siblings = match self.file.expr(call) {
+            Expr::Call { args, .. } => args.clone(),
+            _ => Vec::new(),
+        };
+        let actuals: Vec<Option<Ty>> = typed_args
+            .borrow()
+            .iter()
+            .enumerate()
+            .map(|(slot, &actual)| {
+                let open_producer = siblings.get(slot).is_some_and(|&sibling| {
+                    self.unbound_contextual_result_signature(sibling).is_some()
+                });
+                (actual != Ty::Error && !open_producer).then_some(actual)
+            })
+            .collect();
         let binds =
             self.construction_type_param_binds(scope, call, internal, expected, plan, &actuals);
         let shaped = crate::types::ty_subst_keep_unbound(shape, &binds);

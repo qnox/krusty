@@ -122,6 +122,7 @@ impl OverrideStatics {
                 index,
                 receiver,
                 args,
+                ..
             } => {
                 let function = *ir
                     .classes
