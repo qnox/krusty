@@ -332,7 +332,8 @@ kotlinc VERSION=`just max-version`:
 # Make krusty's platform libraries (its direct-mode builds of Kotlin/Native's `platform.*` interop
 # libraries) for one release into target/cache/platform-libraries/<release>/<target>/, where the
 # compiler and the tests find them. They are made from the distribution's `.def` files by the krusty
-# this checkout builds, and are never checked in. Made again whenever krusty is newer than them.
+# this checkout builds, and are never checked in. Made again whenever the krusty binary or the script that
+# makes them changes (a recorded digest of both), so a changed generator never leaves stale libraries.
 platform-libraries VERSION=`just max-version`:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -340,14 +341,15 @@ platform-libraries VERSION=`just max-version`:
     krusty="$PWD/target/gate/krusty"
     out="$PWD/target/cache/platform-libraries"
     stamp="$out/{{VERSION}}/.made"
-    if [ -f "$stamp" ] && [ ! "$krusty" -nt "$stamp" ] && [ ! scripts/platform-libraries.sh -nt "$stamp" ]; then
+    digest="$(cat "$krusty" scripts/platform-libraries.sh | sha256sum | cut -d' ' -f1)"
+    if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$digest" ]; then
       echo "$out/{{VERSION}}"
       exit 0
     fi
     root="$(just kotlin-native "{{VERSION}}")"
     rm -rf "$out/{{VERSION}}"
-    scripts/platform-libraries.sh make "{{VERSION}}" "$krusty" "$root" "$out" >&2
-    touch "$stamp"
+    KRUSTY_LANGUAGE_VERSION="{{VERSION}}" scripts/platform-libraries.sh make "{{VERSION}}" "$krusty" "$root" "$out" >&2
+    echo "$digest" > "$stamp"
     echo "$out/{{VERSION}}"
 
 # Regenerate krusty's copy of one kotlinc release's argument table, language feature table and
