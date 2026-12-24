@@ -182,16 +182,12 @@ impl ResolvedSuperCall {
 }
 
 impl Checker<'_> {
-    /// Select the live semantic receiver rung denoted by a `super` spelling. Bare `super` uses
-    /// the nearest class dispatch receiver; `super@Label` and `super<T>@Label` use the labeled
-    /// receiver-stack rung. Resolving through [`Self::resolve_this_label_receiver`] preserves the
-    /// live scope-tower identity so nested objects and local classes record enclosing `super@Outer`
-    /// captures accurately.
-    pub(super) fn super_receiver(
+    /// The receiver-stack rung a `super` spelling denotes.
+    pub(super) fn super_label_index(
         &self,
         scope: &CheckerScope<'_>,
         spelling: &str,
-    ) -> Option<ImplicitReceiver> {
+    ) -> Option<usize> {
         let index = if let Some((_, label)) = spelling.rsplit_once('@') {
             self.this_labels
                 .iter()
@@ -212,6 +208,20 @@ impl Checker<'_> {
                     })
                 })?
         };
+        Some(index)
+    }
+
+    /// Select the live semantic receiver rung denoted by a `super` spelling. Bare `super` uses
+    /// the nearest class dispatch receiver; `super@Label` and `super<T>@Label` use the labeled
+    /// receiver-stack rung. Resolving through [`Self::resolve_this_label_receiver`] preserves the
+    /// live scope-tower identity so nested objects and local classes record enclosing `super@Outer`
+    /// captures accurately.
+    pub(super) fn super_receiver(
+        &self,
+        scope: &CheckerScope<'_>,
+        spelling: &str,
+    ) -> Option<ImplicitReceiver> {
+        let index = self.super_label_index(scope, spelling)?;
         let mut receiver = self.resolve_this_label_receiver(scope, index);
         // `resolve_this_label_receiver` returns flow-narrowed `ty` on `this` (`if (this is Sub)`).
         // `super` resolution inspects the lexical class's direct supertypes, never a subclass view.
@@ -220,13 +230,17 @@ impl Checker<'_> {
         Some(receiver)
     }
 
-    /// Select the runtime receiver denoted by a `super` spelling together with its checked
-    /// selection metadata.
+    /// Select the runtime receiver denoted by the `super` qualifier expression `qualifier`
+    /// together with its checked selection metadata, and report the qualifier when an
+    /// effectively public-API `inline` body would publish it.
     pub(super) fn super_receiver_selection(
-        &self,
+        &mut self,
         scope: &CheckerScope<'_>,
+        qualifier: ExprId,
         spelling: &str,
     ) -> Option<(ImplicitReceiver, ImplicitReceiverSelection)> {
+        let rung = self.super_label_index(scope, spelling)?;
+        self.report_super_from_public_inline(qualifier, rung);
         let receiver = self.super_receiver(scope, spelling)?;
         let selection = self.implicit_receiver_selection(receiver);
         Some((receiver, selection))
