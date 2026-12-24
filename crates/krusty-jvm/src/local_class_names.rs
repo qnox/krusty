@@ -634,7 +634,10 @@ mod tests {
         });
         let callee = add_lambda_fn(&mut ir, "wrap");
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(callee)),
+            callee: Box::new(Callee::Local {
+                function: callee,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![cross_lambda, noinline_lambda],
         });
