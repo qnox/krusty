@@ -9,6 +9,9 @@ use super::{focused_wasm_lane_available, WasmLane};
 use crate::box_lane::{Lane, Outcome};
 use krusty_wasm::WasmTarget;
 
+#[path = "wasm_associated_objects.rs"]
+mod associated_objects;
+
 const SOURCE: &str = "import kotlin.reflect.typeOf\n\
 class G<T>\n\
 interface A\n\
