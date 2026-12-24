@@ -3679,3 +3679,24 @@ fn wasm_library_constructor_literal_reads_a_library_object_runs() {
         );
     }
 }
+
+#[test]
+fn wasm_library_object_literal_delegates_an_interface_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyObjectLiteralDelegatesAnInterface.kt");
+    let stem = "DependencyObjectLiteralDelegatesAnInterface";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the delegating object literal module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "an object literal delegating an interface on {}",
+            target.name()
+        );
+    }
+}
