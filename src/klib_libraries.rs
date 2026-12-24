@@ -73,6 +73,31 @@ pub(crate) struct SharedKlibParts {
     inline_bodies: std::sync::Arc<KlibDeclarationBodies>,
     references: std::sync::Arc<KlibReferenceBindings>,
     body_snapshot: Option<crate::libraries::DependencyBodySnapshot>,
+    per_api_table: PerApiTable,
+}
+
+/// What a compilation derives from its libraries at one API level.
+#[derive(Default)]
+pub(crate) struct PerApi {
+    identities: external_identities::ExternalIdentities,
+    lookups: lookup::SymbolLookups,
+    memos: crate::symbol_source::ProviderMemos,
+}
+
+type PerApiTable = std::sync::Arc<
+    std::sync::Mutex<crate::fx_hash::HashMap<LanguageVersion, std::sync::Arc<PerApi>>>,
+>;
+
+fn per_api(table: &PerApiTable, api: LanguageVersion) -> std::sync::Arc<PerApi> {
+    let mut table = table.lock().unwrap_or_else(|p| p.into_inner());
+    table
+        .entry(api)
+        .or_insert_with(|| {
+            let mut per = PerApi::default();
+            per.identities.set_api_version(api);
+            std::sync::Arc::new(per)
+        })
+        .clone()
 }
 
 pub struct KlibLibraries {
@@ -82,8 +107,8 @@ pub struct KlibLibraries {
     inline_bodies: std::sync::Arc<KlibDeclarationBodies>,
     references: std::sync::Arc<KlibReferenceBindings>,
     body_snapshot: Option<crate::libraries::DependencyBodySnapshot>,
-    identities: external_identities::ExternalIdentities,
-    lookups: lookup::SymbolLookups,
+    per: std::sync::Arc<PerApi>,
+    per_api_table: PerApiTable,
     /// `-api-version` for this compilation. It withholds `@SinceKotlin` properties newer than
     /// this level. The loaded inventory stays shared; each compilation's identities carry the level
     /// its own lookups publish against.
@@ -93,8 +118,6 @@ pub struct KlibLibraries {
     /// under one is called by the runtime although no Kotlin body calls it. Empty for a target
     /// without a C runtime.
     runtime_exports: std::sync::Arc<crate::fx_hash::HashSet<String>>,
-    /// Memos of this compilation's declarations; its settings reset them.
-    memos: crate::symbol_source::ProviderMemos,
 }
 
 impl KlibLibraries {
@@ -125,7 +148,7 @@ impl KlibLibraries {
                     .map_or(&package, |(_, class)| class.type_parameters.enclosing());
                 lookup::published_function(
                     &self.inventory,
-                    &self.identities,
+                    &self.per.identities,
                     loaded,
                     placement,
                     enclosing,
@@ -140,7 +163,7 @@ impl KlibLibraries {
                     classifier.type_parameters.enclosing()
                 });
                 let property =
-                    lookup::published_property(&self.identities, loaded, placement, enclosing);
+                    lookup::published_property(&self.per.identities, loaded, placement, enclosing);
                 // The accessor the identity serializes; the realization check below proves it.
                 let setter = loaded.setter.as_ref().is_some_and(|setter| {
                     identity.declaration
@@ -156,7 +179,7 @@ impl KlibLibraries {
             {
                 classifier_records::published_constructor(
                     &self.inventory,
-                    &self.identities,
+                    &self.per.identities,
                     owner,
                     classifier,
                     constructor,
@@ -166,7 +189,7 @@ impl KlibLibraries {
                 // An enum class's implicit `values`, `valueOf` or `entries` getter, normalized
                 // exactly as the class publishes it.
                 let (owner, classifier) = self.inventory.dependency_enum_member(identity)?;
-                classifier_records::enum_class_members(&self.identities, owner, classifier)
+                classifier_records::enum_class_members(&self.per.identities, owner, classifier)
                     .into_iter()
                     .filter_map(|(_, member)| member.external_identity)
                     .find(|&external| {
@@ -247,6 +270,7 @@ impl KlibLibraries {
             inline_bodies: self.inline_bodies,
             references: self.references,
             body_snapshot: self.body_snapshot,
+            per_api_table: self.per_api_table,
         }
     }
 
@@ -258,11 +282,10 @@ impl KlibLibraries {
             inline_bodies: std::sync::Arc::clone(&parts.inline_bodies),
             references: std::sync::Arc::clone(&parts.references),
             body_snapshot: parts.body_snapshot.clone(),
-            identities: external_identities::ExternalIdentities::default(),
-            lookups: lookup::SymbolLookups::default(),
+            per: per_api(&parts.per_api_table, LanguageVersion::default()),
+            per_api_table: std::sync::Arc::clone(&parts.per_api_table),
             api_version: LanguageVersion::default(),
             runtime_exports: Default::default(),
-            memos: Default::default(),
         }
     }
 
@@ -274,24 +297,17 @@ impl KlibLibraries {
             inline_bodies: std::sync::Arc::clone(&self.inline_bodies),
             references: std::sync::Arc::clone(&self.references),
             body_snapshot: self.body_snapshot.clone(),
-            identities: {
-                let mut identities = external_identities::ExternalIdentities::default();
-                identities.set_api_version(self.api_version);
-                identities
-            },
-            lookups: lookup::SymbolLookups::default(),
+            per: std::sync::Arc::clone(&self.per),
+            per_api_table: std::sync::Arc::clone(&self.per_api_table),
             api_version: self.api_version,
             runtime_exports: std::sync::Arc::clone(&self.runtime_exports),
-            memos: Default::default(),
         }
     }
 
     /// Select which `@SinceKotlin` properties this compilation may call.
     pub fn with_api_version(mut self, api_version: LanguageVersion) -> Self {
         self.api_version = api_version;
-        self.identities.set_api_version(api_version);
-        self.lookups = lookup::SymbolLookups::default();
-        self.memos = Default::default();
+        self.per = per_api(&self.per_api_table, api_version);
         self
     }
 
@@ -324,17 +340,17 @@ impl KlibLibraries {
         inline_bodies: std::sync::Arc<KlibDeclarationBodies>,
         body_snapshot: Option<crate::libraries::DependencyBodySnapshot>,
     ) -> Self {
+        let table = PerApiTable::default();
         let mut libraries = Self {
             inventory,
             bodies: std::sync::Arc::new(bodies),
             inline_bodies,
             references: std::sync::Arc::default(),
             body_snapshot,
-            identities: external_identities::ExternalIdentities::default(),
-            lookups: lookup::SymbolLookups::default(),
+            per: per_api(&table, LanguageVersion::default()),
+            per_api_table: std::sync::Arc::clone(&table),
             api_version: LanguageVersion::default(),
             runtime_exports: Default::default(),
-            memos: Default::default(),
         };
         let opened = std::sync::Arc::new(Self {
             inventory: std::sync::Arc::clone(&libraries.inventory),
@@ -343,10 +359,9 @@ impl KlibLibraries {
             runtime_exports: Default::default(),
             references: std::sync::Arc::default(),
             body_snapshot: None,
-            identities: external_identities::ExternalIdentities::default(),
-            lookups: lookup::SymbolLookups::default(),
+            per: per_api(&table, LanguageVersion::default()),
+            per_api_table: std::sync::Arc::clone(&table),
             api_version: LanguageVersion::default(),
-            memos: Default::default(),
         });
         libraries.references = std::sync::Arc::new(KlibReferenceBindings::over(opened));
         libraries
@@ -381,15 +396,15 @@ impl SymbolSource for KlibLibraries {
     fn builtin_implementation_memo(
         &self,
     ) -> Option<&crate::symbol_source::BuiltinImplementationMemo> {
-        Some(&self.memos.builtin_implementations)
+        Some(&self.per.memos.builtin_implementations)
     }
 
     fn hierarchy_member_memo(&self) -> Option<&crate::symbol_source::HierarchyMemberMemo> {
-        Some(&self.memos.hierarchy_members)
+        Some(&self.per.memos.hierarchy_members)
     }
 
     fn checked_klib_body_graph(&self) -> Option<&crate::symbol_source::SharedCompilationState> {
-        Some(&self.memos.body_graph)
+        Some(&self.per.memos.body_graph)
     }
 
     fn bind_klib_body_references(&self, identity: &crate::libraries::KlibDependencyCallable) {
@@ -436,8 +451,8 @@ impl SymbolSource for KlibLibraries {
         namespace: SymbolNamespace,
         name: &str,
     ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
-        self.lookups.symbols(namespace, name, || {
-            lookup::declared_symbols(&self.inventory, &self.identities, namespace, name)
+        self.per.lookups.symbols(namespace, name, || {
+            lookup::declared_symbols(&self.inventory, &self.per.identities, namespace, name)
         })
     }
 
@@ -462,7 +477,7 @@ impl SymbolSource for KlibLibraries {
         &self,
         identity: crate::fir::ExternalCallableId,
     ) -> Option<crate::libraries::ExternalCallableRealization> {
-        let mut realization = self.identities.realization(identity)?;
+        let mut realization = self.per.identities.realization(identity)?;
         let Some(bound) = realization.dependency_callable.as_ref() else {
             return Some(realization);
         };
@@ -485,7 +500,8 @@ impl SymbolSource for KlibLibraries {
         crate::fir::ExternalCallableId,
         crate::libraries::ExternalCallableRealization,
     )> {
-        self.lookups
+        self.per
+            .lookups
             .dependency_callable(linked, || self.realize_dependency_callable(linked))
     }
 
@@ -533,6 +549,6 @@ impl SymbolSource for KlibLibraries {
         &self,
         identity: crate::fir::ExternalPropertyId,
     ) -> Option<crate::libraries::ExternalPropertyRealization> {
-        self.identities.property(identity)
+        self.per.identities.property(identity)
     }
 }
