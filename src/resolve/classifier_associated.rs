@@ -351,6 +351,7 @@ impl Checker<'_> {
         }
         let reported = self.report_inapplicable_candidates(
             InapplicableTopLevelCall {
+                scope,
                 call,
                 name,
                 args,

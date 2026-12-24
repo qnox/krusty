@@ -356,7 +356,7 @@ pub fn withdraw_unread_entries(
         for (classifier, getter) in getters {
             let called = ir.exprs.iter().any(|node| {
                 matches!(node, IrExpr::Call { callee, .. }
-                    if matches!(&**callee, Callee::Local(function) if *function == getter))
+                    if matches!(&**callee, Callee::Local { function, .. } if *function == getter))
             });
             if read.contains(&classifier) || called {
                 continue;

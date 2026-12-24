@@ -193,6 +193,19 @@ pub(super) fn publish(
                                 declaration,
                             ),
                         )?,
+                    external: header.flags.has(DeclarationFlags::EXTERNAL).then(|| {
+                        crate::ir::IrExternalDeclaration {
+                            annotations: super::module_declarations::header_annotations(
+                                index,
+                                declaration,
+                            ),
+                            file_annotations: index
+                                .file_applied_annotations(source)
+                                .iter()
+                                .map(|annotation| annotation.annotation)
+                                .collect(),
+                        }
+                    }),
                 });
             }
             DeclarationKind::Property => {
