@@ -1219,6 +1219,33 @@ impl KlibDeclarationBodies {
         Ok(found)
     }
 
+    /// The name of the property of a class private to its file that `module` serializes with the
+    /// file-local `getter`: the one property the declaring class lists under `property`.
+    pub(crate) fn file_local_member_property_name(
+        &self,
+        module: &str,
+        property: &KlibIrSymbol,
+        getter: &KlibIrSignature,
+    ) -> Option<&str> {
+        let library = *self.modules.get(module)?;
+        let mut named = None;
+        for (arena, class, _) in self.libraries[library].classes_declaring_function(getter) {
+            for member in &class.members {
+                let KlibIrMember::Property(declared) = member else {
+                    continue;
+                };
+                let holds_getter = declared.base.symbol == *property
+                    && declared
+                        .getter
+                        .is_some_and(|id| arena.function(id).base.symbol.signature == *getter);
+                if holds_getter && named.replace(declared.name.as_str()).is_some() {
+                    return None;
+                }
+            }
+        }
+        named
+    }
+
     /// The declared spelling of the top-level property `property` of `module` whose getter is
     /// exactly `getter`, which a reference to a property private to its file names by its own
     /// symbol: no public signature records it. A getter that is another declaration proves nothing
