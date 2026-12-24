@@ -20,7 +20,7 @@ pub(super) fn record(
         .unwrap_or_default();
     for (member, &slot) in &table.slots {
         let identity = match member {
-            SlotKey::Any(_) => None,
+            SlotKey::Any(_) | SlotKey::LexicalGetter { .. } | SlotKey::LexicalSetter { .. } => None,
             SlotKey::Function(function) => exports.member_slot_identity(*function),
             SlotKey::Getter(property) | SlotKey::Setter(property) => {
                 let declaration = match property {
