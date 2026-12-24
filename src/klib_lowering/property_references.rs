@@ -8,6 +8,7 @@
 
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrBody, KlibIrExpr, KlibIrExprKind, KlibIrFunctionId, KlibIrStatement,
+    KlibIrTypeOperator,
 };
 use crate::metadata::klib_ir::KlibIrSymbol;
 
@@ -71,10 +72,24 @@ fn forwarded(arena: &KlibIrArena, function: KlibIrFunctionId) -> Option<&KlibIrS
     let [KlibIrStatement::Expression(only)] = statements.as_slice() else {
         return None;
     };
-    let call = match &arena.expr(*only).kind {
+    let mut call = match &arena.expr(*only).kind {
         KlibIrExprKind::Return { value, .. } => arena.expr(*value),
         _ => arena.expr(*only),
     };
+    // A generic class's accessor returns the property at the class's type parameters, which the
+    // reference's function, taking the class at star projections, casts to them implicitly: to
+    // the function's own declared result, and nothing else.
+    if let KlibIrExprKind::TypeOperator {
+        operator: KlibIrTypeOperator::ImplicitCast,
+        operand,
+        argument,
+    } = &call.kind
+    {
+        if *operand != arena.function(function).return_type {
+            return None;
+        }
+        call = arena.expr(*argument);
+    }
     match &call.kind {
         KlibIrExprKind::Call {
             access,

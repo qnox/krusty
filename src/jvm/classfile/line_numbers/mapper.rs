@@ -14,6 +14,8 @@ pub struct LineNumberMapper {
     last_line: Option<u16>,
     /// Open `noLineNumberScope`s.
     no_line_scopes: u32,
+    /// A line whose next mark is skipped once without changing `last_line`.
+    skipped_mark: Option<u16>,
 }
 
 impl LineNumberMapper {
@@ -52,6 +54,16 @@ impl LineNumberMapper {
     /// Close the innermost `noLineNumberScope`.
     pub fn close_no_line_scope(&mut self) {
         self.no_line_scopes = self.no_line_scopes.saturating_sub(1);
+    }
+
+    /// Skip the next mark when it asks for `line`.
+    pub(crate) fn skip_next_mark_of(&mut self, line: u16) {
+        self.skipped_mark = Some(line);
+    }
+
+    /// Consume the pending one-shot skip mark, returning `true` when it matched `line`.
+    pub(crate) fn take_skipped_mark(&mut self, line: u16) -> bool {
+        self.skipped_mark.take() == Some(line)
     }
 }
 
@@ -94,5 +106,19 @@ mod tests {
         mapper.close_no_line_scope();
         assert_eq!(mapper.last_line(), Some(2));
         assert!(mapper.mark(5));
+    }
+
+    #[test]
+    fn a_skipped_mark_is_consumed_once_and_cleared_by_other_lines() {
+        let mut mapper = LineNumberMapper::default();
+        assert!(mapper.mark(4));
+        mapper.skip_next_mark_of(4);
+        assert!(mapper.take_skipped_mark(4));
+        assert!(!mapper.take_skipped_mark(4));
+        assert_eq!(mapper.last_line(), Some(4));
+
+        mapper.skip_next_mark_of(4);
+        assert!(!mapper.take_skipped_mark(7));
+        assert!(!mapper.take_skipped_mark(4));
     }
 }

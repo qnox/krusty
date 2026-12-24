@@ -726,12 +726,13 @@ pub fn regenerate(
             if let Some(signature) = &declared.signature {
                 cw.seed_utf8(signature);
             }
-            cw.add_copied_method(kept)
+            cw.add_copied_kept_for_inlining_method(kept)
                 .map_err(RegenerationError::Copy)?;
         }
         match method {
-            PreparedMethod::Copied(method) | PreparedMethod::KeptForInline(method) => {
-                cw.add_copied_method(&method)
+            PreparedMethod::Copied(method) => cw.add_copied_method(&method),
+            PreparedMethod::KeptForInline(method) => {
+                cw.add_copied_kept_for_inlining_method(&method)
             }
             PreparedMethod::Transformed(method) => cw.add_copied_transformed_method(&method),
             PreparedMethod::SuspendLambda(method, machine) => {
