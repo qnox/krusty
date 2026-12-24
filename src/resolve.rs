@@ -10242,6 +10242,7 @@ impl<'a> Checker<'a> {
                     .as_ref()
                     .map(|(_, _, constraints)| constraints.clone())
                     .unwrap_or_default();
+                let mut expected_only_formals = Vec::new();
                 let mut known_generic_bindings = if let Some((_, bindings, _)) = adapted_outer {
                     bindings
                 } else if let Some(generic) =
@@ -10293,14 +10294,16 @@ impl<'a> Checker<'a> {
                                     return self.set(call, Ty::Error);
                                 }
                             };
-                        for (formal, actual) in self.expected_result_bindings(
-                            generic,
-                            argument_inferred.clone().unwrap_or_default(),
-                            (known_argument_parameters.as_deref(), args),
-                            result_bindings,
-                        ) {
-                            bindings.entry(formal).or_insert(actual);
-                        }
+                        expected_only_formals = lambda_returns::merge_expected_result_bindings(
+                            &mut bindings,
+                            argument_inferred.as_ref(),
+                            self.expected_result_bindings(
+                                generic,
+                                argument_inferred.clone().unwrap_or_default(),
+                                (known_argument_parameters.as_deref(), args),
+                                result_bindings,
+                            ),
+                        );
                     }
                     if let Some(shape) = &known_call_shape {
                         for (parameter, actual) in
@@ -11244,17 +11247,20 @@ impl<'a> Checker<'a> {
                             // result (`getResult(...): B1`) remains postponed with that call.
                             let fixed_expected_return = !open_callee_result
                                 && Self::type_is_lexically_fixed(scope, expected_function.ret);
+                            let bounded =
+                                declared_parameter
+                                    .and_then(Ty::fun_ret)
+                                    .is_some_and(|result| {
+                                        ty_mentions_param(result, &expected_only_formals)
+                                    });
                             let has_receiver = sig.lambda_recv.get(pi).copied().unwrap_or(false);
                             let checked =
                                 self.with_argument_lambda(a, sig.inlines_lambda_for(pi), |c| {
                                     if fixed_expected_return {
-                                        return c
-                                        .check_lambda_with_fixed_function_type_and_params_labeled(
+                                        return c.check_lambda_against_expected_result(
                                             scope,
                                             a,
-                                            expected_function,
-                                            &expected_function.params,
-                                            has_receiver,
+                                            (expected_function, has_receiver, bounded),
                                             call_fn_name.as_deref(),
                                         );
                                     }
@@ -35686,10 +35692,11 @@ impl<'a> Checker<'a> {
         // (`m.onErrorResume { Mono.empty() }` takes its element type from the SAM's own result).
         // A result that still mentions a callee formal is not fixed yet and must not be pushed —
         // overload inference owns it until it is.
-        let result_constraint = expectation.fixed_result().map_or(
-            LambdaResultConstraint::CallOwned,
-            LambdaResultConstraint::Fixed,
-        );
+        let result_constraint = expectation
+            .fixed_result()
+            .map_or(LambdaResultConstraint::CallOwned, |result| {
+                self.lambda_result_constraint(scope, arg, result, expectation.result_bounded)
+            });
         if !expectation.context_types.is_empty() || expectation.receiver.is_some() {
             self.check_lambda_with_implicit_receivers_and_return_labeled(
                 scope,
@@ -42197,49 +42204,6 @@ impl<'a> Checker<'a> {
                 } else {
                     LambdaResultConstraint::Open
                 },
-            },
-            label,
-        )
-    }
-
-    fn check_lambda_with_open_function_type_labeled(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        e: ExprId,
-        signature: &'static crate::types::FnSig,
-        has_receiver: bool,
-        label: Option<&str>,
-    ) -> Ty {
-        self.check_lambda_with_function_type_and_params_mode_labeled(
-            scope,
-            e,
-            FunctionLambdaShape {
-                signature,
-                specialized_params: &signature.params,
-                has_receiver,
-                result_constraint: LambdaResultConstraint::Open,
-            },
-            label,
-        )
-    }
-
-    fn check_lambda_with_fixed_function_type_and_params_labeled(
-        &mut self,
-        scope: &CheckerScope<'_>,
-        e: ExprId,
-        signature: &'static crate::types::FnSig,
-        specialized_params: &[Ty],
-        has_receiver: bool,
-        label: Option<&str>,
-    ) -> Ty {
-        self.check_lambda_with_function_type_and_params_mode_labeled(
-            scope,
-            e,
-            FunctionLambdaShape {
-                signature,
-                specialized_params,
-                has_receiver,
-                result_constraint: LambdaResultConstraint::Fixed(signature.ret),
             },
             label,
         )
