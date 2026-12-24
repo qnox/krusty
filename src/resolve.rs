@@ -39808,6 +39808,16 @@ impl<'a> Checker<'a> {
             |candidate| source.classifier(candidate).is_some(),
         );
         match nested {
+            // A supertype's nested classifier is a member of the qualifier only when it is inner:
+            // `Derived::Inner` names the inherited inner class, `Derived::Nested` is unresolved.
+            InheritedNestedClassifier::Found(nested)
+                if nested.nested_owner() != Some(owner)
+                    && source
+                        .classifier(nested)
+                        .is_some_and(|classifier| classifier.outer_instance.is_none()) =>
+            {
+                NestedConstructorRefSelection::Missing
+            }
             InheritedNestedClassifier::Found(nested) => {
                 let target = self.apply_inner_classifier_outer(Ty::obj_name(nested), applied_owner);
                 self.constructor_reference(

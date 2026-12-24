@@ -792,6 +792,25 @@ fun g() { use(::foo) }
                 "fun foo(a: String): Unit",
             ],
         },
+        // A supertype's nested classifier is not a member of the qualifier: `D::M` and `E::K` are
+        // unresolved, while the inherited inner class `D::In` resolves.
+        Case {
+            file: "InheritedNestedReference.kt",
+            source: "\
+open class S { class M; inner class In }
+class D : S()
+val a = D::M
+val b = D::In
+interface J { class K }
+class E : J
+val d = E::K
+",
+            arguments: &[],
+            diagnostics: &[
+                "InheritedNestedReference.kt:3:12: error: [UNRESOLVED_REFERENCE] Unresolved reference 'M'.",
+                "InheritedNestedReference.kt:7:12: error: [UNRESOLVED_REFERENCE] Unresolved reference 'K'.",
+            ],
+        },
         // A block body that can reach its end where a value is required: kotlinc reports it at the
         // body's closing brace, for functions, accessors and local functions alike.
         Case {
