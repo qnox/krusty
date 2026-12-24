@@ -231,8 +231,7 @@ pub(super) fn transform(ir: &mut IrFile) {
         let declaration = &mut ir.functions[taker.function as usize];
         for &(index, _) in &taker.parameters {
             if let TyKind::Fun(signature) = declaration.params[index + receiver].kind() {
-                declaration.params[index + receiver] =
-                    runtime::composable_function(&signature.params);
+                declaration.params[index + receiver] = runtime::composable_function_of(signature);
             }
         }
         if taker.returns_lambda {
@@ -1134,9 +1133,7 @@ fn pass_composer_to_member(
 
 fn physical_type(parameter: &TrackedParameter) -> Ty {
     match (parameter.lambda, parameter.ty.kind()) {
-        (Some(_), TyKind::Fun(signature)) => {
-            runtime::composable_callback(&signature.params, signature.ret)
-        }
+        (Some(_), TyKind::Fun(signature)) => runtime::composable_callback_of(signature),
         _ => parameter.ty,
     }
 }

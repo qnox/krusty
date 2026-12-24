@@ -3678,6 +3678,17 @@ fn native_official_dependency_reads_a_file_private_delegated_property() {
     );
 }
 
+/// A library body reads a delegated property of a class private to its file.
+#[test]
+fn native_official_dependency_reads_a_file_private_class_delegated_property() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyReadsAFilePrivateClassDelegatedProperty.kt"
+        ),
+        "DependencyBodyReadsAFilePrivateClassDelegatedProperty",
+    );
+}
+
 /// A library body references a suspend member another library's class overrides.
 #[test]
 fn native_official_dependency_references_a_suspend_member_another_library_overrides() {

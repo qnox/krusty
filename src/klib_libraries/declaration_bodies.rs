@@ -26,6 +26,7 @@ use crate::types::{type_name_child, TypeName};
 mod body_facts;
 mod direct_member_slots;
 mod inheritance;
+mod js_external_members;
 mod signature_links;
 mod stock_only;
 pub(crate) use inheritance::member_signature;
@@ -208,6 +209,17 @@ pub(crate) enum KlibCalleeOrigin {
     Exact(KlibDependencyCallable),
     Missing,
     Ambiguous,
+}
+
+/// What one file-local function slot of a module declares.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum FileLocalFunctionKind {
+    /// A top-level function, or an accessor of a top-level property, private to its file.
+    TopLevel,
+    /// A member of a class its tree declares.
+    ClassMember,
+    /// No declaration of the module has the slot.
+    Undeclared,
 }
 
 /// Two library inputs claim one module identity, or duplicate one declaration inside it.
@@ -1203,6 +1215,59 @@ impl KlibDeclarationBodies {
         Ok(found)
     }
 
+    /// What the file-local function slot `file`/`slot` of `module` declares: a top-level function or
+    /// accessor private to its file, or a member of a class its tree declares.
+    pub(crate) fn file_local_function_kind(
+        &self,
+        module: &str,
+        file: u32,
+        slot: u32,
+    ) -> FileLocalFunctionKind {
+        let signature = KlibIrSignature::FileLocal { file, slot };
+        let Some(&library) = self.modules.get(module) else {
+            return FileLocalFunctionKind::Undeclared;
+        };
+        let library = &self.libraries[library];
+        if library.file_private_function(&signature).is_some() {
+            FileLocalFunctionKind::TopLevel
+        } else if library
+            .classes_declaring_function(&signature)
+            .next()
+            .is_some()
+        {
+            FileLocalFunctionKind::ClassMember
+        } else {
+            FileLocalFunctionKind::Undeclared
+        }
+    }
+
+    /// The name of the property of a class private to its file that `module` serializes with the
+    /// file-local `getter`: the one property the declaring class lists under `property`.
+    pub(crate) fn file_local_member_property_name(
+        &self,
+        module: &str,
+        property: &KlibIrSymbol,
+        getter: &KlibIrSignature,
+    ) -> Option<&str> {
+        let library = *self.modules.get(module)?;
+        let mut named = None;
+        for (arena, class, _) in self.libraries[library].classes_declaring_function(getter) {
+            for member in &class.members {
+                let KlibIrMember::Property(declared) = member else {
+                    continue;
+                };
+                let holds_getter = declared.base.symbol == *property
+                    && declared
+                        .getter
+                        .is_some_and(|id| arena.function(id).base.symbol.signature == *getter);
+                if holds_getter && named.replace(declared.name.as_str()).is_some() {
+                    return None;
+                }
+            }
+        }
+        named
+    }
+
     /// The declared spelling of the top-level property `property` of `module` whose getter is
     /// exactly `getter`, which a reference to a property private to its file names by its own
     /// symbol: no public signature records it. A getter that is another declaration proves nothing
@@ -1884,12 +1949,7 @@ impl KlibDeclarationBodies {
                     let resolved = inherited(&symbol.signature);
                     declaration_signature(resolved.as_ref().unwrap_or(&symbol.signature))
                 })
-                .filter_map(
-                    |declaration| match self.linked_origin(module, &declaration) {
-                        KlibCalleeOrigin::Exact(callee) => Some(callee),
-                        KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                    },
-                )
+                .filter_map(|declaration| self.host_or_linked_callee(module, &declaration))
                 .collect()
         };
         let mut callables = resolve(&identity.module, inventory.callables, inherited);
@@ -2125,12 +2185,7 @@ impl KlibDeclarationBodies {
             .callables
             .into_iter()
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
+            .filter_map(|declaration| self.host_or_linked_callee(module, &declaration))
             .collect();
         EmittedRootsReach { callables, objects }
     }
@@ -2250,12 +2305,7 @@ impl KlibDeclarationBodies {
             .emitted_callable_symbols_from(arena.class_initializer_roots(class), forms)
             .into_iter()
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
+            .filter_map(|declaration| self.host_or_linked_callee(&identity.module, &declaration))
             .collect()
     }
 
