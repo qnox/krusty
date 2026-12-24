@@ -101,6 +101,8 @@ use annotations::{
 use signatures::generated_serializer_signature;
 
 pub const SERIALIZABLE_FQ: &str = "kotlinx/serialization/Serializable";
+/// The annotation that associates a class with its serializer on the targets that look it up so.
+pub const SERIALIZABLE_WITH_FQ: &str = "kotlinx/serialization/SerializableWith";
 pub const KSERIALIZER_FQ: &str = "kotlinx/serialization/KSerializer";
 /// `@kotlinx.serialization.Transient`: the property is not a serial element.
 const TRANSIENT_FQ: &str = "kotlinx/serialization/Transient";
@@ -170,6 +172,9 @@ const DECODE_FROM_STRING_DESC: &str =
 pub struct SerializationPlugin {
     pub abi: SerializationAbi,
     pub module: String,
+    /// Whether the target looks up a class's serializer through its associated objects: every
+    /// target but the JVM, where `serializer()` is found by reflection.
+    associates_serializers: bool,
     /// What each serialized class's `$childSerializers` cache is, published by the pass that builds
     /// it and consumed by every reader. Keyed by the SERIALIZED class, not the `$serializer`.
     child_serializer_caches: Mutex<HashMap<TypeName, ChildSerializerCachePlan>>,
@@ -180,8 +185,57 @@ impl SerializationPlugin {
         Self {
             abi,
             module: module.into(),
+            associates_serializers: false,
             child_serializer_caches: Mutex::new(HashMap::default()),
         }
+    }
+
+    /// This plugin for a compilation of `target`: Native, JS and Wasm find a class's serializer
+    /// through the `@SerializableWith` the plugin attaches to it, as kotlinc does there.
+    pub fn for_target(
+        mut self,
+        target: Option<crate::compilation_target::CompilationTarget>,
+    ) -> Self {
+        self.associates_serializers = target
+            .is_some_and(|target| target != crate::compilation_target::CompilationTarget::Jvm);
+        self
+    }
+
+    /// Attach the `@SerializableWith` that associates `class_id` with its serializer, on a target
+    /// that looks the serializer up that way: the `with =` class a declaration names, the
+    /// `$serializer` of a plain class, or the companion (the object itself, for an object) that
+    /// answers `serializer()` for every other kind.
+    fn associate_serializer(&self, ir: &mut IrFile, ctx: &PluginContext, class_id: ClassId) {
+        if !self.associates_serializers {
+            return;
+        }
+        let class = &ir.classes[class_id as usize];
+        let serializer = match custom_serializer_of(ctx, ir, class_id) {
+            Some(custom) => custom,
+            None if class.is_enum
+                || class.is_object
+                || cached_serializer::is_polymorphic_base(class)
+                || class.is_sealed
+                || !class.type_params.is_empty() =>
+            {
+                serializer_accessor_owner(ir, class_id)
+            }
+            None => generated_classifier::serializer_name(class.fq_name_id()),
+        };
+        ir.classes[class_id as usize]
+            .applied_annotations
+            .push(crate::ir::RetainedAnnotation {
+                retention: crate::ir::AnnoRetention::Runtime,
+                annotation: crate::ir::AppliedAnnotation {
+                    internal: type_name(SERIALIZABLE_WITH_FQ),
+                    values: vec![(
+                        "serializer".to_owned(),
+                        crate::ir::AnnoValue::Class(Ty::obj_name(serializer)),
+                    )],
+                    written_order: None,
+                },
+                facts: Default::default(),
+            });
     }
 
     /// Fill `class_id`'s `write$Self`, and `serialize`, its `$serializer`'s delegation to it, when
@@ -1232,6 +1286,7 @@ impl IrPlugin for SerializationPlugin {
         let mut polymorphic_bases = Vec::new();
         for class_id in ctx.classes_with(type_name(SERIALIZABLE_FQ)) {
             let class_name = ir.classes[class_id as usize].fq_name_id();
+            self.associate_serializer(ir, ctx, class_id);
             // `@Serializable(with = X::class)`: no generated `$serializer` — `serializer()` returns an
             // instance of the explicit serializer `X` (`new X(C::class)`), the way kotlinc compiles it.
             if let Some(custom) = custom_serializer_of(ctx, ir, class_id) {
@@ -2386,6 +2441,41 @@ mod tests {
             .classes
             .iter()
             .any(|c| c.fq_name_matches("demo/B$$serializer")));
+    }
+
+    #[test]
+    fn a_non_jvm_target_associates_a_plain_class_with_its_generated_serializer() {
+        use crate::compilation_target::CompilationTarget;
+        let associated = |target| {
+            let (mut ir, ctx, class_id) = serializable_class("demo/Foo", &["kotlin/Int"]);
+            declare_frontend_accessors(&mut ir, &ctx);
+            let plugin = SerializationPlugin::new(SerializationAbi::V1_6Plus, "app")
+                .for_target(Some(target));
+            plugin.generate_declarations(&mut ir, &ctx);
+            plugin.complete_declarations(&mut ir, &ctx);
+            ir.classes[class_id as usize]
+                .applied_annotations
+                .applications()
+                .filter(|application| application.internal == type_name(SERIALIZABLE_WITH_FQ))
+                .map(|application| application.values.clone())
+                .collect::<Vec<_>>()
+        };
+        let serializer =
+            crate::ir::AnnoValue::Class(Ty::obj_name(type_name("demo/Foo$$serializer")));
+        for target in [
+            CompilationTarget::Native,
+            CompilationTarget::Js,
+            CompilationTarget::WasmJs,
+            CompilationTarget::WasmWasi,
+        ] {
+            assert_eq!(
+                associated(target),
+                vec![vec![("serializer".to_owned(), serializer.clone())]],
+                "{target:?}"
+            );
+        }
+        // The JVM finds a serializer by reflection and attaches nothing.
+        assert!(associated(CompilationTarget::Jvm).is_empty());
     }
 
     #[test]
