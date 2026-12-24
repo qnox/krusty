@@ -516,8 +516,6 @@ inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric.kt
 inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric2.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric2.kt
-inlineClasses/boxReturnValueInLambda/kt27586_1.kt
-inlineClasses/boxReturnValueInLambda/kt27586_2.kt
 inlineClasses/boxReturnValueOnOverride/covariantOverrideListVsMutableListGeneric.kt
 inlineClasses/boxReturnValueOnOverride/kt31585.kt
 inlineClasses/boxReturnValueOnOverride/kt31585Generic.kt
@@ -609,7 +607,6 @@ inlineClasses/unboxParameterOfSuspendLambdaBeforeInvoke.kt
 inlineClasses/unboxParameterOfSuspendLambdaBeforeInvokeGeneric.kt
 inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
 inlineClasses/valueClassInValueClass.kt
-inlineClasses/valueClassInstanceOfNumberAndComparableInInlineFunction.kt
 inlineEvaluationOrder/for.kt
 innerClass/inCallableReferenceLHSclassReference.kt
 innerClass/qualifiedThis.kt
@@ -763,7 +760,6 @@ regressions/kt344.kt
 regressions/kt47279.kt
 regressions/libraryClassInheritedDefaults.kt
 regressions/libraryInterfaceTypeTests.kt
-regressions/libraryObjectValues.kt
 regressions/librarySamLambdaComparator.kt
 regressions/localInnerSuperclassProjection.kt
 regressions/loneCarriageReturnLineBreaks.kt
