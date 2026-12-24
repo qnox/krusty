@@ -628,7 +628,7 @@ pub(super) fn root_enclosure(
                     .get(&declaration)
                     .copied()
                     .ok_or(FirLoweringFailure::MissingEnumEntryClass(declaration))?;
-                Some(crate::ir::IrEnclosure::ClassInitializer(class))
+                Some(crate::ir::IrEnclosure::Constructor { class, ordinal: 0 })
             } else {
                 anchor
                     .owner
