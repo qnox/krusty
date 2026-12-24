@@ -184,10 +184,13 @@ pub fn inline(
         lambdas,
         inline_only,
         inline_markers: true,
+        keep_unmarked: false,
+        in_inline_function: false,
     };
     let lambda_expansion::Expanded {
         mut node,
         lambda_blocks,
+        ..
     } = lambda_expansion::expand(&node, &context, invokes, &mut *lines, scopes)?;
     preparation::remove_closure_assertions(&mut node)?;
     let mut node = parameters.remap(&node, frame_base)?;

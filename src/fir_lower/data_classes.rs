@@ -150,6 +150,7 @@ impl DataField {
                     ty,
                     interface: false,
                     operation: None,
+                    declaration: None,
                 })
             }
             None => ir.add_expr(IrExpr::GetField {

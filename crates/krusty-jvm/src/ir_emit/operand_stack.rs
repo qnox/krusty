@@ -132,11 +132,11 @@ impl Emitter<'_> {
     }
 
     fn must_spill_across_with(&self, e: u32, visited_finalizers: &mut HashSet<u32>) -> bool {
-        if self.machine_suspensions.contains_key(&e) {
+        if self.machine_suspensions.contains_key(&e) || self.is_inlined_invoke(e) {
             return true;
         }
         match self.ir.expr(e) {
-            IrExpr::Break { label } | IrExpr::Continue { label } => {
+            IrExpr::Break { label, .. } | IrExpr::Continue { label } => {
                 self.loop_transfer_must_spill(label, visited_finalizers)
             }
             IrExpr::Lambda { captures, .. } => captures
@@ -334,8 +334,19 @@ impl Emitter<'_> {
         F: FnMut(&mut Self, Ty, &mut CodeBuilder),
     {
         let mut inside_run = false;
-        if ops.iter().skip(1).any(|&o| self.spills_operand_prefix(o)) {
-            let temps = self.spill_sequenced_operands(ops, operand_use, false, code);
+        // Only the operands up to the last one that cannot carry its prefix are held in locals;
+        // the ones after it are evaluated onto the stack once the prefix is reloaded, as the
+        // reference compiler's stack fixing saves just what is live at the suspension.
+        let spilled = ops
+            .iter()
+            .enumerate()
+            .skip(1)
+            .filter(|&(_, &o)| self.spills_operand_prefix(o))
+            .map(|(index, _)| index + 1)
+            .next_back()
+            .unwrap_or(0);
+        if spilled > 0 {
+            let temps = self.spill_sequenced_operands(&ops[..spilled], operand_use, false, code);
             for (operand_index, (&(slot, t, _), _)) in temps.iter().zip(ops).enumerate() {
                 self.mark_synthesized_operand_run(
                     default_plan,
@@ -347,17 +358,11 @@ impl Emitter<'_> {
                 adapt(self, t, code);
             }
             self.release_operand_spills(&temps);
-        } else {
-            for (operand_index, &o) in ops.iter().enumerate() {
-                self.mark_synthesized_operand_run(
-                    default_plan,
-                    operand_index,
-                    &mut inside_run,
-                    code,
-                );
-                let source = self.emit_sequenced_operand(o, operand_index, operand_use, code);
-                adapt(self, source, code);
-            }
+        }
+        for (operand_index, &o) in ops.iter().enumerate().skip(spilled) {
+            self.mark_synthesized_operand_run(default_plan, operand_index, &mut inside_run, code);
+            let source = self.emit_sequenced_operand(o, operand_index, operand_use, code);
+            adapt(self, source, code);
         }
     }
 
