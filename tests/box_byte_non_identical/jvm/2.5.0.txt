@@ -171,7 +171,6 @@ contextParameters/callableReferences/contextual/fakeOverride.kt
 contextParameters/callableReferences/contextual/jvmStaticObjectFunction.kt
 contextParameters/callableReferences/contextual/nullableContextArg.kt
 contextParameters/callableReferences/contextual/propertyEquality.kt
-contextParameters/callableReferences/contextual/shapes.kt
 contextParameters/callableReferences/contextual/throughInline.kt
 contextParameters/contextualAnonymousFunAsAnExpression.kt
 contextParameters/explicitPassing.kt
