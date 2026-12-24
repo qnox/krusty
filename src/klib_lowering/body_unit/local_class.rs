@@ -365,7 +365,13 @@ impl<'s> Linker<'_, 's> {
             };
             let declared = &ir.functions[member.function as usize];
             let implementation = &ir.functions[function as usize];
-            if declared.params != implementation.params || declared.ret != implementation.ret {
+            let parameters = super::super::klib_types::KlibTypeParameters::default();
+            let classes = self.declared_classes();
+            if !overrides_without_bridge(
+                &|sub, sup| classes.is_subtype(&parameters, sub, sup),
+                (&declared.params, declared.ret),
+                (&implementation.params, implementation.ret),
+            ) {
                 return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
                     "an override of a non-public interface member with another signature",
                 ));
@@ -1045,5 +1051,96 @@ pub(super) fn installed_identity(
     super::super::same_library_class::LocalIdentity {
         module: identity.module.clone(),
         signature,
+    }
+}
+
+/// Whether an override with the signature `implementation` takes the vtable slot of the installed
+/// interface member with `declared`: each parameter is the same type once type arguments are
+/// erased to their classifiers, and the result is that of the member or one of its subtypes (a
+/// covariant override), as `is_subtype` decides. The declarations apply the type parameters of
+/// their own classes, which erasure leaves aside as the backends do.
+fn overrides_without_bridge(
+    is_subtype: &dyn Fn(Ty, Ty) -> bool,
+    declared: (&[Ty], Ty),
+    implementation: (&[Ty], Ty),
+) -> bool {
+    fn erased(ty: Ty) -> Ty {
+        use crate::types::TyKind;
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let non_null = ty.non_null();
+        let erased = match non_null.kind() {
+            TyKind::Obj(name, arguments) => {
+                let stars = arguments
+                    .iter()
+                    .map(|_| Ty::star_projection(any))
+                    .collect::<Vec<_>>();
+                Ty::obj_args_name(name, &stars)
+            }
+            TyKind::TyParam(..) => non_null.ty_param_bound().map_or(any, erased),
+            _ => non_null,
+        };
+        if ty.is_nullable() {
+            Ty::nullable(erased)
+        } else {
+            erased
+        }
+    }
+    let (declared_params, declared_result) = declared;
+    let (implementation_params, implementation_result) = implementation;
+    declared_params.len() == implementation_params.len()
+        && declared_params
+            .iter()
+            .zip(implementation_params)
+            .all(|(declared, implementation)| erased(*declared) == erased(*implementation))
+        && {
+            let (declared, implementation) =
+                (erased(declared_result), erased(implementation_result));
+            declared == implementation || is_subtype(implementation, declared)
+        }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::overrides_without_bridge;
+    use crate::types::Ty;
+
+    fn applied(classifier: &str, argument: Ty) -> Ty {
+        Ty::obj_args(classifier, &[argument])
+    }
+
+    fn mutable_iterator_is_an_iterator(sub: Ty, sup: Ty) -> bool {
+        let is = |ty: Ty, name: &str| {
+            matches!(ty.non_null().kind(),
+                crate::types::TyKind::Obj(found, _) if found == crate::types::type_name(name))
+        };
+        is(sub, "kotlin/collections/MutableIterator") && is(sup, "kotlin/collections/Iterator")
+    }
+
+    #[test]
+    fn a_covariant_result_over_another_type_argument_takes_the_slot() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let declared = applied("kotlin/collections/Iterator", any);
+        let implementation = applied("kotlin/collections/MutableIterator", Ty::String);
+        assert!(overrides_without_bridge(
+            &mutable_iterator_is_an_iterator,
+            (&[], declared),
+            (&[], implementation),
+        ));
+    }
+
+    #[test]
+    fn another_parameter_or_an_unrelated_result_needs_a_bridge() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let iterator = applied("kotlin/collections/Iterator", any);
+        assert!(!overrides_without_bridge(
+            &|_, _| false,
+            (&[], iterator),
+            (&[], applied("kotlin/collections/MutableIterator", any)),
+        ));
+        assert!(!overrides_without_bridge(
+            &|_, _| true,
+            (&[Ty::Int], Ty::Unit),
+            (&[Ty::String], Ty::Unit),
+        ));
     }
 }
