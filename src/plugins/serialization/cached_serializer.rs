@@ -294,6 +294,7 @@ pub(super) fn add_companion_cached_serializer(
         index: cached_index,
         receiver: this,
         args: vec![],
+        type_arguments: Box::default(),
     });
     let dret = ir.add_expr(IrExpr::Return(Some(delegate)));
     let sbody = ir.add_expr(IrExpr::Block {
@@ -590,6 +591,7 @@ pub(super) fn add_object_serializer(
         index: cached_index,
         receiver: this,
         args: vec![],
+        type_arguments: Box::default(),
     });
     let ret = ir.add_expr(IrExpr::Return(Some(delegate)));
     let body = ir.add_expr(IrExpr::Block {

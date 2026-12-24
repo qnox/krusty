@@ -6,6 +6,12 @@ use crate::ir::{ClassId, IrBinOp, IrCheckedOperation};
 use crate::libraries::AtomicOperation;
 use crate::metadata::klib_ir::tree::KlibIrMemberAccess;
 
+/// The receivers a property reference's access binds. A slot the producer left empty binds none:
+/// a `PROPERTY_REFERENCE_FOR_DELEGATE` reference serializes its receiver slot as absent.
+fn bound_receiver_count(access: &KlibIrMemberAccess) -> usize {
+    super::calls::arguments(access).iter().flatten().count()
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -668,23 +674,28 @@ impl<'a> BodyLowering<'a> {
     }
 
     /// Whether `reference` names a property of this member's class with a backing field, which
-    /// it designates rather than reflects.
+    /// it designates rather than reflects. A designation names the field of one receiver, so a
+    /// reference that binds none is a `KProperty` value, as an atomic delegate's accessors take.
     pub(super) fn designates_field(&self, reference: &KlibIrExpr) -> bool {
-        let property = match &reference.kind {
+        let (property, bound) = match &reference.kind {
             KlibIrExprKind::RichPropertyReference {
+                bound_values,
                 reflection_target: Some(property),
                 setter: Some(_),
                 ..
-            } => property,
+            } => (property, bound_values.len()),
             // An atomic access writes its designated field, so only a reference with a setter
             // designates one; a getter-only reference is the `KProperty` a delegate receives.
             KlibIrExprKind::PropertyReference {
                 access,
                 setter: Some(_),
                 ..
-            } => &access.symbol,
+            } => (&access.symbol, bound_receiver_count(access)),
             _ => return false,
         };
+        if bound != 1 {
+            return false;
+        }
         self.instance_storage.as_ref().is_some_and(|frame| {
             matches!(frame.access, Access::Member | Access::Designation)
                 && frame.declaring_frame(property).is_some()
