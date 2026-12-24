@@ -48,6 +48,8 @@ mod class_initialization_order;
 mod dependency_template_rejections;
 #[path = "diagnostic_markers.rs"]
 mod diagnostic_markers;
+#[path = "common/reference_targets/fixture_klib.rs"]
+mod fixture_klib_support;
 #[path = "kotlin_box_ir_jvm_conformance.rs"]
 mod kotlin_box_ir_jvm_conformance;
 #[path = "kotlin_box_native_conformance.rs"]
