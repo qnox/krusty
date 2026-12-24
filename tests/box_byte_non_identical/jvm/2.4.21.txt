@@ -561,7 +561,6 @@ inlineClasses/initBlock.kt
 inlineClasses/initBlockGeneric.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
-inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
 inlineClasses/inlineClassesCheckCast.kt
 inlineClasses/inlineClassesCheckCastGeneric.kt
 inlineClasses/interfaceDelegation/kt38337.kt
