@@ -930,12 +930,14 @@ fn a_class_initialization_reaches_the_file_private_external_class_it_constructs(
             &crate::metadata::klib_ir::KlibIrSignature::Public(signature.clone()),
         )
         .expect("the class the constructor belongs to");
-    let reached = bodies.emitted_roots_callables(
-        &holder.module,
-        arena,
-        arena.class_initializer_roots(class),
-        crate::klib_lowering::EMITTED_CALL_FORMS,
-    );
+    let reached = bodies
+        .emitted_roots_reach(
+            &holder.module,
+            arena,
+            arena.class_initializer_roots(class),
+            crate::klib_lowering::EMITTED_CALL_FORMS,
+        )
+        .callables;
     assert!(
         reached.contains(&constructor),
         "the initialization of Holder constructs the external class: {reached:?}"

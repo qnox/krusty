@@ -115,16 +115,28 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         let semantic = self.value_ty(receiver);
-        if semantic == Ty::Unit {
+        let virtual_to_string_owner = if semantic == Ty::Unit {
             // A Unit expression leaves no value. Materialize its semantic singleton through the
             // ordinary reference-consumer adapter, then dispatch the selected `toString` exactly
             // as kotlinc does.
             let unit = Ty::obj("kotlin/Unit");
             self.emit_value_as(receiver, unit, code);
+            Some("kotlin/Unit")
+        } else if let Some(wrapper) = self.primitive_type_parameter_wrapper(receiver, semantic) {
+            if let Some(boxed) = self.smart_cast_box(receiver) {
+                let source = self.emit_consumed_operand(boxed, code);
+                self.coerce_reference_on_stack(source, Ty::nullable(semantic), code);
+            } else {
+                self.emit_value(receiver, code);
+                self.box_scalar_operand(semantic, code);
+            }
+            Some(wrapper)
+        } else {
+            None
+        };
+        if let Some(owner) = virtual_to_string_owner {
             self.mark_dispatch_line(expression, code);
-            let method = self
-                .cw
-                .methodref("kotlin/Unit", "toString", "()Ljava/lang/String;");
+            let method = self.cw.methodref(owner, "toString", "()Ljava/lang/String;");
             code.invokevirtual(method, 0, 1);
             return;
         }
@@ -141,5 +153,42 @@ impl Emitter<'_> {
         self.mark_dispatch_line(expression, code);
         let method = self.cw.methodref("java/lang/String", "valueOf", descriptor);
         code.invokestatic(method, slot_words(semantic) as i32, 1);
+    }
+
+    /// JVM wrapper internal name when `receiver` holds a non-null type parameter bounded by a JVM
+    /// scalar (`T : Int`), whose explicit `toString()` dispatches virtually on the boxed wrapper
+    /// rather than through `String.valueOf(primitive)`.
+    fn primitive_type_parameter_wrapper(
+        &self,
+        receiver: krusty::ir::ExprId,
+        semantic: Ty,
+    ) -> Option<&'static str> {
+        if !semantic.is_jvm_scalar() {
+            return None;
+        }
+        let mut current = receiver;
+        loop {
+            if let Some(logical) = self.ir.logical_type(current) {
+                if matches!(
+                    logical.kind(),
+                    krusty::types::TyKind::TyParam(..) | krusty::types::TyKind::Var(..)
+                ) && !logical.is_nullable()
+                    && ir_ty_to_jvm(&logical) == semantic
+                {
+                    return super::scalar_coercion::scalar_box_owner(semantic);
+                }
+            }
+            if let krusty::ir::IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } = self.ir.expr(current)
+            {
+                current = *arg;
+            } else {
+                break;
+            }
+        }
+        None
     }
 }

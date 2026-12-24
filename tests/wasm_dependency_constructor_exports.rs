@@ -987,6 +987,28 @@ fn wasm_official_dependency_file_private_class_inherited_property_runs() {
     );
 }
 
+/// A library function ends in a `try` all of whose paths leave it.
+#[test]
+fn wasm_library_ends_in_a_try_whose_every_path_leaves_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyEndsInATryWhoseEveryPathLeaves.kt");
+    let stem = "DependencyEndsInATryWhoseEveryPathLeaves";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library body ending in a try on {}",
+            target.name()
+        );
+    }
+}
+
 /// An official producer dispatches serialized calls to interface default property accessors,
 /// including delegated receivers, overrides, direct interface-typed reads, and qualified `super`.
 #[test]
@@ -1218,6 +1240,29 @@ fn wasm_library_references_a_suspend_member_another_library_overrides() {
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
             "a library body referencing a suspend member another library overrides on {}",
+            target.name()
+        );
+    }
+}
+
+/// A library body converts a function-typed value to a suspend function type.
+#[test]
+fn wasm_library_dependency_body_converts_a_function_value_to_suspend_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyConvertsAFunctionValueToSuspend.kt"
+    );
+    let stem = "DependencyBodyConvertsAFunctionValueToSuspend";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "DependencyBodyConvertsAFunctionValueToSuspend on {}",
             target.name()
         );
     }
