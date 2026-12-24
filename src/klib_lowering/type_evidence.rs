@@ -247,6 +247,31 @@ pub(super) fn held_as_reference(source: &dyn crate::symbol_source::SymbolSource,
                 .is_some_and(|class| class.value_underlying.is_none())
 }
 
+/// Whether `actual` and `expected` are the same type but for their type arguments, and so erase to
+/// one class: the same class, or function types of the same shape. A producer plugin that
+/// rewrites a body types a value by its erased use (an atomicfu property reference is a
+/// `KMutableProperty0<Any?>` where a `KMutableProperty0<Segment<*>>` is expected), and
+/// kotlinc-native passes such a reference on unchanged.
+pub(super) fn differs_only_in_type_arguments(actual: Ty, expected: Ty) -> bool {
+    if actual == expected || actual.is_nullable() != expected.is_nullable() {
+        return false;
+    }
+    erases_alike(actual.non_null(), expected.non_null())
+}
+
+fn erases_alike(actual: Ty, expected: Ty) -> bool {
+    match (actual.kind(), expected.kind()) {
+        (TyKind::Obj(actual, _), TyKind::Obj(expected, _)) => actual == expected,
+        (TyKind::Fun(actual), TyKind::Fun(expected)) => {
+            actual.params.len() == expected.params.len()
+                && actual.context_count == expected.context_count
+                && actual.has_receiver == expected.has_receiver
+                && actual.suspend == expected.suspend
+        }
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,6 +299,38 @@ mod tests {
             )]),
             None
         );
+    }
+
+    #[test]
+    fn types_differing_only_in_type_arguments_erase_alike() {
+        let property = |argument| Ty::obj_args("kotlin/reflect/KMutableProperty0", &[argument]);
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let segment = Ty::obj("kotlinx/coroutines/internal/Segment");
+        let actual = Ty::fun(vec![], property(any));
+        let expected = Ty::fun(vec![], property(segment));
+        assert!(differs_only_in_type_arguments(actual, expected));
+        assert!(differs_only_in_type_arguments(
+            property(any),
+            property(segment)
+        ));
+        assert!(!differs_only_in_type_arguments(actual, actual));
+        assert!(!differs_only_in_type_arguments(
+            property(any),
+            Ty::nullable(property(segment))
+        ));
+        assert!(differs_only_in_type_arguments(
+            Ty::fun(vec![Ty::Int], property(any)),
+            Ty::fun(vec![segment], segment)
+        ));
+        assert!(!differs_only_in_type_arguments(
+            Ty::fun(vec![], property(any)),
+            Ty::fun(vec![Ty::Int], property(any))
+        ));
+        assert!(!differs_only_in_type_arguments(
+            Ty::fun(vec![], property(any)),
+            Ty::fun_suspend(vec![], property(segment))
+        ));
+        assert!(!differs_only_in_type_arguments(property(any), segment));
     }
 
     #[test]

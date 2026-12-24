@@ -289,12 +289,40 @@ impl BodyLowering<'_> {
         value: ExprId,
         expected: Ty,
     ) -> Lowered<ExprId> {
+        if self.same_class_at_other_arguments(value, expected) {
+            let coerced =
+                self.ir
+                    .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, value, expected));
+            return Ok(self.typed(coerced, expected));
+        }
         if !self.reads_foreign_type_parameter(id)
+            && !self.function_class_used_as_function_type(value, expected)
             && !self.nullable_read_of_expected(value, expected)
         {
             return Err(KlibBodyDeclineReason::ImplicitConversion);
         }
         self.implicit_cast_of(value, expected, expected)
+    }
+
+    /// Whether `value` is of the type `expected` names at other type arguments. A producer plugin
+    /// types a rewritten value by its erased use (an atomicfu property reference is a
+    /// `KMutableProperty0<Any?>`, a segment a `SegmentOrClosed<Segment<*>>`), and kotlinc-native
+    /// passes it on unchanged: a class's representation does not depend on its type arguments.
+    fn same_class_at_other_arguments(&self, value: ExprId, expected: Ty) -> bool {
+        super::super::type_evidence::differs_only_in_type_arguments(
+            self.lowered_type(value),
+            expected,
+        )
+    }
+
+    /// Whether `value` is an instance of a function class used as the function type `expected`
+    /// of the same arity and suspendness, such as a class implementing `Function2<A, B, Any?>` used as
+    /// `(A, B) -> Unit`. A producer plugin that builds the function through a call serializes the
+    /// use without its cast, and the result type argument the class applies differs from the one
+    /// the use states, which no runtime carrier tells apart.
+    fn function_class_used_as_function_type(&self, value: ExprId, expected: Ty) -> bool {
+        matches!(expected.non_null().kind(), TyKind::Fun(_))
+            && self.is_supertype_of(Self::star_projected(expected), self.lowered_type(value))
     }
 
     /// Whether `value` is the nullable `expected?` used where `expected` is wanted, of a class held
@@ -400,10 +428,13 @@ impl BodyLowering<'_> {
 
     /// `ty`'s classifier with every type argument a star projection.
     fn star_projected(ty: Ty) -> Ty {
-        let TyKind::Obj(name, arguments) = ty.non_null().kind() else {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        // A function type stands for the function classifier it is an instance of.
+        let classifier =
+            crate::libraries::function_classifiers::supertype_classifier(ty.non_null());
+        let TyKind::Obj(name, arguments) = classifier.kind() else {
             return ty;
         };
-        let any = Ty::nullable(Ty::obj("kotlin/Any"));
         let stars = arguments
             .iter()
             .map(|_| Ty::star_projection(any))
