@@ -135,9 +135,8 @@ fn placed_suspensions(
         // Only a body an object's method runs is placed here: the caller's machine takes one its
         // frame runs, and nothing runs an unused one. A value no emitted call bound was never
         // decided, so its body has no known frame.
-        match recorded_placement(ir, value)? {
-            InlineLambdaPlacement::Retained => {}
-            InlineLambdaPlacement::Invoked | InlineLambdaPlacement::Unused => continue,
+        if !recorded_placement(ir, value)?.runs_in_object() {
+            continue;
         }
         let suspensions = owned_suspensions(ir, fid, body, route, Subject::NamedFunction)?;
         placed.changed_emitted_values |= exposed_templates.contains(&body);
@@ -167,7 +166,7 @@ fn placed_suspensions(
 /// Whether `value` is a suspend lambda whose body an inline call places in an object it constructs,
 /// not in the frame of the function the lambda is written in.
 pub(super) fn placed_in_an_object(ir: &IrFile, value: ExprId) -> bool {
-    recorded_placement(ir, value) == Some(InlineLambdaPlacement::Retained)
+    recorded_placement(ir, value).is_some_and(InlineLambdaPlacement::runs_in_object)
 }
 
 #[cfg(test)]

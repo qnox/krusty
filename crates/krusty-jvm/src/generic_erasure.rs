@@ -53,7 +53,7 @@ fn resolve_primary_bound(
                     resolved,
                     visiting,
                 ),
-                _ => concrete.erased_recv(),
+                _ => krusty::types::stored_value_ty(concrete.erased_recv()),
             }
         })
         .unwrap_or_else(|| Ty::obj_name(wk::any()));
@@ -267,5 +267,16 @@ mod tests {
             Ty::obj("java/lang/CharSequence")
         );
         assert_eq!(physical_type(dnn_int, &erasures), Ty::nullable(Ty::Int));
+    }
+
+    #[test]
+    fn a_unit_bounded_method_parameter_erases_to_unit_object() {
+        let method_parameter = parameter("T", "callable#T", Ty::Unit);
+        let erasures = parameter_erasures(&[method_parameter]);
+        let unit_param = Ty::ty_param("callable#T", Ty::Unit);
+        let expected = Ty::obj("kotlin/Unit");
+
+        assert_eq!(erasures.get("callable#T").copied(), Some(expected));
+        assert_eq!(physical_type(unit_param, &erasures), expected);
     }
 }

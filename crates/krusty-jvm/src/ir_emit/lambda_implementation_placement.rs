@@ -19,7 +19,7 @@ fn implementation_edge(ir: &IrFile, expression: ExprId) -> Option<FunId> {
         IrExpr::Call {
             callee: call_callee,
             ..
-        } if let Callee::Local(function) = &**call_callee
+        } if let Callee::Local { function, .. } = &**call_callee
             && ir.specialized_functions.contains_key(function) =>
         {
             Some(*function)
@@ -265,7 +265,7 @@ mod tests {
         );
 
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -293,7 +293,7 @@ mod tests {
         source_lambda(&mut ir, implementation);
 
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -334,7 +334,7 @@ mod tests {
             },
         );
         let direct = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -438,7 +438,7 @@ mod tests {
         );
 
         let direct = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -509,7 +509,7 @@ mod tests {
         ir.lambda_own_params_from.insert(adapter, 0);
 
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(adapter)),
+            callee: Box::new(Callee::local(adapter)),
             dispatch_receiver: None,
             args: Vec::new(),
         });

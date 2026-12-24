@@ -41,6 +41,7 @@ mod host_imports;
 mod intrinsic_operations;
 mod js_code_functions;
 mod js_externals;
+pub(super) mod js_references;
 pub(super) mod library_members;
 mod linear_memory;
 mod local_delegates;
@@ -1661,7 +1662,7 @@ impl<'a> Body<'a> {
                 let target = frame.next;
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
-            IrExpr::PrimitiveBinOp { op, lhs, rhs, zero_divisor } => {
+            IrExpr::PrimitiveBinOp { op, lhs, rhs, zero_divisor, .. } => {
                 self.binary(id, op, lhs, rhs, zero_divisor)?
             },
             IrExpr::Equality { op, mode, lhs, rhs } => self.equality(op, mode, lhs, rhs)?,
@@ -1711,7 +1712,7 @@ impl<'a> Body<'a> {
                 callee: ref call_callee,
                 dispatch_receiver: None,
                 args,
-            } if let Callee::Local(function) | Callee::ClassStatic { function, .. } =
+            } if let Callee::Local { function, .. } | Callee::ClassStatic { function, .. } =
                 &**call_callee =>
             {
                 let params = self.ir.functions[*function as usize].params.clone();
@@ -2066,6 +2067,40 @@ impl<'a> Body<'a> {
                 args,
             } if let Callee::External {
                 target,
+                ret,
+                defaults,
+                extension_receiver_parameter,
+                ..
+            } = &**call_callee
+                && defaults.is_empty()
+                && let Some(conversion) = self
+                    .callables
+                    .callable(*target)
+                    .and_then(js_references::call_of) =>
+            {
+                // Source calls carry the extension in the receiver slot. Linked KLIB calls
+                // record the same operand as the declaration header's first argument.
+                let receiver = match (
+                    dispatch_receiver,
+                    args.as_slice(),
+                    *extension_receiver_parameter,
+                ) {
+                    (Some(receiver), [], None) => receiver,
+                    (None, [receiver], Some(0)) => *receiver,
+                    _ => {
+                        return Err(
+                            "a JavaScript reference conversion with malformed operands".into()
+                        )
+                    }
+                };
+                self.js_reference_conversion(conversion, receiver, *ret)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver,
+                args,
+            } if let Callee::External {
+                target,
                 params,
                 ret,
                 defaults,
@@ -2296,7 +2331,7 @@ impl<'a> Body<'a> {
                 class,
                 index,
                 receiver,
-                args,
+                args, ..
             } => self.method_call(class, index, receiver, &args)?,
             // `Unit` has no carrier: its one value is the absence of one.
             IrExpr::SingletonValue { .. } if self.carrier_of(id)?.is_none() => {}
@@ -2572,7 +2607,7 @@ impl<'a> Body<'a> {
                 callee: ref call_callee,
                 dispatch_receiver: Some(receiver),
                 args,
-            } if let Callee::Local(function) = &**call_callee => {
+            } if let Callee::Local { function, .. } = &**call_callee => {
                 self.local_member_call(*function, receiver, &args)?
             }
             IrExpr::Call {
@@ -2826,7 +2861,7 @@ impl<'a> Body<'a> {
 
 fn callee_kind(callee: &Callee) -> String {
     match callee {
-        Callee::Local(_) => "a local function with a receiver".to_string(),
+        Callee::Local { .. } => "a local function with a receiver".to_string(),
         Callee::External { .. } => "a library function".to_string(),
         Callee::Intrinsic { operation, .. } => format!("the intrinsic {operation:?}"),
         Callee::CrossFile { .. } | Callee::Module { .. } => {

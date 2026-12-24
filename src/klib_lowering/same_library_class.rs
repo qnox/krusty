@@ -156,6 +156,7 @@ pub(super) enum LocalLink<'a> {
 
 /// One member function, declared before its body is lowered so an initializer can call it.
 pub(super) struct PreparedMember<'a> {
+    pub(super) function: &'a KlibIrFunction,
     pub(super) signature: KlibIrSignature,
     pub(super) symbol: &'a KlibIrSymbol,
     pub(super) statements: &'a [KlibIrStatement],
@@ -878,7 +879,7 @@ pub(super) fn linked_member(
 ) -> super::body_lowering::LinkedCallee {
     let declared = &ir.functions[function as usize];
     super::body_lowering::LinkedCallee {
-        callee: crate::ir::Callee::Local(function),
+        callee: crate::ir::Callee::local(function),
         receiver: Some(class.self_type),
         params: declared.params.clone(),
         ret: declared.ret,
@@ -970,6 +971,9 @@ pub(super) enum InterfaceLink<'a> {
 /// A file-local interface: its supertypes, its formals and its abstract members, declared
 /// before any body that names it is lowered.
 pub(super) struct PreparedLocalInterface<'a> {
+    pub(super) arena: &'a KlibIrArena,
+    /// The serialized declaration of the interface.
+    pub(super) declaring: &'a KlibIrSymbol,
     pub(super) key: LocalIdentity,
     pub(super) classifier: TypeName,
     pub(super) self_type: Ty,
@@ -1180,6 +1184,8 @@ fn prepare_interface<'a>(
         })
         .collect::<Result<Vec<_>, _>>()?;
     Ok(PreparedLocalInterface {
+        arena,
+        declaring: &class.base.symbol,
         key,
         classifier: classifier_name,
         self_type,
@@ -1199,8 +1205,8 @@ fn prepare_interface<'a>(
     })
 }
 
-/// The abstract members of an interface, in declaration order. A member with a body, a stored
-/// property and an initializer are refused: this installs no implementation.
+/// The members of an interface, in declaration order, each with the body it declares as its
+/// default. A stored property and an initializer are refused.
 fn abstract_members<'a>(
     arena: &'a KlibIrArena,
     class: &'a KlibIrClass,
@@ -1243,27 +1249,32 @@ fn prepare_abstract_member<'a>(
     function: &'a KlibIrFunction,
     scope: &MemberScope<'_>,
 ) -> Result<PreparedMember<'a>, KlibBodyDeclineReason> {
-    if function.body.is_some() {
-        return Err(unsupported(
-            "a member of a non-public interface with a body",
-        ));
-    }
+    // An implementation is the member's own body; a runtime-bound or synthetic one is not a
+    // plain default.
+    let statements = match &function.body {
+        None => &[][..],
+        Some(KlibIrBody::Block(statements)) => statements.as_slice(),
+        Some(KlibIrBody::Synthetic(_)) => {
+            return Err(unsupported("a synthetic member of a non-public interface"))
+        }
+    };
     let header = local_member_header(function, arena, scope.types, scope.self_type, scope.resolve)?;
     let MemberOverrides {
         published: overrides,
         installed: installed_overrides,
     } = member_overrides(function, scope)?;
     Ok(PreparedMember {
+        function,
         signature: function.base.symbol.signature.clone(),
         symbol: &function.base.symbol,
-        statements: &[],
+        statements,
         formals: header.own_formals(function),
         header,
         overrides,
         installed_overrides,
         visibility: declaration_visibility(function.base.flags),
         runtime_binding: None,
-        is_abstract: true,
+        is_abstract: function.body.is_none(),
     })
 }
 
@@ -1993,6 +2004,7 @@ fn prepare_member<'a>(
         installed: installed_overrides,
     } = member_overrides(function, scope)?;
     Ok(PreparedMember {
+        function,
         signature: function.base.symbol.signature.clone(),
         symbol: &function.base.symbol,
         statements,

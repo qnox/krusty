@@ -39,7 +39,7 @@ impl EmittedShape for Emitter<'_> {
                 arg,
                 ..
             } => {
-                self.non_null_cast_check(*arg, self.value_ty(*arg))
+                self.non_null_cast_check(operation, *arg, self.value_ty(*arg))
                     != super::type_operation_emission::NonNullCastCheck::Temporary
             }
             _ => true,
@@ -68,7 +68,7 @@ impl EmittedShape for Emitter<'_> {
                 args,
                 ..
             } => match &**callee {
-                Callee::Local(function) | Callee::ClassStatic { function, .. } => {
+                Callee::Local { function, .. } | Callee::ClassStatic { function, .. } => {
                     !self.ir.suspend_funs.contains(function)
                 }
                 Callee::Static {

@@ -581,6 +581,7 @@ impl BodyFirChecker<'_> {
         if let Some(narrowing) = self.info.platform_narrowings.get(&expression).copied() {
             if narrowing == PlatformNarrowing::Declaration
                 && is_value_boundary(self.file.expr(expression))
+                && !merges_into_any(self.file.expr(expression), target.get())
             {
                 self.guard_platform_conditional(expression, value, target)?;
             } else {
@@ -670,6 +671,18 @@ impl BodyFirChecker<'_> {
                 kind: checked_smart_cast(actual, target),
             }));
         }
+        Ok(self.selected_stored_type_conversion(value, actual, target, cause))
+    }
+
+    /// Publish the representation conversion from `actual` to `target` for a stored binding or
+    /// argument, inserting `CoerceToUnit` when an exact-`Unit` effect must materialize `Unit`.
+    pub(super) fn selected_stored_type_conversion(
+        &self,
+        value: FirExprId,
+        actual: ResolvedTy,
+        target: ResolvedTy,
+        cause: OriginId,
+    ) -> Option<FirConversion> {
         // An exact Unit-to-Unit boundary can still change representation: a Unit-returning
         // function is effect-only, while an argument, local, field, or other stored value requires
         // the language-level singleton. Record that semantic boundary in FIR instead of asking
@@ -678,12 +691,12 @@ impl BodyFirChecker<'_> {
             && target.get().canonical_semantic() == Ty::Unit
             && self.unit_effect_requires_value(value)
         {
-            return Ok(Some(FirConversion {
+            return Some(FirConversion {
                 origin: cause,
                 kind: FirConversionKind::CoerceToUnit,
-            }));
+            });
         }
-        Ok(self.selected_type_conversion(actual, target, cause))
+        self.selected_type_conversion(actual, target, cause)
     }
 
     /// Put one already-selected numeric conversion on every value edge of a conditional. Returns
@@ -1030,9 +1043,7 @@ impl BodyFirChecker<'_> {
         let Some(expression) = self.body.expr_mut(value) else {
             return;
         };
-        if expression.ty.get().is_platform_nullable()
-            && expression.ty.get().non_null() == target.get().non_null()
-        {
+        if expression.ty.get().is_platform_nullable() {
             expression.ty = target;
         }
     }
@@ -1911,6 +1922,15 @@ impl BodyFirChecker<'_> {
                 .collect::<Result<Box<[_]>, _>>()?,
         })
     }
+}
+
+/// A conditional committed to exactly `Any` is checked once on its merged value. Any other declared
+/// type reaches every branch (`is_value_boundary`), but kotlinc infers a conditional's result
+/// against `Any` without pushing it down, so its branches keep their flexible types and the join
+/// is what the not-null cast guards (`checkNotNull`, not the per-call `checkNotNullExpressionValue`).
+fn merges_into_any(expression: &Expr, target: Ty) -> bool {
+    matches!(expression, Expr::If { .. } | Expr::When { .. })
+        && matches!(target.kind(), crate::types::TyKind::Obj(name, _) if crate::types::same(name, crate::types::wk::any()))
 }
 
 /// A conditional, a `try`, or a block producing its trailing value: the shapes whose value a

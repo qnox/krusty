@@ -26,12 +26,22 @@ impl<'u, 's> Linker<'u, 's> {
         let Some((_, declaration)) = self.sources.bodies.function(identity) else {
             return Ok(None);
         };
+        // A member its library's metadata does not publish: private, internal, or of an internal
+        // class. The emission walk admits exactly these without a provider record.
+        let crate::klib_libraries::LocatedMember::One { class, .. } =
+            self.sources.bodies.member_owner(identity)
+        else {
+            return Ok(None);
+        };
         if declaration.dispatch_receiver.is_none()
-            || crate::metadata::semantic::declaration_visibility(declaration.base.flags)
-                != crate::types::Visibility::Private
+            || !super::super::class_headers::is_unpublished_member(
+                declaration.base.flags,
+                class.base.flags,
+            )
         {
             return Ok(None);
         }
+        let visibility = crate::metadata::semantic::declaration_visibility(declaration.base.flags);
         let (arena, declaration, header, class_formals) =
             private_class_member_header(active.contract, identity, self.sources.bodies)?;
         self.private_members.entry(identity.clone()).or_default();
@@ -54,7 +64,7 @@ impl<'u, 's> Linker<'u, 's> {
                 // inline one is expanded into every call and never dispatched, so the class
                 // carries no method for it.
                 if !ir.inline_only_fns.contains(&function) {
-                    ir.set_method_visibility(function, crate::types::Visibility::Private);
+                    ir.set_method_visibility(function, visibility);
                     register_class_method(ir, class, function);
                 }
                 function
@@ -71,7 +81,7 @@ impl<'u, 's> Linker<'u, 's> {
             ));
         };
         Ok(Some(LinkedCallee {
-            callee: Callee::Local(function),
+            callee: Callee::local(function),
             receiver: Some(receiver),
             params: params.to_vec(),
             ret: declared.ret,
@@ -188,7 +198,10 @@ fn private_class_member_header<'b>(
     block_statements(member.function)?;
     let header = super::super::function_lowering::raw_function_header_with_class(
         None,
-        HeaderPurpose::PrivateClassMember(class.classifier),
+        HeaderPurpose::PrivateClassMember(
+            class.classifier,
+            crate::metadata::semantic::declaration_visibility(member.class.base.flags),
+        ),
         member.arena,
         member.function,
         member.types,
@@ -202,7 +215,7 @@ pub(super) fn private_member_reference(
     identity: &KlibDependencyCallable,
     call: LinkedCallee,
 ) -> Result<LinkedCallableReference, KlibBodyDeclineReason> {
-    let (Callee::Local(function), Some(receiver)) = (&call.callee, call.receiver) else {
+    let (Callee::Local { function, .. }, Some(receiver)) = (&call.callee, call.receiver) else {
         return Err(KlibBodyDeclineReason::SignatureMismatch(
             "a private member reference reaches no emitted member".to_owned(),
         ));
