@@ -451,7 +451,7 @@ pub(super) fn prepare_common_ir(
 
 /// The stdlib constructor that builds a `KType`'s `arguments`, as a file-level runtime
 /// construction, when the platform declares it.
-fn projection_list(
+pub(super) fn projection_list(
     provider: &dyn crate::libraries::SemanticPlatform,
 ) -> Option<crate::ir::IrRuntimeConstruction> {
     crate::resolve::ktype_selection::selected_projection_list(provider).map(|construction| {
