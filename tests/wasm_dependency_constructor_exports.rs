@@ -98,6 +98,22 @@ fn wasm_official_dependency_secondary_constructors_delegate_through_each_other()
     );
 }
 
+#[test]
+fn wasm_official_file_private_secondary_constructors_use_their_own_delegations() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyPrivateSecondaryConstructors.kt"),
+        "DependencyPrivateSecondaryConstructors",
+    );
+}
+
+#[test]
+fn wasm_official_file_private_class_of_secondary_constructors_only_is_initialized_by_one() {
+    run_against_official_producer(
+        include_str!("box_regressions/multimodule/dependencyPrivateSecondaryOnlyConstructors.kt"),
+        "DependencyPrivateSecondaryOnlyConstructors",
+    );
+}
+
 /// Generic classes, a generic superclass and a secondary constructor of a generic class lower
 /// from the official producer's bodies.
 #[test]
@@ -659,6 +675,9 @@ fn run_against_official_producer(source: &str, name: &str) {
 /// beyond the module graph's own reference arguments.
 fn run_against_official_producer_with(source: &str, name: &str, producer_arguments: &[&str]) {
     for target in WasmTarget::ALL {
+        let prepared =
+            krusty::conformance::prepare_test_source(source, WasmLane { target }.test_target());
+        let source = prepared.as_str();
         let consumer =
             compile_against_official_producer_with(source, name, target, producer_arguments);
         assert!(
@@ -1208,6 +1227,28 @@ fn wasm_library_override_of_an_interface_member_takes_its_defaults() {
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
             "a library body calling an override of an interface member on {}",
+            target.name()
+        );
+    }
+}
+
+/// A library body adapts a function value's `invoke` reference to a `Unit`-returning function type.
+#[test]
+fn wasm_library_adapts_a_function_value_invoke() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyAdaptsAFunctionValueInvoke.kt");
+    let stem = "DependencyBodyAdaptsAFunctionValueInvoke";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library body adapting a function value's invoke on {}",
             target.name()
         );
     }

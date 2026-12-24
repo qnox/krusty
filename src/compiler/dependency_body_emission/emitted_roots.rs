@@ -253,6 +253,23 @@ pub(super) fn declarations(
         if !visited.insert(identity.clone()) {
             continue;
         }
+        // A constructor or member of an external class private to its file is the host's own: it
+        // is called as the JavaScript operation it names, and its class is never materialized.
+        if capabilities.target_imports_js_externals && !externals.contains_key(&identity) {
+            if let Some(contract) =
+                crate::klib_lowering::js_externals::authenticate_file_private_class_member(
+                    platform, bodies, &identity,
+                )
+                .map_err(|reason| {
+                    format!(
+                        "an invalid KLIB JavaScript external declaration {identity:?}: {reason:?}"
+                    )
+                })?
+            {
+                js_externals.insert(identity, contract);
+                continue;
+            }
+        }
         // A private member of a materialized class has no provider declaration; the member calling it
         // authenticates its class, and it is emitted as that member is. So has an internal member,
         // or a member of an internal class, which a body of its library calls from any class or
@@ -1538,8 +1555,8 @@ fn is_materialized_class_member(
 }
 
 /// The initialization edges of the object `class`, when its admitted initialization materializes
-/// it. Its private primary constructor has no provider declaration: the object's own members
-/// carry its class, and only its declaration creates its instance.
+/// it. The object's own members carry its class, and only its declaration creates its instance
+/// through its exact primary constructor.
 fn declared_instances_initialization(
     platform: &dyn SemanticPlatform,
     bodies: &KlibDeclarationBodies,
@@ -2000,6 +2017,162 @@ fn walk_value_class_overrides(
         }
     }
     Ok(())
+}
+
+/// The objects the target reads for the classes the `typeOf` calls reachable from `roots` and
+/// from the emitted source are bound to. The unit roots them with its other objects, so it is cut
+/// once, with the hierarchy of each laid out beside it.
+pub(super) fn bound_companions(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    roots: &[KlibBodyCallable<'_>],
+    source_calls: &[SourceTypedCall],
+    bound_objects: &dyn Fn(&[crate::types::TypeName]) -> Vec<crate::types::TypeName>,
+    reads_realized: &dyn Fn(crate::types::TypeName) -> bool,
+) -> Vec<crate::libraries::KlibBodyClassContract> {
+    let classes = type_of_bound_classes(platform, bodies, roots, source_calls);
+    let mut companions: Vec<crate::libraries::KlibBodyClassContract> = Vec::new();
+    for companion in bound_objects(&classes) {
+        if reads_realized(companion) || companions.iter().any(|known| known.classifier == companion)
+        {
+            continue;
+        }
+        if let Some(class) = platform
+            .klib_body_class_contract(companion)
+            .filter(|class| class.declares_instances() && class.emits_members())
+        {
+            companions.push(class);
+        }
+    }
+    companions
+}
+
+/// The classes the `typeOf` calls of the bodies reachable from `roots` and of the emitted source
+/// are bound to. A body binds a type parameter of its own to a class only through a call that
+/// passes it to a callee whose parameter reaches `typeOf`, so the parameters that do are found to
+/// a fixed point. Reachability follows the serialized call edges, which includes every body the
+/// closure may walk.
+fn type_of_bound_classes(
+    platform: &dyn SemanticPlatform,
+    bodies: &KlibDeclarationBodies,
+    roots: &[KlibBodyCallable<'_>],
+    source_calls: &[SourceTypedCall],
+) -> Vec<crate::types::TypeName> {
+    use crate::klib_libraries::EmittedTypeArgument;
+    let is_type_of = |callee: &KlibDependencyCallable| {
+        platform
+            .external_callable_by_dependency(callee)
+            .is_some_and(|(_, realization)| crate::backend::target_calls::is_type_of(&realization))
+    };
+    let mut seen: HashSet<KlibDependencyCallable> = HashSet::default();
+    let mut pending: Vec<KlibDependencyCallable> = roots
+        .iter()
+        .map(|root| root.identity().clone())
+        .chain(source_calls.iter().map(|(callee, _)| callee.clone()))
+        .collect();
+    let mut walked = Vec::new();
+    while let Some(identity) = pending.pop() {
+        if !seen.insert(identity.clone()) {
+            continue;
+        }
+        let Ok(body) = crate::klib_lowering::emitted_body(bodies, &identity) else {
+            continue;
+        };
+        pending.extend(body.callables.iter().cloned());
+        // An inline callee is expanded into its caller, so its body is not a separate callable.
+        pending.extend(body.typed_calls.iter().map(|call| call.callee.clone()));
+        if !body.typed_calls.is_empty() {
+            walked.push((identity, body));
+        }
+    }
+    if walked.is_empty() && source_calls.is_empty() {
+        return Vec::new();
+    }
+    let mut reaching: HashSet<(KlibDependencyCallable, usize)> = HashSet::default();
+    let mut classes: Vec<crate::types::TypeName> = Vec::new();
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for (holder, body) in &walked {
+            for call in &body.typed_calls {
+                let callee_is_type_of = is_type_of(&call.callee);
+                for (ordinal, argument) in call.arguments.iter().enumerate() {
+                    if !(callee_is_type_of && ordinal == 0
+                        || reaching.contains(&(call.callee.clone(), ordinal)))
+                    {
+                        continue;
+                    }
+                    match argument {
+                        Some(EmittedTypeArgument::Parameter(index)) => {
+                            grew |= reaching.insert((holder.clone(), *index));
+                        }
+                        Some(EmittedTypeArgument::Class(class)) if !classes.contains(class) => {
+                            classes.push(*class);
+                        }
+                        Some(EmittedTypeArgument::Class(_)) | None => {}
+                    }
+                }
+            }
+        }
+    }
+    for (callee, arguments) in source_calls {
+        let callee_is_type_of = is_type_of(callee);
+        for (ordinal, argument) in arguments.iter().enumerate() {
+            let Some(class) = argument else { continue };
+            if (callee_is_type_of && ordinal == 0 || reaching.contains(&(callee.clone(), ordinal)))
+                && !classes.contains(class)
+            {
+                classes.push(*class);
+            }
+        }
+    }
+    classes
+}
+
+/// A library callee the emitted source calls, with the classes it gives its type parameters, by
+/// the ordinal of the parameter each binds.
+pub(super) type SourceTypedCall = (KlibDependencyCallable, Vec<Option<crate::types::TypeName>>);
+
+/// The library calls `source` emits that name type arguments, each argument by the ordinal of the
+/// callee's type parameter it binds, and only where it is a class.
+pub(super) fn source_typed_calls(
+    source: &CheckedIrFile<'_>,
+) -> Result<Vec<SourceTypedCall>, String> {
+    let mut calls = Vec::new();
+    for (expression, target, construction) in emitted_file_targets(source)? {
+        if construction {
+            continue;
+        }
+        let IrExpr::Call { callee, .. } = source.ir.expr(expression) else {
+            continue;
+        };
+        let Callee::External { substitutions, .. } = &**callee else {
+            continue;
+        };
+        let Some(callable) = source
+            .callables
+            .callable(target)
+            .and_then(|callable| callable.dependency_callable.clone())
+        else {
+            continue;
+        };
+        let mut arguments: Vec<Option<crate::types::TypeName>> = Vec::new();
+        for substitution in substitutions {
+            let crate::fir::FirTypeParameterRef::External { ordinal, .. } = substitution.parameter
+            else {
+                continue;
+            };
+            let ordinal = ordinal as usize;
+            if arguments.len() <= ordinal {
+                arguments.resize(ordinal + 1, None);
+            }
+            arguments[ordinal] = substitution.value.non_null().obj_internal();
+        }
+        if arguments.iter().any(Option::is_some) {
+            calls.push((callable, arguments));
+        }
+    }
+    Ok(calls)
 }
 
 #[cfg(test)]
