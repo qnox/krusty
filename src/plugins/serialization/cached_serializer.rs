@@ -352,7 +352,7 @@ pub(super) fn polymorphic_serializer(
     SerializationRuntime::construct(
         ir,
         serializer,
-        runtime.standard_constructor(serializer),
+        runtime.standard_constructor(serializer, 2),
         vec![kclass, annotations],
     )
 }
