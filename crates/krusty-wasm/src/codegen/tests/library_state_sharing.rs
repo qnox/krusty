@@ -12,7 +12,7 @@ use krusty::symbol_source::{SymbolNamespace, SymbolSource};
 
 /// Each program reaches library bodies the others do not: collections, sequences and the
 /// coroutine machinery under them, strings, maps and sorting, ranges and arrays.
-const PROGRAMS: [&str; 6] = [
+const PROGRAMS: [&str; 7] = [
     r#"
 fun box(): String {
     val numbers = listOf(3, 1, 4, 1, 5, 9, 2, 6)
@@ -74,6 +74,15 @@ fun box(): String {
     val start: suspend () -> String = { produce() }
     start.startCoroutine(continuation)
     return result
+}
+"#,
+    r#"
+fun box(): String {
+    if (0.0f.toBits() == (-0.0f).toBits()) return "fail1"
+    val n1 = Float.fromBits(0x7fc0_0001)
+    val r1 = Float.fromBits(n1.toBits())
+    if (!r1.isNaN() || Double.fromBits(1.0.toBits()) != 1.0) return "fail2"
+    return "OK"
 }
 "#,
 ];
