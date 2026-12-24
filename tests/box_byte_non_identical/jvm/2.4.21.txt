@@ -54,8 +54,6 @@ bridges/kt46389.kt
 bridges/kt74377.kt
 bridges/special.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
-callableReference/adaptedReferences/contextPropertyWithSam.kt
-callableReference/adaptedReferences/contextTypeWithSam.kt
 callableReference/adaptedReferences/extensionFunctionAdaptedReferences.kt
 callableReference/adaptedReferences/inlineBound.kt
 callableReference/adaptedReferences/inlineVarargAndDefault.kt
@@ -86,7 +84,6 @@ callableReference/bound/kt15446.kt
 callableReference/bound/kt44636_localExtension.kt
 callableReference/callableReferenceOfCompanionConst.kt
 callableReference/function/constructorFromInnerClassWithTypeParam.kt
-callableReference/function/extensionFunctionAsASuperTypePassToSAMInterface.kt
 callableReference/function/genericCallableReferenceWithReifiedTypeParam.kt
 callableReference/function/innerClassConstructorWithTwoReceivers.kt
 callableReference/function/kt32462.kt
@@ -97,9 +94,6 @@ callableReference/genericConstructorReference.kt
 callableReference/generticReferences.kt
 callableReference/kt47988.kt
 callableReference/kt49526a.kt
-callableReference/property/extensionPropertyInDelegatedSam.kt
-callableReference/property/extensionPropertyInSamInterface.kt
-callableReference/property/extensionPropertyPassedToDelegatedSam.kt
 callableReference/property/extensionPropertyWithExtensionType.kt
 callableReference/property/kt12044.kt
 callableReference/property/privateSetOuterClass.kt
@@ -201,7 +195,6 @@ coroutines/controlFlow/throwFromFinally.kt
 coroutines/controlFlow_finally1.kt
 coroutines/createCoroutinesOnManualInstances.kt
 coroutines/crossInlineWithCapturedOuterReceiver.kt
-coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/delegatedSuspendMember.kt
 coroutines/deserializedSuspendFunctionProperty.kt
 coroutines/dispatchResume.kt
@@ -402,10 +395,8 @@ funInterface/funInterfaceTypealias.kt
 funInterface/funInterfaceWithSuspendMethod.kt
 funInterface/inlinedSamWrapper.kt
 funInterface/kt46908_functionSupertype.kt
-funInterface/kt77685-sam.kt
 funInterface/kt79092-sam.kt
 funInterface/nonAbstractMethod.kt
-funInterface/subtypeOfFunctionalTypeToFunInterfaceConversion.kt
 funInterface/suspendFunInterfaceConversionCodegen.kt
 funInterface/suspendFunctionAndFunInterfaceSharedClassSplit.kt
 funInterface/typealiasedFunInterface.kt
@@ -689,7 +680,6 @@ regressions/arrayLiteralSpread.kt
 regressions/collectionLiteralForTypeVariableBuiltFromOtherBound.kt
 regressions/commonSupertypeContravariant.kt
 regressions/companionBlockFunctionValueClassResult.kt
-regressions/conditionalArgumentBranchView.kt
 regressions/crossFileInlineWhenMapping.kt
 regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
 regressions/dataClassInRegularFunctionWithTypeParameters.kt
