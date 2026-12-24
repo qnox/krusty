@@ -49,6 +49,9 @@ pub(super) enum QualifierError {
     UnresolvedSegment {
         expression: Option<ExprId>,
         name: String,
+        /// Zero-based position of the failing segment in a written type path. An expression chain
+        /// locates its segment by `expression` and has none.
+        segment: Option<u32>,
     },
     AmbiguousRoot {
         expression: Option<ExprId>,
@@ -96,6 +99,7 @@ fn walk_qualifier_with_binding_identity<S: SymbolSource + ?Sized>(
     let mut declaration_identity = None;
     let mut classifier_segment = prefix.classifier().map(|_| first_segment.saturating_sub(1));
     for (offset, (segment_expression, segment)) in segments.iter().enumerate() {
+        let written = first_segment + u32::try_from(offset).expect("too many qualifier segments");
         prefix = match prefix {
             ResolvedQualifier::Value => {
                 return Ok((ResolvedQualifier::Value, None, classifier_segment))
@@ -105,9 +109,7 @@ fn walk_qualifier_with_binding_identity<S: SymbolSource + ?Sized>(
                 let record = source.classifier_symbols(namespace, segment);
                 if let Some(classifier) = record.classifier_name {
                     declaration_identity = record.classifier_declaration.clone();
-                    classifier_segment.get_or_insert(
-                        first_segment + u32::try_from(offset).expect("too many qualifier segments"),
-                    );
+                    classifier_segment.get_or_insert(written);
                     ResolvedQualifier::Classifier(classifier)
                 } else if let Some(child) = subpackage(source, package, segment) {
                     declaration_identity = None;
@@ -116,6 +118,7 @@ fn walk_qualifier_with_binding_identity<S: SymbolSource + ?Sized>(
                     return Err(QualifierError::UnresolvedSegment {
                         expression: *segment_expression,
                         name: segment.clone(),
+                        segment: Some(written),
                     });
                 }
             }
@@ -126,6 +129,7 @@ fn walk_qualifier_with_binding_identity<S: SymbolSource + ?Sized>(
                     return Err(QualifierError::UnresolvedSegment {
                         expression: *segment_expression,
                         name: segment.clone(),
+                        segment: Some(written),
                     });
                 };
                 declaration_identity = record.classifier_declaration.clone();
@@ -185,6 +189,7 @@ pub(super) fn walk_qualifier_namespace_facets_with_binding_identity<S: SymbolSou
     Err(QualifierError::UnresolvedSegment {
         expression: root_expression,
         name: root_name.to_string(),
+        segment: Some(0),
     })
 }
 
@@ -204,6 +209,7 @@ pub(super) fn qualifier_path<S: SymbolSource + ?Sized>(
         return Err(QualifierError::UnresolvedSegment {
             expression: None,
             name: String::new(),
+            segment: Some(0),
         });
     };
     let prefix = if let Some(classifier) = scoped_root {
@@ -218,6 +224,7 @@ pub(super) fn qualifier_path<S: SymbolSource + ?Sized>(
         return Err(QualifierError::UnresolvedSegment {
             expression: *root_expression,
             name: root_name.clone(),
+            segment: Some(0),
         });
     };
     walk_qualifier(source, prefix, &segments[1..])
@@ -269,6 +276,7 @@ pub(super) fn classifier_path_with_binding_identity<S: SymbolSource + ?Sized>(
         return Err(QualifierError::UnresolvedSegment {
             expression: None,
             name: String::new(),
+            segment: Some(0),
         });
     };
     let (prefix, root_declaration) = if let Some(classifier) = scoped_root {
@@ -293,6 +301,7 @@ pub(super) fn classifier_path_with_binding_identity<S: SymbolSource + ?Sized>(
             return Err(QualifierError::UnresolvedSegment {
                 expression: *root_expression,
                 name: root_name.clone(),
+                segment: Some(0),
             });
         }
     };
@@ -312,6 +321,7 @@ pub(super) fn classifier_path_with_binding_identity<S: SymbolSource + ?Sized>(
                     .find(|segment| !segment.is_empty())
                     .unwrap_or_default()
                     .to_string(),
+                segment: u32::try_from(segments.len().saturating_sub(1)).ok(),
             })
         }
     }
@@ -365,7 +375,82 @@ mod tests {
             Err(QualifierError::UnresolvedSegment {
                 expression: None,
                 name: "Tail".to_string(),
+                segment: Some(1),
             })
+        );
+    }
+
+    /// `A` at the root, `A.A` nested in it, and nothing else.
+    struct RepeatedNesting;
+
+    impl SymbolSource for RepeatedNesting {
+        fn package_exists(&self, _: TypeName, _: &str) -> bool {
+            false
+        }
+
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
+            let classifier = |internal: &str| {
+                std::sync::Arc::new(crate::libraries::ResolvedSymbols {
+                    classifier_name: Some(crate::types::type_name(internal)),
+                    classifier_declaration: Some(ClassifierDeclaration::Ordinary(
+                        crate::types::type_name(internal),
+                    )),
+                    classifier: Some(std::sync::Arc::new(
+                        crate::libraries::LibraryType::declaration_header(),
+                    )),
+                    ..Default::default()
+                })
+            };
+            match (namespace, name) {
+                (SymbolNamespace::Package(package), "A") if package == TypeName::ROOT => {
+                    classifier("A")
+                }
+                (SymbolNamespace::Classifier(owner), "A")
+                    if owner == crate::types::type_name("A") =>
+                {
+                    classifier("A$A")
+                }
+                _ => std::sync::Arc::new(crate::libraries::ResolvedSymbols::default()),
+            }
+        }
+    }
+
+    fn failing_segment(path: &[&str]) -> (String, Option<u32>) {
+        let segments = path
+            .iter()
+            .map(|segment| (None, segment.to_string()))
+            .collect::<Vec<_>>();
+        match walk_qualifier_namespace_facets_with_binding_identity(
+            &RepeatedNesting,
+            Some(crate::types::type_name("A")),
+            None,
+            path[0],
+            &segments[1..],
+        ) {
+            Err(QualifierError::UnresolvedSegment { name, segment, .. }) => (name, segment),
+            other => panic!("expected an unresolved segment, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_failing_segment_is_located_by_position_not_by_spelling() {
+        // `A.Q.C` fails at its middle segment; `A.A.Z` after a repeated `A`; `A.A.A` fails at the
+        // second `A`, whose spelling the resolved first `A` shares.
+        assert_eq!(
+            failing_segment(&["A", "Q", "C"]),
+            ("Q".to_string(), Some(1))
+        );
+        assert_eq!(
+            failing_segment(&["A", "A", "Z"]),
+            ("Z".to_string(), Some(2))
+        );
+        assert_eq!(
+            failing_segment(&["A", "A", "A"]),
+            ("A".to_string(), Some(2))
         );
     }
 

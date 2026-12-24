@@ -1,4 +1,5 @@
 use super::*;
+use crate::symbol_resolver::UnresolvedSegment;
 
 /// Simple type name → JVM internal name, split into a SHARED read-only base (the library/classpath
 /// type universe — tens of thousands of stdlib+JDK names, identical for every file on a classpath) and
@@ -22,7 +23,7 @@ pub struct ClassNames {
     /// the temporary name universe is released so metadata can record `Type.abbreviated_type`.
     pub(super) source_alias_identities: HashMap<String, TypeName>,
     /// First segment that failed while binding a source spelling in this file.
-    pub(super) unresolved_segments: HashMap<String, String>,
+    pub(super) unresolved_segments: HashMap<String, UnresolvedSegment>,
     /// Zero-based written segment where this file's completed binding first entered a classifier
     /// namespace. Recorded by the name-universe walk; type construction must not reconstruct it.
     classifier_segments: HashMap<String, u32>,
@@ -33,7 +34,7 @@ pub struct ClassNames {
 
 pub(super) enum ClassifierBindingError<'a> {
     Ambiguous(&'a str),
-    Unresolved(&'a str),
+    Unresolved(UnresolvedSegment),
 }
 
 impl ClassNames {
@@ -105,7 +106,9 @@ impl ClassNames {
             .split(['.', '/'])
             .filter(|segment| !segment.is_empty());
         let Some(root) = segments.next() else {
-            return Err(ClassifierBindingError::Unresolved(spelling));
+            return Err(ClassifierBindingError::Unresolved(UnresolvedSegment::new(
+                spelling, 0,
+            )));
         };
         let scoped_root = if self.ambiguous.contains(root) {
             None
@@ -113,11 +116,13 @@ impl ClassNames {
             self.user.get(root).copied()
         };
         if let Some(mut owner) = scoped_root.filter(|internal| !internal.starts_with("__ty/")) {
-            for segment in segments {
+            for (index, segment) in (1..).zip(segments) {
                 let Some(child) = crate::types::existing_type_name_nested_child(owner, segment)
                     .filter(|&child| self.has_internal(child))
                 else {
-                    return Err(ClassifierBindingError::Unresolved(segment));
+                    return Err(ClassifierBindingError::Unresolved(UnresolvedSegment::new(
+                        segment, index,
+                    )));
                 };
                 owner = child;
             }
@@ -129,15 +134,16 @@ impl ClassNames {
             Err(ClassifierBindingError::Unresolved(
                 self.unresolved_segments
                     .get(spelling)
-                    .map_or(root, String::as_str),
+                    .cloned()
+                    .unwrap_or_else(|| UnresolvedSegment::new(root, 0)),
             ))
         }
     }
-    pub(super) fn unresolved_segment<'a>(&'a self, spelling: &'a str) -> &'a str {
+    pub(super) fn unresolved_segment(&self, spelling: &str) -> UnresolvedSegment {
         match self.classifier_binding(spelling) {
-            Ok(_) => spelling,
-            Err(ClassifierBindingError::Ambiguous(segment))
-            | Err(ClassifierBindingError::Unresolved(segment)) => segment,
+            Ok(_) => UnresolvedSegment::new(spelling, 0),
+            Err(ClassifierBindingError::Ambiguous(segment)) => UnresolvedSegment::new(segment, 0),
+            Err(ClassifierBindingError::Unresolved(segment)) => segment,
         }
     }
     fn has_internal(&self, internal: TypeName) -> bool {
@@ -228,7 +234,11 @@ impl ClassNames {
         self.ambiguous.insert(name);
     }
 
-    pub(super) fn insert_unresolved_segment(&mut self, spelling: String, segment: String) {
+    pub(super) fn insert_unresolved_segment(
+        &mut self,
+        spelling: String,
+        segment: UnresolvedSegment,
+    ) {
         self.unresolved_segments.insert(spelling, segment);
     }
 

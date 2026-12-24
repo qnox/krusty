@@ -8,6 +8,7 @@
 
 use super::*;
 use crate::spelling::Spelled;
+use crate::symbol_resolver::UnresolvedSegment;
 
 pub(in crate::resolve) struct BootstrapSymbolSource<'a> {
     declarations: &'a crate::fx_hash::HashSet<TypeName>,
@@ -484,7 +485,7 @@ pub(in crate::resolve) fn source_type_universe(
                     let root = source_name.split('.').next().unwrap_or_default();
                     match classifier_from_imports(root, &imap, &levels, &source) {
                         InheritedNestedClassifier::Ambiguous => {
-                            (None, Some(root.to_string()), None)
+                            (None, Some(UnresolvedSegment::new(root, 0)), None)
                         }
                         scoped_root => {
                             match classifier_path_with_binding_identity(
@@ -495,12 +496,18 @@ pub(in crate::resolve) fn source_type_universe(
                                 Ok((classifier, _, segment)) => {
                                     (Some(classifier), None, Some(segment))
                                 }
-                                Err(QualifierError::UnresolvedSegment { name, .. })
-                                | Err(QualifierError::AmbiguousRoot { name, .. }) => {
-                                    (None, Some(name), None)
+                                Err(QualifierError::UnresolvedSegment {
+                                    name, segment, ..
+                                }) => (
+                                    None,
+                                    Some(UnresolvedSegment::new(name, segment.unwrap_or(0))),
+                                    None,
+                                ),
+                                Err(QualifierError::AmbiguousRoot { name, .. }) => {
+                                    (None, Some(UnresolvedSegment::new(name, 0)), None)
                                 }
                                 Err(QualifierError::NotANameChain { .. }) => {
-                                    (None, Some(root.to_string()), None)
+                                    (None, Some(UnresolvedSegment::new(root, 0)), None)
                                 }
                             }
                         }
@@ -513,7 +520,9 @@ pub(in crate::resolve) fn source_type_universe(
                         }
                         selected => {
                             let classifier = selected.found();
-                            let unresolved = classifier.is_none().then(|| source_name.clone());
+                            let unresolved = classifier
+                                .is_none()
+                                .then(|| UnresolvedSegment::new(source_name.as_str(), 0));
                             let classifier_segment = classifier.map(|_| 0);
                             (classifier, unresolved, classifier_segment)
                         }

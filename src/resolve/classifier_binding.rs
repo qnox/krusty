@@ -3,7 +3,9 @@
 //! rediscover alias-ness from the source spelling after selection.
 
 use super::*;
-use crate::symbol_resolver::{CandidateSelectionWithTies, ClassifierMiss, ScopedClassifier};
+use crate::symbol_resolver::{
+    CandidateSelectionWithTies, ClassifierMiss, ScopedClassifier, UnresolvedSegment,
+};
 
 /// The typealias binding selected on the classifier tower together with its expanded classifier.
 /// A declared alias carries its qualified identity. `identity` is absent only for a statement-local
@@ -196,7 +198,7 @@ impl Checker<'_> {
         let Some((_, root_name)) = segments.first() else {
             return (
                 InheritedNestedClassifier::NotFound,
-                Some(ClassifierMiss::Unresolved(name.to_string())),
+                Some(ClassifierMiss::Unresolved(UnresolvedSegment::new(name, 0))),
                 None,
                 None,
             );
@@ -260,7 +262,10 @@ impl Checker<'_> {
             InheritedNestedClassifier::Ambiguous => {
                 return nearest_miss.take().unwrap_or((
                     InheritedNestedClassifier::Ambiguous,
-                    Some(ClassifierMiss::Unresolved(root_name.clone())),
+                    Some(ClassifierMiss::Unresolved(UnresolvedSegment::new(
+                        root_name.as_str(),
+                        0,
+                    ))),
                     None,
                     None,
                 ));
@@ -290,7 +295,10 @@ impl Checker<'_> {
             [_, _, ..] if mode != QualifiedRoot::CompletePath => {
                 return (
                     InheritedNestedClassifier::NotFound,
-                    Some(ClassifierMiss::Unresolved(root_name.clone())),
+                    Some(ClassifierMiss::Unresolved(UnresolvedSegment::new(
+                        root_name.as_str(),
+                        0,
+                    ))),
                     None,
                     None,
                 );
@@ -417,7 +425,10 @@ impl Checker<'_> {
         }
         (
             InheritedNestedClassifier::NotFound,
-            Some(ClassifierMiss::Unresolved(root_name.clone())),
+            Some(ClassifierMiss::Unresolved(UnresolvedSegment::new(
+                root_name.as_str(),
+                0,
+            ))),
             None,
             None,
         )
@@ -476,22 +487,35 @@ impl Checker<'_> {
             }
             Ok((ResolvedQualifier::Value | ResolvedQualifier::Package(_), _, _)) => (
                 InheritedNestedClassifier::NotFound,
-                segments
-                    .last()
-                    .map(|(_, segment)| ClassifierMiss::Unresolved(segment.clone())),
+                segments.last().map(|(_, segment)| {
+                    ClassifierMiss::Unresolved(UnresolvedSegment::new(
+                        segment.as_str(),
+                        u32::try_from(segments.len() - 1).expect("too many qualifier segments"),
+                    ))
+                }),
                 None,
                 None,
             ),
-            Err(QualifierError::UnresolvedSegment { name, .. })
-            | Err(QualifierError::AmbiguousRoot { name, .. }) => (
+            Err(QualifierError::UnresolvedSegment { name, segment, .. }) => (
                 InheritedNestedClassifier::NotFound,
-                Some(ClassifierMiss::Unresolved(name)),
+                Some(ClassifierMiss::Unresolved(UnresolvedSegment::new(
+                    name,
+                    segment.unwrap_or(0),
+                ))),
+                None,
+                None,
+            ),
+            Err(QualifierError::AmbiguousRoot { name, .. }) => (
+                InheritedNestedClassifier::NotFound,
+                Some(ClassifierMiss::Unresolved(UnresolvedSegment::new(name, 0))),
                 None,
                 None,
             ),
             Err(QualifierError::NotANameChain { .. }) => (
                 InheritedNestedClassifier::NotFound,
-                Some(ClassifierMiss::Unresolved(root_name.to_string())),
+                Some(ClassifierMiss::Unresolved(UnresolvedSegment::new(
+                    root_name, 0,
+                ))),
                 None,
                 None,
             ),
@@ -705,7 +729,7 @@ impl Checker<'_> {
     ) {
         (
             InheritedNestedClassifier::Ambiguous,
-            Some(ClassifierMiss::Unresolved(name.to_string())),
+            Some(ClassifierMiss::Unresolved(UnresolvedSegment::new(name, 0))),
             None,
             None,
         )

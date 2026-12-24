@@ -2197,7 +2197,7 @@ pub(crate) enum InheritedNestedClassifierPath {
     Ambiguous,
     /// Root matched an inherited nested classifier, but this suffix segment is not a direct
     /// nested classifier of the preceding owner.
-    MissingSegment(String),
+    MissingSegment(super::qualified_classifiers::UnresolvedSegment),
     NotFound,
 }
 
@@ -2220,7 +2220,7 @@ pub(crate) fn inherited_nested_classifier_path(
     match inherited_nested_classifier_name(first, roots, direct_supertypes, root_exists) {
         InheritedNestedClassifier::Found(root) => {
             match super::qualified_classifiers::direct_nested_classifier_suffix(
-                source, root, segments,
+                source, root, 1, segments,
             ) {
                 Ok(classifier) => InheritedNestedClassifierPath::Found(classifier),
                 Err(segment) => InheritedNestedClassifierPath::MissingSegment(segment),
@@ -3062,7 +3062,9 @@ mod tests {
         );
         assert_eq!(
             resolve("Dir.OnlyInDirBase", child),
-            InheritedNestedClassifierPath::MissingSegment("OnlyInDirBase".to_string())
+            InheritedNestedClassifierPath::MissingSegment(
+                crate::symbol_resolver::UnresolvedSegment::new("OnlyInDirBase", 1)
+            )
         );
         assert_eq!(
             resolve("Missing.Sub", child),

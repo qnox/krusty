@@ -2812,7 +2812,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                         // An unresolved supertype is diagnosed at its own source span.
                                         supertype_reference_span(&classifier_header, c.span, s),
                                         crate::diagnostic_wording::unresolved_type_reference(
-                                            segment,
+                                            &segment.name,
                                         ),
                                     );
                                 }
