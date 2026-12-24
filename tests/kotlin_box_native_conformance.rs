@@ -695,6 +695,16 @@ fn native_library_object_literal_reads_a_lazy_delegated_property() {
 }
 
 #[test]
+fn native_official_dependency_interface_default_calls_a_private_member_in_a_lambda_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyInterfaceDefaultCallsAPrivateMemberInALambda.kt"
+        ),
+        "DependencyInterfaceDefaultCallsAPrivateMemberInALambda",
+    );
+}
+
+#[test]
 fn native_reified_suspend_inline_extension_from_a_library_runs() {
     let source = include_str!("box_regressions/multimodule/reifiedSuspendInlineExtension.kt");
     super::box_reference_classes::checked_box(source, "reifiedSuspendInlineExtension")
