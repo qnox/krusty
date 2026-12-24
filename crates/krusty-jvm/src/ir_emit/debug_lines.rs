@@ -310,7 +310,16 @@ impl Emitter<'_> {
             return;
         }
         if let Some(line) = self.expression_start_line(expression, code) {
-            code.mark_line(line);
+            if self
+                .ir
+                .external_frame_lines
+                .get(&expression)
+                .is_some_and(|frame| frame.restate)
+            {
+                code.inlined_line(u16::try_from(line).unwrap_or(u16::MAX));
+            } else {
+                code.mark_line(line);
+            }
         }
     }
 
@@ -367,8 +376,17 @@ impl Emitter<'_> {
             return 0;
         }
         self.note_inlined_expression(expression, code);
+        let restate = self
+            .ir
+            .external_frame_lines
+            .get(&expression)
+            .is_some_and(|frame| frame.restate);
         let line = self.mapped_expression_line(expression, line);
-        code.mark_line(line);
+        if restate {
+            code.inlined_line(u16::try_from(line).unwrap_or(u16::MAX));
+        } else {
+            code.mark_line(line);
+        }
         line
     }
 

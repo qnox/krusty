@@ -101,6 +101,12 @@ pub struct FirInlineBodySource {
     pub close_line: u16,
     /// Source name of the body's iteration element local, when it declares one.
     pub element: Option<Box<str>>,
+    /// Source name of the body's running index counter, when it declares one.
+    pub index_counter: Option<Box<str>>,
+    /// Resolved line the counter's declaration is marked on.
+    pub index_counter_line: Option<u16>,
+    /// The body's own array receiver and element local types, erased as the body declares them.
+    pub array_locals: Option<(crate::types::Ty, crate::types::Ty)>,
     /// That element local's type where it is narrower than the traversal's erased result.
     pub element_ty: Option<ResolvedTy>,
     /// Resolved line the body opens again at the store of its prepared iterator.
@@ -203,6 +209,9 @@ impl From<&crate::libraries::InlineBodyFrame> for FirInlineBodyFrame {
                 invoke_line: source.invoke_line,
                 close_line: source.close_line,
                 element: source.element.clone(),
+                index_counter: source.index_counter.clone(),
+                index_counter_line: source.index_counter_line,
+                array_locals: source.array_locals,
                 element_ty: source.element_ty.map(|ty| {
                     ResolvedTy::new(ty)
                         .expect("an element narrowing read from a body is publishable")
