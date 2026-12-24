@@ -2902,7 +2902,6 @@ compiler/testData/diagnostics/tests/inline/returnedAnonymousObjects_2.kt
 compiler/testData/diagnostics/tests/inline/returns.kt
 compiler/testData/diagnostics/tests/inline/sam.kt
 compiler/testData/diagnostics/tests/inline/superCall.kt
-compiler/testData/diagnostics/tests/inline/superCallDepecation.kt
 compiler/testData/diagnostics/tests/inline/superCallFromMultipleSubclasses.kt
 compiler/testData/diagnostics/tests/inline/superProperty.kt
 compiler/testData/diagnostics/tests/inline/unaryExpressions/mathOperation.kt

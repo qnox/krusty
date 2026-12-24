@@ -7765,7 +7765,7 @@ impl<'a> Checker<'a> {
                         unreachable!("super qualifier was recognized from a name")
                     };
                     let Some((super_receiver_value, dispatch_receiver)) =
-                        self.super_receiver_selection(scope, super_name)
+                        self.super_receiver_selection(scope, receiver, super_name)
                     else {
                         self.diags.error(
                             span,
@@ -13859,7 +13859,7 @@ impl<'a> Checker<'a> {
         if let Expr::Name(super_name) = self.file.expr(receiver) {
             if is_super_qualifier(super_name) {
                 let Some((super_receiver_value, dispatch_receiver)) =
-                    self.super_receiver_selection(scope, super_name)
+                    self.super_receiver_selection(scope, receiver, super_name)
                 else {
                     self.diags.error(
                         self.file.stmt_spans[s.0 as usize],
@@ -38979,7 +38979,7 @@ impl<'a> Checker<'a> {
             if let Expr::Name(super_name) = self.file.expr(receiver) {
                 if is_super_qualifier(super_name) {
                     let Some((super_receiver_value, dispatch_receiver)) =
-                        self.super_receiver_selection(scope, super_name)
+                        self.super_receiver_selection(scope, receiver, super_name)
                     else {
                         self.diags.error(
                             self.span(e),
