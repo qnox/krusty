@@ -13,7 +13,7 @@ use super::*;
 impl Parser<'_> {
     /// Record that the value of `expression`, and of every `if`/`when` it passes its value on to,
     /// is not used.
-    pub(super) fn mark_value_unused(&mut self, expression: ExprId) {
+    pub(in crate::parser) fn mark_value_unused(&mut self, expression: ExprId) {
         let mut pending = vec![expression];
         while let Some(current) = pending.pop() {
             match &mut self.file.expr_arena[current.0 as usize] {
@@ -42,6 +42,22 @@ impl Parser<'_> {
                 }
                 _ => {}
             }
+        }
+    }
+}
+
+impl File {
+    /// kotlinc's syntactic `usedAsExpression` of an `if` or `when`: whether the position it stands
+    /// in makes its value an expression. Every other expression is never asked.
+    pub fn used_as_expression(&self, expression: ExprId) -> bool {
+        match self.expr(expression) {
+            Expr::If {
+                used_as_expression, ..
+            }
+            | Expr::When {
+                used_as_expression, ..
+            } => *used_as_expression,
+            _ => false,
         }
     }
 }

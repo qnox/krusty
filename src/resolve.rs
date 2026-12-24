@@ -36554,12 +36554,7 @@ impl<'a> Checker<'a> {
                 }
                 called
             }
-            Expr::If {
-                cond,
-                then_branch,
-                else_branch,
-                ..
-            } => {
+            Expr::If { .. } => {
                 return self.expr_inner_if(
                     scope,
                     e,
@@ -36567,20 +36562,12 @@ impl<'a> Checker<'a> {
                         expected,
                         value_required,
                     },
-                    cond,
-                    then_branch,
-                    else_branch,
                 )
             }
             Expr::Block { stmts, trailing } => {
                 return self.expr_inner_block(scope, e, expected, value_required, stmts, trailing)
             }
-            Expr::When {
-                subject,
-                arms,
-                keyword_span,
-                ..
-            } => {
+            Expr::When { .. } => {
                 return self.expr_inner_when(
                     scope,
                     e,
@@ -36588,9 +36575,6 @@ impl<'a> Checker<'a> {
                         expected,
                         value_required,
                     },
-                    subject,
-                    arms,
-                    keyword_span,
                 );
             }
             Expr::CallableRef { receiver, name } => {

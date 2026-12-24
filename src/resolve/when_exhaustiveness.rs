@@ -39,10 +39,16 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         e: ExprId,
         branch_wanted: Wanted,
-        subject: Option<ExprId>,
-        arms: Vec<WhenArm>,
-        keyword_span: Span,
     ) -> Ty {
+        let Expr::When {
+            subject,
+            arms,
+            keyword_span,
+            ..
+        } = self.file.expr(e).clone()
+        else {
+            unreachable!("expr_inner_when is dispatched on a `when`");
+        };
         let Wanted { expected, .. } = branch_wanted;
         let value_required = branch_wanted.value_required;
         let used_as_expression = self.file.used_as_expression(e);

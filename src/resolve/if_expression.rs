@@ -76,10 +76,16 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         e: ExprId,
         wanted: Wanted,
-        cond: ExprId,
-        then_branch: ExprId,
-        else_branch: Option<ExprId>,
     ) -> Ty {
+        let &Expr::If {
+            cond,
+            then_branch,
+            else_branch,
+            ..
+        } = self.file.expr(e)
+        else {
+            unreachable!("expr_inner_if is dispatched on an `if`");
+        };
         let t = {
             let ct = self.expr(scope, cond);
             self.expect_assignable(Ty::Boolean, ct, self.span(cond), "if condition");
