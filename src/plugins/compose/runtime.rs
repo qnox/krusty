@@ -10,7 +10,7 @@ use crate::plugins::runtime_declarations::{
     record_requirements, BoundRuntimeFunction, PluginRuntime, RuntimeDeclaration, RuntimeFunction,
     RuntimeRequirement,
 };
-use crate::types::{type_name, Ty};
+use crate::types::{type_name, FnSig, Ty};
 
 const RUNTIME: &str = "androidx/compose/runtime";
 const INTERNAL: &str = "androidx/compose/runtime/internal";
@@ -34,9 +34,24 @@ pub(super) fn composable_lambda() -> Ty {
 /// The type `ComposerParamTransformer` gives a composable function value that takes `parameters`
 /// (its receiver first): the same function of them, then the caller's composer and `$changed`.
 pub(super) fn composable_function(parameters: &[Ty]) -> Ty {
+    with_composer_frame(parameters, 0, false)
+}
+
+/// The type `ComposerParamTransformer` gives a composable function-typed parameter declared as
+/// `signature`: its shape kept, so a receiver is still the `@ExtensionFunctionType` first
+/// argument, and the caller's composer and `$changed` appended.
+pub(super) fn composable_function_of(signature: &FnSig) -> Ty {
+    with_composer_frame(
+        &signature.params,
+        signature.context_count,
+        signature.has_receiver,
+    )
+}
+
+fn with_composer_frame(parameters: &[Ty], context_count: usize, has_receiver: bool) -> Ty {
     let mut physical = parameters.to_vec();
     physical.extend([composer(), Ty::Int]);
-    Ty::fun(physical, Ty::Unit)
+    Ty::fun_with_shape(physical, Ty::Unit, context_count, has_receiver, false)
 }
 
 /// The runtime functions a restartable function calls.
