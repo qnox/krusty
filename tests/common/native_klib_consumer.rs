@@ -43,6 +43,38 @@ pub fn kotlinc_native_friend_program_against(
     friends: &[usize],
     main: &str,
 ) -> String {
+    kotlinc_native_program(libraries, friends, &[], main, &[])
+}
+
+/// [`kotlinc_native_friend_program_against`] compiled with the extra compiler `options`, such as
+/// a compiler plugin and the runtime libraries its program links.
+pub fn kotlinc_native_program_with_options(
+    libraries: &[&Path],
+    friends: &[usize],
+    options: &[String],
+    main: &str,
+) -> String {
+    kotlinc_native_program(libraries, friends, options, main, &[])
+}
+
+/// [`kotlinc_native_friend_program_against`] with the variables `environment` set in the program's
+/// process environment, which the recording keys on as well.
+pub fn kotlinc_native_program_in_environment(
+    libraries: &[&Path],
+    friends: &[usize],
+    main: &str,
+    environment: &[(&str, &str)],
+) -> String {
+    kotlinc_native_program(libraries, friends, &[], main, environment)
+}
+
+fn kotlinc_native_program(
+    libraries: &[&Path],
+    friends: &[usize],
+    options: &[String],
+    main: &str,
+    environment: &[(&str, &str)],
+) -> String {
     let root = provisioned_root();
     let identities = library_identities(libraries);
     let mut sources = vec![("Main.kt", main)];
@@ -54,6 +86,12 @@ pub fn kotlinc_native_friend_program_against(
     let friend_keys = friends
         .iter()
         .map(|index| format!("-friend-modules library-{index}"))
+        .chain(options.iter().cloned())
+        .chain(
+            environment
+                .iter()
+                .map(|(name, value)| format!("environment {name}={value}")),
+        )
         .collect::<Vec<_>>();
     let files = recorded(
         CompilationTarget::Native,
@@ -75,6 +113,7 @@ pub fn kotlinc_native_friend_program_against(
                         .expect("join the friend module paths"),
                 );
             }
+            arguments.extend(options.iter().map(OsString::from));
             arguments.extend(["-p", "program", "-o"].map(OsString::from));
             arguments.push(work.join("consumer").into());
             arguments.push(main_path.into());
@@ -85,7 +124,9 @@ pub fn kotlinc_native_friend_program_against(
                 compile.status,
                 compile.stderr
             );
-            let run = run_program_bounded(Command::new(work.join("consumer.kexe")));
+            let mut program = Command::new(work.join("consumer.kexe"));
+            program.envs(environment.iter().copied());
+            let run = run_program_bounded(program);
             assert!(
                 run.status.success(),
                 "the kotlinc-native consumer program exited with {}:\nstdout:\n{}\nstderr:\n{}",
@@ -106,6 +147,26 @@ pub fn kotlinc_native_friend_program_against(
 /// name and text, the options and `out`'s name, never on where the files sit. Panics with
 /// kotlinc-native's diagnostics when it rejects the sources.
 pub fn kotlinc_native_library(sources: &[&Path], options: &[&str], out: &Path) -> PathBuf {
+    kotlinc_native_fragment_library(sources, &[], options, out)
+}
+
+/// One source set of a multiplatform library: its name, the names of the library sources it holds
+/// and the names of the source sets it refines.
+pub struct LibraryFragment<'a> {
+    pub name: &'a str,
+    pub sources: &'a [&'a str],
+    pub refines: &'a [&'a str],
+}
+
+/// [`kotlinc_native_library`] with its sources split into `fragments`, which kotlinc compiles as the
+/// one module's source sets (`-Xfragments`), so an `actual` of a refining fragment actualizes an
+/// `expect` of a refined one. No fragments compiles the sources as one ordinary module.
+pub fn kotlinc_native_fragment_library(
+    sources: &[&Path],
+    fragments: &[LibraryFragment<'_>],
+    options: &[&str],
+    out: &Path,
+) -> PathBuf {
     let root = provisioned_root();
     let output_name = out
         .file_name()
@@ -134,6 +195,7 @@ pub fn kotlinc_native_library(sources: &[&Path], options: &[&str], out: &Path) -
         .map(|&option| option.to_owned())
         .collect::<Vec<_>>();
     key_args.extend(["-nopack".to_owned(), "-o".to_owned(), output_name.clone()]);
+    key_args.extend(fragment_arguments(fragments, |name| name.to_owned()));
     let library_files = recorded(
         CompilationTarget::Native,
         "klib-consumer-library",
@@ -146,6 +208,13 @@ pub fn kotlinc_native_library(sources: &[&Path], options: &[&str], out: &Path) -
             let mut arguments: Vec<OsString> = options.iter().map(OsString::from).collect();
             arguments.extend(["-p", "library", "-nopack", "-o"].map(OsString::from));
             arguments.push(library.clone().into());
+            arguments.extend(
+                fragment_arguments(fragments, |name| {
+                    source_dir.join(name).to_string_lossy().into_owned()
+                })
+                .into_iter()
+                .map(OsString::from),
+            );
             for (name, text) in &keyed_sources {
                 let path = source_dir.join(name);
                 std::fs::write(&path, text).expect("write a library source");
@@ -173,6 +242,32 @@ pub fn kotlinc_native_library(sources: &[&Path], options: &[&str], out: &Path) -
         std::fs::write(path, bytes).expect("write a replayed KLIB entry");
     }
     out.to_path_buf()
+}
+
+/// The `-Xfragments` arguments that split a library's sources into `fragments`, naming each source
+/// by `path`. Empty for no fragments.
+fn fragment_arguments(
+    fragments: &[LibraryFragment<'_>],
+    path: impl Fn(&str) -> String,
+) -> Vec<String> {
+    if fragments.is_empty() {
+        return Vec::new();
+    }
+    let mut arguments = vec!["-Xmulti-platform".to_owned()];
+    for fragment in fragments {
+        arguments.push(format!("-Xfragments={}", fragment.name));
+        for source in fragment.sources {
+            arguments.push(format!(
+                "-Xfragment-sources={}:{}",
+                fragment.name,
+                path(source)
+            ));
+        }
+        for refined in fragment.refines {
+            arguments.push(format!("-Xfragment-refines={}:{refined}", fragment.name));
+        }
+    }
+    arguments
 }
 
 /// Kotlin/Native's own unpacked interop KLIB of the `.def` file `def`, made by the distribution's
@@ -293,6 +388,13 @@ fn provisioned_root() -> PathBuf {
     kotlin_native_root().expect("the KLIB consumer oracle needs the Kotlin/Native distribution")
 }
 
+fn text(files: &BTreeMap<String, Vec<u8>>, name: &str) -> String {
+    let bytes = files
+        .get(name)
+        .unwrap_or_else(|| panic!("the recorded outcome holds {name}"));
+    String::from_utf8_lossy(bytes).into_owned()
+}
+
 /// One recording source per library: its position and a digest of every file it holds, by
 /// relative path, or of its bytes when it is a packed `.klib`. The scratch directory a library
 /// sits in is not part of its identity.
@@ -324,11 +426,4 @@ fn library_identities(libraries: &[&Path]) -> Vec<(String, String)> {
             (format!("library-{index}"), format!("{digest:032x}"))
         })
         .collect()
-}
-
-fn text(files: &BTreeMap<String, Vec<u8>>, name: &str) -> String {
-    let bytes = files
-        .get(name)
-        .unwrap_or_else(|| panic!("the recorded outcome holds {name}"));
-    String::from_utf8_lossy(bytes).into_owned()
 }

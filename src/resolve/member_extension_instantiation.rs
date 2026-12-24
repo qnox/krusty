@@ -417,7 +417,7 @@ pub(super) fn instantiate_member_extension_with(
             .or_insert(fallback);
     }
     let (logical_params, visible_params) = visible_params_under(&bindings)?;
-    let mut applicability_params = visible_params.clone();
+    let mut applicability_params = open_visible_params.clone();
     if let Some(index) = call_sig.vararg_index {
         let parameter = applicability_params.get_mut(index)?;
         *parameter = Ty::array(*parameter);
@@ -441,7 +441,7 @@ pub(super) fn instantiate_member_extension_with(
         String::new(),
     );
     member.call_sig = call_sig.clone();
-    let score = score_candidate(
+    let applicability = score_candidate(
         &member.params,
         &member.call_sig,
         ArgSlots {
@@ -450,8 +450,12 @@ pub(super) fn instantiate_member_extension_with(
             arg_names,
             trailing_lambda,
         },
-    )?
-    .rank;
+    )?;
+    let score = applicability.rank;
+    let result_preference = ResultPreference {
+        unreachable_result: applicability.unreachable_result,
+        discards_reference_result: applicability.discards_reference_result,
+    };
     let ret = apply_inference_bindings(
         generic.map_or(function.signature.ret, |signature| signature.ret),
         &bindings,
@@ -482,6 +486,7 @@ pub(super) fn instantiate_member_extension_with(
         call_sig,
         physical_vararg_index: full_call_sig.vararg_index,
         score,
+        result_preference,
         argument_parameters,
         type_arguments,
         bindings,
@@ -506,6 +511,7 @@ pub(super) struct InstantiatedMemberExtension {
     pub(super) call_sig: crate::libraries::CallSig,
     pub(super) physical_vararg_index: Option<usize>,
     pub(super) score: (usize, std::cmp::Reverse<usize>, bool),
+    pub(super) result_preference: ResultPreference,
     pub(super) argument_parameters: Vec<(usize, usize)>,
     /// Solved method type arguments in formal order. Published on the call when every formal
     /// has one, matching an ordinary extension call.
@@ -528,4 +534,30 @@ pub(super) struct MemberExtensionCall<'a> {
     pub(super) arg_names: Option<&'a [Option<String>]>,
     pub(super) explicit_type_args: &'a [Ty],
     pub(super) trailing_lambda: bool,
+}
+
+/// The facts about how a candidate's call result relates to its parameters that overload selection
+/// prefers by, carried from the shared scorer so a member extension is chosen by the same rule as
+/// any other callable.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ResultPreference {
+    /// A result-only producer argument whose class no input relates to its parameter's class.
+    pub(super) unreachable_result: bool,
+    /// A callable reference adapted to a `Unit` parameter that discards its own result.
+    pub(super) discards_reference_result: bool,
+}
+
+impl ResultPreference {
+    /// Narrows `candidates` by the shared result preferences, before receiver specificity, as
+    /// applicability precedes specificity.
+    pub(super) fn retain_preferred<T>(
+        candidates: &mut Vec<T>,
+        preference: impl Fn(&T) -> ResultPreference,
+    ) {
+        super::call_applicability::retain_result_preferred(
+            candidates,
+            |candidate| preference(candidate).unreachable_result,
+            |candidate| preference(candidate).discards_reference_result,
+        );
+    }
 }

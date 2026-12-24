@@ -166,7 +166,6 @@ impl<'a> SymbolResolver<'a> {
                     std::borrow::Cow::Borrowed(&selected.bindings),
                 ),
             };
-        let any_nullable = Ty::nullable(Ty::obj("kotlin/Any"));
         let value_offset = selected
             .function
             .context_count
@@ -182,46 +181,11 @@ impl<'a> SymbolResolver<'a> {
                 let Some(declared) = declaration.params.get(value_offset + index).copied() else {
                     return parameter;
                 };
-                let mut current = declared;
-                let mut unwrapped = false;
-                let mut seen = Vec::new();
-                for _ in 0..declaration.formals.len() {
-                    let TyKind::TyParam(name, inline_bound) = current.non_null().kind() else {
-                        break;
-                    };
-                    if bindings.contains_key(name.as_str()) || seen.contains(&name) {
-                        break;
-                    }
-                    let Some(formal_index) = declaration
-                        .formals
-                        .iter()
-                        .position(|formal| *formal == name)
-                    else {
-                        break;
-                    };
-                    let bound = (inline_bound != any_nullable)
-                        .then_some(inline_bound)
-                        .or_else(|| {
-                            declaration
-                                .formal_bounds
-                                .get(formal_index)
-                                .and_then(|bounds| bounds.first().copied())
-                                .filter(|&bound| bound != any_nullable)
-                        });
-                    let Some(bound) = bound else {
-                        break;
-                    };
-                    seen.push(name);
-                    let next = current.rewrap_nullability(bound);
-                    if next == current {
-                        break;
-                    }
-                    current = next;
-                    unwrapped = true;
-                }
-                if !unwrapped {
+                let Some(current) =
+                    unwrap_bare_formal_bound(declared, declaration, bindings.as_ref())
+                else {
                     return parameter;
-                }
+                };
                 let instantiated = instantiate_slot(
                     &self.src,
                     Some(declaration),
@@ -522,6 +486,66 @@ impl<'a> SymbolResolver<'a> {
             bindings,
         })
     }
+}
+
+/// Whether some value parameter of `signature` is a bare type-parameter formal with a declared
+/// bound, which shapes a nested generic call argument.
+pub(crate) fn has_bare_bounded_formal_parameter(signature: &GenericSig) -> bool {
+    let unbound = GSigBinds::default();
+    signature
+        .params
+        .iter()
+        .any(|parameter| unwrap_bare_formal_bound(*parameter, signature, &unbound).is_some())
+}
+
+/// A callee-owned bare type-parameter formal (`destination: C` with `C : MutableCollection<in T>`,
+/// possibly nullable or multi-hop bounded) that `bindings` leave unbound is shaped by its bound; the
+/// formal is solved to the nested call's result. `None` when `declared` is not such a formal. The
+/// result still mentions the declaration's formals: instantiate it under `bindings`.
+pub(crate) fn unwrap_bare_formal_bound(
+    declared: Ty,
+    declaration: &GenericSig,
+    bindings: &GSigBinds,
+) -> Option<Ty> {
+    let any_nullable = Ty::nullable(Ty::obj("kotlin/Any"));
+    let mut current = declared;
+    let mut unwrapped = false;
+    let mut seen = Vec::new();
+    for _ in 0..declaration.formals.len() {
+        let TyKind::TyParam(name, inline_bound) = current.non_null().kind() else {
+            break;
+        };
+        if bindings.contains_key(name.as_str()) || seen.contains(&name) {
+            break;
+        }
+        let Some(formal_index) = declaration
+            .formals
+            .iter()
+            .position(|formal| *formal == name)
+        else {
+            break;
+        };
+        let bound = (inline_bound != any_nullable)
+            .then_some(inline_bound)
+            .or_else(|| {
+                declaration
+                    .formal_bounds
+                    .get(formal_index)
+                    .and_then(|bounds| bounds.first().copied())
+                    .filter(|&bound| bound != any_nullable)
+            });
+        let Some(bound) = bound else {
+            break;
+        };
+        seen.push(name);
+        let next = current.rewrap_nullability(bound);
+        if next == current {
+            break;
+        }
+        current = next;
+        unwrapped = true;
+    }
+    unwrapped.then_some(current)
 }
 
 #[cfg(test)]

@@ -65,25 +65,32 @@ pub(super) fn enclose_in_constructor_impls(ir: &mut IrFile, realized: &Synthesiz
         krusty::ir::IrEnclosure::Constructor { class, ordinal } => realized
             .constructor_impls
             .get(&(names[class as usize], ordinal))
-            .copied(),
+            .copied()
+            .map(krusty::ir::IrEnclosure::Function),
+        krusty::ir::IrEnclosure::DefaultConstructor { class, ordinal } => realized
+            .constructor_impls
+            .get(&(names[class as usize], ordinal))
+            .copied()
+            .map(krusty::ir::IrEnclosure::DefaultFunction),
         krusty::ir::IrEnclosure::ClassInitializer(class) => realized
             .constructor_impls
             .get(&(names[class as usize], 0))
-            .copied(),
+            .copied()
+            .map(krusty::ir::IrEnclosure::Function),
         _ => None,
     };
     for declaration in &mut ir.classes {
-        if let Some(function) = constructor_impl(declaration.enclosure) {
-            declaration.enclosure = Some(krusty::ir::IrEnclosure::Function(function));
+        if let Some(updated) = constructor_impl(declaration.enclosure) {
+            declaration.enclosure = Some(updated);
         }
     }
-    for enclosure in ir
-        .callable_reference_enclosures
-        .values_mut()
-        .chain(ir.lambda_enclosures.values_mut())
-    {
-        if let Some(function) = constructor_impl(Some(*enclosure)) {
-            *enclosure = krusty::ir::IrEnclosure::Function(function);
+    for enclosure in ir.callable_reference_enclosures.values_mut().chain(
+        ir.function_facts
+            .iter_mut()
+            .filter_map(|facts| facts.written_in.as_mut()),
+    ) {
+        if let Some(updated) = constructor_impl(Some(*enclosure)) {
+            *enclosure = updated;
         }
     }
     for entry in ir
@@ -91,8 +98,8 @@ pub(super) fn enclose_in_constructor_impls(ir: &mut IrFile, realized: &Synthesiz
         .values_mut()
         .flat_map(|entries| entries.values_mut())
     {
-        if let Some(function) = constructor_impl(entry.container) {
-            entry.container = Some(krusty::ir::IrEnclosure::Function(function));
+        if let Some(updated) = constructor_impl(entry.container) {
+            entry.container = Some(updated);
         }
     }
 }
@@ -462,6 +469,9 @@ pub(super) fn synth_value_members(
         stmts.push(ir.add_expr(IrExpr::Return(Some(arg))));
         let body = ir.add_expr(IrExpr::Block { stmts, value: None });
         let cfid = add_static(ir, "constructor-impl", vec![u_ir], u_ir, body);
+        // The moved `init` block's own locals, and the markers of what it inlines, are the
+        // method's debug locals, as in any source body.
+        ir.facts_mut(cfid).debug_locals = result == 1;
         ir.functions[cfid as usize].param_checks = vec![ir.classes[class_id as usize]
             .ctor_args
             .first()
@@ -1343,8 +1353,7 @@ mod tests {
         );
         ir.callable_reference_enclosures
             .insert(3, krusty::ir::IrEnclosure::Lambda(2));
-        ir.lambda_enclosures
-            .insert(2, krusty::ir::IrEnclosure::ClassInitializer(class));
+        ir.facts_mut(2).written_in = Some(krusty::ir::IrEnclosure::ClassInitializer(class));
         let mut realized = SynthesizedValueMembers::default();
         realized.constructor_impls.insert((owner, 0), primary_impl);
         realized
@@ -1358,8 +1367,8 @@ mod tests {
             Some(&krusty::ir::IrEnclosure::Function(secondary_impl))
         );
         assert_eq!(
-            ir.lambda_enclosures.get(&2),
-            Some(&krusty::ir::IrEnclosure::Function(primary_impl))
+            ir.lambda_written_in(2),
+            Some(krusty::ir::IrEnclosure::Function(primary_impl))
         );
         assert_eq!(
             ir.callable_reference_enclosures.get(&3),

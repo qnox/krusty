@@ -74,6 +74,18 @@ impl super::Emitter<'_> {
         code.ldc_class(&erased.render(), self.cw);
     }
 
+    /// A reified `T::class.java`: the marker and class constant, cast to the `Class` they stand for.
+    pub(super) fn emit_reified_java_class(
+        &mut self,
+        name: &str,
+        erased: TypeName,
+        code: &mut CodeBuilder,
+    ) {
+        self.emit_reified_class_token(name, erased, code);
+        let class = self.cw.class_ref("java/lang/Class");
+        code.checkcast(class);
+    }
+
     /// The `java.lang.Class` token of a class literal, kotlinc's `generateClassLiteralReference`
     /// before `wrapIntoKClass`. A primitive names its own class (`Integer.TYPE`) unless
     /// `wrap_primitives` asks for the wrapper's; a type parameter, even one an inlined call

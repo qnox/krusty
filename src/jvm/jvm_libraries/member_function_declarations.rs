@@ -312,6 +312,11 @@ impl JvmLibraries {
                             context_count: m.context_count,
                             member_realization: m.realization,
                             compiler_intrinsic: m.realization.compiler_intrinsic(),
+                            reified_type_parameter_ordinals: m
+                                .call_sig
+                                .reified_type_parameter_ordinals
+                                .clone()
+                                .into_boxed_slice(),
                             semantic_role,
                             collection_barrier,
                             signature: m.signature.clone(),
@@ -321,7 +326,15 @@ impl JvmLibraries {
                             // rebuilding a callable without the fact makes a later specialized
                             // `Object` return indistinguishable from a genuinely boxed generic slot.
                             declared_ret: m.declared_ret,
-                            enhanced_result: m.enhanced_result.clone(),
+                            enhanced_result: krusty_core::enhanced_nullability::EnhancedResult {
+                                // The head of a Java result enhanced to not-null is marked on the
+                                // callable, so a property read of its getter produces a marked value.
+                                marks: m.enhanced_result.marks.with_head(
+                                    m.call_sig.result_enhancement
+                                        == crate::libraries::ResultEnhancement::NotNull,
+                                ),
+                                declared: m.enhanced_result.declared,
+                            },
                             result_alias: m.result_alias,
                             declared_params: m.generic_sig.as_ref().map(|signature| {
                                 signature.parameters_with_receiver(m.context_count)

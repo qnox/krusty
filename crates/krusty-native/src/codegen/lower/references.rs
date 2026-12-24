@@ -377,7 +377,8 @@ impl<'a> FileLowering<'a> {
                 Some(items) => *items,
                 None => {
                     let identity = self.module_property_reference_identity(property, is_bound);
-                    let items = self.define_reference(emitted.len(), site, &identity)?;
+                    let ordinal = self.next_reference_ordinal();
+                    let items = self.define_reference(ordinal, site, &identity)?;
                     emitted.insert(key, items);
                     items
                 }
@@ -450,9 +451,7 @@ impl<'a> FileLowering<'a> {
             let items = match emitted.get(&key) {
                 Some(items) => *items,
                 None => {
-                    // The ordinal only names the emitted symbols, and the two passes share the
-                    // namespace — so this one counts on from where a property of this file would.
-                    let ordinal = self.references.len() + emitted.len();
+                    let ordinal = self.next_reference_ordinal();
                     let identity = ReferenceIdentity::Local(format!(
                         "kt_refid_prop_{}_e{}",
                         if is_bound { "b" } else { "u" },
@@ -475,9 +474,10 @@ impl<'a> FileLowering<'a> {
         Ok(())
     }
 
-    /// Declare a type for every reference to a read-only property of a dependency class whose
-    /// getter this file emits: the object answers `get` through that getter, and `name` with the
-    /// property's declared spelling. One type per getter and boundness.
+    /// Declare a type for every reference to a property of a dependency class whose accessors
+    /// this file emits: the object answers `get` through the getter, `set` through the setter of a
+    /// mutable property, and `name` with the property's declared spelling. One type per getter
+    /// and boundness.
     pub(super) fn declare_emitted_property_references(&mut self) -> Result<(), Unsupported> {
         let mut emitted: HashMap<(FunId, bool), ReferenceItems> = HashMap::default();
         for index in 0..self.ir.exprs.len() {
@@ -490,6 +490,7 @@ impl<'a> FileLowering<'a> {
                         reflection_owner,
                         name,
                         getter,
+                        setter,
                         property_type,
                     },
                 dispatch_receiver,
@@ -498,31 +499,43 @@ impl<'a> FileLowering<'a> {
             else {
                 continue;
             };
-            let (name, getter, ty, bound) = (
+            let (name, getter, setter, ty, bound) = (
                 name.to_string(),
                 *getter,
+                *setter,
                 property_type.get(),
                 *dispatch_receiver,
             );
-            let Some(owner) = reflection_owner.get().obj_internal() else {
-                continue;
+            let access = match reflection_owner {
+                // The getter is a method of the class: it dispatches on the instance the
+                // reference binds or is handed.
+                Some(owner) => {
+                    let Some(owner) = owner.get().obj_internal() else {
+                        continue;
+                    };
+                    Access::ReceiverAccessor {
+                        getter,
+                        setter,
+                        owner: Some(owner),
+                        extension: false,
+                        contexts: 0,
+                    }
+                }
+                // A top-level property's getter takes nothing.
+                None => Access::Accessor {
+                    getter,
+                    setter,
+                    receiver: false,
+                },
             };
             let Some(arity) = recorded_arity(&self.ir.exprs[index]) else {
                 continue;
             };
             let site = Site {
                 name,
-                // The getter is a method of the class: it dispatches on the instance the
-                // reference binds or is handed.
-                access: Access::ReceiverAccessor {
-                    getter,
-                    setter: None,
-                    owner: Some(owner),
-                    extension: false,
-                    contexts: 0,
-                },
+                access,
                 ty,
-                mutable: false,
+                mutable: setter.is_some(),
                 bound,
                 contexts: 0,
                 arity,
@@ -531,7 +544,7 @@ impl<'a> FileLowering<'a> {
             let items = match emitted.get(&(getter, is_bound)) {
                 Some(items) => *items,
                 None => {
-                    let ordinal = self.references.len() + emitted.len();
+                    let ordinal = self.next_reference_ordinal();
                     let identity = ReferenceIdentity::Local(format!(
                         "kt_refid_prop_{}_g{getter}",
                         if is_bound { "b" } else { "u" },
@@ -630,6 +643,7 @@ impl<'a> FileLowering<'a> {
                 instance_size,
                 reference_offsets: &[],
                 vtable: &vtable,
+                vtable_symbol: None,
                 itable: &[],
                 function_invokes: &[],
                 instantiable: true,
@@ -822,6 +836,14 @@ impl<'a> FileLowering<'a> {
         u32::try_from(index).ok()
     }
 
+    /// The next `kt_prop_<n>` name: every pass that defines a reference type draws from this one
+    /// counter, so no two definitions share a symbol however many sites each pass sees.
+    fn next_reference_ordinal(&mut self) -> usize {
+        let ordinal = self.reference_ordinals;
+        self.reference_ordinals += 1;
+        ordinal
+    }
+
     fn define_reference(
         &mut self,
         ordinal: usize,
@@ -912,6 +934,7 @@ impl<'a> FileLowering<'a> {
                 instance_size,
                 reference_offsets: &references,
                 vtable: &vtable,
+                vtable_symbol: None,
                 itable: &[],
                 function_invokes: &[(arity, getter)],
                 instantiable: true,

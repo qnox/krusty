@@ -102,7 +102,7 @@ pub(super) fn emit_default_stub(
             facade,
         },
         ret,
-        defaults.iter().flatten().copied(),
+        default_stub_roots(ir, fid, defaults),
     );
     // Default expressions are source code: an inline call among them opens the same frame, with
     // its marker store and variable-table entries, as it does in any other body.
@@ -247,8 +247,12 @@ pub(super) fn emit_default_stub(
     } else {
         default_stub_access(ir, fid)
     };
-    emitter.cw.add_method(access, &stub_name, &stub_desc, &code);
-    mark_stub_deprecated(ir, fid, emitter.cw, &stub_name, &stub_desc);
+    if env
+        .run
+        .add_method(emitter.cw, access, &stub_name, &stub_desc, &code)
+    {
+        mark_stub_deprecated(ir, fid, emitter.cw, &stub_name, &stub_desc);
+    }
 }
 
 /// kotlinc repeats the classic `Deprecated` attribute of a `@Deprecated` function on its
@@ -331,6 +335,43 @@ pub(super) fn emit_primitive_box_if_needed(
     }
 }
 
+/// Whether `expr` already ends in a value-class `box-impl` (or its null-safe wrapper).
+/// kotlinc treats boxing an unboxed value class into a reference supertype default slot as
+/// the coercion itself and emits no trailing `checkcast` before storing the slot.
+pub(super) fn is_value_class_box_result(ir: &IrFile, expr: ExprId) -> bool {
+    match ir.expr(expr) {
+        IrExpr::Call { callee, .. } => match callee.as_ref() {
+            Callee::ValueClassAdapter {
+                adapter: krusty::ir::ValueClassAdapter::Box,
+                ..
+            } => true,
+            Callee::Static { name, .. } => name == "box-impl",
+            _ => false,
+        },
+        IrExpr::Block {
+            value: Some(value), ..
+        } => is_value_class_box_result(ir, *value),
+        IrExpr::When { branches, .. } => {
+            ir.jvm_value_class_null_guards.contains(&expr) || is_when_box_result(ir, branches)
+        }
+        _ => false,
+    }
+}
+
+fn is_when_box_result(ir: &IrFile, branches: &[(Option<ExprId>, ExprId)]) -> bool {
+    let mut has_box = false;
+    for &(_, value) in branches {
+        if matches!(ir.expr(value), IrExpr::Const(krusty::ir::IrConst::Null)) {
+            continue;
+        }
+        if !is_value_class_box_result(ir, value) {
+            return false;
+        }
+        has_box = true;
+    }
+    has_box
+}
+
 /// Narrow a default value to its parameter slot when the value's class is a proper subtype.
 fn emit_default_store_narrowing(
     cw: &mut ClassWriter,
@@ -349,22 +390,6 @@ fn emit_default_store_narrowing(
     };
     let class = cw.class_ref(&internal);
     code.checkcast(class);
-}
-
-/// Name and descriptor of `function`'s `$default` bridge, the method a default lambda's
-/// `EnclosingMethod` names. `owner` is that bridge's class.
-pub(super) fn default_stub_method(ir: &IrFile, function: u32, owner: &str) -> (String, String) {
-    let declaration = &ir.functions[function as usize];
-    let result = jvm_declared_ty(&declaration.ret);
-    let parameters = if declaration.is_static {
-        static_default_stub_params(ir, function)
-    } else {
-        default_stub_params(ir, function, Ty::obj(owner))
-    };
-    (
-        format!("{}$default", declaration.name),
-        method_descriptor(&parameters, result),
-    )
 }
 
 pub(super) fn emit_omitted_default_placeholder(
@@ -491,19 +516,23 @@ pub(super) fn emit_default_param_overwrites(
                 emitter.emit_value(*expression, code);
                 ir_ty_to_jvm(&emitter.value_ty(*expression))
             });
-            if crate::default_parameter_representation::scalar_stub_value_class(
-                emitter.ir, produced, ty,
-            )
-            .is_some()
-            {
+            let boxed_value_class =
+                crate::default_parameter_representation::scalar_stub_value_class(
+                    emitter.ir, produced, ty,
+                )
+                .is_some();
+            if boxed_value_class {
                 emit_box_impl(emitter.ir, emitter.cw, &ty, code);
             } else {
                 emit_primitive_box_if_needed(emitter.cw, produced, ty, code);
             }
             // A lambda class, or a `String` stored into `CharSequence`, is narrower than the
-            // slot. kotlinc `checkcast`s to the slot's class; `Object` needs none, and `null`
-            // is already that type.
-            emit_default_store_narrowing(emitter.cw, produced, ty, code);
+            // slot. kotlinc `checkcast`s to the slot's class; `Object` needs none, `null`
+            // is already that type, and a value-class `box-impl` directly coerces into its
+            // reference supertype slot without a trailing `checkcast`.
+            if !boxed_value_class && !is_value_class_box_result(emitter.ir, *expression) {
+                emit_default_store_narrowing(emitter.cw, produced, ty, code);
+            }
             store(ty, slot, code);
             code.bind(skip);
         }
@@ -632,7 +661,7 @@ pub(super) fn emit_facade_default_stub(
             facade,
         },
         ret,
-        defaults.iter().flatten().copied(),
+        default_stub_roots(ir, fid, defaults),
     );
     // Default expressions are source code: an inline call among them opens the same frame, with
     // its marker store and variable-table entries, as it does in any other body.
@@ -735,10 +764,15 @@ pub(super) fn emit_facade_default_stub(
     ));
     stub_params.push(marker);
     let descriptor = method_descriptor(&stub_params, ret);
-    emitter
-        .cw
-        .add_method(default_stub_access(ir, fid), &stub_name, &descriptor, &code);
-    mark_stub_deprecated(ir, fid, emitter.cw, &stub_name, &descriptor);
+    if env.run.add_method(
+        emitter.cw,
+        default_stub_access(ir, fid),
+        &stub_name,
+        &descriptor,
+        &code,
+    ) {
+        mark_stub_deprecated(ir, fid, emitter.cw, &stub_name, &descriptor);
+    }
 }
 
 /// The JVM name of a call to `bridge_name` (`foo$default`). A non-private inline body publishes
@@ -760,6 +794,44 @@ pub(super) fn default_call_name(
 ///
 /// The default prefix has used the mask, and kotlinc's inlined body allocates its first local in
 /// that slot. The temporary leases stay: stack maps at the prefix still describe the entry locals.
+fn unbox_stub_parameters(
+    emitter: &mut Emitter<'_>,
+    code: &mut CodeBuilder,
+    copied: &CopiedInlineBody<'_>,
+) {
+    let ir = emitter.ir;
+    let boxed = default_stub_boxed_parameters(ir, copied.fid);
+    let mut indices = boxed.keys().copied().collect::<Vec<_>>();
+    indices.sort_unstable();
+    // A member stub's values follow its receiver in the slot map; a facade stub's lead it.
+    let receiver = usize::from(copied.receiver_value);
+    for index in indices {
+        let (Some(real), Some(&(slot, stub))) = (
+            copied.parameters.get(index),
+            emitter.slots.get(&((index + receiver) as u32)),
+        ) else {
+            panic!(
+                "a stub's boxed parameter {index} of function {} has no parameter slot",
+                copied.fid
+            );
+        };
+        let real = krusty::jvm::physical_type::ir_ty_to_jvm(real);
+        if real == stub {
+            continue;
+        }
+        load(stub, slot, code);
+        emit_adapted_unbox(ir, emitter.cw, &boxed, index, real, stub, code);
+        let target = emitter
+            .frame
+            .enter_temp(super::frame_map::TempRole::InlineArgument, real)
+            .slot();
+        store(real, target, code);
+        emitter
+            .slots
+            .insert((index + receiver) as u32, (target, real));
+    }
+}
+
 fn release_default_stub_suffix(
     emitter: &mut Emitter<'_>,
     parameter_count: usize,
@@ -773,6 +845,24 @@ fn release_default_stub_suffix(
             .frame
             .leave(FrameKey::Parameter((parameter_count + mask) as u16));
     }
+    // The body starts in the first mask slot, so the leases over the mask and marker slots no
+    // longer bound where it is laid out.
+    let first = emitter.frame.size();
+    emitter.temporaries.hand_back_from(first);
+}
+
+/// Expression roots emitted inside a `$default` stub: the default-parameter initializers,
+/// together with any copied inline function body emitted directly in the stub tail.
+fn default_stub_roots<'a>(
+    ir: &'a IrFile,
+    fid: u32,
+    defaults: &'a [Option<u32>],
+) -> impl Iterator<Item = ExprId> + 'a {
+    defaults
+        .iter()
+        .flatten()
+        .copied()
+        .chain(copied_inline_body(ir, fid))
 }
 
 /// The body an inline function's `$default` stub carries. kotlinc's stub calls the function
@@ -818,6 +908,10 @@ fn emit_copied_inline_body(
     // The mask and marker parameters sit in the slots the body reuses. The default prefix has
     // already recorded its stack map against the method's entry locals, so the frame cursor can
     // return to the first of those slots.
+    // A parameter the stub takes boxed (a value class, or a primitive-bounded type parameter with
+    // a default) is unboxed into a fresh local the body reads, as kotlinc's inlined call binds its
+    // argument.
+    unbox_stub_parameters(emitter, code, &copied);
     release_default_stub_suffix(emitter, copied.stub_parameter_count, copied.mask_count);
     // A default expression may have moved the current line into its own body. The ordinary
     // method-entry checks resume at the declaration signature; `mark_line` naturally deduplicates
@@ -1049,5 +1143,112 @@ mod catch_marker_tests {
             value: None,
         });
         assert!(body_has_reified_markers(&ir, wrapper));
+    }
+}
+
+#[cfg(test)]
+mod default_store_tests {
+    use super::is_value_class_box_result;
+    use krusty::ir::{
+        Callee, IrConst, IrExpr, IrFile, IrWhenOrigin, NullCheck, NullCheckSite, ValueClassAdapter,
+    };
+    use krusty::libraries::InlineKind;
+    use krusty::types::type_name;
+
+    #[test]
+    fn recognizes_value_class_box_results_and_skips_other_expressions() {
+        let mut ir = IrFile::default();
+        let owner = type_name("Z");
+        let unit = ir.add_expr(IrExpr::UnitInstance);
+        let null = ir.add_expr(IrExpr::Const(IrConst::Null));
+
+        let box_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::ValueClassAdapter {
+                adapter: ValueClassAdapter::Box,
+                owner,
+            }),
+            dispatch_receiver: None,
+            args: vec![unit],
+        });
+        assert!(is_value_class_box_result(&ir, box_call));
+
+        let realized_box_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Static {
+                owner,
+                name: "box-impl".to_string(),
+                descriptor: "(I)LZ;".to_string(),
+                inline: InlineKind::None,
+            }),
+            dispatch_receiver: None,
+            args: vec![unit],
+        });
+        assert!(is_value_class_box_result(&ir, realized_box_call));
+
+        let other_static_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Static {
+                owner,
+                name: "other".to_string(),
+                descriptor: "(I)LZ;".to_string(),
+                inline: InlineKind::None,
+            }),
+            dispatch_receiver: None,
+            args: vec![unit],
+        });
+        assert!(!is_value_class_box_result(&ir, other_static_call));
+
+        let null_guard = ir.add_expr(IrExpr::When {
+            branches: vec![(None, null)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        ir.jvm_value_class_null_guards.insert(null_guard);
+        let null_guard_block = ir.add_expr(IrExpr::Block {
+            stmts: vec![unit],
+            value: Some(null_guard),
+        });
+        assert!(is_value_class_box_result(&ir, null_guard_block));
+
+        let unbox_call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::ValueClassAdapter {
+                adapter: ValueClassAdapter::Unbox,
+                owner,
+            }),
+            dispatch_receiver: Some(unit),
+            args: Vec::new(),
+        });
+        assert!(!is_value_class_box_result(&ir, unbox_call));
+
+        let plain_when = ir.add_expr(IrExpr::When {
+            branches: vec![(None, null)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        assert!(!is_value_class_box_result(&ir, plain_when));
+
+        let when_all_box = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(unit), box_call), (None, realized_box_call)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        assert!(is_value_class_box_result(&ir, when_all_box));
+
+        let when_box_or_null = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(unit), box_call), (None, null)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        assert!(is_value_class_box_result(&ir, when_box_or_null));
+
+        let when_mixed_non_box = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(unit), box_call), (None, other_static_call)],
+            origin: IrWhenOrigin::Synthesized,
+        });
+        assert!(!is_value_class_box_result(&ir, when_mixed_non_box));
+
+        let not_null = ir.add_expr(IrExpr::NotNullAssert {
+            operand: unit,
+            check: NullCheck::Named {
+                message: "v!!".to_string(),
+                kotlin_property: None,
+                site: NullCheckSite::Value,
+            },
+        });
+        assert!(!is_value_class_box_result(&ir, not_null));
     }
 }

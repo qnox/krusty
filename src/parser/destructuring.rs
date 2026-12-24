@@ -37,8 +37,10 @@ impl Parser<'_> {
         let mut source_properties = Vec::new();
         let mut entry_types = Vec::new();
         loop {
+            let entry_start = self.tok().span;
             let is_var = self.at(TokenKind::KwVar);
-            if is_var || self.at(TokenKind::KwVal) {
+            let had_kw = is_var || self.at(TokenKind::KwVal);
+            if had_kw {
                 if !self.syntax.name_based_destructuring && close == TokenKind::RParen {
                     self.file
                         .destructuring
@@ -53,6 +55,8 @@ impl Parser<'_> {
             let ignored = self.at(TokenKind::Ident) && self.text() == "_" && !self.escaped_ident();
             let name = self.ident_or_error("variable name");
             let name_span = self.declaration_name_span;
+            let entry_span = if had_kw { entry_start } else { name_span };
+            let mut property_span = name_span;
             let mut entry_type = self.eat(TokenKind::Colon).then(|| self.parse_type());
             let source_property = self.destructure_property(
                 &name,
@@ -60,10 +64,15 @@ impl Parser<'_> {
                 close == TokenKind::RParen,
                 true,
                 &mut entry_type,
+                &mut property_span,
             );
             entries.push(DestructureEntry {
                 name,
                 name_span,
+                entry_span,
+                property_span,
+                entry_line: 0,
+                property_line: 0,
                 mutable: is_var,
                 ignored,
             });
@@ -114,6 +123,7 @@ impl Parser<'_> {
                     self.at(TokenKind::Ident) && self.text() == "_" && !self.escaped_ident();
                 let name = self.ident_or_error("variable name");
                 let name_span = self.declaration_name_span;
+                let mut property_span = name_span;
                 let mut entry_type = self.eat(TokenKind::Colon).then(|| self.parse_type());
                 let implicit = self.syntax.short_form_destructuring && close == TokenKind::RParen;
                 let source_property = self.destructure_property(
@@ -122,10 +132,15 @@ impl Parser<'_> {
                     close == TokenKind::RParen,
                     false,
                     &mut entry_type,
+                    &mut property_span,
                 );
                 entries.push(DestructureEntry {
                     name,
                     name_span,
+                    entry_span: name_span,
+                    property_span,
+                    entry_line: 0,
+                    property_line: 0,
                     mutable: is_var,
                     ignored,
                 });
@@ -156,6 +171,7 @@ impl Parser<'_> {
 
         let unnamed = self.at(TokenKind::Ident) && self.text() == "_" && !self.escaped_ident();
         let name = self.ident_or_error("variable name");
+        let name_span = self.declaration_name_span;
         if unnamed && !self.syntax.unnamed_local_variables {
             self.file
                 .destructuring
@@ -176,6 +192,7 @@ impl Parser<'_> {
                 Stmt::LocalDelegate {
                     is_var,
                     name,
+                    name_span,
                     ty,
                     delegate,
                     by_span,
@@ -207,6 +224,7 @@ impl Parser<'_> {
             Stmt::Local {
                 is_var: is_var || deferred,
                 name,
+                name_span,
                 ty,
                 init,
             },
@@ -244,12 +262,14 @@ impl Parser<'_> {
         paren: bool,
         full_form: bool,
         entry_type: &mut Option<TypeRef>,
+        property_span: &mut Span,
     ) -> Option<DestructureProperty> {
         let consume = self.at(TokenKind::Eq) && (paren || self.syntax.name_based_destructuring);
         if consume {
             let operator = self.tok().span;
             self.bump();
             let source = self.ident_or_error("property name");
+            let renamed_span = self.declaration_name_span;
             if self.eat(TokenKind::Colon) {
                 *entry_type = Some(self.parse_type());
             }
@@ -261,6 +281,7 @@ impl Parser<'_> {
                 self.syntax.short_form_destructuring
             };
             if binds {
+                *property_span = renamed_span;
                 Some(DestructureProperty::Renamed(source))
             } else {
                 self.file

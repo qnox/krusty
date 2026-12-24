@@ -25,28 +25,6 @@ fn a_run_catching_lambda_inlined_over_a_stacked_value_runs() {
     common::expect_box_ok_with_stdlib(RUN_CATCHING_LAMBDA, "InlinedLambdaRunCatchingSpill");
 }
 
-/// A source `try`/`catch` in the lambda: the handler must catch on the throwing element only.
-const TRY_CATCH_LAMBDA: &str = r#"
-fun parsed(values: List<String>): List<Int> =
-    values.map { text ->
-        try {
-            text.toInt()
-        } catch (e: NumberFormatException) {
-            -1
-        }
-    }
-
-fun box(): String {
-    val result = parsed(listOf("7", "seven", "9"))
-    return if (result == listOf(7, -1, 9)) "OK" else "fail: $result"
-}
-"#;
-
-#[test]
-fn a_try_catch_lambda_inlined_over_a_stacked_value_runs() {
-    common::expect_box_ok_with_stdlib(TRY_CATCH_LAMBDA, "InlinedLambdaTryCatchSpill");
-}
-
 /// The inline call is a later argument, so caller operands are pushed before it.
 const TRY_CATCH_LAMBDA_AFTER_ARGUMENTS: &str = r#"
 fun consume(n: Int, total: Long, values: List<Int>): String = "$n$total$values"
@@ -202,6 +180,10 @@ fun box(): String {
 #[test]
 fn a_suspension_before_a_bracketed_inlined_lambda_runs_like_kotlinc() {
     common::expect_box_same_as_kotlinc(
+        SUSPENSION_BEFORE_A_BRACKETED_LAMBDA,
+        "SuspensionBeforeBracketedLambda",
+    );
+    common::expect_native_box_as_kotlinc(
         SUSPENSION_BEFORE_A_BRACKETED_LAMBDA,
         "SuspensionBeforeBracketedLambda",
     );

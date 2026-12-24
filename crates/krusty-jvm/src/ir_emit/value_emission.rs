@@ -1,6 +1,6 @@
 //! Physical JVM emission of one common-IR value node.
 
-use krusty::ir::{Callee, IrExpr, IrTypeOp};
+use krusty::ir::{Callee, IrExpr, IrTypeOp, NullCheck, NullCheckSite};
 use krusty::jvm::classfile::CodeBuilder;
 use krusty::jvm::names::{method_descriptor, type_descriptor};
 use krusty::types::Ty;
@@ -14,10 +14,18 @@ use super::{
     method_defaults, native_unsigned_impl_target, parse_descriptor_params,
     physical_call_result_words, prim_newarray_atype, push_zero, singleton_instance_load,
     slot_words, try_emission, ty_from_descriptor_ret, vararg, JvmDefaultMode, LambdaClassPlan,
-    LambdaMode, PropertyOperation, LMF_METAFACTORY_DESC,
+    LambdaMode, PropertyOperation, TempRole, LMF_METAFACTORY_DESC,
 };
 
 mod virtual_call;
+
+pub(super) fn is_unit_or_void_result(ty: Ty) -> bool {
+    matches!(ty, Ty::Unit | Ty::Nothing)
+        || ty
+            .non_null()
+            .obj_internal()
+            .is_some_and(|name| name.matches("java/lang/Void"))
+}
 
 impl super::Emitter<'_> {
     /// Whether `class`, declared by another file of the module or by a dependency, is realized as a
@@ -89,11 +97,14 @@ impl super::Emitter<'_> {
             }
             // `break`/`continue` are `Nothing`-typed: in value position (e.g. `x ?: break`) they diverge
             // — emit the jump and push nothing; the consuming branch is dead past this point.
-            IrExpr::Break { label } => {
-                self.emit_loop_transfer(e, label, true, code);
+            IrExpr::Break {
+                label,
+                inline_return,
+            } => {
+                self.emit_loop_transfer(e, label, true, *inline_return, code);
             }
             IrExpr::Continue { label } => {
-                self.emit_loop_transfer(e, label, false, code);
+                self.emit_loop_transfer(e, label, false, false, code);
             }
             IrExpr::Const(constant) => constant_emission::emit(constant, code, self.cw),
             IrExpr::ForwardedSuperArgument { .. } => {
@@ -148,6 +159,7 @@ impl super::Emitter<'_> {
                 ty,
                 interface,
                 operation,
+                declaration,
             } => {
                 let (receiver, name, ty, interface, operation) = (
                     *receiver,
@@ -164,6 +176,7 @@ impl super::Emitter<'_> {
                         name: &name,
                         ty: &ty,
                         interface,
+                        declaration: *declaration,
                     },
                     code,
                 );
@@ -193,6 +206,7 @@ impl super::Emitter<'_> {
                         name: &name,
                         ty: &ty,
                         interface,
+                        declaration: None,
                     },
                     value,
                     code,
@@ -210,7 +224,7 @@ impl super::Emitter<'_> {
                 receiver,
                 class,
                 index,
-            } => self.emit_get_field(*receiver, *class, *index, code),
+            } => self.emit_get_field(e, *receiver, *class, *index, code),
             IrExpr::LateinitInitialized {
                 receiver,
                 class,
@@ -236,7 +250,7 @@ impl super::Emitter<'_> {
                 ctor_params,
                 declared_params: _,
                 ctor_desc,
-                external_target: _,
+                external_target,
                 defaults: default_parameters,
                 default_prefix_count,
             } => {
@@ -258,7 +272,9 @@ impl super::Emitter<'_> {
                     |parameter: usize| synthesized.get(parameter).copied().unwrap_or(false);
                 // A local class takes its captures, which lead its arguments, in its physical order.
                 let args = capture_order::physical_for(self.ir, *internal, args.clone());
-                if self.emit_nullable_sam_wrapper_new(e, *internal, &args, code) {
+                if self.emit_nullable_sam_wrapper_new(e, *internal, &args, code)
+                    || self.emit_literal_sam_wrapper_new(e, *internal, &args, code)
+                {
                     return;
                 }
                 // Each argument is materialized at the constructor parameter it fills.
@@ -270,6 +286,16 @@ impl super::Emitter<'_> {
                 //    as `Ty`s — arg words come from each argument's own value type; OR
                 //  - the known parameter types: the node's `ctor_params`, else the named in-IR class's
                 //    primary-ctor field types.
+                let mask_shift = if default_parameters.is_empty() {
+                    0
+                } else {
+                    super::constructor_defaults::construction_default_mask_shift(
+                        self.ir,
+                        e,
+                        *internal,
+                        *external_target,
+                    )
+                };
                 let (desc, use_accessor, base_parameter_count, source_parameter_count) =
                     if let Some(d) = ctor_desc {
                         debug_assert!(default_parameters.is_empty());
@@ -317,7 +343,7 @@ impl super::Emitter<'_> {
                         if !default_parameters.is_empty() {
                             field_tys.extend(std::iter::repeat_n(
                                 Ty::Int,
-                                default_mask_count(source_parameter_count),
+                                default_mask_count(mask_shift + source_parameter_count),
                             ));
                             field_tys.push(Ty::obj("kotlin/jvm/internal/DefaultConstructorMarker"));
                         }
@@ -432,6 +458,7 @@ impl super::Emitter<'_> {
                     emit_constructor_default_arguments(
                         default_parameters,
                         source_parameter_count,
+                        mask_shift,
                         code,
                         self.cw,
                     );
@@ -474,19 +501,12 @@ impl super::Emitter<'_> {
                                         self.ir.fir_origins.get(&e),
                                     )
                                 });
-                            let source = match self.emit_erased_scalar_box(argument, physical, code)
-                            {
-                                Some(erased) => erased,
-                                None => {
-                                    if in_place {
-                                        self.with_inline_operand_lines(argument, |emitter| {
-                                            emitter.emit_value(argument, code);
-                                        });
-                                    } else {
-                                        self.emit_value(argument, code);
-                                    }
-                                    self.value_ty(argument)
-                                }
+                            let source = if in_place {
+                                self.with_inline_operand_lines(argument, |emitter| {
+                                    emitter.emit_slot_operand(argument, physical, code)
+                                })
+                            } else {
+                                self.emit_slot_operand(argument, physical, code)
                             };
                             self.adapt_physical_constructor_operand_for(
                                 e, parameter, argument, source, physical, code,
@@ -504,6 +524,7 @@ impl super::Emitter<'_> {
                     emit_constructor_default_arguments(
                         default_parameters,
                         source_parameter_count,
+                        mask_shift,
                         code,
                         self.cw,
                     );
@@ -522,6 +543,7 @@ impl super::Emitter<'_> {
                 index,
                 receiver,
                 args,
+                ..
             } => {
                 let c = &self.ir.classes[*class as usize];
                 let fid = c.methods[*index as usize];
@@ -550,8 +572,31 @@ impl super::Emitter<'_> {
                     // boxed the same way.
                     let args = args.clone();
                     // The stub takes its receiver as an ordinary parameter of the owner's type.
-                    self.emit_operand_at_slot(*receiver, Ty::obj_name(c.fq_name), code);
-                    let mut stub_params = vec![Ty::obj_name(c.fq_name)];
+                    // `emit_operand_at_slot` only coerces smart-cast wrappers; coerce subtype
+                    // receivers directly here, matching `kotlinc` (skipping the trailing
+                    // `checkcast` only when a value-class `box-impl` directly boxes into a
+                    // non-generic supertype).
+                    let receiver_slot = Ty::obj_name(c.fq_name);
+                    let receiver_ty = self.emit_operand_at_slot(*receiver, receiver_slot, code);
+                    let owner_is_generic = self
+                        .ir
+                        .class_signature_name(c.fq_name)
+                        .is_some_and(|signature| !signature.type_params.is_empty());
+                    if owner_is_generic
+                        || !method_defaults::is_value_class_box_result(self.ir, *receiver)
+                    {
+                        if self.is_carried_value(receiver_ty) {
+                            if !krusty::jvm::names::same_type_descriptor(receiver_ty, receiver_slot)
+                                && owner != "java/lang/Object"
+                            {
+                                let class = self.cw.class_ref(&owner);
+                                code.checkcast(class);
+                            }
+                        } else {
+                            self.coerce_reference_on_stack(receiver_ty, receiver_slot, code);
+                        }
+                    }
+                    let mut stub_params = vec![receiver_slot];
                     stub_params
                         .extend(self.emit_default_call_arguments(e, fid, &args, &param_tys, code));
                     let aw: i32 = stub_params.iter().map(|t| slot_words(*t) as i32).sum();
@@ -714,6 +759,7 @@ impl super::Emitter<'_> {
                         } else {
                             self.cw.methodref(&owner, &name, &desc)
                         };
+                        self.record_callee_inner_descriptor_for(e, m, &desc, 0);
                         self.mark_call_start(e, code);
                         code.invokespecial(m, aw, physical_call_result_words(ret));
                     }
@@ -721,18 +767,24 @@ impl super::Emitter<'_> {
                     let Some((owner, is_iface)) = virtual_owner else {
                         unreachable!("an ordinary virtual call selected its owner before operands");
                     };
-                    let (name, desc, result_narrow) = self
+                    let (name, desc, invoke_ret, result_narrow) = self
                         .ir
                         .jvm_overridden_call_realizations
                         .get(&e)
                         .map_or_else(
-                            || (name, desc.clone(), None),
+                            || (name, desc.clone(), ret, None),
                             |realization| {
-                                let narrow = (realization.descriptor != desc && ret.is_reference())
-                                    .then(|| krusty::jvm::names::instanceof_internal_name(ret));
+                                let invoke_ret = ty_from_descriptor_ret(&realization.descriptor);
+                                let narrow = (invoke_ret != ret
+                                    && ret.is_reference()
+                                    && invoke_ret.is_reference()
+                                    && !is_unit_or_void_result(ret)
+                                    && !self.erased_results.contains(&e))
+                                .then(|| krusty::jvm::names::instanceof_internal_name(ret));
                                 (
                                     realization.physical_name.clone(),
                                     realization.descriptor.clone(),
+                                    invoke_ret,
                                     narrow,
                                 )
                             },
@@ -740,14 +792,18 @@ impl super::Emitter<'_> {
                     if is_iface {
                         // Dispatch through an interface — `invokeinterface I.m`.
                         let m = self.cw.interface_methodref(&owner, &name, &desc);
+                        self.record_callee_inner_descriptor_for(e, m, &desc, 0);
                         self.mark_call_start(e, code);
-                        code.invokeinterface(m, aw, physical_call_result_words(ret));
+                        code.invokeinterface(m, aw, physical_call_result_words(invoke_ret));
                     } else {
                         let m = self.cw.methodref(&owner, &name, &desc);
+                        self.record_callee_inner_descriptor_for(e, m, &desc, 0);
                         self.mark_call_start(e, code);
-                        code.invokevirtual(m, aw, physical_call_result_words(ret));
+                        code.invokevirtual(m, aw, physical_call_result_words(invoke_ret));
                     }
-                    if let Some(internal) = result_narrow {
+                    if ret == Ty::Unit && invoke_ret != Ty::Unit {
+                        super::discard(invoke_ret, code);
+                    } else if let Some(internal) = result_narrow {
                         let class = self.cw.class_ref(&internal);
                         code.checkcast(class);
                     }
@@ -766,7 +822,7 @@ impl super::Emitter<'_> {
                 Callee::ValueClassAdapter { .. } => {
                     unreachable!("a value-class adapter must be realized before JVM emission")
                 }
-                Callee::Local(fid) => {
+                Callee::Local { function: fid, .. } => {
                     self.emit_static_function_call(e, *fid, None, args, code);
                 }
                 Callee::ClassStatic { owner, function } => {
@@ -1046,6 +1102,7 @@ impl super::Emitter<'_> {
                 Callee::Module { .. }
                 | Callee::ModuleDefaultEntry { .. }
                 | Callee::ModuleConstructorDefaultEntry { .. }
+                | Callee::DependencySupportEntry { .. }
                 | Callee::ModuleWithDefaults { .. }
                 | Callee::LocalWithDefaults { .. }
                 | Callee::ClassStaticWithDefaults { .. }
@@ -1166,6 +1223,12 @@ impl super::Emitter<'_> {
                     } else {
                         self.cw.methodref(&owner, &name, &descriptor)
                     };
+                    self.record_callee_inner_descriptor_for(
+                        e,
+                        m,
+                        &descriptor,
+                        leading_non_argument_operands,
+                    );
                     self.mark_call_start(e, code);
                     code.invokestatic(m, aw, slot_words(ret) as i32);
                     self.guard_private_lateinit_read(e, &descriptor, code);
@@ -1230,6 +1293,7 @@ impl super::Emitter<'_> {
                         } else {
                             self.cw.methodref(&owner, &name, &descriptor)
                         };
+                        self.record_callee_inner_descriptor_for(e, m, &descriptor, 0);
                         self.mark_call_start(e, code);
                         code.invokespecial(m, aw, slot_words(ret) as i32);
                     }
@@ -1256,11 +1320,19 @@ impl super::Emitter<'_> {
                 }
             }
             IrExpr::StringConcat(parts, ..) => self.emit_string_concat(e, parts, code),
-            IrExpr::EnumEntry { classifier, name } => {
-                let fq_name = classifier.render();
-                let desc = format!("L{fq_name};");
-                let f = self.cw.fieldref(&fq_name, name, &desc);
-                code.getstatic(f, 1);
+            IrExpr::EnumEntry {
+                classifier,
+                name,
+                self_receiver,
+            } => {
+                if let Some(receiver) = *self_receiver {
+                    self.emit_value(receiver, code);
+                } else {
+                    let fq_name = classifier.render();
+                    let desc = format!("L{fq_name};");
+                    let f = self.cw.fieldref(&fq_name, name, &desc);
+                    code.getstatic(f, 1);
+                }
             }
             IrExpr::StaticInstance { owner, ty, field } => {
                 let ty_name = self.ir.classes[*ty as usize].fq_name;
@@ -1328,14 +1400,16 @@ impl super::Emitter<'_> {
                 erased,
                 kclass,
             } => {
-                self.emit_reified_class_token(name, *erased, code);
                 if *kclass {
+                    self.emit_reified_class_token(name, *erased, code);
                     let reflection = self.cw.methodref(
                         "kotlin/jvm/internal/Reflection",
                         "getOrCreateKotlinClass",
                         "(Ljava/lang/Class;)Lkotlin/reflect/KClass;",
                     );
                     code.invokestatic(reflection, 1, 1);
+                } else {
+                    self.emit_reified_java_class(name, *erased, code);
                 }
             }
             IrExpr::ReifiedTypeOp {
@@ -1712,22 +1786,39 @@ impl super::Emitter<'_> {
                         None
                     }
                     _ => {
+                        // kotlinc declares the checked value's temporary before evaluating it, so
+                        // the locals the operand allocates sit above that slot. A checked
+                        // extension receiver declares none.
+                        let reserved = matches!(
+                            check,
+                            NullCheck::Named {
+                                site: NullCheckSite::Value,
+                                ..
+                            }
+                        )
+                        .then(|| {
+                            self.frame
+                                .enter_temp(TempRole::PlatformValueCheck, Ty::obj("A"))
+                        });
                         self.emit_value(*operand, code);
+                        if let Some(reserved) = reserved {
+                            self.frame.leave_temp(reserved);
+                        }
                         None
                     }
                 };
-                // Flow typing can prove a stable nullable scalar non-null before a later, redundant
-                // `!!`. Its checked FIR assertion remains visible, but the selected smart-cast
-                // conversion means the operand is already a physical JVM scalar by this point. A
-                // scalar cannot be null, and passing its stack word to Intrinsics.checkNotNull(Object)
-                // is invalid bytecode. The ordinary nullable-scalar shape is different: the assert
-                // sees the boxed wrapper and an enclosing coercion unboxes only after this check.
+                // An inherently primitive operand (`p: Int`, `(p as Int)!!`) is already a physical
+                // JVM scalar here and cannot be null; passing its stack word to
+                // `Intrinsics.checkNotNull(Object)` would be invalid bytecode. (Nullable operands
+                // narrowed by smart casts are asserted before their smart-cast conversion.)
                 if self.value_ty(*operand).is_jvm_scalar() {
                     return;
                 }
-                self.emit_null_assertion_check(e, check, code);
+                self.emit_null_assertion_check(e, *operand, check, code);
                 if let Some(elem) = shared_cell {
-                    self.narrow_shared_cell_element(elem, code);
+                    if !self.erased_results.contains(&e) {
+                        self.narrow_shared_cell_element(elem, code);
+                    }
                 }
                 if let Some(slot) = erased {
                     self.coerce_reference_on_stack(slot, self.value_ty(*operand), code);
@@ -1798,8 +1889,9 @@ impl super::Emitter<'_> {
                 args,
                 params,
                 ret,
+                owner,
             } => {
-                self.emit_function_invocation(e, *func, args, params, code);
+                self.emit_function_invocation(e, *func, args, params, *owner, code);
                 self.finish_function_invocation_result(e, *ret, code);
             }
             _ => {}

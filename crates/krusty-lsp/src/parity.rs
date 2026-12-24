@@ -738,8 +738,19 @@ pub fn run_plan(plan: &ModulePlan) -> ModuleReport {
         .chain(inferred.iter())
         .map(String::as_str)
         .collect::<Vec<_>>();
-    let java_stub_failed =
-        !java.is_empty() && !set_java_stub_overlay(&classpath, &java, &kotlin_sources, &features);
+    let java_stubs = if java.is_empty() {
+        None
+    } else {
+        stub_java_classpath(
+            &plan.classpath,
+            &classpath,
+            &java,
+            &kotlin_sources,
+            &features,
+        )
+    };
+    let java_stub_failed = !java.is_empty() && java_stubs.is_none();
+    let classpath = java_stubs.unwrap_or(classpath);
 
     let inputs: Vec<SourceInput<'_>> = checked
         .iter()
@@ -850,31 +861,30 @@ fn line_of(text: &str, offset: usize) -> u32 {
         .count() as u32
 }
 
-/// Feed Java sources to the classpath as lenient stubs — the same overlay the analysis worker
-/// installs, so a mixed Java/Kotlin module resolves its own Java types.
+/// A classpath over `paths` with the module's Java sources as lenient stubs, the same stubs the
+/// analysis worker installs, so a mixed Java/Kotlin module resolves its own Java types. It is the
+/// compile's own: `classpath` stays unwritten.
 ///
 /// The module's Kotlin classifiers are part of that world. A constructor parameter written as one
 /// of them is that classifier; leaving the name unresolved reports a type mismatch on the Kotlin
 /// call.
-fn set_java_stub_overlay(
+fn stub_java_classpath(
+    paths: &[PathBuf],
     classpath: &Classpath,
     java_sources: &[String],
     kotlin_sources: &[&str],
     features: &LangFeatures,
-) -> bool {
-    if java_sources.is_empty() {
-        return false;
-    }
-    let Some(stubs) = crate::jvm_analysis::stub_java_beside_kotlin(
+) -> Option<Arc<Classpath>> {
+    let stubs = crate::jvm_analysis::stub_java_beside_kotlin(
         java_sources,
         kotlin_sources,
         features,
         classpath,
-    ) else {
-        return false;
-    };
-    classpath.set_stub_overlay(stubs);
-    true
+    )?;
+    let own = Classpath::new(paths.to_vec());
+    own.prepare_for_source_analysis();
+    own.set_stub_overlay(stubs);
+    Some(Arc::new(own))
 }
 
 #[cfg(test)]

@@ -37,6 +37,9 @@ static const uint32_t kt_list_offsets[] = {offsetof(KList, elements)};
 
 static const KType *const kt_iterable_bases[] = {&kt_type_iterable_interface};
 static const KType *const kt_iterator_bases[] = {&kt_type_iterator_interface};
+static const KType *const kt_mutable_list_iterator_bases[] = {
+    &kt_type_list_iterator_interface, &kt_type_mutable_iterator_interface,
+    &kt_type_iterator_interface};
 static const KType *const kt_mutable_iterable_bases[] = {&kt_type_iterable_interface};
 static const KType *const kt_collection_bases[] = {&kt_type_iterable_interface};
 static const KType *const kt_mutable_collection_bases[] = {
@@ -50,6 +53,9 @@ static const KType *const kt_mutable_list_bases[] = {
 
 KT_ROOT_INTERFACE(kt_type_iterator_interface, "Iterator")
 KT_INTERFACE(kt_type_list_iterator_interface, "ListIterator", kt_iterator_bases)
+KT_INTERFACE(kt_type_mutable_iterator_interface, "MutableIterator", kt_iterator_bases)
+KT_INTERFACE(kt_type_mutable_list_iterator_interface, "MutableListIterator",
+             kt_mutable_list_iterator_bases)
 KT_ROOT_INTERFACE(kt_type_iterable_interface, "Iterable")
 KT_INTERFACE(kt_type_mutable_iterable_interface, "MutableIterable", kt_mutable_iterable_bases)
 KT_INTERFACE(kt_type_collection_interface, "Collection", kt_collection_bases)
@@ -75,6 +81,9 @@ static const KType *const kt_mutable_list_interfaces[] = {
 static const KType *const kt_iterator_interfaces[] = {&kt_type_iterator_interface};
 static const KType *const kt_list_iterator_interfaces[] = {&kt_type_list_iterator_interface,
                                                            &kt_type_iterator_interface};
+static const KType *const kt_mutable_list_iterator_interfaces[] = {
+    &kt_type_mutable_list_iterator_interface, &kt_type_list_iterator_interface,
+    &kt_type_mutable_iterator_interface, &kt_type_iterator_interface};
 
 static kt_boolean kt_list_equals(KRef self, KRef other);
 static kt_int kt_list_hash_code(KRef self);
@@ -307,7 +316,7 @@ const KType kt_type_list_iterator = {KT_ANONYMOUS("kotlin.collections.Iterator")
 /* `ArrayList.iterator()` and `listIterator()` answer the same `Itr`, which is a `ListIterator`. */
 static const KType kt_type_array_list_iterator = {
     KT_NAMED("kotlin.collections.ArrayList.", "Itr"),
-    KT_LIST_ITERATOR_TYPE(kt_list_iterator_interfaces)};
+    KT_LIST_ITERATOR_TYPE(kt_mutable_list_iterator_interfaces)};
 /* The `listIterator()` of a read-only list, which is a `ListIterator` and not a mutable one. */
 static const KType kt_type_read_only_list_iterator = {
     KT_ANONYMOUS("kotlin.collections.ListIterator"),
@@ -369,8 +378,8 @@ kt_boolean kt_list_is_empty(KRef list) { return kt_list_size(list) == 0; }
 
 /* Runtime-owned collection storage, or a program's selected virtual Collection.size getter. */
 kt_int kt_collection_size(KRef collection) {
-    if (collection->header.type->collection_size != NULL) {
-        return collection->header.type->collection_size(collection);
+    if (KT_WALK(collection->header.type, collection_size) != NULL) {
+        return KT_WALK(collection->header.type, collection_size)(collection);
     }
     if (kt_is_runtime_list(collection)) {
         return kt_list_size(collection);
@@ -733,10 +742,26 @@ kt_boolean kt_mutable_list_add(KRef self, KRef value) {
     return true;
 }
 
-/* `list += element`. Kotlin's `plusAssign` on a mutable collection IS `add`, and it answers
-   `Unit` rather than the `Boolean` `add` answers — so it is its own entry point rather than a
-   result the caller has to remember to drop. */
-void kt_mutable_list_plus_assign(KRef self, KRef value) { kt_mutable_list_add(self, value); }
+/* `ArrayList.ensureCapacity(minCapacity)`: storage for at least that many elements. Growing the
+   storage counts as a modification, as it does in the standard library, so an iterator taken
+   before it fails afterwards; a request the storage already satisfies changes nothing. A range of
+   a list owns no storage of its own, and a negative request is one the storage satisfies, so it
+   changes nothing. Like the standard library's, the entry does not check mutability. */
+void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum) {
+    if (kt_is_sub_list(self)) {
+        return;
+    }
+    KMutableList *list = (KMutableList *)self;
+    if (minimum <= kt_length_of(list->elements)) {
+        return;
+    }
+    /* The allocation can collect, and `self` is a root in the caller's frame, so the old array
+       stays reachable through it until the new one is stored. */
+    KRef replacement = kt_array_new(&kt_type_array, minimum);
+    kt_array_copy_into(replacement, 0, list->elements);
+    list->elements = replacement;
+    list->modifications++;
+}
 
 /* `list += elements` and `addAll(elements)`, where the right-hand side is something to walk. Kotlin
    has one `plusAssign` per shape of that — an `Iterable`, an `Array`, a `Sequence` — and each
@@ -810,10 +835,6 @@ static void kt_list_append_all(KRef self, KRef elements, kt_boolean read_first) 
 
 void kt_mutable_list_add_all(KRef self, KRef elements) {
     kt_list_append_all(self, elements, false);
-}
-
-void kt_mutable_list_add_all_reading_first(KRef self, KRef elements) {
-    kt_list_append_all(self, elements, true);
 }
 
 /* Make room for `count` elements at `index` of a list that is no range: the storage grows to hold
@@ -1112,6 +1133,22 @@ kt_boolean kt_mutable_collection_remove(KRef self, KRef value) {
     }
     return kt_is_writable_list(self) ? kt_mutable_list_remove(self, value)
                                     : kt_set_remove(self, value);
+}
+
+kt_boolean kt_mutable_collection_remove_all(KRef self, KRef elements) {
+    if (kt_read_only_list(self)) {
+        return false;
+    }
+    return kt_is_writable_list(self) ? kt_mutable_list_remove_all(self, elements)
+                                    : kt_set_remove_all(self, elements);
+}
+
+kt_boolean kt_mutable_collection_retain_all(KRef self, KRef elements) {
+    if (kt_read_only_list(self)) {
+        return false;
+    }
+    return kt_is_writable_list(self) ? kt_mutable_list_retain_all(self, elements)
+                                    : kt_set_retain_all(self, elements);
 }
 
 void kt_mutable_collection_clear(KRef self) {
@@ -1683,7 +1720,7 @@ KRef kt_array_content_to_string(KRef array) {
    read would call the program's getter twice per element, which it can observe. */
 static kt_boolean kt_walk_reads_program_text(KRef iterator) {
     return iterator->header.type == &kt_type_chars_iterator &&
-           ((const KWalk *)iterator)->over->header.type->walk_length != NULL;
+           KT_WALK(((const KWalk *)iterator)->over->header.type, walk_length) != NULL;
 }
 
 kt_boolean kt_walk_has_next(KRef iterator) {
@@ -1993,13 +2030,13 @@ KRef kt_iterable_iterator(KRef iterable) {
        Kotlin's `Map.iterator()` extension answers and what `for ((k, v) in m)` destructures. Last,
        so that nothing this runtime makes is reached through a dispatch when its own shape already
        answered. */
-    if (iterable != NULL && iterable->header.type->walk_iterator != NULL) {
-        return iterable->header.type->walk_iterator(iterable);
+    if (iterable != NULL && KT_WALK(iterable->header.type, walk_iterator) != NULL) {
+        return KT_WALK(iterable->header.type, walk_iterator)(iterable);
     }
     /* Text the PROGRAM wrote is walked the way this runtime's own text is: by index, against the
        length. `kt_string_length` and `kt_string_get` reach its own members, so the chars iterator
        needs no case of its own. */
-    if (iterable != NULL && iterable->header.type->walk_length != NULL) {
+    if (iterable != NULL && KT_WALK(iterable->header.type, walk_length) != NULL) {
         return kt_walk_of(&kt_type_chars_iterator, iterable);
     }
     return kt_range_iterator(iterable);
@@ -2015,8 +2052,8 @@ kt_boolean kt_iterator_has_next(KRef iterator) {
     if (iterator != NULL && iterator->header.type == &kt_type_indexing_iterator) {
         return kt_iterator_has_next(((const KIndexingIterator *)iterator)->source);
     }
-    if (iterator != NULL && iterator->header.type->walk_has_next != NULL) {
-        return iterator->header.type->walk_has_next(iterator);
+    if (iterator != NULL && KT_WALK(iterator->header.type, walk_has_next) != NULL) {
+        return KT_WALK(iterator->header.type, walk_has_next)(iterator);
     }
     return kt_range_iterator_has_next(iterator);
 }
@@ -2694,8 +2731,8 @@ KRef kt_iterator_next(KRef iterator) {
         }
         return kt_indexed_value((kt_int)at, element);
     }
-    if (iterator->header.type->walk_next != NULL) {
-        return iterator->header.type->walk_next(iterator);
+    if (KT_WALK(iterator->header.type, walk_next) != NULL) {
+        return KT_WALK(iterator->header.type, walk_next)(iterator);
     }
     kt_long value = kt_range_iterator_next(iterator);
     /* An exhausted range raised, and its zero is no element to box. */

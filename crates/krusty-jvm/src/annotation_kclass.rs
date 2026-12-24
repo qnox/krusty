@@ -144,43 +144,77 @@ pub(crate) fn emit_classes_to_kclasses(cw: &mut ClassWriter, code: &mut CodeBuil
     code.invokestatic(method, 1, 1);
 }
 
-/// Copy `KClass[]` at `source` into a fresh `Class[]`, left in `result`.
-///
-/// `index` and `size` are int locals. The three slots are distinct from `source` and from each
-/// other. The stack is empty on entry and on exit.
+/// Temporary local slots used to convert an `Array<KClass<*>>` constructor parameter into its
+/// stored `Class<?>[]`, matching kotlinc's `Array(size) { it -> source[it].java }` loop with the
+/// pending `this` receiver spilled across the loop header.
+#[derive(Clone, Copy)]
+pub(crate) struct KClassArrayLoopLocals {
+    pub index: u16,
+    pub size: u16,
+    pub result: u16,
+    pub item: u16,
+    pub receiver_spill: u16,
+}
+
+impl KClassArrayLoopLocals {
+    /// Allocate the 5 loop locals consecutively starting at `base`.
+    pub(crate) fn from_base(base: u16) -> Self {
+        Self {
+            index: base,
+            size: base + 1,
+            result: base + 2,
+            item: base + 3,
+            receiver_spill: base + 4,
+        }
+    }
+
+    /// One past the highest local slot used by this loop.
+    pub(crate) fn end(self) -> u16 {
+        self.receiver_spill + 1
+    }
+}
+
+/// Convert `KClass[]` at `source` into a fresh `Class[]`, consuming the pending `receiver` on the
+/// stack on entry (`[receiver]`) and leaving `[receiver, result]` on exit.
 pub(crate) fn emit_kclass_array_to_class_array(
     cw: &mut ClassWriter,
     code: &mut CodeBuilder,
     source: u16,
-    index: u16,
-    size: u16,
-    result: u16,
+    locals: KClassArrayLoopLocals,
 ) {
+    code.push_int(0, cw);
+    code.istore(locals.index);
     code.aload(source);
     code.arraylength();
-    code.istore(size);
-    code.iload(size);
+    code.istore(locals.size);
+    code.iload(locals.size);
     let class_type = cw.class_ref("java/lang/Class");
     code.anewarray(class_type);
-    code.astore(result);
-    code.push_int(0, cw);
-    code.istore(index);
+    code.astore(locals.result);
+    code.astore(locals.receiver_spill);
     let head = code.new_label();
     let done = code.new_label();
     code.bind(head);
-    code.iload(index);
-    code.iload(size);
+    code.iload(locals.index);
+    code.iload(locals.size);
     code.if_icmpge(done);
-    code.aload(result);
-    code.iload(index);
+    code.iload(locals.index);
+    code.istore(locals.item);
+    code.aload(locals.result);
+    code.iload(locals.item);
     code.aload(source);
-    code.iload(index);
+    code.iload(locals.item);
     code.array_load(0x32, 1);
     emit_kclass_to_class(cw, code);
     code.array_store(0x53, 1);
-    code.iinc(index, 1);
+    code.iload(locals.index);
+    code.push_int(1, cw);
+    code.iadd();
+    code.istore(locals.index);
     code.goto(head);
     code.bind(done);
+    code.aload(locals.receiver_spill);
+    code.aload(locals.result);
 }
 
 /// Owner of `invokevirtual hashCode` for an annotation member's stored type.

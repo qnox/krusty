@@ -12,7 +12,7 @@ use super::member_names::{accessor_type_is_value_class, vc_mangle};
 use super::Under;
 use krusty::ir::{
     BridgeAccessorRole, BridgeKind, Callee, ExprId, IrExpr, IrFile, IrLocalPropertyLayout,
-    JvmAccessorSide,
+    IrStaticAccessor, JvmAccessorSide,
 };
 use krusty::jvm::names::property_getter_name;
 use krusty::names::property_setter_name;
@@ -162,29 +162,76 @@ fn retarget_property_bridges(
 /// inside a file class.)
 pub(super) fn stamp_facade_setter(ir: &mut IrFile, storage: u32, declared: Ty, under: &Under) {
     let property = &ir.statics[storage as usize];
-    if !property.is_var || !property.is_facade_owned() || property.accessors.any_declared() {
+    if !property.is_var
+        || !property.is_facade_owned()
+        || property.accessors.setter != IrStaticAccessor::Default
+        || !accessor_type_is_value_class(&declared, under)
+        || ir
+            .jvm_static_accessor_name(storage, JvmAccessorSide::Setter)
+            .is_some()
+    {
         return;
     }
+    let plain = property_setter_name(&property.name);
     let setter = vc_mangle(
-        &property_setter_name(&property.name),
+        &plain,
         std::slice::from_ref(&declared),
         &Ty::Unit,
         under,
         false,
         false,
     );
-    ir.set_jvm_static_accessor_name(storage, JvmAccessorSide::Setter, setter);
+    if setter != plain {
+        ir.set_jvm_static_accessor_name(storage, JvmAccessorSide::Setter, setter);
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{rename_bound_calls, retarget_property_bridges, retire_replaced_accessor_call};
+    use super::{
+        rename_bound_calls, retarget_property_bridges, retire_replaced_accessor_call,
+        stamp_facade_setter, Under,
+    };
     use krusty::fir::PropertyId;
     use krusty::ir::{
-        Bridge, BridgeAccessorRole, BridgeKind, BridgePropertyImplementation, Callee, IrClass,
-        IrExpr, IrFile, IrLocalPropertyLayout, SynthesizedAccessorCall,
+        Bridge, BridgeAccessorRole, BridgeKind, BridgePropertyImplementation, Callee,
+        IrAccessorLines, IrClass, IrExpr, IrFile, IrLocalPropertyLayout, IrStatic,
+        IrStaticAccessor, IrStaticAccessors, IrStaticPhases, JvmAccessorSide,
+        SynthesizedAccessorCall,
     };
-    use krusty::types::{type_name, Ty};
+    use krusty::types::{type_name, Ty, Visibility};
+
+    fn unsigned_under() -> Under {
+        let mut under = Under::default();
+        for semantic in [Ty::UByte, Ty::UShort, Ty::UInt, Ty::ULong] {
+            under.insert(
+                semantic.kotlin_class_internal().unwrap(),
+                semantic.scalar_value_repr().unwrap(),
+            );
+        }
+        under
+    }
+
+    fn facade_var(name: &str, ty: Ty, accessors: IrStaticAccessors) -> IrStatic {
+        IrStatic {
+            name: name.to_string(),
+            ty,
+            init: None,
+            is_var: true,
+            is_const: false,
+            is_lateinit: false,
+            owner: None,
+            visibility: Visibility::Public,
+            erased_declared_ty: None,
+            accessors,
+            line: 1,
+            accessor_lines: IrAccessorLines::default(),
+            source_order: 0,
+            property_delegate: false,
+            deferred: false,
+            phase: IrStaticPhases::default(),
+        }
+    }
 
     fn implementation(
         property: PropertyId,
@@ -216,6 +263,7 @@ mod tests {
             target_name: None,
             property_implementation,
             suspends: false,
+            forwarded_member: None,
         }
     }
 
@@ -363,7 +411,7 @@ mod tests {
     fn a_replaced_accessor_call_retires_its_binding() {
         let mut ir = IrFile::default();
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(0)),
+            callee: Box::new(Callee::local(0)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -382,7 +430,7 @@ mod tests {
                 IrExpr::Call {
                     callee: call_callee,
                     ..
-                } if matches!(&**call_callee, Callee::Local(0))
+                } if matches!(&**call_callee, Callee::Local { function: 0, .. })
             ),
             "a retired binding is not renamed"
         );
@@ -393,7 +441,7 @@ mod tests {
     fn a_bound_call_that_is_not_virtual_is_not_left_plain() {
         let mut ir = IrFile::default();
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(0)),
+            callee: Box::new(Callee::local(0)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -405,5 +453,80 @@ mod tests {
             },
         );
         rename_bound_calls(&mut ir, 0, 0, "getResult-impl");
+    }
+
+    #[test]
+    fn facade_setter_mangles_unsigned_and_custom_getter_default_setters() {
+        let under = unsigned_under();
+        let mut ir = IrFile::default();
+        ir.statics
+            .push(facade_var("gb", Ty::UByte, IrStaticAccessors::DEFAULT));
+        ir.statics.push(facade_var(
+            "gbn",
+            Ty::nullable(Ty::UByte),
+            IrStaticAccessors::DEFAULT,
+        ));
+        ir.statics
+            .push(facade_var("gi", Ty::UInt, IrStaticAccessors::DEFAULT));
+        ir.statics.push(facade_var(
+            "gk",
+            Ty::UInt,
+            IrStaticAccessors {
+                getter: IrStaticAccessor::Declared,
+                setter: IrStaticAccessor::Default,
+            },
+        ));
+        ir.statics.push(facade_var(
+            "gl",
+            Ty::UInt,
+            IrStaticAccessors {
+                getter: IrStaticAccessor::Default,
+                setter: IrStaticAccessor::Declared,
+            },
+        ));
+        ir.statics
+            .push(facade_var("gj", Ty::UInt, IrStaticAccessors::DEFAULT));
+        ir.set_jvm_static_accessor_name(5, JvmAccessorSide::Setter, "customSet".to_string());
+        ir.statics.push(facade_var(
+            "res",
+            Ty::obj("kotlin/Result"),
+            IrStaticAccessors::DEFAULT,
+        ));
+        let mut result_under = under.clone();
+        result_under.insert(type_name("kotlin/Result"), Ty::obj("kotlin/Any"));
+
+        for si in 0..ir.statics.len() {
+            let declared = ir.statics[si].ty;
+            stamp_facade_setter(&mut ir, si as u32, declared, &result_under);
+        }
+
+        assert_eq!(
+            ir.jvm_static_accessor_name(0, JvmAccessorSide::Setter),
+            Some("setGb-7apg3OU")
+        );
+        assert_eq!(
+            ir.jvm_static_accessor_name(1, JvmAccessorSide::Setter),
+            Some("setGbn-3swpYEE")
+        );
+        assert_eq!(
+            ir.jvm_static_accessor_name(2, JvmAccessorSide::Setter),
+            Some("setGi-WZ4Q5Ns")
+        );
+        assert_eq!(
+            ir.jvm_static_accessor_name(3, JvmAccessorSide::Setter),
+            Some("setGk-WZ4Q5Ns")
+        );
+        assert_eq!(
+            ir.jvm_static_accessor_name(4, JvmAccessorSide::Setter),
+            None
+        );
+        assert_eq!(
+            ir.jvm_static_accessor_name(5, JvmAccessorSide::Setter),
+            Some("customSet")
+        );
+        assert_eq!(
+            ir.jvm_static_accessor_name(6, JvmAccessorSide::Setter),
+            None
+        );
     }
 }

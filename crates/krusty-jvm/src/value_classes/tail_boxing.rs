@@ -160,6 +160,53 @@ pub(super) fn box_ref_tail(ir: &mut IrFile, id: ExprId, x: TypeName, inputs: Rep
     }
 }
 
+/// A suspend producer's checked logical result still names the value class after lowering.
+/// Its recorded transport decides what the tail holds, including a coercion to that carrier.
+fn reference_tail_carrier(ir: &IrFile, id: ExprId, target: TypeName) -> Option<Ty> {
+    let (producer, coercion) = match ir.exprs[id as usize] {
+        IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } => (arg, Some(type_operand)),
+        _ => (id, None),
+    };
+    let result = ir.value_class_suspend_calls.get(&producer).copied();
+    let (classifier, carrier) = crate::suspend::unboxed_carrier(result)?;
+    (classifier == target
+        && coercion.is_none_or(|ty| {
+            ty.non_null().canonical_semantic() == carrier.non_null().canonical_semantic()
+        }))
+    .then_some(carrier)
+}
+
+pub(super) fn box_lambda_tail(
+    ir: &mut IrFile,
+    impl_fn: u32,
+    body: ExprId,
+    inputs: ReprInputs<'_>,
+    fresh: &mut u32,
+) {
+    let orig_ret = inputs.rets[impl_fn as usize];
+    if let Some(x) = orig_ret
+        .non_null()
+        .obj_internal()
+        .filter(|fq| inputs.under.contains_key(fq))
+    {
+        let boxed = boxed_value_ty(x);
+        if orig_ret.is_nullable() {
+            ir.functions[impl_fn as usize].ret = Ty::nullable(boxed);
+            box_nullable_vc_tail(ir, body, x, inputs, fresh, true);
+        } else {
+            ir.functions[impl_fn as usize].ret = boxed;
+            box_ref_tail(ir, body, x, inputs);
+        }
+    } else {
+        super::result_tail_boxing::box_vc_tail(ir, body, inputs.under, inputs.rets, false);
+    }
+}
+
 /// Box the tail of a NULLABLE value-class return `X?` (boxed descriptor `LX;`). Recurses `when`/block/
 /// `return` tails like [`box_ref_tail`], but boxes ONLY a tail whose representation IS an unboxed `X`
 /// (a value-class field read, a call returning the unboxed underlying, a `constructor-impl`). A `null`
@@ -172,18 +219,18 @@ pub(super) fn box_nullable_vc_tail(
     id: ExprId,
     x: TypeName,
     inputs: ReprInputs<'_>,
+    fresh: &mut u32,
     is_tail: bool,
 ) {
-    let recur = |ir: &mut IrFile, e: ExprId, t: bool| box_nullable_vc_tail(ir, e, x, inputs, t);
     match ir.exprs[id as usize].clone() {
         // Control flow whose branch RESULTS are tails (they inherit `is_tail`); a `when`/`if` CONDITION
         // is a plain sub-expression that may itself contain a `return` to box.
         IrExpr::When { branches, .. } => {
             for (cond, body) in branches {
                 if let Some(c) = cond {
-                    recur(ir, c, false);
+                    box_nullable_vc_tail(ir, c, x, inputs, fresh, false);
                 }
-                recur(ir, body, is_tail);
+                box_nullable_vc_tail(ir, body, x, inputs, fresh, is_tail);
             }
         }
         IrExpr::Block { stmts, value } => {
@@ -191,23 +238,23 @@ pub(super) fn box_nullable_vc_tail(
             for (i, s) in stmts.iter().enumerate() {
                 // With no explicit `value`, the LAST statement is the block's value (an implicit return).
                 let stmt_tail = is_tail && value.is_none() && i + 1 == n;
-                recur(ir, *s, stmt_tail);
+                box_nullable_vc_tail(ir, *s, x, inputs, fresh, stmt_tail);
             }
             if let Some(v) = value {
-                recur(ir, v, is_tail);
+                box_nullable_vc_tail(ir, v, x, inputs, fresh, is_tail);
             }
         }
         // An explicit `return <v>` (tail OR a guard clause) boxes its returned value uniformly.
-        IrExpr::Return(Some(v)) => recur(ir, v, true),
+        IrExpr::Return(Some(v)) => box_nullable_vc_tail(ir, v, x, inputs, fresh, true),
         IrExpr::Return(None) => {}
         // A loop is never a tail value, but a `return` inside its body still belongs to this function.
         IrExpr::While {
             cond, body, update, ..
         } => {
-            recur(ir, cond, false);
-            recur(ir, body, false);
+            box_nullable_vc_tail(ir, cond, x, inputs, fresh, false);
+            box_nullable_vc_tail(ir, body, x, inputs, fresh, false);
             if let Some(u) = update {
-                recur(ir, u, false);
+                box_nullable_vc_tail(ir, u, x, inputs, fresh, false);
             }
         }
         IrExpr::Try {
@@ -216,12 +263,12 @@ pub(super) fn box_nullable_vc_tail(
             finally,
             ..
         } => {
-            recur(ir, body, is_tail);
+            box_nullable_vc_tail(ir, body, x, inputs, fresh, is_tail);
             for c in &catches {
-                recur(ir, c.body, is_tail);
+                box_nullable_vc_tail(ir, c.body, x, inputs, fresh, is_tail);
             }
             if let Some(f) = finally {
-                recur(ir, f, false);
+                box_nullable_vc_tail(ir, f, x, inputs, fresh, false);
             }
         }
         // A lambda's `return`s are the LAMBDA's, not this function's — do not descend.
@@ -231,7 +278,7 @@ pub(super) fn box_nullable_vc_tail(
             let mut kids = Vec::new();
             krusty::ir::for_each_child(&ir.exprs, id, &mut |c| kids.push(c));
             for c in kids {
-                recur(ir, c, false);
+                box_nullable_vc_tail(ir, c, x, inputs, fresh, false);
             }
             // Then, at a TAIL, box this value if it is a VC-`x` value not already boxed. A tail is a VC-`x`
             // value when its logical (checker) type IS `x` — a member/local call returning `x`, an
@@ -239,19 +286,352 @@ pub(super) fn box_nullable_vc_tail(
             // whose logical type is NOT `x` (a `null`, or an unrelated value that merely shares the boxed
             // return descriptor — a suspend continuation's `kotlin/Result` resume value) is left untouched.
             if is_tail {
+                if let Some(carrier) = reference_tail_carrier(ir, id, x) {
+                    ir.set_physical_type(id, carrier);
+                    if crate::suspend::box_may_be_null(ir, x, carrier) {
+                        let slot = *fresh;
+                        *fresh += 1;
+                        box_wrap_nullable(ir, id, x, inputs.under, slot);
+                    } else {
+                        box_wrap(ir, id, x);
+                    }
+                    return;
+                }
                 let logical_is_x = ir
                     .logical_type(id)
                     .and_then(|t| t.non_null().obj_internal())
                     .is_some_and(|n| n == x);
-                let repr_unboxed_x = matches!(
-                    inputs.over(ir).repr(id),
-                    Repr::Unboxed(c) if c == x
-                );
-                let already_boxed = inputs.over(ir).is_boxed_vc(id, x);
-                if (logical_is_x || repr_unboxed_x) && !already_boxed {
-                    box_wrap(ir, id, x);
+                let ctx = inputs.over(ir);
+                let repr_unboxed_x = matches!(ctx.repr(id), Repr::Unboxed(c) if c == x);
+                let already_boxed = ctx.is_boxed_vc(id, x);
+                if (logical_is_x || repr_unboxed_x) && !already_boxed && !ctx.operand_null_only(id)
+                {
+                    // When `X?` itself is boxed (primitive or nullable-ref underlying such as
+                    // `I(Int)` or `N(String?)`), any unboxed `X` is guaranteed non-null (even
+                    // `N(null)` is a non-null `N` carrying `null`), so always use `box_wrap`.
+                    // Only when `X?` shares the non-null reference carrier (`S(String)`) can an
+                    // unboxed tail be a null `S?`, in which case `box_op` chooses `box_wrap` vs
+                    // `box_wrap_nullable` from static nullness.
+                    if !nullable_is_boxed(x, inputs.under)
+                        && matches!(ctx.box_op(id, x), BoxOp::BoxNull(_))
+                    {
+                        let slot = *fresh;
+                        *fresh += 1;
+                        box_wrap_nullable(ir, id, x, inputs.under, slot);
+                    } else {
+                        box_wrap(ir, id, x);
+                    }
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use krusty::ir::{IrConst, IrFunction};
+    use krusty::types::type_name;
+
+    fn make_inputs<'a>(
+        rets: &'a [Ty],
+        fields: &'a [Vec<Ty>],
+        slots: &'a HashMap<u32, Ty>,
+        under: &'a Under,
+        field_getters: &'a FieldGetters,
+        carrier_unboxes: &'a CarrierUnboxes,
+    ) -> ReprInputs<'a> {
+        ReprInputs {
+            rets,
+            fields,
+            slots,
+            under,
+            field_getters,
+            carrier_unboxes,
+        }
+    }
+
+    fn ctor_impl(ir: &mut IrFile, x: TypeName, arg: ExprId) -> ExprId {
+        ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Static {
+                owner: x,
+                name: "constructor-impl".to_string(),
+                descriptor: String::new(),
+                inline: krusty::libraries::InlineKind::None,
+            }),
+            dispatch_receiver: None,
+            args: vec![arg],
+        })
+    }
+
+    fn is_box_adapter(expr: &IrExpr, x: TypeName) -> bool {
+        matches!(
+            expr,
+            IrExpr::Call { callee, .. }
+                if matches!(
+                    &**callee,
+                    Callee::ValueClassAdapter {
+                        adapter: ValueClassAdapter::Box,
+                        owner,
+                    } if *owner == x
+                )
+        )
+    }
+
+    #[test]
+    fn boxes_nullable_primitive_value_class_lambda_tails() {
+        let mut ir = IrFile::default();
+        let i_vc = type_name("test/I");
+        let under = HashMap::from_iter([(i_vc, Ty::Int)]);
+        let fields = Vec::new();
+        let slots = HashMap::default();
+        let field_getters = FieldGetters::default();
+        let carrier_unboxes = CarrierUnboxes::default();
+
+        let null_tail = ir.add_expr(IrExpr::Const(IrConst::Null));
+        ir.set_logical_type(null_tail, Ty::Null);
+        let one = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+        let ctor_tail = ctor_impl(&mut ir, i_vc, one);
+        ir.set_logical_type(ctor_tail, Ty::obj_name(i_vc));
+
+        let ret_i_null = Ty::nullable(Ty::obj_name(i_vc));
+        ir.functions.push(IrFunction {
+            name: "f0".to_string(),
+            param_checks: Vec::new(),
+            params: Vec::new(),
+            ret: Ty::obj("java/lang/Object"),
+            body: Some(null_tail),
+            is_static: false,
+            dispatch_receiver: None,
+        });
+        ir.functions.push(IrFunction {
+            name: "f1".to_string(),
+            param_checks: Vec::new(),
+            params: Vec::new(),
+            ret: Ty::obj("java/lang/Object"),
+            body: Some(ctor_tail),
+            is_static: false,
+            dispatch_receiver: None,
+        });
+        let rets = vec![ret_i_null, ret_i_null];
+        let inputs = make_inputs(
+            &rets,
+            &fields,
+            &slots,
+            &under,
+            &field_getters,
+            &carrier_unboxes,
+        );
+        let mut fresh = 10;
+
+        box_lambda_tail(&mut ir, 0, null_tail, inputs, &mut fresh);
+        box_lambda_tail(&mut ir, 1, ctor_tail, inputs, &mut fresh);
+
+        assert_eq!(ir.functions[0].ret, ret_i_null);
+        assert_eq!(ir.functions[1].ret, ret_i_null);
+        assert!(matches!(ir.expr(null_tail), IrExpr::Const(IrConst::Null)));
+        assert!(is_box_adapter(ir.expr(ctor_tail), i_vc));
+        assert_eq!(fresh, 10);
+    }
+
+    #[test]
+    fn boxes_nullable_nullable_ref_value_class_lambda_tails_without_null_guard() {
+        let mut ir = IrFile::default();
+        let n_vc = type_name("test/N");
+        let under = HashMap::from_iter([(n_vc, Ty::nullable(Ty::String))]);
+        let fields = Vec::new();
+        let slots = HashMap::default();
+        let field_getters = FieldGetters::default();
+        let carrier_unboxes = CarrierUnboxes::default();
+
+        let null_tail = ir.add_expr(IrExpr::Const(IrConst::Null));
+        ir.set_logical_type(null_tail, Ty::Null);
+        let null_arg = ir.add_expr(IrExpr::Const(IrConst::Null));
+        let wrapped_null = ctor_impl(&mut ir, n_vc, null_arg);
+        ir.set_logical_type(wrapped_null, Ty::obj_name(n_vc));
+
+        let ret_n_null = Ty::nullable(Ty::obj_name(n_vc));
+        for (idx, body) in [null_tail, wrapped_null].into_iter().enumerate() {
+            ir.functions.push(IrFunction {
+                name: format!("n{idx}"),
+                param_checks: Vec::new(),
+                params: Vec::new(),
+                ret: Ty::obj("java/lang/Object"),
+                body: Some(body),
+                is_static: false,
+                dispatch_receiver: None,
+            });
+        }
+        let rets = vec![ret_n_null, ret_n_null];
+        let inputs = make_inputs(
+            &rets,
+            &fields,
+            &slots,
+            &under,
+            &field_getters,
+            &carrier_unboxes,
+        );
+        let mut fresh = 10;
+
+        box_lambda_tail(&mut ir, 0, null_tail, inputs, &mut fresh);
+        box_lambda_tail(&mut ir, 1, wrapped_null, inputs, &mut fresh);
+
+        assert_eq!(ir.functions[0].ret, ret_n_null);
+        assert!(matches!(ir.expr(null_tail), IrExpr::Const(IrConst::Null)));
+        assert!(is_box_adapter(ir.expr(wrapped_null), n_vc));
+        assert_eq!(fresh, 10);
+    }
+
+    #[test]
+    fn boxes_nullable_non_null_ref_value_class_lambda_tails_with_null_guard_only_when_nullable() {
+        let mut ir = IrFile::default();
+        let s_vc = type_name("test/S");
+        let under = HashMap::from_iter([(s_vc, Ty::String)]);
+        let fields = Vec::new();
+        let slots = HashMap::from_iter([
+            (0u32, Ty::nullable(Ty::obj_name(s_vc))),
+            (1u32, Ty::obj_name(s_vc)),
+        ]);
+        let field_getters = FieldGetters::default();
+        let carrier_unboxes = CarrierUnboxes::default();
+
+        let null_tail = ir.add_expr(IrExpr::Const(IrConst::Null));
+        ir.set_logical_type(null_tail, Ty::Null);
+        let nullable_slot_tail = ir.add_expr(IrExpr::GetValue(0));
+        ir.set_logical_type(nullable_slot_tail, Ty::nullable(Ty::obj_name(s_vc)));
+        let non_null_slot_tail = ir.add_expr(IrExpr::GetValue(1));
+        ir.set_logical_type(non_null_slot_tail, Ty::obj_name(s_vc));
+
+        let ret_s_null = Ty::nullable(Ty::obj_name(s_vc));
+        for (idx, body) in [null_tail, nullable_slot_tail, non_null_slot_tail]
+            .into_iter()
+            .enumerate()
+        {
+            ir.functions.push(IrFunction {
+                name: format!("s{idx}"),
+                param_checks: Vec::new(),
+                params: Vec::new(),
+                ret: Ty::obj("java/lang/Object"),
+                body: Some(body),
+                is_static: false,
+                dispatch_receiver: None,
+            });
+        }
+        let rets = vec![ret_s_null, ret_s_null, ret_s_null];
+        let inputs = make_inputs(
+            &rets,
+            &fields,
+            &slots,
+            &under,
+            &field_getters,
+            &carrier_unboxes,
+        );
+        let mut fresh = 10;
+
+        box_lambda_tail(&mut ir, 0, null_tail, inputs, &mut fresh);
+        box_lambda_tail(&mut ir, 1, nullable_slot_tail, inputs, &mut fresh);
+        box_lambda_tail(&mut ir, 2, non_null_slot_tail, inputs, &mut fresh);
+
+        assert!(matches!(ir.expr(null_tail), IrExpr::Const(IrConst::Null)));
+        assert!(matches!(
+            ir.expr(nullable_slot_tail),
+            IrExpr::Block {
+                value: Some(when_id),
+                ..
+            } if ir.null_guards.contains(when_id)
+        ));
+        assert!(is_box_adapter(ir.expr(non_null_slot_tail), s_vc));
+        assert_eq!(fresh, 11);
+    }
+
+    #[test]
+    fn boxes_nullable_suspend_call_tail_from_recorded_carrier() {
+        let mut ir = IrFile::default();
+        let s_vc = type_name("test/S");
+        ir.insert_external_value_class_name(s_vc, Ty::String);
+        let under = HashMap::from_iter([(s_vc, Ty::String)]);
+        let fields = Vec::new();
+        let slots = HashMap::default();
+        let field_getters = FieldGetters::default();
+        let carrier_unboxes = CarrierUnboxes::default();
+
+        let suspend_result = krusty::ir::IrValueClassSuspendResult::Carrier {
+            classifier: s_vc,
+            carrier: Ty::nullable(Ty::String),
+        };
+
+        let direct_suspend = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Virtual {
+                owner: type_name("test/Resolver"),
+                name: "resolve".to_string(),
+                descriptor: "()Ljava/lang/String;".to_string(),
+                params: None,
+                interface: true,
+                module_target: None,
+                target: None,
+            }),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        ir.value_class_suspend_calls
+            .insert(direct_suspend, suspend_result);
+
+        let wrapped_producer = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Virtual {
+                owner: type_name("test/Resolver"),
+                name: "resolve".to_string(),
+                descriptor: "()Ljava/lang/String;".to_string(),
+                params: None,
+                interface: true,
+                module_target: None,
+                target: None,
+            }),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        ir.value_class_suspend_calls
+            .insert(wrapped_producer, suspend_result);
+        let coerced_suspend = ir.add_expr(IrExpr::type_op(
+            krusty::ir::IrTypeOp::ImplicitCoercion,
+            wrapped_producer,
+            Ty::nullable(Ty::String),
+        ));
+
+        let ret_s_null = Ty::nullable(Ty::obj_name(s_vc));
+        for (idx, body) in [direct_suspend, coerced_suspend].into_iter().enumerate() {
+            ir.functions.push(IrFunction {
+                name: format!("susp{idx}"),
+                param_checks: Vec::new(),
+                params: Vec::new(),
+                ret: Ty::obj("java/lang/Object"),
+                body: Some(body),
+                is_static: false,
+                dispatch_receiver: None,
+            });
+        }
+        let rets = vec![ret_s_null, ret_s_null];
+        let inputs = make_inputs(
+            &rets,
+            &fields,
+            &slots,
+            &under,
+            &field_getters,
+            &carrier_unboxes,
+        );
+        let mut fresh = 10;
+
+        box_lambda_tail(&mut ir, 0, direct_suspend, inputs, &mut fresh);
+        box_lambda_tail(&mut ir, 1, coerced_suspend, inputs, &mut fresh);
+
+        for tail in [direct_suspend, coerced_suspend] {
+            assert!(matches!(
+                ir.expr(tail),
+                IrExpr::Block {
+                    value: Some(when_id),
+                    ..
+                } if ir.null_guards.contains(when_id)
+            ));
+        }
+        assert_eq!(fresh, 12);
     }
 }

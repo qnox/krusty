@@ -9,13 +9,13 @@ use super::body_tree::{
     FunctionBody, InlinedCall, JumpKind, ValueRef, VariableName,
 };
 use super::ir_tables::{
-    lattice, symbol, IrTables, CLASS_SYMBOL, CONSTRUCTOR_SYMBOL, FIELD_SYMBOL, FUNCTION_SYMBOL,
-    RETURNABLE_BLOCK_SYMBOL, VALUE_PARAMETER_SYMBOL,
+    lattice, symbol, IrTables, ParameterNames, CLASS_SYMBOL, CONSTRUCTOR_SYMBOL, FIELD_SYMBOL,
+    FUNCTION_SYMBOL, RETURNABLE_BLOCK_SYMBOL, VALUE_PARAMETER_SYMBOL,
 };
 use crate::fx_hash::HashMap;
 use crate::ir::IrConst;
 use crate::metadata::protobuf::Pb;
-use crate::types::Ty;
+use crate::types::{Ty, TyKind};
 
 const VARIABLE_SYMBOL: u64 = 8;
 /// A local function's flags: `local` visibility, `final` modality.
@@ -38,6 +38,8 @@ pub(super) struct BodyEncoder<'t> {
     /// The symbol of each lambda's local function, and of each of its value parameters.
     lambdas: HashMap<u32, u64>,
     lambda_parameters: HashMap<(u32, u32), u64>,
+    /// The `@ParameterName` of each lambda value parameter that a reference's function type names.
+    lambda_parameter_names: HashMap<(u32, u32), String>,
     return_blocks: HashMap<u32, u64>,
     temporaries: u32,
 }
@@ -60,6 +62,7 @@ impl<'t> BodyEncoder<'t> {
             loops: HashMap::default(),
             lambdas: HashMap::default(),
             lambda_parameters: HashMap::default(),
+            lambda_parameter_names: HashMap::default(),
             return_blocks: HashMap::default(),
             temporaries: 0,
         }
@@ -155,7 +158,34 @@ impl<'t> BodyEncoder<'t> {
 
     fn expression(&mut self, body: &FunctionBody, expression: BodyExprId) -> Pb {
         let expression = body.expr(expression);
-        let ty = self.ty(expression.ty);
+        let ty = match &expression.kind {
+            // A callable reference's function type names the parameters of its declaration.
+            BodyKind::Lambda(lambda) if lambda.parameter_names.iter().any(Option::is_some) => {
+                let names = lambda
+                    .parameter_names
+                    .iter()
+                    .map(|name| name.as_deref())
+                    .collect::<Vec<_>>();
+                self.ty_named(
+                    expression.ty,
+                    ParameterNames {
+                        own: None,
+                        arguments: &names,
+                    },
+                )
+            }
+            BodyKind::GetValue(ValueRef::LambdaParameter { lambda, index }) => {
+                let name = self.lambda_parameter_names.get(&(*lambda, *index)).cloned();
+                self.ty_named(
+                    expression.ty,
+                    ParameterNames {
+                        own: name.as_deref(),
+                        arguments: &[],
+                    },
+                )
+            }
+            _ => self.ty(expression.ty),
+        };
         let mut encoded = Pb::new();
         encoded.field_varint(2, u64::from(ty));
         let (field, operation) = self.operation(body, &expression.kind, ty);
@@ -180,8 +210,8 @@ impl<'t> BodyEncoder<'t> {
                 operation.field_varint(2, u64::from(origin));
                 6
             }
-            BodyKind::SetValue { local, value } => {
-                operation.field_varint(1, self.value(ValueRef::Local(*local)));
+            BodyKind::SetValue { target, value } => {
+                operation.field_varint(1, self.value(*target));
                 let value = self.expression(body, *value);
                 operation.field_message(2, &value);
                 operation.field_varint(3, u64::from(self.tables.string("EQ")));
@@ -479,10 +509,18 @@ impl<'t> BodyEncoder<'t> {
         }
     }
 
+    /// A call's type arguments. The argument a call binds to the capture of a projection is
+    /// written as the type kotlinc approximates it by: `out T` is `T`, and a star is the bound of
+    /// its type parameter.
     fn type_arguments(&mut self, type_arguments: &[Ty], field: u32, into: &mut Pb) {
         let type_arguments = type_arguments
             .iter()
-            .map(|ty| u64::from(self.ty(*ty)))
+            .map(|ty| match ty.kind() {
+                TyKind::OutProjection(inner) | TyKind::StarProjection(inner) => {
+                    u64::from(self.ty(inner))
+                }
+                _ => u64::from(self.ty(*ty)),
+            })
             .collect::<Vec<_>>();
         into.field_packed_varints(field, &type_arguments);
     }
@@ -534,7 +572,9 @@ impl<'t> BodyEncoder<'t> {
             2,
             u64::from(self.tables.string("LOCAL_FUNCTION_FOR_LAMBDA")),
         );
-        base.field_varint(4, LOCAL_FUNCTION_FLAGS);
+        let suspend = u64::from(lambda.suspend)
+            << crate::metadata::function_flags::IS_SUSPEND.trailing_zeros();
+        base.field_varint(4, LOCAL_FUNCTION_FLAGS | suspend);
         let result = self.ty(lambda.result);
         let name = self.tables.string(&lambda.name);
         let mut function_base = Pb::new();
@@ -545,8 +585,30 @@ impl<'t> BodyEncoder<'t> {
             self.lambda_parameters.insert((lambda.id, index), parameter);
             let mut base = Pb::new();
             base.field_varint(1, parameter);
-            base.field_varint(2, u64::from(self.tables.string("DEFINED")));
-            let ty = self.ty(*ty);
+            // Kotlin 2.5 marks the parameters of a callable reference's adapter.
+            let origin = if lambda.reflection_target.is_some()
+                && self.tables.marks_reference_adapter_parameters
+            {
+                "ADAPTER_PARAMETER_FOR_CALLABLE_REFERENCE"
+            } else {
+                "DEFINED"
+            };
+            base.field_varint(2, u64::from(self.tables.string(origin)));
+            let parameter_name = lambda
+                .parameter_names
+                .get(index as usize)
+                .and_then(Option::as_deref);
+            if let Some(parameter_name) = parameter_name {
+                self.lambda_parameter_names
+                    .insert((lambda.id, index), parameter_name.to_owned());
+            }
+            let ty = self.ty_named(
+                *ty,
+                ParameterNames {
+                    own: parameter_name,
+                    arguments: &[],
+                },
+            );
             let name = self.tables.string(name);
             let mut encoded = Pb::new();
             encoded.field_message(1, &base);
@@ -580,6 +642,9 @@ impl<'t> BodyEncoder<'t> {
             IrConst::Null => encoded.field_varint(1, 0),
             IrConst::Boolean(value) => encoded.field_varint(2, u64::from(*value)),
             IrConst::Char(value) => encoded.field_varint(3, u64::from(*value)),
+            IrConst::Byte(value) => encoded.field_varint(4, i64::from(*value) as u64),
+            IrConst::Short(value) => encoded.field_varint(5, i64::from(*value) as u64),
+            IrConst::Float(value) => encoded.field_fixed32(8, value.to_bits()),
             IrConst::Int(value) => encoded.field_varint(6, i64::from(*value) as u64),
             IrConst::Long(value) => encoded.field_varint(7, *value as u64),
             IrConst::Double(value) => encoded.field_fixed64(9, value.to_bits()),
@@ -604,12 +669,16 @@ impl<'t> BodyEncoder<'t> {
     }
 
     pub(super) fn ty(&mut self, ty: Ty) -> u32 {
+        self.ty_named(ty, ParameterNames::default())
+    }
+
+    fn ty_named(&mut self, ty: Ty, names: ParameterNames<'_>) -> u32 {
         let ty = if ty == Ty::Null {
             Ty::nullable(Ty::Nothing)
         } else {
             ty
         };
-        self.tables.ty(ty, self.type_parameters)
+        self.tables.ty_named(ty, self.type_parameters, &names)
     }
 }
 
@@ -638,6 +707,7 @@ mod tests {
         let function_class =
             KlibPublicIdSignature::classifier(crate::types::TypeName::from("kotlin/Function0"));
         let lambda = |id, statements| BodyLambda {
+            parameter_names: Vec::new(),
             id,
             name: "<anonymous>".to_string(),
             parameters: Vec::new(),
@@ -646,6 +716,7 @@ mod tests {
             overridden: function_class.member_function("invoke", "invoke(){}"),
             reflection_target: None,
             origin: None,
+            suspend: false,
         };
         let nested = body.push(
             Ty::fun(Vec::new(), Ty::Unit),
@@ -666,5 +737,99 @@ mod tests {
             [0x12, 4, 8, outer as u8, 16, 3],
         );
         assert_eq!(encoder.local_function_owner, Some(root));
+    }
+
+    #[test]
+    fn suspend_lambda_local_function_carries_is_suspend_flag() {
+        fn take_varint(bytes: &[u8], cursor: &mut usize) -> u64 {
+            let mut value = 0u64;
+            for shift in (0..64).step_by(7) {
+                let byte = bytes[*cursor];
+                *cursor += 1;
+                value |= u64::from(byte & 0x7f) << shift;
+                if byte & 0x80 == 0 {
+                    return value;
+                }
+            }
+            panic!("oversized test varint")
+        }
+
+        fn message_field(bytes: &[u8], target: u64) -> &[u8] {
+            let mut cursor = 0;
+            while cursor < bytes.len() {
+                let tag = take_varint(bytes, &mut cursor);
+                let field = tag >> 3;
+                match tag & 7 {
+                    0 => {
+                        take_varint(bytes, &mut cursor);
+                    }
+                    2 => {
+                        let len = take_varint(bytes, &mut cursor) as usize;
+                        let slice = &bytes[cursor..cursor + len];
+                        cursor += len;
+                        if field == target {
+                            return slice;
+                        }
+                    }
+                    other => panic!("unexpected wire type {other}"),
+                }
+            }
+            panic!("missing message field {target}")
+        }
+
+        fn varint_field(bytes: &[u8], target: u64) -> u64 {
+            let mut cursor = 0;
+            while cursor < bytes.len() {
+                let tag = take_varint(bytes, &mut cursor);
+                let field = tag >> 3;
+                match tag & 7 {
+                    0 => {
+                        let value = take_varint(bytes, &mut cursor);
+                        if field == target {
+                            return value;
+                        }
+                    }
+                    2 => {
+                        let len = take_varint(bytes, &mut cursor) as usize;
+                        cursor += len;
+                    }
+                    other => panic!("unexpected wire type {other}"),
+                }
+            }
+            panic!("missing varint field {target}")
+        }
+
+        let flags_for = |suspend: bool| -> u64 {
+            let mut tables = IrTables::default();
+            let function_class =
+                KlibPublicIdSignature::classifier(crate::types::TypeName::from(if suspend {
+                    "kotlin/coroutines/SuspendFunction0"
+                } else {
+                    "kotlin/Function0"
+                }));
+            let body = FunctionBody::default();
+            let lambda = BodyLambda {
+                parameter_names: Vec::new(),
+                id: 0,
+                name: "<anonymous>".to_string(),
+                parameters: Vec::new(),
+                result: Ty::Unit,
+                statements: Vec::new(),
+                overridden: function_class.member_function("invoke", "invoke(){}"),
+                reflection_target: None,
+                origin: Some("LAMBDA"),
+                suspend,
+            };
+            let root = symbol(tables.local_signature(), FUNCTION_SYMBOL);
+            let mut encoder = BodyEncoder::new(&mut tables, root, &[], &[]);
+            let encoded = encoder.local_function(&body, &lambda).into_bytes();
+            let function_base = message_field(&encoded, 1);
+            let decl_base = message_field(function_base, 1);
+            varint_field(decl_base, 4)
+        };
+
+        let is_suspend = crate::metadata::function_flags::IS_SUSPEND;
+        assert_eq!(flags_for(false) & is_suspend, 0);
+        assert_ne!(flags_for(true) & is_suspend, 0);
     }
 }

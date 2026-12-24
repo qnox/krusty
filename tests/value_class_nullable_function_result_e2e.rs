@@ -7,22 +7,13 @@
 
 use super::common;
 
-const SRC: &str = "@JvmInline value class Tag(val name: String)\n\
-    fun apply(f: (Tag?) -> Tag?, t: Tag?): Tag? = f(t)\n\
-    fun same(t: Tag?): Tag? = t\n\
-    fun none(t: Tag?): Tag? = null\n\
-    fun box(): String {\n\
-    \x20   if (apply(::same, Tag(\"O\"))?.name != \"O\") return \"same\"\n\
-    \x20   if (apply(::none, Tag(\"x\")) != null) return \"none\"\n\
-    \x20   if (apply(::same, null) != null) return \"null argument\"\n\
-    \x20   return \"OK\"\n\
-    }\n";
+const SRC: &str = include_str!("box_regressions/aNullableValueClassFunctionResultRuns.kt");
 
 #[test]
 fn a_nullable_value_class_return_unboxes_a_function_result_like_kotlinc() {
     let built = common::compare_with_kotlinc_plugin(
         "NullableValueClassFunctionResult",
-        SRC,
+        &common::portable_sources::for_jvm(SRC),
         "NullableValueClassFunctionResultKt",
         &[common::stdlib_jar()],
         "25",
@@ -36,9 +27,4 @@ fn a_nullable_value_class_return_unboxes_a_function_result_like_kotlinc() {
         common::method_instructions(&built.krusty, member),
         reference
     );
-}
-
-#[test]
-fn a_nullable_value_class_function_result_runs() {
-    common::expect_box_ok_with_stdlib(SRC, "NullableValueClassFunctionResult");
 }

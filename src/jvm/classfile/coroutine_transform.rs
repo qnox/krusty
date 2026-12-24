@@ -216,7 +216,7 @@ impl ClassWriter {
         let transformed =
             transform_named_function(node, &function).map_err(|error| describe(&error))?;
         let (node, outcome) = match transformed {
-            Transformed::TailCalls(node) => (node, CoroutineOutcome::TailCalls),
+            Transformed::TailCalls(node) => (*node, CoroutineOutcome::TailCalls),
             Transformed::StateMachine(machine) => (
                 machine.method,
                 CoroutineOutcome::StateMachine {

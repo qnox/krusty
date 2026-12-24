@@ -41,6 +41,7 @@ pub(super) enum T {
     Int,
     IntArray,
     Double,
+    Float,
     Boolean,
     String,
     Unit,
@@ -50,6 +51,7 @@ pub(super) enum T {
     NullableAny,
     NullableBoolean,
     NullableInt,
+    NullableDouble,
     NullableString,
     /// `Nothing?`, the type of `null`.
     NullableNothing,
@@ -102,6 +104,8 @@ pub(super) enum T {
     Function1AnyUnit,
     /// `CharSequence?`.
     NullableCharSequence,
+    /// `(() -> Int)?`, serialized as `kotlin.Function0<Int>?`.
+    NullableFunction0Int,
 }
 
 /// A generic `demo` function's type parameter: its spelling, metadata identity, serialized
@@ -122,6 +126,7 @@ impl T {
             T::Int => "Int",
             T::IntArray => "IntArray",
             T::Double => "Double",
+            T::Float => "Float",
             T::Boolean => "Boolean",
             T::String => "String",
             T::Unit => "Unit",
@@ -131,6 +136,7 @@ impl T {
             T::NullableAny => "Any",
             T::NullableBoolean => "Boolean",
             T::NullableInt => "Int",
+            T::NullableDouble => "Double",
             T::NullableString => "String",
             T::NullableNothing => "Nothing",
             T::ListString | T::ListNullableAny | T::ListP => "List",
@@ -144,7 +150,7 @@ impl T {
             | T::ArrayPBoundingR
             | T::ArrayPBesideS => "Array",
             T::CharSequence | T::NullableCharSequence => "CharSequence",
-            T::Function0Int => "Function0",
+            T::Function0Int | T::NullableFunction0Int => "Function0",
             T::Function1CharSequenceUnit | T::Function1AnyUnit => "Function1",
             T::P | T::NullableP | T::Q | T::PBoundingR | T::R | T::PBesideS | T::S => {
                 unreachable!("a type parameter is not a class")
@@ -177,7 +183,7 @@ impl T {
             T::ArrayOutInt => &[T::Int],
             T::ArrayPBoundingR => &[T::PBoundingR],
             T::ArrayPBesideS => &[T::PBesideS],
-            T::Function0Int => &[T::Int],
+            T::Function0Int | T::NullableFunction0Int => &[T::Int],
             T::Function1CharSequenceUnit => &[T::CharSequence, T::Unit],
             T::Function1AnyUnit => &[T::Any, T::Unit],
             _ => &[],
@@ -256,9 +262,11 @@ impl T {
             T::NullableAny
                 | T::NullableBoolean
                 | T::NullableInt
+                | T::NullableDouble
                 | T::NullableString
                 | T::NullableNothing
                 | T::NullableCharSequence
+                | T::NullableFunction0Int
                 | T::NullableP
         )
     }
@@ -269,6 +277,7 @@ impl T {
                 name: formal.name.to_owned(),
                 id: KotlinTypeParameterId(formal.id),
                 nullable: self.nullable(),
+                type_annotations: Box::default(),
             };
         }
         KotlinType::Class {
@@ -1024,6 +1033,28 @@ pub(super) fn demo_suspend_inlining(
     Demo { facts, bodies }
 }
 
+/// [`demo`], declaring the last parameter of each function `vararg` names a `vararg` of `Int`.
+pub(super) fn demo_varargs(
+    shapes: &[Shape],
+    vararg: &[&str],
+    build: impl Fn(&str, &mut Body) -> Option<Vec<KlibIrStatement>>,
+) -> Demo {
+    let (facts, trees) = demo_module(
+        "demo",
+        shapes,
+        Vec::new(),
+        |_| true,
+        Modifiers {
+            vararg,
+            ..Modifiers::default()
+        },
+        build,
+    );
+    let bodies = KlibDeclarationBodies::from_libraries(vec![("demo".to_owned(), trees)])
+        .expect("one library");
+    Demo { facts, bodies }
+}
+
 /// [`demo`], with an exact provider/archive module identity chosen by the test.
 pub(super) fn demo_in_module(
     module: &str,
@@ -1094,6 +1125,8 @@ struct Modifiers<'a> {
     inline: &'a [&'a str],
     suspend: &'a [&'a str],
     file_private: &'a [&'a str],
+    /// The functions whose last parameter is a `vararg` of `Int`, packed as an `IntArray`.
+    vararg: &'a [&'a str],
 }
 
 fn demo_module(
@@ -1111,6 +1144,7 @@ fn demo_module(
         inline,
         suspend,
         file_private,
+        vararg,
     } = modifiers;
     let libraries = KlibLibraries::from_named_packages(
         module,
@@ -1122,6 +1156,9 @@ fn demo_module(
                     .map(|&shape| KotlinFunction {
                         is_inline: inline.contains(&shape.0),
                         is_suspend: suspend.contains(&shape.0),
+                        vararg: vararg
+                            .contains(&shape.0)
+                            .then(|| shape.1.len().saturating_sub(1)),
                         ..declaration(shape)
                     })
                     .collect(),
@@ -1213,7 +1250,9 @@ fn demo_module(
                     base: base(symbol.clone()),
                     name: name.to_owned(),
                     ty: body.ty(*ty),
-                    vararg_element_type: None,
+                    vararg_element_type: (vararg.contains(&name)
+                        && index + 1 == params_shape.len())
+                    .then(|| body.ty(T::Int)),
                     default_value: body.defaults.get(&index).copied(),
                 })
                 .collect();

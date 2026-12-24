@@ -5,7 +5,7 @@ use crate::fx_hash::HashSet;
 use crate::ir::{IrClass, IrCtorArg, IrCtorParameterProvenance, IrExpr, IrField};
 
 /// The field an inner class keeps its outer instance in, after the fields it declares.
-const OUTER_INSTANCE_FIELD: &str = "this$0";
+pub(in super::super) const OUTER_INSTANCE_FIELD: &str = "this$0";
 
 impl<'a> super::MemberClass<'a> {
     /// The outer instance of the class `header` declares, kept after its declared `fields`.
@@ -175,6 +175,7 @@ impl<'u, 's> Linker<'u, 's> {
             index: method,
             receiver,
             args,
+            type_arguments: Box::default(),
         });
         ir.set_logical_type(initialize, Ty::Unit);
         let secondary = if plan.primary {
@@ -184,7 +185,8 @@ impl<'u, 's> Linker<'u, 's> {
             let delegate = secondary_delegation(&plan, superclass, self.constructors)?;
             let secondaries = &mut ir.classes[class as usize].secondary_ctors;
             secondaries.push(materialized_secondary(
-                &plan.header,
+                plan.header.outer.is_some(),
+                plan.header.function,
                 &header,
                 delegate,
                 initialize,
@@ -402,6 +404,7 @@ impl<'u, 's> Linker<'u, 's> {
             index: method,
             receiver,
             args,
+            type_arguments: Box::default(),
         });
         ir.set_logical_type(run, Ty::Unit);
         // The target is the primary constructor, or the materialized secondary one at its place.
@@ -435,7 +438,8 @@ impl<'u, 's> Linker<'u, 's> {
         };
         let secondaries = &mut ir.classes[class as usize].secondary_ctors;
         secondaries.push(materialized_secondary(
-            &delegation.header,
+            delegation.header.outer.is_some(),
+            delegation.header.function,
             &header,
             delegate,
             run,
@@ -495,6 +499,7 @@ impl<'u, 's> Linker<'u, 's> {
         let mut class = IrClass::synthetic(classifier);
         class.is_source_declared = true;
         class.is_object = plan.header.contract.kind == crate::libraries::TypeKind::Object;
+        class.is_annotation = plan.header.contract.kind == crate::libraries::TypeKind::Annotation;
         if plan.header.contract.kind == crate::libraries::TypeKind::Enum {
             class.is_enum = true;
             class.declaration_name = Some(super::super::klib_types::classifier_declaration(
@@ -772,36 +777,141 @@ impl<'u, 's> Linker<'u, 's> {
         Ok(member)
     }
 
-    /// The entry constructing a box of the value class whose primary constructor `selected` is.
-    /// A box runs no initialization: the class this materializes stores the constructor's value,
-    /// and the entry is exported under the constructor's identity as a function of the unit.
+    /// The allocating entry for a value class constructor. A primary entry
+    /// stores its carrier, while a secondary runs its checked delegation and body.
     pub(super) fn materialize_value_constructor(
         &mut self,
         ir: &mut IrFile,
         selected: KlibBodyCallable<'s>,
     ) -> Result<FunId, KlibBodyDeclineReason> {
         let member = self.materialize_member_class(ir, selected)?;
-        let primary = member
+        let is_primary = member
             .contract
             .primary_constructor
             .as_ref()
-            .map(|primary| KlibDeclarationSignature::Public(primary.clone()));
-        if primary.as_ref() != Some(&selected.identity().declaration) {
-            return Err(KlibBodyDeclineReason::SignatureMismatch(
-                "a value class construction other than through its primary constructor".to_owned(),
-            ));
+            .map(|primary| KlibDeclarationSignature::Public(primary.clone()))
+            .as_ref()
+            == Some(&selected.identity().declaration);
+        if !is_primary {
+            return match self.functions.get(selected.identity()) {
+                Some(&entry) => Ok(entry),
+                None => self.materialize_value_delegation(ir, selected, member),
+            };
         }
-        if let Some(&entry) = self.functions.get(selected.identity()) {
-            return Ok(entry);
+        // The primary entry has two creators: the class's own materialization, which exports it
+        // under the constructor's identity, and this call. Either way its defaults are published
+        // here, once: an entry that carries parameter facts has had them published.
+        let entry = match self.functions.get(selected.identity()) {
+            Some(&entry) => entry,
+            None => {
+                let entry = ir
+                    .add_construction_entry(member.class, None)
+                    .map(|entry| entry.function)
+                    .ok_or(KlibBodyDeclineReason::SignatureMismatch(
+                        "a value class box without its checked self type".to_owned(),
+                    ))?;
+                self.functions.insert(selected.identity().clone(), entry);
+                entry
+            }
+        };
+        if ir.facts(entry).params.is_none() {
+            self.publish_primary_defaults(ir, selected, entry, member)?;
         }
-        let entry = ir
-            .add_construction_entry(member.class, None)
-            .map(|entry| entry.function)
-            .ok_or(KlibBodyDeclineReason::SignatureMismatch(
-                "a value class box without its checked self type".to_owned(),
-            ))?;
-        self.functions.insert(selected.identity().clone(), entry);
         Ok(entry)
+    }
+
+    /// The primary constructor's parameter defaults, published on its construction `entry` for the
+    /// shared default-argument lowering: a call that omits an argument calls the entry as a
+    /// function with defaults. Only the defaults lower, in the entry's frame; its body is the box
+    /// construction. A constructor that declares no default publishes nothing.
+    fn publish_primary_defaults(
+        &mut self,
+        ir: &mut IrFile,
+        selected: KlibBodyCallable<'s>,
+        entry: FunId,
+        member: super::MemberClass<'s>,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        let (arena, function) = self
+            .sources
+            .bodies
+            .function(selected.identity())
+            .ok_or(KlibBodyDeclineReason::Unjoined)?;
+        if !function
+            .regular_parameters
+            .iter()
+            .any(|parameter| parameter.default_value.is_some())
+        {
+            return Ok(());
+        }
+        let class = super::super::class_headers::authenticate(selected, self.sources.bodies)?;
+        let header = super::super::function_lowering::constructor_template_header(&class)?;
+        ir.facts_mut(entry).params = Some(crate::ir::FnParamInfo::identities(
+            header.identities().to_vec(),
+        ));
+        self.pending.push_back(PendingBody {
+            identity: selected.identity().clone(),
+            arena,
+            symbol: &function.base.symbol,
+            statements: &[],
+            header,
+            function: entry,
+            initialization: None,
+            value_member: Some(member),
+            local_body: None,
+            static_initialization: None,
+            constructor_instance: None,
+            abstract_slot: true,
+        });
+        Ok(())
+    }
+
+    fn materialize_value_delegation(
+        &mut self,
+        ir: &mut IrFile,
+        selected: KlibBodyCallable<'s>,
+        member: super::MemberClass<'s>,
+    ) -> Result<FunId, KlibBodyDeclineReason> {
+        let delegation = super::super::class_initialization::own_delegation(
+            selected,
+            self.sources.bodies,
+            self.sources.callees,
+        )?
+        .ok_or(KlibBodyDeclineReason::UnsupportedDeclaration(
+            "a value constructor without admitted same-class delegation",
+        ))?;
+        let class = &delegation.header;
+        let this = &class
+            .class
+            .this_receiver
+            .as_ref()
+            .ok_or_else(|| {
+                KlibBodyDeclineReason::SignatureMismatch(
+                    "a value class constructor has no instance receiver".to_owned(),
+                )
+            })?
+            .base
+            .symbol;
+        let Some(KlibIrBody::Block(statements)) = &class.function.body else {
+            unreachable!("an authenticated secondary constructor has a body");
+        };
+        let header = super::super::function_lowering::constructor_template_header(class)?;
+        let function = super::super::function_lowering::declare_function(ir, &header);
+        self.functions.insert(selected.identity().clone(), function);
+        self.pending.push_back(PendingBody {
+            identity: selected.identity().clone(),
+            arena: class.arena,
+            symbol: &class.function.base.symbol,
+            statements,
+            header,
+            function,
+            initialization: None,
+            value_member: Some(member),
+            local_body: None,
+            static_initialization: None,
+            constructor_instance: Some(this),
+            abstract_slot: false,
+        });
+        Ok(function)
     }
 
     /// The class a member of the final ordinary class `header` declares belongs to: the class
@@ -1362,6 +1472,18 @@ impl<'u, 's> Linker<'u, 's> {
             // An abstract member is a slot without an implementation. Its parameter defaults
             // still lower, for the entry a call leaving them out goes through.
             let declared = declare_function(ir, &header);
+            if !function.type_parameters.is_empty() {
+                super::super::function_lowering::sign_type_parameters(
+                    ir,
+                    declared,
+                    function,
+                    &header,
+                    Some(selected),
+                    &mut |name| {
+                        self.bound_is_interface(&identity.module, header.type_parameters(), name)
+                    },
+                )?;
+            }
             self.functions.insert(identity.clone(), declared);
             if let Some(receiver) = header.value_receiver() {
                 self.member_receivers.insert(identity.clone(), receiver);
@@ -1503,16 +1625,15 @@ fn secondary_delegation(
 /// whose arguments its initialization lowers, then runs `initialize`, the class's own field and
 /// initializer effects. It is a realization of a library declaration, which publishes its own
 /// Kotlin metadata, so it records none here.
-fn materialized_secondary(
-    declaration: &super::super::class_headers::ClassMemberHeader<'_, '_>,
+pub(super) fn materialized_secondary(
+    inner: bool,
+    function: &crate::metadata::klib_ir::tree::KlibIrFunction,
     header: &super::super::function_lowering::FunctionHeader,
     delegate: crate::ir::CtorDelegateTarget,
     initialize: crate::ir::ExprId,
 ) -> crate::ir::IrSecondaryCtor {
     // An inner class's outer instance is the compiler-supplied prefix every constructor shares.
-    let (prefix, params) = header
-        .params()
-        .split_at(usize::from(declaration.outer.is_some()));
+    let (prefix, params) = header.params().split_at(usize::from(inner));
     let params = params.to_vec();
     crate::ir::IrSecondaryCtor {
         annotations: crate::ir::DeclarationAnnotations::default(),
@@ -1521,8 +1642,7 @@ fn materialized_secondary(
         lines: crate::ir::IrSecondaryCtorLines::default(),
         prefix_params: prefix.to_vec(),
         declared_spellings: Default::default(),
-        named_params: declaration
-            .function
+        named_params: function
             .regular_parameters
             .iter()
             .zip(&params)
