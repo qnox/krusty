@@ -209,6 +209,31 @@ impl Parser<'_> {
         )
     }
 
+    /// Continue `lo` with the range operators that follow it: `lo..hi` and `lo..<hi`, whose bounds
+    /// are additive expressions.
+    fn parse_range_tail(&mut self, mut lo: ExprId) -> ExprId {
+        loop {
+            let kind = if self.at(TokenKind::DotDot) {
+                RangeKind::Through
+            } else if self.at(TokenKind::DotDotLt) {
+                RangeKind::OpenEnd
+            } else {
+                return lo;
+            };
+            let lspan = self.file.expr_spans[lo.0 as usize];
+            let operator = self.tok().span;
+            self.bump(); // '..' / '..<'
+            self.skip_semicolons();
+            let hi = self.with_lambda_label(None, |parser| parser.parse_bp(9));
+            let rspan = self.file.expr_spans[hi.0 as usize];
+            lo = self.file.add_expr(
+                Expr::RangeTo { lo, hi, kind },
+                Span::new(lspan.lo, rspan.hi),
+            );
+            self.file.operator_token_spans.insert(lo.0, operator);
+        }
+    }
+
     fn parse_bp_inner(&mut self, min_bp: u8) -> ExprId {
         let label_mark = self.lambda_label_mark();
         let mut lhs = self.parse_prefix();
@@ -444,6 +469,9 @@ impl Parser<'_> {
                     // operand binds at additive precedence or tighter
                     let label = Some(name.clone());
                     let rhs = self.with_lambda_label(label, |parser| parser.parse_bp(9));
+                    // The operand of an infix call is a range expression: `a to b..c` is
+                    // `a to (b..c)`, as the range operator binds tighter than an infix call.
+                    let rhs = self.parse_range_tail(rhs);
                     let rspan = self.file.expr_spans[rhs.0 as usize];
                     let callee = self.file.add_expr(
                         Expr::Member {
