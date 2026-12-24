@@ -1171,6 +1171,7 @@ impl BodyLowering<'_> {
                     }
                     FirJumpKind::Break { target_depth } => self.ir.add_expr(IrExpr::Break {
                         label: Some(self.control_label(*target_depth, *target)?),
+                        inline_return: false,
                     }),
                     FirJumpKind::Continue { target_depth } => self.ir.add_expr(IrExpr::Continue {
                         label: Some(self.control_label(*target_depth, *target)?),
