@@ -1129,6 +1129,8 @@ impl BodyLowering<'_> {
             declared_receiver: None,
             declaring_receiver: None,
             parameters: &call.parameters,
+            declared_parameters: None,
+            inline_modifiers: &[],
             result,
             declared_result: None,
             overridden_results: &[],
@@ -1311,6 +1313,7 @@ impl BodyLowering<'_> {
         });
         let exit = self.ir.add_expr(IrExpr::Break {
             label: Some(label.clone()),
+            inline_return: true,
         });
         let try_body = self.ir.add_expr(IrExpr::Block {
             stmts: vec![store_result, exit],
@@ -1444,6 +1447,7 @@ impl BodyLowering<'_> {
         }
         let expression = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target: call.declaration,
                 default_provider: None,
                 params: call

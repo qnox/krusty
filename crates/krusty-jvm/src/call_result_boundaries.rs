@@ -172,6 +172,18 @@ fn test_erased_result_directly(ir: &mut IrFile) {
                 IrExpr::Variable {
                     init: Some(init), ..
                 } if ir.safe_cast_temporaries.contains(&(index as ExprId)) => (*init, false),
+                IrExpr::TypeOp {
+                    op: IrTypeOp::Cast | IrTypeOp::CastNonNull,
+                    arg,
+                    type_operand,
+                    ..
+                } if type_operand.is_jvm_scalar() => {
+                    // `id<Int>(a) as Int`: kotlinc checks the erased reference the call left
+                    // (null check, then the wrapper cast and unbox), not a value that a number
+                    // conversion already unboxed.
+                    let (produced, slot) = erased_scalar_operand(ir, *arg, *type_operand)?;
+                    return Some((index, produced, *arg, slot));
+                }
                 _ => return None,
             };
             let (produced, slot) = erased_reference_operand(ir, coercion)?;
@@ -205,6 +217,33 @@ fn test_erased_result_directly(ir: &mut IrFile) {
         ir.declaration_result_coercions.remove(&coercion);
         ir.jvm_external_result_coercions.remove(&coercion);
     }
+}
+
+/// The erased call result a coercion unboxes to the primitive `primitive`, and the reference slot
+/// that call leaves. The coercion qualifies on the same terms as [`erased_reference_operand`].
+fn erased_scalar_operand(ir: &IrFile, coercion: ExprId, primitive: Ty) -> Option<(ExprId, Ty)> {
+    if !ir.declaration_result_coercions.contains(&coercion) {
+        return None;
+    }
+    let IrExpr::TypeOp {
+        op: IrTypeOp::ImplicitCoercion,
+        arg: produced,
+        type_operand: substituted,
+        ..
+    } = ir.exprs.get(coercion as usize)?
+    else {
+        return None;
+    };
+    if *substituted != primitive
+        || declaration_result_call(ir, *produced) != Some(*produced)
+        || !emits_as_call(ir, *produced)
+    {
+        return None;
+    }
+    let slot = ir.physical_type(*produced)?;
+    krusty::jvm::physical_type::ir_ty_to_jvm(&slot)
+        .is_reference()
+        .then_some((*produced, slot))
 }
 
 /// The call result a reference coercion converts and the erased reference slot that call leaves.
@@ -362,6 +401,11 @@ fn check_enhanced_result_before_unbox(ir: &mut IrFile) {
         })
         .collect::<Vec<_>>();
     for (assertion, coercion, produced) in moves {
+        // The checked value keeps the reference slot the call left, so a consumer of the unboxing
+        // coercion that wants the wrapper back (a boxed override result) reads it unchanged.
+        if let Some(slot) = ir.physical_type(produced) {
+            ir.set_physical_type(coercion, slot);
+        }
         // The assertion's slot becomes the unboxing coercion, which now reads the checked value.
         ir.exprs.swap(assertion as usize, coercion as usize);
         if let IrExpr::TypeOp { arg, .. } = &mut ir.exprs[assertion as usize] {
@@ -390,7 +434,7 @@ mod tests {
             param_checks: Vec::new(),
         });
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(function)),
+            callee: Box::new(Callee::local(function)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -536,7 +580,7 @@ mod tests {
             let IrExpr::Call { callee, .. } = ir.expr(call) else {
                 panic!("the producer is a call");
             };
-            let Callee::Local(function) = **callee else {
+            let Callee::Local { function, .. } = **callee else {
                 panic!("the producer calls a local declaration");
             };
             ir.set_same_module_inlining(krusty::ir::SameModuleInlining::CompiledBodies);

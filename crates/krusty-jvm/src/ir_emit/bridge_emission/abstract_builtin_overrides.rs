@@ -11,7 +11,7 @@
 //! declaration's line and names its locals after the builtin declaration.
 
 use super::super::{method_descriptor, ClassWriter, EmitEnv, JvmSignatureFormatter};
-use super::read_only_stubs::{emit_forwarding, Target, ThrowingMethod};
+use super::read_only_stubs::{emit_forwarding, StubHost, Target, ThrowingMethod};
 use crate::abstract_builtin_overrides::{AbstractBuiltinOverride, SpecialBridge};
 use krusty::ir::{IrClass, IrFile};
 
@@ -20,17 +20,21 @@ const ACC_ABSTRACT: u16 = 0x0400;
 
 pub(super) fn emit(ir: &IrFile, class: &IrClass, cw: &mut ClassWriter, env: &EmitEnv<'_>) {
     let formatter = JvmSignatureFormatter::new(ir, env);
+    let host = StubHost {
+        run: env.run,
+        class,
+    };
     for member in env
         .collection_members
         .abstract_overrides
         .for_class(class.fq_name_id())
     {
-        emit_member(class, cw, &formatter, member);
+        emit_member(host, cw, &formatter, member);
     }
 }
 
 fn emit_member(
-    class: &IrClass,
+    host: StubHost<'_>,
     cw: &mut ClassWriter,
     formatter: &JvmSignatureFormatter<'_>,
     member: &AbstractBuiltinOverride,
@@ -45,20 +49,24 @@ fn emit_member(
     } else {
         std::borrow::Cow::Borrowed(&member.parameters)
     };
-    let signature = formatter
-        .method_positions(&signature_parameters, &member.signature_result())
-        .filter(|signature| *signature != descriptor);
+    // A mangled value-class member carries no generic signature. The carrier descriptor is not
+    // the substituted Kotlin type (`(I)Z` beside `contains(BridgeToken)`).
+    let signature = (member.jvm_name == member.name)
+        .then(|| formatter.method_positions(&signature_parameters, &member.signature_result()))
+        .flatten()
+        .filter(|signature| signature != &descriptor);
     cw.add_abstract_method_sig(
         ACC_PUBLIC | ACC_ABSTRACT,
-        &member.name,
+        &member.jvm_name,
         &descriptor,
         signature.as_deref(),
     );
     let target = Target {
-        name: &member.name,
+        name: &member.jvm_name,
         parameters: &parameters,
         result,
         result_box: None,
+        parameter_unbox: &member.parameter_unbox,
     };
     match &member.bridge {
         SpecialBridge::Renamed { jvm_name, erased } => {
@@ -79,7 +87,7 @@ fn emit_member(
                 signature: bridge_signature,
             };
             emit_forwarding::<{ 0x0001 | 0x0010 | 0x0040 }>(
-                class,
+                host,
                 cw,
                 &target,
                 &special,
@@ -96,7 +104,7 @@ fn emit_member(
                     signature: None,
                 };
                 emit_forwarding::<{ 0x0001 | 0x0040 | 0x1000 }>(
-                    class,
+                    host,
                     cw,
                     &target,
                     &bridge,
@@ -122,7 +130,7 @@ fn emit_member(
                 result != *erased_result && result.is_reference() && erased_result.is_reference();
             if !narrower {
                 emit_forwarding::<{ 0x0001 | 0x0010 | 0x0040 }>(
-                    class,
+                    host,
                     cw,
                     &target,
                     &bridge,
@@ -132,7 +140,7 @@ fn emit_member(
                 return;
             }
             emit_forwarding::<{ 0x0001 | 0x0010 | 0x0040 | 0x1000 }>(
-                class,
+                host,
                 cw,
                 &target,
                 &bridge,
@@ -145,7 +153,7 @@ fn emit_member(
                 ..bridge
             };
             emit_forwarding::<{ 0x0001 | 0x0010 | 0x0040 }>(
-                class, cw, &target, &special, result, checked,
+                host, cw, &target, &special, result, checked,
             );
         }
     }

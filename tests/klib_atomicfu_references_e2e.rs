@@ -27,13 +27,54 @@ use crate::common;
 use krusty::diag::DiagSink;
 use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantics};
 
+const TEMPLATE_CONSTANTS: &str =
+    include_str!("box_regressions/multimodule/DependencyTemplateFoldsConstants.kt");
+const INIT_BLOCK: &str =
+    include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt");
+const NULLABLE_ASSERTION: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyAssertsNonNullIntoNullableProperty.kt");
+const ANONYMOUS_SET: &str =
+    include_str!("box_regressions/multimodule/DependencyReturnsSetOfAnonymousObject.kt");
+const CONTINUATION_BOUND: &str =
+    include_str!("box_regressions/multimodule/DependencyContinuationBoundOfAClassFormal.kt");
+const LATEINIT_INITIALIZATION: &str =
+    include_str!("box_regressions/multimodule/DependencyTestsLateinitInitialization.kt");
+const WHEN_SUBJECT_PROOF: &str =
+    include_str!("box_regressions/multimodule/DependencyWhenSubjectProvesNonNull.kt");
+const CAPTURED_POSTFIX: &str =
+    include_str!("box_regressions/multimodule/DependencyPostfixIncrementOfACapturedVar.kt");
+const PRIVATE_BOUND: &str =
+    include_str!("box_regressions/multimodule/DependencyInlineBoundOfAPrivateNestedClassifier.kt");
+const FUNCTION_REFERENCE_NAME: &str =
+    include_str!("box_regressions/multimodule/DependencyReadsNameOfFunctionReference.kt");
+const SMART_CAST_FLOATING_POINT: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyComparesSmartCastFloatingPoint.kt");
+const GENERIC_CONSTRUCTOR_REFERENCE: &str =
+    include_str!("box_regressions/multimodule/DependencyReferencesGenericConstructor.kt");
+const PRIVATE_SETUP: &str = include_str!(
+    "box_regressions/multimodule/DependencyBuildsAnObjectLiteralThroughAPrivateSetup.kt"
+);
+const PRIVATE_CLASS_PARAMETER: &str = include_str!(
+    "box_regressions/multimodule/DependencyConstructsPrivateClassTakingPrivateClass.kt"
+);
+const RANGE_VALUE: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyReturnsARangeValue.kt");
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
+const DELEGATED: &str =
+    include_str!("box_regressions/multimodule/atomicfuDependencyDelegatedProperty.kt");
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
 const OUTER: &str = include_str!("box_regressions/multimodule/atomicfuDependencyOuterAtomic.kt");
+const PRIVATE_CLASS_INLINE: &str =
+    include_str!("box_regressions/multimodule/atomicfuDependencyPrivateClassInlineMember.kt");
 const NOT_NULL: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNotNull.kt");
 const GENERIC_RECEIVER: &str =
     include_str!("box_regressions/multimodule/atomicfuDependencyGenericReceiver.kt");
+const EXTENSION_REFERENCE: &str = include_str!(
+    "box_regressions/multimodule/DependencyReferencesExtensionFunctionAsReflectiveType.kt"
+);
+const BOUND_ADAPTER: &str =
+    include_str!("box_regressions/multimodule/DependencyBoundAdapterOverExtensionReceiver.kt");
 const ARRAY_ELEMENTS: &str =
     include_str!("box_regressions/multimodule/atomicfuDependencyArrayElementsAsTypeParameter.kt");
 
@@ -74,6 +115,115 @@ fn dependency_atomicfu_plain_property_references_update_their_field() {
             "-XXLanguage:-IrRichCallableReferencesInKlibs",
         ],
     );
+}
+
+/// A library body builds an object literal with an `init` block, the library built by
+/// kotlinc-native like ktor's utils.
+#[test]
+fn a_dependency_builds_an_object_literal_with_an_init_block() {
+    atomicfu_consumer_runs(INIT_BLOCK, &[]);
+}
+
+/// A library body stores a `!!` read into a nullable property, which kotlinc types as the
+/// property's nullable type, the library built by kotlinc-native like ktor's utils.
+#[test]
+fn a_dependency_stores_a_not_null_assertion_into_a_nullable_property() {
+    atomicfu_consumer_runs(NULLABLE_ASSERTION, &[]);
+}
+
+#[test]
+fn a_dependency_template_folds_constants_of_other_types() {
+    atomicfu_consumer_runs(TEMPLATE_CONSTANTS, &[]);
+}
+
+/// A library body returns a range value, built by kotlinc-native like the rest of the dependency
+/// programs.
+#[test]
+fn a_dependency_returns_a_range_value() {
+    atomicfu_consumer_runs(RANGE_VALUE, &[]);
+}
+
+/// A library suspend member of a generic class bounded by an interface and its nested class.
+#[test]
+fn a_dependency_suspend_member_of_a_class_bounded_by_an_interface_runs() {
+    atomicfu_consumer_runs(CONTINUATION_BOUND, &[]);
+}
+
+/// A library member tests a `lateinit` property of its class through `::property.isInitialized`,
+/// which kotlinc compiles to a null check of the field; the reference is never a value.
+#[test]
+fn a_dependency_tests_whether_a_lateinit_property_is_initialized() {
+    atomicfu_consumer_runs(LATEINIT_INITIALIZATION, &[]);
+}
+
+/// An older producer, or `-Xklib-ir-inliner=disabled`, serializes the `isInitialized` call with
+/// its property reference, as ktor's KLIBs do; a current one has already lowered it to a field
+/// read.
+#[test]
+fn a_dependency_tests_whether_a_lateinit_property_is_initialized_in_an_uninlined_producer() {
+    atomicfu_consumer_runs(LATEINIT_INITIALIZATION, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// A library `when` over a nullable parameter proves it non-null in its `else` branch.
+#[test]
+fn a_dependency_when_subject_proves_a_parameter_non_null() {
+    atomicfu_consumer_runs(WHEN_SUBJECT_PROOF, &[]);
+}
+
+/// A library lambda post-increments a variable it captures.
+#[test]
+fn a_dependency_post_increments_a_captured_variable() {
+    atomicfu_consumer_runs(CAPTURED_POSTFIX, &["-Xklib-ir-inliner=disabled"]);
+}
+
+/// A library inline member bounded by a nested interface of a private sealed interface.
+#[test]
+fn a_dependency_inline_member_bounded_by_a_private_nested_interface_runs() {
+    atomicfu_consumer_runs(PRIVATE_BOUND, &[]);
+}
+
+#[test]
+fn a_dependency_returns_a_set_of_an_anonymous_object_as_its_supertype() {
+    atomicfu_consumer_runs(ANONYMOUS_SET, &[]);
+}
+
+#[test]
+fn a_dependency_reads_the_name_of_a_function_reference() {
+    atomicfu_consumer_runs(FUNCTION_REFERENCE_NAME, &[]);
+}
+
+#[test]
+fn a_dependency_compares_a_smart_cast_floating_point_operand() {
+    atomicfu_consumer_runs(SMART_CAST_FLOATING_POINT, &[]);
+}
+
+#[test]
+fn a_dependency_references_a_generic_class_constructor() {
+    atomicfu_consumer_runs(GENERIC_CONSTRUCTOR_REFERENCE, &[]);
+}
+
+#[test]
+fn a_dependency_builds_an_object_literal_through_a_private_setup() {
+    atomicfu_consumer_runs(PRIVATE_SETUP, &[]);
+}
+
+#[test]
+fn a_dependency_constructs_a_private_class_taking_a_private_class() {
+    atomicfu_consumer_runs(PRIVATE_CLASS_PARAMETER, &[]);
+}
+
+/// A property delegated to an atomic (`by atomic(...)`) passes itself to the atomic's accessors as
+/// an unbound `KProperty`, which designates no field. The library is built without the plugin, as
+/// ktor's is, and by kotlinc-native; krusty's own plugin lowers the same program as a shared
+/// regression.
+#[test]
+fn a_dependency_property_delegated_to_an_atomic_runs() {
+    unplugged_consumer_runs(DELEGATED, &[]);
+}
+
+#[test]
+fn a_dependency_property_delegated_to_an_atomic_runs_in_an_uninlined_producer() {
+    unplugged_consumer_runs(DELEGATED, &["-Xklib-ir-inliner=disabled"]);
 }
 
 #[test]
@@ -122,6 +272,17 @@ fn a_dependency_asserts_its_reference_atomic_read_non_null_in_a_lambda_it_passes
     atomicfu_consumer_runs(NOT_NULL, &["-Xklib-ir-inliner=disabled"]);
 }
 
+/// A private inline member of an open class is expanded at its calls, not dispatched.
+#[test]
+fn a_dependency_private_class_inline_member_updates_its_atomic() {
+    atomicfu_consumer_runs(PRIVATE_CLASS_INLINE, &[]);
+}
+
+#[test]
+fn a_dependency_private_class_inline_member_call_updates_its_atomic() {
+    atomicfu_consumer_runs(PRIVATE_CLASS_INLINE, &["-Xklib-ir-inliner=disabled"]);
+}
+
 /// A member of a generic class is called on a reference atomic's read, which the field intrinsic
 /// returns as `Any?` with no cast to the class.
 #[test]
@@ -159,9 +320,52 @@ fn a_dependency_maps_its_atomic_array_elements_to_its_nullable_type_parameter_in
     );
 }
 
+/// A library returns, calls and takes an unbound reference to an extension function, typed as the
+/// reflective function class marked `@ExtensionFunctionType`.
+#[test]
+fn a_dependency_lowers_an_unbound_reference_to_an_extension_function() {
+    atomicfu_consumer_runs(EXTENSION_REFERENCE, &[]);
+}
+
+/// A bound reference adapted over an extension function's receiver is serialized by a producer
+/// without rich callable references as an adapter that declares the bound value as its extension
+/// receiver.
+#[test]
+fn a_dependency_adapts_a_bound_reference_over_an_extension_receiver() {
+    atomicfu_consumer_runs(BOUND_ADAPTER, &[]);
+}
+
+#[test]
+fn a_dependency_adapts_a_bound_reference_over_an_extension_receiver_in_an_uninlined_producer() {
+    atomicfu_consumer_runs(BOUND_ADAPTER, &["-Xklib-ir-inliner=disabled"]);
+}
+
+#[test]
+fn a_dependency_adapts_a_bound_reference_over_an_extension_receiver_in_a_plain_reference_producer()
+{
+    atomicfu_consumer_runs(
+        BOUND_ADAPTER,
+        &[
+            "-Xklib-ir-inliner=disabled",
+            "-XXLanguage:-IrRichCallableReferencesInKlibs",
+        ],
+    );
+}
+
 /// Produce `program`'s atomicfu library with `producer_arguments`, then compile and run its
 /// consumer against the library's serialized bodies on Native.
 fn atomicfu_consumer_runs(program: &str, producer_arguments: &[&str]) {
+    consumer_runs(program, producer_arguments, true);
+}
+
+/// [`atomicfu_consumer_runs`] for a library its producer builds without the atomicfu compiler
+/// plugin, as a library that only depends on atomicfu's runtime does: its atomics stay
+/// `AtomicRef` objects, and a delegated one keeps its accessor calls.
+fn unplugged_consumer_runs(program: &str, producer_arguments: &[&str]) {
+    consumer_runs(program, producer_arguments, false);
+}
+
+fn consumer_runs(program: &str, producer_arguments: &[&str], plugin_applied: bool) {
     let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE").map(std::path::PathBuf::from) else {
         assert!(
             std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
@@ -197,8 +401,11 @@ fn atomicfu_consumer_runs(program: &str, producer_arguments: &[&str]) {
     let source = work.join(&library_file);
     std::fs::write(&source, &library).unwrap();
     let library = work.join("counter");
-    let output = std::process::Command::new(root.join("bin/kotlinc-native"))
-        .arg(format!("-Xplugin={}", plugin.display()))
+    let mut producer = std::process::Command::new(root.join("bin/kotlinc-native"));
+    if plugin_applied {
+        producer.arg(format!("-Xplugin={}", plugin.display()));
+    }
+    let output = producer
         .arg("-l")
         .arg(&atomicfu)
         .args(producer_arguments)
@@ -273,4 +480,109 @@ fn atomicfu_consumer_runs(program: &str, producer_arguments: &[&str]) {
     );
     assert_eq!(output.stderr, Vec::<u8>::new());
     std::fs::remove_dir_all(work).unwrap();
+}
+
+const TRY_EVERY_PATH_LEAVES: &str =
+    include_str!("box_regressions/multimodule/DependencyEndsInATryWhoseEveryPathLeaves.kt");
+
+/// A library function ends in a `try` all of whose paths leave it.
+#[test]
+fn a_dependency_ends_in_a_try_whose_every_path_leaves() {
+    atomicfu_consumer_runs(TRY_EVERY_PATH_LEAVES, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_ends_in_a_try_whose_every_path_leaves() {
+    atomicfu_consumer_runs(TRY_EVERY_PATH_LEAVES, &["-Xklib-ir-inliner=disabled"]);
+}
+
+const SUSPEND_REFERENCE: &str =
+    include_str!("box_regressions/multimodule/DependencyReferencesASuspendFunction.kt");
+
+/// A library function passes a reference to a suspend function as a suspend function value.
+#[test]
+fn a_dependency_references_a_suspend_function() {
+    atomicfu_consumer_runs(SUSPEND_REFERENCE, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_references_a_suspend_function() {
+    atomicfu_consumer_runs(SUSPEND_REFERENCE, &["-Xklib-ir-inliner=disabled"]);
+}
+
+const OVERRIDE_OF_INTERFACE_MEMBER_DEFAULTS: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults.kt");
+
+/// A library body calls an override and leaves out arguments an interface member declares.
+#[test]
+fn a_dependency_body_calls_an_override_of_an_interface_member_leaving_defaults() {
+    atomicfu_consumer_runs(OVERRIDE_OF_INTERFACE_MEMBER_DEFAULTS, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_body_calls_an_override_of_an_interface_member_leaving_defaults() {
+    atomicfu_consumer_runs(
+        OVERRIDE_OF_INTERFACE_MEMBER_DEFAULTS,
+        &["-Xklib-ir-inliner=disabled"],
+    );
+}
+
+const PRIVATE_INTERFACE_MEMBER: &str = include_str!(
+    "box_regressions/multimodule/DependencyOverrideOfAPrivateNestedInterfaceMember.kt"
+);
+/// A library class implements a member of a class-private interface that an inline member calls.
+#[test]
+fn a_dependency_overrides_a_member_of_a_private_nested_interface() {
+    atomicfu_consumer_runs(PRIVATE_INTERFACE_MEMBER, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_overrides_a_member_of_a_private_nested_interface() {
+    atomicfu_consumer_runs(PRIVATE_INTERFACE_MEMBER, &["-Xklib-ir-inliner=disabled"]);
+}
+
+const PRIVATE_DEFAULT: &str =
+    include_str!("box_regressions/multimodule/DependencyPrivateNestedInterfaceDefaultBody.kt");
+/// A library calls a default body of an interface private to its enclosing class.
+#[test]
+fn a_dependency_calls_a_default_body_of_a_private_nested_interface() {
+    atomicfu_consumer_runs(PRIVATE_DEFAULT, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_calls_a_default_body_of_a_private_nested_interface() {
+    atomicfu_consumer_runs(PRIVATE_DEFAULT, &["-Xklib-ir-inliner=disabled"]);
+}
+
+const PRIVATE_CONSTRUCTOR_REFERENCE: &str = include_str!(
+    "box_regressions/multimodule/DependencyReferencesAPrivateNestedClassConstructor.kt"
+);
+/// A library member references the constructor of a class private to its enclosing class.
+#[test]
+fn a_dependency_references_a_private_nested_class_constructor() {
+    atomicfu_consumer_runs(PRIVATE_CONSTRUCTOR_REFERENCE, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_references_a_private_nested_class_constructor() {
+    atomicfu_consumer_runs(
+        PRIVATE_CONSTRUCTOR_REFERENCE,
+        &["-Xklib-ir-inliner=disabled"],
+    );
+}
+
+const LITERAL_OBJECT: &str =
+    include_str!("box_regressions/multimodule/DependencyConstructorLiteralReadsObject.kt");
+
+/// A library constructor initializes a property with an object literal whose member reads a
+/// library object, the library built by kotlinc-native like ktor's pipeline.
+#[test]
+fn a_dependency_constructor_literal_reads_a_library_object() {
+    atomicfu_consumer_runs(LITERAL_OBJECT, &[]);
 }

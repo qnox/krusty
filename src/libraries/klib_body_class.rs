@@ -29,6 +29,44 @@ pub struct KlibBodyClassContract {
     pub(crate) is_external: bool,
     /// Exact primary declaration, including a private primary that is not a public candidate.
     pub(crate) primary_constructor: Option<KlibPublicIdSignature>,
+    /// For the generated companion of a Native interop struct, which has no body: what its
+    /// qualified `@CStruct.VarType` and the library's `CStructVar.Type` determine.
+    pub(crate) struct_type: Option<CStructVarType>,
+}
+
+/// The initialization of an interop struct's generated companion, as Kotlin/Native generates it at
+/// link time: `object Companion : CStructVar.Type(size, align)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CStructVarType {
+    pub(crate) size: i64,
+    pub(crate) align: i32,
+    /// The primary constructor of `kotlinx.cinterop.CStructVar.Type` the object delegates to.
+    pub(crate) super_constructor: super::KlibDependencyCallable,
+}
+
+const VAR_TYPE: &str = "kotlinx/cinterop/internal/CStruct$VarType";
+pub(crate) const STRUCT_TYPE: &str = "kotlinx/cinterop/CStructVar$Type";
+
+/// The size and alignment of the single qualified `@CStruct.VarType` of `annotations`, when it
+/// carries exactly those two arguments.
+pub(crate) fn c_struct_var_type(
+    annotations: &[crate::types::ResolvedAnnotation],
+) -> Option<(i64, i32)> {
+    let identity = crate::types::type_name(VAR_TYPE);
+    let mut applications = annotations
+        .iter()
+        .filter(|annotation| annotation.annotation == identity);
+    let application = applications
+        .next()
+        .filter(|_| applications.next().is_none())?;
+    match application.arguments.as_slice() {
+        [(size, crate::types::AnnotationValue::Long(size_value)), (align, crate::types::AnnotationValue::Int(align_value))]
+            if size == "size" && align == "align" =>
+        {
+            Some((*size_value, *align_value))
+        }
+        _ => None,
+    }
 }
 
 impl KlibBodyClassContract {
@@ -114,7 +152,10 @@ impl KlibBodyClassContract {
         self.is_value
             || (matches!(
                 self.kind,
-                super::TypeKind::Class | super::TypeKind::Object | super::TypeKind::Enum
+                super::TypeKind::Class
+                    | super::TypeKind::Object
+                    | super::TypeKind::Enum
+                    | super::TypeKind::Annotation
             ) && matches!(
                 self.modality,
                 KotlinModality::Final

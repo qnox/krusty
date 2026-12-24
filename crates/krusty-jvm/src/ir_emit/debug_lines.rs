@@ -39,25 +39,17 @@ pub(super) struct OperandLines {
     /// Expression whose `evaluated_result_end_line` `nop` is omitted because a scratch inline
     /// lambda node marks that closing line on its own return instruction instead.
     pub(super) omitted_evaluated_result_end: Option<ExprId>,
-}
-
-/// Whether `expression` or a node under it is a call of an inline conversion member a backend
-/// lowering realized in place.
-fn holds_inlined_conversion(ir: &IrFile, expression: ExprId) -> bool {
-    if matches!(
-        ir.fir_origins.get(&expression),
-        Some(krusty::ir::IrNodeOrigin::Synthetic {
-            kind: krusty::fir::SyntheticOriginKind::InlinedConversion,
-            ..
-        })
-    ) {
-        return true;
-    }
-    let mut found = false;
-    krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| {
-        found = found || holds_inlined_conversion(ir, child);
-    });
-    found
+    /// The call line a value class local receiver marks at its store, the block it belongs to
+    /// and the line (see [`Emitter::loads_value_class_local_receiver`]).
+    pub(super) value_class_receiver_line: Option<(ExprId, u32)>,
+    /// Top-level implicit scalar-unboxing coercion (`coercion_expr`, `line_owner`, `line`) whose
+    /// consumer marks its source line before unboxing (e.g., `&&`/`||`/`!` unboxing an inlined
+    /// generic Boolean result before the jump).
+    pub(super) pre_unbox_line: Option<(ExprId, ExprId, u32)>,
+    /// How each emitted property read was physically realized, by that read, for the platform-value
+    /// check that may wrap it (see [`Emitter::emit_null_assertion_check`]).
+    pub(super) property_read_realizations:
+        krusty::fx_hash::HashMap<ExprId, super::null_assertions::PropertyReadRealization>,
 }
 
 fn first_block_expression(ir: &IrFile, block: ExprId) -> ExprId {
@@ -199,7 +191,12 @@ impl Emitter<'_> {
     /// its kind marks there, then a suspend callee's call line (see
     /// [`Self::mark_suspend_call_line`]).
     pub(super) fn mark_value_entry_lines(&mut self, expression: ExprId, code: &mut CodeBuilder) {
-        self.mark_value_expression_start(expression, code);
+        self.mark_safe_call_chain_start(expression, code);
+        // The innermost selector of a folded chain marks after its receiver is evaluated (its
+        // guard), not before it.
+        if !self.is_innermost_safe_call_chain_member(expression) {
+            self.mark_value_expression_start(expression, code);
+        }
         self.mark_suspend_call_line(expression, code);
     }
 
@@ -234,7 +231,7 @@ impl Emitter<'_> {
     }
 
     /// The suspend call `expression` is, or evaluates under casts of its result.
-    fn suspend_call_under_result_casts(&self, expression: ExprId) -> Option<ExprId> {
+    pub(super) fn suspend_call_under_result_casts(&self, expression: ExprId) -> Option<ExprId> {
         let mut current = expression;
         while let IrExpr::TypeOp {
             op: IrTypeOp::Cast | IrTypeOp::CastNonNull | IrTypeOp::ImplicitCoercion,
@@ -363,22 +360,6 @@ impl Emitter<'_> {
             self.note_inlined_expression(expression, code);
             let line = self.mapped_expression_line(expression, line);
             code.mark_line(line);
-        }
-    }
-
-    /// Mark the line of a conditional branch's body before its first instruction when that
-    /// body converts a value with an inlined call: kotlinc registers the line again there
-    /// whatever line the mapper last marked.
-    pub(super) fn mark_line_before_converted_arm(
-        &mut self,
-        operand: ExprId,
-        code: &mut CodeBuilder,
-    ) {
-        let Some(line) = self.ir.source_line(operand).filter(|&line| line != 0) else {
-            return;
-        };
-        if holds_inlined_conversion(self.ir, operand) {
-            code.inlined_line(line.min(u32::from(u16::MAX)) as u16);
         }
     }
 
@@ -701,12 +682,62 @@ impl Emitter<'_> {
     /// compiler generated has no source line and no instruction of its own; the `nop` of a line
     /// that has other instructions is cleaned up with every other redundant `nop`.
     pub(super) fn mark_boolean_constant(&mut self, constant: ExprId, code: &mut CodeBuilder) {
-        let Some(line) = self.ir.source_line(constant) else {
+        let lines = self.source_lines(constant);
+        self.write_site(
+            constant,
+            crate::line_numbers::visit_const(true, lines),
+            code,
+        );
+    }
+
+    /// The lines of `expression`'s offsets, as a kotlinc mark site reads them.
+    pub(super) fn source_lines(&self, expression: ExprId) -> crate::line_numbers::NodeLines {
+        crate::line_numbers::NodeLines {
+            source_line: self.ir.source_line(expression),
+        }
+    }
+
+    /// Write what a kotlinc visit does at its site (`crate::line_numbers::sites`): its line,
+    /// mapped through the class's source map for an inline copy, then the `nop` that carries it.
+    pub(super) fn write_site(
+        &mut self,
+        expression: ExprId,
+        mark: crate::line_numbers::SiteMark,
+        code: &mut CodeBuilder,
+    ) {
+        let Some(line) = mark.line.filter(|&line| line != 0) else {
             return;
         };
-        if line != 0 {
-            self.mark_expression_line(constant, line, code);
+        self.mark_expression_line(expression, line, code);
+        if mark.nop_after {
             code.nop();
+        }
+    }
+
+    /// [`Self::write_site`] for a node that marks where its code starts: the line is the node's
+    /// start line (see [`Self::mark_expression_start`]), which an in-place expansion, a callable
+    /// scope and a generated call without a source start of their own do not have.
+    pub(super) fn write_start_site(
+        &mut self,
+        expression: ExprId,
+        site: fn(crate::line_numbers::NodeLines) -> crate::line_numbers::SiteMark,
+        code: &mut CodeBuilder,
+    ) {
+        if crate::line_numbers::is_in_place_expansion(self.ir, expression) {
+            return;
+        }
+        let Some(line) = self.expression_start_line(expression, code) else {
+            return;
+        };
+        let mark = site(crate::line_numbers::NodeLines {
+            source_line: Some(line),
+        });
+        // `expression_start_line` already mapped the line through the source map.
+        if let Some(line) = mark.line {
+            code.mark_line(line);
+            if mark.nop_after {
+                code.nop();
+            }
         }
     }
 

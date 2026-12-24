@@ -8,6 +8,31 @@ use crate::resolve::selected_result_publication::{
 };
 use crate::types::Ty;
 
+/// Origin of a member-property lookup so expectation probes never trigger eager forward-read
+/// diagnostics while value reads and direct invocations report them.
+#[derive(Clone, Copy)]
+pub(super) enum MemberPropertyOrigin {
+    Read(crate::fir::OriginId),
+    Invoke(crate::fir::OriginId),
+    Probe,
+}
+
+impl MemberPropertyOrigin {
+    fn publication_origin(self) -> Option<crate::fir::OriginId> {
+        match self {
+            Self::Read(origin) => Some(origin),
+            Self::Invoke(_) | Self::Probe => None,
+        }
+    }
+
+    fn eager_origin(self) -> Option<crate::fir::OriginId> {
+        match self {
+            Self::Read(origin) | Self::Invoke(origin) => Some(origin),
+            Self::Probe => None,
+        }
+    }
+}
+
 impl ProductionSignatureSemantics<'_> {
     /// The property type call syntax consults for an `invoke` callee: one still being computed has
     /// no type, so it offers no callee.
@@ -16,10 +41,12 @@ impl ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         receiver: Ty,
         spelling: &str,
+        origin: Option<crate::fir::OriginId>,
         demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<Option<crate::fir::ResolvedTy>, crate::fir::DiagnosticId> {
+        let origin = origin.map_or(MemberPropertyOrigin::Probe, MemberPropertyOrigin::Invoke);
         crate::fir::DiagnosticId::probe(
-            self.selected_member_property_type(scope, receiver, spelling, None, demand),
+            self.selected_member_property_type(scope, receiver, spelling, origin, demand),
         )
     }
 
@@ -28,9 +55,10 @@ impl ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         receiver: Ty,
         spelling: &str,
-        publication_origin: Option<crate::fir::OriginId>,
+        origin: MemberPropertyOrigin,
         demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<Option<crate::fir::ResolvedTy>, crate::fir::DiagnosticId> {
+        let publication_origin = origin.publication_origin();
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
         let source = self.source_over(&module);
         let implicit_receivers = self.implicit_receivers(scope);
@@ -107,11 +135,18 @@ impl ProductionSignatureSemantics<'_> {
                     )
                 });
                 if let Some(source) = extension.source_key {
-                    if let Some(signature) = self.demanded_source_signature(
-                        Some(scope),
-                        extension.stable_declaration,
-                        demand,
-                    )? {
+                    let signature = match origin.eager_origin() {
+                        Some(eager_origin) => self.demanded_eager_source_signature(
+                            scope,
+                            extension.stable_declaration,
+                            eager_origin,
+                            demand,
+                        )?,
+                        None => {
+                            self.demanded_source_signature(extension.stable_declaration, demand)?
+                        }
+                    };
+                    if let Some(signature) = signature {
                         let alias = signature.result_alias();
                         return self
                             .apply_demanded_source_property(

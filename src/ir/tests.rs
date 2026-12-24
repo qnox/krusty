@@ -180,6 +180,7 @@ fn shift_value_indices_shifts_lambda_captures_not_inline_body() {
         variable: 1,
         variable_name: Some("item".into()),
         destructuring_container: false,
+        variable_ty: Ty::Int,
         counter: Ty::Int,
         source: crate::ir::IrProgressionSource::Literal {
             operation: crate::fir::FirRangeOperation::Through,
@@ -600,6 +601,7 @@ fn a_checked_range_declaration_reserves_its_value_slot() {
         variable: 7,
         variable_name: None,
         destructuring_container: false,
+        variable_ty: crate::types::Ty::UInt,
         counter: crate::types::Ty::UInt,
         source: IrProgressionSource::Literal {
             operation: crate::fir::FirRangeOperation::Through,

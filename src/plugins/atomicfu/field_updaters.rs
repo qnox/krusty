@@ -59,6 +59,7 @@ impl LoweredUpdater {
                     as u32,
                 receiver: instance,
                 args: vec![],
+                type_arguments: Box::default(),
             },
             ExtensionHandler::FieldUpdater | ExtensionHandler::Boxed => IrExpr::Call {
                 callee: Box::new(Callee::ClassStatic {
@@ -501,6 +502,7 @@ fn publish_with(
 
 fn external(function: &BoundRuntimeFunction) -> Callee {
     Callee::External {
+        delegated_forwarder: None,
         target: function.target,
         default_provider: None,
         params: function.params.clone(),

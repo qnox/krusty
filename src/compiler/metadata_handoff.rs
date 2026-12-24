@@ -322,6 +322,7 @@ pub(super) fn accept_active_debug_metadata(
         }
     }
     attach_specialized_copy_lines(ir);
+    attach_specialized_copy_annotations(ir);
 }
 
 /// A call-site copy of an anonymous object can be taken before its declaration's members receive
@@ -356,6 +357,82 @@ fn attach_specialized_copy_lines(ir: &mut IrFile) {
         ] {
             if copied.is_none() {
                 *copied = line;
+            }
+        }
+    }
+}
+
+/// Call-site copies of an anonymous object taken before the source class's metadata group ran
+/// miss the annotations later attached to the source class and its methods. Propagate them in
+/// ascending specialization order so copies-of-copies inherit transitively too.
+pub(super) fn attach_specialized_copy_annotations(ir: &mut IrFile) {
+    let mut copies = ir
+        .specialized_anonymous_classes
+        .iter()
+        .map(|(&class, specialization)| {
+            let mut methods = specialization
+                .method_clones
+                .iter()
+                .map(|(&source, &copy)| (source, copy))
+                .collect::<Vec<_>>();
+            methods.sort_unstable();
+            (class, specialization.source, methods)
+        })
+        .collect::<Vec<_>>();
+    copies.sort_unstable_by_key(|(class, _, _)| *class);
+    for (copy_class, source_class, methods) in copies {
+        let source_applied = ir.classes[source_class as usize]
+            .applied_annotations
+            .clone();
+        if source_applied.declares_annotations() {
+            ir.classes[copy_class as usize].applied_annotations = source_applied;
+        }
+        let source_primary_ctor = ir.classes[source_class as usize]
+            .primary_ctor_annotations
+            .clone();
+        if source_primary_ctor.declares_annotations() {
+            ir.classes[copy_class as usize].primary_ctor_annotations = source_primary_ctor;
+        }
+        let source_fields = ir.classes[source_class as usize].field_annotations.clone();
+        if !source_fields.is_empty() {
+            ir.classes[copy_class as usize].field_annotations = source_fields;
+        }
+        let source_properties = ir.classes[source_class as usize]
+            .property_annotations
+            .clone();
+        if !source_properties.is_empty() {
+            ir.classes[copy_class as usize].property_annotations = source_properties;
+        }
+        let source_ctor_params = ir.classes[source_class as usize]
+            .ctor_param_annotations
+            .clone();
+        if !source_ctor_params.is_empty() {
+            let source_prefix = ir.classes[source_class as usize].constructor_prefix_count as usize;
+            let copy_prefix = ir.classes[copy_class as usize].constructor_prefix_count as usize;
+            assert!(
+                source_prefix <= source_ctor_params.len(),
+                "source class {source_class} constructor_prefix_count ({source_prefix}) exceeds ctor_param_annotations length ({})",
+                source_ctor_params.len(),
+            );
+            let user_params = &source_ctor_params[source_prefix..];
+            let mut shifted = Vec::with_capacity(copy_prefix + user_params.len());
+            shifted.resize_with(copy_prefix, crate::ir::DeclarationAnnotations::default);
+            shifted.extend_from_slice(user_params);
+            ir.classes[copy_class as usize].ctor_param_annotations = shifted;
+        }
+
+        for (source_method, copy_method) in methods {
+            if let Some(annotations) = ir.function_annotations.get(&source_method).cloned() {
+                ir.function_annotations.insert(copy_method, annotations);
+            }
+            if let Some(annotations) = ir.function_source_annotations.get(&source_method).cloned() {
+                ir.function_source_annotations
+                    .insert(copy_method, annotations);
+            }
+            let source_param_annotations =
+                ir.declared_parameters(source_method).annotations.clone();
+            if !source_param_annotations.is_empty() {
+                ir.declared_parameters_mut(copy_method).annotations = source_param_annotations;
             }
         }
     }

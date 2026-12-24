@@ -984,6 +984,11 @@ fn posix_sockets_and_epoll_serve_a_loopback_connection() {
 }
 
 #[test]
+fn posix_address_text_is_written_and_read_as_glibc_does() {
+    run_driver_everywhere("posix_inet");
+}
+
+#[test]
 fn posix_threads_keep_their_own_errno_and_share_mutexes() {
     run_driver_everywhere_building_only_on("posix_threads", SIGNAL_ACTIONS_NOT_EMULATED);
 }
@@ -1046,6 +1051,16 @@ fn a_floating_remainder_is_exact_and_a_nan_comes_back_quiet() {
 #[test]
 fn the_adjacent_floating_value_steps_one_representable_value_in_the_asked_direction() {
     run_driver("fp_neighbour_known_answers");
+}
+
+#[test]
+fn decimal_digits_parse_to_the_exact_ieee_754_double_or_float() {
+    run_driver("fp_parse_known_answers");
+}
+
+#[test]
+fn integer_bits_reinterpret_as_the_exact_float_or_double() {
+    run_driver("fp_bits_known_answers");
 }
 
 #[test]
@@ -2378,6 +2393,7 @@ const NATIVE_RUNTIME_BUILD_DIRECTIVES: &str = "\
     cargo:rerun-if-changed=runtime/krusty_gc.c\n\
     cargo:rerun-if-changed=runtime/krusty_threads.c\n\
     cargo:rerun-if-changed=runtime/krusty_workers.c\n\
+    cargo:rerun-if-changed=runtime/krusty_platform.c\n\
     cargo:rerun-if-changed=runtime/krusty_start.c\n\
     cargo:rerun-if-changed=runtime/krusty_posix_thread.c\n\
     cargo:rerun-if-changed=runtime/krusty_posix_io.c\n\
@@ -2462,7 +2478,7 @@ fn a_missing_runtime_compiler_leaves_the_native_target_unavailable() {
          /// The runtime sources every target's objects were compiled from, in the table's order. Only\n\
          /// the test that checks the table against them reads it.\n\
          #[cfg(test)]\n\
-         pub const SOURCES: &[&str] = &[\"krusty_rt.c\", \"krusty_string_search.c\", \"krusty_string_builder_insert.c\", \"krusty_unsigned_arrays.c\", \"krusty_collections.c\", \"krusty_maps.c\", \"krusty_classes.c\", \"krusty_type_reflection.c\", \"krusty_lang.c\", \"krusty_appendable.c\", \"krusty_fp.c\", \"krusty_regex_decomposition.c\", \"krusty_regex_decomposition_data.c\", \"krusty_math_data.c\", \"krusty_math_exp.c\", \"krusty_math_expf.c\", \"krusty_math_pow.c\", \"krusty_math_powf.c\", \"krusty_math_atan.c\", \"krusty_math_round.c\", \"krusty_gc.c\", \"krusty_threads.c\", \"krusty_workers.c\", \"krusty_start.c\", \"krusty_posix_thread.c\", \"krusty_posix_io.c\", \"krusty_posix_net.c\", \"krusty_posix_process.c\", \"krusty_posix_string.c\"];\n"
+         pub const SOURCES: &[&str] = &[\"krusty_rt.c\", \"krusty_string_search.c\", \"krusty_string_builder_insert.c\", \"krusty_unsigned_arrays.c\", \"krusty_collections.c\", \"krusty_maps.c\", \"krusty_classes.c\", \"krusty_type_reflection.c\", \"krusty_lang.c\", \"krusty_appendable.c\", \"krusty_fp.c\", \"krusty_regex_decomposition.c\", \"krusty_regex_decomposition_data.c\", \"krusty_math_data.c\", \"krusty_math_exp.c\", \"krusty_math_expf.c\", \"krusty_math_pow.c\", \"krusty_math_powf.c\", \"krusty_math_atan.c\", \"krusty_math_round.c\", \"krusty_gc.c\", \"krusty_threads.c\", \"krusty_workers.c\", \"krusty_platform.c\", \"krusty_start.c\", \"krusty_posix_thread.c\", \"krusty_posix_io.c\", \"krusty_posix_net.c\", \"krusty_posix_process.c\", \"krusty_posix_string.c\"];\n"
     );
 }
 

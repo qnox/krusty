@@ -361,6 +361,9 @@ pub(crate) enum RootValue<B> {
 pub(crate) enum ContextValue {
     ImplicitReceiver {
         ty: Ty,
+        /// The `(scope, slot)` identity of the receiver the value selected, which names that exact
+        /// rung to the checker's own receiver of the same identity.
+        identity: (usize, usize),
         current: bool,
         receiver_depth: usize,
         context_name: Option<String>,
@@ -410,7 +413,19 @@ struct Binding<B> {
     payload: B,
 }
 
+/// The identity of one scope rung. A scope's address is not one: a later scope can reuse it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) struct ScopeFrame(u32);
+
+impl ScopeFrame {
+    pub(super) fn next() -> Self {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 pub(crate) struct Scope<'p, B> {
+    frame: ScopeFrame,
     parent: Option<&'p Scope<'p, B>>,
     kind: ScopeKind,
     /// Context receivers belonging to this function rung, outermost first. The ordinary
@@ -471,6 +486,7 @@ impl<B> Scope<'static, B> {
 impl<'p, B> Scope<'p, B> {
     fn with_parent(parent: Option<&'p Scope<'p, B>>, kind: ScopeKind) -> Scope<'p, B> {
         Scope {
+            frame: ScopeFrame::next(),
             parent,
             kind,
             context_receivers: RefCell::new(Vec::new()),
@@ -487,6 +503,11 @@ impl<'p, B> Scope<'p, B> {
             bindings: RefCell::new(Vec::new()),
             flow: RefCell::new(Flow::default()),
         }
+    }
+
+    /// The identity of this rung, which a declaration group is keyed by.
+    pub(super) fn frame(&self) -> ScopeFrame {
+        self.frame
     }
 
     pub(super) fn parent(&self) -> Option<&'p Scope<'p, B>> {
@@ -934,6 +955,7 @@ impl<'p, B> Scope<'p, B> {
             if receiver_matches(ty) {
                 return Some(ContextValue::ImplicitReceiver {
                     ty,
+                    identity: receiver.identity,
                     current: index == 0,
                     receiver_depth: index,
                     context_name: receiver.context_name,

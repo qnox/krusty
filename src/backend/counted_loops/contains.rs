@@ -22,7 +22,7 @@ use crate::fir::FirRangeOperation;
 use crate::ir::{
     Callee, ExprId, IrBinOp, IrConst, IrExpr, IrIntrinsic, IrRuntimeFunction, IrTypeOp,
 };
-use crate::types::{Ty, TyKind};
+use crate::types::Ty;
 
 use super::header::Direction;
 use super::membership_calls::{ComparableMembership, IndicesBound, IndicesMembership};
@@ -272,6 +272,7 @@ impl Realizer<'_> {
         let call = self.add_checked(
             IrExpr::Call {
                 callee: Box::new(Callee::External {
+                    delegated_forwarder: None,
                     target: compare_to.function,
                     default_provider: None,
                     params: compare_to.parameters.clone(),
@@ -403,20 +404,16 @@ impl Realizer<'_> {
     fn has_side_effects(&self, expression: ExprId) -> bool {
         match self.ir.expr(expression) {
             IrExpr::Const(_) | IrExpr::GetValue(_) => false,
-            // A type parameter read at its class bound shares the bound's carrier, so kotlinc
-            // writes no cast there; the read has the side effects of the value it wraps. A smart
-            // cast is a real cast and keeps its temporary.
+            // kotlinc inserts no cast for an upcast, so a coercion the checker proved to be one
+            // (a type variable read at its bound) reads the same value and has the side effects
+            // of the operand. A numeric conversion or a smart cast is a real operation, and keeps
+            // its temporary.
             IrExpr::TypeOp {
                 op: IrTypeOp::ImplicitCoercion,
                 arg,
+                upcast: true,
                 ..
-            } if self
-                .ir
-                .checked_type(*arg)
-                .is_some_and(|ty| matches!(ty.kind(), TyKind::TyParam(..))) =>
-            {
-                self.has_side_effects(*arg)
-            }
+            } => self.has_side_effects(*arg),
             _ => true,
         }
     }

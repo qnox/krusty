@@ -119,7 +119,8 @@ impl BodyFirChecker<'_> {
             } else {
                 declared_ty
             };
-            let conversion = self.selected_type_conversion(component_ty, binding_ty, origin);
+            let conversion =
+                self.selected_stored_type_conversion(component, component_ty, binding_ty, origin);
             let target = self.bind_variable_with_declared_type(
                 name,
                 binding_ty,
@@ -180,6 +181,7 @@ impl BodyFirChecker<'_> {
                             extension_receiver: None,
                             context_arguments: Box::new([]),
                             substitutions: Box::new([]),
+                            delegated_forwarder: None,
                         });
                     }
                     self.index
@@ -207,11 +209,21 @@ impl BodyFirChecker<'_> {
                             extension_receiver: None,
                             context_arguments: Box::new([]),
                             substitutions: Box::new([]),
+                            delegated_forwarder: None,
                         });
                     }
                     let declaration = member.member.external_identity.ok_or_else(|| {
                         self.failure(span, BodyCheckFailureKind::MissingStableCallTarget)
                     })?;
+                    let (declared_parameters, inline_modifiers) =
+                        super::calls::ExternalParameterSignature::from_selected(
+                            member.member.declared_params.as_deref(),
+                            member.member.inline,
+                            &member.member.call_sig.inline_modifiers,
+                            super::calls::ExternalReceiverParameter::None,
+                        )
+                        .map_err(|kind| self.failure(span, kind))?
+                        .resolve(resolved)?;
                     FirCallTarget::External {
                         declaration,
                         singleton_dispatch: member
@@ -231,6 +243,8 @@ impl BodyFirChecker<'_> {
                             .map(resolved)
                             .collect::<Result<Vec<_>, _>>()?
                             .into_boxed_slice(),
+                        declared_parameters,
+                        inline_modifiers,
                         result: resolved(member.ret)?,
                         declared_result: member.member.declared_ret.map(resolved).transpose()?,
                         overridden_results: member
@@ -286,6 +300,15 @@ impl BodyFirChecker<'_> {
                         })?
                 } else {
                     let callable = &extension.callable;
+                    let (declared_parameters, inline_modifiers) =
+                        super::calls::ExternalParameterSignature::from_selected(
+                            callable.declared_params.as_deref(),
+                            callable.inline,
+                            &callable.inline_modifiers,
+                            super::calls::ExternalReceiverParameter::RemoveFromDeclared { slot: 0 },
+                        )
+                        .map_err(|kind| self.failure(span, kind))?
+                        .resolve(resolved)?;
                     FirCallTarget::External {
                         declaration: callable.external_identity.ok_or_else(|| {
                             self.failure(span, BodyCheckFailureKind::MissingStableCallTarget)
@@ -305,6 +328,8 @@ impl BodyFirChecker<'_> {
                             .map(resolved)
                             .collect::<Result<Vec<_>, _>>()?
                             .into_boxed_slice(),
+                        declared_parameters,
+                        inline_modifiers,
                         result: resolved(callable.ret)?,
                         declared_result: callable.declared_ret.map(resolved).transpose()?,
                         overridden_results: callable
@@ -352,6 +377,8 @@ impl BodyFirChecker<'_> {
                 dispatch_receiver,
                 extension_receiver: declared_extension_receiver,
                 params,
+                declared_params,
+                inline_modifiers,
                 context_args,
                 ret,
                 inline,
@@ -360,6 +387,7 @@ impl BodyFirChecker<'_> {
                 declared_ret,
                 overridden_results,
                 vararg_index,
+                generic_sig,
                 ..
             } if context_args.is_empty() && vararg_index.is_none() => {
                 let dispatch_ty = dispatch_receiver.ty;
@@ -385,6 +413,19 @@ impl BodyFirChecker<'_> {
                     })?;
                     let mut parameters = params.clone();
                     parameters.insert(0, declared_extension_receiver);
+                    let (declared_parameters, target_inline_modifiers) =
+                        super::calls::ExternalParameterSignature::from_selected(
+                            Some(&declared_params),
+                            inline,
+                            &inline_modifiers,
+                            super::calls::ExternalReceiverParameter::InsertIntoBoth {
+                                slot: 0,
+                                generic_sig: generic_sig.as_deref(),
+                                selected_receiver: declared_extension_receiver,
+                            },
+                        )
+                        .map_err(|kind| self.failure(span, kind))?
+                        .resolve(resolved)?;
                     FirCallTarget::External {
                         declaration,
                         singleton_dispatch,
@@ -397,6 +438,8 @@ impl BodyFirChecker<'_> {
                             .map(resolved)
                             .collect::<Result<Vec<_>, _>>()?
                             .into_boxed_slice(),
+                        declared_parameters,
+                        inline_modifiers: target_inline_modifiers,
                         result: resolved(ret)?,
                         declared_result: declared_ret.map(resolved).transpose()?,
                         overridden_results: overridden_results
@@ -443,7 +486,11 @@ impl BodyFirChecker<'_> {
                         .is_some_and(<[Ty]>::is_empty) =>
             {
                 let target = self
-                    .local_callable_ref(local.stmt_id, origin)?
+                    .local_callable_ref(
+                        local.stmt_id,
+                        origin,
+                        crate::resolve::capture_field_order::CaptureReadSite::Stmt(statement),
+                    )?
                     .ok_or_else(|| {
                         self.failure(span, BodyCheckFailureKind::MissingStableCallTarget)
                     })?;
@@ -460,6 +507,7 @@ impl BodyFirChecker<'_> {
                     )?),
                     arguments: Box::new([]),
                     parameter_types: self.published_parameter_types(span, &local.sig.params)?,
+                    type_arguments: self.published_parameter_types(span, &local.type_arguments)?,
                 });
             }
             ResolvedCall::TopLevel(_)
@@ -478,6 +526,7 @@ impl BodyFirChecker<'_> {
             parameter_types: Box::new([]),
             arguments: Box::new([]),
             substitutions,
+            delegated_forwarder: None,
         }))
     }
 

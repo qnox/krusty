@@ -9,9 +9,11 @@ use super::Emitter;
 
 impl Emitter<'_> {
     /// Run `emit` for expression `e`, with the member references it interns recorded as copied
-    /// exactly when `e` is a copy of an inline function's own body.
+    /// when `e` is a copy of an inline function's own body or a plugin-synthesized operand.
     pub(super) fn emitting<T>(&mut self, e: u32, emit: impl FnOnce(&mut Self) -> T) -> T {
-        let outer = self.cw.set_copying(self.ir.is_inline_copy(e));
+        let outer = self
+            .cw
+            .set_copying(self.ir.is_inline_copy(e) || self.ir.is_plugin_operand(e));
         let result = emit(self);
         self.cw.set_copying(outer);
         result

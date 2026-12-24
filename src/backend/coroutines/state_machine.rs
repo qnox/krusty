@@ -385,6 +385,7 @@ pub(super) fn realize(
         index: 0,
         receiver: construct,
         args: Vec::new(),
+        type_arguments: Box::default(),
     });
     ir.set_logical_type(invoke, any);
     let returned = ir.add_expr(IrExpr::Return(Some(invoke)));
@@ -470,7 +471,7 @@ fn publish_context_override(
         .entry(owner)
         .or_default()
         .push(IrPropertyOverride {
-            implementation: target,
+            implementation: target.into(),
             implementation_getter: Some(function),
             implementation_setter: None,
             implementation_owner: owner,
@@ -678,6 +679,7 @@ fn build_resume_with(ir: &mut IrFile, contract: ResumeContract) -> Result<u32, R
         index: 0,
         receiver: self_value,
         args: Vec::new(),
+        type_arguments: Box::default(),
     });
     ir.set_logical_type(run_call, any);
     let save_return = ir.add_expr(IrExpr::SetValue {
@@ -877,6 +879,7 @@ fn build_resume_entry(
         index: 0,
         receiver: step_receiver,
         args: Vec::new(),
+        type_arguments: Box::default(),
     });
     ir.set_logical_type(step, any);
     let returned = ir.add_expr(IrExpr::Return(Some(step)));
@@ -964,6 +967,7 @@ fn failure_result(
 ) -> ExprId {
     let failure = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target: runtime.create_failure,
             default_provider: None,
             params: vec![Ty::obj_name(type_name("kotlin/Throwable"))],
@@ -1025,6 +1029,7 @@ fn notify_completion(
     ir.set_logical_type(completion, completion_ty);
     let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target: resume_with,
             default_provider: None,
             params: vec![result_ty],

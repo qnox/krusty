@@ -350,7 +350,7 @@ impl Fixture {
         operation: Operation,
     ) -> (IrFile, Lowered<ExprId>) {
         let purpose = if matches!(access, Access::ValueReadOnly) {
-            HeaderPurpose::PrivateClassMember(self.owner)
+            HeaderPurpose::PrivateClassMember(self.owner, crate::types::Visibility::Public)
         } else {
             HeaderPurpose::Body(None)
         };
@@ -400,6 +400,7 @@ impl Fixture {
                 &[&self.fields[0]],
                 Vec::new(),
                 true,
+                None,
             );
             if no_declared_receiver {
                 lowering.instance_storage.as_mut().unwrap().receiver = None;
@@ -1017,4 +1018,17 @@ fn value_member_closure_captures_its_explicit_instance_with_the_full_declared_ty
             .count(),
         0
     );
+}
+
+#[test]
+fn an_empty_receiver_slot_binds_no_receiver() {
+    use crate::metadata::klib_ir::tree::KlibIrArguments;
+    let access = |arguments| KlibIrMemberAccess {
+        symbol: local_symbol(KlibIrSymbolKind::Property, 1),
+        arguments: KlibIrArguments::Flat(arguments),
+        type_arguments: Vec::new(),
+        origin: Some("PROPERTY_REFERENCE_FOR_DELEGATE".to_owned()),
+    };
+    assert_eq!(bound_receiver_count(&access(vec![None])), 0);
+    assert_eq!(bound_receiver_count(&access(Vec::new())), 0);
 }

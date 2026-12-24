@@ -4,6 +4,7 @@
 //! extensions it declares, and its `companion { … }` block members. Inherited members are core's
 //! hierarchy walk over the direct supertypes the record lists.
 
+use super::annotation_construction_defaults;
 use super::builtin_realizations;
 use super::classifier_signatures::{LoadedClassifier, LoadedConstructor};
 use super::external_identities::ExternalIdentities;
@@ -25,6 +26,7 @@ pub(super) fn classifier_record(
 ) -> Option<LibraryType> {
     let loaded = inventory.classifier(identity)?;
     let mut shape = loaded.shape.clone();
+    shape.is_external = loaded.is_external;
     shape.klib_identity =
         loaded
             .module
@@ -34,7 +36,7 @@ pub(super) fn classifier_record(
                 signature: loaded.signature.clone(),
             });
     for constructor in &loaded.constructors {
-        let member = published_constructor(identities, identity, loaded, constructor);
+        let member = published_constructor(inventory, identities, identity, loaded, constructor);
         shape
             .named_parameter_lists
             .push(constructor_parameter_list(&member));
@@ -49,7 +51,7 @@ pub(super) fn classifier_record(
     let enclosing = loaded.type_parameters.enclosing();
     let mut functions: Vec<(String, FunctionInfo)> = Vec::new();
     for function in &loaded.functions {
-        let mut published = published_function(identities, function, member, enclosing);
+        let mut published = published_function(inventory, identities, function, member, enclosing);
         if shape.is_data
             && function.declaration.is_synthesized
             && function.declaration.name == "copy"
@@ -109,6 +111,7 @@ pub(super) fn classifier_record(
 
     for function in &loaded.associated_functions {
         let published = published_function(
+            inventory,
             identities,
             function,
             block_member_placement(identity),
@@ -127,6 +130,7 @@ pub(super) fn classifier_record(
 
 /// Normalize one loaded constructor exactly as classifier publication does.
 pub(super) fn published_constructor(
+    inventory: &PackageInventory,
     identities: &ExternalIdentities,
     identity: TypeName,
     classifier: &LoadedClassifier,
@@ -139,7 +143,11 @@ pub(super) fn published_constructor(
         &constructor.declaration,
         &constructor.parameters,
     );
-    member.default_values = constructor.defaults.get();
+    member.default_values = annotation_construction_defaults::published_defaults(
+        inventory,
+        identities,
+        &constructor.defaults,
+    );
     builtin_realizations::realize_constructor(
         identity,
         classifier.compiler_builtin_owner,
@@ -193,7 +201,9 @@ pub(super) fn associated_callables(
                 .associated_functions
                 .iter()
                 .filter(|function| function.declaration.name == name)
-                .map(|function| published_function(identities, function, placement, enclosing)),
+                .map(|function| {
+                    published_function(inventory, identities, function, placement, enclosing)
+                }),
         );
         properties.extend(
             loaded

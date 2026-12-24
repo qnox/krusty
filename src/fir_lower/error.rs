@@ -37,6 +37,7 @@ pub enum FirLoweringFailure {
     /// only selects `kotlin.ranges` and `kotlin.CharSequence` members, which are.
     UnsupportedLoopMember,
     MissingCallable(CallableId),
+    MissingDelegatedForwarder(crate::fir::ResolvedDelegatedMemberId),
     /// A same-module inline call whose checked template could not be expanded at this call site.
     /// kotlinc always inlines it, so there is no ordinary call to lower instead.
     InlineExpansionDeclined(CallableId),
@@ -69,6 +70,7 @@ pub enum FirLoweringFailure {
         field: u32,
     },
     MissingEnumClassifier(crate::types::TypeName),
+    MissingEnumEntryClass(crate::fir::DeclarationId),
     UnsupportedPropertyReferenceTarget,
     MissingParameter {
         target: CallableId,
@@ -86,6 +88,17 @@ pub enum FirLoweringFailure {
     /// Checked FIR attached a declared subject identity to a subjectless `when`.
     MalformedWhenSubjectVariable(LocalValueId),
     MissingLocalCallable(FirLocalCallableRef),
+    /// A same-module call to a generic function must supply one type argument per own formal.
+    MissingLocalTypeArguments {
+        function: crate::ir::FunId,
+        expected: usize,
+        actual: usize,
+    },
+    /// Checked substitutions for a same-module call bound one declared formal more than once.
+    DuplicateLocalTypeArgument {
+        function: crate::ir::FunId,
+        parameter: String,
+    },
     /// Checked value parameters must match the declaration after removing captures and receiver.
     MalformedLocalCallParameters {
         target: FirLocalCallableRef,
