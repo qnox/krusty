@@ -774,6 +774,24 @@ class B : A {
                 "DelegationMissing.kt:3:27: error: [NAMED_PARAMETER_NOT_FOUND] No parameter with name 'z' found.",
             ],
         },
+        // A reference to an overloaded top-level function that nothing expected narrows: kotlinc
+        // reports the ambiguity on the name and lists every candidate.
+        Case {
+            file: "AmbiguousReference.kt",
+            source: "\
+fun foo(a: Int) {}
+fun foo(a: String) {}
+val r = ::foo
+fun use(f: (Int) -> Unit) {}
+fun g() { use(::foo) }
+",
+            arguments: &[],
+            diagnostics: &[
+                "AmbiguousReference.kt:3:11: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "fun foo(a: Int): Unit",
+                "fun foo(a: String): Unit",
+            ],
+        },
         // A block body that can reach its end where a value is required: kotlinc reports it at the
         // body's closing brace, for functions, accessors and local functions alike.
         Case {

@@ -223,9 +223,10 @@ pub use module_records::{
 };
 pub use null_checks::{NullCheck, NullCheckSite};
 pub use operators::{IrBinOp, IrTypeOp};
-pub use overrides::{IrFunctionOverride, IrPropertyOverride};
+pub use overrides::{IrFunctionOverride, IrPropertyImplementation, IrPropertyOverride};
 pub use package_declarations::{
-    IrEntryPoint, IrPackageFunction, IrPackageProperty, IrPackageTypeParameter, MainEntryParameters,
+    IrEntryPoint, IrExternalDeclaration, IrPackageFunction, IrPackageProperty,
+    IrPackageTypeParameter, MainEntryParameters,
 };
 pub use progression::{IrProgressionSource, IrRuntimeConstruction, IrRuntimeFunction};
 pub use properties::{
@@ -570,8 +571,11 @@ pub enum IrExpr {
         inline_return_frame: bool,
     },
     /// `break` — exit the innermost enclosing loop, or the loop carrying `label` (`break@outer`).
+    /// `inline_return` is `true` when lowering built this break to replace a `return` leaving an
+    /// inline-return frame, and `false` for a source loop `break` or synthetic fallthrough exit.
     Break {
         label: Option<String>,
+        inline_return: bool,
     },
     /// Store `value` as the result of the enclosing inline-return frame `frame`, from a lambda body
     /// nested inside it. That body numbers its values separately, so it names the frame, never the
@@ -648,6 +652,8 @@ pub enum IrExpr {
         /// into a new expression slot; this identity follows the node so side-table realization facts do
         /// not accidentally remain attached to the obsolete arena index.
         operation: Option<u32>,
+        /// Position in `owner`'s `properties` of a compiler-generated member's declaration.
+        declaration: Option<u32>,
     },
     /// Write a property. `ty` is the source type that the assigned value is bridged to. Physical
     /// storage or accessor realization is selected only by the target backend.
@@ -736,15 +742,14 @@ pub enum IrExpr {
         /// outer receiver or local-class captures. Default ordinals begin after this prefix.
         default_prefix_count: u32,
     },
-    /// A virtual call to a class instance method `methods[index]` of `class` on `receiver`. `args[i] =
-    /// None` means parameter `i` is omitted and takes its default (`p.copy(y=5)`, `f(a)` of `f(a, b=…)`);
-    /// the meaning is backend-agnostic — the JVM realizes omitted args via the `$default` stub + mask,
-    /// another backend may fill them inline. All-`Some` is an ordinary full call.
+    /// A virtual call to a class method `methods[index]` of `class` on `receiver`; `args[i] = None`
+    /// takes parameter `i`'s default, and `type_arguments` records the call's checked arguments.
     MethodCall {
         class: ClassId,
         index: u32,
         receiver: ExprId,
         args: Vec<Option<ExprId>>,
+        type_arguments: Box<[Ty]>,
     },
     /// Read a checked enum entry constant; `self_receiver` preserves a direct enclosing receiver.
     EnumEntry {
@@ -1076,7 +1081,7 @@ pub enum IrEnclosure {
     /// A suspend lambda's body. Whether the lambda is a scope of its own is the backend's: one it
     /// realizes as a class of its own encloses what the body declares, and otherwise the body's
     /// declarations belong to the scope the lambda is written in (see
-    /// [`IrFile::lambda_enclosures`]).
+    /// [`FunctionFacts::written_in`]).
     Lambda(FunId),
     /// A source property accessor. The common IR keeps the property identity and accessor role;
     /// each backend resolves that pair through its finalized property realization.
@@ -1652,8 +1657,6 @@ pub struct IrFile {
     /// by expression id. A target that realizes one as a class of its own records that class's
     /// enclosure.
     pub callable_reference_enclosures: crate::fx_hash::HashMap<u32, IrEnclosure>,
-    /// The scope each [`IrEnclosure::Lambda`] lambda is written in, by the lambda's function.
-    pub lambda_enclosures: crate::fx_hash::HashMap<FunId, IrEnclosure>,
     /// Every lifting site the file's bodies declare (see [`crate::fir::FirLiftingSite`]), by
     /// sequence and source position: the step's source name, and whether it is lifted at all.
     pub lifting_sequences:
@@ -2064,7 +2067,7 @@ pub struct IrFile {
     pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, FunId>,
     /// Bodyless dependency functions the target imports from its host ([`IrHostImport`]).
     pub host_imports: crate::fx_hash::HashMap<FunId, IrHostImport>,
-    /// JavaScript host implementations of dependency declarations.
+    /// JavaScript host implementations of checked source and dependency declarations.
     pub js_externals: crate::fx_hash::HashMap<FunId, IrJsExternal>,
     /// Compiler-generated functions that guard and run dependency files' top-level initialization.
     pub dependency_file_initializers: crate::fx_hash::HashSet<FunId>,
@@ -2947,8 +2950,6 @@ impl IrFile {
         let id = self.exprs.len() as u32;
         match &mut e {
             IrExpr::PropertyRead { operation, .. } | IrExpr::PropertyWrite { operation, .. } => {
-                // Preserve an identity already assigned to a moved/cloned property operation. Fresh
-                // lowering constructors pass `None` and receive their original arena index here.
                 operation.get_or_insert(id);
             }
             _ => {}

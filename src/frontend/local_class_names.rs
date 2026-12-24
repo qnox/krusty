@@ -23,7 +23,7 @@
 //! - Temporaries (`for` iterators, destructuring containers, a local delegate's storage) contribute
 //!   nothing.
 
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 
 use crate::ast::{
     AnonymousEnclosingFunction, ClassDecl, ClassInit, CtorDelegation, Decl, DeclId, Expr, ExprId,
@@ -262,6 +262,7 @@ struct Inventor<'a> {
     counters: &'a mut HashMap<Vec<String>, u32>,
     names: InventedLocalNames,
     expression_depth: u32,
+    visited_exprs: HashSet<ExprId>,
     /// What resolution decided, once it has run.
     resolved: Option<&'a ResolvedNamingFacts>,
     /// Conversions numbered so far in each enclosing callable, innermost last.
@@ -284,6 +285,7 @@ fn walk<'a>(
         counters,
         names: InventedLocalNames::default(),
         expression_depth: 0,
+        visited_exprs: HashSet::default(),
         resolved,
         // A script's top-level statements convert in the file's own scope.
         conversion_scopes: vec![0],
@@ -667,6 +669,9 @@ impl Inventor<'_> {
     }
 
     fn expr(&mut self, expression: ExprId, chain: &Chain) {
+        if !self.visited_exprs.insert(expression) {
+            return;
+        }
         if super::retained_syntax::is_missing_expr(expression)
             && self
                 .resolved

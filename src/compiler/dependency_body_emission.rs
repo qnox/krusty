@@ -533,6 +533,26 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             }
         }
     }
+    let mut source_typed_calls = Vec::new();
+    for use_ in uses {
+        match emitted_roots::source_typed_calls(use_.file) {
+            Ok(calls) => source_typed_calls.extend(calls),
+            Err(error) => {
+                diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
+                return Vec::new();
+            }
+        }
+    }
+    // What the target reads for the classes a `typeOf` call is bound to.
+    let target_bound_objects = backend
+        .common_ir_preparation()
+        .and_then(|preparation| preparation.target_calls)
+        .map(|calls| calls.bound_objects);
+    let bound_objects_of = |classes: &[crate::types::TypeName]| {
+        target_bound_objects
+            .map(|bound| bound(&getter_classifiers, classes))
+            .unwrap_or_default()
+    };
     let mut artifacts = Vec::new();
     for (requires_intrinsic_link, mut roots) in [(true, roots), (false, ordinary)] {
         // Intrinsic support may have emitted an ordinary root transitively in the preceding unit.
@@ -540,11 +560,40 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             !support_state.emitted.contains_key(root.identity())
                 && !support_state.in_progress.contains_key(root.identity())
         });
-        let root_objects: &[_] = if requires_intrinsic_link {
-            &[]
+        // A call of `typeOf` names its type argument only once a body binds it, through the calls
+        // that pass its type parameter along: the classes it ends up bound to are decided once,
+        // from the bodies reachable from the roots and the source's own calls, and the objects
+        // the target reads for them are roots like any other the unit reads.
+        let bound_companions = if requires_intrinsic_link {
+            Vec::new()
         } else {
-            &root_objects
+            emitted_roots::bound_companions(
+                platform,
+                bodies,
+                &roots,
+                &source_typed_calls,
+                &bound_objects_of,
+                &|companion| {
+                    support_state.materialized_classes.contains_key(&companion)
+                        || support_state.materializing_classes.contains_key(&companion)
+                        || redeclared.contains(&companion)
+                },
+            )
         };
+        let root_objects: Vec<_> = if requires_intrinsic_link {
+            Vec::new()
+        } else {
+            root_objects
+                .iter()
+                .cloned()
+                .chain(bound_companions.into_iter().filter(|companion| {
+                    !root_objects
+                        .iter()
+                        .any(|known| known.classifier == companion.classifier)
+                }))
+                .collect()
+        };
+        let root_objects: &[_] = &root_objects;
         let boxed_arrays: &[_] = if requires_intrinsic_link {
             &[]
         } else {
@@ -1178,6 +1227,25 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 backend.report_common_ir_preparation_error(&error, diags);
                 return Vec::new();
             }
+        }
+
+        // A retained range declaration is represented as a checked construction while the
+        // common counted-loop preparation can still consume it. Realize any remaining range
+        // value through that frozen declaration before computing the executable root closure.
+        if let Err(error) = crate::backend::range_constructions::realize(
+            &mut support.ir,
+            &support.callables,
+            &target_represents_classifier,
+        ) {
+            release_unit_reservations(
+                support_state,
+                &published,
+                &materialized,
+                &statics,
+                &initialized_files,
+            );
+            diags.internal_error(Span::new(0, 0), format!("internal error: {error}"));
+            return Vec::new();
         }
 
         // A common lowering may introduce real external calls (for example, continuation

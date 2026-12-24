@@ -14,6 +14,7 @@ pub(crate) mod library_behavior;
 mod lower;
 mod module_tables;
 mod property_registry;
+mod source_js_externals;
 
 use krusty::backend::{Artifact, Backend, CheckedIrFile, Entry, BOX_RESULT_FRAME};
 use krusty::diag::DiagSink;
@@ -329,6 +330,12 @@ impl Backend for WasmBackend {
                 format!("{DECLINE_PREFIX}{construct} yet"),
             );
         };
+        if self.target == WasmTarget::Js {
+            if let Err(construct) = source_js_externals::realize(&mut file.ir) {
+                decline(state, construct);
+                return Vec::new();
+            }
+        }
         let selected = match file.kind {
             krusty::backend::CheckedIrUnitKind::Source => self
                 .entry
