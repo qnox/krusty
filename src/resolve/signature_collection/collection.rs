@@ -1488,7 +1488,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                                 },
                             )
                         })
-                        .collect::<HashMap<_, _>>();
+                        .collect::<crate::resolve::class_signature::DeclaredProperties>();
                     let mut contextual_props =
                         HashMap::<String, Vec<DeclaredPropertySig>>::default();
                     let mut member_ext_props = HashMap::default();
@@ -2418,7 +2418,7 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             stable_declaration: property_header.declaration,
                         };
                         if declared_property.context_params.is_empty() {
-                            declared_props.insert(property_header.name.clone(), declared_property);
+                            declared_props.declare(property_header.name.clone(), declared_property);
                         } else {
                             contextual_props
                                 .entry(property_header.name.clone())

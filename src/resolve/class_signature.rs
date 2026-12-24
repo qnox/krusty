@@ -1,5 +1,9 @@
 use super::*;
 
+pub mod declared_properties;
+
+pub use declared_properties::DeclaredProperties;
+
 /// Bit-packed boolean modifiers for a [`ClassSig`]. The per-class flags below each cost a full
 /// byte as a separate `bool` field (plus struct padding); collapsed into one `u16` they save several
 /// bytes per sig, and the compiler builds a few thousand. Built with the `with_*` chain from
@@ -360,7 +364,7 @@ pub struct ClassSig {
     /// publishes these with the source header; backends never infer them from annotations or names.
     pub generated_nested_classifiers: Vec<crate::types::GeneratedClassifierFact>,
     pub props: Vec<(String, Ty, bool)>, // backing-field properties (name, type, is_var)
-    pub declared_props: HashMap<String, DeclaredPropertySig>,
+    pub declared_props: DeclaredProperties,
     /// Context-parameter properties are overloadable by their context shape and may share a name
     /// with an ordinary stored property.
     pub contextual_props: HashMap<String, Vec<DeclaredPropertySig>>,
@@ -565,7 +569,7 @@ impl ClassSig {
             annotation_class_arguments: Vec::new(),
             generated_nested_classifiers: Vec::new(),
             props: Vec::new(),
-            declared_props: HashMap::default(),
+            declared_props: Default::default(),
             contextual_props: HashMap::default(),
             constants: HashMap::default(),
             member_ext_props: HashMap::default(),
