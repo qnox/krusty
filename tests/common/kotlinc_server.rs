@@ -920,13 +920,22 @@ mod provisioning_tests {
                 }
                 sightings
             });
+            // The reader polls until told to stop, and the scope waits for it, so a provisioner that
+            // fails must stop it too: otherwise a broken setup holds the runner until its deadline.
+            struct StopReader<'a>(&'a std::sync::atomic::AtomicBool);
+            impl Drop for StopReader<'_> {
+                fn drop(&mut self) {
+                    self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            let _stop = StopReader(&done);
             let provisioners: Vec<_> = (0..4)
                 .map(|_| scope.spawn(|| provision_distribution(&dest, "9.9.8", Some(&url))))
                 .collect();
             for provisioner in provisioners {
                 assert!(provisioner.join().expect("provisioner").is_some());
             }
-            done.store(true, std::sync::atomic::Ordering::SeqCst);
+            drop(_stop);
             reader
                 .join()
                 .expect("the reader never saw a partial payload");
