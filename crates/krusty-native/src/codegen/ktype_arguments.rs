@@ -157,13 +157,13 @@ fn part(
 /// The constructor a rewrite of a `KType.arguments` read builds, which a library unit holding
 /// such a read is closed over with its superclasses.
 pub(super) fn added_constructors(
-    provider: &dyn krusty::libraries::SemanticPlatform,
     callee: &krusty::libraries::ExternalCallableRealization,
+    projection_list: Option<&krusty::ir::IrRuntimeConstruction>,
 ) -> Vec<krusty::fir::ExternalCallableId> {
     if !krusty::backend::target_calls::is_ktype_arguments_getter(callee) {
         return Vec::new();
     }
-    krusty::backend::target_calls::projection_list(provider)
+    projection_list
         .map(|construction| vec![construction.constructor])
         .unwrap_or_default()
 }
