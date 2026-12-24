@@ -233,8 +233,26 @@ impl KlibDeclarationBodies {
         };
         let mut overridden = Vec::new();
         for symbol in &declaration.overridden {
-            let signature = member_signature(&symbol.signature)
-                .ok_or("an override names a declaration that is not a member")?;
+            let signature = match member_signature(&symbol.signature) {
+                Some(signature) => signature,
+                // A member of a class private to its library file names its overridden
+                // declaration by file-local slot. Only a declaration that supplies a default
+                // could answer here, and a file-local one has no public signature to name.
+                None => {
+                    let KlibIrSignature::FileLocal { .. } = &symbol.signature else {
+                        return Err("an override names a declaration that is not a member");
+                    };
+                    let (_, local) = self
+                        .module_local_function(&identity.module, &symbol.signature)
+                        .ok_or("an override names a declaration that is not a member")?;
+                    if local.declares_default() {
+                        return Err(
+                            "an override of a file-local declaration that declares a default",
+                        );
+                    }
+                    continue;
+                }
+            };
             for found in self.overridden_closure(&identity.module, &signature)? {
                 if !overridden.contains(&found) {
                     overridden.push(found);
