@@ -271,7 +271,6 @@ coroutines/kt51530.kt
 coroutines/kt51718.kt
 coroutines/kt56407.kt
 coroutines/kt82803.kt
-coroutines/kt86095.kt
 coroutines/localDelegate.kt
 coroutines/localFunctions/named/defaultArgument.kt
 coroutines/localFunctions/named/stateMachine.kt
@@ -692,7 +691,6 @@ reflection/types/innerGenericArguments.kt
 reflection/types/typeArguments.kt
 reflection/types/useSiteVariance.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
-regressions/InlineObjectInSuspendLambda.kt
 regressions/LambdaResultIntersectionArgument.kt
 regressions/LocalIntersectionArgument.kt
 regressions/LocalIntersectionListOf.kt
@@ -786,7 +784,6 @@ regressions/rangeEqualityThroughProgression.kt
 regressions/rigid.kt
 regressions/sourceKCallableNameAcrossFiles.kt
 regressions/sourceKPropertyName.kt
-regressions/suspendLambdaInlinedObjectCrossinline.kt
 regressions/suspendLambdaLabeledReturn.kt
 regressions/suspendReferenceResumesSharedLocals.kt
 regressions/suspendStateMachineResumesLocalsAndFailure.kt
