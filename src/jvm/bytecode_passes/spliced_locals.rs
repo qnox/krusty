@@ -244,8 +244,7 @@ pub(crate) fn sort_scoped_locals(method: &mut MethodNode) -> bool {
 /// Lay out spliced inline-body locals as kotlinc's `LocalVariablesSorter` sees them after
 /// `preprocessNodeBeforeInline`, before `OptimizationMethodVisitor` transforms temporaries.
 pub(crate) fn sort_scoped_locals_before_optimization(method: &mut MethodNode) -> bool {
-    let preprocessed =
-        std::env::var_os("KRUSTY_NO_FOLD").is_none() && preprocess_spliced_bodies(method);
+    let preprocessed = preprocess_spliced_bodies(method);
     sort_scoped_locals_with_mode(method, true) || preprocessed
 }
 
