@@ -23862,14 +23862,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     c.report_operator_of_overloads();
     c.report_unshaped_lambda_parameters();
     c.report_returns_to_builtin_suspend();
-    for (call, warnings) in c.inferred_empty_intersection_warnings.take() {
-        if c.resolved_calls.contains_key(&call) {
-            let span = c.call_callee_name_span(call);
-            for (name, message) in warnings {
-                c.diags.warning_named(span, name, message);
-            }
-        }
-    }
+    c.report_inferred_empty_intersection_warnings();
     let (enhanced_values, contract_descriptions) =
         (c.enhanced_value_heads(), c.contract_description_calls());
     let builtin_implementations = match builtin_implementation::for_checked_unit(&c) {
