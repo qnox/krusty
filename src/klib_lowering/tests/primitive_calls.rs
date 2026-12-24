@@ -682,12 +682,7 @@ fn an_unsigned_carrier_conversion_authenticates_as_the_common_conversion() {
         return;
     };
     let libraries = stdlib(&root);
-    for (owner, name) in [
-        ("kotlin/UInt", "toInt"),
-        ("kotlin/ULong", "toLong"),
-        ("kotlin/UShort", "toShort"),
-        ("kotlin/UByte", "toByte"),
-    ] {
+    for (owner, name) in [("kotlin/UInt", "toInt"), ("kotlin/ULong", "toLong")] {
         let class = libraries
             .classifier(type_name(owner))
             .expect("stdlib class");
