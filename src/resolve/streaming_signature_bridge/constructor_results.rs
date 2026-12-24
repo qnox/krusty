@@ -149,11 +149,24 @@ impl ProductionSignatureSemantics<'_> {
             expected,
             &mut bindings,
         );
+        // Nothing here can solve the classifier's variables (`L()` for `class L<E>`): they stay
+        // open for the enclosing call, as for a classifier outside the class table, instead of
+        // completing from their bounds before that call has constrained them.
+        let open_result = if explicit_type_arguments.is_empty() && expected.is_none() {
+            crate::symbol_resolver::selected_constructor::open_constructor_result(selected, owner)
+        } else {
+            None
+        };
         let mut result_arguments = class
             .type_params
             .iter()
             .enumerate()
             .map(|(index, formal)| {
+                if let Some(open) =
+                    open_result.and_then(|open| open.type_args().get(index).copied())
+                {
+                    return open;
+                }
                 bindings.get(formal.as_str()).copied().unwrap_or_else(|| {
                     class
                         .type_param_bounds
