@@ -1503,6 +1503,7 @@ fn checked_platform_result(ir: &mut IrFile, read: ExprId, platform: bool) -> Exp
         operand: read,
         check: crate::ir::NullCheck::Named {
             message: "getValue(...)".to_owned(),
+            kotlin_property: None,
             site: crate::ir::NullCheckSite::Value,
         },
     })
