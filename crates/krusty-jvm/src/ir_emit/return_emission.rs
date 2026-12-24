@@ -191,13 +191,13 @@ impl Emitter<'_> {
         let deferred_line = fallthrough_line
             .or_else(|| value.and_then(|value| self.ir.source_line(value)))
             .filter(|_| after_frame_nop);
+        // The closing line's `nop` follows its mark ahead of the value, which then carries the
+        // return's own line at the physical return.
+        self.pay_closing_nop(code);
         // The coroutine transformer removes the closing line kotlinc writes ahead of a join that
         // only a branch reaches, when the code falling into that mark ended on a suspension
         // point that never returns.
         let line_removed = code.just_joined_after_never_returning_call();
-        // The closing line's `nop` follows its mark ahead of the value, which then carries the
-        // return's own line at the physical return.
-        self.pay_closing_nop(code);
         if let Some(line) = fallthrough_line.filter(|_| !after_frame_nop) {
             if !line_removed {
                 code.mark_line(line);

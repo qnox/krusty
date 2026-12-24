@@ -101,7 +101,6 @@ impl Emitter<'_> {
         }
     }
 
-    /// The declared result of `e` when it is a suspension point the transformer takes.
     /// Whether kotlinc's coroutine transformer builds this method's machine: its suspension
     /// markers are then written as the body's own markers (stand-ins unless kept for inlining).
     pub(super) fn transformer_owns_method(&self) -> bool {
@@ -115,6 +114,7 @@ impl Emitter<'_> {
         self.transformer_owns_method() && !self.transformed_suspensions.kept_for_inlining
     }
 
+    /// The declared result of `e` when it is a suspension point the transformer takes.
     pub(super) fn transformed_result(&self, e: ExprId) -> Option<Ty> {
         self.transformed_suspensions.results.get(&e).copied()
     }
