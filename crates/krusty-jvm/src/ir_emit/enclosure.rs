@@ -170,9 +170,16 @@ pub(super) fn write_continuation_enclosure(
     metadata: Option<&crate::suspend::ContinuationMetadata>,
 ) {
     let Some(metadata) = metadata else { return };
+    // The method is named as the class file declares it: internal members carry the module suffix
+    // by now, which the metadata recorded before the rename does not.
+    let method = metadata
+        .enclosing_function
+        .map_or(metadata.enclosing_method.as_str(), |function| {
+            ir.functions[function as usize].name.as_str()
+        });
     writer.set_enclosure(
         &metadata.enclosing_class,
-        Some((&metadata.enclosing_method, &metadata.enclosing_descriptor)),
+        Some((method, &metadata.enclosing_descriptor)),
     );
     // Inlining copies a continuation of an inline function and maps its lines through this class.
     if metadata
