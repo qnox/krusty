@@ -1077,7 +1077,10 @@ impl Emitter<'_> {
                     let source = self.emit_operand_at_slot(*a, stub_params[i], code);
                     // kotlinc converts each supplied reference argument to the stub parameter's
                     // class, so a value of a narrower class is cast to it.
-                    if source.is_reference() && stub_params[i].is_reference() {
+                    if boxed.get(&i).is_none()
+                        && source.is_reference()
+                        && stub_params[i].is_reference()
+                    {
                         self.coerce_reference_on_stack(source, stub_params[i], code);
                     }
                     if let Some(vc) = boxed.get(&i) {
