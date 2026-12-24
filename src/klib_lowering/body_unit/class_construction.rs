@@ -185,7 +185,8 @@ impl<'u, 's> Linker<'u, 's> {
             let delegate = secondary_delegation(&plan, superclass, self.constructors)?;
             let secondaries = &mut ir.classes[class as usize].secondary_ctors;
             secondaries.push(materialized_secondary(
-                &plan.header,
+                plan.header.outer.is_some(),
+                plan.header.function,
                 &header,
                 delegate,
                 initialize,
@@ -437,7 +438,8 @@ impl<'u, 's> Linker<'u, 's> {
         };
         let secondaries = &mut ir.classes[class as usize].secondary_ctors;
         secondaries.push(materialized_secondary(
-            &delegation.header,
+            delegation.header.outer.is_some(),
+            delegation.header.function,
             &header,
             delegate,
             run,
@@ -1623,16 +1625,15 @@ fn secondary_delegation(
 /// whose arguments its initialization lowers, then runs `initialize`, the class's own field and
 /// initializer effects. It is a realization of a library declaration, which publishes its own
 /// Kotlin metadata, so it records none here.
-fn materialized_secondary(
-    declaration: &super::super::class_headers::ClassMemberHeader<'_, '_>,
+pub(super) fn materialized_secondary(
+    inner: bool,
+    function: &crate::metadata::klib_ir::tree::KlibIrFunction,
     header: &super::super::function_lowering::FunctionHeader,
     delegate: crate::ir::CtorDelegateTarget,
     initialize: crate::ir::ExprId,
 ) -> crate::ir::IrSecondaryCtor {
     // An inner class's outer instance is the compiler-supplied prefix every constructor shares.
-    let (prefix, params) = header
-        .params()
-        .split_at(usize::from(declaration.outer.is_some()));
+    let (prefix, params) = header.params().split_at(usize::from(inner));
     let params = params.to_vec();
     crate::ir::IrSecondaryCtor {
         annotations: crate::ir::DeclarationAnnotations::default(),
@@ -1641,8 +1642,7 @@ fn materialized_secondary(
         lines: crate::ir::IrSecondaryCtorLines::default(),
         prefix_params: prefix.to_vec(),
         declared_spellings: Default::default(),
-        named_params: declaration
-            .function
+        named_params: function
             .regular_parameters
             .iter()
             .zip(&params)

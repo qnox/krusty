@@ -1067,11 +1067,14 @@ impl Emitter<'_> {
 
     /// Mark `initializer`'s start line before variable narrowing/boxing. In-place expansions mark
     /// after their operands during evaluation, so their post-evaluation narrowing mark still fires
-    /// here.
+    /// here. The store re-marks a safe-call chain's start on its innermost selector.
     fn mark_initializer_start(&mut self, initializer: ExprId, code: &mut CodeBuilder) {
         let mut candidate = initializer;
         loop {
-            if let Some(line) = self.expression_start_line(candidate, code) {
+            let anchor = self
+                .safe_call_chain_start_anchor(candidate)
+                .unwrap_or(candidate);
+            if let Some(line) = self.expression_start_line(anchor, code) {
                 code.mark_line(line);
                 return;
             }
