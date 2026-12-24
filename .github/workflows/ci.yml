@@ -609,6 +609,8 @@ jobs:
         run: |
           root=$(just kotlin-native "$(just max-version)")
           echo "KRUSTY_KOTLIN_NATIVE=$root" >> "$GITHUB_ENV"
+          # krusty's platform libraries are made from sources, never checked in.
+          just platform-libraries "$(just max-version)" >/dev/null
       # Coverage measures these same suites, instrumented, every night (.github/workflows/coverage.yml).
       - name: own test suites
         id: own-tests
@@ -641,17 +643,6 @@ jobs:
             timeout 600s just klib-implementation-coverage "$COMPILER_UNIT_TESTS" "$version"
             # Each release's Native distribution is only read here; drop it before the next.
             rm -rf "$PWD/target/cache/kotlin-native/$version"
-            echo "::endgroup::"
-          done
-      # The platform libraries krusty carries must be what scripts/platform-libraries.sh makes.
-      - name: check the carried platform libraries for every release
-        env:
-          KRUSTY_DEPS_CACHE: ${{ github.workspace }}/target/cache/krusty-deps
-        run: |
-          set -euo pipefail
-          for version in $(just supported-kotlin | tr , ' '); do
-            echo "::group::platform libraries $version"
-            KRUSTY_LANGUAGE_VERSION="$version" just platform-libraries-check "$version"
             echo "::endgroup::"
           done
       - name: check for new Maven artifacts
@@ -943,6 +934,7 @@ jobs:
           just kotlinc "$version" >/dev/null
           just box-corpus "$version" >/dev/null
           echo "KRUSTY_KOTLIN_NATIVE=$(just kotlin-native "$version")" >> "$GITHUB_ENV"
+          just platform-libraries "$version" >/dev/null
       # native_runtime_e2e runs the thread drivers on every other architecture and fails in CI
       # without their emulators, linker and glibc headers; not every runner this job lands on ships
       # them, so it installs them like the job that builds the binary.
@@ -1296,6 +1288,7 @@ jobs:
           releases="https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/github/JetBrains/kotlin/releases/download"
           echo "KRUSTY_KOTLIN_NATIVE_RELEASES=$releases" >> "$GITHUB_ENV"
           echo "KRUSTY_KOTLIN_NATIVE=$(KRUSTY_KOTLIN_NATIVE_RELEASES="$releases" just kotlin-native "${{ matrix.version }}")" >> "$GITHUB_ENV"
+          KRUSTY_KOTLIN_NATIVE_RELEASES="$releases" just platform-libraries "${{ matrix.version }}" >/dev/null
       # Every Native row replays the kotlinc-native results its box lane and focused checks
       # recorded: the box lane's owned multimodule fixtures alone run 68 kotlinc-native graphs,
       # about three quarters of a cold row's case time. Master records what is missing.
