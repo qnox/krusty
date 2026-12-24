@@ -12,7 +12,7 @@ use super::CommonIrPreparationError;
 use crate::fir::ExternalCallableId;
 use crate::fx_hash::HashSet;
 use crate::ir::{Callee, ExprId, IrCheckedSubstitution, IrConst, IrExpr, IrFile, IrIntrinsic};
-use crate::resolve::KTypeConstruction;
+use crate::resolve::ktype_selection::KTypeConstruction;
 use crate::types::{type_name, Ty, TyKind};
 
 /// Replace each `typeOf` call of `ir` by the construction of the `KType` it names.

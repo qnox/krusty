@@ -19,7 +19,7 @@ pub struct TargetCallFacts<'a> {
     /// The external callees of the file that are `kotlin.reflect.typeOf`.
     pub reflect_type_of_targets: &'a [ExternalCallableId],
     /// The stdlib declarations a `typeOf` is built with, when the platform declares them all.
-    pub ktype_construction: Option<&'a crate::resolve::KTypeConstruction>,
+    pub ktype_construction: Option<&'a crate::resolve::ktype_selection::KTypeConstruction>,
     /// The dependency properties of the file that are exactly `kotlin.reflect.KType.arguments`.
     pub ktype_arguments_targets: &'a [crate::fir::ExternalPropertyId],
     /// The stdlib constructor that builds a `KType`'s `arguments` from variance codes and types,
