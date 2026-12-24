@@ -429,6 +429,19 @@ fn native_library_class_calls_super_of_open_and_final_members_of_its_own_library
 }
 
 #[test]
+fn native_library_body_smart_casts_a_stable_property_after_its_null_test() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodySmartCastsStableProperty.kt");
+    super::box_reference_classes::checked_box(source, "DependencyBodySmartCastsStableProperty")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodySmartCastsStableProperty"),
+        Outcome::Pass,
+        "a library body must read a smart-cast stable property as its non-null type"
+    );
+}
+
+#[test]
 fn native_library_private_class_delegation_leaves_superclass_defaults() {
     let source =
         include_str!("box_regressions/multimodule/DependencyBodyDelegatesToSuperclassDefaults.kt");
@@ -725,6 +738,16 @@ fn native_library_body_calls_a_member_of_a_file_private_sealed_class() {
         run_native_abi_case(source, "DependencyBodyCallsMemberOfFilePrivateSealedClass"),
         Outcome::Pass,
         "a private class's constructor must reach the dependency superclass constructor"
+    );
+}
+
+#[test]
+fn native_official_dependency_interface_default_calls_a_private_member_in_a_lambda_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyInterfaceDefaultCallsAPrivateMemberInALambda.kt"
+        ),
+        "DependencyInterfaceDefaultCallsAPrivateMemberInALambda",
     );
 }
 
@@ -2164,6 +2187,23 @@ fn native_official_dependency_array_factory_with_no_elements_is_empty() {
     );
 }
 
+/// A library body constructs a value class with its defaulted parameter omitted.
+#[test]
+fn native_official_dependency_body_constructs_value_class_with_default() {
+    // PLATFORM-SPECIFIC: `@JvmInline` is optional only on the JVM, and the Native producer
+    // rejects it in platform sources; the portable program is the shared multi-module regression.
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyConstructsValueClassWithDefault.kt"
+    );
+    let stem = "DependencyBodyConstructsValueClassWithDefault";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the whole producer and consumer");
+    compile_native_against_official_producer(
+        &source.replace("OPTIONAL_JVM_INLINE_ANNOTATION", ""),
+        stem,
+    );
+}
+
 /// A library body calls an interface member with only the leading arguments: the call reaches the
 /// member's default entry through the interface.
 #[test]
@@ -2254,7 +2294,7 @@ fn native_official_dependency_class_inherits_stdlib_interface_default_through_an
 
 /// Run the shared two-module program's consumer against the library the pinned kotlinc-native
 /// produces, after kotlinc has established the program's result.
-fn run_native_against_official_producer(source: &str, stem: &str) {
+pub(super) fn run_native_against_official_producer(source: &str, stem: &str) {
     super::box_reference_classes::checked_box(source, stem)
         .expect("pinned kotlinc must run the whole producer and consumer");
     compile_native_against_official_producer(source, stem);
@@ -3568,6 +3608,15 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
     );
 }
 
+/// A library function ends in a `try` all of whose paths leave it.
+#[test]
+fn native_official_dependency_ends_in_a_try_whose_every_path_leaves_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyEndsInATryWhoseEveryPathLeaves.kt"),
+        "DependencyEndsInATryWhoseEveryPathLeaves",
+    );
+}
+
 /// A library body calls an override and leaves out arguments an interface member declares.
 #[test]
 fn native_official_dependency_override_of_an_interface_member_takes_its_defaults() {
@@ -3693,6 +3742,8 @@ fn native_official_dependency_calls_a_default_body_of_a_private_nested_interface
     );
 }
 
+#[path = "native_dependency_constructor_arguments.rs"]
+mod dependency_constructor_arguments;
 /// A library member references the constructor of a class private to its enclosing class.
 #[test]
 fn a_native_library_references_a_private_nested_class_constructor() {
@@ -3712,5 +3763,15 @@ fn native_a_class_literal_of_nothing_is_its_own_class() {
     expect_native_klib_box(
         include_str!("box_regressions/NothingClassLiteral.kt"),
         "nativeNothingClassLiteral",
+    );
+}
+
+/// A library constructor initializes a property with an object literal whose member reads a
+/// library object.
+#[test]
+fn native_official_dependency_constructor_literal_reads_a_library_object_runs() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyConstructorLiteralReadsObject.kt"),
+        "DependencyConstructorLiteralReadsObject",
     );
 }

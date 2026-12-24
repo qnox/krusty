@@ -270,13 +270,15 @@ pub(super) fn declarations(
             })
             .flatten()
             .map(|(caller, declaring)| {
-                if caller
-                    .as_ref()
-                    .is_none_or(|caller| declaring.classifier != caller.classifier)
-                    && !state
-                        .private_member_classes
-                        .iter()
-                        .any(|known| known.classifier == declaring.classifier)
+                // A member of the caller's own materialized class is emitted with it. An
+                // interface's private member is no member of the caller's own class: the caller
+                // emits no members, so the class is recorded for it.
+                if caller.as_ref().is_none_or(|caller| {
+                    declaring.classifier != caller.classifier || !caller.emits_members()
+                }) && !state
+                    .private_member_classes
+                    .iter()
+                    .any(|known| known.classifier == declaring.classifier)
                 {
                     state.private_member_classes.push(declaring.clone());
                 }
@@ -785,9 +787,11 @@ pub(super) fn declarations(
                 }
             }
             hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
+            // A default member of an interface calls the private members of its interface as a
+            // member of a materialized class calls those of its class.
             let member_class = selected
                 .class_contract()
-                .filter(|class| class.emits_members())
+                .filter(|class| class.emits_members() || class.emits_default_members())
                 .cloned();
             state.pending.extend(
                 emitted

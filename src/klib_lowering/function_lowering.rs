@@ -223,6 +223,11 @@ impl FunctionHeader {
         &self.params
     }
 
+    /// The source identity of each declared parameter, parallel to [`Self::params`].
+    pub(super) fn identities(&self) -> &[crate::ir::IrParameterIdentity] {
+        &self.identities
+    }
+
     /// The declared result type.
     pub(super) fn ret(&self) -> Ty {
         self.ret

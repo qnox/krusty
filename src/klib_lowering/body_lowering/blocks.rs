@@ -12,7 +12,7 @@ use crate::ir::{ExprId, IrExpr, IrFile};
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrBranch, KlibIrExprId, KlibIrExprKind, KlibIrStatement, KlibIrTypeOperator,
 };
-use crate::metadata::klib_ir::KlibIrSymbol;
+use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::types::Ty;
 
 use super::super::class_initialization::ConstructorDelegation;
@@ -289,6 +289,9 @@ impl BodyLowering<'_> {
         let mut suspended = Vec::new();
         let lowered = (|| {
             for statement in leading {
+                if self.is_contract_declaration(statement) {
+                    continue;
+                }
                 suspended.extend(self.suspend_written_proofs(statement));
                 stmts.push(self.statement(statement)?);
                 suspended.extend(self.end_written_proofs(statement));
@@ -358,6 +361,30 @@ impl BodyLowering<'_> {
             } => origin != "FOR_LOOP",
             _ => true,
         }
+    }
+
+    /// Whether `statement` is a `contract { .. }` block. It describes the function to the
+    /// compiler and does no work at run time, so kotlinc's backends remove it from a deserialized
+    /// body before lowering; the call of its builder is never reached. The callee is the exact
+    /// `kotlin.contracts.contract` declaration, joined by its public identity.
+    fn is_contract_declaration(&self, statement: &KlibIrStatement) -> bool {
+        let KlibIrStatement::Expression(id) = statement else {
+            return false;
+        };
+        let KlibIrExprKind::Call {
+            access,
+            super_qualifier: None,
+        } = &self.arena.expr(*id).kind
+        else {
+            return false;
+        };
+        access.symbol.kind == KlibIrSymbolKind::Function
+            && matches!(
+                &access.symbol.signature,
+                KlibIrSignature::Public(callee)
+                    if callee.package().segments() == ["kotlin", "contracts"]
+                        && callee.declaration().segments() == ["contract"]
+            )
     }
 
     fn is_jump_statement(&self, statement: &KlibIrStatement) -> bool {
