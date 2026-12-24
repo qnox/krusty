@@ -23,6 +23,7 @@ mod accessor_property_entries;
 pub(super) mod any_members;
 pub(super) mod array_storage;
 mod arrays;
+pub(super) mod associated_objects;
 mod binary_operations;
 use binary_operations::{opcode, Opcode};
 mod boxing;
@@ -478,6 +479,15 @@ pub(super) fn lower_file(
     }
     if let Some(classes) = &classes {
         objects::define_class_functions(&context, classes, module, runtime)?;
+        Body::new(
+            &context,
+            module,
+            runtime,
+            &[],
+            krusty::fx_hash::HashMap::default(),
+            Ty::Unit,
+        )
+        .register_associated_objects()?;
         objects::define_module_property_functions(
             &context,
             classes,
@@ -2062,6 +2072,25 @@ impl<'a> Body<'a> {
                 && self.is_throwable_suppressed_setter(*target) =>
             {
                 self.throwable_suppressed_write(dispatch_receiver, &args, params, *ret)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver: None,
+                args,
+            } if let Callee::External {
+                target,
+                ret,
+                defaults,
+                ..
+            } = &**call_callee
+                && defaults.is_empty()
+                && self
+                    .callables
+                    .callable(*target)
+                    .and_then(|fact| fact.declared_signature())
+                    .is_some_and(associated_objects::recognize) =>
+            {
+                self.associated_object_lookup(&args, *ret)?;
             }
             IrExpr::Call {
                 callee: ref call_callee,

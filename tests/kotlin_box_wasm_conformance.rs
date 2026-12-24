@@ -2826,6 +2826,9 @@ mod default_identity_hash;
 #[path = "wasm_class_statics_program_order.rs"]
 mod class_statics_program_order;
 
+#[path = "wasm_associated_objects.rs"]
+mod associated_objects;
+
 #[path = "wasm_type_of.rs"]
 mod type_of;
 
