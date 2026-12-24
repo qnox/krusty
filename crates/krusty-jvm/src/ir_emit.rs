@@ -4014,9 +4014,8 @@ fn emit_unbox_impl(ir: &IrFile, cw: &mut ClassWriter, vc: &Ty, code: &mut CodeBu
     code.invokevirtual(m, 0, slot_words(u) as i32);
 }
 
-/// The target-neutral identity and selected declaration shape shared by JVM property reads and writes.
-/// Keeping these fields together prevents the two realizers from accepting subtly different owner,
-/// interface, or physical-type inputs as the semantic operation grows more metadata.
+/// The target-neutral identity and declaration shape shared by JVM property reads and writes, kept
+/// together so the two realizers accept the same owner, interface and physical-type inputs.
 struct PropertyOperation<'a> {
     expression: krusty::ir::ExprId,
     receiver: Option<krusty::ir::ExprId>,
@@ -4024,6 +4023,7 @@ struct PropertyOperation<'a> {
     name: &'a str,
     ty: &'a Ty,
     interface: bool,
+    declaration: Option<u32>,
 }
 
 struct Emitter<'a> {
