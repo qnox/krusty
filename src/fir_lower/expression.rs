@@ -2969,6 +2969,7 @@ pub(super) fn platform_null_check(
     match &narrowing.message {
         Some(message) => crate::ir::NullCheck::Named {
             message: message.to_string(),
+            kotlin_property: narrowing.kotlin_property.as_deref().map(str::to_owned),
             site,
         },
         None => crate::ir::NullCheck::Unnamed { site },
