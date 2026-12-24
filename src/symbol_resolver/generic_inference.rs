@@ -26,15 +26,13 @@ mod postponed_result;
 mod receiver_constraints;
 pub(crate) use receiver_constraints::unify_receiver_from_symbols;
 
+use bound_relations::complete_dependent_bound_bindings;
 pub(crate) use bound_relations::{
     complete_dependency_instantiated_bound_bindings,
     complete_return_only_captured_receiver_bindings, enclosing_bound_is_satisfiable,
     generic_binding_bound_violation, generic_bindings_admit_expected_return_intersection,
     generic_bindings_satisfy_bounds, generic_bound_failures_wait_on,
     resolve_bound_violating_bindings, unsolved_formal_bound,
-};
-use bound_relations::{
-    complete_dependent_bound_bindings, release_upper_bindings_awaiting_open_formals,
 };
 pub(crate) use call_constraints::{
     collect_assignability_constraints_from_symbols, infer_generic_call_constraints_from_symbols,
@@ -1779,19 +1777,6 @@ pub(crate) fn infer_generic_call_bindings_with_receiver_from_symbols(
         let formal = crate::types::TyParamName::new(&formal);
         inferred.bindings.entry(formal).or_insert(binding);
         inferred.bindings.mark_open(formal);
-    }
-    if !formals.is_empty() {
-        // An upper-only formal is bound after the constraint solve has already propagated bounds,
-        // so a formal that only its bound mentions (`A : Base<V>` with `A` fixed from a function
-        // parameter) is still open. The applied supertype of the new binding fixes it.
-        resolve_bound_violating_bindings(Some(source), generic_sig, &mut inferred.bindings, 0);
-        complete_dependent_bound_bindings(generic_sig, &mut inferred.bindings, 0);
-        release_upper_bindings_awaiting_open_formals(
-            generic_sig,
-            &mut inferred.bindings,
-            &formals,
-            |actual, bound| resolution_subtype(source, actual, bound),
-        );
     }
     inferred.bindings
 }
