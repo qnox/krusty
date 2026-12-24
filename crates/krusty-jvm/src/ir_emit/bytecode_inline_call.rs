@@ -817,11 +817,15 @@ impl Emitter<'_> {
                     )
                 })
                 .ok_or("an inlined lambda's parameter published no modifier")?;
-            let erased_by_callee = index
-                .checked_sub(leading_non_argument_operands)
-                .is_some_and(|parameter| {
-                    self.lambda_result_erased_by_callee(call_expression, parameter)
-                });
+            // A `crossinline` lambda is placed in an object the callee builds, which casts its
+            // result where the object invokes it: only a lambda inlined into the call's own body
+            // leaves the cast to the call's generic result.
+            let erased_by_callee = !crossinline
+                && index
+                    .checked_sub(leading_non_argument_operands)
+                    .is_some_and(|parameter| {
+                        self.lambda_result_erased_by_callee(call_expression, parameter)
+                    });
             let argument =
                 self.inline_lambda_node(argument, target.name, crossinline, erased_by_callee)?;
             let start = captured.len();
