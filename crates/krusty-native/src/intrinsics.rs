@@ -11,6 +11,9 @@
 use krusty::types::any_member::AnyMember;
 use krusty::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
 
+mod kotlin_native_externals;
+mod regex_decomposition;
+
 /// Exact selected declaration owner as the native runtime tables see it.
 ///
 /// `physical` remains the provider-interned emission identity. `semantic` is the exact source
@@ -296,37 +299,6 @@ pub(super) fn map_thunk_guards_bridge(
         && matches!(name, "get" | "containsKey" | "containsValue")
 }
 
-/// The one member of a functional interface the RUNTIME knows, or `None` for any other.
-///
-/// A `fun interface` declared in this file becomes an object wearing that interface's table, so a
-/// caller reaches its member through a program-wide number. One the runtime knows needs no number
-/// at all: nothing but its single member is ever asked of it, and every caller here is the runtime
-/// or a call site that can see the type — so the object is the ordinary FUNCTION VALUE the lambda
-/// already is, answering through the one invoke slot every function value declares.
-///
-/// `kotlin.Comparator` is the only one. Its `compare` is what `sortWith` calls, and a program
-/// calling it directly is the same invoke.
-pub(super) fn runtime_functional_interface(
-    classifier: krusty::types::TypeName,
-) -> Option<&'static str> {
-    classifier_matches(classifier, "kotlin/Comparator").then_some("compare")
-}
-
-/// Whether a type is the `Comparator` the runtime makes — a function value of two arguments.
-pub(super) fn is_comparator(internal: krusty::types::TypeName) -> bool {
-    runtime_functional_interface(internal).is_some()
-}
-
-/// Whether a superclass is `kotlin.Number`, the other base the runtime owns that a source class
-/// may extend.
-///
-/// It carries NO state — every member it declares is an abstract conversion — so a subclass of it
-/// is laid out exactly as a subclass of `kotlin.Any` is, and the descriptor exists already: boxed
-/// primitives point at it so that `is Number` has something to compare.
-pub(super) fn is_number_base(owner: krusty::types::TypeName) -> bool {
-    classifier_matches(owner, "kotlin/Number")
-}
-
 /// How a `Throwable` constructor's single parameter supplies the message.
 pub(super) enum ThrowableMessage {
     /// `message: String?` — the string IS the message, and a `null` stays `null`.
@@ -460,6 +432,14 @@ pub(super) fn runtime_function(signature: FunctionSignature<'_>) -> Option<Strin
             }
             _ => None,
         };
+    }
+    if signature.owner.package_matches("kotlin/text/regex") {
+        return regex_decomposition::runtime_function(signature);
+    }
+    if signature.owner.package_matches("kotlin/native")
+        || signature.owner.package_matches("kotlin/native/internal")
+    {
+        return kotlin_native_externals::runtime_function(signature);
     }
     if signature.owner.package_matches("kotlin/math") {
         return match (
@@ -787,12 +767,6 @@ pub(super) fn float_predicate(owner: DeclarationOwner, name: &str) -> Option<Flo
     }
 }
 
-/// Whether a declaration's owner is the file facade `lazy` and `Lazy.getValue` live in. Both are
-/// top-level declarations of `kotlin`, so they reach a backend as members of `kotlin/LazyKt`.
-pub(super) fn is_lazy_facade(owner: DeclarationOwner) -> bool {
-    owner.package_is(krusty::types::wk::kotlin_package())
-}
-
 /// Whether a declaration's owner is the file facade `to` lives in. `kotlin.to` is a top-level
 /// extension, so it reaches a backend as a member of `kotlin/TuplesKt` — the `kotlin/io/ConsoleKt`
 /// situation again, normalized in the same place.
@@ -902,10 +876,6 @@ pub(super) enum CollectionAlgorithm {
     PlusAll,
     AsSequence,
     ToTypedArray,
-    SortedWith,
-    SortWith,
-    PlusAssignElement,
-    PlusAssignAll,
 }
 
 fn classifier_is(ty: Ty, expected: &str) -> bool {
@@ -1026,16 +996,6 @@ fn iterable_argument(ty: Ty, element: Ty) -> bool {
         Some((owner, [actual]))
             if (classifier_matches(owner, "kotlin/collections/Iterable")
                 || classifier_matches(owner, "kotlin/sequences/Sequence"))
-                && actual.projection_inner().unwrap_or(*actual).canonical_semantic()
-                    == element.canonical_semantic()
-    )
-}
-
-fn comparator_of(ty: Ty, element: Ty) -> bool {
-    matches!(
-        ty.non_null().obj_parts(),
-        Some((owner, [actual]))
-            if classifier_matches(owner, "kotlin/Comparator")
                 && actual.projection_inner().unwrap_or(*actual).canonical_semantic()
                     == element.canonical_semantic()
     )
@@ -1267,41 +1227,6 @@ pub(super) fn collection_algorithm(
         ("toTypedArray", []) if single_argument_result(signature.ret, "kotlin/Array", element) => {
             Some(CollectionAlgorithm::ToTypedArray)
         }
-        ("sortedWith", [comparator])
-            if comparator_of(*comparator, element) && list_result(signature.ret, element) =>
-        {
-            Some(CollectionAlgorithm::SortedWith)
-        }
-        ("sortWith", [comparator])
-            if comparator_of(*comparator, element) && signature.ret == Ty::Unit =>
-        {
-            Some(CollectionAlgorithm::SortWith)
-        }
-        ("plusAssign", [operand]) if signature.ret == Ty::Unit => {
-            let Some((owner, [receiver_element])) = receiver.non_null().obj_parts() else {
-                return None;
-            };
-            if !classifier_matches(owner, "kotlin/collections/MutableCollection") {
-                return None;
-            }
-            let receiver_element = receiver_element.projection_inner()?;
-            if receiver_element.canonical_semantic() == operand.canonical_semantic() {
-                return Some(CollectionAlgorithm::PlusAssignElement);
-            }
-            let all_elements = operand
-                .array_read_elem()
-                .or_else(|| {
-                    let Some((owner, [element])) = operand.non_null().obj_parts() else {
-                        return None;
-                    };
-                    (classifier_matches(owner, "kotlin/collections/Iterable")
-                        || classifier_matches(owner, "kotlin/sequences/Sequence"))
-                    .then_some(element.projection_inner().unwrap_or(*element))
-                })
-                .map(Ty::canonical_semantic);
-            (all_elements == Some(receiver_element.canonical_semantic()))
-                .then_some(CollectionAlgorithm::PlusAssignAll)
-        }
         _ => None,
     }
 }
@@ -1330,6 +1255,9 @@ pub(super) fn iteration_runtime_member(
     if !params.is_empty() {
         return None;
     }
+    // A library body names `Int` by its classifier where source names the primitive; both are the
+    // one semantic type, and the element width below is compared on it.
+    let ret = ret.canonical_semantic();
 
     let iterable_declaration = matches!(
         declaration_shape,
@@ -1398,14 +1326,7 @@ pub(super) fn iteration_runtime_member(
         .and_then(primitive_iterator_element);
     let next = match name {
         "next" if ret.is_ty_param() || primitive_next == Some(ret) => true,
-        "nextBoolean" if ret == Ty::Boolean => true,
-        "nextByte" if ret == Ty::Byte => true,
-        "nextChar" if ret == Ty::Char => true,
-        "nextShort" if ret == Ty::Short => true,
-        "nextInt" if ret == Ty::Int => true,
-        "nextLong" if ret == Ty::Long => true,
-        "nextFloat" if ret == Ty::Float => true,
-        "nextDouble" if ret == Ty::Double => true,
+        _ if primitive_next_member_element(name) == Some(ret) => true,
         _ => false,
     };
     next.then(|| {
@@ -1415,6 +1336,39 @@ pub(super) fn iteration_runtime_member(
             Ty::obj("kotlin/Any"),
         )
     })
+}
+
+/// The element a primitive iterator's own unboxed `nextInt`-style member answers, by the member's
+/// declared name: the one abstract member a primitive iterator's subclasses implement, since its
+/// boxed `next()` is final.
+pub(super) fn primitive_next_member_element(name: &str) -> Option<Ty> {
+    Some(match name {
+        "nextBoolean" => Ty::Boolean,
+        "nextByte" => Ty::Byte,
+        "nextChar" => Ty::Char,
+        "nextShort" => Ty::Short,
+        "nextInt" => Ty::Int,
+        "nextLong" => Ty::Long,
+        "nextFloat" => Ty::Float,
+        "nextDouble" => Ty::Double,
+        _ => return None,
+    })
+}
+
+/// Whether an override edge's overridden declaration is a primitive iterator's own unboxed
+/// `nextInt`-style member: owned by that primitive iterator class, taking no parameters, and
+/// answering the iterator's element. Any other declaration that merely shares the spelling is not
+/// the member a walk reads as `next`.
+pub(super) fn is_primitive_iterator_next_member(
+    owner: TypeName,
+    name: &str,
+    declared_parameters: &[Ty],
+    declared_result: Ty,
+) -> bool {
+    declared_parameters.is_empty()
+        && primitive_iterator_element(owner).is_some_and(|element| {
+            primitive_next_member_element(name) == Some(element) && declared_result == element
+        })
 }
 
 /// The semantic element returned by a Kotlin primitive iterator's boxed `next()` override.
@@ -1550,6 +1504,14 @@ pub(super) fn scalar_member(
                 };
                 return Some((symbol, vec![reference, Ty::Int, reference], reference));
             }
+            // `sb.deleteAt(index)` removes one UTF-16 unit and answers the builder itself.
+            ("deleteAt", [Ty::Int]) if owner.classifier_matches("kotlin/text/StringBuilder") => {
+                return Some((
+                    "kt_string_builder_delete_at",
+                    vec![reference, Ty::Int],
+                    reference,
+                ));
+            }
             // `s.subSequence(a, b)` is `s.substring(a, b)`; the return type only says less about the
             // result, which the call site already knows.
             ("subSequence", [Ty::Int, Ty::Int])
@@ -1604,6 +1566,7 @@ pub(super) fn scalar_member(
             ("toDouble" | "doubleValue", []) => {
                 Some(("kt_number_to_double", vec![reference], Ty::Double))
             }
+            ("toChar", []) => Some(("kt_number_to_char", vec![reference], Ty::Char)),
             _ => None,
         };
     }
@@ -1940,22 +1903,6 @@ pub(super) fn is_non_string_text_length(owner: krusty::types::TypeName, name: &s
             || classifier_matches(owner, "kotlin/text/StringBuilder"))
 }
 
-/// The runtime reader for one of `Throwable`'s two fields, or `None` for any other accessor.
-///
-/// Both are read by the runtime rather than by an offset here, because the class is the runtime's
-/// and so is its layout. A SUBCLASS of it declared in this file is read the same way: its storage
-/// begins with the base's, which is exactly what makes one reader answer for both.
-pub(super) fn throwable_field(owner: krusty::types::TypeName, name: &str) -> Option<&'static str> {
-    if !classifier_matches(owner, "kotlin/Throwable") {
-        return None;
-    }
-    match name {
-        "message" => Some("kt_throwable_message"),
-        "cause" => Some("kt_throwable_cause"),
-        _ => None,
-    }
-}
-
 /// The runtime entry point answering the companion object of a BUILT-IN type, if this names one.
 ///
 /// Each is declared in no file krusty compiles and carries no state — every member of one is a
@@ -2080,7 +2027,7 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
             ("reversed", []) => return Some("kt_string_reversed"),
             // `appendLine` is Kotlin's own, declared beside the builder rather than on it, so it
             // arrives as a member of the facade with the builder as its receiver.
-            ("appendLine", [_]) => return Some("kt_string_builder_append_line"),
+            ("appendLine", [value]) => return string_builder_append_symbol(true, *value),
             ("appendLine", []) => return Some("kt_string_builder_append_new_line"),
             // Every `append` the facade declares is `vararg`, so its one slot is an ARRAY of
             // operands; the builder's own one-operand `append` is a member of the builder and is
@@ -2129,17 +2076,28 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
             _ => None,
         };
     }
+    // The entry a runtime map hands out, which realizes `Map.Entry`'s two properties.
+    if signature
+        .owner
+        .classifier_matches("kotlin/collections/HashMap$EntryRef")
+    {
+        return match (signature.name, signature.params) {
+            ("key", []) => Some("kt_map_entry_key"),
+            ("value", []) => Some("kt_map_entry_value"),
+            _ => None,
+        };
+    }
     if signature
         .owner
         .classifier_matches("kotlin/text/StringBuilder")
     {
         return match (signature.name, signature.params) {
-            // A builder's `append` takes one of a dozen overloads on the JVM and one function here:
-            // every operand is rendered through its own `toString`, which is the same answer for all of
-            // them, and the reference path has already boxed whichever primitive arrived.
+            // `StringBuilder.append(value)` / `appendLine(value)`: `CharArray` appends the
+            // characters it holds (other array types have no distinct runtime realization here);
+            // every other overload renders its boxed operand through `kt_to_string`.
             // The builder's override of `Any.toString`: the text it holds.
             ("toString", []) => Some("kt_to_string"),
-            ("append", [_]) => Some("kt_string_builder_append"),
+            ("append", [value]) => string_builder_append_symbol(false, *value),
             // The range form, `append(value: CharSequence?, startIndex, endIndex)`, the builder's one
             // three-operand `append`: its bounds cross boxed like every operand here.
             ("append", [_, Ty::Int, Ty::Int]) => Some("kt_string_builder_append_range"),
@@ -2152,13 +2110,31 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
             {
                 Some("kt_string_builder_append_range")
             }
-            ("appendLine", [_]) => Some("kt_string_builder_append_line"),
+            ("appendLine", [value]) => string_builder_append_symbol(true, *value),
             ("appendLine", []) => Some("kt_string_builder_append_new_line"),
             ("reverse", []) => Some("kt_string_builder_reverse"),
             _ => None,
         };
     }
     None
+}
+
+fn string_builder_append_symbol(newline: bool, param: Ty) -> Option<&'static str> {
+    if param == Ty::array(Ty::Char) {
+        Some(if newline {
+            "kt_string_builder_append_line_chars"
+        } else {
+            "kt_string_builder_append_chars"
+        })
+    } else if param.is_array() {
+        None
+    } else {
+        Some(if newline {
+            "kt_string_builder_append_line"
+        } else {
+            "kt_string_builder_append"
+        })
+    }
 }
 
 /// The runtime function realizing the selected declaration when it is one of `Any`'s three
@@ -2195,6 +2171,28 @@ pub(super) fn is_any_runtime_member(signature: FunctionSignature<'_>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_walk_reads_only_the_primitive_iterators_own_unboxed_member_as_next() {
+        let int_iterator = krusty::types::type_name("kotlin/collections/IntIterator");
+        let char_iterator = krusty::types::type_name("kotlin/collections/CharIterator");
+        let own = |owner, name, parameters: &[Ty], result| {
+            is_primitive_iterator_next_member(owner, name, parameters, result)
+        };
+        assert!(own(int_iterator, "nextInt", &[], Ty::Int));
+        assert!(own(char_iterator, "nextChar", &[], Ty::Char));
+        // The spelling alone is not the member: the owner must be a primitive iterator, the
+        // member must be that iterator's own, takes nothing, and answers the iterator's element.
+        assert!(!own(
+            krusty::types::type_name("kotlin/collections/Iterator"),
+            "nextInt",
+            &[],
+            Ty::Int
+        ));
+        assert!(!own(int_iterator, "nextChar", &[], Ty::Char));
+        assert!(!own(int_iterator, "nextInt", &[Ty::Int], Ty::Int));
+        assert!(!own(int_iterator, "nextInt", &[], Ty::Long));
+    }
 
     fn member(path: &str) -> DeclarationOwner {
         DeclarationOwner::classifier(krusty::types::type_name(path))
@@ -2729,6 +2727,37 @@ mod tests {
     }
 
     #[test]
+    fn floating_point_parser_seams_match_by_whole_declaration() {
+        let parse_double = |params: &[Ty], ret| {
+            runtime_function(function(
+                package("kotlin/native/internal"),
+                "parseDoubleImpl",
+                params,
+                ret,
+            ))
+        };
+        let parse_float = |params: &[Ty], ret| {
+            runtime_function(function(
+                package("kotlin/native/internal"),
+                "parseFloatImpl",
+                params,
+                ret,
+            ))
+        };
+        assert_eq!(
+            parse_double(&[Ty::String, Ty::Int], Ty::Double).as_deref(),
+            Some("kt_parse_double_impl")
+        );
+        assert_eq!(
+            parse_float(&[Ty::String, Ty::Int], Ty::Float).as_deref(),
+            Some("kt_parse_float_impl")
+        );
+        assert_eq!(parse_double(&[Ty::Int, Ty::Int], Ty::Double), None);
+        assert_eq!(parse_double(&[Ty::String, Ty::Int], Ty::Float), None);
+        assert_eq!(parse_float(&[Ty::String, Ty::Int], Ty::Double), None);
+    }
+
+    #[test]
     fn console_input_is_matched_by_its_whole_declaration() {
         let read =
             |name, ret| runtime_function(function(facade("kotlin/io/ConsoleKt"), name, &[], ret));
@@ -2872,6 +2901,79 @@ mod tests {
                 Ty::obj("kotlin/text/StringBuilder"),
             ),),
             Some("kt_string_builder_append")
+        );
+    }
+
+    #[test]
+    fn string_builder_append_and_append_line_handle_char_array_only_among_arrays() {
+        let builder_ty = Ty::obj("kotlin/text/StringBuilder");
+        let any_nullable = Ty::nullable(Ty::obj_name(krusty::types::wk::any()));
+        let char_array = Ty::array(Ty::Char);
+        let int_array = Ty::array(Ty::Int);
+        let boxed_chars = Ty::obj_args_name(krusty::types::wk::array(), &[Ty::Char]);
+
+        assert_eq!(
+            runtime_member(function(
+                member("kotlin/text/StringBuilder"),
+                "append",
+                &[char_array],
+                builder_ty,
+            )),
+            Some("kt_string_builder_append_chars")
+        );
+        assert_eq!(
+            runtime_member(function(
+                member("kotlin/text/StringBuilder"),
+                "append",
+                &[int_array],
+                builder_ty,
+            )),
+            None
+        );
+        assert_eq!(
+            runtime_member(function(
+                member("kotlin/text/StringBuilder"),
+                "append",
+                &[boxed_chars],
+                builder_ty,
+            )),
+            None
+        );
+        assert_eq!(
+            runtime_member(function(
+                member("kotlin/text/StringBuilder"),
+                "append",
+                &[any_nullable],
+                builder_ty,
+            )),
+            Some("kt_string_builder_append")
+        );
+        assert_eq!(
+            runtime_member(function(
+                member("kotlin/text/StringBuilder"),
+                "appendLine",
+                &[char_array],
+                builder_ty,
+            )),
+            Some("kt_string_builder_append_line_chars")
+        );
+        assert_eq!(
+            runtime_member(function(
+                facade("kotlin/text/StringsKt"),
+                "appendLine",
+                &[char_array],
+                builder_ty,
+            )),
+            Some("kt_string_builder_append_line_chars")
+        );
+        assert_eq!(
+            runtime_member(function(
+                facade("kotlin/text/StringsKt"),
+                "appendLine",
+                &[int_array],
+                builder_ty,
+            )),
+            None
         );
     }
 

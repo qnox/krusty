@@ -79,14 +79,21 @@ fn annotation_default_value(default: crate::libraries::DefaultValue) -> FirAnnot
             elements: elements.into_iter().map(annotation_default_value).collect(),
         },
         DefaultValue::Annotation {
+            constructor,
             classifier,
             members,
             values,
+            defaults,
             arguments,
         } => FirAnnotationDefaultValue::Annotation {
+            constructor,
             classifier,
             members,
             values: values.into_iter().map(annotation_default_value).collect(),
+            defaults: defaults
+                .into_iter()
+                .map(|default| default.map(annotation_default_value))
+                .collect(),
             arguments,
         },
     }
@@ -155,18 +162,25 @@ impl BodyFirChecker<'_> {
                             .unwrap_or(parameter)
                     })
                     .collect::<Vec<_>>();
+                let stable_declaration = member.stable_declaration.or_else(|| {
+                    super::redeclared_members::redeclared_constructor_declaration(
+                        self.index,
+                        self.source.raw(),
+                        owner,
+                        member.constructor_declaration_params(),
+                    )
+                });
                 crate::trace_compiler!(
                     "fir",
                     "plain constructor owner={owner} stable={:?} module_classifier={:?} external={:?}",
-                    member.stable_declaration,
+                    stable_declaration,
                     self.index.classifier_declaration(owner),
                     member.external_identity,
                 );
-                if member.stable_declaration.is_some()
+                if stable_declaration.is_some()
                     || self.index.classifier_declaration(owner).is_some()
                 {
-                    let primary = member
-                        .stable_declaration
+                    let primary = stable_declaration
                         .and_then(|declaration| self.index.declaration_anchor(declaration))
                         .is_none_or(|anchor| anchor.sibling == 0);
                     return self.source_constructor_call(SourceConstructorRequest {
@@ -176,7 +190,7 @@ impl BodyFirChecker<'_> {
                         primary,
                         context_args,
                         parameters: member.params.clone(),
-                        stable_declaration: member.stable_declaration,
+                        stable_declaration,
                         outer,
                         argument_slots,
                         omitted: Vec::new(),
@@ -201,42 +215,29 @@ impl BodyFirChecker<'_> {
                 member,
                 annotation,
                 context_args,
-                slots,
+                argument_slots,
+                omitted,
             } => {
                 let vararg = member.call_sig.vararg_index;
-                let argument_slots = arguments
-                    .iter()
-                    .map(|argument| {
-                        slots
-                            .iter()
-                            .position(|slot| *slot == Some(*argument))
-                            .or(vararg)
-                    })
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or_else(|| {
-                        self.failure(
-                            self.file.expr_span(expression),
-                            BodyCheckFailureKind::UnsupportedCallShape,
-                        )
-                    })?;
-                let omitted = omitted_constructor_parameters(
-                    &slots,
-                    context_args.len(),
-                    vararg,
-                    &member.call_sig,
-                );
+                let stable_declaration = member.stable_declaration.or_else(|| {
+                    super::redeclared_members::redeclared_constructor_declaration(
+                        self.index,
+                        self.source.raw(),
+                        owner,
+                        member.constructor_declaration_params(),
+                    )
+                });
                 crate::trace_compiler!(
                     "fir",
                     "slotted constructor owner={owner} stable={:?} module_classifier={:?} external={:?}",
-                    member.stable_declaration,
+                    stable_declaration,
                     self.index.classifier_declaration(owner),
                     member.external_identity,
                 );
-                if member.stable_declaration.is_some()
+                if stable_declaration.is_some()
                     || self.index.classifier_declaration(owner).is_some()
                 {
-                    let primary = member
-                        .stable_declaration
+                    let primary = stable_declaration
                         .and_then(|declaration| self.index.declaration_anchor(declaration))
                         .is_none_or(|anchor| anchor.sibling == 0);
                     return self.source_constructor_call(SourceConstructorRequest {
@@ -246,7 +247,7 @@ impl BodyFirChecker<'_> {
                         primary,
                         context_args,
                         parameters: member.params.clone(),
-                        stable_declaration: member.stable_declaration,
+                        stable_declaration,
                         outer,
                         argument_slots,
                         omitted,
@@ -271,48 +272,20 @@ impl BodyFirChecker<'_> {
                 ctor,
                 annotation,
                 context_args,
+                argument_slots,
+                omitted,
                 args,
-            } => {
-                let slots = self
-                    .info
-                    .resolved_call_arg_slots
-                    .get(&expression)
-                    .cloned()
-                    .ok_or_else(|| {
-                        self.failure(
-                            self.file.expr_span(expression),
-                            BodyCheckFailureKind::UnsupportedCallShape,
-                        )
-                    })?;
-                let argument_slots = args
-                    .iter()
-                    .map(|argument| slots.iter().position(|slot| *slot == Some(*argument)))
-                    .collect::<Option<Vec<_>>>()
-                    .ok_or_else(|| {
-                        self.failure(
-                            self.file.expr_span(expression),
-                            BodyCheckFailureKind::UnsupportedCallShape,
-                        )
-                    })?;
-                let vararg = ctor.declaration.call_sig.vararg_index;
-                let omitted = omitted_constructor_parameters(
-                    &slots,
-                    context_args.len(),
-                    vararg,
-                    &ctor.declaration.call_sig,
-                );
-                self.external_constructor_call(ExternalConstructorRequest {
-                    expression,
-                    arguments: &args,
-                    owner,
-                    outer,
-                    member: ctor.declaration,
-                    context_args,
-                    argument_slots,
-                    omitted,
-                    annotation,
-                })
-            }
+            } => self.external_constructor_call(ExternalConstructorRequest {
+                expression,
+                arguments: &args,
+                owner,
+                outer,
+                member: ctor.declaration,
+                context_args,
+                argument_slots,
+                omitted,
+                annotation,
+            }),
         }
     }
 
@@ -1142,6 +1115,17 @@ fn checked_delegation_target(
                         checker.failure(Some(span), BodyCheckFailureKind::MissingStableCallTarget)
                     });
             }
+            if let Some(callable) = super::redeclared_members::redeclared_constructor(
+                checker.index,
+                checker.source.raw(),
+                *owner,
+                declaration_params,
+            ) {
+                return Ok(FirConstructorTarget::Module {
+                    declaration: callable,
+                    annotation: None,
+                });
+            }
             let resolved = |types: &[Ty]| {
                 types
                     .iter()
@@ -1160,26 +1144,6 @@ fn checked_delegation_target(
             })
         }
     }
-}
-
-/// Parameters the call left empty. An omitted `vararg` with no declared default is an empty
-/// array, so it stays out of this list. A declared default is a real omission.
-fn omitted_constructor_parameters(
-    slots: &[Option<ExprId>],
-    context_count: usize,
-    vararg: Option<usize>,
-    call_sig: &crate::libraries::CallSig,
-) -> Vec<usize> {
-    slots
-        .iter()
-        .enumerate()
-        .filter_map(|(parameter, slot)| {
-            let implicit_empty_vararg =
-                vararg == Some(parameter) && !call_sig.param_has_default(parameter);
-            (parameter >= context_count && slot.is_none() && !implicit_empty_vararg)
-                .then_some(parameter)
-        })
-        .collect()
 }
 
 fn add_constructor_delegation(

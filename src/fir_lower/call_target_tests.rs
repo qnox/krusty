@@ -18,7 +18,7 @@ fn virtual_targets(ir: &IrFile) -> Vec<(String, Option<IrVirtualTarget>)> {
                 callee: call_callee,
                 ..
             } if let Callee::Virtual { name, target, .. } = &**call_callee => {
-                Some((name.clone(), *target))
+                Some((name.clone(), target.clone()))
             }
             _ => None,
         })
@@ -355,4 +355,35 @@ class Other {
         virtual_targets(&delegated),
         [("getValue".to_owned(), function(convention))]
     );
+}
+
+#[test]
+fn uncalled_override_retains_the_exact_cross_file_default_provider() {
+    let ir = lower_source_from_set(
+        &[
+            (
+                "open class Base { open fun value(input: Int = 1): Int = input }",
+                "Base",
+            ),
+            (
+                "class Derived : Base() { override fun value(input: Int): Int = input }",
+                "Derived",
+            ),
+        ],
+        1,
+    );
+    let derived = ir
+        .class_id_by_name(type_name("Derived"))
+        .expect("derived class");
+    let function = ir.classes[derived as usize].methods[0];
+    let Some(ResolvedFunctionOverrideTarget::Module(provider)) =
+        ir.inherited_param_default_provider(function)
+    else {
+        panic!("the override should name the checked module default provider");
+    };
+    let provider = &ir.referenced_module_callables[&provider];
+    assert_eq!(provider.owner, Some(type_name("Base")));
+    assert_eq!(&*provider.name, "value");
+    assert_eq!(&*provider.default_parameters, &[0]);
+    assert!(ir.declared_param_defaults(function).is_none());
 }

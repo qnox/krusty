@@ -1648,6 +1648,41 @@ fn interface_block_property_is_read_through_an_interface_method() {
     assert_eq!(run_interface_block_program(SRC, "I"), "OK");
 }
 
+#[test]
+fn companion_block_constants_are_used_in_bodies_and_annotations() {
+    let source = concat!(
+        include_str!("box_regressions/companionBlockCheckedConstants.kt"),
+        r#"
+object AnnotationCheck {
+    @JvmStatic
+    fun box(): String =
+        if (Annotated::class.java.getAnnotation(Mark::class.java).text == "OKCX") "OK" else "annotation"
+}
+"#,
+    );
+    let build = ReleaseBuild::new(
+        "CompanionBlockConstants",
+        source,
+        krusty::kotlin_version::KotlinVersion::V2_5_0,
+        &["+CompanionBlocks", "+CompanionExtensions"],
+    );
+    assert_eq!(build.box_results(), ("OK".into(), "OK".into()));
+    // PLATFORM-SPECIFIC: Java reflection reads the annotation and the JVM interface uses a
+    // separate holder class for the stored companion block property.
+    for classes in [&build.reference, &build.krusty] {
+        let classpath = [build.stdlib.clone(), classes.to_path_buf()];
+        assert_eq!(
+            common::run_box(&[], "AnnotationCheck", &classpath).expect("run the annotation check"),
+            "OK"
+        );
+    }
+    assert_eq!(build.krusty_class("I"), build.reference_class("I"));
+    assert_eq!(
+        build.krusty_class("Annotated"),
+        build.reference_class("Annotated")
+    );
+}
+
 /// Delegated block properties stay on the classifiers that declare them. Two `var a by …`
 /// members, one on a class and one on an interface, would otherwise both publish `getA` on the
 /// file facade.

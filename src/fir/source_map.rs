@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::body::OriginStore;
 use super::identities::{next_id, SourceFileId};
+use super::layered_tables::Shared;
 use crate::types::{type_name, TypeName};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -17,7 +18,7 @@ pub struct SourceFile {
 
 #[derive(Debug, Default)]
 pub struct SourceMap {
-    files: Vec<SourceFile>,
+    files: Shared<Vec<SourceFile>>,
     origins: OriginStore,
 }
 
@@ -66,6 +67,24 @@ impl SourceMap {
 
     pub fn is_empty(&self) -> bool {
         self.files.is_empty()
+    }
+
+    /// Fix the origins recorded so far as the part every [`fork`](Self::fork) shares.
+    pub fn freeze(&mut self) {
+        self.origins.freeze();
+    }
+
+    /// The frozen module's sources with an origin store one source file records into alone.
+    pub fn fork(&self) -> Self {
+        Self {
+            files: self.files.fork(),
+            origins: self.origins.fork(),
+        }
+    }
+
+    /// The origin store alone, for a checked file that outlives this map.
+    pub fn into_origins(self) -> OriginStore {
+        self.origins
     }
 
     pub fn origins(&self) -> &OriginStore {

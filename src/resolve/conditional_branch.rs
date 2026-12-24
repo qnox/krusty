@@ -64,7 +64,9 @@ fn integer_constant_sibling_primitive(
             return true;
         };
         let natural = match constant {
-            IntegerConstant::Signed(_) | IntegerConstant::DivisionByZero => Ty::Int,
+            IntegerConstant::Signed(_)
+            | IntegerConstant::DivisionByZero
+            | IntegerConstant::ExplicitCall => Ty::Int,
             IntegerConstant::Unsigned(_) => Ty::UInt,
         };
         CallArgKind::integer_constant(natural, *constant).adapts_integer_literal_to(target)
@@ -364,7 +366,8 @@ impl Checker<'_> {
                         ConditionalCompletionOwner::EnclosingExpression
                     }
                 }
-                super::lambda_returns::LambdaResultConstraint::Fixed(_) => {
+                super::lambda_returns::LambdaResultConstraint::Fixed(_)
+                | super::lambda_returns::LambdaResultConstraint::Bounded(_) => {
                     ConditionalCompletionOwner::BranchResults
                 }
             };

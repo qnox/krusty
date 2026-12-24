@@ -20,6 +20,8 @@ mod call_argument;
 mod callable_shapes;
 mod candidate_access;
 mod classifier_associated;
+mod classifier_reference;
+pub(crate) use classifier_reference::ClassifierReferenceStep;
 mod classifier_scope;
 mod classifier_static_scope;
 pub(crate) mod contextual_call_parameters;
@@ -42,13 +44,15 @@ pub(crate) use builtin_overrides::{
 mod hierarchy_projection;
 mod indexed_convention_selection;
 mod lambda_call_shape;
+mod mapped_top_level_expectation;
+pub(crate) use mapped_top_level_expectation::{MappedTopLevelFamily, MappedTopLevelSelection};
 mod member_hierarchy;
 mod member_property_selection;
 pub use member_property_selection::ShadowingKotlinProperty;
 mod member_specialization;
 mod overload_selection;
 pub(super) use overload_selection::parameter_at_least_as_specific;
-mod postponed_lambda_selection;
+pub(crate) mod postponed_lambda_selection;
 mod property_candidates;
 mod property_references;
 mod receiver_function_shapes;
@@ -56,7 +60,9 @@ pub use property_references::ResolvedPropertyRef;
 use property_references::{
     build_property_reference_from_declaration, select_extension_property_ref,
 };
+mod argument_parameter_mapping;
 mod qualified_classifiers;
+pub(crate) use argument_parameter_mapping::{argument_constraints, value_parameter_of_argument};
 mod raw_member_view;
 pub(crate) use qualified_classifiers::{ClassifierMiss, CompletedClassifierPath};
 mod receiver_mro;
@@ -70,11 +76,11 @@ pub(crate) use scope_level_values::ScopedValue;
 mod selected_call_instantiation;
 mod separately_mapped_selection;
 pub(crate) use selected_call_instantiation::{
-    declaration_default_callable, selected_default_callable,
+    declaration_default_callable, has_bare_bounded_formal_parameter, selected_default_callable,
 };
 pub(crate) mod selected_constructor;
 pub(crate) use selected_constructor::SelectedConstructorDeclaration;
-pub(crate) use separately_mapped_selection::{CandidateCall, FamilyArguments};
+pub(crate) use separately_mapped_selection::{CandidateCall, FamilyArguments, MappedDeclaration};
 pub(crate) use top_level_selection::TopLevelSelection;
 mod source_view;
 mod statically_known_subtype;
@@ -84,7 +90,7 @@ use argument_compatibility::arg_fits;
 use argument_compatibility::{arg_fits_platform, arg_fits_source, untyped_lambda_pertinent};
 pub(crate) use argument_compatibility::{
     function_input_types, lambda_input_types, resolution_subtype, sam_arg_matches,
-    sam_parameters_admit, sam_return_matches,
+    sam_parameters_admit, sam_result_is_discarded, sam_return_matches,
 };
 pub(crate) use call_argument::{
     expected_result_keeps_call_evidence, CallArgKind, ProvisionalResult,
@@ -94,8 +100,7 @@ pub(crate) use callable_shapes::{
 };
 pub(crate) use declaration_specificity::{
     declaration_dominance_maxima, declarations_equally_specific, declarations_incomparable,
-    declared_call_shape, fixed_arity_then_fewer_omitted_defaults,
-    retain_most_specific_declarations,
+    fixed_arity_then_fewer_omitted_defaults, mapped_call_shape, retain_most_specific_declarations,
 };
 use extension_specialization::{
     bind_defaulted_ext_ret, bind_defaulted_ext_ret_slots, bind_ext_ret, bind_ext_ret_tracking,
@@ -105,10 +110,10 @@ pub(crate) use generic_inference::*;
 pub(crate) use hierarchy_projection::{
     applied_hierarchy, apply_subtype_arguments_from_supertype, classifier_bindings,
     classifier_companion_instance, classifier_value_receiver, direct_supertypes,
-    inherited_classifier_shape, member_scope_receiver, supports_member_lookup,
-    ClassifierCompanionInstance, SupertypeProjectionCache,
+    inherited_classifier_shape, member_scope_receiver, projected_supertypes, superclass_chain,
+    superclass_chain_through, supports_member_lookup, ClassifierCompanionInstance,
 };
-use hierarchy_projection::{projected_supertypes, receiver_hierarchy, supertype_with_classifier};
+use hierarchy_projection::{receiver_hierarchy, supertype_with_classifier};
 pub use lambda_call_shape::LambdaCallShape;
 pub(crate) use member_hierarchy::{
     apply_inner_alias_outer_in_source, apply_inner_classifier_outer_in_source,
@@ -116,33 +121,37 @@ pub(crate) use member_hierarchy::{
     checked_function_result_refines, declared_member_callables, declared_member_declarations,
     extension_overrides_receiver_parameter, function_declaration_identity,
     function_input_shapes_match, function_override_input_slots_match, function_result_refines,
-    imported_object_member_symbols, inherited_nested_classifier_name, inherited_override_inputs,
+    imported_object_member_symbols, inherited_nested_classifier_name,
+    inherited_nested_classifier_path, inherited_override_inputs, inherited_override_result,
     inherits_nested_classifiers_through, lexical_enclosing_classifier_names,
-    member_declarations_in_hierarchy, member_is_inheritable, members_in_hierarchy,
-    nested_classifier_supertypes, normalize_inherited_member_functions,
+    member_declarations_in_hierarchy, member_is_inheritable, member_is_inherited_by,
+    members_in_hierarchy, nested_classifier_supertypes, normalize_inherited_member_functions,
     override_input_shapes_match, override_parameter_types_match, property_declaration_identity,
-    specialize_member_function, supertype_preorder, BoundInnerConstructorContext,
-    InheritedNestedClassifier, InnerAliasOuterApplication, OverrideInputShape,
+    property_override_input_slots_match, specialize_member_function, supertype_preorder,
+    BoundInnerConstructorContext, InheritedNestedClassifier, InheritedNestedClassifierPath,
+    InnerAliasOuterApplication, OverrideInputShape,
 };
+#[cfg(test)]
+use member_specialization::bind_member_return;
 pub(crate) use member_specialization::{
-    apply_property_bindings, compose_position as compose_type_position, instantiate_input_slot,
-    instantiate_signature_parameters, instantiate_signature_result, instantiate_slot,
-    instantiate_vararg_element, specialize_inline_collection_transform,
-    specialize_inline_iteration_traversal, specialize_signature_input_type,
-    specialize_signature_output_type, specialize_signature_receiver_type,
-    specialized_function_params, specialized_member_params, InputProjection, TypePosition,
-    UnboundSpecialization,
+    apply_property_bindings, callback_parameter_type, compose_position as compose_type_position,
+    instantiate_input_slot, instantiate_signature_parameters, instantiate_signature_result,
+    instantiate_slot, instantiate_vararg_element, specialize_final_signature_output_type,
+    specialize_inline_collection_transform, specialize_inline_iteration_traversal,
+    specialize_signature_input_type, specialize_signature_output_type,
+    specialize_signature_receiver_type, specialized_function_params, specialized_member_params,
+    InputProjection, TypePosition, UnboundSpecialization,
 };
 use member_specialization::{
-    bind_member_return, bind_member_return_from_call_args_tracking,
-    preserve_receiver_identity_bindings, specialize_call_sig, specialize_callable,
-    specialize_final_signature_output_type, specialize_member_type, MemberReturnCall,
+    bind_function_member_return_tracking, preserve_receiver_identity_bindings, specialize_call_sig,
+    specialize_callable, specialize_member_type,
 };
 #[cfg(test)]
 use overload_selection::fun_return_compatible;
 pub(crate) use overload_selection::{
-    best_by_args, callable_tower_rank, extension_tower_rank, hides_members, site_tower_rank,
-    CandidateSelectionWithTies, ReceiverFunctionSelection, SelectedReceiverFunction,
+    best_by_args, callable_tower_rank, extension_tower_rank, generic_call_admission, hides_members,
+    site_tower_rank, CallAdmission, CandidateSelectionWithTies, ReceiverFunctionSelection,
+    SelectedReceiverFunction,
 };
 use overload_selection::{
     generic_bounds_admit, generic_bounds_admit_slots, indexed_call_shape, integer_literal_overload,
@@ -211,150 +220,7 @@ impl crate::assignable::TypeOracle for SourceOracle<'_> {
 
 pub(crate) use crate::types::{ty_subst, ty_subst_keep_unbound};
 
-fn specialized_constructor_params(
-    src: &dyn SymbolSource,
-    member: &LibraryMember,
-    classifier: &crate::libraries::LibraryType,
-    args: &[CallArgKind],
-    type_args: &[Ty],
-) -> Vec<Ty> {
-    let Some(mut signature) = member
-        .generic_sig
-        .clone()
-        .filter(|signature| signature.params.len() == member.params.len())
-    else {
-        return member.params.clone();
-    };
-    // A constructor's JVM/Kotlin callable signature generally lists only constructor-owned
-    // formals; occurrences of the owning CLASS's parameters remain in its value-parameter types.
-    // Make those finalized classifier declarations explicit to the shared solver. Otherwise it
-    // correctly treats `T` as an enclosing, non-inferable variable and leaves `Box(1)` at `T`.
-    let mut formals = TyParamName::all(&classifier.type_parameters.type_params);
-    let mut formal_bounds = classifier.type_parameters.type_param_bounds.clone();
-    for (ordinal, formal) in signature.formals.iter().enumerate() {
-        if formals.contains(formal) {
-            continue;
-        }
-        formals.push(*formal);
-        formal_bounds.push(
-            signature
-                .formal_bounds
-                .get(ordinal)
-                .cloned()
-                .unwrap_or_default(),
-        );
-    }
-    signature.formals = formals;
-    signature.formal_bounds = formal_bounds;
-    let mut bindings = seeded_gsig_binds(&signature, type_args);
-    let inference_inputs = signature.params.iter().zip(args).enumerate().filter_map(
-        |(parameter_index, (&parameter, argument))| {
-            let mapped_whole_vararg_array = member.call_sig.vararg_index == Some(parameter_index)
-                && argument.ty().array_elem().is_some()
-                && parameter.array_elem().is_some()
-                && !argument.is_spread();
-            (argument.contributes_type_to_inference() && !mapped_whole_vararg_array).then(|| {
-                (
-                    parameter_index,
-                    argument.inference_type(src, parameter),
-                    argument.is_spread(),
-                )
-            })
-        },
-    );
-    let inferred = infer_generic_call_bindings_from_symbols(
-        src,
-        &signature,
-        inference_inputs,
-        member.call_sig.vararg_index,
-    );
-    // Signature-graph constructor calls and Pass-2 body calls consume the same lower/upper
-    // constraint solution. A pairwise common-supertype join loses declaration bounds and variance:
-    // `C("x", StringBuilder())` under `T : CharSequence` became `C<Any>`, while a contravariant
-    // `(T) -> Unit` input incorrectly widened an independent covariant `T = String` constraint.
-    // Explicit arguments remain fixed through the shared merge operation.
-    merge_generic_bindings_from(Some(src), &signature, type_args, &mut bindings, inferred);
-    // A mapped named argument at a vararg slot is a whole-array input even without `*`. The compact
-    // mapper currently retains spread provenance but not the name bit, so preserve the established
-    // structural merge for that one ambiguous carrier until the mapper publishes the distinction.
-    if member.call_sig.vararg_index.is_some() {
-        for (&parameter, argument) in signature.params.iter().zip(args) {
-            if argument.is_omitted_default() || argument.is_lambda_literal() {
-                continue;
-            }
-            if argument.ty().array_elem().is_some()
-                && parameter.array_elem().is_some()
-                && !argument.is_spread()
-            {
-                unify_inferred_ty_with_source(
-                    src,
-                    parameter,
-                    argument.type_for(parameter),
-                    &mut bindings,
-                );
-            }
-        }
-    }
-    signature
-        .params
-        .iter()
-        // A postponed lambda may be the only source for a classifier type argument. Preserve its
-        // still-unbound formal in the contextual function shape; erasing it to the upper bound here
-        // coerces the lambda result to `Any` before the checked call can contribute its constraint.
-        .map(|parameter| ty_subst_keep_unbound(*parameter, &bindings))
-        .collect()
-}
-
-/// Kotlin's internal `@Exact` is a declaration-site applicability constraint. After the callable's
-/// type parameters are fixed (explicitly, or inferred from this call), an annotated parameter admits
-/// only the same semantic type—not an ordinary subtype.
-fn top_level_exact_parameters_admit(
-    candidate: &FunctionInfo,
-    args: &[CallArgKind],
-    type_args: &[Ty],
-) -> bool {
-    if !candidate.call_sig.exact_params.iter().any(|exact| *exact) {
-        return true;
-    }
-    let signature = candidate.semantic_signature();
-    let mut bindings = seeded_gsig_binds(&signature, type_args);
-    if type_args.is_empty() {
-        for (index, (&parameter, argument)) in signature
-            .params
-            .iter()
-            .skip(candidate.context_count)
-            .zip(args)
-            .enumerate()
-        {
-            if !candidate
-                .call_sig
-                .parameter_contributes_to_inference(index + candidate.context_count)
-            {
-                continue;
-            }
-            if argument.is_omitted_default() {
-                continue;
-            }
-            unify_inferred_ty(parameter, argument.ty(), &mut bindings);
-        }
-    }
-    signature
-        .params
-        .iter()
-        .skip(candidate.context_count)
-        .zip(args)
-        .enumerate()
-        .all(|(index, (&parameter, argument))| {
-            if argument.is_omitted_default() {
-                return true;
-            }
-            candidate.call_sig.parameter_admits(
-                index + candidate.context_count,
-                ty_subst(parameter, &bindings),
-                argument.ty(),
-            )
-        })
-}
+use selected_constructor::specialized_constructor_params;
 
 pub(crate) enum CandidateSelection<T> {
     None,
@@ -526,20 +392,8 @@ fn best_callable_member_overload<'a>(
     type_args: &[Ty],
 ) -> Option<&'a LibraryMember> {
     let adapts = |p: &Ty, arg: &CallArgKind, _i: usize| arg.adapts_integer_literal_to(*p);
-    let fits = |_position: usize, param: &Ty, arg: &CallArgKind| {
-        if arg.is_omitted_default() || arg.constructible_as(*param) {
-            return true;
-        }
-        if arg.is_lambda_literal() {
-            if param.non_null().fun_arity().is_some() {
-                arg_fits_source(lib, src, param, &arg.ty())
-            } else {
-                sam_arg_matches(lib, src, *param, arg.ty())
-            }
-        } else {
-            arg_fits_source(lib, src, param, &arg.ty())
-        }
-    };
+    let fits =
+        |_position: usize, param: &Ty, arg: &CallArgKind| arg.fits_parameter(lib, src, *param);
     let logical = |member: &LibraryMember| {
         let params = specialized_member_params(member, args, type_args);
         apply_platform_call_parameter_nullability(
@@ -730,6 +584,10 @@ struct ExtensionCallShape {
 }
 
 impl<'a> SymbolResolver<'a> {
+    pub(crate) fn source(&self) -> &dyn SymbolSource {
+        &self.src
+    }
+
     /// Value receiver denoted by a classifier in call position: the object itself, or its declared
     /// companion. Synthetic language/plugin calls use this same semantic projection as source calls.
     pub(crate) fn classifier_value_receiver(&self, classifier: TypeName) -> Option<Ty> {
@@ -786,58 +644,21 @@ impl<'a> SymbolResolver<'a> {
                 .zip(type_args.iter().copied())
                 .collect::<GSigBinds>();
             if let Some(signature) = declaration.generic_sig.as_ref() {
-                // Overload selection has already specialized the constructor parameters. Recover
-                // the corresponding classifier arguments from that selected semantic shape; this
-                // preserves inference from integer literals, expected lambdas, named/default
-                // mapping, and explicit type arguments without rerunning constructor selection.
-                for (declared, applied) in signature.params.iter().zip(&declaration.params) {
-                    unify_inferred_ty(*declared, *applied, &mut bindings);
-                }
-                // A lambda is postponed while its expected function shape is established, so the
-                // selected parameter above can still contain the classifier formal (`(Int) -> T`).
-                // Once the compact expression has produced the lambda's checked shape, collect its
-                // result constraint as well. Keep already-selected/explicit bindings authoritative:
-                // this second channel fills only formals that the selection shape left unresolved.
-                let mut completed_argument_bindings = GSigBinds::default();
-                for ((declared, applied), argument) in
-                    signature.params.iter().zip(&declaration.params).zip(args)
-                {
-                    if argument.is_omitted_default() || argument.ty() == Ty::Error {
-                        continue;
-                    }
-                    unify_inferred_ty(
-                        *declared,
-                        argument.type_for(*applied),
-                        &mut completed_argument_bindings,
-                    );
-                }
-                for formal in &classifier.type_parameters.type_params {
-                    if !bindings.contains_key(formal.as_str()) {
-                        if let Some(argument) =
-                            completed_argument_bindings.get(formal.as_str()).copied()
-                        {
-                            bindings.insert(TyParamName::new(formal), argument);
-                        }
-                    }
-                }
+                selected_constructor::complete_constructor_result_bindings(
+                    &self.src,
+                    declaration,
+                    signature,
+                    &classifier,
+                    args,
+                    &mut bindings,
+                );
             }
-            let arguments = classifier
-                .type_parameters
-                .type_params
-                .iter()
-                .enumerate()
-                .map(|(index, formal)| {
-                    bindings.get(formal.as_str()).copied().unwrap_or_else(|| {
-                        classifier
-                            .type_parameters
-                            .type_param_bounds
-                            .get(index)
-                            .and_then(|bounds| bounds.first())
-                            .copied()
-                            .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
-                    })
-                })
-                .collect::<Vec<_>>();
+            let arguments = completed_constructor_result_arguments(
+                internal,
+                &classifier.type_parameters.type_params,
+                &classifier.type_parameters.type_param_bounds,
+                &bindings,
+            );
             declaration.ret = Ty::obj_args_name(internal, &arguments);
         }
         crate::trace_compiler!(
@@ -940,7 +761,7 @@ impl<'a> SymbolResolver<'a> {
     pub(crate) fn symbols_in_scope(
         &self,
         name: &str,
-    ) -> Vec<std::rc::Rc<crate::libraries::ResolvedSymbols>> {
+    ) -> Vec<std::sync::Arc<crate::libraries::ResolvedSymbols>> {
         self.fn_scope
             .map(|scope| symbols_in_function_scope(&self.src, name, scope))
             .unwrap_or_default()
@@ -1201,25 +1022,19 @@ impl<'a> SymbolResolver<'a> {
         internal: TypeName,
         name: &str,
     ) -> Option<(Ty, Vec<FunctionInfo>)> {
-        let receiver = classifier_value_receiver(&self.src, internal);
-        let candidates = match receiver {
-            Some(receiver) => {
-                let mut candidates = self
-                    .resolve_symbol(SymRecv::Value(receiver), name, &[], &[])
-                    .map(Symbol::overloads)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter(|candidate| candidate.kind == FnKind::Member)
-                    .collect::<Vec<_>>();
-                candidates.extend(self.implicit_classifier_callable_candidates(internal, name));
-                candidates
-            }
-            None => self.classifier_static_call_candidates(internal, name)?,
+        let Some((receiver, facets)) = self.classifier_value_member_facets(internal, name) else {
+            return Some((
+                Ty::obj_name(internal),
+                self.classifier_static_call_candidates(internal, name)?,
+            ));
         };
-        Some((
-            receiver.unwrap_or_else(|| Ty::obj_name(internal)),
-            candidates,
-        ))
+        let mut candidates = facets
+            .into_iter()
+            .flat_map(|facets| facets.overloads)
+            .filter(|candidate| candidate.kind == FnKind::Member)
+            .collect::<Vec<_>>();
+        candidates.extend(self.implicit_classifier_callable_candidates(internal, name));
+        Some((receiver, candidates))
     }
 
     /// Select the callable denoted by `Classifier.name(...)` from the provider-normalized
@@ -1355,23 +1170,6 @@ impl<'a> SymbolResolver<'a> {
             TopLevelSelection::Selected(selected) => Some(selected),
             TopLevelSelection::None | TopLevelSelection::Ambiguous(_) => None,
         }
-    }
-
-    /// Normalize a Kotlin function type or SAM classifier to the callable shape used to check a
-    /// postponed lambda. Candidate selection still retains the nominal SAM target separately; this
-    /// operation exposes only its semantic input/result contract.
-    pub(crate) fn functional_expectation(&self, target: Ty) -> Option<Ty> {
-        if target.non_null().is_fun() {
-            return Some(target.non_null());
-        }
-        let sam = semantic_sam_signature(&self.src, target)?;
-        Some(Ty::fun_with_shape(
-            sam.params,
-            sam.ret,
-            sam.context_count,
-            sam.has_receiver,
-            sam.suspend,
-        ))
     }
 
     pub(crate) fn select_symbol(
@@ -2645,23 +2443,7 @@ fn resolved_member_from_info_tracking(
     type_args: &[Ty],
     o: FunctionInfo,
 ) -> (ResolvedMember, GSigBinds) {
-    let (ret, bindings) = o.generic_sig.as_ref().map_or_else(
-        || (o.callable.ret, GSigBinds::default()),
-        |gsig| {
-            bind_member_return_from_call_args_tracking(
-                source,
-                gsig,
-                MemberReturnCall {
-                    receiver: recv,
-                    arguments: args,
-                    type_arguments: type_args,
-                    vararg_index: o.call_sig.vararg_index,
-                    no_infer_params: &o.call_sig.no_infer_params,
-                    provider_return: o.callable.ret,
-                },
-            )
-        },
-    );
+    let (ret, bindings) = bind_function_member_return_tracking(source, &o, recv, args, type_args);
     let ret = o.ret.apply(
         o.generic_sig
             .as_ref()
@@ -2754,7 +2536,7 @@ mod tests {
     };
     use crate::symbol_source::SymbolSource;
     use crate::types::type_name;
-
+    mod ground_subtype_memo;
     mod sam_signatures;
 
     struct EmptySource;
@@ -3066,12 +2848,18 @@ mod tests {
         let expected = Ty::obj_args("kotlin/collections/List", &[formal]);
 
         assert_eq!(
-            infer_generic_symbolic_return_constraints(declared, expected, &[TyParamName::new("T")])
-                .bindings
-                .get("T"),
+            infer_generic_symbolic_return_constraints(
+                &crate::libraries::EmptySymbolSource,
+                declared,
+                expected,
+                &[TyParamName::new("T")],
+            )
+            .bindings
+            .get("T"),
             Some(&formal)
         );
         assert!(infer_generic_symbolic_return_constraints(
+            &crate::libraries::EmptySymbolSource,
             Ty::obj_args("kotlin/collections/Set", &[formal]),
             expected,
             &[TyParamName::new("T")],
@@ -3087,9 +2875,14 @@ mod tests {
         let expected = Ty::obj_args("kotlin/collections/List", &[Ty::nullable(formal)]);
 
         assert_eq!(
-            infer_generic_symbolic_return_constraints(declared, expected, &[TyParamName::new("T")])
-                .bindings
-                .get("T"),
+            infer_generic_symbolic_return_constraints(
+                &crate::libraries::EmptySymbolSource,
+                declared,
+                expected,
+                &[TyParamName::new("T")],
+            )
+            .bindings
+            .get("T"),
             Some(&Ty::nullable(formal))
         );
     }
@@ -3101,8 +2894,12 @@ mod tests {
         let declared = Ty::obj_args("fixtures/Duo", &[callee, callee, callee]);
         let expected = Ty::obj_args("fixtures/Duo", &[caller, Ty::nullable(caller), caller]);
 
-        let constraints =
-            infer_generic_symbolic_return_constraints(declared, expected, &[TyParamName::new("T")]);
+        let constraints = infer_generic_symbolic_return_constraints(
+            &crate::libraries::EmptySymbolSource,
+            declared,
+            expected,
+            &[TyParamName::new("T")],
+        );
         assert!(constraints.bindings.is_empty());
         assert!(constraints.constrained_formals.contains("T"));
         assert!(constraints.conflicting_formals.contains("T"));
@@ -3130,8 +2927,12 @@ mod tests {
             ],
         );
 
-        let constraints =
-            infer_generic_symbolic_return_constraints(declared, expected, &[TyParamName::new("T")]);
+        let constraints = infer_generic_symbolic_return_constraints(
+            &crate::libraries::EmptySymbolSource,
+            declared,
+            expected,
+            &[TyParamName::new("T")],
+        );
 
         assert!(constraints.conflicting_formals.is_empty());
         assert!(constraints.bindings.is_empty());
@@ -3143,6 +2944,7 @@ mod tests {
         let callee = Ty::ty_param("T", Ty::obj("kotlin/Any"));
         let caller = Ty::ty_param("U", Ty::obj("kotlin/Any"));
         let constraints = infer_generic_symbolic_return_constraints(
+            &crate::libraries::EmptySymbolSource,
             Ty::obj_args("fixtures/Duo", &[callee, callee]),
             Ty::obj_args("fixtures/Duo", &[caller, Ty::String]),
             &[TyParamName::new("T")],
@@ -3437,7 +3239,7 @@ mod tests {
             &self,
             namespace: SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             let classifier_name = namespace.existing_classifier(name);
             let classifier =
                 if classifier_name.is_some_and(|name| name.matches("fixtures/KSerializer")) {
@@ -3467,7 +3269,7 @@ mod tests {
                 } else {
                     None
                 };
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+            std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                 classifier_name: classifier.as_ref().and(classifier_name),
                 classifier_declaration: classifier
                     .as_ref()
@@ -3517,7 +3319,7 @@ mod tests {
             &self,
             namespace: SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             let classifier_name = namespace.existing_classifier(name);
             let variance = if classifier_name.is_some_and(|name| name.matches("fixtures/Reply")) {
                 Some(crate::types::TypeVariance::Invariant)
@@ -3535,7 +3337,7 @@ mod tests {
                 );
                 classifier
             });
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+            std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                 classifier_name: classifier.as_ref().and(classifier_name),
                 classifier_declaration: classifier
                     .as_ref()
@@ -3629,10 +3431,10 @@ mod tests {
         );
     }
 
-    struct FakeSource {
-        name: &'static str,
-        receiver: Option<Ty>,
-        info: FunctionInfo,
+    pub(super) struct FakeSource {
+        pub(super) name: &'static str,
+        pub(super) receiver: Option<Ty>,
+        pub(super) info: FunctionInfo,
     }
 
     impl SymbolSource for FakeSource {
@@ -3640,7 +3442,7 @@ mod tests {
             &self,
             namespace: SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             let classifier_name = namespace.existing_classifier(name);
             let classifier =
                 classifier_name.and_then(|internal| fake_classifier_record(self, internal));
@@ -3652,7 +3454,7 @@ mod tests {
                 } else {
                     crate::libraries::Callables::None
                 };
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+            std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                 classifier_declaration: classifier
                     .as_ref()
                     .and(classifier_name)
@@ -3726,10 +3528,10 @@ mod tests {
         }
     }
 
-    struct CountingSource {
-        inner: FakeSource,
-        counted_name: &'static str,
-        queries: std::cell::Cell<usize>,
+    pub(super) struct CountingSource {
+        pub(super) inner: FakeSource,
+        pub(super) counted_name: &'static str,
+        pub(super) queries: std::sync::Mutex<usize>,
     }
 
     impl SymbolSource for CountingSource {
@@ -3737,14 +3539,14 @@ mod tests {
             &self,
             namespace: SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             let matches = namespace
                 .existing_classifier(name)
                 .is_some_and(|name| name.matches(self.counted_name))
                 || (namespace == SymbolNamespace::Package(TypeName::ROOT)
                     && name == self.counted_name);
             if matches {
-                self.queries.set(self.queries.get() + 1);
+                *self.queries.lock().unwrap() += 1;
             }
             self.inner.symbols(namespace, name)
         }
@@ -3769,7 +3571,7 @@ mod tests {
                 info: extension_nullable_string_info(),
             },
             counted_name: "maybeSuffix",
-            queries: std::cell::Cell::new(0),
+            queries: 0.into(),
         };
         let scope = [crate::types::type_name("")];
 
@@ -3778,7 +3580,7 @@ mod tests {
             .and_then(Symbol::extension_call);
 
         assert!(call.is_some());
-        assert_eq!(source.queries.get(), 1);
+        assert_eq!(*source.queries.lock().unwrap(), 1);
     }
 
     #[test]
@@ -3790,7 +3592,7 @@ mod tests {
                 info: member_nullable_string_info(),
             },
             counted_name: "demo/Box",
-            queries: std::cell::Cell::new(0),
+            queries: 0.into(),
         };
 
         let functions = members_in_hierarchy(&source, Ty::obj("demo/Box"), "maybe")
@@ -3798,14 +3600,14 @@ mod tests {
             .0;
 
         assert_eq!(functions.overloads.len(), 1);
-        assert_eq!(source.queries.get(), 1);
+        assert_eq!(*source.queries.lock().unwrap(), 1);
     }
     #[test]
     fn mapped_mutable_list_inherits_the_mutable_iterator_declaration() {
         let Some(stdlib) = crate::toolchain::stdlib_jar() else {
             return;
         };
-        let source = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        let source = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib]),
         ))
         .expect("provider");
@@ -3833,7 +3635,7 @@ mod tests {
                 info: member_nullable_string_info(),
             },
             counted_name: "demo/Box",
-            queries: std::cell::Cell::new(0),
+            queries: 0.into(),
         };
 
         let call = SymbolResolver::new(&source)
@@ -3841,7 +3643,7 @@ mod tests {
             .and_then(Symbol::call);
 
         assert!(call.is_some());
-        assert_eq!(source.queries.get(), 1);
+        assert_eq!(*source.queries.lock().unwrap(), 1);
     }
 
     #[test]
@@ -4656,7 +4458,7 @@ mod tests {
         assert_ne!(dotted, other_tail);
     }
 
-    fn member_nullable_string_info() -> FunctionInfo {
+    pub(super) fn member_nullable_string_info() -> FunctionInfo {
         let receiver = Ty::obj("demo/Box");
         let callable = LibraryCallable::library(
             "demo/Box",
@@ -4703,7 +4505,7 @@ mod tests {
                 &self,
                 namespace: SymbolNamespace,
                 name: &str,
-            ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+            ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
                 let overloads = match (namespace, name) {
                     (SymbolNamespace::Package(TypeName::ROOT), "make") => vec![self.base.clone()],
                     (SymbolNamespace::Package(TypeName::ROOT), "make$default") => {
@@ -4711,7 +4513,7 @@ mod tests {
                     }
                     _ => Vec::new(),
                 };
-                std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                     callables: crate::libraries::Callables::Functions(FunctionSet { overloads }),
                     ..Default::default()
                 })
@@ -4749,7 +4551,7 @@ mod tests {
                 &self,
                 namespace: SymbolNamespace,
                 name: &str,
-            ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+            ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
                 let overloads = match (namespace, name) {
                     (SymbolNamespace::Package(TypeName::ROOT), "same") => vec![self.base.clone()],
                     (SymbolNamespace::Package(TypeName::ROOT), "same$default") => {
@@ -4757,7 +4559,7 @@ mod tests {
                     }
                     _ => Vec::new(),
                 };
-                std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                     callables: crate::libraries::Callables::Functions(FunctionSet { overloads }),
                     ..Default::default()
                 })

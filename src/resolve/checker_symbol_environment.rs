@@ -47,7 +47,8 @@ impl CheckerSymbolEnvironment for SymbolTable {
     }
 }
 
-impl CheckerSymbolEnvironment for PassTwoSymbols {
+/// Pass 2 only reads its symbols, so every file's checker borrows the one frozen set.
+impl CheckerSymbolEnvironment for &PassTwoSymbols {
     fn libraries(&self) -> &dyn SemanticPlatform {
         &*self.libraries
     }
@@ -70,6 +71,40 @@ impl CheckerSymbolEnvironment for PassTwoSymbols {
 
     fn pass_one_symbols(&self) -> Option<&SymbolTable> {
         None
+    }
+
+    fn pass_one_symbols_mut(&mut self) -> Option<&mut SymbolTable> {
+        None
+    }
+}
+
+/// Pass 1's symbols as a check that publishes nothing into them reads them: the checks of one
+/// module's files may then run side by side.
+pub(super) struct ReadPassOneSymbols<'a>(pub(super) &'a SymbolTable);
+
+impl CheckerSymbolEnvironment for ReadPassOneSymbols<'_> {
+    fn libraries(&self) -> &dyn SemanticPlatform {
+        &*self.0.libraries
+    }
+
+    fn native_plugins(&self) -> &NativePlugins {
+        &self.0.native_plugins
+    }
+
+    fn session(&self) -> &Session {
+        &self.0.session
+    }
+
+    fn compilation_id(&self) -> u64 {
+        self.0.compilation_id
+    }
+
+    fn compilation_target(&self) -> CompilationTarget {
+        self.0.compilation_target
+    }
+
+    fn pass_one_symbols(&self) -> Option<&SymbolTable> {
+        Some(self.0)
     }
 
     fn pass_one_symbols_mut(&mut self) -> Option<&mut SymbolTable> {

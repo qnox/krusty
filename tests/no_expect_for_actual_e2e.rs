@@ -25,6 +25,10 @@ struct Args<'a> {
     /// of its own: `expect`/`actual` outside one is rejected at the modifier by both compilers,
     /// and this check must not pile a second sentence on top of that.
     multiplatform: bool,
+    /// Whether both compilers render each diagnostic's factory name (`[NAME] message`).
+    render_names: bool,
+    /// Extra arguments for krusty alone, where it spells a setting differently from kotlinc.
+    krusty: &'a [&'a str],
 }
 
 /// Run both compilers over the files already written into `dir` and return both complete ledgers.
@@ -45,6 +49,9 @@ fn both_reports(
             .iter()
             .map(|argument| (*argument).to_string()),
     );
+    if args.render_names {
+        reference_args.push("-Xrender-internal-diagnostic-names".to_string());
+    }
     reference_args.extend([
         "-d".to_string(),
         reference_out.to_string_lossy().into_owned(),
@@ -64,6 +71,11 @@ fn both_reports(
             args.multiplatform
                 .then_some("-XXLanguage:+MultiPlatformProjects")
                 .into_iter()
+                .chain(
+                    args.render_names
+                        .then_some("-Xrender-internal-diagnostic-names"),
+                )
+                .chain(args.krusty.iter().copied())
                 .chain(["-no-stdlib", "-cp"]),
         )
         .arg(common::stdlib_jar())
@@ -141,6 +153,8 @@ fn both(source: &str, stem: &str) -> (Vec<Reported>, Vec<Reported>) {
             sources: std::slice::from_ref(&file),
             reference: &[],
             multiplatform: true,
+            render_names: false,
+            krusty: &[],
         },
     )
 }
@@ -193,44 +207,10 @@ fn split_reports(
             sources: &sources,
             reference: &["-Xexpect-actual-classes", &common_sources],
             multiplatform: true,
+            render_names: false,
+            krusty: &[],
         },
     )
-}
-
-/// Assert that krusty's report is the reference compiler's except for an exact, version-recorded
-/// list of diagnostics krusty does not implement. The implemented ledger must remain an ordered
-/// subsequence, and both the number and complete text of the gaps are pinned.
-fn assert_identical_except(source: &str, stem: &str, unimplemented_count: usize) {
-    let (reference, krusty) = both(source, stem);
-    assert!(
-        !reference.is_empty(),
-        "the fixture must make the reference compiler report something"
-    );
-    let expected = reference
-        .iter()
-        .map(ToString::to_string)
-        .collect::<Vec<_>>();
-    let actual = krusty.iter().map(ToString::to_string).collect::<Vec<_>>();
-    let mut actual_at = 0;
-    let mut unimplemented = Vec::new();
-    for entry in &expected {
-        if actual.get(actual_at) == Some(entry) {
-            actual_at += 1;
-        } else {
-            unimplemented.push(entry.clone());
-        }
-    }
-    assert_eq!(
-        actual_at,
-        actual.len(),
-        "krusty's ledger is not a subsequence"
-    );
-    assert_eq!(unimplemented.len(), unimplemented_count, "unexpected gaps");
-    assert_eq!(
-        actual.len() + unimplemented.len(),
-        expected.len(),
-        "krusty's complete ledger plus the named gaps must be the reference compiler's"
-    );
 }
 
 /// Assert the selected reference compiler reports exactly `count` entries.
@@ -385,18 +365,17 @@ fn a_classifier_is_rendered_as_the_reference_compiler_renders_it() {
 /// type.
 #[test]
 fn a_type_alias_is_rendered_as_the_reference_compiler_renders_it() {
-    assert_identical_except(
+    assert_identical(
         "package plib\n\
          \n\
          class Parcel<T>\n\
          \n\
          actual typealias Alias = String\n\
          actual typealias GenericAlias<T> = Parcel<T>\n\
+         actual typealias ConcreteAlias = Parcel<String>\n\
+         actual typealias ReorderedAlias<A, B> = Pair<B, A>\n\
          actual typealias FunAlias = (Int) -> String\n",
         "Aliases",
-        // A function type is a classifier with declaration-site variance, so no function-type
-        // alias can avoid these two diagnostics. Their complete versioned lines are recorded.
-        2,
     );
 }
 
@@ -528,6 +507,8 @@ fn the_check_needs_the_multiplatform_feature() {
             sources: std::slice::from_ref(&file),
             reference: &[],
             multiplatform: false,
+            render_names: false,
+            krusty: &[],
         },
     );
     assert_eq!(krusty, reference, "the complete ledgers must agree");
@@ -2338,4 +2319,501 @@ fn a_rejected_member_of_a_nested_actual_class_is_listed() {
     );
     assert!(!reference.is_empty(), "{reference:#?}");
     assert_eq!(krusty, reference);
+}
+
+/// An `actual` classifier that declares a different number of type parameters than its `expect`
+/// is not that header's implementation: the reference compiler reports the incompatibility on the
+/// `actual`, whether it is a class or an `actual typealias` whose target has another arity.
+#[test]
+fn a_classifier_with_another_type_parameter_count_is_incompatible() {
+    let (reference, krusty) = both_split(
+        "TypeParameterCounts",
+        &[(
+            "TypeParameterCountsCommon.kt",
+            "package plib\n\
+             \n\
+             expect class Fewer<T>()\n\
+             expect class More()\n\
+             expect class Generic<T>()\n",
+        )],
+        &[(
+            "TypeParameterCountsPlatform.kt",
+            "package plib\n\
+             \n\
+             actual class Fewer()\n\
+             actual class More<T>()\n\
+             class Plain\n\
+             actual typealias Generic<T> = Plain\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert_recorded_reference(
+        reference.iter().map(ToString::to_string).collect(),
+        4,
+        "each actual classifier is reported once, beside the alias's own error",
+    );
+}
+
+/// A nested classifier, an interface, and an alias to a dependency class are compared the same way;
+/// the members of the incompatible owner are not, but its nested classifiers are.
+#[test]
+fn nested_interface_and_dependency_alias_type_parameter_counts_are_incompatible() {
+    let (reference, krusty) = both_split(
+        "NestedTypeParameterCounts",
+        &[(
+            "NestedTypeParameterCountsCommon.kt",
+            "package plib\n\
+             \n\
+             expect class Owner<T>() {\n\
+                 fun member()\n\
+                 class Nested<U>()\n\
+             }\n\
+             expect interface Contract<A, B>\n\
+             expect class Bag()\n",
+        )],
+        &[(
+            "NestedTypeParameterCountsPlatform.kt",
+            "package plib\n\
+             \n\
+             actual class Owner() {\n\
+                 actual fun member() {}\n\
+                 actual class Nested()\n\
+             }\n\
+             actual interface Contract<A>\n\
+             actual typealias Bag = java.util.ArrayList<String>\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert_recorded_reference(
+        reference.iter().map(ToString::to_string).collect(),
+        5,
+        "each incompatible classifier is reported once, beside the alias's own error",
+    );
+}
+
+/// The `expect` side is rendered from what it declares: bounds (including several, a function
+/// type, a platform class and a nullable one), variance on either side, and supertypes.
+#[test]
+fn an_expect_classifier_renders_its_bounds_variance_and_supertypes() {
+    let (reference, krusty) = both_split(
+        "ExpectHeaderRendering",
+        &[(
+            "ExpectHeaderRenderingCommon.kt",
+            "package plib\n\
+             \n\
+             interface Marker\n\
+             open class Base\n\
+             expect class Bounded<T : Comparable<T>, U : Marker>()\n\
+             expect class Variant<out T, in U>()\n\
+             expect class Derived<T> : Base, Marker\n\
+             expect class Multi<T> where T : Marker, T : Comparable<T>\n\
+             expect class Fun<T : (Int) -> T?, R : java.util.List<*>>\n\
+             expect class Nullable<T : Marker?>\n",
+        )],
+        &[(
+            "ExpectHeaderRenderingPlatform.kt",
+            "package plib\n\
+             \n\
+             actual class Bounded<T : Comparable<T>>()\n\
+             actual class Variant<out T>()\n\
+             actual class Derived : Base(), Marker\n\
+             actual class Multi\n\
+             actual class Fun\n\
+             actual class Nullable\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert_recorded_reference(
+        reference.iter().map(ToString::to_string).collect(),
+        6,
+        "each incompatible classifier is reported once",
+    );
+}
+
+/// A top-level implementation without `actual` whose type-parameter count differs from its `expect`
+/// is still reported as missing `actual`, rather than being dropped when the incompatible
+/// classifier pair is removed.
+#[test]
+fn an_unmarked_classifier_with_another_type_parameter_count_reports_missing_actual() {
+    let (reference, krusty) = both_split(
+        "UnmarkedTypeParameterCount",
+        &[(
+            "UnmarkedTypeParameterCountCommon.kt",
+            "package plib\n\
+             \n\
+             expect class Unmarked<T>\n\
+             expect class Same<T>\n",
+        )],
+        &[(
+            "UnmarkedTypeParameterCountPlatform.kt",
+            "package plib\n\
+             \n\
+             class Unmarked\n\
+             class Same<T>\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert_recorded_reference(
+        reference.iter().map(ToString::to_string).collect(),
+        2,
+        "both unmarked implementations report missing actual",
+    );
+}
+
+/// Two classifiers of the same arity whose type parameters differ in declaration-site variance
+/// are incompatible, whether the actual is a class, an interface, a nested class or an alias; a
+/// pair that differs in count and variance is named for its count, which kotlinc checks first.
+#[test]
+fn a_classifier_with_other_type_parameter_variances_is_incompatible() {
+    let (reference, krusty) = both_split(
+        "TypeParameterVariances",
+        &[(
+            "TypeParameterVariancesCommon.kt",
+            "package plib\n\
+             \n\
+             expect interface Sub<in A>\n\
+             expect class Out<out T>\n\
+             expect class Mixed<in A, out B>\n\
+             expect class Aliased<out T>\n\
+             expect class Both<out T>\n\
+             expect class Owner {\n\
+                 class Nested<in U>\n\
+             }\n",
+        )],
+        &[(
+            "TypeParameterVariancesPlatform.kt",
+            "package plib\n\
+             \n\
+             actual interface Sub<out A>\n\
+             actual class Out<T>\n\
+             actual class Mixed<in A, in B>\n\
+             class Plain<T>\n\
+             actual typealias Aliased<T> = Plain<T>\n\
+             actual class Both<T, U>\n\
+             actual class Owner {\n\
+                 actual class Nested<U>\n\
+             }\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert_recorded_reference(
+        reference.iter().map(ToString::to_string).collect(),
+        6,
+        "each incompatible classifier is reported once",
+    );
+}
+
+/// An `actual typealias` to a dependency class is compared with the variances that class declares.
+#[test]
+fn an_alias_to_a_dependency_class_with_other_variances_is_incompatible() {
+    let (reference, krusty) = both_split(
+        "DependencyVariances",
+        &[(
+            "DependencyVariancesCommon.kt",
+            "package plib\n\
+             \n\
+             expect interface Seq<E>\n\
+             expect interface Sink<T>\n\
+             expect interface Same<T>\n",
+        )],
+        &[(
+            "DependencyVariancesPlatform.kt",
+            "package plib\n\
+             \n\
+             actual typealias Seq<E> = kotlin.collections.List<E>\n\
+             actual typealias Sink<T> = kotlin.Comparable<T>\n\
+             actual typealias Same<T> = kotlin.collections.MutableList<T>\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert_recorded_reference(
+        reference.iter().map(ToString::to_string).collect(),
+        4,
+        "each covariant or contravariant target is reported twice, and the invariant one is silent",
+    );
+}
+
+/// An `actual typealias` to a Java class is compared with that class: Java declares no variance,
+/// so its type parameters are invariant, and an `expect` that declares one differs.
+#[test]
+fn an_alias_to_a_java_class_with_other_variances_is_incompatible() {
+    let (reference, krusty) = both_split(
+        "JavaDependencyVariances",
+        &[(
+            "JavaDependencyVariancesCommon.kt",
+            "package plib\n\
+             \n\
+             expect class Producer<out T>\n\
+             expect class Consumer<in T>\n\
+             expect class Exact<T>\n",
+        )],
+        &[(
+            "JavaDependencyVariancesPlatform.kt",
+            "package plib\n\
+             \n\
+             actual typealias Producer<T> = java.util.ArrayList<T>\n\
+             actual typealias Consumer<T> = java.util.ArrayList<T>\n\
+             actual typealias Exact<T> = java.util.ArrayList<T>\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert_recorded_reference(
+        reference.iter().map(ToString::to_string).collect(),
+        2,
+        "each expect that declares a variance is reported once, and the invariant one is silent",
+    );
+}
+
+/// An `actual typealias` is compared with the class at the end of its chain of aliases, and with
+/// that class's own type-parameter count, however many arguments the alias itself is written with.
+#[test]
+fn an_alias_chain_to_a_dependency_class_is_compared_with_that_class() {
+    let (reference, krusty) = both_split(
+        "DependencyAliasChain",
+        &[(
+            "DependencyAliasChainCommon.kt",
+            "package plib\n\
+             \n\
+             expect interface Seq<E>\n\
+             expect interface Keyed<T>\n\
+             expect interface Plain<T>\n",
+        )],
+        &[(
+            "DependencyAliasChainPlatform.kt",
+            "package plib\n\
+             \n\
+             typealias Inner<A> = kotlin.collections.List<A>\n\
+             actual typealias Seq<E> = Inner<E>\n\
+             actual typealias Keyed<T> = kotlin.collections.Map<String, T>\n\
+             actual typealias Plain<T> = kotlin.collections.MutableList<T>\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert_recorded_reference(
+        reference.iter().map(ToString::to_string).collect(),
+        5,
+        "the alias chain, the partial application and the mutable list are each judged by their class",
+    );
+}
+
+/// The factory name of each diagnostic in the complete ledger, with its position and message, for a
+/// split source set both compilers are asked to render names for.
+fn named_split_reports(
+    stem: &str,
+    common_sources: &[(&str, &str)],
+    platform: &[(&str, &str)],
+) -> (Vec<Reported>, Vec<Reported>) {
+    let dir = common::scratch_dir().expect("scratch dir");
+    let write = |files: &[(&str, &str)]| {
+        files
+            .iter()
+            .map(|(name, source)| {
+                let path = dir.join(name);
+                std::fs::write(&path, source).expect("write a fragment");
+                path
+            })
+            .collect::<Vec<_>>()
+    };
+    let common_paths = write(common_sources);
+    let mut sources = common_paths.clone();
+    sources.extend(write(platform));
+    let common_flag = format!(
+        "-Xcommon-sources={}",
+        common_paths
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+            .join(",")
+    );
+    both_reports(
+        &dir,
+        stem,
+        Args {
+            sources: &sources,
+            reference: &["-Xexpect-actual-classes", &common_flag],
+            multiplatform: true,
+            render_names: true,
+            krusty: &[],
+        },
+    )
+}
+
+/// Assert both compilers report the same complete ledger, that it names `names` in order, and that
+/// every entry carries a factory name.
+fn assert_named_identical((reference, krusty): (Vec<Reported>, Vec<Reported>), names: &[&str]) {
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    let rendered = reference
+        .iter()
+        .map(|entry| {
+            let message = entry.rendered.as_str();
+            let end = message.find("] ").unwrap_or(0);
+            message.get(..end + 1).unwrap_or(message).to_string()
+        })
+        .collect::<Vec<_>>();
+    let expected = names
+        .iter()
+        .map(|name| format!("[{name}]"))
+        .collect::<Vec<_>>();
+    assert_eq!(rendered, expected);
+}
+
+#[test]
+fn an_expect_without_actual_is_named_no_actual_for_expect() {
+    assert_named_identical(
+        named_fragment_reports(
+            "NamedNoActual",
+            "expect fun answer(): Int\n",
+            "fun unrelated() {}\n",
+            &[],
+        ),
+        &["NO_ACTUAL_FOR_EXPECT"],
+    );
+}
+
+#[test]
+fn an_actual_without_expect_is_named_actual_without_expect() {
+    assert_named_identical(
+        named_split_reports(
+            "NamedActualWithoutExpect",
+            &[("common.kt", "expect fun answer(): Int\n")],
+            &[(
+                "platform.kt",
+                "actual fun answer(): Int = 1\nactual fun extra(): Int = 2\n",
+            )],
+        ),
+        &["ACTUAL_WITHOUT_EXPECT"],
+    );
+}
+
+#[test]
+fn an_actual_member_without_expect_is_named_actual_without_expect() {
+    assert_named_identical(
+        named_split_reports(
+            "NamedActualMemberWithoutExpect",
+            &[("common.kt", "expect class Box {\n    fun get(): Int\n}\n")],
+            &[(
+                "platform.kt",
+                "actual class Box {\n    actual fun get(): Int = 1\n    actual fun extra(): Int = 2\n}\n",
+            )],
+        ),
+        &["ACTUAL_WITHOUT_EXPECT"],
+    );
+}
+
+#[test]
+fn an_actual_class_missing_members_is_named_no_actual_class_member_for_expected_class() {
+    assert_named_identical(
+        named_split_reports(
+            "NamedMissingClassMember",
+            &[("common.kt", "expect class Box {\n    fun get(): Int\n}\n")],
+            &[("platform.kt", "actual class Box\n")],
+        ),
+        &["NO_ACTUAL_CLASS_MEMBER_FOR_EXPECTED_CLASS"],
+    );
+}
+
+#[test]
+fn an_implementation_without_actual_is_named_actual_missing() {
+    assert_named_identical(
+        named_split_reports(
+            "NamedActualMissing",
+            &[("common.kt", "expect fun answer(): Int\n")],
+            &[("platform.kt", "fun answer(): Int = 1\n")],
+        ),
+        &["ACTUAL_MISSING"],
+    );
+}
+
+/// A common and a platform fragment named to both compilers with the fragment arguments they share,
+/// so the module a diagnostic spells is the fragment's own name on both sides.
+fn named_fragment_reports(
+    stem: &str,
+    common_source: &str,
+    platform_source: &str,
+    java: &[(&str, &str)],
+) -> (Vec<Reported>, Vec<Reported>) {
+    let dir = common::scratch_dir().expect("scratch dir");
+    let write = |name: &str, source: &str| {
+        let path = dir.join(name);
+        std::fs::write(&path, source).expect("write a fragment");
+        path
+    };
+    let common_path = write("common.kt", common_source);
+    let platform_path = write("platform.kt", platform_source);
+    let arguments = [
+        "-Xfragments=common,main".to_string(),
+        format!("-Xfragment-sources=common:{}", common_path.display()),
+        format!("-Xfragment-sources=main:{}", platform_path.display()),
+        "-Xfragment-refines=main:common".to_string(),
+    ];
+    let arguments = arguments.iter().map(String::as_str).collect::<Vec<_>>();
+    let mut sources = vec![common_path, platform_path];
+    sources.extend(java.iter().map(|(name, source)| write(name, source)));
+    let mut reference = vec!["-Xexpect-actual-classes"];
+    reference.extend(&arguments);
+    both_reports(
+        &dir,
+        stem,
+        Args {
+            sources: &sources,
+            reference: &reference,
+            multiplatform: true,
+            render_names: true,
+            krusty: &arguments,
+        },
+    )
+}
+
+#[test]
+fn a_constructor_that_answers_an_expect_without_actual_is_named_actual_missing() {
+    assert_named_identical(
+        named_split_reports(
+            "NamedActualMissingConstructor",
+            &[(
+                "common.kt",
+                "expect class Foo()\nexpect class Foo2()\nexpect class Bar\nexpect class Bar2\n",
+            )],
+            &[(
+                "platform.kt",
+                "actual class Foo()\nactual class Foo2 {\n    constructor()\n}\nactual class Bar()\nactual class Bar2 {\n    constructor()\n}\n",
+            )],
+        ),
+        &["ACTUAL_MISSING", "ACTUAL_MISSING"],
+    );
+}
+
+/// Two Java overloads that both fit the one `expect` member: the reference compiler cannot choose
+/// and names the member, at its name, once actualization has run.
+#[test]
+fn an_expect_member_with_several_compatible_actuals_is_named_ambiguous_actuals() {
+    assert_named_identical(
+        named_fragment_reports(
+            "NamedAmbiguousActuals",
+            "expect class Foo {\n    fun push(value: Int)\n}\n",
+            "actual typealias Foo = FooImpl\n",
+            &[(
+                "FooImpl.java",
+                "public class FooImpl {\n    public void push(int value) {}\n    public void push(Integer value) {}\n}\n",
+            )],
+        ),
+        &["AMBIGUOUS_ACTUALS"],
+    );
+}
+
+/// A constructor has no name: the reference compiler points at the primary constructor's signature
+/// and spells the declaration `<init>`.
+#[test]
+fn an_expect_constructor_with_several_compatible_actuals_is_named_ambiguous_actuals() {
+    assert_named_identical(
+        named_fragment_reports(
+            "NamedAmbiguousActualConstructors",
+            "expect class Foo(value: Int)\n",
+            "actual typealias Foo = FooImpl\n",
+            &[(
+                "FooImpl.java",
+                "public class FooImpl {\n    public FooImpl(int value) {}\n    public FooImpl(Integer value) {}\n}\n",
+            )],
+        ),
+        &["AMBIGUOUS_ACTUALS"],
+    );
 }

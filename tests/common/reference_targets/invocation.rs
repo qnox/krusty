@@ -116,9 +116,16 @@ pub fn run_live(
     Some((
         Reference {
             status: output.status.code().unwrap_or(-1),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            stderr: reference_stderr(&output.stderr),
         },
         out,
+    ))
+}
+
+/// What a reference compiler printed on stderr, without its JVM's launcher banners.
+pub fn reference_stderr(bytes: &[u8]) -> String {
+    krusty_test_support::jvm_launcher_banner::without_launcher_banners(&String::from_utf8_lossy(
+        bytes,
     ))
 }
 

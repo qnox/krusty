@@ -4,15 +4,15 @@ use crate::libraries::{
 };
 use crate::symbol_source::SymbolNamespace;
 use crate::types::{type_name, WrittenAnnotation};
-use std::{rc::Rc, sync::Arc};
+use std::sync::Arc;
 
 struct AnnotationSource;
 
 impl SymbolSource for AnnotationSource {
-    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> Rc<ResolvedSymbols> {
+    fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::sync::Arc<ResolvedSymbols> {
         let classifier = type_name("Inner");
         if namespace.existing_classifier(name) != Some(classifier) {
-            return Rc::new(ResolvedSymbols::default());
+            return std::sync::Arc::new(ResolvedSymbols::default());
         }
         let mut shape = LibraryType::declaration_header();
         shape.kind = TypeKind::Annotation;
@@ -31,7 +31,7 @@ impl SymbolSource for AnnotationSource {
             "fallback".into(),
             AnnotationElementDefault::Evaluated(AnnotationValue::Int(9)),
         ));
-        Rc::new(ResolvedSymbols {
+        std::sync::Arc::new(ResolvedSymbols {
             classifier_name: Some(classifier),
             classifier: Some(Arc::new(shape)),
             ..ResolvedSymbols::default()
@@ -57,6 +57,7 @@ fn sparse_provider_membership_survives_runtime_default_filling() {
     assert_eq!(
         value,
         DefaultValue::Annotation {
+            constructor: None,
             classifier: type_name("Inner"),
             members: vec![
                 ("fallback".into(), Ty::Int),
@@ -73,6 +74,7 @@ fn sparse_provider_membership_survives_runtime_default_filling() {
                     elements: Vec::new()
                 },
             ],
+            defaults: vec![Some(DefaultValue::Int(9)), None, None, None],
             arguments: AnnotationArgumentProvenance::checked(4, None, vec![0]).unwrap(),
         }
     );
@@ -91,9 +93,15 @@ fn provider_written_indices_map_through_sparse_members_and_reject_invalid_payloa
         Ty::obj("Inner"),
     )
     .unwrap();
-    let DefaultValue::Annotation { arguments, .. } = value else {
+    let DefaultValue::Annotation {
+        constructor,
+        arguments,
+        ..
+    } = value
+    else {
         panic!("annotation default")
     };
+    assert_eq!(constructor, None);
     assert_eq!(
         arguments,
         AnnotationArgumentProvenance::checked(4, Some(vec![2, 1]), vec![0]).unwrap()

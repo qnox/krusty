@@ -134,7 +134,7 @@ fn malformed_authenticated_collection_interface_is_rejected() {
         assert_eq!(
             error.to_string(),
             format!(
-                "cannot sign KLIB declaration Iterable in package `kotlin.collections`: \
+                "cannot load KLIB declaration Iterable in package `kotlin.collections`: \
                  authenticated collection kotlin/collections/Iterable requires an interface \
                  with 1 own and total type parameters and no outer instance; \
                  found {kind:?} with {arity} own and {arity} total type parameters and outer instance false"

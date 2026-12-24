@@ -7,7 +7,7 @@ use crate::lexical_policy::LexicalPolicy;
 use crate::types::ResolvedAnnotation;
 
 /// One source's published file-annotation facts.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct FileAnnotationFacts {
     pub(crate) policies: Box<[LexicalPolicy]>,
     pub(crate) applications: Box<[ResolvedAnnotation]>,

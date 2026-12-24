@@ -21,6 +21,16 @@ pub(super) struct ExportedDeclaration<'a> {
     pub(super) export: &'a super::super::DependencyExport,
 }
 
+/// Whether a dependency declaration dispatches virtually through an interface table/stub rather
+/// than entering its exported default body directly.
+pub(super) fn is_virtual_interface_member(
+    realization: &krusty::backend::BackendCallableFact,
+) -> bool {
+    realization.owner_is_interface
+        && realization.is_member_function()
+        && realization.member_realization == krusty::libraries::MemberRealization::Dispatch
+}
+
 /// Whether an authenticated source-module dependency export can realize this call directly.
 ///
 /// An absent symbol is not an error here: platform KLIB declarations have no preceding source
@@ -58,8 +68,10 @@ impl BodyLowering<'_, '_, '_> {
         dispatch_receiver: Option<u32>,
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
-        let symbol =
-            super::super::super::symbols::module_function_symbol(self.file.module_name, target);
+        let symbol = super::super::super::symbols::module_function_symbol(
+            self.file.program_module_name,
+            target,
+        );
         if dispatch_receiver.is_some() {
             return Err(declined!("a cross-file call with a receiver (`{symbol}`)"));
         }
@@ -122,8 +134,10 @@ impl BodyLowering<'_, '_, '_> {
             any()
         };
         let (params, ret) = Self::module_member_abi(record, Some(receiver_ty));
-        let symbol =
-            super::super::super::symbols::module_function_symbol(self.file.module_name, target);
+        let symbol = super::super::super::symbols::module_function_symbol(
+            self.file.program_module_name,
+            target,
+        );
         let id = self.file.import(&symbol, &params, ret)?;
         let mut operands = Vec::with_capacity(args.len() + 1);
         operands.push(receiver);
@@ -255,7 +269,7 @@ impl BodyLowering<'_, '_, '_> {
             return Err("a cross-file call with no recorded source file".into());
         };
         let init = super::super::super::symbols::file_init_symbol(
-            self.file.module_name,
+            self.file.program_module_name,
             record.source.source,
         );
         let id = self.file.import(&init, &[], Ty::Unit)?;
@@ -305,11 +319,16 @@ impl BodyLowering<'_, '_, '_> {
                 *ret,
                 args,
             ),
+            Callee::DependencySupportEntry { entry, params, ret }
+                if dispatch_receiver.is_none() =>
+            {
+                self.dependency_support_entry_call(entry, params, *ret, args)
+            }
             // A static method owned by a class is, to this generator, a function with a symbol —
             // the owner is a JVM placement fact, and there is no flat facade here for it to be
             // placed differently from. A local function declared inside a member is the shape that
             // arrives this way.
-            Callee::Local(function) | Callee::ClassStatic { function, .. } => {
+            Callee::Local { function, .. } | Callee::ClassStatic { function, .. } => {
                 let mut arguments = match dispatch_receiver {
                     None => Vec::new(),
                     Some(receiver) => {
@@ -379,11 +398,35 @@ impl BodyLowering<'_, '_, '_> {
                     if let Some(target) = *module_target {
                         return self.module_member_call(*owner, target, receiver, args);
                     }
-                    use krusty::fir::ResolvedPropertyOverrideTarget::Module;
-                    use krusty::ir::IrVirtualTarget::{PropertyGetter, PropertySetter};
+                    use krusty::backend::class_tables::module_slots::DelegatedForwarderKey;
+                    use krusty::fir::ResolvedFunctionOverrideTarget::Module as FnModule;
+                    use krusty::fir::ResolvedPropertyOverrideTarget::Module as PropModule;
+                    use krusty::ir::IrVirtualTarget::{
+                        DelegatedFunction, DelegatedPropertyGetter, DelegatedPropertySetter,
+                        Function, PropertyGetter, PropertySetter,
+                    };
                     let key = match target {
-                        Some(PropertyGetter(Module(property))) => Some(PlanKey::Getter(*property)),
-                        Some(PropertySetter(Module(property))) => Some(PlanKey::Setter(*property)),
+                        Some(DelegatedFunction { member, .. }) => self
+                            .file
+                            .slot_plan
+                            .delegated_forwarder_key(DelegatedForwarderKey::Function(*member)),
+                        Some(DelegatedPropertyGetter { member, .. }) => {
+                            self.file.slot_plan.delegated_forwarder_key(
+                                DelegatedForwarderKey::PropertyGetter(*member),
+                            )
+                        }
+                        Some(DelegatedPropertySetter { member, .. }) => {
+                            self.file.slot_plan.delegated_forwarder_key(
+                                DelegatedForwarderKey::PropertySetter(*member),
+                            )
+                        }
+                        Some(Function(FnModule(callable))) => Some(PlanKey::Callable(*callable)),
+                        Some(PropertyGetter(PropModule(property))) => {
+                            Some(PlanKey::Getter(*property))
+                        }
+                        Some(PropertySetter(PropModule(property))) => {
+                            Some(PlanKey::Setter(*property))
+                        }
                         _ => None,
                     };
                     if let Some(key) = key {
@@ -399,7 +442,14 @@ impl BodyLowering<'_, '_, '_> {
                         );
                     }
                 }
-                self.virtual_call(*owner, name, params.as_ref(), *target, receiver, args)
+                self.virtual_call(
+                    *owner,
+                    name,
+                    params.as_ref(),
+                    target.clone(),
+                    receiver,
+                    args,
+                )
             }
             Callee::Special {
                 owner,
@@ -427,9 +477,7 @@ impl BodyLowering<'_, '_, '_> {
             Callee::Intrinsic { operation, .. }
                 if operation
                     .enum_reflection_classifier()
-                    .is_some_and(|classifier| {
-                        self.is_unresolved_reified_operation(site, classifier)
-                    }) =>
+                    .is_some_and(|classifier| self.is_unresolved_reified_operation(classifier)) =>
             {
                 for argument in args {
                     let _ = self.expression(*argument)?;
@@ -478,20 +526,6 @@ impl BodyLowering<'_, '_, '_> {
                 }) {
                     return self.invoke_function(receiver, args, params, *ret);
                 }
-                if let Some(result) =
-                    self.published_dependency_member_call(dispatch::PublishedDependencyCall {
-                        site,
-                        target: *target,
-                        key: PlanKey::DependencyCallable(*target),
-                        slot_identity: *target,
-                        fact: realization.clone(),
-                        callee: Ok(callee.clone()),
-                        receiver: dispatch_receiver,
-                        args,
-                    })
-                {
-                    return result;
-                }
                 let owner = super::super::super::intrinsics::DeclarationOwner::callable(
                     realization.physical_owner,
                     realization.declaration_owner,
@@ -503,8 +537,11 @@ impl BodyLowering<'_, '_, '_> {
                 // from the spelling, and neither has to be: the contract carries the Kotlin name
                 // beside it. Where it does not, the member declines rather than being guessed at.
                 let name = realization
-                    .reflection_name
-                    .clone()
+                    .klib_body_accessor
+                    .as_ref()
+                    .filter(|accessor| !accessor.is_setter())
+                    .map(|accessor| accessor.property_name().to_string())
+                    .or_else(|| realization.reflection_name.clone())
                     .unwrap_or_else(|| realization.name.clone());
                 // Intrinsic identity is the declaration's signature, not the types produced by
                 // call-site substitution. `compareTo<String>(...)`, for example, still names the
@@ -542,11 +579,29 @@ impl BodyLowering<'_, '_, '_> {
                 .with_receiver(declared_receiver)
                 .with_context_count(realization.context_count)
                 .with_overridden(&realization.overridden_declarations);
-                // The runtime owns `lazy { … }`: the exported body of the library's own `lazy` is
-                // an intrinsic stub that throws, so the export must not win over the construction.
-                if dispatch_receiver.is_none() {
-                    if let Some(realized) = self.lazy_construction(signature, args) {
-                        return realized;
+                // A member the runtime's own iteration protocol answers: the receiver may be an
+                // object the runtime made, which has neither an emitted body nor a class table of
+                // the declaring class. The protocol reaches a program class's slots as well.
+                let runtime_protocol_member = dispatch_receiver.is_some_and(|receiver| {
+                    realization.is_member_function()
+                        && self.checked_type(receiver).is_some_and(|ty| {
+                            self.iteration_protocol_member(ty, signature).is_some()
+                        })
+                });
+                if !runtime_protocol_member {
+                    if let Some(result) =
+                        self.published_dependency_member_call(dispatch::PublishedDependencyCall {
+                            site,
+                            target: *target,
+                            key: PlanKey::DependencyCallable(*target),
+                            slot_identity: *target,
+                            fact: realization.clone(),
+                            callee: Ok(callee.clone()),
+                            receiver: dispatch_receiver,
+                            args,
+                        })
+                    {
+                        return result;
                     }
                 }
                 let symbols = self.file.dependency_symbols;
@@ -571,10 +626,7 @@ impl BodyLowering<'_, '_, '_> {
                 // which evaluates the defaults and then dispatches.
                 let virtual_interface_member = dispatch_receiver.is_some()
                     && defaults.is_empty()
-                    && realization.owner_is_interface
-                    && realization.is_member_function()
-                    && realization.member_realization
-                        == krusty::libraries::MemberRealization::Dispatch;
+                    && is_virtual_interface_member(realization);
                 if let Some(receiver) = dispatch_receiver.filter(|_| {
                     virtual_interface_member
                         && realization
@@ -605,7 +657,7 @@ impl BodyLowering<'_, '_, '_> {
                         frame.applied_result,
                     );
                 }
-                let export = if virtual_interface_member {
+                let export = if virtual_interface_member || runtime_protocol_member {
                     None
                 } else {
                     export_of(realization)
@@ -766,6 +818,9 @@ impl BodyLowering<'_, '_, '_> {
                                         .owner_is_interface
                                         .then(|| realization.member_slot_identity())
                                         .flatten()
+                                        .or_else(|| {
+                                            realization.overridden_interface_slots.first().cloned()
+                                        })
                                         .map(|identity| (identity, params.as_slice())),
                                 ) {
                                     return realized;
@@ -1085,6 +1140,47 @@ impl BodyLowering<'_, '_, '_> {
                                     );
                                 }
                             }
+                            // Any one of the interface members it overrides names an equivalent stub:
+                            // an object of the class implements every one of those interfaces, and
+                            // each stub reaches the same final member through that object's table.
+                            // A final class member that implements an interface member answers for
+                            // every receiver of the class through that interface member's stub: an
+                            // object a class of this file, of another unit or of another module
+                            // made reaches it through its table, and one the runtime made through
+                            // the runtime arm.
+                            if let Some(identity) = realization.overridden_interface_slots.first() {
+                                let stub = Some((identity.clone(), params.as_slice()));
+                                let runtime_typed = self
+                                    .checked_type(receiver)
+                                    .map(Ty::non_null)
+                                    .and_then(|ty| ty.obj_internal());
+                                if let Some(realized) = runtime_typed.and_then(|internal| {
+                                    self.dependency_interface_member(
+                                        internal,
+                                        *target,
+                                        signature,
+                                        super::implementor_dispatch::InterfaceMemberCall {
+                                            receiver,
+                                            args,
+                                            ret: *ret,
+                                            physical: &realization.physical_params,
+                                        },
+                                        stub,
+                                    )
+                                }) {
+                                    return realized;
+                                }
+                                return self.dependency_interface_stub(
+                                    identity.clone(),
+                                    super::implementor_dispatch::DependencyInterfaceMember::Function(
+                                        signature,
+                                    ),
+                                    receiver,
+                                    args,
+                                    params,
+                                    *ret,
+                                );
+                            }
                             return Err(declined!(
                                 "the member `{}.{name}`",
                                 realization.physical_owner.render().replace('/', ".")
@@ -1108,9 +1204,6 @@ impl BodyLowering<'_, '_, '_> {
                         if let Some(realized) =
                             self.map_construction(signature, packs_a_vararg, args)
                         {
-                            return realized;
-                        }
-                        if let Some(realized) = self.lazy_construction(signature, args) {
                             return realized;
                         }
                         if let Some(operation) =

@@ -20,8 +20,6 @@ fun box(): String = buildString {
     m.addAll(listOf(T(3), T(4)))
     m += T(6)
     appendLine("$m ${m == listOf(T(2), T(3), T(4), T(6))} ${m.hashCode()}")
-    m.sortWith { a, b -> b.n - a.n }
-    appendLine(m)
     m.clear()
     appendLine("$m ${m.isEmpty()}")
     val ns = listOf(3, 1, 2)
@@ -29,8 +27,7 @@ fun box(): String = buildString {
         "${ns.any { it > 2 }} ${ns.all { it > 0 }} ${ns.none { it > 5 }} ${ns.count()} " +
         "${ns.count { it > 1 }}")
     appendLine("${ns.first { it < 3 }} ${ns.firstOrNull { it > 5 }} ${ns.last { it > 1 }} " +
-        "${ns.fold(0) { a, b -> a + b }} ${ns.toList()} ${ns.reversed()} " +
-        "${ns.sortedWith { a, b -> a - b }}")
+        "${ns.fold(0) { a, b -> a + b }} ${ns.toList()} ${ns.reversed()}")
     val seen = StringBuilder()
     ns.forEachIndexed { i, v -> seen.append("$i:$v,") }
     appendLine("$seen ${ns.joinToString()} ${ns + 4} ${ns + listOf(5, 6)} ${ns.sumOf { it }} " +

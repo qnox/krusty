@@ -29,3 +29,38 @@ fn an_elvis_over_a_safe_call_keeps_its_null_check_like_kotlinc() {
     .expect("reference kotlinc is provisioned")
     .unwrap_or_else(|diff| panic!("store/ElvisOverSafeCallKt differs from kotlinc: {diff}"));
 }
+
+#[test]
+fn a_safe_call_elvis_fallback_line_starts_after_the_null_pop() {
+    let source = include_str!("box_regressions/safeCallElvisFallbackLine.kt");
+    let classes = common::classes_against_kotlinc_module(&[("Elvis.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
+#[test]
+fn a_discarded_unit_safe_call_elvis_matches_kotlinc_without_leaking_unit() {
+    let source = include_str!("box_regressions/discardedUnitSafeCallElvis.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("DiscardedUnitSafeCallElvis.kt", source)]);
+    assert_eq!(
+        classes.reference.keys().collect::<Vec<_>>(),
+        classes.krusty.keys().collect::<Vec<_>>(),
+        "exact class inventory"
+    );
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_ok_files_with_stdlib(
+        &[("DiscardedUnitSafeCallElvis.kt", source)],
+        "DiscardedUnitSafeCallElvisKt",
+    );
+}
+
+#[test]
+fn exposed_try_catch_with_discarded_unit_safe_call_elvis_compiles_and_runs() {
+    let source = include_str!("box_regressions/exposedTryCatchDiscardedUnitSafeCallElvis.kt");
+    common::expect_box_ok_files_with_stdlib(
+        &[("ExposedTryCatchDiscardedUnitSafeCallElvis.kt", source)],
+        "ExposedTryCatchDiscardedUnitSafeCallElvisKt",
+    );
+}

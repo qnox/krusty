@@ -59,6 +59,37 @@ pub(super) fn potential_overrides<'a>(
     }
 }
 
+/// A local variable in a redeclaration diagnostic: `local val a: Int`, `local var b: String?`.
+pub(super) fn local_variable(
+    source: &dyn SymbolSource,
+    name: &str,
+    ty: Ty,
+    mutable: bool,
+) -> String {
+    format!(
+        "local {} {name}: {}",
+        if mutable { "var" } else { "val" },
+        readable_type(source, ty)
+    )
+}
+
+/// A value parameter in a redeclaration diagnostic: `a: Int`, `vararg b: String`, `c: Int = ...`.
+/// A vararg parameter is rendered by its element type.
+pub(super) fn value_parameter(
+    source: &dyn SymbolSource,
+    name: &str,
+    ty: Ty,
+    vararg: bool,
+    defaulted: bool,
+) -> String {
+    format!(
+        "{}{name}: {}{}",
+        if vararg { "vararg " } else { "" },
+        readable_type(source, ty),
+        if defaulted { " = ..." } else { "" }
+    )
+}
+
 /// A function as its classifier declares it.
 pub(super) fn declared_function(source: &dyn SymbolSource, function: &FunctionInfo) -> String {
     function_declaration(
@@ -982,9 +1013,13 @@ mod tests {
     }
 
     impl SymbolSource for RoleSource {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let requested = namespace.existing_classifier(name);
-            std::rc::Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: (requested == Some(self.identity)).then_some(self.identity),
                 classifier: (requested == Some(self.identity)).then(|| self.classifier.clone()),
                 ..ResolvedSymbols::default()
@@ -997,14 +1032,18 @@ mod tests {
     }
 
     impl SymbolSource for NestedRoleSource {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let requested = namespace.existing_classifier(name);
             let classifier = requested.and_then(|requested| {
                 self.classifiers
                     .iter()
                     .find(|(identity, _)| *identity == requested)
             });
-            std::rc::Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: classifier.map(|(identity, _)| *identity),
                 classifier: classifier.map(|(_, classifier)| classifier.clone()),
                 ..ResolvedSymbols::default()

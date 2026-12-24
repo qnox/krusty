@@ -82,6 +82,10 @@ impl Translation<'_> {
         let declaration = ir.functions.get(function as usize)?;
         if !ir.inline_fns.contains(&function)
             || ir.suspend_funs.contains(&function)
+            || ir
+                .signatures
+                .get(&function)
+                .is_some_and(|signature| !signature.type_params.is_empty())
             || declaration.dispatch_receiver.is_some()
             || ir.declared_parameters(function).context_count != 0
             || declaration.params.len() != operands.len()
@@ -175,16 +179,14 @@ impl Translation<'_> {
             Frame {
                 parameters,
                 locals: HashMap::default(),
+                extra_values: HashMap::default(),
                 assigned: assigned_locals(ir, body),
                 loops: Vec::new(),
                 lambda: None,
                 inline_return: Some(return_block),
             },
         );
-        let copied = source
-            .iter()
-            .map(|statement| self.statement(*statement))
-            .collect::<Option<Vec<_>>>();
+        let copied = self.statements(source);
         self.frame = enclosing;
         self.active_inline_functions.remove(&identity);
         let Some(copied) = copied else {

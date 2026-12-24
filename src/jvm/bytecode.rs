@@ -84,6 +84,10 @@ pub enum CodegenMarker {
     /// lambda's frame marker was allocated. It is an internal transport distinction: both forms
     /// decode to stack-normalization boundaries and are removed before the class is written.
     BeforeInlineCallWithReservedLocals = 4,
+    /// Save the non-empty operand stack before entering a `try` region.
+    SaveStackBeforeTry = 5,
+    /// Reload the saved operand stack on entry to a `try` body or its typed `catch` handlers.
+    RestoreStackInTryCatch = 6,
 }
 
 impl CodegenMarker {
@@ -95,6 +99,8 @@ impl CodegenMarker {
             2 => CodegenMarker::BeforeInlineCall,
             3 => CodegenMarker::AfterInlineCall,
             4 => CodegenMarker::BeforeInlineCallWithReservedLocals,
+            5 => CodegenMarker::SaveStackBeforeTry,
+            6 => CodegenMarker::RestoreStackInTryCatch,
             _ => return None,
         })
     }
@@ -108,6 +114,8 @@ impl CodegenMarker {
             CodegenMarker::BeforeInlineCallWithReservedLocals => {
                 ("beforeInlineCallWithReservedLocals", "()V")
             }
+            CodegenMarker::SaveStackBeforeTry => ("saveStackBeforeTry", "()V"),
+            CodegenMarker::RestoreStackInTryCatch => ("restoreStackInTryCatch", "()V"),
         }
     }
 }
@@ -133,7 +141,279 @@ impl InlineCallBracket {
                 Some(InlineCallBracket::Open)
             }
             CodegenMarker::AfterInlineCall => Some(InlineCallBracket::Close),
-            CodegenMarker::Mark => None,
+            CodegenMarker::Mark
+            | CodegenMarker::SaveStackBeforeTry
+            | CodegenMarker::RestoreStackInTryCatch => None,
+        }
+    }
+}
+
+/// One marker for operand-stack save/restore across a `try`/`catch` block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TryStackMarker {
+    Save,
+    Restore,
+}
+
+impl TryStackMarker {
+    /// The `try`-stack marker a decoded instruction is, if it is one.
+    pub(crate) fn of_insn(insn: &crate::jvm::inline::Insn) -> Option<TryStackMarker> {
+        let crate::jvm::inline::Insn::Plain { op, operands } = insn else {
+            return None;
+        };
+        if *op != CODEGEN_MARKER_OP {
+            return None;
+        }
+        match CodegenMarker::from_operand(*operands.first()?)? {
+            CodegenMarker::SaveStackBeforeTry => Some(TryStackMarker::Save),
+            CodegenMarker::RestoreStackInTryCatch => Some(TryStackMarker::Restore),
+            _ => None,
+        }
+    }
+
+    /// The `try`-stack marker a `MethodNode` node is, if it is one.
+    pub(crate) fn of_node(node: &crate::jvm::method_node::Node) -> Option<TryStackMarker> {
+        let crate::jvm::method_node::Node::Insn(crate::jvm::method_node::Insn::Method {
+            op: 0xb8,
+            owner,
+            name,
+            desc,
+            interface: false,
+        }) = node
+        else {
+            return None;
+        };
+        if owner != CodegenMarker::OWNER || desc != "()V" {
+            return None;
+        }
+        match name.as_str() {
+            "saveStackBeforeTry" => Some(TryStackMarker::Save),
+            "restoreStackInTryCatch" => Some(TryStackMarker::Restore),
+            _ => None,
+        }
+    }
+}
+
+/// Pairs each `RestoreStackInTryCatch` marker (both the one at the start of the `try` body and the
+/// ones after each typed `catch`'s exception store) with the `SaveStackBeforeTry` marker emitted
+/// immediately before that `try` block's opening `nop`.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct TryStackPairs {
+    /// By index: which `try`-stack marker it is.
+    markers: Vec<Option<TryStackMarker>>,
+    /// By `Restore` index: the paired `Save` index.
+    save_of_restore: Vec<Option<usize>>,
+}
+
+impl TryStackPairs {
+    /// Pair `Save` and `Restore` markers across a body of length `len`.
+    pub(crate) fn pair(
+        len: usize,
+        mut marker_at: impl FnMut(usize) -> Option<TryStackMarker>,
+        mut is_real_insn: impl FnMut(usize) -> bool,
+        mut skip_handler_preamble: impl FnMut(usize) -> Option<usize>,
+        try_ranges: impl IntoIterator<Item = (usize, usize)>,
+    ) -> TryStackPairs {
+        let mut markers = Vec::new();
+        let mut first_marker = None;
+        for index in 0..len {
+            if let Some(marker) = marker_at(index) {
+                if first_marker.is_none() {
+                    markers = vec![None; index];
+                    first_marker = Some(index);
+                }
+                markers.push(Some(marker));
+            } else if first_marker.is_some() {
+                markers.push(None);
+            }
+        }
+        if first_marker.is_none() {
+            return Self::default();
+        }
+        let mut save_of_restore = vec![None; len];
+        let mut save_at_start = std::collections::HashMap::new();
+        let next_real_insn = |from: usize,
+                              is_real: &mut dyn FnMut(usize) -> bool|
+         -> Option<usize> { (from..len).find(|&idx| is_real(idx)) };
+        for (save_idx, marker) in markers.iter().enumerate() {
+            if *marker != Some(TryStackMarker::Save) {
+                continue;
+            }
+            let Some(first_insn) = next_real_insn(save_idx + 1, &mut is_real_insn) else {
+                continue;
+            };
+            save_at_start.insert(first_insn, save_idx);
+            if let Some(restore_idx) = next_real_insn(first_insn + 1, &mut is_real_insn) {
+                if markers[restore_idx] == Some(TryStackMarker::Restore) {
+                    save_of_restore[restore_idx] = Some(save_idx);
+                }
+            }
+        }
+        for (start_idx, handler_idx) in try_ranges {
+            let Some(start_insn) = next_real_insn(start_idx, &mut is_real_insn) else {
+                continue;
+            };
+            let Some(&save_idx) = save_at_start.get(&start_insn) else {
+                continue;
+            };
+            if let Some(after_preamble) = skip_handler_preamble(handler_idx) {
+                if let Some(restore_idx) = next_real_insn(after_preamble, &mut is_real_insn) {
+                    if markers[restore_idx] == Some(TryStackMarker::Restore) {
+                        save_of_restore[restore_idx] = Some(save_idx);
+                    }
+                }
+            }
+        }
+        TryStackPairs {
+            markers,
+            save_of_restore,
+        }
+    }
+
+    /// Pair `Save` and `Restore` markers over decoded instructions.
+    pub(crate) fn of_insns(
+        insns: &[crate::jvm::inline::Insn],
+        try_ranges: impl IntoIterator<Item = (usize, usize)>,
+    ) -> TryStackPairs {
+        let is_astore = |insn: &crate::jvm::inline::Insn| {
+            matches!(
+                insn,
+                crate::jvm::inline::Insn::Plain {
+                    op: 0x3a | 0x4b..=0x4e,
+                    ..
+                }
+            ) || matches!(
+                insn,
+                crate::jvm::inline::Insn::Plain {
+                    op: 0xc4,
+                    operands,
+                } if operands.first().copied() == Some(0x3a)
+            )
+        };
+        let is_reified_preamble = |from: usize| -> bool {
+            let Some(i0) = insns.get(from) else {
+                return false;
+            };
+            let Some(i1) = insns.get(from + 1) else {
+                return false;
+            };
+            let Some(i2) = insns.get(from + 2) else {
+                return false;
+            };
+            let is_push_int = matches!(
+                i0,
+                crate::jvm::inline::Insn::Plain {
+                    op: 0x02..=0x08 | 0x10..=0x13,
+                    ..
+                }
+            );
+            let is_ldc = matches!(
+                i1,
+                crate::jvm::inline::Insn::Plain {
+                    op: 0x12 | 0x13,
+                    ..
+                }
+            );
+            let is_invokestatic = matches!(i2, crate::jvm::inline::Insn::Plain { op: 0xb8, .. });
+            is_push_int && is_ldc && is_invokestatic
+        };
+        TryStackPairs::pair(
+            insns.len(),
+            |idx| TryStackMarker::of_insn(&insns[idx]),
+            |_| true,
+            |handler_idx| {
+                let first = insns.get(handler_idx)?;
+                if is_astore(first) {
+                    Some(handler_idx + 1)
+                } else if is_reified_preamble(handler_idx)
+                    && insns.get(handler_idx + 3).is_some_and(is_astore)
+                {
+                    Some(handler_idx + 4)
+                } else {
+                    None
+                }
+            },
+            try_ranges,
+        )
+    }
+
+    /// Pair `Save` and `Restore` markers over `MethodNode` nodes.
+    pub(crate) fn of_nodes(
+        nodes: &[crate::jvm::method_node::Node],
+        try_ranges: impl IntoIterator<Item = (usize, usize)>,
+    ) -> TryStackPairs {
+        use crate::jvm::method_node::{Insn as MInsn, Node};
+        let next_real = |from: usize| -> Option<usize> {
+            (from..nodes.len()).find(|&idx| matches!(nodes[idx], Node::Insn(_)))
+        };
+        TryStackPairs::pair(
+            nodes.len(),
+            |idx| TryStackMarker::of_node(&nodes[idx]),
+            |idx| matches!(nodes[idx], Node::Insn(_)),
+            |handler_idx| {
+                let first = next_real(handler_idx)?;
+                if matches!(nodes[first], Node::Insn(MInsn::Var { op: 0x3a, .. })) {
+                    return Some(first + 1);
+                }
+                let second = next_real(first + 1)?;
+                let third = next_real(second + 1)?;
+                let fourth = next_real(third + 1)?;
+                let is_reified = matches!(
+                    &nodes[third],
+                    Node::Insn(MInsn::Method {
+                        op: 0xb8,
+                        owner,
+                        name,
+                        desc,
+                        interface: false,
+                    }) if owner == "kotlin/jvm/internal/Intrinsics"
+                        && name == "reifiedOperationMarker"
+                        && desc == "(ILjava/lang/String;)V"
+                );
+                if is_reified && matches!(nodes[fourth], Node::Insn(MInsn::Var { op: 0x3a, .. })) {
+                    Some(fourth + 1)
+                } else {
+                    None
+                }
+            },
+            try_ranges,
+        )
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.markers.is_empty()
+    }
+
+    pub(crate) fn save_of(&self, restore_idx: usize) -> Option<usize> {
+        self.save_of_restore.get(restore_idx).copied().flatten()
+    }
+
+    /// The first `Restore` index that has no paired `Save`, if any.
+    pub(crate) fn first_unpaired_restore(&self) -> Option<usize> {
+        self.markers.iter().enumerate().find_map(|(idx, marker)| {
+            (*marker == Some(TryStackMarker::Restore) && self.save_of(idx).is_none()).then_some(idx)
+        })
+    }
+
+    /// Follow the instruction at `index` on `stack`: `Save` clears `stack` and returns what was
+    /// saved; `Restore` replaces `stack` with what its paired `Save` captured.
+    pub(crate) fn follow<T: Clone>(
+        &self,
+        index: usize,
+        stack: &mut Vec<T>,
+        before_save: impl FnOnce(usize) -> Option<Vec<T>>,
+    ) -> Result<Option<Vec<T>>, UnpairedInlineCallMarker> {
+        match self.markers.get(index).copied().flatten() {
+            None => Ok(None),
+            Some(TryStackMarker::Save) => Ok(Some(std::mem::take(stack))),
+            Some(TryStackMarker::Restore) => {
+                let saved = self
+                    .save_of(index)
+                    .and_then(before_save)
+                    .ok_or(UnpairedInlineCallMarker)?;
+                *stack = saved;
+                Ok(None)
+            }
         }
     }
 }
@@ -162,7 +442,15 @@ impl InlineCallBrackets {
     pub(crate) fn pair(
         sides: impl IntoIterator<Item = Option<InlineCallBracket>>,
     ) -> InlineCallBrackets {
-        let sides: Vec<_> = sides.into_iter().collect();
+        let mut instructions = sides.into_iter().enumerate();
+        let Some((first, side)) = instructions.find_map(|(index, side)| Some((index, side?)))
+        else {
+            return Self::default();
+        };
+        let sides: Vec<_> = std::iter::repeat_n(None, first)
+            .chain(std::iter::once(Some(side)))
+            .chain(instructions.map(|(_, side)| side))
+            .collect();
         let mut opening = vec![None; sides.len()];
         let mut open = Vec::new();
         for (index, side) in sides.iter().enumerate() {
@@ -178,6 +466,10 @@ impl InlineCallBrackets {
     /// The brackets of a decoded body.
     pub(crate) fn of_insns(insns: &[crate::jvm::inline::Insn]) -> InlineCallBrackets {
         InlineCallBrackets::pair(insns.iter().map(InlineCallBracket::of_insn))
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.sides.is_empty()
     }
 
     /// Follow the instruction at `index` on `stack`, the stack it left (a marker itself is
@@ -211,6 +503,19 @@ impl InlineCallBrackets {
 mod tests {
     use super::instruction_len;
     use super::{InlineCallBracket, InlineCallBrackets, UnpairedInlineCallMarker};
+
+    #[test]
+    fn marker_free_bodies_do_not_allocate_bracket_tables() {
+        let brackets = InlineCallBrackets::pair((0..256).map(|_| None));
+        assert_eq!(brackets.sides.capacity(), 0);
+        assert_eq!(brackets.opening.capacity(), 0);
+        let mut stack = vec!["dest"];
+        assert_eq!(
+            brackets.follow(255, &mut stack, |_| panic!("no opening marker")),
+            Ok(None)
+        );
+        assert_eq!(stack, ["dest"]);
+    }
 
     #[test]
     fn a_bracket_saves_the_stack_and_puts_it_back_under_the_result() {

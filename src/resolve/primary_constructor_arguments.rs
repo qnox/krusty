@@ -43,12 +43,7 @@ impl Checker<'_> {
         // expected type), so it is postponed here and checked below once the ctor is resolved;
         // anything else is typed up front.
         let file = self.file;
-        let is_postponed = |arg: ExprId| {
-            matches!(
-                file.expr(arg),
-                Expr::Lambda { .. } | Expr::CallableRef { .. }
-            )
-        };
+        let is_postponed = |arg: ExprId| file.is_callable_syntax(arg);
         let static_this = current_owner
             .and_then(|owner| self.applied_declared_supertype(owner))
             .and_then(Ty::kotlin_class_internal)
@@ -201,7 +196,7 @@ impl Checker<'_> {
                             };
                             c.expect_call_arg_labeled(
                                 header_scope,
-                                ParameterTypeExpectation { expected, declared },
+                                ParameterTypeExpectation::new(expected, declared),
                                 arg,
                                 actual,
                                 has_receiver,

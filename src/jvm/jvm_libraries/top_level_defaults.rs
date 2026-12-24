@@ -9,6 +9,36 @@
 use super::*;
 
 impl JvmLibraries {
+    /// Align a top-level bytecode candidate with its `@Metadata` declaration (or `$default` bridge).
+    pub(super) fn top_level_call_facts(
+        &self,
+        owner: TypeName,
+        meta_name: &str,
+        is_default: bool,
+        params: &[Ty],
+        physical_ret: Ty,
+    ) -> super::super::classpath::MetadataCallFacts {
+        let value_underlying = |name| self.metadata_value_class_underlying(name);
+        if is_default {
+            self.cp.metadata_default_call_facts_name(
+                owner,
+                meta_name,
+                params,
+                &physical_ret,
+                &value_underlying,
+            )
+        } else {
+            self.cp.metadata_call_facts_name(
+                owner,
+                meta_name,
+                params,
+                &physical_ret,
+                false,
+                &value_underlying,
+            )
+        }
+    }
+
     /// Publish how `callable`, which declares parameter defaults, realizes an omitted argument:
     /// through its `$default` bridge, or as the declaration that takes the mask itself.
     pub(super) fn realize_top_level_defaults(&self, callable: &mut LibraryCallable) {
@@ -31,10 +61,6 @@ impl JvmLibraries {
     ) -> Option<crate::libraries::DefaultCallRealization> {
         let bridge_name = format!("{}$default", callable.physical_name());
         let (base_params, base_ret) = parse_method_desc(&callable.descriptor)?;
-        let is_continuation = |ty: Ty| {
-            ty.obj_internal()
-                .is_some_and(|name| name.matches("kotlin/coroutines/Continuation"))
-        };
         let mut owner = Some(callable.owner);
         let mut seen = crate::fx_hash::HashSet::default();
         while let Some(current) = owner {
@@ -65,23 +91,11 @@ impl JvmLibraries {
                 if ret != base_ret || !params.starts_with(&base_params) {
                     return None;
                 }
-                let mut suffix = &params[base_params.len()..];
-                if callable.suspend {
-                    let (continuation, rest) = suffix.split_first()?;
-                    if !is_continuation(*continuation) {
-                        return None;
-                    }
-                    suffix = rest;
-                }
-                let mask_count = base_params.len().div_ceil(32).max(1);
-                if suffix.len() != mask_count + 1
-                    || !suffix[..suffix.len() - 1]
-                        .iter()
-                        .all(|parameter| *parameter == Ty::Int)
-                    || !suffix.last().copied().is_some_and(Ty::is_reference)
-                {
-                    return None;
-                }
+                let mask_count = super::super::classpath::default_bridge_mask_count(
+                    callable.suspend,
+                    base_params.len(),
+                    &params[base_params.len()..],
+                )?;
                 Some(crate::libraries::DefaultCallRealization {
                     owner: callable.owner,
                     name: bridge_name.clone(),

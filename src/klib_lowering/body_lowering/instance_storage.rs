@@ -2,9 +2,15 @@
 //! instance fields of a class, and the static storage of a top-level property.
 
 use super::*;
-use crate::ir::{ClassId, IrCheckedOperation};
+use crate::ir::{ClassId, IrBinOp, IrCheckedOperation};
 use crate::libraries::AtomicOperation;
 use crate::metadata::klib_ir::tree::KlibIrMemberAccess;
+
+/// The receivers a property reference's access binds. A slot the producer left empty binds none:
+/// a `PROPERTY_REFERENCE_FOR_DELEGATE` reference serializes its receiver slot as absent.
+fn bound_receiver_count(access: &KlibIrMemberAccess) -> usize {
+    super::calls::arguments(access).iter().flatten().count()
+}
 
 #[cfg(test)]
 mod tests;
@@ -40,11 +46,98 @@ pub(super) struct InstanceStorageFrame<'a> {
     /// A member's class properties with a backing field: the property, then that field.
     properties: Vec<(&'a KlibIrSymbol, &'a KlibIrSymbol)>,
     access: Access,
+    /// The class an inner class's instance is held by, for designation only: its fields are
+    /// the ones a property reference in this body may name beyond the body's own class's.
+    enclosing: Option<Box<InstanceStorageFrame<'a>>>,
+}
+
+/// The storage of the class enclosing an inner class, as much as a body of the inner class may
+/// designate: the class, its serialized declaration, its fields with their types and finality in
+/// declaration order, the properties those fields back, and its instance type.
+#[derive(Clone)]
+pub(in super::super) struct EnclosingStorage<'a> {
+    pub(in super::super) class: ClassId,
+    pub(in super::super) declaring: &'a KlibIrSymbol,
+    pub(in super::super) fields: Vec<(&'a KlibIrSymbol, Ty, bool)>,
+    pub(in super::super) properties: Vec<(&'a KlibIrSymbol, &'a KlibIrSymbol)>,
+    pub(in super::super) receiver: Ty,
+}
+
+impl<'a> EnclosingStorage<'a> {
+    /// The storage of `declaration`, the serialized class named `classifier` whose instances have
+    /// the type `receiver`, once it is materialized in `ir` with the fields its declaration lists.
+    pub(in super::super) fn of(
+        ir: &crate::ir::IrFile,
+        classifier: crate::types::TypeName,
+        declaration: &'a crate::metadata::klib_ir::tree::KlibIrClass,
+        receiver: Ty,
+    ) -> Option<Self> {
+        let class = ir.class_id_by_name(classifier)?;
+        let stored = &ir.classes[class as usize].fields;
+        let declared = declaration
+            .members
+            .iter()
+            .filter_map(super::super::class_storage::member_field)
+            .collect::<Vec<_>>();
+        // An enclosing class that is itself inner stores its own outer instance after its fields.
+        if declared.len() > stored.len() {
+            return None;
+        }
+        Some(Self {
+            class,
+            declaring: &declaration.base.symbol,
+            fields: declared
+                .into_iter()
+                .zip(stored)
+                .map(|(field, stored)| (&field.base.symbol, stored.ty, stored.is_final()))
+                .collect(),
+            properties: super::super::class_storage::backed_properties(&declaration.members),
+            receiver,
+        })
+    }
 }
 
 impl<'a> InstanceStorageFrame<'a> {
+    /// This frame with the storage of the class enclosing its class, which its bodies designate
+    /// but neither read nor write.
+    pub(super) fn within(mut self, enclosing: Option<EnclosingStorage<'a>>) -> Self {
+        self.enclosing = enclosing.map(|enclosing| {
+            let mut frame = Self::member(
+                enclosing.class,
+                enclosing.declaring,
+                enclosing.fields,
+                enclosing.properties,
+                Some(enclosing.receiver),
+                false,
+            );
+            frame.access = Access::Designation;
+            Box::new(frame)
+        });
+        self
+    }
+
+    /// The frame, this body's own or an enclosing class's, whose class declares the property
+    /// `property` with a backing field, and that field.
+    fn declaring_frame(
+        &self,
+        property: &KlibIrSymbol,
+    ) -> Option<(&InstanceStorageFrame<'a>, &'a KlibIrSymbol)> {
+        let mut frame = self;
+        loop {
+            if let Some(&(_, field)) = frame
+                .properties
+                .iter()
+                .find(|(declared, _)| *declared == property)
+            {
+                return Some((frame, field));
+            }
+            frame = frame.enclosing.as_deref()?;
+        }
+    }
+
     /// The frame of a lambda inside this body: an initializer's storage, or a member's fields
-    /// for designation only ([`Access::Designation`]).
+    /// for designation only ([`Access::Designation`]), which a lambda nested in that lambda has
+    /// as well.
     pub(super) fn nested(&self) -> Option<Self> {
         match self.access {
             Access::Initializer => Some(self.clone()),
@@ -52,7 +145,8 @@ impl<'a> InstanceStorageFrame<'a> {
                 access: Access::Designation,
                 ..self.clone()
             }),
-            Access::ValueReadOnly | Access::Designation => None,
+            Access::Designation => Some(self.clone()),
+            Access::ValueReadOnly => None,
         }
     }
 
@@ -79,6 +173,7 @@ impl<'a> InstanceStorageFrame<'a> {
                 .collect(),
             properties: Vec::new(),
             access: Access::Initializer,
+            enclosing: None,
         }
     }
 
@@ -87,14 +182,20 @@ impl<'a> InstanceStorageFrame<'a> {
         declaring: &'a KlibIrSymbol,
         receiver: Ty,
         fields: &[super::super::same_library_class::LocalStoredField<'a>],
+        value: bool,
     ) -> Self {
+        // A value class's initialization reads its one field, the value it was constructed from.
         Self::local(
             class,
             declaring,
             receiver,
             fields,
             Vec::new(),
-            Access::Initializer,
+            if value {
+                Access::ValueReadOnly
+            } else {
+                Access::Initializer
+            },
         )
     }
 
@@ -106,6 +207,7 @@ impl<'a> InstanceStorageFrame<'a> {
         receiver: Ty,
         fields: &[super::super::same_library_class::LocalStoredField<'a>],
         properties: Vec<(&'a KlibIrSymbol, &'a KlibIrSymbol)>,
+        value: bool,
     ) -> Self {
         Self::local(
             class,
@@ -113,7 +215,11 @@ impl<'a> InstanceStorageFrame<'a> {
             receiver,
             fields,
             properties,
-            Access::Member,
+            if value {
+                Access::ValueReadOnly
+            } else {
+                Access::Member
+            },
         )
     }
 
@@ -141,6 +247,7 @@ impl<'a> InstanceStorageFrame<'a> {
                 .collect(),
             properties,
             access,
+            enclosing: None,
         }
     }
 
@@ -175,6 +282,7 @@ impl<'a> InstanceStorageFrame<'a> {
             } else {
                 Access::Member
             },
+            enclosing: None,
         }
     }
 
@@ -283,12 +391,8 @@ impl<'a> BodyLowering<'a> {
         if value.is_some() && matches!(frame.access, Access::ValueReadOnly) {
             return unsupported("a field write");
         }
-        if matches!(frame.access, Access::Designation) {
-            return unsupported(if value.is_some() {
-                "a field write"
-            } else {
-                "a field read"
-            });
+        if value.is_some() && matches!(frame.access, Access::Designation) {
+            return unsupported("a field write");
         }
         let field = frame.field(symbol)?;
         if value.is_some() && matches!(frame.access, Access::Member) && field.final_ {
@@ -348,8 +452,8 @@ impl<'a> BodyLowering<'a> {
         value: Option<KlibIrExprId>,
         ty: Ty,
     ) -> Lowered<ExprId> {
-        let lowered = match value {
-            Some(value) => {
+        let lowered = match (field.storage, value) {
+            (super::StaticStorage::Local(index), Some(value)) => {
                 if ty != Ty::Unit {
                     return Err(mismatch("a field store is not typed Unit"));
                 }
@@ -357,18 +461,53 @@ impl<'a> BodyLowering<'a> {
                     return Err(mismatch("a body writes a final static field"));
                 }
                 let value = self.operand(value, field.ty)?;
-                self.ir.add_expr(IrExpr::SetStatic {
-                    index: field.index,
-                    value,
-                })
+                self.ir.add_expr(IrExpr::SetStatic { index, value })
             }
-            None => {
+            (super::StaticStorage::Local(index), None) => {
                 if ty != field.ty {
                     return Err(mismatch(
                         "a field read disagrees with its declared storage type",
                     ));
                 }
-                self.ir.add_expr(IrExpr::GetStatic(field.index))
+                self.ir.add_expr(IrExpr::GetStatic(index))
+            }
+            (super::StaticStorage::External { module, file, slot }, Some(value)) => {
+                if ty != Ty::Unit {
+                    return Err(mismatch("a field store is not typed Unit"));
+                }
+                if !field.writable {
+                    return Err(mismatch("a body writes a final static field"));
+                }
+                let value = self.operand(value, field.ty)?;
+                self.ir.add_expr(IrExpr::Call {
+                    callee: Box::new(crate::ir::Callee::DependencySupportEntry {
+                        entry: crate::ir::DependencySupportEntry::StaticWrite {
+                            module,
+                            file,
+                            slot,
+                        },
+                        params: vec![field.ty],
+                        ret: Ty::Unit,
+                    }),
+                    dispatch_receiver: None,
+                    args: vec![value],
+                })
+            }
+            (super::StaticStorage::External { module, file, slot }, None) => {
+                if ty != field.ty {
+                    return Err(mismatch(
+                        "a field read disagrees with its declared storage type",
+                    ));
+                }
+                self.ir.add_expr(IrExpr::Call {
+                    callee: Box::new(crate::ir::Callee::DependencySupportEntry {
+                        entry: crate::ir::DependencySupportEntry::StaticRead { module, file, slot },
+                        params: Vec::new(),
+                        ret: field.ty,
+                    }),
+                    dispatch_receiver: None,
+                    args: Vec::new(),
+                })
             }
         };
         Ok(self.typed(lowered, ty))
@@ -382,10 +521,26 @@ impl<'a> BodyLowering<'a> {
         initializer: KlibIrExprId,
     ) -> Lowered<ExprId> {
         let value = self.operand(initializer, field.ty)?;
-        let store = self.ir.add_expr(IrExpr::SetStatic {
-            index: field.index,
-            value,
-        });
+        let store = match field.storage {
+            super::StaticStorage::Local(index) => {
+                self.ir.add_expr(IrExpr::SetStatic { index, value })
+            }
+            super::StaticStorage::External { module, file, slot } => {
+                self.ir.add_expr(IrExpr::Call {
+                    callee: Box::new(crate::ir::Callee::DependencySupportEntry {
+                        entry: crate::ir::DependencySupportEntry::StaticWrite {
+                            module,
+                            file,
+                            slot,
+                        },
+                        params: vec![field.ty],
+                        ret: Ty::Unit,
+                    }),
+                    dispatch_receiver: None,
+                    args: vec![value],
+                })
+            }
+        };
         self.ir.set_logical_type(store, Ty::Unit);
         let body = self.ir.add_expr(IrExpr::Block {
             stmts: vec![store],
@@ -427,7 +582,11 @@ impl<'a> BodyLowering<'a> {
         let reference = if held {
             self.field_designation(self.arena.expr(reference), reference_ty)?
         } else {
-            self.operand(reference, reference_ty)?
+            // An inline helper's reference is its lambda's result, typed with the erasure of the
+            // function class's result in a KLIB produced before Kotlin 2.4; the access consumes
+            // the invoked value itself, at the type its function type declares.
+            let lowered = self.operand(reference, reference_ty)?;
+            self.without_erasure_coercion(lowered)
         };
         // The field's storage type types every operand; until the reference is resolved, the
         // intrinsic's type argument, the referenced property's type, does.
@@ -515,22 +674,31 @@ impl<'a> BodyLowering<'a> {
     }
 
     /// Whether `reference` names a property of this member's class with a backing field, which
-    /// it designates rather than reflects.
+    /// it designates rather than reflects. A designation names the field of one receiver, so a
+    /// reference that binds none is a `KProperty` value, as an atomic delegate's accessors take.
     pub(super) fn designates_field(&self, reference: &KlibIrExpr) -> bool {
-        let property = match &reference.kind {
+        let (property, bound) = match &reference.kind {
             KlibIrExprKind::RichPropertyReference {
+                bound_values,
                 reflection_target: Some(property),
+                setter: Some(_),
                 ..
-            } => property,
-            KlibIrExprKind::PropertyReference { access, .. } => &access.symbol,
+            } => (property, bound_values.len()),
+            // An atomic access writes its designated field, so only a reference with a setter
+            // designates one; a getter-only reference is the `KProperty` a delegate receives.
+            KlibIrExprKind::PropertyReference {
+                access,
+                setter: Some(_),
+                ..
+            } => (&access.symbol, bound_receiver_count(access)),
             _ => return false,
         };
+        if bound != 1 {
+            return false;
+        }
         self.instance_storage.as_ref().is_some_and(|frame| {
             matches!(frame.access, Access::Member | Access::Designation)
-                && frame
-                    .properties
-                    .iter()
-                    .any(|(declared, _)| *declared == property)
+                && frame.declaring_frame(property).is_some()
         })
     }
 
@@ -541,6 +709,58 @@ impl<'a> BodyLowering<'a> {
     /// reference whose access binds the receiver; one with them as a rich reference with its
     /// bound values.
     pub(super) fn field_designation(&mut self, reference: &KlibIrExpr, ty: Ty) -> Lowered<ExprId> {
+        let field = self.designated_field(reference)?;
+        let designation = self.ir.add_expr(IrExpr::Checked(Box::new(
+            IrCheckedOperation::FieldDesignation {
+                receiver: field.receiver,
+                class: field.class,
+                index: field.index,
+                ty: field.ty,
+                final_: field.final_,
+            },
+        )));
+        Ok(self.typed(designation, ty))
+    }
+
+    /// `kotlin.isInitialized` called on a reference to a `lateinit` property of this member's
+    /// class: kotlinc's null check of the property's backing field, which has no guard against
+    /// the uninitialized read. The reference is not a value and its accessor lambdas are not
+    /// called.
+    pub(super) fn lateinit_initialization(
+        &mut self,
+        access: &KlibIrMemberAccess,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        let arguments = super::calls::arguments(access);
+        let &[Some(reference)] = arguments.as_slice() else {
+            return Err(mismatch(
+                "`isInitialized` is called with another shape than its declaration's",
+            ));
+        };
+        let reference = self.returned_reference(reference);
+        if ty != Ty::Boolean {
+            return Err(mismatch("`isInitialized` is not typed `Boolean`"));
+        }
+        let field = self.designated_field(self.arena.expr(reference))?;
+        let read = self.ir.add_expr(IrExpr::LateinitInitialized {
+            receiver: field.receiver,
+            class: field.class,
+            index: field.index,
+        });
+        self.ir
+            .set_logical_type(read, Ty::nullable(Ty::obj("kotlin/Any")));
+        self.ir.lateinit_initialization_probes.insert(read);
+        let null = self.ir.add_expr(IrExpr::Const(IrConst::Null));
+        self.ir.set_logical_type(null, Ty::Null);
+        let probe = self
+            .ir
+            .add_expr(IrExpr::primitive_bin_op(IrBinOp::RefNe, read, null));
+        Ok(self.typed(probe, ty))
+    }
+
+    /// The field of this member's class the property reference `reference` designates, on the
+    /// one receiver the reference binds.
+    fn designated_field(&mut self, reference: &KlibIrExpr) -> Lowered<DesignatedField> {
         let (property, bound) = match &reference.kind {
             KlibIrExprKind::RichPropertyReference {
                 bound_values,
@@ -573,29 +793,22 @@ impl<'a> BodyLowering<'a> {
         else {
             return unsupported("a property reference outside a member of its class");
         };
-        let mut backing = frame
-            .properties
-            .iter()
-            .filter(|(declared, _)| *declared == property);
-        let (Some(&(_, field)), None) = (backing.next(), backing.next()) else {
+        let Some((owner, field)) = frame.declaring_frame(property) else {
             return Err(mismatch(
                 "a property reference names a property outside its member's class",
             ));
         };
-        let field = frame.field(field)?;
-        let (class, receiver_ty) = (frame.class, frame.receiver);
+        let field = owner.field(field)?;
+        let (class, receiver_ty) = (owner.class, owner.receiver);
         let receiver_ty = receiver_ty.ok_or_else(|| mismatch("a class member has no receiver"))?;
         let receiver = self.operand(bound, receiver_ty)?;
-        let designation = self.ir.add_expr(IrExpr::Checked(Box::new(
-            IrCheckedOperation::FieldDesignation {
-                receiver,
-                class,
-                index: field.index,
-                ty: field.ty,
-                final_: field.final_,
-            },
-        )));
-        Ok(self.typed(designation, ty))
+        Ok(DesignatedField {
+            receiver,
+            class,
+            index: field.index,
+            ty: field.ty,
+            final_: field.final_,
+        })
     }
 
     /// The expression `reference` stands for: itself, or, for a returnable block whose only
@@ -629,4 +842,13 @@ impl<'a> BodyLowering<'a> {
             reference = returned;
         }
     }
+}
+
+/// A field of the member's class a property reference designates.
+struct DesignatedField {
+    receiver: ExprId,
+    class: crate::ir::ClassId,
+    index: u32,
+    ty: Ty,
+    final_: bool,
 }

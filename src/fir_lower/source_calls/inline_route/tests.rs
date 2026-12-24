@@ -1,4 +1,4 @@
-use crate::fir_lower::tests::lower_with_jvm_stdlib_into;
+use crate::fir_lower::tests::{lower_source_from_set, lower_with_jvm_stdlib_into};
 use crate::ir::{ExprId, IrFile, SameModuleInlining};
 
 const SUSPEND_CONTEXT_CALLERS: &str = r#"import kotlin.coroutines.*
@@ -142,24 +142,41 @@ fun box(): String {
 }
 "#;
 
-// A caller expanding an inline function's template splices its literal for each inline parameter,
-// which it reaches only through expanded bodies: a literal reading one, at any depth, keeps its
-// call expanded (`InlineParameterInLiteral`). A literal of the function's own, or one reading a
-// `noinline` parameter (a value the template keeps), leaves the call to the compiled-body inliner.
-// An anonymous context parameter binds no value, and the parameters after it are still recognized.
+// A literal reading an inline parameter of its enclosing function is no reason to expand: the
+// compiled body holds the parameter as an ordinary function value the literal captures, and the
+// inliner that regenerates the objects of a caller's call binds it to the caller's literal, with
+// the class of any lambda nested in the literal (`forwardsDeeper`). A literal of the function's
+// own, or one reading a `noinline` parameter, is never expanded either. An anonymous context
+// parameter binds no value, and the parameters after it are still recognized.
 #[test]
-fn literals_reading_an_inline_parameter_keep_their_call_expanded_in_the_template() {
+fn a_literal_reading_an_inline_parameter_takes_a_compiled_body_however_deep() {
     let ir = lowered_for_compiled_bodies(INLINE_PARAMETER_LITERALS);
+    let (compiled, _) = routed_bodies(&ir);
+    for name in [
+        "forwards",
+        "forwardsInContext",
+        "forwardsDeeper",
+        "ownLiteral",
+        "notInlined",
+    ] {
+        assert!(compiled.contains(&name), "{name}: {compiled:?}");
+    }
+}
+
+#[test]
+fn crossinline_literals_reading_an_inline_parameter_take_compiled_bodies() {
+    let source = r#"fun take(f: () -> Unit) { f() }
+inline fun inner(crossinline g: () -> Unit) { take { g() } }
+inline fun forwardsCrossinline(crossinline f: () -> Unit) { inner { f() } }
+fun box(): String {
+    forwardsCrossinline {}
+    return "OK"
+}
+"#;
+    let ir = lowered_for_compiled_bodies(source);
     let (compiled, expanded) = routed_bodies(&ir);
-    let named = |names: &[&str], wanted: &str| names.contains(&wanted);
-    assert!(named(&expanded, "forwards"), "{expanded:?}");
-    assert!(named(&expanded, "forwardsDeeper"), "{expanded:?}");
-    assert!(named(&expanded, "forwardsInContext"), "{expanded:?}");
-    assert!(!named(&compiled, "forwards"), "{compiled:?}");
-    assert!(!named(&compiled, "forwardsDeeper"), "{compiled:?}");
-    assert!(!named(&compiled, "forwardsInContext"), "{compiled:?}");
-    assert!(named(&compiled, "ownLiteral"), "{compiled:?}");
-    assert!(named(&compiled, "notInlined"), "{compiled:?}");
+    assert!(compiled.contains(&"forwardsCrossinline"), "{compiled:?}");
+    assert!(!expanded.contains(&"forwardsCrossinline"), "{expanded:?}");
 }
 
 const NESTED_TEMPLATES: &str = r#"import kotlin.enums.enumEntries
@@ -208,4 +225,76 @@ fn templates_with_nested_expansions_are_inlined_from_compiled_bodies() {
     assert!(box_calls("concrete"));
     assert!(box_calls("parsed"));
     assert!(box_calls("listed"));
+}
+
+#[test]
+fn an_expansion_records_the_callable_whose_template_it_copied() {
+    let source = "inline fun twice(value: String): String = value + value\n\
+                  inline fun once(value: String): String = value\n\
+                  fun box(): String = twice(\"O\") + once(\"K\")\n";
+    let expanded = |ir: &IrFile| {
+        ir.inline_regions
+            .iter()
+            .filter_map(|&region| ir.inline_expansion_template(region))
+            .collect::<std::collections::BTreeSet<_>>()
+    };
+
+    let in_ir = lower_with_jvm_stdlib_into(source, "Route", IrFile::default());
+    assert_eq!(expanded(&in_ir).len(), 2);
+
+    let compiled = lowered_for_compiled_bodies(source);
+    assert!(expanded(&compiled).is_empty());
+}
+
+#[test]
+fn a_cross_file_expansion_records_the_declaring_callable_in_every_file() {
+    let library =
+        "package lib\ninline fun once(value: Int): Int = value\nfun inside(): Int = once(1)\n";
+    let caller = "import lib.once\nfun box(): Int = once(2)\n";
+    let sources = [(library, "Library"), (caller, "Caller")];
+    let expanded = |ir: &IrFile| {
+        ir.inline_regions
+            .iter()
+            .filter_map(|&region| ir.inline_expansion_template(region))
+            .collect::<Vec<_>>()
+    };
+
+    let declaring = expanded(&lower_source_from_set(&sources, 0));
+    let importing = expanded(&lower_source_from_set(&sources, 1));
+    assert_eq!(declaring.len(), 1, "{declaring:?}");
+    assert_eq!(
+        importing, declaring,
+        "the imported copy names the declaring callable"
+    );
+}
+
+const PRIVATE_SUSPEND_CALLEES: &str = r#"private suspend fun <T> scoped(block: suspend () -> T): T = block()
+
+private suspend inline fun <T> retains(crossinline step: suspend () -> T): T = scoped { step() }
+
+private suspend inline fun <T> invokes(crossinline step: suspend () -> T): T = step()
+
+private suspend inline fun <T> both(crossinline step: suspend () -> T): T {
+    step()
+    return scoped { step() }
+}
+
+suspend fun retainer(): String = retains { "a" }
+
+suspend fun invoker(): String = invokes { "b" }
+
+suspend fun mixed(): String = both { "m" }
+"#;
+
+// Every private suspend inline function keeps its call for the compiled-body inliner, as kotlinc
+// inlines its one method: routed by its flags and visibility, whatever its body does with the
+// suspend parameter (invokes it, hands it to a suspend lambda, or both).
+#[test]
+fn a_private_suspend_callee_is_inlined_from_its_compiled_body_whatever_it_does_with_a_parameter() {
+    let ir = lowered_for_compiled_bodies(PRIVATE_SUSPEND_CALLEES);
+    let (compiled, expanded) = routed_bodies(&ir);
+    assert_eq!(
+        (compiled, expanded),
+        (vec!["retainer", "invoker", "mixed"], Vec::<&str>::new())
+    );
 }

@@ -16,6 +16,14 @@ impl Checker<'_> {
         let Some(root) = ty.non_null().kotlin_class_internal() else {
             return Vec::new();
         };
+        self.tower_facts
+            .get_or_compute(super::tower_facts::TowerFact::DslMarkers, root, || {
+                self.classifier_dsl_markers(root)
+            })
+            .to_vec()
+    }
+
+    fn classifier_dsl_markers(&self, root: TypeName) -> Vec<TypeName> {
         let source = self.fed_source();
         let dsl_marker = crate::types::wk::dsl_marker();
         let mut markers = Vec::new();
@@ -128,11 +136,9 @@ impl Checker<'_> {
             _ => (self.span(expression), self.dsl_read_symbol(expression)),
         };
         let symbol = symbol.unwrap_or_else(|| self.implicit_callee_name(expression));
-        self.diags.error(
+        self.diags.report_error(
             span,
-            format!(
-                "'{symbol}' cannot be called in this context with an implicit receiver. Use an explicit receiver if necessary."
-            ),
+            crate::diagnostic_wording::dsl_scope_violation(&symbol),
         );
     }
 

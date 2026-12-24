@@ -5,44 +5,8 @@
 //! Ordering on `Comparable` stays the total order (`-0.0 < 0.0` is true).
 use super::common;
 
-const LIB: &str = "\
-inline fun less(a: Comparable<Double>, b: Double): Boolean = a < b\n\
-inline fun equals(a: Comparable<Double>, b: Comparable<Double>): Boolean = a == b\n\
-inline fun <T : Comparable<Double>> lessGeneric(a: T, b: Double): Boolean = a < b\n\
-inline fun <T : Comparable<Double>> equalsGeneric(a: T, b: Double): Boolean = a == b\n\
-inline fun <reified T : Comparable<Double>> lessReified(a: T, b: Double): Boolean = a < b\n\
-inline fun <reified T : Comparable<Double>> equalsReified(a: T, b: T): Boolean = a == b\n\
-inline fun less754(a: Double, b: Double): Boolean = a < b\n\
-inline fun equals754(a: Double, b: Double): Boolean = a == b\n\
-inline fun <T : Comparable<Double>> whenGeneric(a: T, b: T): Boolean = when (a) { b -> true; else -> false }\n\
-inline fun when754(a: Double, b: Double): Boolean = when (a) { b -> true; else -> false }\n\
-";
-
-const MAIN: &str = "\
-fun box(): String {\n\
-    if (!less(-0.0, 0.0)) return \"fail 1\"\n\
-    if (equals(-0.0, 0.0)) return \"fail 2\"\n\
-    if (!lessGeneric(-0.0, 0.0)) return \"fail 3\"\n\
-    if (equalsGeneric(-0.0, 0.0)) return \"fail 4\"\n\
-    if (!lessReified(-0.0, 0.0)) return \"fail 5\"\n\
-    if (equalsReified(-0.0, 0.0)) return \"fail 6\"\n\
-    if (less754(-0.0, 0.0)) return \"fail 7\"\n\
-    if (!equals754(-0.0, 0.0)) return \"fail 8\"\n\
-    if (whenGeneric(-0.0, 0.0)) return \"generic when signed zero\"\n\
-    if (!whenGeneric(Double.NaN, Double.NaN)) return \"generic when NaN\"\n\
-    if (!when754(-0.0, 0.0)) return \"IEEE when signed zero\"\n\
-    if (when754(Double.NaN, Double.NaN)) return \"IEEE when NaN\"\n\
-    return \"OK\"\n\
-}\n\
-";
-
-#[test]
-fn inline_comparable_equality_stays_structural_at_runtime() {
-    common::expect_box_ok_files_with_stdlib(
-        &[("lib.kt", LIB), ("main.kt", MAIN)],
-        "ieee754/inline",
-    );
-}
+const LIB: &str =
+    include_str!("box_regressions/inlineComparableEqualityStaysStructuralAtRuntime.kt");
 
 /// The mode on the checked equality is still the one in the expanded call, after `T` is `Double`.
 #[test]
@@ -54,7 +18,7 @@ fn inlined_equality_keeps_the_checked_mode() {
          fun whenStructuralUse(a: Double): Boolean = whenGeneric(a, 0.0)\n\
          fun whenIeeeUse(a: Double): Boolean = when754(a, 0.0)\n"
     );
-    let classpath = std::rc::Rc::new(krusty::jvm::classpath::Classpath::new(vec![
+    let classpath = std::sync::Arc::new(krusty::jvm::classpath::Classpath::new(vec![
         common::stdlib_jar(),
         common::jdk_modules(),
     ]));

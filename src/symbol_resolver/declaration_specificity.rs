@@ -2,29 +2,42 @@
 
 use crate::libraries::{FunctionInfo, GenericSig};
 use crate::symbol_source::SymbolSource;
-use crate::types::{Ty, TypeName};
+use crate::types::{Ty, TyKind, TypeName};
 
-/// A declaration as kotlinc's declaration comparison reads it at a call of `arguments` value
-/// arguments: its receiver and value parameters over its own type variables, without its context
-/// parameters, and a vararg parameter standing for the element its one argument supplies. kotlinc
-/// compares the parameters the arguments map to, so a declaration whose value parameters do not
-/// each take exactly one argument (an omitted default, an empty or several-element vararg) has no
-/// shape this comparison can express.
+/// A declaration as kotlinc's declaration comparison reads it at a positional call of `arguments`
+/// value arguments: its receiver and its own type variables over the first `arguments` value
+/// parameters, without its context parameters. A defaulted parameter the call omits takes no part,
+/// and a vararg parameter stands for the element its one argument supplies. A declaration with
+/// fewer value parameters than arguments (a several-element vararg) has no shape this comparison
+/// can express. A call that names its arguments maps them itself and uses [`mapped_call_shape`].
 pub(crate) fn declared_call_shape(
     candidate: &FunctionInfo,
     arguments: usize,
 ) -> Option<GenericSig> {
-    let mut signature = candidate.semantic_signature().into_owned();
+    let signature = candidate.semantic_signature();
     let contexts = candidate.context_count.min(signature.params.len());
-    signature.params.drain(..contexts);
-    if signature.params.len() != arguments {
+    let mut mapped = signature.params[contexts..].to_vec();
+    if mapped.len() < arguments {
         return None;
     }
+    mapped.truncate(arguments);
     if let Some(vararg) = candidate.call_sig.vararg_index {
-        let parameter = signature.params.get_mut(vararg.checked_sub(contexts)?)?;
-        *parameter = parameter.array_read_elem().unwrap_or(*parameter);
+        if let Some(parameter) = mapped.get_mut(vararg.checked_sub(contexts)?) {
+            *parameter = parameter.array_read_elem().unwrap_or(*parameter);
+        }
     }
-    Some(signature)
+    Some(mapped_call_shape(&signature, mapped))
+}
+
+/// A declaration as kotlinc's declaration comparison reads it at one call: its receiver and its own
+/// type variables over exactly the value parameters the call's arguments map to, in argument order.
+/// A defaulted parameter the call omits takes no part, so an overload that omits defaults is
+/// compared by the parameters it actually receives.
+pub(crate) fn mapped_call_shape(declared: &GenericSig, mapped: Vec<Ty>) -> GenericSig {
+    GenericSig {
+        params: mapped,
+        ..declared.clone()
+    }
 }
 
 /// Whether `general` is strictly less specific than `specific` by declaration: it accepts
@@ -69,6 +82,23 @@ pub(crate) fn declaration_dominance_maxima(
             })
         })
         .collect()
+}
+
+/// Break an overload specificity tie by comparing the declarations' uninstantiated call shapes.
+pub(crate) fn unique_by_declaration_specificity<'a, T: Copy>(
+    src: &dyn SymbolSource,
+    tied: &[T],
+    function_of: impl Fn(T) -> &'a FunctionInfo,
+    arguments: usize,
+) -> Option<T> {
+    let shapes = tied
+        .iter()
+        .map(|&candidate| declared_call_shape(function_of(candidate), arguments).map(Some))
+        .collect::<Option<Vec<_>>>()?;
+    match declaration_dominance_maxima(src, &shapes).as_slice() {
+        [selected] => Some(tied[*selected]),
+        _ => None,
+    }
 }
 
 pub(super) fn most_specific_indices(
@@ -158,6 +188,35 @@ fn builtin_numeric_is_more_specific(left: Ty, right: Ty) -> bool {
         || super::overload_selection::numeric_parameter_at_least_as_specific(left, right)
 }
 
+/// `ty` with each type parameter read as its declared bound, nullability included: an open
+/// `T : Any?` admits what `T` itself does, so declarations that differ only in the identity of their
+/// type parameters stay equally specific.
+pub(crate) fn open_type_parameters(ty: Ty) -> Ty {
+    match ty.kind() {
+        TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => open_type_parameters(bound),
+        TyKind::Nullable(inner) => Ty::nullable(open_type_parameters(inner)),
+        TyKind::Fun(signature) => Ty::fun_with_shape(
+            signature
+                .params
+                .iter()
+                .map(|&parameter| open_type_parameters(parameter))
+                .collect(),
+            open_type_parameters(signature.ret),
+            signature.context_count,
+            signature.has_receiver,
+            signature.suspend,
+        ),
+        TyKind::Obj(name, arguments) if !arguments.is_empty() => Ty::obj_args_name(
+            name,
+            &arguments
+                .iter()
+                .map(|&argument| open_type_parameters(argument))
+                .collect::<Vec<_>>(),
+        ),
+        _ => ty,
+    }
+}
+
 /// Whether two declarations are each at least as specific as the other, the only relation in
 /// which Kotlin's omitted-default and vararg discrimination may choose between them. Each side's
 /// type parameters are open variables while the other side is checked against it, so
@@ -178,10 +237,9 @@ pub(crate) fn declarations_equally_specific(
         .chain(right)
         .copied()
         .collect::<Vec<_>>();
-    let open = crate::types::TyParamBindings::default();
     let at_least_as_specific = |specific: Ty, general: Ty| {
         specific == general
-            || super::resolution_subtype(src, specific, crate::types::ty_subst(general, &open))
+            || super::resolution_subtype(src, specific, open_type_parameters(general))
     };
     left.len() == right.len()
         && left
@@ -207,6 +265,33 @@ pub(crate) fn fixed_arity_then_fewer_omitted_defaults(
         (false, true) => false,
         _ => left_omitted < right_omitted,
     }
+}
+
+/// Drop each declaration that another, equally specific one beats in the shape tie-break. A
+/// candidate's shape is its fixed-arity status, its omitted defaults and the parameter types its
+/// source arguments map to, or `None` when one of them is unmapped.
+pub(crate) fn retain_fixed_arity_among_equally_specific<T>(
+    src: &dyn SymbolSource,
+    candidates: &mut Vec<T>,
+    shape: impl Fn(&T) -> (bool, usize, Option<Vec<Ty>>),
+) {
+    let shapes = candidates.iter().map(shape).collect::<Vec<_>>();
+    let beaten = |(fixed, omitted, parameters): &(bool, usize, Option<Vec<Ty>>)| {
+        shapes.iter().any(|(other_fixed, other_omitted, other)| {
+            fixed_arity_then_fewer_omitted_defaults(*other_fixed, *other_omitted, *fixed, *omitted)
+                && matches!((other, parameters), (Some(other), Some(parameters))
+                    if declarations_equally_specific(src, (None, other), (None, parameters)))
+        })
+    };
+    let kept = shapes
+        .iter()
+        .map(|shape| !beaten(shape))
+        .collect::<Vec<_>>();
+    let mut index = 0;
+    candidates.retain(|_| {
+        index += 1;
+        kept[index - 1]
+    });
 }
 
 /// Retain declarations after semantic specificity, then apply non-genericity only as a tiebreaker.

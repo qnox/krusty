@@ -4,7 +4,12 @@
 use super::{
     map_call_args, CallArgMappingError, CallArgMappingFailure, CallSig, ParamFlags, ParameterSlots,
 };
+
 use crate::types::{InlineParameterModifier, Ty};
+
+/// The Compose runtime's type annotation on a function type, whose values are compiled with the
+/// composer and `$changed` parameters after their own.
+pub const COMPOSABLE_ANNOTATION: &str = "androidx/compose/runtime/Composable";
 
 impl CallSig {
     /// The call shape after parameters supplied outside the source argument list have been removed.
@@ -63,6 +68,11 @@ impl CallSig {
                 .unwrap_or_default()
                 .into(),
             enhanced_params: self.enhanced_params.get(start..).unwrap_or_default().into(),
+            java_declared_nonnull_params: self
+                .java_declared_nonnull_params
+                .get(start..)
+                .unwrap_or_default()
+                .into(),
             result_enhancement: self.result_enhancement,
             required: self.required.saturating_sub(start),
             vararg: self.vararg,
@@ -103,6 +113,8 @@ impl CallSig {
             inline_modifiers: selected(&self.inline_modifiers, parameters),
             platform_nullable_params: selected(&self.platform_nullable_params, parameters).into(),
             enhanced_params: selected(&self.enhanced_params, parameters).into(),
+            java_declared_nonnull_params: selected(&self.java_declared_nonnull_params, parameters)
+                .into(),
             result_enhancement: self.result_enhancement,
             required: crate::libraries::required_arity(parameters.len(), &param_defaults),
             param_defaults: param_defaults.into(),

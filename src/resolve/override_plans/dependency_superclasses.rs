@@ -63,15 +63,33 @@ pub(super) fn dependency_superclasses(
             })
             .unwrap_or_default()
     });
+    let ancestors = module_ancestors
+        .chain(template_ancestors)
+        .flat_map(|declared| {
+            // The common source hierarchy can keep an expect classifier. Dispatch also needs the
+            // physical alias target and its own possibly different ancestors.
+            let realized = crate::symbol_source::realized_classifier(declared, &|classifier| {
+                source.actualized_expect(classifier)
+            });
+            let hierarchy = realized
+                .and_then(|target| {
+                    let declaration = source.classifier(target)?;
+                    Some(crate::symbol_resolver::applied_hierarchy(
+                        source,
+                        declaration.declared_self_type(target),
+                    ))
+                })
+                .unwrap_or_default();
+            std::iter::once(realized.unwrap_or(declared)).chain(
+                hierarchy
+                    .into_iter()
+                    .filter(|&(_, _, depth)| depth != 0)
+                    .map(|(classifier, _, _)| classifier),
+            )
+        });
     let mut seen = HashSet::default();
     let mut superclasses = Vec::new();
-    for name in module_ancestors.chain(template_ancestors) {
-        // The common source hierarchy can keep an expect classifier. Dispatch belongs to the
-        // physical alias target and must count that target only once.
-        let name = crate::symbol_source::realized_classifier(name, &|classifier| {
-            source.actualized_expect(classifier)
-        })
-        .unwrap_or(name);
+    for name in ancestors {
         if name == crate::types::wk::any() || declared_by_module(name) || !seen.insert(name) {
             continue;
         }

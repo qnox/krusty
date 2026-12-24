@@ -253,7 +253,7 @@ impl Classpath {
         if catalog_complete {
             self.builtin_members
                 .borrow_mut()
-                .insert(internal_id, std::rc::Rc::new(members.clone()));
+                .insert(internal_id, std::sync::Arc::new(members.clone()));
         }
         members
     }

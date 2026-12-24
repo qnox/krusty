@@ -33,6 +33,15 @@ pub enum DiagnosticKind {
     /// fails, but the source is valid: kotlinc compiles it, so a build can hand the module to
     /// kotlinc instead of failing. Never a kotlinc diagnostic.
     PluginRefusal,
+    /// A broken compiler invariant: a phase found state an earlier phase guarantees it never
+    /// sees. The message describes the compiler, not the source, and kotlinc has no factory for
+    /// it, so it is never compared against a kotlinc diagnostic. Reported only through
+    /// [`DiagSink::internal_error`], which keeps every such site greppable.
+    InternalInvariant,
+    /// An error kotlinc's backend lowering reports for source the frontend accepted
+    /// (`staticCFunction` taking a capturing lambda). Its renderer prints the position and the
+    /// message, then one line for each position the message lists, and no source excerpt.
+    Lowering,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -86,6 +95,9 @@ pub struct Diagnostic {
     /// currently being processed — without it, a multi-file compile renders every error against the
     /// wrong file's source (bogus line numbers, foreign types). Single-file callers leave it 0.
     pub file: u32,
+    /// The positions a [`DiagnosticKind::Lowering`] message lists beneath its first line, each
+    /// with its text; empty for every other diagnostic.
+    pub notes: Vec<(Span, String)>,
 }
 
 /// How a named diagnostic is printed: by kotlinc's plain renderer, or with its name in front, as
@@ -224,6 +236,9 @@ pub struct DiagSink {
     /// JVM multifile class declaring the same method. They render last, unlocated, as kotlinc
     /// reports its backend's module-wide errors.
     pub module_errors: Vec<String>,
+    /// The module already had errors when this sink was split off for one source file. They live
+    /// in the module's sink, and this one still answers that the compilation has failed.
+    earlier_errors: bool,
 }
 
 impl DiagSink {
@@ -234,7 +249,32 @@ impl DiagSink {
             authoritative_ranges: None,
             module_diagnostics: Vec::new(),
             module_errors: Vec::new(),
+            earlier_errors: false,
         }
+    }
+
+    /// An empty sink for source file `file` of this module. It reports that the compilation has
+    /// errors whenever this one does now, so a file is checked the same whether its diagnostics
+    /// land here directly or are taken over with [`Self::absorb`].
+    pub(crate) fn for_source(&self, file: u32) -> DiagSink {
+        DiagSink {
+            current_file: file,
+            earlier_errors: self.has_errors(),
+            ..DiagSink::new()
+        }
+    }
+
+    /// Take over everything `source` has reported since it was split off or last absorbed, in
+    /// report order, and leave it empty and aware of the errors the module now has.
+    pub(crate) fn absorb(&mut self, source: &mut DiagSink) {
+        self.diags.append(&mut source.diags);
+        for diagnostic in source.module_diagnostics.drain(..) {
+            if !self.module_diagnostics.contains(&diagnostic) {
+                self.module_diagnostics.push(diagnostic);
+            }
+        }
+        self.module_errors.append(&mut source.module_errors);
+        source.earlier_errors = self.has_errors();
     }
 
     /// Report a warning about the module's configuration, once however many units report it.
@@ -320,6 +360,13 @@ impl DiagSink {
         self.error_kind(span, DiagnosticKind::Compiler, msg);
     }
 
+    /// Report a broken compiler invariant ([`DiagnosticKind::InternalInvariant`]). The compile
+    /// fails like any error, but the report names no kotlinc factory because the source is not at
+    /// fault. User-facing reports go through [`Self::error_named`] or [`Self::report_error`].
+    pub fn internal_error(&mut self, span: Span, msg: impl Into<String>) {
+        self.error_kind(span, DiagnosticKind::InternalInvariant, msg);
+    }
+
     /// Report a grammar error under kotlinc's `SYNTAX`, the name every parser and lexer error of
     /// its PSI carries. `msg` is the parser's description of what was expected.
     pub fn syntax_error(&mut self, span: Span, msg: impl Into<String>) {
@@ -350,6 +397,7 @@ impl DiagSink {
             msg,
             identity: None,
             file: self.current_file,
+            notes: Vec::new(),
         });
     }
 
@@ -380,6 +428,7 @@ impl DiagSink {
             msg: msg.into(),
             identity: None,
             file: self.current_file,
+            notes: Vec::new(),
         });
     }
 
@@ -452,6 +501,31 @@ impl DiagSink {
             msg,
             identity: None,
             file: self.current_file,
+            notes: Vec::new(),
+        });
+    }
+
+    /// Report an error from kotlinc's backend lowering ([`DiagnosticKind::Lowering`]): `msg`, then
+    /// `notes`, each a source position with its text.
+    pub fn lowering_error(
+        &mut self,
+        span: Span,
+        msg: impl Into<String>,
+        notes: Vec<(Span, String)>,
+    ) {
+        if !self.accepts(span) {
+            return;
+        }
+        self.diags.push(Diagnostic {
+            span,
+            editor_span: None,
+            severity: Severity::Error,
+            name: None,
+            kind: DiagnosticKind::Lowering,
+            msg: msg.into(),
+            identity: None,
+            file: self.current_file,
+            notes,
         });
     }
 
@@ -492,6 +566,7 @@ impl DiagSink {
             msg,
             identity,
             file: self.current_file,
+            notes: Vec::new(),
         });
     }
 
@@ -520,6 +595,7 @@ impl DiagSink {
             msg,
             identity: None,
             file: self.current_file,
+            notes: Vec::new(),
         });
     }
 
@@ -588,7 +664,8 @@ impl DiagSink {
     }
 
     pub fn has_errors(&self) -> bool {
-        !self.module_errors.is_empty()
+        self.earlier_errors
+            || !self.module_errors.is_empty()
             || self.diags.iter().any(|d| d.severity == Severity::Error)
             || self
                 .module_diagnostics
@@ -643,6 +720,13 @@ fn render_one(d: &Diagnostic, path: &str, src: &str, names: DiagnosticNames) -> 
     let (line, col) = line_col(src, d.span.lo);
     let sev = severity_word(d.severity);
     let mut out = format!("{path}:{line}:{col}: {sev}: {}\n", d.message(names));
+    if d.kind == DiagnosticKind::Lowering {
+        for (span, text) in &d.notes {
+            let (line, col) = line_col(src, span.lo);
+            out.push_str(&format!("    {path}:{line}:{col}: {text}\n"));
+        }
+        return out;
+    }
     out.push_str(&source_excerpt(src, d.span));
     out
 }
@@ -803,6 +887,21 @@ mod tests {
         assert_eq!(s.diags.len(), 2, "{:?}", s.diags);
         assert_eq!(s.diags[0].name, None);
         assert_eq!(s.diags[1].name, Some(names::DEPRECATION));
+    }
+
+    #[test]
+    fn an_internal_error_fails_the_compile_without_a_kotlinc_name() {
+        let mut s = DiagSink::new();
+        s.internal_error(
+            Span::new(1, 2),
+            "class storage has no checked classifier owner",
+        );
+
+        assert!(s.has_errors());
+        assert_eq!(s.diags.len(), 1);
+        assert_eq!(s.diags[0].kind, DiagnosticKind::InternalInvariant);
+        assert_eq!(s.diags[0].name, None);
+        assert_eq!(s.diags[0].severity, Severity::Error);
     }
 
     #[test]
@@ -975,5 +1074,53 @@ mod tests {
             render_message(None, "Unnamed", DiagnosticNames::Rendered),
             "unnamed"
         );
+    }
+
+    #[test]
+    fn a_source_sink_reports_under_its_file_and_is_absorbed_in_order() {
+        let mut module = DiagSink::new();
+        module.warning(Span::new(1, 2), "before");
+        let mut source = module.for_source(3);
+        assert!(!source.has_errors());
+        source.error(Span::new(4, 5), "in the file");
+        source.module_warning(names::REDUNDANT_ANNOTATION, "configuration");
+        source.module_error("clash");
+        assert_eq!(module.diags.len(), 1);
+
+        module.absorb(&mut source);
+
+        let reported = module
+            .diags
+            .iter()
+            .map(|diagnostic| (diagnostic.file, diagnostic.msg.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(reported, [(0, "before"), (3, "in the file")]);
+        assert_eq!(module.module_diagnostics.len(), 1);
+        assert_eq!(module.module_errors, ["clash"]);
+        assert!(source.diags.is_empty() && source.module_errors.is_empty());
+    }
+
+    #[test]
+    fn a_source_sink_knows_the_module_already_failed() {
+        let mut module = DiagSink::new();
+        let mut first = module.for_source(0);
+        first.error(Span::new(0, 1), "broken");
+        module.absorb(&mut first);
+        assert!(first.has_errors(), "its own error now lives in the module");
+        assert_eq!(first.error_count(), 0);
+
+        let second = module.for_source(1);
+        assert!(second.has_errors());
+        assert!(second.diags.is_empty());
+    }
+
+    #[test]
+    fn absorbing_keeps_one_copy_of_a_module_warning() {
+        let mut module = DiagSink::new();
+        module.module_warning(names::REDUNDANT_ANNOTATION, "configuration");
+        let mut source = module.for_source(1);
+        source.module_warning(names::REDUNDANT_ANNOTATION, "configuration");
+        module.absorb(&mut source);
+        assert_eq!(module.module_diagnostics.len(), 1);
     }
 }

@@ -33,11 +33,13 @@ pub(crate) struct CheckedEmitFacts<'a> {
     pub(crate) source_member_annotations: &'a krusty::backend::SourceMemberAnnotations,
     pub(crate) dependency_callables: &'a krusty::backend::CheckedBackendCallables,
     pub(crate) property_realizations: &'a crate::property_realizations::PropertyRealizations,
+    pub(crate) super_accessors: &'a crate::module_calls::SuperAccessors,
     pub(crate) property_reference_realizations:
         &'a crate::property_references::PropertyReferenceRealizations,
     pub(crate) default_call_operands: &'a crate::default_call_operands::DefaultCallOperands,
     pub(crate) sam_wrapper_realizations: &'a crate::sam_wrappers::SamWrapperRealizations,
     pub(crate) local_delegate_access: &'a crate::local_delegate_accessors::HelperAccess,
+    pub(crate) generated_members: &'a crate::generated_members::GeneratedMembers,
 }
 
 impl<'a> CheckedEmitFacts<'a> {
@@ -77,16 +79,24 @@ impl<'a> CheckedEmitFacts<'a> {
                 crate::member_dispatch::CheckedDispatchClassifiers::new(ir, self.signature_symbols),
             ),
             jvm_default: opts.jvm_default,
+            module_name: opts.module_name.as_deref().unwrap_or("main"),
             lambda_modes: opts.lambda_modes,
             java_parameters: opts.java_parameters,
-            string_concat: opts.string_concat,
+            expression_modes: super::emit_options::ExpressionModes {
+                string_concat: opts.string_concat,
+                type_switches: opts.when_expressions.uses_type_switch(opts.class_major),
+            },
             inline_scopes_numbers: opts.inline_scopes_numbers,
             metadata_stamp: opts.metadata_stamp(),
             property_realizations: self.property_realizations,
+            super_accessors: self.super_accessors,
             property_reference_realizations: self.property_reference_realizations,
             sam_wrapper_realizations: self.sam_wrapper_realizations,
             local_delegate_access: self.local_delegate_access,
             default_call_operands: self.default_call_operands,
+            generated_members: self.generated_members,
+            nested_classifiers:
+                krusty::metadata::class_declarations::NestedClassifierInventory::new(ir),
             inner_classes,
             class_lambda_methods,
         }

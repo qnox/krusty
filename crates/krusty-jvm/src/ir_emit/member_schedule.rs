@@ -110,7 +110,7 @@ pub(super) fn facade_source_ordered_members(
 /// Interface methods use the same property unit as classes: getter, setter, then the exact
 /// property annotation carrier. Implicit field accessors are not interface method declarations.
 pub(super) fn interface_functions(ir: &IrFile, class: &IrClass) -> Vec<u32> {
-    source_ordered_members(ir, class, None)
+    source_ordered_members(ir, class, None, None)
         .into_iter()
         .flat_map(|member| match member {
             SourceOrderedMember::Property(property) => {
@@ -140,7 +140,12 @@ pub(super) fn delegated_members_in_java_order<'a>(
     deferred_serialization_constructor: Option<u32>,
     env: &EmitEnv,
 ) -> Vec<SourceOrderedMember<'a>> {
-    let members = source_ordered_members(ir, class, deferred_serialization_constructor);
+    let members = source_ordered_members(
+        ir,
+        class,
+        deferred_serialization_constructor,
+        Some(env.super_accessors),
+    );
     let plan = &env.collection_members.delegation_order;
     let rank_of = |member: &SourceOrderedMember<'a>| match member {
         SourceOrderedMember::Function(function) => plan.rank(*function),
@@ -163,6 +168,7 @@ pub(super) fn source_ordered_members<'a>(
     ir: &'a IrFile,
     class: &'a IrClass,
     deferred_serialization_constructor: Option<u32>,
+    super_accessors: Option<&crate::module_calls::SuperAccessors>,
 ) -> Vec<SourceOrderedMember<'a>> {
     let function_order = |function: u32| {
         ir.facts(function)
@@ -257,6 +263,10 @@ pub(super) fn source_ordered_members<'a>(
                         DELEGATED_MEMBER_KEY
                     } else if ir.follows_delegated_members(class.fq_name_id(), function) {
                         IR_PLUGIN_MEMBER_KEY
+                    } else if super_accessors
+                        .is_some_and(|accessors| accessors.contains_function(function))
+                    {
+                        SUPER_ACCESSOR_KEY
                     } else if lowered_after_generated_members(ir, function) {
                         LIFTED_FUNCTION_KEY
                     } else if ir.follows_declared_constructors(class.fq_name_id(), function) {
@@ -400,6 +410,10 @@ const DEFERRED_SERIALIZATION_CONSTRUCTOR_KEY: (u32, u8) = (u32::MAX, 4);
 /// The schedule key of a function [`lowered_after_generated_members`].
 const LIFTED_FUNCTION_KEY: (u32, u8) = (u32::MAX, 5);
 
+/// The schedule key of an enclosing-instance `access$...$s...` bridge, which kotlinc's
+/// `SyntheticAccessorLowering` adds after lifted functions, default constructors, and bridges.
+const SUPER_ACCESSOR_KEY: (u32, u8) = (u32::MAX, 6);
+
 /// Whether `function` is a lambda's or local function's implementation that has no declaration
 /// order of its own. kotlinc lifts those in `LocalDeclarationsLowering`, after a compiler plugin
 /// has generated its members (a serializable class's `write$Self` and deserialization constructor),
@@ -458,6 +472,7 @@ pub(super) fn split_around_primary_constructor<'a>(
     ir: &IrFile,
     class: &IrClass,
     ordered: Vec<SourceOrderedMember<'a>>,
+    super_accessors: &crate::module_calls::SuperAccessors,
 ) -> (Vec<SourceOrderedMember<'a>>, Vec<SourceOrderedMember<'a>>) {
     if !class.is_value || !class.has_primary_ctor {
         return (Vec::new(), ordered);
@@ -469,15 +484,19 @@ pub(super) fn split_around_primary_constructor<'a>(
             .copied(),
         _ => None,
     };
-    let is_lifted = |member: &SourceOrderedMember<'_>| match member {
-        SourceOrderedMember::Function(function) => ir.lifted_functions.contains_key(function),
+    let is_lifted_or_super_accessor = |member: &SourceOrderedMember<'_>| match member {
+        SourceOrderedMember::Function(function) => {
+            ir.lifted_functions.contains_key(function)
+                || super_accessors.contains_function(*function)
+        }
         _ => false,
     };
     let (mut after, before): (Vec<_>, Vec<_>) = ordered
         .into_iter()
         .partition(|member| representation_rank(member).is_some());
     after.sort_by_key(|member| representation_rank(member));
-    let (lifted, before): (Vec<_>, Vec<_>) = before.into_iter().partition(is_lifted);
+    let (lifted, before): (Vec<_>, Vec<_>) =
+        before.into_iter().partition(is_lifted_or_super_accessor);
     after.extend(lifted);
     (before, after)
 }
@@ -488,11 +507,25 @@ pub(super) fn split_around_primary_constructor<'a>(
 /// so every declared member precedes those. `LocalDeclarationsLowering` then appends the lifted
 /// local functions, `EnumClassLowering` appends `$values`, and the indy lambdas' methods come last of
 /// the lowered members. Plugin-generated members (`_init_$_anonymous_`, `access$…`) follow them.
+/// A member a frontend plugin declares is generated after the enum's own `values`/`valueOf`/
+/// `entries`, so it follows those and precedes the lifted local functions.
 pub(super) struct EnumMemberSchedule {
     pub(super) declared: Vec<u32>,
+    pub(super) frontend_generated: Vec<u32>,
     pub(super) local_functions: Vec<u32>,
     pub(super) lambdas: Vec<u32>,
     pub(super) plugin_generated: Vec<u32>,
+}
+
+impl EnumMemberSchedule {
+    /// The lowered lambdas and then the plugin-generated members, which end an enum's methods.
+    pub(super) fn trailing_members(&self) -> Vec<u32> {
+        self.lambdas
+            .iter()
+            .chain(&self.plugin_generated)
+            .copied()
+            .collect()
+    }
 }
 
 pub(super) fn enum_member_schedule(ir: &IrFile, class: &IrClass) -> EnumMemberSchedule {
@@ -500,6 +533,12 @@ pub(super) fn enum_member_schedule(ir: &IrFile, class: &IrClass) -> EnumMemberSc
         .methods
         .iter()
         .partition(|function| ir.synthetic_methods.contains(function));
+    let (frontend_generated, members): (Vec<u32>, Vec<u32>) =
+        members.into_iter().partition(|function| {
+            ir.plugin_declaration_functions
+                .values()
+                .any(|generated| generated.contains(function))
+        });
     let (mut lifted, declared): (Vec<u32>, Vec<u32>) = members
         .into_iter()
         .partition(|function| ir.lifted_functions.contains_key(function));
@@ -509,6 +548,7 @@ pub(super) fn enum_member_schedule(ir: &IrFile, class: &IrClass) -> EnumMemberSc
         .partition(|function| is_lifted_lambda(ir, *function));
     EnumMemberSchedule {
         declared,
+        frontend_generated,
         local_functions,
         lambdas,
         plugin_generated,
@@ -601,7 +641,13 @@ pub(super) fn order_lifted_functions(ir: &IrFile, members: &mut [u32]) {
         let ((left_sequence, left_site), (right_sequence, right_site)) = (site(left), site(right));
         sequence_rank(left_sequence)
             .cmp(&sequence_rank(right_sequence))
-            .then_with(|| popup_body_order(enclosing(&left_site.path), enclosing(&right_site.path)))
+            .then_with(|| {
+                popup_body_order(
+                    ir,
+                    (left_sequence, enclosing(&left_site.path)),
+                    (right_sequence, enclosing(&right_site.path)),
+                )
+            })
             .then_with(|| own_position(&left_site.path).cmp(&own_position(&right_site.path)))
     });
     // A lambda's body owner: the declared member (every one of which precedes the lifted local
@@ -638,7 +684,13 @@ pub(super) fn order_lifted_functions(ir: &IrFile, members: &mut [u32]) {
                     .in_parameter_default
                     .cmp(&site(right).1.in_parameter_default)
             })
-            .then_with(|| popup_body_order(&site(left).1.path, &site(right).1.path))
+            .then_with(|| {
+                popup_body_order(
+                    ir,
+                    (&site(left).0, &site(left).1.path),
+                    (&site(right).0, &site(right).1.path),
+                )
+            })
     });
     for (slot, function) in slots
         .into_iter()
@@ -656,7 +708,8 @@ fn declaring_member_order(ir: &IrFile, function: &u32) -> Option<u32> {
     let function_order = own_position(&site.path)
         .and_then(|position| ir.lifting_sequences.get(sequence)?.get(&position))
         .and_then(|entry| match entry.container? {
-            krusty::ir::IrEnclosure::Function(member) => {
+            krusty::ir::IrEnclosure::Function(member)
+            | krusty::ir::IrEnclosure::DefaultFunction(member) => {
                 ir.facts(member).source_order.as_ref().copied()
             }
             _ => None,
@@ -690,12 +743,27 @@ fn owning_function(path: &[krusty::fir::FirLiftingStep]) -> &[krusty::fir::FirLi
 /// Postfix order of two bodies (or lambdas) of one sequence: a nested one finishes before the one
 /// enclosing it, and siblings finish in source order.
 fn popup_body_order(
-    left: &[krusty::fir::FirLiftingStep],
-    right: &[krusty::fir::FirLiftingStep],
+    ir: &IrFile,
+    (left_sequence, left): (
+        &krusty::ir::IrLiftingSequence,
+        &[krusty::fir::FirLiftingStep],
+    ),
+    (right_sequence, right): (
+        &krusty::ir::IrLiftingSequence,
+        &[krusty::fir::FirLiftingStep],
+    ),
 ) -> std::cmp::Ordering {
+    // Siblings finish in the sequence's source order, not in position order: a SAM adapter takes a
+    // position after every source callable but an order beside the value it adapts.
+    let order = |sequence: &krusty::ir::IrLiftingSequence, step: &krusty::fir::FirLiftingStep| {
+        ir.lifting_sequences
+            .get(sequence)
+            .and_then(|entries| entries.get(&step.position))
+            .map_or(step.position, |entry| entry.order)
+    };
     for (left_step, right_step) in left.iter().zip(right) {
         if left_step.position != right_step.position {
-            return left_step.position.cmp(&right_step.position);
+            return order(left_sequence, left_step).cmp(&order(right_sequence, right_step));
         }
     }
     // One path is a prefix of the other: the longer (nested) one finishes first.
@@ -717,6 +785,51 @@ pub(super) fn property_annotation_marker_fids(
                 .copied()
         })
         .collect()
+}
+
+pub(super) struct PostPrimaryMembers<'a> {
+    pub(super) declared: Vec<SourceOrderedMember<'a>>,
+    pub(super) lifted: Vec<SourceOrderedMember<'a>>,
+    pub(super) super_accessors: Vec<SourceOrderedMember<'a>>,
+}
+
+/// Split post-primary members into declared members (eligible for `@JvmOverloads`), lifted
+/// functions/lambdas, and enclosing super accessors (which follow bridges).
+pub(super) fn split_post_primary_members<'a>(
+    ir: &IrFile,
+    mut after_primary: Vec<SourceOrderedMember<'a>>,
+    super_accessors: &crate::module_calls::SuperAccessors,
+) -> PostPrimaryMembers<'a> {
+    let mut lifted = after_primary.split_off(
+        after_primary
+            .iter()
+            .position(|member| {
+                matches!(
+                    member,
+                    SourceOrderedMember::Function(function)
+                        if ir.lifted_functions.contains_key(function)
+                            || super_accessors.contains_function(*function)
+                )
+            })
+            .unwrap_or(after_primary.len()),
+    );
+    let super_accessors = lifted.split_off(
+        lifted
+            .iter()
+            .position(|member| {
+                matches!(
+                    member,
+                    SourceOrderedMember::Function(function)
+                        if super_accessors.contains_function(*function)
+                )
+            })
+            .unwrap_or(lifted.len()),
+    );
+    PostPrimaryMembers {
+        declared: after_primary,
+        lifted,
+        super_accessors,
+    }
 }
 
 #[cfg(test)]

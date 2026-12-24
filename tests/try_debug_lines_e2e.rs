@@ -803,3 +803,94 @@ fn a_catch_handler_opens_on_its_catch_line() {
     };
     assert_eq!(assigned(&krusty), assigned(&reference), "assigned lines");
 }
+
+#[test]
+fn the_locals_of_a_discarded_try_block_end_before_its_value_is_popped() {
+    let source = r#"private fun use(value: Long): String = value.toString()
+private fun useUnit(value: Long) { value.toString() }
+private fun useWide(value: Long): Long = value + 1
+
+fun discarded() {
+    try {
+        val time = System.nanoTime()
+        use(time)
+    } catch (_: Exception) {
+    }
+    useUnit(12)
+}
+
+fun consumed(): String {
+    val result = try {
+        val time = System.nanoTime()
+        use(time)
+    } catch (_: Exception) {
+        "no"
+    }
+    return result
+}
+
+fun noDiscard() {
+    try {
+        val time = System.nanoTime()
+        useUnit(time)
+    } catch (_: Exception) {
+    }
+    useUnit(12)
+}
+
+fun discardedCatch() {
+    try {
+        useUnit(1)
+    } catch (_: Exception) {
+        val time = System.nanoTime()
+        use(time)
+    }
+    useUnit(12)
+}
+
+fun discardedFinally() {
+    try {
+        val time = System.nanoTime()
+        useWide(time)
+    } finally {
+        useUnit(3)
+    }
+    useUnit(12)
+}
+
+fun discardedControl(flag: Boolean) {
+    try {
+        val time = System.nanoTime()
+        if (flag) use(time) else use(time + 1)
+    } catch (_: Exception) {
+    }
+    useUnit(12)
+}
+
+fun discardedSafe(input: String?) {
+    try {
+        val start = System.nanoTime().toInt()
+        input?.substring(start)
+    } catch (_: Exception) {
+    }
+    useUnit(12)
+}
+
+fun discardedTyped() {
+    try {
+        val time = System.nanoTime()
+        use(time)
+    } catch (_: Exception) {
+        "no"
+    }
+    useUnit(12)
+}
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("TryLocal.kt", source)]);
+    let differences = classes.differences();
+    assert!(
+        differences.is_empty(),
+        "discarded, consumed and Unit branches must match kotlinc:\n{}",
+        differences.join("\n\n")
+    );
+}

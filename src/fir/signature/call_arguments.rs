@@ -49,11 +49,11 @@ pub struct ResolvedSigCallArgument<'a> {
     pub wrapped_contextual_call: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SigCallArgumentProbe<'a> {
     Typed(ResolvedSigCallArgument<'a>),
     PostponedLambda {
-        parameter_count: u32,
+        parameter_types: Box<[Option<ResolvedTy>]>,
         implicit_it: bool,
         name: Option<&'a str>,
         spread: bool,
@@ -91,6 +91,26 @@ impl<'a> SigCallArgumentProbe<'a> {
         matches!(self, SigCallArgumentProbe::Typed(_))
     }
 
+    /// The postponed lambda's explicit value-parameter types (with unannotated parameters as
+    /// `Ty::Error`), or `None` when the lambda uses an implicit `it` parameter or this probe is
+    /// not a postponed lambda.
+    pub fn postponed_lambda_parameter_types(&self) -> Option<Vec<crate::types::Ty>> {
+        let Self::PostponedLambda {
+            parameter_types,
+            implicit_it,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        (!*implicit_it).then(|| {
+            parameter_types
+                .iter()
+                .map(|ty| ty.map_or(crate::types::Ty::Error, ResolvedTy::get))
+                .collect()
+        })
+    }
+
     /// A callable reference has a natural type, so a call whose candidates disagree on its
     /// function type leaves it unshaped and selection picks the overload accepting it, and the
     /// arguments beside it (`flatMapTo(LinkedHashSet(), Bar::list)`) stay as typed as the call left
@@ -98,11 +118,44 @@ impl<'a> SigCallArgumentProbe<'a> {
     pub fn unshaped<E>(
         arguments: &[Self],
         failure: impl FnOnce() -> E,
-    ) -> Result<Box<[Option<ResolvedTy>]>, E> {
+    ) -> Result<Box<[SigCallArgumentExpectation]>, E> {
         let lambda = |argument: &Self| matches!(argument, Self::PostponedLambda { .. });
         match arguments.iter().any(lambda) {
             true => Err(failure()),
-            false => Ok(vec![None; arguments.len()].into_boxed_slice()),
+            false => Ok(SigCallArgumentExpectation::empty(arguments.len())),
         }
+    }
+}
+
+/// Contextual shape and execution framing supplied to a postponed or nested call argument.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SigCallArgumentExpectation {
+    pub ty: Option<ResolvedTy>,
+    /// Whether the selected parameter executes the argument eagerly in the caller's frame
+    /// (an `inline` callable parameter that is neither `crossinline` nor `noinline`).
+    pub inline_eager: bool,
+}
+
+impl SigCallArgumentExpectation {
+    pub const fn new(ty: Option<ResolvedTy>, inline_eager: bool) -> Self {
+        Self { ty, inline_eager }
+    }
+
+    pub const fn deferred(ty: Option<ResolvedTy>) -> Self {
+        Self {
+            ty,
+            inline_eager: false,
+        }
+    }
+
+    pub const fn inlined(ty: Option<ResolvedTy>) -> Self {
+        Self {
+            ty,
+            inline_eager: true,
+        }
+    }
+
+    pub fn empty(len: usize) -> Box<[Self]> {
+        vec![Self::default(); len].into_boxed_slice()
     }
 }

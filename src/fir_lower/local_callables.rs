@@ -34,6 +34,7 @@ impl BodyLowering<'_> {
                 declaration,
                 callable,
                 suspend,
+                operator,
                 // Read where it is used, once the borrow of `self.body` has ended: lowering the
                 // nested body needs `&mut self`, so the statement is matched a second time below.
                 tailrec: _,
@@ -42,9 +43,12 @@ impl BodyLowering<'_> {
             else {
                 continue;
             };
-            let (function, owner) = self.predeclare_local_function(body, *callable)?;
+            let (function, owner) = self.predeclare_local_function(body, *callable, false)?;
             if *suspend && !self.ir.suspend_funs.contains(&function) {
                 self.ir.suspend_funs.push(function);
+            }
+            if *operator {
+                self.ir.operator_fns.insert(function);
             }
             // Lifted, a local function is signed as a declared one is: its context parameters,
             // then its extension receiver, ahead of everything else.
@@ -128,6 +132,7 @@ impl BodyLowering<'_> {
                 unit_as_value: false,
                 retain_inline_template: false,
                 tailrec,
+                direct_inlined: false,
             };
             let lowered = self.lower_nested_function(body, function, enclosure, enclosure, form)?;
             self.ir.functions[function as usize].body = Some(lowered.callable);
@@ -162,6 +167,10 @@ impl BodyLowering<'_> {
                 self.ir
                     .binding_read_stability
                     .insert(holder, crate::ir::IrBindingStability::Stable);
+            } else if capture.direct_mutable {
+                self.ir
+                    .binding_read_stability
+                    .insert(holder, crate::ir::IrBindingStability::Mutable);
             }
             Ok(holder)
         }
@@ -200,12 +209,44 @@ impl BodyLowering<'_> {
         Ok(self.ir.add_expr(IrExpr::GetValue(capture.slot)))
     }
 
+    pub(super) fn captured_value_write(
+        &mut self,
+        enclosing_depth: u32,
+        source: crate::fir::LocalValueId,
+        value: ExprId,
+        origin: crate::fir::OriginId,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let capture = self
+            .capture_slots
+            .get(&(enclosing_depth, crate::fir::FirCaptureSource::Value(source)))
+            .cloned()
+            .ok_or(FirLoweringFailure::MissingCapture {
+                enclosing_depth,
+                source: crate::fir::FirCaptureSource::Value(source),
+            })?;
+        if capture.shared_cell {
+            Ok(self.shared_cell_write(capture.slot, capture.ty, value))
+        } else if capture.direct_mutable {
+            Ok(self.ir.add_expr(IrExpr::SetValue {
+                var: capture.slot,
+                value,
+            }))
+        } else {
+            Err(FirLoweringFailure::UnsharedCaptureWrite {
+                origin,
+                enclosing_depth,
+                source,
+            })
+        }
+    }
+
     pub(super) fn checked_local_call(
         &mut self,
         target: FirLocalCallableRef,
         extension_receiver: Option<crate::fir::FirReceiver>,
         arguments: &[crate::fir::FirCallArgument],
         parameter_types: &[crate::fir::ResolvedTy],
+        type_arguments: &[crate::fir::ResolvedTy],
     ) -> Result<(ExprId, Ty), FirLoweringFailure> {
         let (realization, external) = self.local_function(&target)?;
         let captures = if external {
@@ -277,12 +318,14 @@ impl BodyLowering<'_> {
             let source = self.converted_type(*source, *conversion)?;
             *value = self.coerce_to_declared(*value, source, declared);
         }
+        let type_arguments = type_arguments.iter().map(|ty| ty.get()).collect::<Vec<_>>();
         let call = self.materialize_local_call(
             &target,
             &realization,
             captures,
             extension_receiver,
             &lowered,
+            &type_arguments,
         )?;
         let declared = self.ir.functions[realization.function as usize].ret;
         Ok((call, declared))
@@ -295,7 +338,21 @@ impl BodyLowering<'_> {
         captures: Vec<ExprId>,
         extension_receiver: Option<ExprId>,
         arguments: &[crate::ir::IrCheckedArgument],
+        type_arguments: &[Ty],
     ) -> Result<ExprId, FirLoweringFailure> {
+        let expected_type_arguments = self
+            .ir
+            .signatures
+            .get(&realization.function)
+            .map_or(0, |signature| signature.declared_type_parameters().count());
+        if type_arguments.len() != expected_type_arguments {
+            return Err(FirLoweringFailure::MissingLocalTypeArguments {
+                function: realization.function,
+                expected: expected_type_arguments,
+                actual: type_arguments.len(),
+            });
+        }
+        let type_arguments = type_arguments.to_vec().into_boxed_slice();
         let logical_count = self.ir.functions[realization.function as usize]
             .params
             .len()
@@ -388,6 +445,7 @@ impl BodyLowering<'_> {
                     Callee::LocalWithDefaults {
                         function: realization.function,
                         defaults: default_arguments.clone(),
+                        type_arguments: type_arguments.clone(),
                     },
                     |owner| Callee::ClassStaticWithDefaults {
                         owner,
@@ -399,14 +457,16 @@ impl BodyLowering<'_> {
             )
         } else {
             (
-                realization
-                    .owner
-                    .map_or(Callee::Local(realization.function), |owner| {
-                        Callee::ClassStatic {
-                            owner,
-                            function: realization.function,
-                        }
-                    }),
+                realization.owner.map_or(
+                    Callee::Local {
+                        function: realization.function,
+                        type_arguments,
+                    },
+                    |owner| Callee::ClassStatic {
+                        owner,
+                        function: realization.function,
+                    },
+                ),
                 physical
                     .into_iter()
                     .collect::<Option<Vec<_>>>()
@@ -432,8 +492,9 @@ impl BodyLowering<'_> {
         suspend: bool,
         // Whether the lambda implements a functional interface method that returns `Unit`.
         unit_method: bool,
+        direct_inlined: bool,
     ) -> Result<ExprId, FirLoweringFailure> {
-        let (function, owner) = self.predeclare_local_function(body, callable)?;
+        let (function, owner) = self.predeclare_local_function(body, callable, direct_inlined)?;
         if let Some(inferred) = body.inferred_result_type() {
             self.ir
                 .lambda_inferred_results
@@ -477,10 +538,10 @@ impl BodyLowering<'_> {
         // nevertheless the semantic caller of an inline expansion in its body. A plain lambda is
         // not a declaration scope, so declarations it contains still belong to the enclosing scope;
         // a suspend lambda may be one, and the backend that realizes it decides.
+        if let Some(outer) = self.enclosure {
+            self.ir.facts_mut(function).written_in = Some(outer);
+        }
         let declaration_enclosure = if suspend {
-            if let Some(outer) = self.enclosure {
-                self.ir.lambda_enclosures.insert(function, outer);
-            }
             Some(crate::ir::IrEnclosure::Lambda(function))
         } else {
             self.enclosure
@@ -491,6 +552,7 @@ impl BodyLowering<'_> {
             unit_as_value,
             retain_inline_template: true,
             tailrec: false,
+            direct_inlined,
         };
         let lowered = self.lower_nested_function(
             body,
@@ -518,14 +580,6 @@ impl BodyLowering<'_> {
                 external_capture_arguments: None,
             })
         })?;
-        let previous = self
-            .ir
-            .lambda_own_params_from
-            .insert(function, own_parameters_from);
-        assert!(
-            previous.is_none_or(|previous| previous == own_parameters_from),
-            "one FIR lambda has one capture prefix"
-        );
         let source_arity = self.ir.functions[function as usize]
             .params
             .len()
@@ -552,17 +606,20 @@ impl BodyLowering<'_> {
                     external_capture_arguments: None,
                 },
             ))?;
-        Ok(self.ir.add_expr(IrExpr::Lambda {
-            impl_fn: function,
-            arity,
-            captures,
-            sam: None,
-            inline_body: Some(
-                lowered
-                    .inline
-                    .expect("source-lambda lowering retains an inline template"),
-            ),
-        }))
+        let inline_body = lowered
+            .inline
+            .expect("source-lambda lowering retains an inline template");
+        Ok(create_lambda_expression(
+            self.ir,
+            LambdaExprSpec {
+                function,
+                arity,
+                captures,
+                inline_body,
+                own_parameters_from,
+                inferred_result: None,
+            },
+        ))
     }
 
     pub(super) fn checked_local_callable_reference(
@@ -575,6 +632,7 @@ impl BodyLowering<'_> {
         let LocalReferenceBindings {
             extension_receiver,
             context_arguments,
+            type_arguments,
         } = bindings;
         let (realization, external) = self.local_function(&target)?;
         let captures = if external {
@@ -606,6 +664,7 @@ impl BodyLowering<'_> {
                 contexts: &contexts,
                 captures: &captures,
                 extension_receiver,
+                type_arguments,
             },
             adaptation,
             reference_ty,
@@ -629,6 +688,7 @@ impl BodyLowering<'_> {
             contexts: bound_contexts,
             captures: bound_captures,
             extension_receiver: bound_extension_receiver,
+            type_arguments,
         } = bound;
         // The adapter takes the bound context arguments first, then the local function's
         // captures, then a bound extension receiver, then its own parameters.
@@ -829,12 +889,14 @@ impl BodyLowering<'_> {
         } else {
             None
         };
+        let type_arguments = type_arguments.iter().map(|ty| ty.get()).collect::<Vec<_>>();
         let call = self.materialize_local_call(
             target,
             realization,
             wrapper_captures,
             wrapper_extension_receiver,
             &arguments,
+            &type_arguments,
         )?;
         let selected_result = self.ir.functions[realization.function as usize].ret;
         let body = self
@@ -867,21 +929,20 @@ impl BodyLowering<'_> {
                     [realization.physical_parameter(realization.context_parameter_count as usize)],
             );
         }
-        parameters.extend(reference.params.iter().copied());
-        let adapter_parameter_count = parameters.len();
-        let wrapper = self.ir.add_fun(IrFunction {
-            name: format!(
-                "$fir_local_ref_{}_{}",
-                self.body.owner().raw(),
-                self.ir.functions.len()
-            ),
-            param_checks: vec![None; parameters.len()],
-            params: parameters,
-            ret: crate::types::stored_value_ty(reference.ret),
-            body: Some(body),
-            is_static: true,
-            dispatch_receiver: None,
-        });
+        let wrapper = self
+            .add_callable_reference_adapter(
+                super::callable_reference_adapters::CallableReferenceAdapterSpec {
+                    prefix: "$fir_local_ref",
+                    captures: parameters,
+                    params: &reference.params,
+                    ret: reference.ret,
+                    suspend: reference_suspend,
+                    body,
+                },
+            )
+            .function;
+        let adapter_parameter_count = self.ir.functions[wrapper as usize].params.len();
+        self.ir.functions[wrapper as usize].param_checks = vec![None; adapter_parameter_count];
         let positions = realization.in_capture_order((0..realization.capture_count()).collect());
         for (capture, captured) in realization.captures.iter().enumerate() {
             if captured.shared_cell {
@@ -899,11 +960,6 @@ impl BodyLowering<'_> {
                 );
             }
         }
-        if reference_suspend {
-            self.ir.suspend_funs.push(wrapper);
-        }
-        self.ir
-            .set_method_visibility(wrapper, crate::types::Visibility::Private);
         self.attach_generated_static_to_lexical_class(wrapper);
         self.ir.lambda_own_params_from.insert(
             wrapper,
@@ -989,6 +1045,15 @@ impl BodyLowering<'_> {
                         );
                     }
                 }
+                // A class-storage capture at depth 0 is supplied by the member body reading its
+                // own instance's field; deeper it is a callable's captured copy of that value.
+                if depth == 0 {
+                    if let crate::fir::FirCaptureSource::ClassStorage { owner, field } =
+                        capture.source
+                    {
+                        return self.class_storage_read(owner, field);
+                    }
+                }
                 let slot = if depth == 0 {
                     self.value_slot(capture.source.value().ok_or(
                         FirLoweringFailure::MissingCapture {
@@ -1070,10 +1135,32 @@ impl BodyLowering<'_> {
             .is_some_and(|function| self.ir.foreign_inline_templates.contains(&function))
     }
 
+    fn capture_uses_shared_cell(&self, capture: &FirCapture, direct_inlined: bool) -> bool {
+        if !capture.shared_cell {
+            return false;
+        }
+        if !direct_inlined {
+            return true;
+        }
+        if capture.enclosing_depth == 0 {
+            match capture.source {
+                crate::fir::FirCaptureSource::Value(source) => {
+                    self.shared_local_type(source).is_some()
+                }
+                _ => true,
+            }
+        } else {
+            self.capture_slots
+                .get(&(capture.enclosing_depth - 1, capture.source))
+                .is_some_and(|enclosing| enclosing.shared_cell)
+        }
+    }
+
     fn predeclare_local_function(
         &mut self,
         body: &FirBody,
         callable: LocalCallableId,
+        direct_inlined: bool,
     ) -> Result<(crate::ir::FunId, Option<crate::types::TypeName>), FirLoweringFailure> {
         let result = body
             .result_type()
@@ -1116,6 +1203,7 @@ impl BodyLowering<'_> {
                 is_last: vararg.is_last,
             });
         }
+        self.attach_local_function_annotations(body, function);
         if let Some((sequence, site)) = lifting_sequence(body, self.index).zip(body.lifting_site())
         {
             self.ir
@@ -1157,7 +1245,7 @@ impl BodyLowering<'_> {
             None
         };
         for (ordinal, capture) in body.captures().iter().enumerate() {
-            if capture.shared_cell {
+            if self.capture_uses_shared_cell(capture, direct_inlined) {
                 self.ir.shared_capture_parameters.insert(
                     (function, body.value_capture_position(ordinal)),
                     capture.ty.get(),
@@ -1199,53 +1287,18 @@ impl BodyLowering<'_> {
             // the diagnostic placeholder `<anonymous>` into common IR: angle-bracket names are
             // illegal JVM methods, and other targets own their own physical spelling.
             let enclosing_name = body.debug_name().unwrap_or_default().to_owned();
-            let binding_name = source_lambda.binding_name().map(str::to_owned);
             // A local binding contributes to the lambda CLASS name, not to its implementation
             // method. Inside `init { val x = { ... } }`, for example, the class is `C$x$1` while
             // the method remains in the class-initializer sequence.
             let implementation_name = body.debug_name().unwrap_or_default().to_owned();
-            let rendered_prefix = [Some(enclosing_name.as_str()), binding_name.as_deref()]
-                .into_iter()
-                .flatten()
-                .filter(|segment| !segment.is_empty())
-                .collect::<Vec<_>>()
-                .join("$");
-            let next = |select: &dyn Fn(&crate::ir::IrLambdaOrigin) -> Option<u32>| {
-                self.ir
-                    .lambda_origins
-                    .values()
-                    .filter_map(select)
-                    .max()
-                    .map_or(0, |ordinal| ordinal.saturating_add(1))
-            };
-            let identity = next(&|origin| Some(origin.identity));
-            let implementation_ordinal = next(&|origin| {
-                (origin.lexical_owner == owner && origin.implementation_name == implementation_name)
-                    .then_some(origin.implementation_ordinal)
-            });
-            let ordinal = next(&|origin| {
-                let origin_prefix = [
-                    Some(origin.enclosing_name.as_str()),
-                    origin.binding_name.as_deref(),
-                ]
-                .into_iter()
-                .flatten()
-                .filter(|segment| !segment.is_empty())
-                .collect::<Vec<_>>()
-                .join("$");
-                (origin.lexical_owner == owner && origin_prefix == rendered_prefix)
-                    .then_some(origin.ordinal)
-            });
-            let previous = self.ir.lambda_origins.insert(
+            record_lambda_origin(
+                self.ir,
                 function,
-                crate::ir::IrLambdaOrigin {
-                    identity,
+                LambdaOriginSpec {
                     lexical_owner: owner,
                     enclosing_name,
-                    binding_name,
-                    ordinal,
+                    binding_name: source_lambda.binding_name().map(str::to_owned),
                     implementation_name,
-                    implementation_ordinal,
                     receiver_parameter,
                     label: source_lambda.label().map(str::to_owned),
                     form: match source_lambda.form() {
@@ -1256,12 +1309,46 @@ impl BodyLowering<'_> {
                     },
                     explicit_suspend: source_lambda.explicit_suspend(),
                     restricted_receiver: source_lambda.restricted_receiver(),
-                    class_provenance: None,
                 },
             );
-            assert!(previous.is_none(), "one FIR lambda has one semantic origin");
         }
         Ok((function, owner))
+    }
+
+    fn attach_local_function_annotations(&mut self, body: &FirBody, function: crate::ir::FunId) {
+        let Some(annotations) = body.local_annotations() else {
+            return;
+        };
+        if annotations.function.declares_annotations() {
+            self.ir
+                .function_annotations
+                .insert(function, annotations.function.clone());
+        }
+        if !annotations.function.source_applications().is_empty() {
+            self.ir.function_source_annotations.insert(
+                function,
+                annotations.function.source_applications().to_vec(),
+            );
+        }
+        if !annotations.parameters.is_empty() {
+            let context_count = body.context_receiver_types().len();
+            let mut logical = annotations.parameters[..context_count].to_vec();
+            if body.receiver_type().is_some() {
+                logical.push(crate::ir::DeclarationAnnotations::default());
+            }
+            logical.extend_from_slice(&annotations.parameters[context_count..]);
+            let capture_count = body.captures().len() + body.implicit_receiver_captures().len();
+            let physical = super::with_lifted_captures(
+                body.capture_parameter_start() as usize,
+                vec![crate::ir::DeclarationAnnotations::default(); capture_count],
+                logical,
+            );
+            debug_assert_eq!(
+                physical.len(),
+                self.ir.functions[function as usize].params.len()
+            );
+            self.ir.declared_parameters_mut(function).annotations = physical;
+        }
     }
 
     /// Whether the value `capture` reads from this body is a binding no code can reassign: one of
@@ -1293,9 +1380,11 @@ impl BodyLowering<'_> {
             (None, crate::fir::FirCaptureSource::Value(value)) => {
                 Ok(self.crossinline_parameter_slot(value))
             }
-            (None, crate::fir::FirCaptureSource::ConstructorPrefix { owner, field }) => {
-                self.class_capture_crossinline_parameter(owner, field)
-            }
+            (
+                None,
+                crate::fir::FirCaptureSource::ConstructorPrefix { owner, field }
+                | crate::fir::FirCaptureSource::ClassStorage { owner, field },
+            ) => self.class_capture_crossinline_parameter(owner, field),
             (Some(depth), source) => self
                 .capture_slots
                 .get(&(depth, source))
@@ -1343,6 +1432,7 @@ impl BodyLowering<'_> {
             unit_as_value,
             retain_inline_template,
             tailrec,
+            direct_inlined,
         } = form;
         #[cfg(feature = "trace")]
         super::body_trace::trace_checked_body(body, self.index);
@@ -1372,12 +1462,14 @@ impl BodyLowering<'_> {
                         "a lifted callable publishes one captured-value identity per capture"
                     ),
                 };
+                let shared_cell = self.capture_uses_shared_cell(capture, direct_inlined);
                 Ok((
                     (capture.enclosing_depth, capture.source),
                     CaptureSlot {
                         slot: body.value_capture_position(slot),
                         ty: capture.ty,
-                        shared_cell: capture.shared_cell,
+                        shared_cell,
+                        direct_mutable: direct_inlined && capture.shared_cell && !shared_cell,
                         stable: self.capture_source_is_stable(capture),
                         crossinline_parameter: self.captured_crossinline_parameter(capture)?,
                         declared,
@@ -1386,9 +1478,6 @@ impl BodyLowering<'_> {
             })
             .collect::<Result<HashMap<_, _>, FirLoweringFailure>>()?;
         let inline_parameter_values = self.inline_parameter_values.nested(body);
-        if !inline_parameter_values.is_empty() {
-            self.callables_reading_inline_parameters.insert(function);
-        }
         let mut scopes = self.local_callable_scopes.clone();
         scopes.push(HashMap::default());
         let mut nested = BodyLowering::new(
@@ -1424,6 +1513,9 @@ impl BodyLowering<'_> {
         nested.realize_local_functions()?;
         let mut defaults = vec![None; local_function_parameters(body).len()];
         nested.in_default_argument = true;
+        if !body.default_values().is_empty() {
+            nested.enclosure = super::default_enclosure(declaration_enclosure);
+        }
         for default in body.default_values() {
             let mut logical = default.parameter as usize;
             if body.receiver_type().is_some()
@@ -1444,6 +1536,7 @@ impl BodyLowering<'_> {
             };
             *slot = Some(nested.expression(default.value)?);
         }
+        nested.enclosure = declaration_enclosure;
         nested.in_default_argument = false;
         if defaults.iter().any(Option::is_some) {
             let parameters = nested
@@ -1472,26 +1565,14 @@ impl BodyLowering<'_> {
             })?
             .get();
         let inline = if retain_inline_template {
-            let inline =
-                inline_callable_body(nested.ir, &roots, result, body.has_implicit_return());
-            let (inline, _) = crate::ir::clone_expression_dag(nested.ir, inline);
-            // The clone is the call site's template. A `Unit` body reuses its source block, so
-            // reshape only the clone: the callable method keeps the block lowering built.
-            if body.has_implicit_return() && result == Ty::Unit {
-                reshape_cloned_unit_inline_block(nested.ir, inline);
-            }
-            Some(
-                super::inline_returns::prepare_inline_template(
-                    nested.ir,
-                    inline,
-                    result,
-                    true,
-                    &mut nested.next_temporary,
-                )
-                .ok_or(FirLoweringFailure::MissingBodyResult {
-                    origin: body_origin(body),
-                })?,
-            )
+            Some(build_inline_lambda_template(
+                nested.ir,
+                &roots,
+                result,
+                body.has_implicit_return(),
+                body_origin(body),
+                &mut nested.next_temporary,
+            )?)
         } else {
             None
         };
@@ -1541,6 +1622,9 @@ struct NestedCallableForm {
     /// The body is also kept as the template its inline call sites splice (a lambda's).
     retain_inline_template: bool,
     tailrec: bool,
+    /// Whether this lambda is spliced directly at its sole invocation/array-init site without
+    /// introducing a surviving closure or frame.
+    direct_inlined: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -1733,7 +1817,8 @@ fn captured_declaration(
                 },
             }
         }
-        crate::fir::FirCaptureSource::ConstructorPrefix { owner, field } => {
+        crate::fir::FirCaptureSource::ConstructorPrefix { owner, field }
+        | crate::fir::FirCaptureSource::ClassStorage { owner, field } => {
             let class = ir
                 .checked_classifier_classes
                 .get(&owner)
@@ -1746,21 +1831,21 @@ fn captured_declaration(
                 .get(field as usize)
                 .filter(|_| field < class.constructor_prefix_count)
                 .ok_or(FirLoweringFailure::InvalidConstructorCapture { owner, field })?;
-            let receiver = argument.provenance == crate::ir::IrCtorParameterProvenance::Capture
-                && argument
-                    .capture
-                    .as_ref()
-                    .is_some_and(|capture| capture.receiver.is_some());
-            CapturedDeclaration {
-                name: None,
-                declaration: if receiver {
-                    crate::ir::IrCapturedDeclaration::ConstructorReceiver {
+            let capture = argument
+                .capture
+                .as_ref()
+                .filter(|_| argument.provenance == crate::ir::IrCtorParameterProvenance::Capture);
+            match capture {
+                Some(capture) if capture.receiver.is_some() => CapturedDeclaration {
+                    name: None,
+                    declaration: crate::ir::IrCapturedDeclaration::ConstructorReceiver {
                         owner,
                         parameter: field,
-                    }
-                } else {
-                    // Value captures and other legacy prefix roles keep their existing identity.
-                    crate::ir::IrCapturedDeclaration::Parameter
+                    },
+                },
+                capture => CapturedDeclaration {
+                    name: capture.map(|value| value.source_name.to_string()),
+                    declaration: crate::ir::IrCapturedDeclaration::Parameter,
                 },
             }
         }
@@ -1788,14 +1873,12 @@ fn local_function_parameter_identities(
         .enumerate()
         .map(|(ordinal, capture)| {
             let declared = captured_declaration(ir, enclosing, enclosing_slots, capture)?;
-            Ok(crate::ir::IrParameterIdentity::captured_value(
+            Ok(captured_value_parameter_identity(
                 declared.name,
                 u32::try_from(ordinal).expect("too many captured parameters"),
-                crate::ir::IrValueCapture {
-                    declaration: declared.declaration,
-                    capturer,
-                    crossinline_parameter: crossinline[ordinal],
-                },
+                declared.declaration,
+                capturer,
+                crossinline[ordinal],
             ))
         })
         .collect::<Result<Vec<_>, FirLoweringFailure>>()?;
@@ -1971,18 +2054,18 @@ pub(super) fn record_lifting_sites(
     body: &FirBody,
     index: &crate::fir::ResolvedModuleIndex,
     ir: &mut crate::ir::IrFile,
-) {
+) -> Result<(), super::FirLoweringFailure> {
     let declaration = crate::fir::DeclarationId::from_raw(body.owner().raw());
     let Some(source) = index
         .declaration_anchor(declaration)
         .map(|anchor| anchor.source)
     else {
-        return;
+        return Ok(());
     };
     let Some(source_order) = index.source_order(declaration) else {
-        return;
+        return Ok(());
     };
-    let container = super::root_enclosure(index, ir, declaration);
+    let container = super::root_enclosure(index, ir, declaration)?;
     let mut sites = Vec::new();
     body.collect_lifting_sites(&mut sites);
     for site in sites {
@@ -2015,12 +2098,14 @@ pub(super) fn record_lifting_sites(
             },
         );
     }
+    Ok(())
 }
 
 /// What a checked local callable reference binds at its own site.
 pub(super) struct LocalReferenceBindings<'a> {
     pub(super) extension_receiver: Option<crate::fir::FirReceiver>,
     pub(super) context_arguments: &'a [crate::fir::FirReceiver],
+    pub(super) type_arguments: &'a [crate::fir::ResolvedTy],
 }
 
 /// The lowered values a local callable reference captures: the reference site's context
@@ -2029,4 +2114,257 @@ struct LocalReferenceValues<'a> {
     contexts: &'a [ExprId],
     captures: &'a [ExprId],
     extension_receiver: Option<ExprId>,
+    type_arguments: &'a [crate::fir::ResolvedTy],
+}
+
+/// Shared lambda origin specification recorded for both source-checked lambdas and plugin lambdas.
+pub(crate) struct LambdaOriginSpec {
+    pub lexical_owner: Option<crate::types::TypeName>,
+    pub enclosing_name: String,
+    pub binding_name: Option<String>,
+    pub implementation_name: String,
+    pub receiver_parameter: Option<u32>,
+    pub label: Option<String>,
+    pub form: crate::ir::IrLambdaForm,
+    pub explicit_suspend: bool,
+    pub restricted_receiver: bool,
+}
+
+/// Shared inputs for finalizing one lambda's callable implementation body and inline template.
+pub(crate) struct LambdaBodySpec {
+    pub function: u32,
+    pub roots: Vec<ExprId>,
+    pub result: Ty,
+    pub implicit_return: bool,
+    pub unit_as_value: bool,
+    pub origin: crate::fir::OriginId,
+}
+
+/// Shared inputs for registering lambda-expression facts and allocating the [`IrExpr::Lambda`] node.
+pub(crate) struct LambdaExprSpec {
+    pub function: u32,
+    pub arity: u8,
+    pub captures: Vec<ExprId>,
+    pub inline_body: ExprId,
+    pub own_parameters_from: u32,
+    pub inferred_result: Option<Ty>,
+}
+
+/// Records one lambda's semantic origin with shared identity, implementation ordinal, and source
+/// ordinal numbering.
+pub(crate) fn record_lambda_origin(
+    ir: &mut crate::ir::IrFile,
+    function: u32,
+    spec: LambdaOriginSpec,
+) {
+    let LambdaOriginSpec {
+        lexical_owner,
+        enclosing_name,
+        binding_name,
+        implementation_name,
+        receiver_parameter,
+        label,
+        form,
+        explicit_suspend,
+        restricted_receiver,
+    } = spec;
+    let lambda_prefix = |enclosing: &str, binding: Option<&str>| {
+        [Some(enclosing), binding]
+            .into_iter()
+            .flatten()
+            .filter(|segment| !segment.is_empty())
+            .collect::<Vec<_>>()
+            .join("$")
+    };
+    let rendered_prefix = lambda_prefix(&enclosing_name, binding_name.as_deref());
+    let next = |select: &dyn Fn(&crate::ir::IrLambdaOrigin) -> Option<u32>| {
+        ir.lambda_origins
+            .values()
+            .filter_map(select)
+            .max()
+            .map_or(0, |ordinal| ordinal.saturating_add(1))
+    };
+    let identity = next(&|origin| Some(origin.identity));
+    let implementation_ordinal = next(&|origin| {
+        (origin.lexical_owner == lexical_owner && origin.implementation_name == implementation_name)
+            .then_some(origin.implementation_ordinal)
+    });
+    let ordinal = next(&|origin| {
+        let origin_prefix = lambda_prefix(&origin.enclosing_name, origin.binding_name.as_deref());
+        (origin.lexical_owner == lexical_owner && origin_prefix == rendered_prefix)
+            .then_some(origin.ordinal)
+    });
+    let previous = ir.lambda_origins.insert(
+        function,
+        crate::ir::IrLambdaOrigin {
+            identity,
+            lexical_owner,
+            enclosing_name,
+            binding_name,
+            ordinal,
+            implementation_name,
+            implementation_ordinal,
+            receiver_parameter,
+            label,
+            form,
+            explicit_suspend,
+            restricted_receiver,
+            class_provenance: None,
+        },
+    );
+    assert!(previous.is_none(), "one FIR lambda has one semantic origin");
+}
+
+/// Returns the next 1-based local-class-name ordinal for a generated local/lambda class under
+/// `source`, `lexical_owner`, and `segments`.
+pub(crate) fn next_local_class_name_ordinal(
+    ir: &crate::ir::IrFile,
+    source: crate::ir::IrLocalClassNameRoot,
+    lexical_owner: Option<crate::ir::IrLocalClassOwner>,
+    segments: &[String],
+) -> u32 {
+    ir.lambda_origins
+        .values()
+        .filter_map(|origin| origin.class_provenance.as_ref())
+        .chain(ir.local_class_name_provenance.values())
+        .chain(ir.callable_reference_provenance.values())
+        .filter(|provenance| {
+            provenance.source == source
+                && provenance.lexical_owner == lexical_owner
+                && provenance.segments.as_ref() == segments
+        })
+        .filter_map(|provenance| provenance.ordinal)
+        .max()
+        .map_or(1, |max| max.saturating_add(1))
+}
+
+/// Builds the [`IrParameterIdentity`] for one lambda value capture.
+pub(crate) fn captured_value_parameter_identity(
+    name: Option<String>,
+    slot: u32,
+    declaration: crate::ir::IrCapturedDeclaration,
+    capturer: crate::ir::IrCapturingCallable,
+    crossinline_parameter: Option<u32>,
+) -> crate::ir::IrParameterIdentity {
+    crate::ir::IrParameterIdentity::captured_value(
+        name,
+        slot,
+        crate::ir::IrValueCapture {
+            declaration,
+            capturer,
+            crossinline_parameter,
+        },
+    )
+}
+
+/// Builds and prepares one lambda's inline template expression before callable-body finalization.
+pub(crate) fn build_inline_lambda_template(
+    ir: &mut crate::ir::IrFile,
+    roots: &[ExprId],
+    result: Ty,
+    implicit_return: bool,
+    origin: crate::fir::OriginId,
+    next_temporary: &mut u32,
+) -> Result<ExprId, FirLoweringFailure> {
+    let inline = inline_callable_body(ir, roots, result, implicit_return);
+    let (inline, _) = crate::ir::clone_expression_dag(ir, inline);
+    // The clone is the call site's template. A `Unit` body reuses its source block, so
+    // reshape only the clone: the callable method keeps the block lowering built.
+    if implicit_return && result == Ty::Unit {
+        reshape_cloned_unit_inline_block(ir, inline);
+    }
+    super::inline_returns::prepare_inline_template(ir, inline, result, true, next_temporary)
+        .ok_or(FirLoweringFailure::MissingBodyResult { origin })
+}
+
+/// Finalizes both the callable implementation body and the prepared inline template for one lambda.
+pub(crate) fn finalize_lambda_bodies(
+    ir: &mut crate::ir::IrFile,
+    spec: LambdaBodySpec,
+) -> Result<ExprId, FirLoweringFailure> {
+    let LambdaBodySpec {
+        function,
+        roots,
+        result,
+        implicit_return,
+        unit_as_value,
+        origin,
+    } = spec;
+    let mut next_temporary = crate::inline_expansion::fresh_value_base(ir);
+    let inline_body = build_inline_lambda_template(
+        ir,
+        &roots,
+        result,
+        implicit_return,
+        origin,
+        &mut next_temporary,
+    )?;
+    let callable_body = finish_callable_body(
+        ir,
+        roots,
+        result,
+        implicit_return,
+        super::CallableBodyShape {
+            unit_as_value,
+            lambda_body: true,
+        },
+        None,
+        origin,
+    )?;
+    if super::inline_returns::reachable_checked_returns(ir, callable_body)
+        .iter()
+        .any(|(_, depth)| *depth > 0)
+    {
+        ir.inline_only_fns.insert(function);
+    }
+    ir.functions[function as usize].body = Some(callable_body);
+    Ok(inline_body)
+}
+
+/// Records reflection provenance for a source-backed lambda expression.
+pub(crate) fn record_lambda_provenance(
+    ir: &mut crate::ir::IrFile,
+    impl_fn: u32,
+    class_provenance: Option<crate::ir::IrLocalClassNameProvenance>,
+    type_parameters: Vec<crate::ir::IrTypeParameter>,
+    closure_type_parameters: Vec<crate::ir::IrTypeParameter>,
+) {
+    if let Some(origin) = ir.lambda_origins.get_mut(&impl_fn) {
+        origin.class_provenance = class_provenance;
+    }
+    ir.record_lambda_type_parameters(impl_fn, type_parameters);
+    ir.record_lambda_closure_type_parameters(impl_fn, closure_type_parameters);
+    ir.record_lambda_class_provenance(
+        impl_fn,
+        crate::ir::type_reflection::LambdaClassProvenance::SourceFunction,
+    );
+}
+
+/// Records common lambda-expression facts and constructs the [`IrExpr::Lambda`] node.
+pub(crate) fn create_lambda_expression(ir: &mut crate::ir::IrFile, spec: LambdaExprSpec) -> ExprId {
+    let LambdaExprSpec {
+        function,
+        arity,
+        captures,
+        inline_body,
+        own_parameters_from,
+        inferred_result,
+    } = spec;
+    if let Some(inferred) = inferred_result {
+        ir.lambda_inferred_results.insert(function, inferred);
+    }
+    let previous = ir
+        .lambda_own_params_from
+        .insert(function, own_parameters_from);
+    assert!(
+        previous.is_none_or(|previous| previous == own_parameters_from),
+        "one FIR lambda has one capture prefix"
+    );
+    ir.add_expr(IrExpr::Lambda {
+        impl_fn: function,
+        arity,
+        captures,
+        sam: None,
+        inline_body: Some(inline_body),
+    })
 }

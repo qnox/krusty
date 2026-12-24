@@ -56,7 +56,7 @@ impl ResolvedModuleIndex {
             }
         }
         self.publish_generated_source_orders(declarations);
-        self.source_inventory = grouped
+        *self.source_inventory = grouped
             .into_iter()
             .map(|(source, declarations)| (source, declarations.into_boxed_slice()))
             .collect();

@@ -1,10 +1,42 @@
-/* krusty native runtime: the system-call shim. Hand-written freestanding C; build.rs compiles it
-   into the runtime for every target. */
+/* krusty native runtime: console and page memory, with a Linux syscall interface. */
 #ifndef KRUSTY_SYS_H
 #define KRUSTY_SYS_H
 
 #include <stddef.h>
 #include <stdint.h>
+
+#if defined(__APPLE__) || defined(_WIN32)
+
+#if defined(__APPLE__)
+#include "krusty_darwin_sys.h"
+#else
+#include "krusty_windows_sys.h"
+#endif
+
+static inline void kt_sys_fail(const char *message, size_t length) {
+    kt_sys_write(2, message, length);
+    kt_sys_exit(134);
+}
+
+#define KT_SYS_FAIL(literal) kt_sys_fail(literal, sizeof(literal) - 1)
+
+static inline void kt_fail_oom(void) { KT_SYS_FAIL("krusty: out of memory\n"); }
+
+static inline void *kt_map(size_t bytes) {
+    void *base = kt_os_map(bytes);
+    if (base == NULL)
+        kt_fail_oom();
+    return base;
+}
+
+static inline void kt_unmap(void *address, size_t bytes) { kt_os_unmap(address, bytes); }
+
+static inline void kt_protect_none(void *address, size_t bytes) {
+    if (!kt_os_protect_none(address, bytes))
+        kt_fail_oom();
+}
+
+#elif defined(__linux__)
 
 #if defined(__x86_64__)
 #define KT_SYS_READ 0
@@ -17,6 +49,7 @@
 #define KT_SYS_CLONE 56
 #define KT_SYS_GETTID 186
 #define KT_SYS_FUTEX 202
+#define KT_SYS_CLOCK_GETTIME 228
 #elif defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64)
 #define KT_SYS_READ 63
 #define KT_SYS_WRITE 64
@@ -28,6 +61,7 @@
 #define KT_SYS_CLONE 220
 #define KT_SYS_GETTID 178
 #define KT_SYS_FUTEX 98
+#define KT_SYS_CLOCK_GETTIME 113
 #else
 #error "krusty native: unsupported architecture"
 #endif
@@ -157,9 +191,23 @@ static inline long kt_sys_gettid(void) { return kt_syscall(KT_SYS_GETTID, 0, 0, 
    signal or a wake meant for someone else, so a caller re-checks its condition. */
 #define KT_FUTEX_WAIT_PRIVATE 128
 #define KT_FUTEX_WAKE_PRIVATE 129
+/* FUTEX_WAIT_BITSET waits to an absolute time; with FUTEX_CLOCK_REALTIME on CLOCK_REALTIME,
+   otherwise on CLOCK_MONOTONIC. */
+#define KT_FUTEX_WAIT_BITSET 9
+#define KT_FUTEX_PRIVATE_FLAG 128
+#define KT_FUTEX_CLOCK_REALTIME 256
+#define KT_FUTEX_BITSET_MATCH_ANY 0xffffffffu
 
 static inline void kt_sys_futex_wait(uint32_t *word, uint32_t expected) {
     kt_syscall(KT_SYS_FUTEX, (long)word, KT_FUTEX_WAIT_PRIVATE, (long)expected, 0, 0, 0);
+}
+
+/* The same wait, giving up after `micros` microseconds (a negative count waits without limit).
+   The kernel takes the timeout as a relative `struct timespec`, two longs. */
+static inline void kt_sys_futex_wait_micros(uint32_t *word, uint32_t expected, int64_t micros) {
+    long timeout[2] = {(long)(micros / 1000000), (long)(micros % 1000000) * 1000};
+    kt_syscall(KT_SYS_FUTEX, (long)word, KT_FUTEX_WAIT_PRIVATE, (long)expected,
+               micros < 0 ? 0 : (long)timeout, 0, 0);
 }
 
 /* A wait woken by a SHARED wake, which is the one the kernel makes when a thread it was told to
@@ -171,5 +219,16 @@ static inline void kt_sys_futex_wait_shared(uint32_t *word, uint32_t expected) {
 static inline void kt_sys_futex_wake(uint32_t *word, int count) {
     kt_syscall(KT_SYS_FUTEX, (long)word, KT_FUTEX_WAKE_PRIVATE, count, 0, 0, 0);
 }
+
+/* CLOCK_MONOTONIC in nanoseconds, the clock every platform's timed wait is measured on. */
+static inline int64_t kt_os_monotonic_ns(void) {
+    long now[2] = {0, 0};
+    kt_syscall(KT_SYS_CLOCK_GETTIME, 1 /* CLOCK_MONOTONIC */, (long)now, 0, 0, 0, 0);
+    return (int64_t)now[0] * INT64_C(1000000000) + now[1];
+}
+
+#else
+#error "krusty native: unsupported operating system"
+#endif
 
 #endif /* KRUSTY_SYS_H */

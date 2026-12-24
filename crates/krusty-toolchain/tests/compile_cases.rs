@@ -177,13 +177,22 @@ fn a_malformed_record_reports_the_slot_bytes_and_completed_child_output() {
     std::fs::write(
         &recorder,
         r#"#!/bin/sh
-if [ "${1:-}" = compilation-fingerprint ]; then exit 1; fi
-mkdir "$KRUSTY_RECORD/0" || exit 9
-(set -C; : > "$KRUSTY_RECORD/0/owner") || exit 9
-printf 'broken\000' > "$KRUSTY_RECORD/0/arguments"
-printf 'producer stdout\n'
-printf 'producer stderr\n' >&2
-exit 7
+# A command server that takes no fingerprint and fails its one compilation with status 7.
+tab=$(printf '\t')
+while IFS=$tab read -r verb id arguments stdout stderr; do
+  : > "$stdout"
+  : > "$stderr"
+  if grep -q compilation-fingerprint "$arguments"; then
+    printf '%s\t1\n' "$id"
+    continue
+  fi
+  mkdir "$KRUSTY_RECORD/0" || exit 9
+  (set -C; : > "$KRUSTY_RECORD/0/owner") || exit 9
+  printf 'broken\000' > "$KRUSTY_RECORD/0/arguments"
+  printf 'producer stdout\n' > "$stdout"
+  printf 'producer stderr\n' > "$stderr"
+  printf '%s\t7\n' "$id"
+done
 "#,
     )
     .unwrap();
@@ -1129,6 +1138,91 @@ fn the_real_krusty_compiles_a_library_and_the_application_that_uses_it() {
         compile(),
         (0, emitted("app"), String::new()),
         "the application's missing class is compiled again"
+    );
+}
+
+/// The plan's compiler keeps what it has read of a classpath entry for the next module that lists
+/// it, and only the plan knows when no module still to compile does. So the plan tells the
+/// compiler, once for each entry, as soon as the last module listing it has finished.
+#[test]
+fn the_compiler_is_told_to_forget_each_entry_no_module_still_reads() {
+    compiling::recorder();
+    let case = diamond();
+    let temp = support::TempDir::new("compile-forgets");
+    let forgotten = temp.0.join("forgotten");
+    let ran = krusty_toolchain_in(temp, &case, &[":app:compileJvm"], |command| {
+        command.env("KRUSTY_RECORDER_FORGOTTEN", &forgotten);
+    });
+    assert_eq!(
+        ran.output.code,
+        0,
+        "{}",
+        String::from_utf8_lossy(&ran.output.stderr)
+    );
+    // Every entry a module's classpath lists, as the recorded arguments name them.
+    let mut listed: Vec<String> = ran
+        .record
+        .lines()
+        .filter_map(|line| line.strip_prefix("-classpath="))
+        .flat_map(|classpath| classpath.split(':'))
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_string)
+        .collect();
+    listed.sort();
+    listed.dedup();
+    assert!(!listed.is_empty(), "{}", ran.record);
+    let forgotten = std::fs::read_to_string(&forgotten).expect("the recorder wrote what it forgot");
+    let forgotten = forgotten.replace(&ran.directory.display().to_string(), PLACEHOLDER);
+    let order: Vec<&str> = forgotten.lines().collect();
+    let mut once = order.clone();
+    once.sort_unstable();
+    assert_eq!(once, listed, "each listed entry is forgotten, once");
+    // `left` and `right` read the output of `base`, and `app` does not: it is forgotten when
+    // both have finished, before `app` has. What `app` lists is forgotten when it has finished,
+    // in its classpath's order.
+    let of_app: Vec<&str> = ran
+        .record
+        .lines()
+        .filter_map(|line| line.strip_prefix("-classpath="))
+        .map(|classpath| classpath.split(':').collect::<Vec<_>>())
+        .max_by_key(Vec::len)
+        .expect("a module lists a classpath");
+    let of_base = "<directory>/project/build/artifacts/CompiledJvmArtifact/basejvm/kotlin-output";
+    let expected: Vec<&str> = std::iter::once(of_base).chain(of_app).collect();
+    assert_eq!(order, expected);
+}
+
+/// A plan has one compiler: every module that compiles together is sent to the same krusty
+/// process, which shares its threads and what it has read between them, and no module is given
+/// a process of its own.
+#[test]
+fn every_module_of_a_plan_is_compiled_by_one_krusty_process() {
+    compiling::recorder();
+    let case = diamond();
+    let temp = support::TempDir::new("compile-one-process");
+    let processes = temp.0.join("processes");
+    let ran = krusty_toolchain_in(temp, &case, &[":app:compileJvm"], |command| {
+        command.env("KRUSTY_RECORDER_PROCESSES", &processes);
+    });
+    assert_eq!(
+        ran.output.code,
+        0,
+        "{}",
+        String::from_utf8_lossy(&ran.output.stderr)
+    );
+    let modules = |record: &str| {
+        let mut modules: Vec<String> = record
+            .lines()
+            .filter_map(|line| line.strip_prefix("-module-name="))
+            .map(str::to_string)
+            .collect();
+        modules.sort();
+        modules
+    };
+    assert_eq!(modules(&ran.record), ["app", "base", "left", "right"]);
+    assert_eq!(
+        std::fs::read_to_string(&processes).expect("the recorder wrote how it was run"),
+        "server\n"
     );
 }
 

@@ -1,22 +1,35 @@
 //! The merged declaration inventory of a set of KLIB libraries.
+//!
+//! The inventory is a set of packages. Opening it lists every package an archive serializes and
+//! decodes none of them: a package is decoded, loaded and merged the first time a lookup, a
+//! dependency link or an intrinsic query reaches it, and is then kept for every compilation over
+//! the same inputs. Everything the inventory publishes about a declaration is decided within its
+//! declaring package (see [`merged`]), so asking for one package never needs another.
 
 use crate::fx_hash::{HashMap, HashSet};
+use crate::metadata::id_signature::KlibAccessorIdSignature;
+use std::sync::{Arc, Mutex, OnceLock};
 
 mod dependency_identities;
+mod loaded_packages;
+mod merged;
+mod package_sources;
 
-use dependency_identities::{DependencyIdentities, FunctionStore as PublishedFunction, Store};
+pub(super) use loaded_packages::{load_packages, DeclaredSignatures, LoadedPackage};
+pub(super) use package_sources::{ArchiveIndex, ArchivePackage, ArchiveRole};
 
-use super::classifier_signatures::{sign_package_classes, SignedClassifier};
-use super::declaration_signatures::{
-    sign_package_function, sign_package_property, KlibLibraryError, SignedFunction, SignedProperty,
+use merged::MergedPackage;
+
+use super::classifier_signatures::LoadedClassifier;
+use super::declaration_signatures::{KlibLibraryError, LoadedFunction, LoadedProperty};
+use super::target_intrinsics::{
+    KlibIntrinsicCallable, KlibIntrinsicFacts, LoadedIntrinsics, TargetIntrinsicPlatform,
 };
-use super::parameter_defaults::{DefaultSelection, ParameterDefaults};
-use super::target_intrinsics::{KlibIntrinsicFacts, TargetIntrinsicPlatform};
-use crate::libraries::{declared_type_alias, AliasExpansion};
+use crate::libraries::{AliasExpansion, KlibDeclarationSignature, KlibDependencyCallable};
 use crate::metadata::id_signature::KlibPublicIdSignature;
-use crate::metadata::klib_ir::KlibIrSignature;
+use crate::metadata::klib_ir::KlibIrModuleTrees;
 use crate::metadata::semantic::KotlinPackage;
-use crate::types::{existing_type_name_child, type_name, type_name_child, TypeName, Visibility};
+use crate::types::{existing_type_name_child, type_name, type_name_child, TypeName};
 
 /// A companion extension (`companion fun C.name()`, `companion val C.name`), joined with the
 /// package that declares it. It is named through the classifier `C` itself, not through a value of
@@ -24,49 +37,7 @@ use crate::types::{existing_type_name_child, type_name, type_name_child, TypeNam
 /// package's record rather than as one of the package's callables.
 pub(super) struct CompanionExtension<T> {
     pub(super) package: TypeName,
-    pub(super) signed: T,
-}
-
-/// Where inventory construction published each top-level function signature, so stdlib authority
-/// is decided by lookup rather than by scanning every function published so far.
-#[derive(Default)]
-struct PublishedFunctions {
-    /// Signatures the compilation-designated stdlib has published.
-    authoritative: HashSet<KlibPublicIdSignature>,
-    /// The stores holding at least one function with the signature; a store may repeat.
-    stores: HashMap<KlibPublicIdSignature, Vec<FunctionStore>>,
-}
-
-impl PublishedFunctions {
-    fn record(&mut self, function: &SignedFunction, store: FunctionStore) {
-        if function.compiler_builtin_owner {
-            self.authoritative.insert(function.signature.clone());
-        }
-        self.stores
-            .entry(function.signature.clone())
-            .or_default()
-            .push(store);
-    }
-}
-
-/// One publication store of the inventory, keyed as the inventory keys it.
-#[derive(Clone, Copy)]
-enum FunctionStore {
-    Package(TypeName),
-    Companion(TypeName),
-}
-
-/// One decoded package fragment with the archive authority needed while its declarations are
-/// signed and normalized. Keeping these facts named prevents tuple position from becoming an
-/// accidental provider contract as archive semantics grow.
-pub(super) struct ArchivePackageInput {
-    pub(super) segments: Vec<String>,
-    pub(super) package: KotlinPackage,
-    pub(super) compiler_builtin_owner: bool,
-    pub(super) internal_friend: bool,
-    pub(super) module: Option<String>,
-    pub(super) intrinsic_platform: Option<TargetIntrinsicPlatform>,
-    pub(super) native_interop_library: bool,
+    pub(super) loaded: T,
 }
 
 impl<T> CompanionExtension<T> {
@@ -80,72 +51,216 @@ impl<T> CompanionExtension<T> {
     }
 }
 
+/// One decoded package fragment with the archive authority needed while its declarations are
+/// loaded and normalized. Keeping these facts named prevents tuple position from becoming an
+/// accidental provider contract as archive semantics grow.
+pub(super) struct ArchivePackageInput {
+    pub(super) segments: Vec<String>,
+    pub(super) package: KotlinPackage,
+    pub(super) compiler_builtin_owner: bool,
+    pub(super) internal_friend: bool,
+    pub(super) module: Option<String>,
+    pub(super) intrinsic_platform: Option<TargetIntrinsicPlatform>,
+    pub(super) native_interop_library: bool,
+    /// The serialized IR functions of the fragment's library, which pair a function with its
+    /// compiled entry.
+    pub(super) compiled: super::compiled_entries::CompiledEntries,
+}
+
 /// One package fragment before target-stdlib facts are attached.
 ///
 /// In order: package segments, the decoded package, stdlib authority, friend visibility, and the
 /// declaring module when the fragment came from an archive.
 type PackageInput = (Vec<String>, KotlinPackage, bool, bool, Option<String>);
 
-/// Signed declarations by namespace, plus every package namespace a qualifier walk may pass
+const WASM_DEFAULT_IMPORT_PACKAGES: &[&str] = &["kotlin.js"];
+
+/// The classifier a companion extension names through its receiver; loading proved the receiver
+/// a plain class type.
+fn companion_receiver(
+    receiver: &Option<crate::metadata::semantic::KotlinType>,
+) -> Option<TypeName> {
+    receiver
+        .as_ref()
+        .and_then(|receiver| receiver.internal())
+        .map(type_name)
+}
+
+/// The serialized IR of one module, which a package consults for the parameter defaults of the
+/// declarations it merges.
+struct IrModule {
+    module: String,
+    compiler_builtin_owner: bool,
+    trees: Arc<KlibIrModuleTrees>,
+}
+
+/// What merging a package reads besides its own fragments: the serialized IR of every module, in
+/// input order, and the identity each file-private intrinsic is published under.
+#[derive(Default)]
+struct MergeContext {
+    ir_modules: Vec<IrModule>,
+    file_private: Vec<(KlibDependencyCallable, KlibDependencyCallable)>,
+}
+
+/// One package: where its fragments come from, and the merge of them once something asked.
+struct Slot {
+    sources: Vec<Arc<ArchivePackage>>,
+    merged: OnceLock<MergedPackage>,
+}
+
+/// Every package of the inventory, merged on demand. Shared with the intrinsic facts, which
+/// answer an identity by merging only the package that declares it.
+struct Packages {
+    slots: HashMap<TypeName, Slot>,
+    context: Mutex<Arc<MergeContext>>,
+    /// The first failure to decode or load a package; reported when the compilation starts to
+    /// emit, as a failure to decode a library's IR is.
+    failure: Mutex<Option<String>>,
+}
+
+impl Packages {
+    fn context(&self) -> Arc<MergeContext> {
+        Arc::clone(
+            &self
+                .context
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        )
+    }
+
+    fn record_failure(&self, failure: &str) {
+        self.failure
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_or_insert_with(|| failure.to_owned());
+    }
+
+    /// The merge of `package`, made by the first caller and shared afterwards.
+    fn merged(&self, package: TypeName) -> Option<&MergedPackage> {
+        let slot = self.slots.get(&package)?;
+        Some(slot.merged.get_or_init(|| self.merge(slot)))
+    }
+
+    /// Load `slot`'s fragments in input order and merge them as one inventory would.
+    fn merge(&self, slot: &Slot) -> MergedPackage {
+        let mut loaded = Vec::with_capacity(slot.sources.len());
+        for source in &slot.sources {
+            match source.loaded() {
+                Ok(archive) => loaded.push(archive),
+                Err(failure) => {
+                    self.record_failure(&failure);
+                    return MergedPackage::empty();
+                }
+            }
+        }
+        let mut merged = MergedPackage::from_loaded_packages(
+            loaded.iter().flat_map(|archive| &archive.packages),
+        );
+        let context = self.context();
+        merged.attach_file_local_identities(&context.file_private);
+        merged.attach_ir_defaults(
+            context
+                .ir_modules
+                .iter()
+                .map(|ir| (ir.module.as_str(), ir.compiler_builtin_owner, &ir.trees)),
+        );
+        merged
+    }
+
+    /// Every package, merged.
+    fn all_merged(&self) -> impl Iterator<Item = &MergedPackage> {
+        self.slots
+            .keys()
+            .filter_map(|package| self.merged(*package))
+    }
+}
+
+impl LoadedIntrinsics for Packages {
+    fn callable(&self, identity: &KlibDependencyCallable) -> Option<&KlibIntrinsicCallable> {
+        let package = declaring_package(&identity.declaration)?;
+        self.merged(package)?.intrinsics().get(identity)
+    }
+
+    fn callables(&self) -> Vec<&KlibIntrinsicCallable> {
+        self.all_merged()
+            .flat_map(|merged| merged.intrinsics().callables())
+            .collect()
+    }
+}
+
+/// The package a serialized declaration belongs to, which every signature names.
+fn declaring_package(declaration: &KlibDeclarationSignature) -> Option<TypeName> {
+    let package = match declaration {
+        KlibDeclarationSignature::Public(signature) => signature.package(),
+        KlibDeclarationSignature::Accessor(accessor) => accessor.property().package(),
+        // A file-private declaration is named through the public identity its metadata declares.
+        KlibDeclarationSignature::FileLocal { .. } => return None,
+    };
+    Some(loaded_packages::package_identity(package.segments()))
+}
+
+/// Loaded declarations by package, plus every package namespace a qualifier walk may pass
 /// through.
 pub(super) struct PackageInventory {
-    functions: HashMap<TypeName, Vec<SignedFunction>>,
-    properties: HashMap<TypeName, Vec<SignedProperty>>,
-    classifiers: HashMap<TypeName, SignedClassifier>,
-    type_aliases: HashMap<TypeName, AliasExpansion>,
-    /// Companion extensions by the classifier they are named through.
-    companion_functions: HashMap<TypeName, Vec<CompanionExtension<SignedFunction>>>,
-    companion_properties: HashMap<TypeName, Vec<CompanionExtension<SignedProperty>>>,
+    packages: Arc<Packages>,
     /// Each declared package and all of its enclosing packages. The root package is not listed:
     /// it is not a child of any namespace.
     namespaces: HashSet<TypeName>,
+    /// The target intrinsics the serialized IR authenticates, and the way to the ones a
+    /// package's metadata declares.
     intrinsics: KlibIntrinsicFacts,
-    /// Private top-level externals by declaring package. Kotlin/Native serializes an external
-    /// under a public identity even when it is file-private, because the runtime implements it by
-    /// name; a body of its own file calls it by that identity. It names nothing in its package.
-    private_externals: Vec<(TypeName, SignedFunction)>,
     /// The packages the selected target stdlib makes default imports of every source file.
     /// Kotlin/Wasm imports `kotlin.js.*` on both of its targets, as kotlinc's
     /// `WasmPlatformAnalyzerServices` does.
     default_import_packages: &'static [&'static str],
-    /// The exact-identity index of the finished inventory, built on the first dependency lookup.
-    dependency_identities: std::sync::OnceLock<DependencyIdentities>,
 }
-
-/// Exact prepared-inline declarations selected by metadata, grouped by declaring module.
-///
-/// The prepared IR component can contain bodies that this compilation cannot publish. Keeping the
-/// selection at the metadata inventory boundary lets archive decoding skip those bodies without
-/// inferring eligibility from IR shape or source names.
-#[derive(Default)]
-pub(super) struct InlineBodySelection {
-    by_module: HashMap<String, HashSet<KlibPublicIdSignature>>,
-}
-
-impl InlineBodySelection {
-    fn insert(&mut self, module: Option<&str>, signature: &KlibPublicIdSignature) {
-        let Some(module) = module else {
-            return;
-        };
-        self.by_module
-            .entry(module.to_owned())
-            .or_default()
-            .insert(signature.clone());
-    }
-
-    /// The prepared-inline declarations selected from `module`, empty when it has none.
-    pub(super) fn of_module(&self, module: &str) -> &HashSet<KlibPublicIdSignature> {
-        static NONE: std::sync::OnceLock<HashSet<KlibPublicIdSignature>> =
-            std::sync::OnceLock::new();
-        self.by_module
-            .get(module)
-            .unwrap_or_else(|| NONE.get_or_init(HashSet::default))
-    }
-}
-
-const WASM_DEFAULT_IMPORT_PACKAGES: &[&str] = &["kotlin.js"];
 
 impl PackageInventory {
+    fn over(
+        slots: HashMap<TypeName, Slot>,
+        namespaces: HashSet<TypeName>,
+        default_import_packages: &'static [&'static str],
+    ) -> Self {
+        let packages = Arc::new(Packages {
+            slots,
+            context: Mutex::new(Arc::default()),
+            failure: Mutex::new(None),
+        });
+        let mut intrinsics = KlibIntrinsicFacts::default();
+        intrinsics.attach_loaded(Arc::clone(&packages) as Arc<dyn LoadedIntrinsics>);
+        Self {
+            packages,
+            namespaces,
+            intrinsics,
+            default_import_packages,
+        }
+    }
+
+    /// The inventory of the packages `archives` serialize. Their fragments are listed, not
+    /// decoded: a package is loaded when something first asks for it.
+    pub(super) fn of_archives<'a>(archives: impl IntoIterator<Item = &'a ArchiveIndex>) -> Self {
+        let mut slots: HashMap<TypeName, Slot> = HashMap::default();
+        let mut namespaces = HashSet::default();
+        let mut default_import_packages: &'static [&'static str] = &[];
+        for archive in archives {
+            for source in &archive.packages {
+                declare_package(&mut namespaces, source.segments());
+                if source.intrinsic_platform() == Some(TargetIntrinsicPlatform::Wasm) {
+                    default_import_packages = WASM_DEFAULT_IMPORT_PACKAGES;
+                }
+                slots
+                    .entry(source.identity())
+                    .or_insert_with(|| Slot {
+                        sources: Vec::new(),
+                        merged: OnceLock::new(),
+                    })
+                    .sources
+                    .push(Arc::clone(source));
+            }
+        }
+        Self::over(slots, namespaces, default_import_packages)
+    }
+
     pub(super) fn from_packages(
         packages: Vec<(Vec<String>, KotlinPackage, bool)>,
     ) -> Result<Self, KlibLibraryError> {
@@ -175,290 +290,52 @@ impl PackageInventory {
                         module,
                         intrinsic_platform: None,
                         native_interop_library: false,
+                        compiled: Default::default(),
                     },
                 )
                 .collect(),
         )
     }
 
-    /// Build an archive inventory, retaining target-stdlib authority beside each fragment.
+    /// Build an archive inventory, retaining target-stdlib authority beside each fragment. Every
+    /// fragment is loaded here.
     pub(super) fn from_target_package_inputs(
         packages: Vec<ArchivePackageInput>,
     ) -> Result<Self, KlibLibraryError> {
-        let mut inventory = Self {
-            functions: HashMap::default(),
-            properties: HashMap::default(),
-            classifiers: HashMap::default(),
-            type_aliases: HashMap::default(),
-            companion_functions: HashMap::default(),
-            companion_properties: HashMap::default(),
-            namespaces: HashSet::default(),
-            intrinsics: KlibIntrinsicFacts::default(),
-            private_externals: Vec::new(),
-            default_import_packages: &[],
-            dependency_identities: std::sync::OnceLock::new(),
-        };
-        // A type alias's qualified identity omits its declaring archive. When an ordinary
-        // dependency and an exact friend both publish the same identity, keep the friend-owned
-        // declaration just as classifier selection below does. Otherwise dependency ordering
-        // could make an inaccessible alias shadow the declaration this compilation may use.
-        let mut type_alias_friends = HashMap::default();
-        // A public IdSignature is unique inside one KLIB, not across the dependency graph. Split
-        // package fragments from the same module must not become duplicate candidates, while two
-        // modules' equal internal signatures remain distinct so exact friendship can select one.
-        let mut declared_signatures = HashSet::default();
-        let mut published_functions = PublishedFunctions::default();
-        for ArchivePackageInput {
-            segments,
-            package,
-            compiler_builtin_owner,
-            internal_friend,
-            module,
-            intrinsic_platform,
-            native_interop_library,
-        } in packages
+        let default_import_packages = if packages
+            .iter()
+            .any(|package| package.intrinsic_platform == Some(TargetIntrinsicPlatform::Wasm))
         {
-            let identity = inventory.declare_package(&segments);
-            if intrinsic_platform == Some(TargetIntrinsicPlatform::Wasm) {
-                inventory.default_import_packages = WASM_DEFAULT_IMPORT_PACKAGES;
-            }
-            for alias in package
-                .type_aliases
-                .into_iter()
-                .filter(|alias| alias.visibility != Visibility::Private)
-            {
-                let expansion = declared_type_alias(identity, &alias, &Default::default())
-                    .map_err(|error| {
-                        super::declaration_signatures::unsignable(&segments, &alias.name, error)
-                    })?;
-                let selected = type_alias_friends
-                    .get(&expansion.identity)
-                    .is_none_or(|selected_friend| !selected_friend && internal_friend);
-                if selected {
-                    type_alias_friends.insert(expansion.identity, internal_friend);
-                    inventory.type_aliases.insert(expansion.identity, expansion);
-                }
-            }
-            // A private top-level function is visible only inside its own file. Its library
-            // serializes it under a file-local identity, unless it is external.
-            let (private, functions): (Vec<_>, Vec<_>) = package
-                .functions
-                .into_iter()
-                .partition(|function| function.visibility == Visibility::Private);
-            for function in private.into_iter().filter(|function| {
-                function.is_external
-                    || (intrinsic_platform == Some(TargetIntrinsicPlatform::Wasm)
-                        && super::target_intrinsics::is_wasm_operation(function))
-            }) {
-                let mut signed = sign_package_function(
-                    &segments,
-                    function,
-                    internal_friend,
-                    module.as_deref(),
-                    native_interop_library,
-                )?;
-                signed.compiler_builtin_owner = compiler_builtin_owner;
-                signed.direct_c_function = super::direct_c_calls::authenticate(
-                    &segments,
-                    native_interop_library,
-                    crate::libraries::CallablePlacement::Package(identity),
-                    &signed.declaration,
-                )?;
-                signed.target_intrinsic = super::target_intrinsics::authenticate(
-                    intrinsic_platform,
-                    crate::libraries::CallablePlacement::Package(identity),
-                    &signed.declaration,
-                );
-                signed.direct_c_function = super::direct_c_calls::runtime_entry_unless_realized(
-                    intrinsic_platform,
-                    &signed.declaration,
-                    signed.direct_c_function.take(),
-                    signed.target_intrinsic.is_some(),
-                );
-                if !signed.declaration.is_external {
-                    // A private function with a body is published only as the compiler operation
-                    // its stdlib spells it as; body linking reaches it by its file-local identity.
-                    if signed.target_intrinsic.is_none() {
-                        continue;
-                    }
-                } else {
-                    inventory.intrinsics.insert(&signed);
-                }
-                inventory.private_externals.push((identity, signed));
-            }
-            let signed = functions
-                .into_iter()
-                .map(|function| {
-                    sign_package_function(
-                        &segments,
-                        function,
-                        internal_friend,
-                        module.as_deref(),
-                        native_interop_library,
-                    )
-                    .and_then(|mut signed| {
-                        signed.compiler_builtin_owner = compiler_builtin_owner;
-                        signed.direct_c_function = super::direct_c_calls::authenticate(
-                            &segments,
-                            native_interop_library,
-                            crate::libraries::CallablePlacement::Package(identity),
-                            &signed.declaration,
-                        )?;
-                        signed.target_intrinsic = super::target_intrinsics::authenticate(
-                            intrinsic_platform,
-                            crate::libraries::CallablePlacement::Package(identity),
-                            &signed.declaration,
-                        );
-                        signed.direct_c_function =
-                            super::direct_c_calls::runtime_entry_unless_realized(
-                                intrinsic_platform,
-                                &signed.declaration,
-                                signed.direct_c_function.take(),
-                                signed.target_intrinsic.is_some(),
-                            );
-                        Ok(signed)
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            for function in signed {
-                inventory.intrinsics.insert(&function);
-                if !declared_signatures.insert((module.clone(), function.signature.clone())) {
-                    if function.compiler_builtin_owner {
-                        inventory.insert_selected_function(
-                            &mut published_functions,
-                            identity,
-                            function,
-                        );
-                    }
-                    continue;
-                }
-                inventory.insert_selected_function(&mut published_functions, identity, function);
-            }
-            let signed = package
-                .properties
-                .into_iter()
-                // As for functions, a private top-level property has a file-local identity.
-                .filter(|property| property.visibility != Visibility::Private)
-                .map(|property| {
-                    sign_package_property(
-                        &segments,
-                        property,
-                        internal_friend,
-                        module.as_deref(),
-                        native_interop_library,
-                    )
-                    .map(|mut signed| {
-                        signed.compiler_builtin_owner = compiler_builtin_owner;
-                        signed
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            for property in signed {
-                if !declared_signatures.insert((module.clone(), property.signature.clone())) {
-                    continue;
-                }
-                if property.declaration.is_static {
-                    // A static top-level declaration is a companion extension; one without a
-                    // classifier receiver names nothing it could be called through.
-                    if let Some(classifier) = companion_receiver(&property.declaration.receiver) {
-                        inventory
-                            .companion_properties
-                            .entry(classifier)
-                            .or_default()
-                            .push(CompanionExtension {
-                                package: identity,
-                                signed: property,
-                            });
-                    }
-                    continue;
-                }
-                inventory
-                    .properties
-                    .entry(identity)
-                    .or_default()
-                    .push(property);
-            }
-            for (classifier, mut signed) in sign_package_classes(
-                &segments,
-                package.classes,
-                &mut declared_signatures,
-                internal_friend,
-                compiler_builtin_owner,
-                module.as_deref(),
-                native_interop_library,
-            )? {
-                let member = crate::libraries::CallablePlacement::Member {
-                    owner: classifier,
-                    owner_is_interface: signed.shape.is_interface(),
-                };
-                for function in &mut signed.functions {
-                    function.direct_c_function = super::direct_c_calls::authenticate(
-                        &segments,
-                        native_interop_library,
-                        member,
-                        &function.declaration,
-                    )?;
-                    function.target_intrinsic = super::target_intrinsics::authenticate(
-                        intrinsic_platform,
-                        member,
-                        &function.declaration,
-                    );
-                    function.direct_c_function =
-                        super::direct_c_calls::runtime_entry_unless_realized(
-                            intrinsic_platform,
-                            &function.declaration,
-                            function.direct_c_function.take(),
-                            function.target_intrinsic.is_some(),
-                        );
-                    inventory.intrinsics.insert(function);
-                }
-                for function in &mut signed.associated_functions {
-                    let associated = crate::libraries::CallablePlacement::Associated {
-                        classifier,
-                        declaration_owner: crate::types::SemanticCallableOwner::Classifier(
-                            classifier,
-                        ),
-                        access_owner: Some(classifier),
-                    };
-                    function.direct_c_function = super::direct_c_calls::authenticate(
-                        &segments,
-                        native_interop_library,
-                        associated,
-                        &function.declaration,
-                    )?;
-                    function.target_intrinsic = super::target_intrinsics::authenticate(
-                        intrinsic_platform,
-                        associated,
-                        &function.declaration,
-                    );
-                    function.direct_c_function =
-                        super::direct_c_calls::runtime_entry_unless_realized(
-                            intrinsic_platform,
-                            &function.declaration,
-                            function.direct_c_function.take(),
-                            function.target_intrinsic.is_some(),
-                        );
-                    inventory.intrinsics.insert(function);
-                }
-                let selected = inventory
-                    .classifiers
-                    .get(&classifier)
-                    .is_none_or(|current| !current.internal_friend && signed.internal_friend);
-                if selected {
-                    if let Some(previous) = inventory.classifiers.insert(classifier, signed) {
-                        // Nested aliases are one facet of their owning classifier. Replacing an
-                        // inaccessible same-FQN classifier must replace, not merge, those facets.
-                        for alias in previous.type_aliases {
-                            inventory.type_aliases.remove(&alias.identity);
-                        }
-                    }
-                    for alias in &inventory.classifiers[&classifier].type_aliases {
-                        inventory.type_aliases.insert(alias.identity, alias.clone());
-                    }
-                }
+            WASM_DEFAULT_IMPORT_PACKAGES
+        } else {
+            &[]
+        };
+        let loaded = load_packages(packages, &mut DeclaredSignatures::default())?;
+        let mut namespaces = HashSet::default();
+        let mut by_package: Vec<(TypeName, Vec<&LoadedPackage>)> = Vec::new();
+        for package in &loaded {
+            declare_package(&mut namespaces, &package.segments);
+            let identity = loaded_packages::package_identity(&package.segments);
+            match by_package.iter_mut().find(|(known, _)| *known == identity) {
+                Some((_, fragments)) => fragments.push(package),
+                None => by_package.push((identity, vec![package])),
             }
         }
-        Ok(inventory)
+        let slots = by_package
+            .into_iter()
+            .map(|(identity, fragments)| {
+                let merged = OnceLock::new();
+                let _ = merged.set(MergedPackage::from_loaded_packages(fragments));
+                (
+                    identity,
+                    Slot {
+                        sources: Vec::new(),
+                        merged,
+                    },
+                )
+            })
+            .collect();
+        Ok(Self::over(slots, namespaces, default_import_packages))
     }
 
     pub(super) fn default_import_packages(&self) -> &'static [&'static str] {
@@ -469,196 +346,142 @@ impl PackageInventory {
         &self.intrinsics
     }
 
+    /// The first failure to decode or load a package that something asked for, as the message a
+    /// failure to open the library would have carried.
+    pub(super) fn package_failure(&self) -> Option<String> {
+        self.packages
+            .failure
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Authenticate the target intrinsics `trees` declares, and remember its parameter defaults
+    /// for the packages that declare the functions.
     pub(super) fn attach_ir_intrinsics(
         &mut self,
         module: &str,
         platform: Option<TargetIntrinsicPlatform>,
-        trees: &crate::metadata::klib_ir::KlibIrModuleTrees,
+        trees: &KlibIrModuleTrees,
     ) {
-        for (arena, function) in trees.all_functions() {
+        for (arena, function) in
+            trees.functions_annotated(super::target_intrinsics::is_intrinsic_annotation)
+        {
             self.intrinsics
                 .insert_ir(module, platform, trees, arena, function);
         }
         // A file-private function is called by the file-local identity its body names, which its
         // published realization carries.
-        for (file_local, public) in self.intrinsics.file_private_identities() {
-            let (
-                crate::libraries::KlibDeclarationSignature::FileLocal { file, slot },
-                crate::libraries::KlibDeclarationSignature::Public(signature),
-            ) = (&file_local.declaration, &public.declaration)
-            else {
-                continue;
-            };
-            for (_, signed) in &mut self.private_externals {
-                if signed.module.as_deref() == Some(module) && &signed.signature == signature {
-                    signed.file_local = Some((*file, *slot));
-                }
-            }
-        }
+        let file_private: Vec<_> = self
+            .intrinsics
+            .file_private_identities()
+            .map(|(file_local, public)| (file_local.clone(), public.clone()))
+            .collect();
+        self.update_context(|context| context.file_private = file_private);
+        #[cfg(test)]
+        self.attach_to_merged(|merged, context| {
+            merged.attach_file_local_identities(&context.file_private)
+        });
     }
 
-    /// Publish a signed function in the namespace selected by its own metadata, and record that
-    /// namespace in `published` so a later stdlib declaration can withdraw it.
-    fn insert_function(
+    /// Make the serialized IR of `module` the source of the parameter defaults of the
+    /// declarations it serializes, for every package merged from now on.
+    pub(super) fn attach_ir_module(
         &mut self,
-        published: &mut PublishedFunctions,
-        package: TypeName,
-        function: SignedFunction,
+        module: &str,
+        compiler_builtin_owner: bool,
+        trees: Arc<KlibIrModuleTrees>,
     ) {
-        if function.declaration.is_static {
-            // A static top-level declaration is a companion extension; one without a classifier
-            // receiver names nothing it could be called through.
-            if let Some(classifier) = companion_receiver(&function.declaration.receiver) {
-                published.record(&function, FunctionStore::Companion(classifier));
-                self.companion_functions
-                    .entry(classifier)
-                    .or_default()
-                    .push(CompanionExtension {
-                        package,
-                        signed: function,
-                    });
-            }
-            return;
-        }
-        published.record(&function, FunctionStore::Package(package));
-        self.functions.entry(package).or_default().push(function);
+        self.update_context(|context| {
+            context.ir_modules.push(IrModule {
+                module: module.to_owned(),
+                compiler_builtin_owner,
+                trees,
+            })
+        });
     }
 
-    /// Publish a function unless the compilation-designated stdlib already owns its signature.
-    ///
-    /// The public signature is the shared serialized identity, but it omits result type and source
-    /// modifiers such as `operator`. Authority therefore belongs to the complete stdlib declaration,
-    /// not just a boolean copied onto whichever dependency metadata happened to be read first.
-    /// Removing from both publication stores also keeps the declaration in the namespace selected
-    /// by its authoritative placement metadata.
-    fn insert_selected_function(
-        &mut self,
-        published: &mut PublishedFunctions,
-        package: TypeName,
-        function: SignedFunction,
-    ) {
-        let signature = &function.signature;
-        if !function.compiler_builtin_owner {
-            if published.authoritative.contains(signature) {
-                return;
-            }
-        } else {
-            published.authoritative.remove(signature);
-            for store in published.stores.remove(signature).unwrap_or_default() {
-                match store {
-                    FunctionStore::Package(package) => {
-                        if let Some(functions) = self.functions.get_mut(&package) {
-                            functions.retain(|prior| &prior.signature != signature);
-                            if functions.is_empty() {
-                                self.functions.remove(&package);
-                            }
-                        }
-                    }
-                    FunctionStore::Companion(classifier) => {
-                        if let Some(functions) = self.companion_functions.get_mut(&classifier) {
-                            functions.retain(|prior| &prior.signed.signature != signature);
-                            if functions.is_empty() {
-                                self.companion_functions.remove(&classifier);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        self.insert_function(published, package, function);
-    }
-
-    /// The top-level declarations whose IR holds a parameter default that metadata says exists:
-    /// a defaulted function, or a classifier with a defaulted constructor or member.
-    pub(super) fn default_selection(&self) -> DefaultSelection {
-        let mut wanted = DefaultSelection::default();
-        let functions = self.functions.values().flatten().chain(
-            self.companion_functions
-                .values()
-                .flatten()
-                .map(|extension| &extension.signed),
-        );
-        for function in functions {
-            if function.compiler_builtin_owner {
-                wanted
-                    .select_authoritative_function(function.module.as_deref(), &function.signature);
-            }
-            if function.declaration.param_defaults.contains(&true) {
-                wanted.insert(function.module.as_deref(), &function.signature);
-            }
-        }
-        for classifier in self.classifiers.values() {
-            let constructors = classifier
-                .declared_constructors()
-                .filter(|constructor| constructor.declaration.param_defaults.contains(&true))
-                .map(|constructor| &constructor.signature);
-            let members = classifier
-                .functions
+    fn update_context(&self, update: impl FnOnce(&mut MergeContext)) {
+        let mut context = self
+            .packages
+            .context
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut next = MergeContext {
+            ir_modules: context
+                .ir_modules
                 .iter()
-                .chain(&classifier.associated_functions)
-                .filter(|function| function.declaration.param_defaults.contains(&true))
-                .map(|function| &function.signature);
-            constructors
-                .chain(members)
-                .for_each(|signature| wanted.insert(classifier.module.as_deref(), signature));
+                .map(|ir| IrModule {
+                    module: ir.module.clone(),
+                    compiler_builtin_owner: ir.compiler_builtin_owner,
+                    trees: Arc::clone(&ir.trees),
+                })
+                .collect(),
+            file_private: context.file_private.clone(),
+        };
+        update(&mut next);
+        *context = Arc::new(next);
+    }
+
+    /// Run `attach` on every package merged so far. Only an inventory no compilation shares yet
+    /// can be changed in place, and only tests build one whose packages are merged before the
+    /// serialized IR is attached.
+    #[cfg(test)]
+    fn attach_to_merged(&mut self, attach: impl Fn(&mut MergedPackage, &MergeContext)) {
+        let context = self.packages.context();
+        self.intrinsics.detach_loaded();
+        let packages = Arc::get_mut(&mut self.packages)
+            .expect("an inventory under construction has no other owner");
+        for slot in packages.slots.values_mut() {
+            if let Some(merged) = slot.merged.get_mut() {
+                attach(merged, &context);
+            }
+        }
+        self.intrinsics
+            .attach_loaded(Arc::clone(&self.packages) as Arc<dyn LoadedIntrinsics>);
+    }
+
+    /// The declarations whose IR holds a parameter default that metadata says exists, over every
+    /// package.
+    #[cfg(test)]
+    pub(super) fn default_selection(&self) -> super::parameter_defaults::DefaultSelection {
+        let mut wanted = super::parameter_defaults::DefaultSelection::default();
+        for merged in self.packages.all_merged() {
+            wanted.absorb(merged.default_selection());
         }
         wanted
     }
 
-    /// Inline declarations, whose prepared bodies a call expands from as templates.
-    pub(super) fn inline_body_selection(&self) -> InlineBodySelection {
-        let mut selected = InlineBodySelection::default();
-        let mut select = |function: &SignedFunction| {
-            if function.declaration.is_inline {
-                selected.insert(function.module.as_deref(), &function.signature);
-            }
-        };
-        self.functions.values().flatten().for_each(&mut select);
-        self.companion_functions
-            .values()
-            .flatten()
-            .for_each(|extension| select(&extension.signed));
-        for classifier in self.classifiers.values() {
-            classifier.functions.iter().for_each(&mut select);
-            classifier.associated_functions.iter().for_each(&mut select);
-        }
-        selected
+    /// Give every function the constant defaults `defaults` holds for it.
+    #[cfg(test)]
+    pub(super) fn attach_defaults(
+        &mut self,
+        defaults: &super::parameter_defaults::ParameterDefaults,
+    ) {
+        self.attach_to_merged(|merged, _| merged.attach_defaults(defaults));
     }
 
-    /// Give every function the constant defaults its library's IR declares for it.
-    pub(super) fn attach_defaults(&mut self, defaults: &ParameterDefaults) {
-        let mut attach = |function: &mut SignedFunction| {
-            let signature = KlibIrSignature::Public(function.signature.clone());
-            function.defaults = defaults.of(function.module.as_deref(), &signature);
-        };
-        self.functions.values_mut().flatten().for_each(&mut attach);
-        self.companion_functions
-            .values_mut()
-            .flatten()
-            .for_each(|extension| attach(&mut extension.signed));
-        for classifier in self.classifiers.values_mut() {
-            for constructor in classifier
-                .constructors
-                .iter_mut()
-                .chain(&mut classifier.private_constructors)
-            {
-                let signature = KlibIrSignature::Public(constructor.signature.clone());
-                constructor.defaults = defaults.of(classifier.module.as_deref(), &signature);
+    fn merged(&self, package: TypeName) -> Option<&MergedPackage> {
+        self.packages.merged(package)
+    }
+
+    /// The package that declares the class or alias `identity`: the nearest enclosing package,
+    /// since a nested class lies inside its outermost class's package.
+    fn declaring_merged(&self, identity: TypeName) -> Option<&MergedPackage> {
+        let mut enclosing = identity.parent();
+        loop {
+            let candidate = enclosing.unwrap_or(TypeName::ROOT);
+            if self.packages.slots.contains_key(&candidate) {
+                return self.merged(candidate);
             }
-            classifier.functions.iter_mut().for_each(&mut attach);
-            classifier
-                .associated_functions
-                .iter_mut()
-                .for_each(&mut attach);
+            enclosing = Some(enclosing?.parent()?);
         }
     }
 
-    fn declare_package(&mut self, segments: &[String]) -> TypeName {
-        segments.iter().fold(TypeName::ROOT, |parent, segment| {
-            let package = type_name_child(parent, segment);
-            self.namespaces.insert(package);
-            package
-        })
+    /// Load `package`, which interns the identity of each declaration it publishes. A probe that
+    /// reads only interned identities calls this first.
+    pub(super) fn load_package(&self, package: TypeName) {
+        let _ = self.merged(package);
     }
 
     pub(super) fn package_exists(&self, parent: TypeName, name: &str) -> bool {
@@ -670,12 +493,69 @@ impl PackageInventory {
         &'a self,
         package: TypeName,
         name: &'a str,
-    ) -> impl Iterator<Item = &'a SignedFunction> {
-        self.functions
-            .get(&package)
+    ) -> impl Iterator<Item = &'a LoadedFunction> {
+        self.merged(package)
             .into_iter()
-            .flatten()
-            .filter(move |function| function.declaration.name == name)
+            .flat_map(move |merged| merged.functions(package, name))
+    }
+
+    /// The top-level functions of `module` that call a C function directly. An interop library
+    /// declares them in its metadata alone: it serializes no IR for them, as it has no body to
+    /// give them. Reads every package.
+    pub(super) fn direct_c_function_signatures<'a>(
+        &'a self,
+        module: &'a str,
+    ) -> impl Iterator<Item = &'a KlibPublicIdSignature> {
+        self.packages
+            .all_merged()
+            .flat_map(move |merged| merged.direct_c_function_signatures(module))
+    }
+
+    /// The accessors of `module`'s C struct classes that read or write a member in place. An
+    /// interop library declares them in its metadata alone: it serializes no IR for them. Reads
+    /// every package.
+    pub(super) fn struct_member_accessor_signatures<'a>(
+        &'a self,
+        module: &'a str,
+    ) -> impl Iterator<Item = KlibAccessorIdSignature> + 'a {
+        self.packages
+            .all_merged()
+            .flat_map(move |merged| merged.struct_member_accessor_signatures(module))
+    }
+
+    /// The getters of `module`'s top-level properties that read a C global through the address a
+    /// C function returns. Reads every package.
+    pub(super) fn dereferencing_getter_signatures<'a>(
+        &'a self,
+        module: &'a str,
+    ) -> impl Iterator<Item = KlibAccessorIdSignature> + 'a {
+        self.packages
+            .all_merged()
+            .flat_map(move |merged| merged.dereferencing_getter_signatures(module))
+    }
+
+    /// The direct supertypes of every class of the Native interop library `module`, by the
+    /// identity each is serialized under. A supertype no library publishes is not listed.
+    pub(super) fn interop_class_supertypes(
+        &self,
+        module: &str,
+    ) -> Vec<(KlibPublicIdSignature, Vec<KlibPublicIdSignature>)> {
+        self.packages
+            .all_merged()
+            .flat_map(|merged| merged.interop_class_supertypes(module))
+            .map(|(class, supertypes)| {
+                let supertypes = supertypes
+                    .into_iter()
+                    .filter_map(|supertype| Some(self.classifier(supertype)?.signature.clone()))
+                    .collect();
+                (class.clone(), supertypes)
+            })
+            .collect()
+    }
+
+    /// The package that serializes `identity`, after the file-private identity it may name.
+    fn declaring_dependency(&self, identity: &KlibDependencyCallable) -> Option<&MergedPackage> {
+        self.merged(declaring_package(&identity.declaration)?)
     }
 
     /// The published function with this exact module-qualified serialized identity and its
@@ -683,64 +563,15 @@ impl PackageInventory {
     /// This is a reverse identity join for dependency-body linking, not a namespace/name lookup.
     pub(super) fn dependency_function(
         &self,
-        identity: &crate::libraries::KlibDependencyCallable,
-    ) -> Option<(crate::libraries::CallablePlacement, &SignedFunction)> {
+        identity: &KlibDependencyCallable,
+    ) -> Option<(crate::libraries::CallablePlacement, &LoadedFunction)> {
         // A file-private intrinsic is published under the public identity its metadata declares.
         let identity = self
             .intrinsics
             .file_private_public_identity(identity)
             .unwrap_or(identity);
-        let crate::libraries::KlibDeclarationSignature::Public(signature) = &identity.declaration
-        else {
-            return None;
-        };
-        Some(
-            match self
-                .dependency_identities()
-                .function(&identity.module, signature)?
-            {
-                PublishedFunction::Shared(Store::Package { package, index }) => (
-                    crate::libraries::CallablePlacement::Package(package),
-                    &self.functions[&package][index],
-                ),
-                PublishedFunction::PrivateExternal { index } => {
-                    let (package, function) = &self.private_externals[index];
-                    (
-                        crate::libraries::CallablePlacement::Package(*package),
-                        function,
-                    )
-                }
-                PublishedFunction::Shared(Store::Companion { classifier, index }) => {
-                    let extension = &self.companion_functions[&classifier][index];
-                    (extension.placement(classifier), &extension.signed)
-                }
-                PublishedFunction::Shared(Store::Member { classifier, index }) => {
-                    let signed = &self.classifiers[&classifier];
-                    (
-                        crate::libraries::CallablePlacement::Member {
-                            owner: classifier,
-                            owner_is_interface: signed.shape.is_interface(),
-                        },
-                        &signed.functions[index],
-                    )
-                }
-                PublishedFunction::Shared(Store::Associated { classifier, index }) => (
-                    crate::libraries::CallablePlacement::Associated {
-                        classifier,
-                        declaration_owner: crate::types::SemanticCallableOwner::Classifier(
-                            classifier,
-                        ),
-                        access_owner: Some(classifier),
-                    },
-                    &self.classifiers[&classifier].associated_functions[index],
-                ),
-            },
-        )
-    }
-
-    fn dependency_identities(&self) -> &DependencyIdentities {
-        self.dependency_identities
-            .get_or_init(|| DependencyIdentities::of(self))
+        self.declaring_dependency(identity)?
+            .dependency_function(identity)
     }
 
     /// The class contract of `classifier`, the class a singleton edge dispatches to.
@@ -748,18 +579,34 @@ impl PackageInventory {
         &self,
         classifier: TypeName,
     ) -> Option<crate::libraries::KlibBodyClassContract> {
-        let class = self.classifiers.get(&classifier)?;
-        Some(crate::libraries::KlibBodyClassContract {
-            module: class.module.clone()?,
-            signature: class.signature.clone(),
-            classifier,
-            parameters: class.type_parameters.klib_body_parameters(),
-            kind: class.shape.kind,
-            modality: class.modality,
-            is_value: class.is_value,
-            is_inner: class.shape.outer_instance.is_some(),
-            is_expect: class.expect,
-            primary_constructor: class.primary_constructor.clone(),
+        let mut contract = self
+            .declaring_merged(classifier)?
+            .class_body_contract(classifier)?;
+        contract.struct_type = self
+            .declaring_merged(classifier)
+            .and_then(|merged| merged.classifier(classifier))
+            .and_then(|class| self.struct_type(class));
+        Some(contract)
+    }
+
+    /// What the generated companion `class` of a Native interop struct initializes to, when its
+    /// qualified `@CStruct.VarType` and the library's `CStructVar.Type` constructor say so.
+    pub(super) fn struct_type(
+        &self,
+        class: &LoadedClassifier,
+    ) -> Option<crate::libraries::CStructVarType> {
+        let (size, align) = crate::libraries::c_struct_var_type(&class.shape.annotations)?;
+        let supertype = crate::types::type_name(crate::libraries::STRUCT_TYPE);
+        let declaring = self.declaring_merged(supertype)?.classifier(supertype)?;
+        Some(crate::libraries::CStructVarType {
+            size,
+            align,
+            super_constructor: KlibDependencyCallable {
+                module: declaring.module.clone()?,
+                declaration: crate::libraries::KlibDeclarationSignature::Public(
+                    declaring.primary_constructor.clone()?,
+                ),
+            },
         })
     }
 
@@ -767,27 +614,14 @@ impl PackageInventory {
     /// spelling recovered from its receiver. Associated declarations are not instance members.
     pub(super) fn dependency_declaring_class(
         &self,
-        identity: &crate::libraries::KlibDependencyCallable,
-    ) -> Option<(TypeName, &SignedClassifier)> {
-        let identities = self.dependency_identities();
-        let owner = match &identity.declaration {
-            crate::libraries::KlibDeclarationSignature::Public(signature) => {
-                identities.function_owner(&identity.module, signature)
-            }
-            crate::libraries::KlibDeclarationSignature::Accessor(accessor) => {
-                identities.accessor_owner(&identity.module, accessor)
-            }
-            // A file-private function is top-level; no class declares one.
-            crate::libraries::KlibDeclarationSignature::FileLocal { .. } => None,
-        }?;
-        Some((owner, &self.classifiers[&owner]))
+        identity: &KlibDependencyCallable,
+    ) -> Option<(TypeName, &LoadedClassifier)> {
+        self.declaring_dependency(identity)?
+            .dependency_declaring_class(identity)
     }
 
     /// Whether the inventory holds a declaration serialized under exactly `identity`.
-    pub(super) fn declares_dependency(
-        &self,
-        identity: &crate::libraries::KlibDependencyCallable,
-    ) -> bool {
+    pub(super) fn declares_dependency(&self, identity: &KlibDependencyCallable) -> bool {
         self.dependency_function(identity).is_some()
             || self.dependency_property(identity).is_some()
             || self.dependency_constructor(identity).is_some()
@@ -797,88 +631,53 @@ impl PackageInventory {
     /// The constructor serialized under exactly `identity`, with the class that declares it.
     pub(super) fn dependency_constructor(
         &self,
-        identity: &crate::libraries::KlibDependencyCallable,
+        identity: &KlibDependencyCallable,
     ) -> Option<(
         TypeName,
-        &SignedClassifier,
-        &super::classifier_signatures::SignedConstructor,
+        &LoadedClassifier,
+        &super::classifier_signatures::LoadedConstructor,
     )> {
-        let crate::libraries::KlibDeclarationSignature::Public(signature) = &identity.declaration
-        else {
-            return None;
-        };
-        let (classifier, position) = self
-            .dependency_identities()
-            .constructor(&identity.module, signature)?;
-        let signed = &self.classifiers[&classifier];
-        Some((
-            classifier,
-            signed,
-            signed.declared_constructors().nth(position)?,
-        ))
+        self.declaring_dependency(identity)?
+            .dependency_constructor(identity)
+    }
+
+    /// The one constructor published under `signature`, with the class that declares it.
+    pub(super) fn sole_constructor(
+        &self,
+        signature: &KlibPublicIdSignature,
+    ) -> Option<(
+        TypeName,
+        &LoadedClassifier,
+        &super::classifier_signatures::LoadedConstructor,
+    )> {
+        self.merged(declaring_package(&KlibDeclarationSignature::Public(
+            signature.clone(),
+        ))?)?
+        .sole_constructor(signature)
     }
 
     /// The enum class whose implicit `values`, `valueOf` or `entries` getter is serialized under
     /// exactly `identity`.
     pub(super) fn dependency_enum_member(
         &self,
-        identity: &crate::libraries::KlibDependencyCallable,
-    ) -> Option<(TypeName, &SignedClassifier)> {
-        let classifier = self
-            .dependency_identities()
-            .enum_member(&identity.module, &identity.declaration)?;
-        Some((classifier, &self.classifiers[&classifier]))
+        identity: &KlibDependencyCallable,
+    ) -> Option<(TypeName, &LoadedClassifier)> {
+        self.declaring_dependency(identity)?
+            .dependency_enum_member(identity)
     }
 
     /// The property whose getter or setter is serialized under exactly `identity`, at its
     /// placement, with the class that declares it as a member or companion-block member.
     pub(super) fn dependency_property(
         &self,
-        identity: &crate::libraries::KlibDependencyCallable,
+        identity: &KlibDependencyCallable,
     ) -> Option<(
         crate::libraries::CallablePlacement,
-        &SignedProperty,
-        Option<&SignedClassifier>,
+        &LoadedProperty,
+        Option<&LoadedClassifier>,
     )> {
-        let crate::libraries::KlibDeclarationSignature::Accessor(accessor) = &identity.declaration
-        else {
-            return None;
-        };
-        Some(
-            match self
-                .dependency_identities()
-                .property(&identity.module, accessor)?
-            {
-                Store::Package { package, index } => (
-                    crate::libraries::CallablePlacement::Package(package),
-                    &self.properties[&package][index],
-                    None,
-                ),
-                Store::Companion { classifier, index } => {
-                    let extension = &self.companion_properties[&classifier][index];
-                    (extension.placement(classifier), &extension.signed, None)
-                }
-                Store::Member { classifier, index } => {
-                    let signed = &self.classifiers[&classifier];
-                    (
-                        crate::libraries::CallablePlacement::Member {
-                            owner: classifier,
-                            owner_is_interface: signed.shape.is_interface(),
-                        },
-                        &signed.properties[index],
-                        Some(signed),
-                    )
-                }
-                Store::Associated { classifier, index } => {
-                    let signed = &self.classifiers[&classifier];
-                    (
-                        super::classifier_records::block_member_placement(classifier),
-                        &signed.associated_properties[index],
-                        Some(signed),
-                    )
-                }
-            },
-        )
+        self.declaring_dependency(identity)?
+            .dependency_property(identity)
     }
 
     /// The top-level properties `package` declares under `name`, in library order.
@@ -886,72 +685,80 @@ impl PackageInventory {
         &'a self,
         package: TypeName,
         name: &'a str,
-    ) -> impl Iterator<Item = &'a SignedProperty> {
-        self.properties
-            .get(&package)
+    ) -> impl Iterator<Item = &'a LoadedProperty> {
+        self.merged(package)
             .into_iter()
-            .flatten()
-            .filter(move |property| property.declaration.name == name)
+            .flat_map(move |merged| merged.properties(package, name))
     }
 
     /// Every published top-level function with its package, in no particular order.
     #[cfg(test)]
-    pub(super) fn all_functions(&self) -> impl Iterator<Item = (TypeName, &SignedFunction)> {
-        self.functions
-            .iter()
-            .flat_map(|(package, functions)| functions.iter().map(move |f| (*package, f)))
+    pub(super) fn all_functions(&self) -> impl Iterator<Item = (TypeName, &LoadedFunction)> {
+        self.packages
+            .all_merged()
+            .flat_map(MergedPackage::all_functions)
     }
 
     /// Every published top-level property with its package, in no particular order.
     #[cfg(test)]
-    pub(super) fn all_properties(&self) -> impl Iterator<Item = (TypeName, &SignedProperty)> {
-        self.properties
-            .iter()
-            .flat_map(|(package, properties)| properties.iter().map(move |p| (*package, p)))
+    pub(super) fn all_properties(&self) -> impl Iterator<Item = (TypeName, &LoadedProperty)> {
+        self.packages
+            .all_merged()
+            .flat_map(MergedPackage::all_properties)
+    }
+
+    /// Every class `package` declares, with its identity, in no particular order.
+    pub(super) fn classifiers_of(
+        &self,
+        package: &crate::metadata::id_signature::KlibNamePath,
+    ) -> impl Iterator<Item = (TypeName, &LoadedClassifier)> {
+        self.merged(loaded_packages::package_identity(package.segments()))
+            .into_iter()
+            .flat_map(MergedPackage::all_classifiers)
     }
 
     /// Every published class with its identity, in no particular order.
-    pub(super) fn all_classifiers(&self) -> impl Iterator<Item = (TypeName, &SignedClassifier)> {
-        self.classifiers
-            .iter()
-            .map(|(identity, classifier)| (*identity, classifier))
+    #[cfg(test)]
+    pub(super) fn all_classifiers(&self) -> impl Iterator<Item = (TypeName, &LoadedClassifier)> {
+        self.packages
+            .all_merged()
+            .flat_map(MergedPackage::all_classifiers)
     }
 
     /// Every companion extension function with the classifier it is named through.
     #[cfg(test)]
     pub(super) fn all_companion_functions(
         &self,
-    ) -> impl Iterator<Item = (TypeName, &CompanionExtension<SignedFunction>)> {
-        self.companion_functions
-            .iter()
-            .flat_map(|(classifier, extensions)| extensions.iter().map(move |e| (*classifier, e)))
+    ) -> impl Iterator<Item = (TypeName, &CompanionExtension<Arc<LoadedFunction>>)> {
+        self.packages
+            .all_merged()
+            .flat_map(MergedPackage::all_companion_functions)
     }
 
     /// Every companion extension property with the classifier it is named through.
     #[cfg(test)]
     pub(super) fn all_companion_properties(
         &self,
-    ) -> impl Iterator<Item = (TypeName, &CompanionExtension<SignedProperty>)> {
-        self.companion_properties
-            .iter()
-            .flat_map(|(classifier, extensions)| extensions.iter().map(move |e| (*classifier, e)))
+    ) -> impl Iterator<Item = (TypeName, &CompanionExtension<Arc<LoadedProperty>>)> {
+        self.packages
+            .all_merged()
+            .flat_map(MergedPackage::all_companion_properties)
     }
 
     /// The published class with exactly this identity.
-    pub(super) fn classifier(&self, identity: TypeName) -> Option<&SignedClassifier> {
-        self.classifiers.get(&identity)
+    pub(super) fn classifier(&self, identity: TypeName) -> Option<&LoadedClassifier> {
+        self.declaring_merged(identity)?.classifier(identity)
     }
 
     /// Whether `identity` is declared by a friend KLIB selected for this compilation.
     pub(super) fn classifier_is_friend(&self, identity: TypeName) -> bool {
-        self.classifiers
-            .get(&identity)
+        self.classifier(identity)
             .is_some_and(|classifier| classifier.internal_friend)
     }
 
     /// The type alias declared with exactly this qualified identity.
     pub(super) fn type_alias(&self, identity: TypeName) -> Option<&AliasExpansion> {
-        self.type_aliases.get(&identity)
+        self.declaring_merged(identity)?.type_alias(identity)
     }
 
     /// The companion extension functions `package` declares under `name`, each with the classifier
@@ -960,8 +767,10 @@ impl PackageInventory {
         &'a self,
         package: TypeName,
         name: &'a str,
-    ) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<SignedFunction>)> {
-        declared_companion_extensions(&self.companion_functions, package, name)
+    ) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<Arc<LoadedFunction>>)> {
+        self.merged(package)
+            .into_iter()
+            .flat_map(move |merged| merged.companion_functions(package, name))
     }
 
     /// The companion extension properties `package` declares under `name`, each with the
@@ -970,53 +779,18 @@ impl PackageInventory {
         &'a self,
         package: TypeName,
         name: &'a str,
-    ) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<SignedProperty>)> {
-        declared_companion_extensions(&self.companion_properties, package, name)
+    ) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<Arc<LoadedProperty>>)> {
+        self.merged(package)
+            .into_iter()
+            .flat_map(move |merged| merged.companion_properties(package, name))
     }
 }
 
-/// The extensions in `by_classifier` that `package` declares under `name`, with their classifier.
-fn declared_companion_extensions<'a, T: CompanionDeclaration>(
-    by_classifier: &'a HashMap<TypeName, Vec<CompanionExtension<T>>>,
-    package: TypeName,
-    name: &'a str,
-) -> impl Iterator<Item = (TypeName, &'a CompanionExtension<T>)> {
-    by_classifier
-        .iter()
-        .flat_map(move |(classifier, extensions)| {
-            extensions
-                .iter()
-                .filter(move |extension| {
-                    extension.package == package && extension.signed.declared_name() == name
-                })
-                .map(move |extension| (*classifier, extension))
-        })
-}
-
-/// The source name of a signed companion extension declaration.
-trait CompanionDeclaration {
-    fn declared_name(&self) -> &str;
-}
-
-impl CompanionDeclaration for SignedFunction {
-    fn declared_name(&self) -> &str {
-        &self.declaration.name
-    }
-}
-
-impl CompanionDeclaration for SignedProperty {
-    fn declared_name(&self) -> &str {
-        &self.declaration.name
-    }
-}
-
-/// The classifier a companion extension names through its receiver; signing proved the receiver
-/// a plain class type.
-fn companion_receiver(
-    receiver: &Option<crate::metadata::semantic::KotlinType>,
-) -> Option<TypeName> {
-    receiver
-        .as_ref()
-        .and_then(|receiver| receiver.internal())
-        .map(type_name)
+/// Declare `segments` as a package, and each package enclosing it as a namespace.
+fn declare_package(namespaces: &mut HashSet<TypeName>, segments: &[String]) {
+    segments.iter().fold(TypeName::ROOT, |parent, segment| {
+        let package = type_name_child(parent, segment);
+        namespaces.insert(package);
+        package
+    });
 }

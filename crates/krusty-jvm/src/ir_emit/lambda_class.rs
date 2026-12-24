@@ -39,12 +39,7 @@ pub(super) fn emit_lambda_class(
     let formatter = JvmSignatureFormatter::new(ir, env);
     // Outside `-Xlambdas=class`, a function type wider than `Function22` is a `FunctionN`:
     // kotlinc's lambda class for it extends `Object`, not `Lambda`, and writes no reflection record.
-    let extends_lambda = crate::lambda_classes::extends_kotlin_lambda(
-        lambda.lambda_origin.is_some(),
-        lambda.sam.is_some(),
-        usize::from(arity),
-        opts.lambda_modes.lambdas == crate::ir_emit::LambdaMode::Class,
-    );
+    let extends_lambda = c.superclass == krusty::types::type_name(LAMBDA);
     // A source lambda class carries kotlinc's reflection record. It extends `Lambda` only for
     // `-Xlambdas=class`; a SAM class uses the source record while extending `Object`.
     let wide_function_lambda = lambda.sam.is_none() && !extends_lambda;
@@ -95,7 +90,7 @@ pub(super) fn emit_lambda_class(
             .ty_at(&lambda.function_type, Wildcards::Supertype)
             .map(|function| format!("L{superclass};{function}")),
     };
-    let mut cw = new_writer_generic(&class, signature.as_deref(), superclass, opts);
+    let mut cw = new_registered_writer_generic(env, &class, signature.as_deref(), superclass, opts);
     if let Some(signature) = &signature {
         cw.set_signature(signature);
     }
@@ -103,15 +98,23 @@ pub(super) fn emit_lambda_class(
     cw.set_access(
         0x0010 | 0x0020 | u16::from(public_class) | if lambda.sam_reference { 0x1000 } else { 0 },
     ); // FINAL | SUPER | publication | SYNTHETIC reference
-    if let Some((owner, method)) = class_enclosure(ir, env.override_results, c, facade) {
-        let method = lambda
-            .default_stub_owner
-            .map(|function| super::method_defaults::default_stub_method(ir, function, &owner))
-            .or(method);
-        match method {
-            Some((name, descriptor)) => cw.set_enclosing_method(&owner, &name, &descriptor),
-            None => cw.set_enclosing_class(&owner),
+
+    // A class built in a lambda whose every use an inline call spliced has no method of that
+    // lambda around it: it is enclosed by the scope the lambda is written in, as kotlinc encloses
+    // a class declared in `suspendCoroutine`'s block by the `invokeSuspend` it was spliced into.
+    let enclosure = match (env.inner_classes.enclosure_of(c).cloned(), c.enclosure) {
+        (Some(_), Some(krusty::ir::IrEnclosure::Function(function)))
+            if ir.lambda_origins.contains_key(&function)
+                && super::lambda_implementation_placement::standalone_method_is_elided(
+                    ir, function, env,
+                ) =>
+        {
+            super::enclosure::lambda_body_enclosure(ir, env.override_results, function, facade)
         }
+        (enclosure, _) => enclosure,
+    };
+    if let Some((owner, method)) = enclosure {
+        super::enclosure::write_enclosure(&mut cw, &owner, method.as_ref());
     }
     let origin = lambda.inline_origin.then(|| {
         super::enclosure::start_inline_class_source_map(
@@ -125,7 +128,6 @@ pub(super) fn emit_lambda_class(
     });
     let regenerated_inline_class = origin.as_ref().is_some_and(|origin| origin.regenerated);
     let replaced_declaration_enclosure = origin.and_then(|origin| origin.declaration_enclosure);
-    env.inner_classes.register(&mut cw);
     match &lambda.sam {
         Some(target) => cw.add_interface(&target.classifier.render()),
         None => cw.add_interface(&jvm_function_interface(arity)),
@@ -156,6 +158,7 @@ pub(super) fn emit_lambda_class(
                 )
             }),
             ty: jvm_value_ty(&field.ty),
+            semantic: field.ty,
             descriptor: ir_type_desc(&field.ty),
             // A call-site-regenerated anonymous object carries the declaration-erased descriptor
             // but publishes no capture-field or constructor generic signature. Its exact
@@ -239,7 +242,7 @@ pub(super) fn emit_lambda_class(
     }
     cw.reserve_method_lvt(&locals);
     if lambda.public_inline {
-        finish_code_sig::<0x0001>(
+        env.run.finish_code_sig::<0x0001>(
             &mut cw,
             "<init>",
             &constructor,
@@ -248,7 +251,7 @@ pub(super) fn emit_lambda_class(
             constructor_signature.as_deref(),
         );
     } else {
-        finish_code_sig::<0x0000>(
+        env.run.finish_code_sig::<0x0000>(
             &mut cw,
             "<init>",
             &constructor,
@@ -312,20 +315,42 @@ pub(super) fn emit_lambda_class(
             &target.classifier.render(),
             false,
             |cw, code| {
-                function_reference_class::emit_reference_delegate(ir, delegate, facade, code, cw)
+                let bound = captures
+                    .iter()
+                    .enumerate()
+                    .map(|(index, capture)| function_reference_class::BoundField {
+                        class: &class,
+                        name: &capture.names.field,
+                        descriptor: &capture.descriptor,
+                        ty: capture.semantic,
+                        box_value_class: delegate.bound_field_boxes.get(index).copied().flatten(),
+                        context: index >= usize::from(delegate.reference.bound),
+                    })
+                    .collect::<Vec<_>>();
+                function_reference_class::emit_reference_delegate(
+                    ir,
+                    &delegate.reference,
+                    &bound,
+                    facade,
+                    code,
+                    cw,
+                )
             },
         );
     }
     match &lambda.sam {
-        Some(target) => emit_sam_bridges(ir, &mut cw, &class, lambda, target),
+        Some(target) => emit_sam_bridges(ir, env.run, &mut cw, &class, lambda, target),
         None => function_reference_invoke::emit_reference_invoke_bridge(
             ir,
+            env.run,
             &mut cw,
             &class,
-            &lambda.bridge,
-            false,
-            lambda.invoke,
-            arity,
+            function_reference_invoke::InvokeBridgeTarget {
+                bridge: &lambda.bridge,
+                suspend: false,
+                invoke: lambda.invoke,
+                arity,
+            },
         ),
     }
     // A transferred inline capture preserves per-expansion closure identity even when transfer
@@ -445,7 +470,8 @@ fn emit_initialization(
     }
     code.ret_void();
     let locals = emitter.frame.max();
-    finish_code::<0x0008>(emitter.cw, "<clinit>", "()V", &mut code, locals);
+    env.run
+        .finish_code::<0x0008>(emitter.cw, "<clinit>", "()V", &mut code, locals);
 }
 
 /// The generic `Signature` of a captured value's field or constructor parameter: a parameterized
@@ -468,6 +494,9 @@ struct Capture {
     /// Whether the regenerated constructor retains this parameter's debug-local row.
     constructor_local: bool,
     ty: Ty,
+    /// The type the capture has before its JVM carrier is chosen: an unsigned value is boxed as
+    /// its value class, not as the wrapper of its carrier.
+    semantic: Ty,
     descriptor: String,
     signature: Option<String>,
     parameter_signature: Option<String>,
@@ -560,6 +589,7 @@ fn erased_sam_slots(ir: &IrFile, impl_fn: u32, target: &krusty::ir::IrSamTarget)
 /// method already is the interface slot.
 fn emit_sam_bridges(
     ir: &IrFile,
+    run: &EmitRun,
     cw: &mut ClassWriter,
     class: &str,
     lambda: &krusty::ir::IrLambdaClass,
@@ -588,6 +618,7 @@ fn emit_sam_bridges(
         }
         emit_sam_bridge(
             ir,
+            run,
             cw,
             class,
             lambda,
@@ -601,6 +632,7 @@ fn emit_sam_bridges(
 /// One bridge of [`emit_sam_bridges`], at the erased slots `erased_parameters`/`erased_result`.
 fn emit_sam_bridge(
     ir: &IrFile,
+    run: &EmitRun,
     cw: &mut ClassWriter,
     class: &str,
     lambda: &krusty::ir::IrLambdaClass,
@@ -650,9 +682,19 @@ fn emit_sam_bridge(
                     slot_ty,
                     semantic_scalar_adapter(semantic, parameter),
                 );
-            } else if let Some(internal) = checkcast_internal(parameter) {
-                let class_ref = cw.class_ref(&internal);
-                code.checkcast(class_ref);
+            } else {
+                let boxed_internal = if slot_ty.is_jvm_scalar() {
+                    box_prim_free(cw, &mut code, slot_ty);
+                    slot_ty.jvm_boxed_ref().and_then(Ty::obj_internal)
+                } else {
+                    None
+                };
+                if let Some(internal) = checkcast_internal(parameter) {
+                    if boxed_internal.is_none_or(|boxed| !boxed.matches(&internal)) {
+                        let class_ref = cw.class_ref(&internal);
+                        code.checkcast(class_ref);
+                    }
+                }
             }
         }
     }
@@ -700,7 +742,7 @@ fn emit_sam_bridge(
         slot += slot_words(slot_ty);
     }
     cw.reserve_method_lvt(&locals);
-    finish_code::<0x1041>(cw, &target.method, &erased, &mut code, 1 + erased_words);
+    run.finish_code::<0x1041>(cw, &target.method, &erased, &mut code, 1 + erased_words);
     let line = ir
         .function_position(invoke)
         .decl_line
@@ -786,7 +828,54 @@ pub(super) fn sam_bootstrap_descriptors(
     if sam_params.len() != lam_tys.len() {
         return Err("selected SAM descriptor has the wrong parameter count");
     }
-    let params: String = lam_tys
+    // The instantiated method type is the interface method specialized to the converted type:
+    // `Comparator<String> { a: CharSequence, b: CharSequence -> … }` is instantiated at
+    // `(String, String)`, not at the wider types the lambda writes. A parameter read through a
+    // contravariant projection (`Comparator<in T>`) has no specialized type to instantiate at, so
+    // it stays the implementation's own; when a suspend implementation's parameter count differs
+    // from the specialized signature (due to its trailing continuation), every slot keeps the
+    // implementation's own type. So does a slot whose specialization erases to `Object` (or an
+    // array of it) while the implementation takes a narrower reference class (`Pair2<Left & Right>`
+    // for written `a: Left, b: Right`): `Object` does not convert to the implementation's
+    // parameter. The same holds for a specialization that erases through a bound (including
+    // `Array<T>`) to a non-`Object` class the written parameter does not widen to (a type
+    // parameter bounded by `Left` and `Right` erases to `Left`), which kotlinc instantiates
+    // anyway and fails to link.
+    let fixes_bound_erasure = !ir
+        .reference
+        .has(krusty::kotlin_version::Quirk::JvmSamLambdaBoundErasedSlotFailsToLink);
+    let specialized = krusty::jvm::method_descriptors::jvm_tys(&target.parameters);
+    let instantiated: Vec<Ty> = if specialized.len() == lam_tys.len() {
+        specialized
+            .iter()
+            .zip(lam_tys)
+            .enumerate()
+            .map(|(index, (&specialized, &own))| {
+                let spec_desc = krusty::jvm::names::type_descriptor(specialized);
+                let own_desc = krusty::jvm::names::type_descriptor(own);
+                let erased_wider = erased_slot_wider_to_top(&spec_desc, &own_desc);
+                let bound_erased = fixes_bound_erasure
+                    && specialized != own
+                    && !is_erased_top(&own_desc)
+                    && erases_through_a_bound(target.parameters[index]);
+                if erased_wider
+                    || bound_erased
+                    || target
+                        .contravariant_parameters
+                        .get(index)
+                        .copied()
+                        .unwrap_or(false)
+                {
+                    own
+                } else {
+                    specialized
+                }
+            })
+            .collect()
+    } else {
+        lam_tys.to_vec()
+    };
+    let params: String = instantiated
         .iter()
         .zip(sam_params)
         .map(|(&logical, physical)| {
@@ -825,14 +914,37 @@ fn has_bounded_erasure_mismatch(sam: &str, instantiated: &str) -> bool {
         && (sam_params
             .iter()
             .zip(inst_params)
-            .any(|(slot, specialized)| erased_top_against_bound(specialized, slot))
-            || erased_top_against_bound(inst_ret, sam_ret))
+            .any(|(slot, specialized)| erased_slot_wider_to_top(specialized, slot))
+            || erased_slot_wider_to_top(inst_ret, sam_ret))
 }
 
-/// `Object`/`Any` is not a subtype of a more specific reference. That is the mismatch
-/// `LambdaMetafactory` reports as "class java.lang.Object is not a subtype of …".
-fn erased_top_against_bound(specialized: &str, sam_slot: &str) -> bool {
-    is_erased_top(specialized) && descriptor_is_reference(sam_slot) && !is_erased_top(sam_slot)
+/// Whether `spec_desc` erases to `Object` (or matching-depth array of `Object`) while
+/// `own_desc` is a narrower reference descriptor.
+fn erased_slot_wider_to_top(mut spec_desc: &str, mut own_desc: &str) -> bool {
+    while let (Some(spec_elem), Some(own_elem)) =
+        (spec_desc.strip_prefix('['), own_desc.strip_prefix('['))
+    {
+        spec_desc = spec_elem;
+        own_desc = own_elem;
+    }
+    is_erased_top(spec_desc) && !is_erased_top(own_desc) && super::descriptor_is_reference(own_desc)
+}
+
+/// Whether the JVM erasure of `ty` is chosen by a bound, not by the type itself: a type parameter,
+/// a captured type, an intersection, or a reference array of one erases through that bound,
+/// which a use of the type need not widen to. Generic classes erase to their raw class independent
+/// of type arguments, so reference arrays are the only compound type preserving element bounds.
+fn erases_through_a_bound(ty: Ty) -> bool {
+    match ty.kind() {
+        TyKind::Nullable(inner)
+        | TyKind::DefinitelyNotNull(inner)
+        | TyKind::PlatformNullable(inner)
+        | TyKind::MutabilityFlexible(inner) => erases_through_a_bound(inner),
+        TyKind::TyParam(..) | TyKind::Var(..) | TyKind::Captured(..) | TyKind::Intersection(..) => {
+            true
+        }
+        _ => ty.is_reference_array() && ty.array_read_elem().is_some_and(erases_through_a_bound),
+    }
 }
 
 fn is_erased_top(descriptor: &str) -> bool {
@@ -854,7 +966,7 @@ pub(super) fn bounded_erasure_needs_class(
 
 #[cfg(test)]
 mod specialization_tests {
-    use super::has_bounded_erasure_mismatch;
+    use super::{has_bounded_erasure_mismatch, Ty};
 
     #[test]
     fn object_parameter_does_not_link_against_a_bounded_sam_slot() {
@@ -879,5 +991,21 @@ mod specialization_tests {
             "(Ljava/lang/String;)V",
             "(Ljava/lang/String;)V"
         ));
+    }
+
+    #[test]
+    fn nested_reference_arrays_preserve_bound_erasure_and_object_peeling() {
+        let param = Ty::ty_param("T", Ty::obj("Left"));
+        assert!(super::erases_through_a_bound(Ty::array(param)));
+        assert!(super::erases_through_a_bound(Ty::array(Ty::array(param))));
+        assert!(!super::erases_through_a_bound(Ty::obj_args(
+            "kotlin/collections/List",
+            &[param],
+        )));
+        assert!(super::erased_slot_wider_to_top(
+            "[Ljava/lang/Object;",
+            "[LRight;"
+        ));
+        assert!(!super::erased_slot_wider_to_top("[LLeft;", "[I"));
     }
 }

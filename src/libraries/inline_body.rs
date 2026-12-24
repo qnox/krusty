@@ -128,6 +128,13 @@ pub struct InlineBodySource {
     /// Source name of the body's iteration element local (`element`), when it declares one. The
     /// extension receiver's local is named from `callee` by the target backend, not stored here.
     pub element: Option<Box<str>>,
+    /// Type of that element local where it is narrower than its traversal's erased result: the
+    /// declared element erased as kotlinc erases type parameters (`Map.forEach`'s
+    /// `Map.Entry<*, *>`). The body narrows each element before storing it.
+    pub element_ty: Option<crate::types::Ty>,
+    /// Resolved line the body's table opens again at the store of its prepared iterator, where
+    /// kotlinc restated the line after an inlined `iterator()`.
+    pub iterator_store_line: Option<u16>,
 }
 
 /// A declaration-defined inline body whose source-independent control-flow shape must be expanded

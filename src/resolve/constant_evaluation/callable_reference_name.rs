@@ -38,6 +38,7 @@ pub(in crate::resolve) fn selected_reference_name<'a>(
         ExprLowering::LocalFunction {
             stmt_id,
             bound_receiver,
+            ..
         }
         | ExprLowering::AdaptedLocalFunctionRef {
             stmt_id,
@@ -83,6 +84,21 @@ pub(in crate::resolve) fn selected_reference_name<'a>(
     Some(ReferenceName { name, receiver })
 }
 
+/// A bound extension receiver is skipped by kotlinc's constant callable-reference evaluator.
+pub(super) fn binds_extension_receiver(lowering: &ExprLowering) -> bool {
+    match lowering {
+        ExprLowering::LocalFunction { bound_receiver, .. }
+        | ExprLowering::AdaptedLocalFunctionRef { bound_receiver, .. } => *bound_receiver,
+        ExprLowering::CallableReference { target, .. }
+        | ExprLowering::AdaptedCallableReference { target, .. } => match target {
+            CallableReferenceTarget::Extension { .. } => true,
+            CallableReferenceTarget::Property(property) => property.extension_facade.is_some(),
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 fn explicit_when(bound: bool) -> ReferenceReceiver {
     if bound {
         ReferenceReceiver::Value
@@ -111,9 +127,8 @@ fn target_name(target: &CallableReferenceTarget) -> &str {
 /// capturing it, while capture accounting has already recorded its use.
 pub(in crate::resolve) fn reference_name_reads(
     file: &File,
-    fragment: super::super::SourceFragmentMode,
     expr_lowers: &HashMap<ExprId, ExprLowering>,
-) -> crate::frontend::ReferenceNameReads {
+) -> HashMap<ExprId, (ExprId, ReferenceNameRead)> {
     // `kotlin.reflect.KCallable.name: String`, the member property every callable reference's
     // `name` selects, whatever reference type it is read through.
     let callable_name = type_name("kotlin/reflect/KCallable");
@@ -124,7 +139,7 @@ pub(in crate::resolve) fn reference_name_reads(
                 if *owner == callable_name && name == "name" && *declaration_ty == Ty::String
         )
     };
-    let reads = expr_lowers
+    expr_lowers
         .keys()
         .copied()
         .filter(selects_name)
@@ -167,9 +182,5 @@ pub(in crate::resolve) fn reference_name_reads(
             };
             Some((read, (*receiver, replacement)))
         })
-        .collect();
-    crate::frontend::ReferenceNameReads {
-        reads,
-        released_syntax: fragment != super::super::SourceFragmentMode::Complete,
-    }
+        .collect()
 }

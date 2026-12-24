@@ -9,7 +9,10 @@ impl Classpath {
     pub(in crate::jvm) fn validate_builtins(
         &self,
     ) -> Result<(), std::sync::Arc<BuiltinsLoadError>> {
-        if self.builtins_validated.get() {
+        if self
+            .builtins_validated
+            .load(std::sync::atomic::Ordering::Relaxed)
+        {
             return Ok(());
         }
         let tree = self.package_tree();
@@ -25,7 +28,8 @@ impl Classpath {
             self.try_selected_builtins_file_for_package(package)?;
         }
         if self.catalog_complete() {
-            self.builtins_validated.set(true);
+            self.builtins_validated
+                .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         Ok(())
     }
@@ -56,7 +60,9 @@ mod tests {
         classpath
             .validate_builtins()
             .expect("stdlib builtins validate");
-        assert!(classpath.builtins_validated.get());
+        assert!(classpath
+            .builtins_validated
+            .load(std::sync::atomic::Ordering::Relaxed));
         assert!(!classpath.builtins.borrow().is_empty());
         classpath.builtins.borrow_mut().clear();
 
@@ -82,7 +88,9 @@ mod tests {
             .validate_builtins()
             .expect_err("corrupt builtins")
             .to_string();
-        assert!(!classpath.builtins_validated.get());
+        assert!(!classpath
+            .builtins_validated
+            .load(std::sync::atomic::Ordering::Relaxed));
         let second = classpath
             .validate_builtins()
             .expect_err("failure is not remembered")
@@ -110,7 +118,9 @@ mod tests {
             .validate_builtins()
             .expect("an unreadable entry with no selected builtins still initializes");
         assert!(
-            !classpath.builtins_validated.get(),
+            !classpath
+                .builtins_validated
+                .load(std::sync::atomic::Ordering::Relaxed),
             "an incomplete catalog must be probed again"
         );
 

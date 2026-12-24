@@ -29,7 +29,9 @@ pub use deprecation::{
     DeprecationLevel,
 };
 pub use overridden_declaration::OverriddenDeclaration;
-pub use semantic_call_role::{ConstNumericOperation, ConstStringOperation, SemanticCallRole};
+pub use semantic_call_role::{
+    ConstNumericOperation, ConstStringOperation, ConstUnaryNumeric, SemanticCallRole,
+};
 pub use semantic_callable_owner::SemanticCallableOwner;
 pub use suspension::continuation_passing;
 pub use value_conversion::{value_conversion, ValueConversion};
@@ -49,7 +51,8 @@ pub use substitute::{
     declares_formal, ty_canonicalize_params, ty_map_symbols, ty_rename_params,
     ty_replace_formals_along, ty_subst_alias_expansion, ty_subst_formals, ty_subst_keep_unbound,
     ty_subst_keep_unbound_closed, ty_subst_supertype_template, ty_with_param_bounds,
-    ty_with_transitive_param_bounds, ty_without_type_use_annotations, TyParamBindings,
+    ty_with_transitive_param_bounds, ty_without_type_use_annotations, undeclared_type_parameters,
+    TyParamBindings,
 };
 pub use substitute::{ty_subst, ty_subst_all, ty_subst_applied_arguments, TyParamKey};
 
@@ -78,16 +81,17 @@ use std::fmt;
 use std::sync::OnceLock;
 pub use thin_handles::{CaptureBoundsRef, IntersectionParts, TyList, TyParamName};
 mod capture;
-pub use ty_kind::{CaptureBounds, CaptureId, TyKind};
+pub use ty_kind::{CaptureBounds, CaptureId, CaptureOrigin, TyKind};
 mod type_name_list;
 pub use type_name_list::TypeNameList;
 pub use type_parameter_identity::declaration_type_parameter;
 pub use type_parameter_identity::type_parameter_source_name;
 pub use type_parameter_identity::{
-    call_site_type_variable, constructor_type_parameter, generated_function_type_parameter,
-    hidden_captured_type_parameter, is_nested_result_type_variable, metadata_type_parameter,
-    nested_result_type_variable, postponed_call_type_variable, postponed_variable_origin,
-    ty_declared_at_call, ty_mentions_call_variable, ty_names_call_formal, CallSiteIdentity,
+    call_site_type_variable, call_site_variable, constructor_type_parameter,
+    generated_function_type_parameter, hidden_captured_type_parameter,
+    is_nested_result_type_variable, metadata_type_parameter, nested_result_type_variable,
+    postponed_call_type_variable, postponed_variable_origin, ty_declared_at_call,
+    ty_mentions_call_variable, ty_names_call_formal, CallSiteIdentity,
 };
 
 pub use crate::assertions::{AssertionCompilation, AssertionMode};
@@ -490,6 +494,9 @@ impl Ty {
                 Ty::intern(TyKind::PlatformNullable(inner))
             }
             TyKind::Null | TyKind::Error => inner,
+            // A flexible type variable replaced by a projection (`SELF!` bound to `out X`) is the
+            // projection: it is not a type, so it has no platform interval of its own.
+            TyKind::InProjection(_) | TyKind::OutProjection(_) | TyKind::StarProjection(_) => inner,
             _ => Ty::intern(TyKind::PlatformNullable(inner)),
         }
     }
@@ -538,27 +545,40 @@ impl Ty {
     /// is a subtype of the bound its projection reads (`*` and `out X` keep the readable bound they
     /// carry; `in X` reads the formal's declared bound) and a supertype of `X` for `in X`.
     pub fn captured(id: CaptureId, projection: Ty, formal_bound: Ty) -> Ty {
-        let (upper, lower) = match projection.kind() {
-            TyKind::StarProjection(_) => {
-                // The projection a capture stands for is the bare star: the declared bound is the
-                // capture's own upper bound, not part of what it is approximated back to.
-                return Ty::intern(TyKind::Captured(
-                    id,
-                    CaptureBoundsRef::new(CaptureBounds {
-                        projection: Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any"))),
-                        upper: formal_bound,
-                        lower: Ty::Nothing,
-                    }),
-                ));
-            }
-            TyKind::OutProjection(upper) => (upper, Ty::Nothing),
-            TyKind::InProjection(lower) => (formal_bound, lower),
+        Self::capture(id, projection, formal_bound, None)
+    }
+
+    /// Capture an argument while retaining its original classifier parameter for approximation.
+    pub fn captured_argument(
+        id: CaptureId,
+        projection: Ty,
+        formal_bound: Ty,
+        origin: CaptureOrigin,
+    ) -> Ty {
+        Self::capture(id, projection, formal_bound, Some(origin))
+    }
+
+    fn capture(
+        id: CaptureId,
+        projection: Ty,
+        formal_bound: Ty,
+        origin: Option<CaptureOrigin>,
+    ) -> Ty {
+        let (projection, upper, lower) = match projection.kind() {
+            TyKind::StarProjection(_) => (
+                Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any"))),
+                formal_bound,
+                Ty::Nothing,
+            ),
+            TyKind::OutProjection(up) => (projection, Ty::out_upper(up, formal_bound), Ty::Nothing),
+            TyKind::InProjection(lower) => (projection, formal_bound, lower),
             _ => return projection,
         };
         Ty::intern(TyKind::Captured(
             id,
             CaptureBoundsRef::new(CaptureBounds {
                 projection,
+                origin,
                 upper,
                 lower,
             }),
@@ -724,6 +744,9 @@ impl Ty {
                     current = bound
                 }
                 TyKind::Captured(_, bounds) => current = bounds.upper,
+                TyKind::Intersection(parts) => {
+                    return parts.iter().copied().all(Ty::upper_bound_admits_null);
+                }
                 _ => return false,
             }
         }
@@ -1443,21 +1466,34 @@ impl Ty {
                 platform_upper_bound,
             )
         };
+        // A builtin keeps its simple name unless the diagnostic also names a different classifier
+        // spelled the same (`java.lang.String` beside `kotlin.String`).
+        let builtin = |simple: &str| {
+            let identity = type_name(&format!("kotlin/{simple}"));
+            if context
+                .iter()
+                .any(|ty| ty.contains_distinct_classifier_with_segment(identity))
+            {
+                format!("kotlin.{simple}")
+            } else {
+                simple.to_string()
+            }
+        };
         match self.kind() {
-            TyKind::INT => "Int".to_string(),
-            TyKind::BYTE => "Byte".to_string(),
-            TyKind::SHORT => "Short".to_string(),
-            TyKind::LONG => "Long".to_string(),
-            TyKind::FLOAT => "Float".to_string(),
-            TyKind::DOUBLE => "Double".to_string(),
-            TyKind::BOOLEAN => "Boolean".to_string(),
-            TyKind::CHAR => "Char".to_string(),
-            TyKind::UBYTE => "UByte".to_string(),
-            TyKind::USHORT => "UShort".to_string(),
-            TyKind::UINT => "UInt".to_string(),
-            TyKind::ULONG => "ULong".to_string(),
-            TyKind::STRING => "String".to_string(),
-            TyKind::Unit => "Unit".to_string(),
+            TyKind::INT => builtin("Int"),
+            TyKind::BYTE => builtin("Byte"),
+            TyKind::SHORT => builtin("Short"),
+            TyKind::LONG => builtin("Long"),
+            TyKind::FLOAT => builtin("Float"),
+            TyKind::DOUBLE => builtin("Double"),
+            TyKind::BOOLEAN => builtin("Boolean"),
+            TyKind::CHAR => builtin("Char"),
+            TyKind::UBYTE => builtin("UByte"),
+            TyKind::USHORT => builtin("UShort"),
+            TyKind::UINT => builtin("UInt"),
+            TyKind::ULONG => builtin("ULong"),
+            TyKind::STRING => builtin("String"),
+            TyKind::Unit => builtin("Unit"),
             TyKind::Obj(n, args) => {
                 let base = classifier(n).unwrap_or_else(|| {
                     if context
@@ -1553,8 +1589,23 @@ impl Ty {
                 .collect::<Vec<_>>()
                 .join(" & "),
             // kotlinc words a capture by its projection alone; the identity stays in `name`.
-            TyKind::Captured(_, bounds) => {
-                format!("CapturedType({})", render(bounds.projection))
+            // Captures of one projection that a single diagnostic tells apart are numbered in
+            // order of appearance across `context`, as kotlinc numbers them.
+            TyKind::Captured(id, bounds) => {
+                let mut mentioned = Vec::new();
+                for ty in context {
+                    ty.captures_in_order(&mut mentioned);
+                }
+                let same = mentioned
+                    .iter()
+                    .filter(|(_, projection)| *projection == bounds.projection)
+                    .map(|(known, _)| *known)
+                    .collect::<Vec<_>>();
+                let name = format!("CapturedType({})", render(bounds.projection));
+                match same.iter().position(|known| *known == id) {
+                    Some(position) if same.len() > 1 => format!("{name}#{}", position + 1),
+                    _ => name,
+                }
             }
             // A call's variable is never published; a diagnostic about one is worded by the formal
             // it stands for.
@@ -1784,7 +1835,7 @@ impl Ty {
         let hi = hi.range_operand_bound();
         Some(match (lo, hi) {
             (Ty::Char, Ty::Char) => Ty::Char,
-            (Ty::UInt, Ty::UInt) => Ty::UInt,
+            (Ty::UByte, Ty::UByte) | (Ty::UShort, Ty::UShort) | (Ty::UInt, Ty::UInt) => Ty::UInt,
             (Ty::ULong, Ty::ULong) => Ty::ULong,
             (left, right) if left.is_int_range_operand() && right.is_int_range_operand() => Ty::Int,
             (left, right)
@@ -2517,6 +2568,19 @@ mod tests {
         );
         assert_eq!(Ty::array(Ty::Int).array_read_elem(), Some(Ty::Int));
         assert_eq!(Ty::array(Ty::String).array_read_elem(), Some(Ty::String));
+    }
+
+    #[test]
+    fn a_whole_array_for_a_vararg_is_read_through_its_element() {
+        let string = Ty::String;
+        let expected = Ty::spread_array(string);
+        assert_eq!(Ty::array(string).vararg_whole_array_expectation(), expected);
+        assert_eq!(expected.vararg_whole_array_expectation(), expected);
+        // A primitive array keeps its declared type: it has no projected form.
+        assert_eq!(
+            Ty::obj("kotlin/IntArray").vararg_whole_array_expectation(),
+            Ty::obj("kotlin/IntArray")
+        );
     }
 
     #[test]

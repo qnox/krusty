@@ -703,6 +703,167 @@ fun use() { two(1); P(y = 2); listOf(1).subList(0) }
                 "Missing.kt:5:41: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'toIndex'.",
             ],
         },
+        // An argument beyond the callee's parameters: kotlinc reports the first surplus argument,
+        // quoting the function's or constructor's declaration.
+        Case {
+            file: "TooMany.kt",
+            source: "\
+fun two(a: Int, b: Int = 0) = a + b
+class P(val x: Int)
+fun Int.ext(a: Int): Int = a
+fun use() { two(1, 2, 3); P(1, 2); 5.ext(1, 2) }
+",
+            arguments: &[],
+            diagnostics: &[
+                "TooMany.kt:4:23: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'fun two(a: Int, b: Int = ...): Int'.",
+                "TooMany.kt:4:32: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'constructor(x: Int): P'.",
+                "TooMany.kt:4:45: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'fun Int.ext(a: Int): Int'.",
+            ],
+        },
+        // Surplus arguments next to a mapping error of another kind, on one function and on a
+        // constructor: kotlinc reports both and quotes the declaration in the surplus one.
+        Case {
+            file: "TooManyAndNamed.kt",
+            source: "\
+fun one(a: Int) = a
+class Q(val x: Int)
+fun use() { one(1, 2, b = 3); Q(1, 2, y = 3) }
+",
+            arguments: &[],
+            diagnostics: &[
+                "TooManyAndNamed.kt:3:20: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'fun one(a: Int): Int'.",
+                "TooManyAndNamed.kt:3:23: error: [NAMED_PARAMETER_NOT_FOUND] No parameter with name 'b' found.",
+                "TooManyAndNamed.kt:3:36: error: [TOO_MANY_ARGUMENTS] Too many arguments for 'constructor(x: Int): Q'.",
+                "TooManyAndNamed.kt:3:39: error: [NAMED_PARAMETER_NOT_FOUND] No parameter with name 'y' found.",
+            ],
+        },
+        // Type arguments whose count the classifier, typealias, function or constructor does not declare: kotlinc names each one and quotes the declaration.
+        Case {
+            file: "WrongTypeArgs.kt",
+            source: "\
+class Box<T>(val t: T)
+fun <T> ident(x: T) = x
+fun f(b: Box) {}
+fun g() = ident<Int, Int>(1)
+fun k() = Box<Int, Int>(1)
+typealias A<T> = List<T>
+fun h(a: A) {}
+",
+            arguments: &[],
+            diagnostics: &[
+                "WrongTypeArgs.kt:3:10: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'class Box<T> : Any'.",
+                "WrongTypeArgs.kt:4:16: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'fun <T> ident(x: T): T'.",
+                "WrongTypeArgs.kt:5:14: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'constructor<T>(t: T): Box<T>'.",
+                "WrongTypeArgs.kt:7:10: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'typealias A<T> = List<T>'.",
+            ],
+        },
+        // A delegation call with an unknown named argument leaves its required parameters unfilled:
+        // kotlinc reports each at the `super` keyword, then the unknown name.
+        Case {
+            file: "DelegationMissing.kt",
+            source: "\
+open class A(val x: Int, val y: Int)
+class B : A {
+    constructor() : super(z = 1)
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "DelegationMissing.kt:3:21: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'x'.",
+                "DelegationMissing.kt:3:21: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'y'.",
+                "DelegationMissing.kt:3:27: error: [NAMED_PARAMETER_NOT_FOUND] No parameter with name 'z' found.",
+            ],
+        },
+        // A reference to an overloaded top-level function that nothing expected narrows: kotlinc
+        // reports the ambiguity on the name and lists every candidate.
+        Case {
+            file: "AmbiguousReference.kt",
+            source: "\
+fun foo(a: Int) {}
+fun foo(a: String) {}
+val r = ::foo
+fun use(f: (Int) -> Unit) {}
+fun g() { use(::foo) }
+",
+            arguments: &[],
+            diagnostics: &[
+                "AmbiguousReference.kt:3:11: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "fun foo(a: Int): Unit",
+                "fun foo(a: String): Unit",
+            ],
+        },
+        // A block body that can reach its end where a value is required: kotlinc reports it at the
+        // body's closing brace, for functions, accessors and local functions alike.
+        Case {
+            file: "NoReturn.kt",
+            source: "\
+fun plain(): Int {
+}
+class C {
+    val p: Int
+        get() {
+        }
+    fun m(b: Boolean): String {
+        if (b) return \"\"
+    }
+}
+fun local() {
+    fun inner(): Int {
+    }
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "NoReturn.kt:2:1: error: [NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY] Missing return statement.",
+                "NoReturn.kt:6:9: error: [NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY] Missing return statement.",
+                "NoReturn.kt:9:5: error: [NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY] Missing return statement.",
+                "NoReturn.kt:13:5: error: [NO_RETURN_IN_FUNCTION_WITH_BLOCK_BODY] Missing return statement.",
+            ],
+        },
+        // A `when` used as a value that its branches do not cover: the diagnostic names the
+        // branches the subject still needs, or only `else` where none can be named.
+        Case {
+            file: "Exhaustive.kt",
+            source: "\
+enum class E { A, B, C }
+sealed class S
+class S1 : S()
+class S2 : S()
+fun enumWhen(e: E): Int = when (e) { E.A -> 1 }
+fun sealedWhen(s: S): Int = when (s) { is S1 -> 1 }
+fun plain(i: Int): Int = when (i) { 1 -> 1 }
+fun bool(b: Boolean): Int = when (b) { true -> 1 }
+fun nullable(e: E?): Int = when (e) { E.A -> 1; E.B -> 2; E.C -> 3 }
+",
+            arguments: &[],
+            diagnostics: &[
+                "Exhaustive.kt:5:27: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'B', 'C' branches or an 'else' branch.",
+                "Exhaustive.kt:6:29: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'is S2' branch or an 'else' branch.",
+                "Exhaustive.kt:7:26: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add an 'else' branch.",
+                "Exhaustive.kt:8:29: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'false' branch or an 'else' branch.",
+                "Exhaustive.kt:9:28: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add the 'null' branch or an 'else' branch.",
+            ],
+        },
+        // A runtime type test whose target's arguments the operand does not prove.
+        Case {
+            file: "Erased.kt",
+            source: "\
+fun f(a: Any, l: List<String>) {
+    a is List<String>
+    a as? List<Int>
+    l is MutableList<String>
+    a is Array<String>
+}
+class G<T>
+fun g(a: Any) { a is G<Int> }
+",
+            arguments: &[],
+            diagnostics: &[
+                "Erased.kt:2:10: error: [CANNOT_CHECK_FOR_ERASED] Cannot check for instance of erased type 'List<String>'.",
+                "Erased.kt:5:10: error: [CANNOT_CHECK_FOR_ERASED] Cannot check for instance of erased type 'Array<String>'.",
+                "Erased.kt:8:22: error: [CANNOT_CHECK_FOR_ERASED] Cannot check for instance of erased type 'G<Int>'.",
+            ],
+        },
         Case {
             file: "Forbidden.kt",
             source: "\

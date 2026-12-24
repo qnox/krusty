@@ -1,53 +1,75 @@
-//! Memoized `(namespace, name)` lookups over the signed inventory.
+//! Memoized `(namespace, name)` lookups over the loaded inventory.
 
 use crate::fx_hash::HashMap;
-use std::cell::RefCell;
-use std::rc::Rc;
 
 use super::builtin_realizations;
 use super::classifier_records::{associated_callables, classifier_record};
-use super::declaration_signatures::{SignedFunction, SignedProperty};
+use super::declaration_signatures::{LoadedFunction, LoadedProperty};
 use super::external_identities::ExternalIdentities;
 use super::inventory::PackageInventory;
+use crate::fir::ExternalCallableId;
 use crate::libraries::{
     declared_function, declared_property, function_classifiers, CallablePlacement, Callables,
-    ClassifierDeclaration, ExternalCallableKind, FnKind, FunctionInfo, FunctionSet,
-    PropertyAccessorNames, PropertyInfo, PropertySet, ResolvedSymbols,
+    ClassifierDeclaration, ExternalCallableKind, ExternalCallableRealization, FnKind, FunctionInfo,
+    FunctionSet, KlibDependencyCallable, PropertyAccessorNames, PropertyInfo, PropertySet,
+    ResolvedSymbols,
 };
 use crate::symbol_source::SymbolNamespace;
 use crate::types::TypeName;
+use crate::worker_cells::SharedCell;
 
 /// The records of one namespace, by declaration name.
-type NamespaceRecords = HashMap<Box<str>, Rc<ResolvedSymbols>>;
+type NamespaceRecords = HashMap<Box<str>, std::sync::Arc<ResolvedSymbols>>;
 
 /// One immutable record per lookup key. A record is built at most once, so every lookup of a key
 /// returns the same candidates carrying the same identities.
 #[derive(Default)]
 pub(super) struct SymbolLookups {
-    records: RefCell<HashMap<SymbolNamespace, NamespaceRecords>>,
+    records: SharedCell<HashMap<SymbolNamespace, NamespaceRecords>>,
+    dependency_callables: SharedCell<HashMap<KlibDependencyCallable, DependencyCallable>>,
 }
 
+/// The identity and realization a linked dependency declaration resolves to, if it resolves.
+type DependencyCallable = Option<(ExternalCallableId, ExternalCallableRealization)>;
+
 impl SymbolLookups {
+    /// The declaration `linked` names, realized at most once: every walk, support unit and inline
+    /// template that reaches the same dependency reads the first realization.
+    pub(super) fn dependency_callable(
+        &self,
+        linked: &KlibDependencyCallable,
+        realize: impl FnOnce() -> DependencyCallable,
+    ) -> DependencyCallable {
+        if let Some(known) = self.dependency_callables.borrow().get(linked) {
+            return known.clone();
+        }
+        let realized = realize();
+        self.dependency_callables
+            .borrow_mut()
+            .insert(linked.clone(), realized.clone());
+        realized
+    }
+
     pub(super) fn symbols(
         &self,
         namespace: SymbolNamespace,
         name: &str,
         build: impl FnOnce() -> ResolvedSymbols,
-    ) -> Rc<ResolvedSymbols> {
+    ) -> std::sync::Arc<ResolvedSymbols> {
         if let Some(record) = self
             .records
             .borrow()
             .get(&namespace)
             .and_then(|records| records.get(name))
         {
-            return Rc::clone(record);
+            return std::sync::Arc::clone(record);
         }
-        let record = Rc::new(build());
+        let record = std::sync::Arc::new(build());
         self.records
             .borrow_mut()
             .entry(namespace)
             .or_default()
-            .insert(name.into(), Rc::clone(&record));
+            .insert(name.into(), std::sync::Arc::clone(&record));
         record
     }
 }
@@ -63,7 +85,10 @@ pub(super) fn declared_symbols(
     name: &str,
 ) -> ResolvedSymbols {
     // A probe never interns its leaf: only an already-interned identity can name a published
-    // classifier.
+    // classifier, and a package interns its declarations' identities when it is loaded.
+    if let SymbolNamespace::Package(package) = namespace {
+        inventory.load_package(package);
+    }
     let declared_identity = namespace.existing_classifier(name);
     let alias = declared_identity.and_then(|identity| inventory.type_alias(identity));
     let declared = declared_identity.filter(|identity| inventory.classifier(*identity).is_some());
@@ -101,10 +126,11 @@ pub(super) fn declared_symbols(
         SymbolNamespace::Package(package) => (
             inventory
                 .functions(package, name)
-                .map(|signed| {
+                .map(|loaded| {
                     published_function(
+                        inventory,
                         identities,
-                        signed,
+                        loaded,
                         CallablePlacement::Package(package),
                         &Default::default(),
                     )
@@ -112,10 +138,10 @@ pub(super) fn declared_symbols(
                 .collect(),
             inventory
                 .properties(package, name)
-                .map(|signed| {
+                .map(|loaded| {
                     published_property(
                         identities,
-                        signed,
+                        loaded,
                         CallablePlacement::Package(package),
                         &Default::default(),
                     )
@@ -160,8 +186,9 @@ fn package_companion_extensions(
         .companion_functions(package, name)
         .map(|(classifier, extension)| {
             published_function(
+                inventory,
                 identities,
-                &extension.signed,
+                &extension.loaded,
                 extension.placement(classifier),
                 &Default::default(),
             )
@@ -172,7 +199,7 @@ fn package_companion_extensions(
         .map(|(classifier, extension)| {
             published_property(
                 identities,
-                &extension.signed,
+                &extension.loaded,
                 extension.placement(classifier),
                 &Default::default(),
             )
@@ -224,21 +251,40 @@ fn realization_kind(placement: CallablePlacement, extension: bool) -> ExternalCa
     }
 }
 
-/// Normalize one signed function at `placement` and give it its declaration's identity.
+/// Normalize one loaded function at `placement` and give it its declaration's identity.
 pub(super) fn published_function(
+    inventory: &PackageInventory,
     identities: &ExternalIdentities,
-    signed: &SignedFunction,
+    loaded: &LoadedFunction,
     placement: CallablePlacement,
     enclosing: &crate::libraries::EnclosingBounds,
 ) -> FunctionInfo {
     let mut function = declared_function(
         placement,
-        &signed.declaration,
-        &signed.parameters,
-        &signed.type_parameters,
+        &loaded.declaration,
+        &loaded.parameters,
+        &loaded.type_parameters,
         enclosing,
     );
-    function.default_values = signed.defaults.clone();
+    function.default_values = super::annotation_construction_defaults::published_defaults(
+        inventory,
+        identities,
+        &loaded.defaults,
+    );
+    // Over every logical parameter, context parameters first, as the callee's parameter index
+    // counts them.
+    let composable = crate::types::type_name(crate::libraries::COMPOSABLE_ANNOTATION);
+    function.call_sig.composable_params = function
+        .semantic_params()
+        .iter()
+        .map(|parameter| {
+            matches!(
+                parameter.non_null().kind(),
+                crate::types::TyKind::Fun(signature)
+                    if signature.type_annotations().any(|annotation| annotation == composable)
+            )
+        })
+        .collect();
     // KLIB has no default-argument symbol: a declaration's defaults belong to its body, which the
     // declaring module's compilation realizes.
     function.callable.defaults_from_declaration =
@@ -248,8 +294,8 @@ pub(super) fn published_function(
     match placement {
         CallablePlacement::Package(package) => builtin_realizations::realize_package_function(
             package,
-            signed.compiler_builtin_owner,
-            &signed.signature,
+            loaded.compiler_builtin_owner,
+            &loaded.signature,
             &mut function,
         ),
         // Before the identity is assigned, so the realization every consumer of that identity
@@ -257,18 +303,18 @@ pub(super) fn published_function(
         CallablePlacement::Member { owner, .. } => {
             builtin_realizations::realize_member(
                 owner,
-                signed.compiler_builtin_owner,
+                loaded.compiler_builtin_owner,
                 &mut function,
             );
             crate::libraries::realize_class_is_instance(
                 owner,
-                signed.compiler_builtin_owner,
+                loaded.compiler_builtin_owner,
                 &mut function,
             );
         }
         CallablePlacement::Associated { .. } => {}
     }
-    if let Some(intrinsic) = &signed.target_intrinsic {
+    if let Some(intrinsic) = &loaded.target_intrinsic {
         function.callable.compiler_intrinsic = Some(intrinsic.operation);
         if matches!(placement, CallablePlacement::Member { .. }) {
             function.callable.member_realization =
@@ -276,28 +322,28 @@ pub(super) fn published_function(
         }
     }
     let kind = realization_kind(placement, function.kind == FnKind::Extension);
-    identities.assign_function(signed, kind, enclosing, &mut function);
+    identities.assign_function(loaded, kind, enclosing, &mut function);
     function
 }
 
-/// Normalize one signed property at `placement` and give it and its accessors their
+/// Normalize one loaded property at `placement` and give it and its accessors their
 /// declarations' identities.
 pub(super) fn published_property(
     identities: &ExternalIdentities,
-    signed: &SignedProperty,
+    loaded: &LoadedProperty,
     placement: CallablePlacement,
     enclosing: &crate::libraries::EnclosingBounds,
 ) -> PropertyInfo {
     // Each accessor keeps the name its library declares it under.
     let accessors = PropertyAccessorNames {
-        getter: signed.getter.name(),
-        setter: signed.setter.as_ref().map(|setter| setter.name()),
+        getter: loaded.getter.name(),
+        setter: loaded.setter.as_ref().map(|setter| setter.name()),
     };
     let mut property = declared_property(
         placement,
-        &signed.declaration,
-        &signed.parameters,
-        &signed.type_parameters,
+        &loaded.declaration,
+        &loaded.parameters,
+        &loaded.type_parameters,
         accessors,
         enclosing,
     );
@@ -315,27 +361,27 @@ pub(super) fn published_property(
     if let CallablePlacement::Member { owner, .. } = placement {
         builtin_realizations::realize_throwable_property(
             owner,
-            signed.compiler_builtin_owner,
+            loaded.compiler_builtin_owner,
             &mut property,
         );
         builtin_realizations::realize_result_failure_property(
             owner,
-            signed.compiler_builtin_owner,
+            loaded.compiler_builtin_owner,
             &mut property,
         );
         crate::libraries::realize_class_name_property(
             owner,
-            signed.compiler_builtin_owner,
+            loaded.compiler_builtin_owner,
             &mut property,
         );
     }
     property.deprecated_hidden = identities.api_version().withholds_declaration(
         false,
-        signed.declaration.hidden_since,
-        signed.declaration.since_kotlin,
+        loaded.declaration.hidden_since,
+        loaded.declaration.since_kotlin,
     );
     let kind = realization_kind(placement, property.receiver.is_some());
-    identities.assign_property(signed, kind, enclosing, &mut property);
+    identities.assign_property(loaded, kind, enclosing, &mut property);
     property
 }
 

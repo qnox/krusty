@@ -285,6 +285,7 @@ fn smartcast_this_member_read_keeps_receiver_coordinate_and_checked_conversion()
             FirConversionKind::SmartCast {
                 to,
                 same_erased_upper_bound,
+                ..
             },
         ..
     }) = receiver.conversion
@@ -337,6 +338,7 @@ fn nullable_extension_receiver_smartcast_applies_to_bare_member_read() {
             FirConversionKind::SmartCast {
                 to,
                 same_erased_upper_bound,
+                ..
             },
         ..
     }) = receiver.conversion
@@ -707,7 +709,7 @@ fn super_declarations(
 fn a_super_call_names_its_dependency_or_module_declaration() {
     let mut paths = crate::toolchain::classpath_jars_for("// WITH_STDLIB");
     paths.extend(crate::toolchain::jdk_modules());
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let (body, index) = checked_function_body_with_platform(
         "open class Base {\n\
              open fun toString(x: Int): String = \"base\"\n\
@@ -757,4 +759,136 @@ fn a_super_call_names_its_dependency_or_module_declaration() {
             Some(vec![crate::types::Ty::Int]),
         )
     );
+}
+
+#[test]
+fn named_singleton_nested_callables_materialize_singleton_without_capture() {
+    let source = "inline fun on(f: () -> Any): Any = f()\n\
+                  fun capture(f: () -> Any): Any = f()\n\
+                  object O {\n\
+                      fun direct(): Any = this\n\
+                      fun inInline(): Any = on { this }\n\
+                      fun inNonInline(): Any = capture { this }\n\
+                      fun inLocalFun(): Any {\n\
+                          fun g(): Any = this\n\
+                          return g()\n\
+                      }\n\
+                  }\n";
+    let expected = crate::types::type_name("O");
+
+    let (direct, _) = checked_function_body(source, "direct");
+    assert!(matches!(
+        direct.expr(root_expression(&direct)).map(|e| &e.kind),
+        Some(FirExprKind::ImplicitReceiver {
+            current: true,
+            depth: 0
+        })
+    ));
+
+    for function in ["inInline", "inNonInline"] {
+        let (body, _) = checked_function_body(source, function);
+        let lambda = (0..body.expression_count())
+            .find_map(
+                |raw| match &body.expr(FirExprId::from_raw(raw as u32))?.kind {
+                    FirExprKind::Lambda { body, .. } => Some(body.as_ref()),
+                    _ => None,
+                },
+            )
+            .unwrap_or_else(|| panic!("{function} must contain a checked lambda"));
+        assert!(lambda.implicit_receiver_captures().is_empty());
+        assert!((0..lambda.expression_count()).any(|raw| {
+            matches!(
+                lambda.expr(FirExprId::from_raw(raw as u32)).map(|e| &e.kind),
+                Some(FirExprKind::SingletonValue { classifier }) if *classifier == expected
+            )
+        }));
+    }
+
+    let (local_owner, _) = checked_function_body(source, "inLocalFun");
+    let local_body = (0..local_owner.statement_count())
+        .find_map(|raw| {
+            match &local_owner
+                .statement(FirStatementId::from_raw(raw as u32))?
+                .kind
+            {
+                FirStatementKind::LocalFunction { body, .. } => Some(body.as_ref()),
+                _ => None,
+            }
+        })
+        .expect("inLocalFun must contain local function");
+    assert!(local_body.implicit_receiver_captures().is_empty());
+    assert!((0..local_body.expression_count()).any(|raw| {
+        matches!(
+            local_body.expr(FirExprId::from_raw(raw as u32)).map(|e| &e.kind),
+            Some(FirExprKind::SingletonValue { classifier }) if *classifier == expected
+        )
+    }));
+}
+
+#[test]
+fn companion_nested_lambdas_materialize_singleton_without_capture() {
+    let source = "fun capture(f: () -> Any): Any = f()\n\
+                  class Host {\n\
+                      private companion object {\n\
+                          fun direct(): Any = this\n\
+                          fun captured(): Any = capture { this }\n\
+                      }\n\
+                  }\n";
+    let expected = crate::types::type_name("Host$Companion");
+
+    let (direct, _) = checked_function_body(source, "direct");
+    assert!(matches!(
+        direct.expr(root_expression(&direct)).map(|e| &e.kind),
+        Some(FirExprKind::ImplicitReceiver {
+            current: true,
+            depth: 0
+        })
+    ));
+
+    let (captured, _) = checked_function_body(source, "captured");
+    let lambda = (0..captured.expression_count())
+        .find_map(
+            |raw| match &captured.expr(FirExprId::from_raw(raw as u32))?.kind {
+                FirExprKind::Lambda { body, .. } => Some(body.as_ref()),
+                _ => None,
+            },
+        )
+        .expect("captured must contain a checked lambda");
+    assert!(lambda.implicit_receiver_captures().is_empty());
+    assert!((0..lambda.expression_count()).any(|raw| {
+        matches!(
+            lambda.expr(FirExprId::from_raw(raw as u32)).map(|e| &e.kind),
+            Some(FirExprKind::SingletonValue { classifier }) if *classifier == expected
+        )
+    }));
+}
+
+#[test]
+fn singleton_extension_receiver_keeps_capture_while_enclosing_singleton_drops_it() {
+    let source = "object O {\n\
+                      fun anonFromClass(): Any = object { fun g(): Any = this@O }\n\
+                  }\n\
+                  fun O.anonFromExt(): Any = object { fun g(): Any = this@anonFromExt }\n";
+
+    let (from_class, _) = checked_function_body(source, "anonFromClass");
+    let class_anon = (0..from_class.expression_count())
+        .find_map(
+            |raw| match &from_class.expr(FirExprId::from_raw(raw as u32))?.kind {
+                FirExprKind::AnonymousObject(object) => Some(object),
+                _ => None,
+            },
+        )
+        .expect("anonFromClass must contain anonymous object");
+    assert!(class_anon.captures.is_empty());
+
+    let (from_ext, _) = checked_function_body(source, "anonFromExt");
+    let ext_anon = (0..from_ext.expression_count())
+        .find_map(
+            |raw| match &from_ext.expr(FirExprId::from_raw(raw as u32))?.kind {
+                FirExprKind::AnonymousObject(object) => Some(object),
+                _ => None,
+            },
+        )
+        .expect("anonFromExt must contain anonymous object");
+    assert_eq!(ext_anon.captures.len(), 1);
 }

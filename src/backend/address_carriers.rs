@@ -49,6 +49,49 @@ pub fn is_declared_address_class(
         })
 }
 
+/// The class every C struct, enum variable and other pointed value of Kotlin/Native's interop
+/// extends. An instance is the address of the memory it stands for, never a heap object.
+const NATIVE_POINTED: &str = "kotlinx/cinterop/NativePointed";
+
+/// The address type `classifier` wraps when it is `kotlinx.cinterop.NativePointed` or one of its
+/// subclasses (a cinterop struct class), as the platform stdlib declares the root. Kotlin/Native
+/// never lays such an instance out: it is the address it stands for.
+pub fn native_pointed_carrier(
+    classifiers: &dyn BackendClassifierSource,
+    classifier: TypeName,
+) -> Option<Ty> {
+    native_pointed_class(classifiers, classifier).map(|class| class.underlying)
+}
+
+/// [`native_pointed_carrier`], with the classes the class directly extends.
+pub fn native_pointed_class(
+    classifiers: &dyn BackendClassifierSource,
+    classifier: TypeName,
+) -> Option<super::value_classes::CarriedClass> {
+    let root = type_name(NATIVE_POINTED);
+    let declared_by_stdlib = |fact: &super::BackendClassifierFact| {
+        fact.kind == TypeKind::Class
+            && fact
+                .klib_identity
+                .as_ref()
+                .is_some_and(|identity| identity.module == PLATFORM_STDLIB)
+    };
+    if !classifiers
+        .classifier(root)
+        .is_some_and(|fact| declared_by_stdlib(&fact))
+    {
+        return None;
+    }
+    let fact = classifiers.classifier(classifier)?;
+    (fact.kind == TypeKind::Class
+        && fact.value_underlying.is_none()
+        && classifiers.is_subclassifier(classifier, root))
+    .then(|| super::value_classes::CarriedClass {
+        underlying: Ty::obj_name(type_name(ADDRESS)),
+        ancestors: fact.supertypes.to_vec(),
+    })
+}
+
 /// The pointer classes `classifiers` declares, each with the type of the address it wraps.
 pub fn declarations(classifiers: &dyn BackendClassifierSource) -> Vec<(TypeName, Ty)> {
     let address = Ty::obj_name(type_name(ADDRESS));

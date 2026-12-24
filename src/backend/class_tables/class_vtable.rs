@@ -13,9 +13,10 @@ use super::members::{
 };
 use super::module_interfaces::ModuleInterfaces;
 use super::module_slots::PlanKey;
+use super::AccessorRole;
 use super::{
-    any_vtable, ClassTable, FunctionInvoke, LaidOutSuperclass, Representation, Slot, SlotKey,
-    TabledClass, Unsupported,
+    any_vtable, throwable_vtable, ClassTable, FunctionInvoke, LaidOutSuperclass, Representation,
+    Slot, SlotKey, TabledClass, ThrowableMember, Unsupported,
 };
 
 /// Build the table of `tabled`, whose superclass in this file (already tabled) is its `parent`.
@@ -50,6 +51,9 @@ pub(super) fn class_table(
     let (mut vtable, mut slots) = match (parent, laid_out) {
         (Some(parent), _) => (parent.vtable.clone(), parent.slots.clone()),
         (None, Some((_, superclass))) => inherited_vtable(superclass),
+        (None, None) if representation.runtime_exception_base(class.superclass) => {
+            throwable_vtable()
+        }
         (None, None) => any_vtable(),
     };
     // The function types this class implements, with the slot each one's bridge stands in:
@@ -144,10 +148,31 @@ pub(super) fn class_table(
         .collect();
     let overridden_functions = overridden_functions(ir, class, numbered, laid_out.is_some())?;
     let overridden_properties = overridden_properties(ir, id, class)?;
+    // A runtime exception's `message` and `cause` are numbered by role, not by a class's header,
+    // so an override edge to one finds its slot by the declaration's authenticated identity.
+    for overridden in overridden_properties.values().flatten() {
+        if let ResolvedPropertyOverrideTarget::External(getter) = overridden.target {
+            if let Some(member) = representation
+                .dependency_callable(getter)
+                .and_then(ThrowableMember::of_declaration)
+            {
+                if (member.slot() as usize) < vtable.len() {
+                    slots.insert(SlotKey::Getter(overridden.target), member.slot());
+                }
+            }
+        }
+    }
 
+    let mut direct_methods = crate::fx_hash::HashSet::default();
     for &fid in &class.methods {
         let function = &ir.functions[fid as usize];
         if function.dispatch_receiver.is_none() || function.is_static {
+            continue;
+        }
+        // An earlier unit owns the class's table, which holds none of the members this unit adds
+        // to its final class: they are called directly.
+        if super::members::is_added_to_a_final_earlier_unit_class(class) {
+            direct_methods.insert(fid);
             continue;
         }
         let entry = if ir.has_implementation(fid) {
@@ -165,20 +190,7 @@ pub(super) fn class_table(
             .get(&class.fq_name_id())
             .into_iter()
             .flatten()
-            .filter(|edge| {
-                // Either shape of implementation reference. An edge for a method the checked
-                // lowering built names it by CALLABLE and leaves `implementation_function` empty,
-                // which a pre-filter on that field alone used to drop — and dropping it is why
-                // `invoke` never took the slot by this route at all.
-                edge.implementation_function == Some(fid)
-                    || ir
-                        .checked_callable_functions
-                        .get(match &edge.implementation {
-                            ResolvedFunctionOverrideTarget::Module(callable) => callable,
-                            ResolvedFunctionOverrideTarget::External(_) => return false,
-                        })
-                        == Some(&fid)
-            });
+            .filter(|edge| ir.edge_implements(edge, fid));
         let generated_any_replaces = [
             (crate::ir::IrDataClassMemberRole::Equals, 0),
             (crate::ir::IrDataClassMemberRole::HashCode, 1),
@@ -190,7 +202,7 @@ pub(super) fn class_table(
         });
         let override_any_replaces = override_edges
             .clone()
-            .find_map(|edge| any_slot(edge.overridden_semantic_role));
+            .find_map(|edge| any_slot(&edge.name, &edge.declared_parameters, edge.declared_result));
         if let (Some(generated), Some(overridden)) = (generated_any_replaces, override_any_replaces)
         {
             assert_eq!(
@@ -259,10 +271,9 @@ pub(super) fn class_table(
             Some(slot) => Some(slot),
             None => match class_replaces {
                 Some(slot) => Some(slot),
-                None => match &own_key {
-                    SlotKey::Getter(target) | SlotKey::Setter(target) => {
-                        let setter = matches!(own_key, SlotKey::Setter(..));
-                        let implemented = property_type(ir, class, *target, &overridden_properties)
+                None => match own_key.property_implementation() {
+                    Some((target, setter)) => {
+                        let implemented = property_type(ir, class, target, &overridden_properties)
                             .ok_or_else(|| {
                                 format!(
                                     "a property accessor without a recorded semantic type (`{}.{}`)",
@@ -274,7 +285,7 @@ pub(super) fn class_table(
                             ir,
                             &overridden_properties,
                             &slots,
-                            *target,
+                            target,
                             setter,
                             &class.fq_name(),
                         )? {
@@ -408,9 +419,9 @@ pub(super) fn class_table(
                 None => Slot::Abstract,
             };
             let key = if setter {
-                SlotKey::Setter(target)
+                AccessorRole::Setter.key(target)
             } else {
-                SlotKey::Getter(target)
+                AccessorRole::Getter.key(target)
             };
             let replaces = overridden_property_slot(
                 ir,
@@ -481,7 +492,7 @@ pub(super) fn class_table(
         vtable,
         slots,
         interface_bridges,
-        direct_methods: Default::default(),
+        direct_methods,
         function_invokes,
     })
 }
@@ -637,12 +648,12 @@ pub(super) fn register_inherited_interface_members(
         for setter in [false, true] {
             let (from, to) = if setter {
                 (
-                    SlotKey::Setter(edge.implementation),
+                    AccessorRole::Setter.key(edge.implementation),
                     SlotKey::Setter(edge.overridden),
                 )
             } else {
                 (
-                    SlotKey::Getter(edge.implementation),
+                    AccessorRole::Getter.key(edge.implementation),
                     SlotKey::Getter(edge.overridden),
                 )
             };

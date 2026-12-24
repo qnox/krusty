@@ -238,7 +238,7 @@ pub(super) fn report_members(
 ) {
     let Some(class) = owner.and_then(|owner| declarations.classifier(owner)) else {
         for member in members {
-            diags.error(
+            diags.internal_error(
                 member.name,
                 format!(
                     "internal error: the classifier declaring actual '{}' has no resolved signature",
@@ -278,15 +278,16 @@ pub(super) fn report_members(
                     .ok_or("has an expect counterpart whose syntax was not read")
                     .and_then(|expect| actual.map(|actual| (expect, actual)));
                 match rendered {
-                    Ok((expect, actual)) => diags.error(
+                    Ok((expect, actual)) => diags.error_named(
                         member.name,
-                        format!(
-                            "the 'expect' and the 'actual' declarations are incompatible.\n  \
-                             expect: {expect}\n  actual: {actual}\n  \
-                             reason: the names of type parameters are different"
+                        crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_TYPE_PARAMETER_NAMES,
+                        crate::diagnostic_wording::expect_actual_incompatible(
+                            &expect,
+                            &actual,
+                            "the names of type parameters are different",
                         ),
                     ),
-                    Err(unreachable) => diags.error(
+                    Err(unreachable) => diags.internal_error(
                         member.name,
                         format!("internal error: actual '{}' {unreachable}", member.text),
                     ),
@@ -301,17 +302,18 @@ pub(super) fn report_members(
                     )
                 });
                 match listing {
-                    Ok(listing) => diags.error(
+                    Ok(listing) => diags.error_named(
                         member.name,
+                        crate::diag::names::ACTUAL_WITHOUT_EXPECT,
                         crate::diagnostic_wording::actual_without_expect(&rendered, &listing),
                     ),
-                    Err(unreachable) => diags.error(
+                    Err(unreachable) => diags.internal_error(
                         member.name,
                         format!("internal error: actual '{}' {unreachable}", member.text),
                     ),
                 }
             }
-            Err(unreachable) => diags.error(
+            Err(unreachable) => diags.internal_error(
                 member.name,
                 format!("internal error: actual '{}' {unreachable}", member.text),
             ),

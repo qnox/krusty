@@ -7,12 +7,17 @@ mod active_source;
 mod annotation_constructor_defaults;
 mod body;
 mod body_check;
+pub(crate) use body_check::{
+    is_string_plus_call, is_string_plus_extension_callable, ExternalParameterSignature,
+    ExternalReceiverParameter,
+};
 mod body_work;
 mod builtin_implementation;
 mod capture;
 mod char_sequence_protocol;
 mod constant_operations;
 pub mod coverage;
+mod declaration_kind_and_owner;
 mod declaration_stub;
 mod declared_receiver;
 mod delegate_calls;
@@ -28,6 +33,7 @@ mod inherited_defaults;
 mod inherited_superclass_members;
 mod inline_body;
 mod interface_delegation;
+mod layered_tables;
 mod local_callables;
 mod local_class_capture;
 mod local_class_names;

@@ -5285,7 +5285,7 @@ mod tests {
     }
 
     fn document_analysis_for(source: &str) -> DocumentAnalysis {
-        let classpath = std::rc::Rc::new(krusty::toolchain::stdlib_classpath());
+        let classpath = std::sync::Arc::new(krusty::toolchain::stdlib_classpath());
         let platform = krusty::jvm::jvm_libraries::JvmLibraries::new(classpath);
         let mut frontend = analyze_source_set(&[source], PlatformProvider::jvm(platform));
         let highlights = HighlightSymbols::from_source_set(&frontend.files, &frontend.symbols);
@@ -6105,7 +6105,7 @@ mod tests {
                       \u{20}\u{20}if (value is SmartDerived) { val narrowed = value }\n\
                       }\n";
         let inputs = [SourceInput::kotlin(source)];
-        let platform = krusty::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        let platform = krusty::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             krusty::toolchain::stdlib_classpath(),
         ));
         let analysis = document_analyses_for_source_set(

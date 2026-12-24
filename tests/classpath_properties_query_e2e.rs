@@ -2,7 +2,7 @@
 //! `@Metadata`, carrying the REAL getter/setter JVM names (from the `JvmPropertySignature`) rather than
 //! guessing `getX` — the seam that will replace `resolve_property_member`'s getter-name convention.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use krusty::jvm::classpath::Classpath;
 use krusty::jvm::jvm_libraries::JvmLibraries;
@@ -21,7 +21,7 @@ fn declared(lib: &JvmLibraries, receiver: Ty, name: &str) -> krusty::libraries::
 
 #[test]
 fn core_inherits_mapped_string_length_property() {
-    let lib = JvmLibraries::new(Rc::new(Classpath::new(vec![common::stdlib_jar()])))
+    let lib = JvmLibraries::new(Arc::new(Classpath::new(vec![common::stdlib_jar()])))
         .expect("JVM provider initialization");
     let resolver = krusty::symbol_resolver::SymbolResolver::new(&lib);
     let length = resolver
@@ -47,7 +47,7 @@ fn member_property_getter_and_setter_from_metadata() {
         eprintln!("skip: kotlinc unavailable");
         return;
     };
-    let cp = Rc::new(Classpath::new(vec![dir, stdlib]));
+    let cp = Arc::new(Classpath::new(vec![dir, stdlib]));
     let lib = JvmLibraries::new(cp.clone()).expect("JVM provider initialization");
 
     // `val label` — a getter, no setter; the getter name comes from metadata, not a `get`+cap guess.
@@ -125,7 +125,7 @@ fn metadata_provider_preserves_only_an_explicit_setter_parameter_identity() {
         eprintln!("skip: kotlinc unavailable");
         return;
     };
-    let lib = JvmLibraries::new(Rc::new(Classpath::new(vec![dir, common::stdlib_jar()])))
+    let lib = JvmLibraries::new(Arc::new(Classpath::new(vec![dir, common::stdlib_jar()])))
         .expect("JVM provider initialization");
 
     let custom = declared(&lib, Ty::obj("Holder"), "custom")
@@ -220,7 +220,7 @@ fn classpath_var_extension_property_uses_the_selected_metadata_accessors() {
 /// as an external property of the progression's element type (`step` of its difference type).
 #[test]
 fn progression_classes_publish_first_last_and_step() {
-    let lib = JvmLibraries::new(Rc::new(Classpath::new(vec![common::stdlib_jar()])))
+    let lib = JvmLibraries::new(Arc::new(Classpath::new(vec![common::stdlib_jar()])))
         .expect("JVM provider initialization");
     let resolver = krusty::symbol_resolver::SymbolResolver::new(&lib);
     let classes = [

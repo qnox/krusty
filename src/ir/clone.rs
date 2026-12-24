@@ -188,10 +188,12 @@ fn give_copied_lambdas_their_own_identity(
             Some(IrDebugLocalProvenance::LambdaFrameMarker {
                 implementation,
                 depth,
+                default_entry,
             }) => own.get(&implementation).map(|&implementation| {
                 IrDebugLocalProvenance::LambdaFrameMarker {
                     implementation,
                     depth,
+                    default_entry,
                 }
             }),
             _ => None,
@@ -684,6 +686,7 @@ pub(crate) fn remap_direct_children(
             exprs.iter_mut().for_each(|value| *value = map(*value));
         }
         IrExpr::KClassLiteral { value, .. } => map_option(value, &mut map),
+        IrExpr::EnumEntry { self_receiver, .. } => map_option(self_receiver, &mut map),
         IrExpr::LocalDelegateAccess(access) => {
             access.delegate = map(access.delegate);
             map_option(&mut access.dispatch_receiver, &mut map);
@@ -698,7 +701,6 @@ pub(crate) fn remap_direct_children(
         | IrExpr::GetStatic(_)
         | IrExpr::Break { .. }
         | IrExpr::Continue { .. }
-        | IrExpr::EnumEntry { .. }
         | IrExpr::ExternalStaticField { .. }
         | IrExpr::ExternalStaticInstance { .. }
         | IrExpr::StaticInstance { .. }
@@ -766,6 +768,23 @@ pub(crate) fn clone_class_method(
     target
 }
 
+/// The positions of `parameters` declared as a type variable that `bindings` replace.
+fn replaced_type_variable_positions(
+    parameters: &[Ty],
+    bindings: &HashMap<String, Ty>,
+) -> Vec<usize> {
+    parameters
+        .iter()
+        .enumerate()
+        .filter(|(_, parameter)| {
+            parameter
+                .ty_param_name()
+                .is_some_and(|name| bindings.contains_key(name))
+        })
+        .map(|(position, _)| position)
+        .collect()
+}
+
 fn copy_function_implementation_facts(
     ir: &mut IrFile,
     source: FunId,
@@ -796,7 +815,6 @@ fn copy_function_implementation_facts(
         ir.lambda_inferred_results
             .insert(target, ty_subst_keep_unbound(result, bindings));
     }
-    copy_map!(lambda_enclosures);
     copy_map!(lambda_sam_signature);
     if let Some((parameters, result)) = ir.lambda_sam_signature.get_mut(&target) {
         for parameter in parameters.iter_mut() {
@@ -807,6 +825,7 @@ fn copy_function_implementation_facts(
     copy_map!(lifted_functions);
     copy_map!(lifted_names);
     copy_map!(function_annotations);
+    copy_map!(function_source_annotations);
     copy_map!(member_semantic_sigs);
     if let Some((parameters, result)) = ir.member_semantic_sigs.get_mut(&target) {
         for parameter in parameters.iter_mut() {
@@ -815,6 +834,32 @@ fn copy_function_implementation_facts(
         *result = ty_subst_keep_unbound(*result, bindings);
     }
     copy_map!(signatures);
+    // A parameter declared as a type variable that these bindings replace is generic in the
+    // template; record it before the substitution erases that. How a target signs such a position
+    // is the backend's decision.
+    let mut positions = ir
+        .signatures
+        .get(&target)
+        .map(|signature| replaced_type_variable_positions(&signature.params, bindings))
+        .unwrap_or_default();
+    // A suspend member keeps its declared parameters in the semantic table, not a generic one.
+    if let Some((parameters, _)) = ir.member_semantic_sigs.get(&source) {
+        positions.extend(replaced_type_variable_positions(parameters, bindings));
+    }
+    // A copy of a specialized copy keeps the positions `inherit_function_facts` carried over.
+    if let Some(inherited) = ir
+        .function_facts
+        .get(target)
+        .type_variable_parameters
+        .as_ref()
+    {
+        positions.extend(inherited);
+    }
+    positions.sort_unstable();
+    positions.dedup();
+    if !positions.is_empty() {
+        ir.function_facts.get_mut(target).type_variable_parameters = Some(positions);
+    }
     if let Some(signature) = ir.signatures.get_mut(&target) {
         for parameter in &mut signature.params {
             *parameter = ty_subst_keep_unbound(*parameter, bindings);
@@ -1019,6 +1064,7 @@ mod tests {
         let mut ir = IrFile::default();
         let receiver = ir.add_expr(super::super::IrExpr::UnitInstance);
         let callee = super::super::Callee::External {
+            delegated_forwarder: None,
             target: crate::fir::ExternalCallableId::from_raw(7),
             default_provider: None,
             params: Vec::new(),

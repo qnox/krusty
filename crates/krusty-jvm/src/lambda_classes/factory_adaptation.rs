@@ -112,7 +112,8 @@ pub(super) fn sam_conflict(
     classifiers: &dyn krusty::types::ClassifierFactSource,
     target: &krusty::ir::IrSamTarget,
 ) -> bool {
-    target.parameters.len() != target.declared_parameters.len()
+    target.class_realization
+        || target.parameters.len() != target.declared_parameters.len()
         || target
             .parameters
             .iter()

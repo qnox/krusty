@@ -5,22 +5,25 @@
 //! or decoded rejects the whole set here instead of surfacing later as an unresolved reference.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use crate::klib::{KlibArchive, KlibError};
-use crate::metadata::semantic::{parse_package_fragment_checked, PackageFragmentDecodeError};
+use crate::klib::{KlibArchive, KlibError, KlibManifest};
+use crate::metadata::semantic::PackageFragmentDecodeError;
 
-use super::inventory::{ArchivePackageInput, PackageInventory};
-use super::parameter_defaults::ParameterDefaults;
+use super::inventory::{ArchiveIndex, ArchiveRole, PackageInventory};
 use super::{
     KlibBodyLibrary, KlibDeclarationBodies, KlibDeclarationBodiesError, KlibLibraries,
     KlibLibraryError,
 };
 use crate::metadata::klib_ir::KlibIrDecodeError;
+use crate::metadata::klib_ir::KlibIrSignature;
 
 /// One compiler input KLIB and the authority the compilation assigned to it.
+#[derive(Clone)]
 pub struct KlibLibraryInput {
     path: PathBuf,
     role: KlibLibraryRole,
+    archive_bytes: Option<Arc<[u8]>>,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -69,6 +72,7 @@ impl KlibLibraryInput {
         Self {
             path,
             role: KlibLibraryRole::Dependency,
+            archive_bytes: None,
         }
     }
 
@@ -77,6 +81,7 @@ impl KlibLibraryInput {
         Self {
             path,
             role: KlibLibraryRole::Friend,
+            archive_bytes: None,
         }
     }
 
@@ -85,6 +90,44 @@ impl KlibLibraryInput {
         Self {
             path,
             role: KlibLibraryRole::PlatformStdlib(semantics),
+            archive_bytes: None,
+        }
+    }
+
+    /// Read an immutable archive snapshot supplied by an embedder instead of opening a file.
+    /// The input path remains its label in diagnostics.
+    pub fn with_archive_bytes(mut self, bytes: Arc<[u8]>) -> Self {
+        self.archive_bytes = Some(bytes);
+        self
+    }
+
+    /// The manifest of the archive selected by this input.
+    pub fn manifest(&self) -> Result<KlibManifest, KlibError> {
+        self.open_archive(false)?.manifest()
+    }
+
+    fn open_archive(&self, native_imports: bool) -> Result<KlibArchive, KlibError> {
+        if let Some(bytes) = &self.archive_bytes {
+            KlibArchive::open_bytes(&self.path, bytes.clone(), native_imports)
+        } else if native_imports {
+            KlibArchive::open_with_native_imports(&self.path)
+        } else {
+            KlibArchive::open(&self.path)
+        }
+    }
+
+    /// The archive this input names.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The same input, in the same role, read from the archive at `path` instead: a library input
+    /// assembly substitutes for the one selected.
+    pub fn substituted(&self, path: PathBuf) -> Self {
+        Self {
+            path,
+            role: self.role,
+            archive_bytes: None,
         }
     }
 }
@@ -93,7 +136,7 @@ impl KlibLibraryInput {
 struct LibraryRecord<'a> {
     input: &'a KlibLibraryInput,
     module: String,
-    archive: KlibArchive,
+    archive: Arc<KlibArchive>,
     compiler_builtin_owner: bool,
     internal_friend: bool,
     intrinsic_platform: Option<super::target_intrinsics::TargetIntrinsicPlatform>,
@@ -136,7 +179,7 @@ pub enum KlibLibrariesOpenError {
         library: PathBuf,
         error: KlibIrDecodeError,
     },
-    /// A decoded declaration cannot be signed.
+    /// A decoded declaration cannot be loaded.
     Declaration(KlibLibraryError),
     /// The selected archives cannot be indexed as one exact module-qualified body graph.
     Bodies(KlibDeclarationBodiesError),
@@ -144,6 +187,9 @@ pub enum KlibLibrariesOpenError {
     MissingUniqueName { library: PathBuf },
     /// A selected KLIB's consumed channels changed after this open froze and decoded them.
     ChangedDuringOpen { library: PathBuf },
+    /// A replacement platform library's list of the declarations only the library it replaces
+    /// declares is malformed.
+    StockOnlySignatures { library: PathBuf, detail: String },
 }
 
 impl std::fmt::Display for KlibLibrariesOpenError {
@@ -177,6 +223,9 @@ impl std::fmt::Display for KlibLibrariesOpenError {
                 "KLIB {} has no manifest unique_name",
                 library.display()
             ),
+            Self::StockOnlySignatures { library, detail } => {
+                write!(formatter, "KLIB {}: {detail}", library.display())
+            }
             Self::ChangedDuringOpen { library } => write!(
                 formatter,
                 "KLIB {} changed while its declarations, bodies, and backend facts were being opened",
@@ -237,12 +286,9 @@ impl<'a> OpenedKlibLibraries<'a> {
         let mut records = Vec::with_capacity(libraries.len());
         for input in libraries {
             let library = &input.path;
-            let archive = if native_imports {
-                KlibArchive::open_with_native_imports(library)
-            } else {
-                KlibArchive::open(library)
-            }
-            .map_err(KlibLibrariesOpenError::Archive)?;
+            let archive = input
+                .open_archive(native_imports)
+                .map_err(KlibLibrariesOpenError::Archive)?;
             let manifest = archive
                 .manifest()
                 .map_err(KlibLibrariesOpenError::Archive)?;
@@ -265,7 +311,7 @@ impl<'a> OpenedKlibLibraries<'a> {
             records.push(LibraryRecord {
                 input,
                 module,
-                archive,
+                archive: Arc::new(archive),
                 compiler_builtin_owner,
                 internal_friend,
                 intrinsic_platform,
@@ -318,7 +364,7 @@ impl<'a> OpenedKlibLibraries<'a> {
     pub fn archives(&self) -> impl Iterator<Item = (&Path, &KlibArchive)> {
         self.records
             .iter()
-            .map(|record| (record.input.path.as_path(), &record.archive))
+            .map(|record| (record.input.path.as_path(), &*record.archive))
     }
 
     /// Decode and publish the common KLIB provider from these exact opened records.
@@ -328,8 +374,17 @@ impl<'a> OpenedKlibLibraries<'a> {
     /// build. Only the identities and lookups a compilation interns are its own.
     pub fn into_libraries(self) -> Result<KlibLibraries, KlibLibrariesOpenError> {
         let key = self.shared_key()?;
-        let parts = super::shared_libraries::SharedLibraries::process()
-            .get_or_build(key, || self.build_shared_parts())?;
+        let weight = super::resident_budget::retained_bytes(
+            self.records
+                .iter()
+                .map(|record| record.archive.semantic_bytes())
+                .sum(),
+        );
+        let parts = super::shared_libraries::SharedLibraries::process().get_or_build(
+            key,
+            weight,
+            || self.build_shared_parts(),
+        )?;
         // Before publishing those facts, prove that the selected paths still name the generation
         // they were built from. A later module makes the same check independently and the
         // session snapshot joins the two fingerprints.
@@ -347,16 +402,7 @@ impl<'a> OpenedKlibLibraries<'a> {
         let records = self
             .records
             .iter()
-            .map(|record| {
-                Ok(super::shared_libraries::RecordKey {
-                    provider: body_provider_snapshot(record)?,
-                    module: record.module.clone(),
-                    compiler_builtin_owner: record.compiler_builtin_owner,
-                    internal_friend: record.internal_friend,
-                    intrinsic_platform: record.intrinsic_platform,
-                    native_interop_library: record.native_interop_library,
-                })
-            })
+            .map(record_key)
             .collect::<Result<_, KlibLibrariesOpenError>>()?;
         Ok(super::shared_libraries::SharedLibrariesKey {
             records,
@@ -373,28 +419,57 @@ impl<'a> OpenedKlibLibraries<'a> {
             signature_link,
         } = self;
         let signature_link = *signature_link;
-        let mut packages = Vec::new();
+        // Opening lists each archive's packages; a package is decoded and loaded the first time
+        // something needs it. The listing is shared per generation and role by every input set
+        // that includes the archive, and so is each package's loading.
+        let mut indexes = Vec::with_capacity(records.len());
         for record in records {
-            packages.extend(package_fragments(
-                &record.input.path,
-                &record.archive,
-                record.compiler_builtin_owner,
-                record.internal_friend,
-                &record.module,
-                record.intrinsic_platform,
-                record.native_interop_library,
-            )?);
+            indexes.push(
+                super::shared_archive_indexes::SharedArchiveIndexes::process().get_or_index(
+                    record_key(record)?,
+                    super::resident_budget::retained_bytes(record.archive.semantic_bytes()),
+                    || {
+                        ArchiveIndex::of(
+                            &record.archive,
+                            &ArchiveRole {
+                                library: record.input.path.clone(),
+                                module: record.module.clone(),
+                                compiler_builtin_owner: record.compiler_builtin_owner,
+                                internal_friend: record.internal_friend,
+                                intrinsic_platform: record.intrinsic_platform,
+                                native_interop_library: record.native_interop_library,
+                            },
+                        )
+                    },
+                ),
+            );
         }
-        let mut inventory = PackageInventory::from_target_package_inputs(packages)
-            .map_err(KlibLibrariesOpenError::Declaration)?;
-        // Only a declaration metadata marks as defaulted has a default to read from the IR.
-        let wanted = inventory.default_selection();
-        let inline_wanted = inventory.inline_body_selection();
-        let mut defaults = ParameterDefaults::default();
+        let stock_only = stock_only_declarations(records)?;
+        let mut inventory = PackageInventory::of_archives(indexes.iter().map(|index| &**index));
+        // The serialized IR is what authenticates intrinsics and holds parameter defaults. A
+        // package reads both when it is merged, so they are attached before anything merges one.
+        let mut main_trees = Vec::with_capacity(records.len());
+        for record in records {
+            let trees = if !record.archive.ir_entries().is_empty() && record.archive.has_main_ir() {
+                let trees = super::shared_trees::SharedTrees::process()
+                    .main_declaration_trees(&record.archive)
+                    .map_err(|error| shared_trees_error(&record.input.path, error))?;
+                inventory.attach_ir_intrinsics(&record.module, record.intrinsic_platform, &trees);
+                inventory.attach_ir_module(
+                    &record.module,
+                    record.compiler_builtin_owner,
+                    std::sync::Arc::clone(&trees),
+                );
+                Some(trees)
+            } else {
+                None
+            };
+            main_trees.push(trees);
+        }
         let mut body_libraries = Vec::new();
         let mut inline_body_libraries = Vec::new();
         let mut body_provider_snapshots = Vec::new();
-        for record in records {
+        for (record, main_trees) in records.iter().zip(main_trees) {
             let library = &record.input.path;
             let body_provider = body_provider_snapshot(record)?;
             let manifest = record
@@ -416,6 +491,31 @@ impl<'a> OpenedKlibLibraries<'a> {
                 .ok_or_else(|| KlibLibrariesOpenError::MissingUniqueName {
                     library: library.to_path_buf(),
                 })?;
+                // An interop library serializes no IR at all: a body calls its C functions by the
+                // signatures its metadata declares them under.
+                let body_library = if record.native_interop_library {
+                    body_library
+                        .declaring_metadata_functions(
+                            inventory
+                                .direct_c_function_signatures(&record.module)
+                                .cloned()
+                                .map(KlibIrSignature::Public)
+                                .chain(
+                                    inventory
+                                        .struct_member_accessor_signatures(&record.module)
+                                        .chain(
+                                            inventory
+                                                .dereferencing_getter_signatures(&record.module),
+                                        )
+                                        .map(KlibIrSignature::Accessor),
+                                ),
+                        )
+                        .declaring_metadata_classes(
+                            inventory.interop_class_supertypes(&record.module),
+                        )
+                } else {
+                    body_library
+                };
                 body_libraries.push(body_library);
                 let inline_library = KlibBodyLibrary::from_manifest(
                     &manifest,
@@ -431,23 +531,7 @@ impl<'a> OpenedKlibLibraries<'a> {
             // Ordinary IR remains authoritative for defaults, intrinsic bodies and general body
             // queries. Prepared-inline IR is decoded independently below: its declaration copies
             // are not allowed to masquerade as the module's complete ordinary IR.
-            let main_trees = if record.archive.has_main_ir() {
-                Some(
-                    super::shared_trees::SharedTrees::process()
-                        .main_declaration_trees(&record.archive)
-                        .map_err(|error| shared_trees_error(library, error))?,
-                )
-            } else {
-                None
-            };
             if let Some(trees) = main_trees {
-                inventory.attach_ir_intrinsics(&record.module, record.intrinsic_platform, &trees);
-                defaults.add_library(
-                    &record.module,
-                    &trees,
-                    &wanted,
-                    record.compiler_builtin_owner,
-                );
                 let body_library = KlibBodyLibrary::from_manifest_shared(&manifest, trees)
                     .ok_or_else(|| KlibLibrariesOpenError::MissingUniqueName {
                         library: library.to_path_buf(),
@@ -469,10 +553,7 @@ impl<'a> OpenedKlibLibraries<'a> {
             // component means this library publishes no cross-module inline plan.
             let inline_trees = if record.archive.has_inlinable_ir() {
                 super::shared_trees::SharedTrees::process()
-                    .inline_declaration_trees(
-                        &record.archive,
-                        inline_wanted.of_module(&record.module),
-                    )
+                    .inline_declaration_trees(&record.archive)
                     .map_err(|error| shared_trees_error(library, error))?
             } else {
                 std::sync::Arc::default()
@@ -484,7 +565,6 @@ impl<'a> OpenedKlibLibraries<'a> {
             inline_body_libraries.push(inline_library);
             body_provider_snapshots.push((record.module.clone(), body_provider));
         }
-        inventory.attach_defaults(&defaults);
         let (body_libraries, inline_body_libraries) = match &platform_module {
             Some(platform) => (
                 body_libraries
@@ -500,13 +580,23 @@ impl<'a> OpenedKlibLibraries<'a> {
         };
         let bodies = KlibDeclarationBodies::from_body_libraries(body_libraries)
             .map_err(KlibLibrariesOpenError::Bodies)?
-            .linked_by(signature_link);
+            .linked_by(signature_link)
+            .with_stock_only(stock_only);
         // The prepared-inline copies come from the same libraries in the same order, so a call
         // inside one links to the declaration the ordinary bodies link it to.
         let inline_bodies = KlibDeclarationBodies::from_body_libraries(inline_body_libraries)
             .map_err(KlibLibrariesOpenError::Bodies)?
             .linked_by(signature_link);
         let body_snapshot = platform_module.as_ref().map(|platform_module| {
+            if signature_link.uses_whole_program_owners() {
+                return crate::libraries::DependencyBodySnapshot::for_whole_program(
+                    body_provider_snapshots
+                        .into_iter()
+                        .map(|(_, snapshot)| snapshot)
+                        .collect(),
+                    signature_link,
+                );
+            }
             let reachable = bodies.body_provider_modules(platform_module);
             crate::libraries::DependencyBodySnapshot::new(
                 body_provider_snapshots
@@ -527,7 +617,46 @@ impl<'a> OpenedKlibLibraries<'a> {
     }
 }
 
-fn shared_trees_error(
+/// The declarations each replacement platform library records that only the library it replaces
+/// declares, by its module.
+fn stock_only_declarations(
+    records: &[LibraryRecord<'_>],
+) -> Result<
+    Vec<(
+        String,
+        crate::fx_hash::HashSet<crate::metadata::id_signature::KlibPublicIdSignature>,
+    )>,
+    KlibLibrariesOpenError,
+> {
+    let entry = crate::klib::STOCK_ONLY_SIGNATURES_ENTRY;
+    let mut declarations = Vec::new();
+    for record in records {
+        if record
+            .archive
+            .entries()
+            .binary_search_by(|known| known.as_str().cmp(entry))
+            .is_err()
+        {
+            continue;
+        }
+        let library = record.input.path.clone();
+        let refused = |detail: String| KlibLibrariesOpenError::StockOnlySignatures {
+            library: library.clone(),
+            detail,
+        };
+        let bytes = record
+            .archive
+            .read(entry)
+            .map_err(KlibLibrariesOpenError::Archive)?;
+        let text =
+            std::str::from_utf8(&bytes).map_err(|_| refused(format!("{entry} is not UTF-8")))?;
+        let signatures = super::declaration_bodies::parse_stock_only(text).map_err(refused)?;
+        declarations.push((record.module.clone(), signatures));
+    }
+    Ok(declarations)
+}
+
+pub(super) fn shared_trees_error(
     library: &Path,
     error: super::shared_trees::SharedTreesError,
 ) -> KlibLibrariesOpenError {
@@ -545,7 +674,9 @@ fn shared_trees_error(
 }
 
 fn validate_current_generation(record: &LibraryRecord<'_>) -> Result<(), KlibLibrariesOpenError> {
-    if !opened_generation_is_current(&record.input.path, &record.archive)? {
+    if record.input.archive_bytes.is_none()
+        && !opened_generation_is_current(&record.input.path, &record.archive)?
+    {
         return Err(KlibLibrariesOpenError::ChangedDuringOpen {
             library: record.input.path.clone(),
         });
@@ -576,13 +707,17 @@ pub(super) fn opened_generation_is_current(
 fn body_provider_snapshot(
     record: &LibraryRecord<'_>,
 ) -> Result<crate::libraries::DependencyBodyProviderSnapshot, KlibLibrariesOpenError> {
-    let canonical_library = std::fs::canonicalize(&record.input.path).map_err(|source| {
-        KlibLibrariesOpenError::Archive(KlibError::Io {
-            operation: "canonicalize",
-            path: record.input.path.clone(),
-            source,
-        })
-    })?;
+    let location = if record.input.archive_bytes.is_some() {
+        record.input.path.clone()
+    } else {
+        std::fs::canonicalize(&record.input.path).map_err(|source| {
+            KlibLibrariesOpenError::Archive(KlibError::Io {
+                operation: "canonicalize",
+                path: record.input.path.clone(),
+                source,
+            })
+        })?
+    };
     let content_fingerprint = record
         .archive
         .content_fingerprint()
@@ -592,7 +727,7 @@ fn body_provider_snapshot(
         .manifest()
         .map_err(KlibLibrariesOpenError::Archive)?;
     Ok(crate::libraries::DependencyBodyProviderSnapshot::new(
-        canonical_library,
+        location,
         &record.module,
         manifest.abi_version(),
         manifest.compiler_version(),
@@ -612,47 +747,17 @@ impl KlibStdlibSemantics {
     }
 }
 
-fn package_fragments(
-    library: &Path,
-    archive: &KlibArchive,
-    compiler_builtin_owner: bool,
-    internal_friend: bool,
-    module: &str,
-    intrinsic_platform: Option<super::target_intrinsics::TargetIntrinsicPlatform>,
-    native_interop_library: bool,
-) -> Result<Vec<ArchivePackageInput>, KlibLibrariesOpenError> {
-    archive
-        .package_fragments()
-        .into_iter()
-        .map(|fragment| {
-            let bytes = archive
-                .read(&fragment.entry)
-                .map_err(KlibLibrariesOpenError::Archive)?;
-            let package = parse_package_fragment_checked(&bytes).map_err(|error| {
-                KlibLibrariesOpenError::Fragment {
-                    library: library.to_path_buf(),
-                    entry: fragment.entry.clone(),
-                    error,
-                }
-            })?;
-            let segments = if fragment.package_fqname.is_empty() {
-                Vec::new()
-            } else {
-                fragment
-                    .package_fqname
-                    .split('.')
-                    .map(str::to_owned)
-                    .collect()
-            };
-            Ok(ArchivePackageInput {
-                segments,
-                package,
-                compiler_builtin_owner,
-                internal_friend,
-                module: Some(module.to_owned()),
-                intrinsic_platform,
-                native_interop_library,
-            })
-        })
-        .collect()
+/// What one archive contributes to a shared build, with the exact generation and role it was
+/// built from.
+fn record_key(
+    record: &LibraryRecord<'_>,
+) -> Result<super::shared_libraries::RecordKey, KlibLibrariesOpenError> {
+    Ok(super::shared_libraries::RecordKey {
+        provider: body_provider_snapshot(record)?,
+        module: record.module.clone(),
+        compiler_builtin_owner: record.compiler_builtin_owner,
+        internal_friend: record.internal_friend,
+        intrinsic_platform: record.intrinsic_platform,
+        native_interop_library: record.native_interop_library,
+    })
 }

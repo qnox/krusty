@@ -5,7 +5,7 @@ use crate::fir::{
 };
 use crate::ir::{
     ExprId, IrCheckedArgument, IrCheckedConstructorTarget, IrCheckedOperation,
-    IrCheckedSubstitution, IrExpr, IrFunction,
+    IrCheckedSubstitution, IrExpr,
 };
 
 use super::source_calls::{
@@ -31,6 +31,7 @@ pub(super) struct CheckedCallableReference<'a> {
 struct MaterializedCallableReference {
     ty: crate::types::Ty,
     reflection_owner: Option<crate::types::TypeName>,
+    bound_member_vararg: Option<crate::fir::ResolvedTy>,
 }
 
 /// Dispatch and extension receivers already lowered for one callable reference.
@@ -252,7 +253,11 @@ impl BodyLowering<'_> {
                 reference_ty,
             );
         }
-        let crate::fir::FirCallableReferenceTarget::Module(target) = target else {
+        let crate::fir::FirCallableReferenceTarget::Module {
+            callable: target,
+            bound_member_vararg,
+        } = target
+        else {
             return self.checked_external_callable_reference(
                 target,
                 binding,
@@ -296,6 +301,7 @@ impl BodyLowering<'_> {
             MaterializedCallableReference {
                 ty: reference_ty,
                 reflection_owner,
+                bound_member_vararg,
             },
         )? {
             return Ok(reference);
@@ -320,6 +326,7 @@ impl BodyLowering<'_> {
         let MaterializedCallableReference {
             ty: reference_ty,
             reflection_owner,
+            bound_member_vararg,
         } = reference;
         let crate::types::TyKind::Fun(reference) = reference_ty.non_null().kind() else {
             return Ok(None);
@@ -367,11 +374,13 @@ impl BodyLowering<'_> {
         let dispatch_capture_slot = dispatch_capture.map(|value| {
             let slot = captures.len() as u32;
             captures.push(value);
-            capture_types.push(crate::types::Ty::obj_name(
-                enclosing
-                    .expect("a checked dispatch receiver has a classifier")
-                    .classifier,
-            ));
+            capture_types.push(crate::types::Ty::obj_name(reflection_owner.unwrap_or_else(
+                || {
+                    enclosing
+                        .expect("a checked dispatch receiver has a classifier")
+                        .classifier
+                },
+            )));
             slot
         });
         let extension_capture_slot = extension_capture.map(|value| {
@@ -401,7 +410,17 @@ impl BodyLowering<'_> {
                     let Some(receiver_ty) = own_parameters.first().copied() else {
                         return Ok(None);
                     };
-                    let expected = crate::types::Ty::obj_name(enclosing.classifier);
+                    // A receiver that already applies the declaring class (`Box<*>::total`) is that
+                    // class's dispatch receiver as it stands: kotlinc's IR has no conversion for
+                    // it, whatever its type arguments.
+                    let expected = if matches!(
+                        receiver_ty.kind(),
+                        crate::types::TyKind::Obj(owner, _) if owner == enclosing.classifier
+                    ) {
+                        receiver_ty
+                    } else {
+                        crate::types::Ty::obj_name(enclosing.classifier)
+                    };
                     crate::ir::IrCallableReference::apply_adapter_target_type(
                         &mut adapter_input_types[0],
                         expected,
@@ -449,6 +468,13 @@ impl BodyLowering<'_> {
                 .callable_parameter(callable.id, parameter)
                 .is_some_and(|parameter| parameter.flags().is_vararg())
         });
+        let adapter_target = |declared: crate::types::Ty, whole_vararg: bool| {
+            if whole_vararg {
+                bound_member_vararg.map_or(declared, crate::fir::ResolvedTy::get)
+            } else {
+                declared
+            }
+        };
         let arguments = if let Some(adaptation) = adaptation {
             if adaptation.arguments.len() != signature_parameters.len() {
                 return Ok(None);
@@ -462,15 +488,17 @@ impl BodyLowering<'_> {
                             return Ok(None);
                         };
                         let ty = signature_parameters[parameter as usize];
+                        let whole_vararg = vararg_parameter == Some(parameter);
+                        let adapter_type = adapter_target(ty, whole_vararg);
                         crate::ir::IrCallableReference::apply_vararg_adapter_target_type(
                             &mut adapter_input_types[*source as usize],
-                            ty,
-                            vararg_parameter == Some(parameter),
+                            adapter_type,
+                            whole_vararg,
                         );
                         let value = self.adapted_reference_argument_read(
                             own_start + *source,
                             source_ty,
-                            ty,
+                            adapter_type,
                         );
                         super::checked_arguments::reference_argument(
                             self.ir,
@@ -506,6 +534,7 @@ impl BodyLowering<'_> {
                                 FirLoweringFailure::UnsupportedCallableReference(callable.id),
                             )?
                         };
+                        let adapter_type = adapter_target(element_type, *whole_array);
                         let mut elements = Vec::with_capacity(values.len());
                         for source in values.iter().copied() {
                             let Some(&source_type) = reference.params.get(source as usize) else {
@@ -513,14 +542,14 @@ impl BodyLowering<'_> {
                             };
                             crate::ir::IrCallableReference::apply_vararg_adapter_target_type(
                                 &mut adapter_input_types[source as usize],
-                                element_type,
+                                adapter_type,
                                 *whole_array,
                             );
                             elements.push((
                                 self.adapted_reference_argument_read(
                                     own_start + source,
                                     source_type,
-                                    element_type,
+                                    adapter_type,
                                 ),
                                 *whole_array,
                             ));
@@ -543,13 +572,18 @@ impl BodyLowering<'_> {
                 .enumerate()
                 .map(|(parameter, (&source_type, source))| {
                     let ty = signature_parameters[parameter];
+                    let whole_vararg = vararg_parameter == Some(parameter as u32);
+                    let adapter_type = adapter_target(ty, whole_vararg);
                     crate::ir::IrCallableReference::apply_vararg_adapter_target_type(
                         &mut adapter_input_types[source as usize],
-                        ty,
-                        vararg_parameter == Some(parameter as u32),
+                        adapter_type,
+                        whole_vararg,
                     );
-                    let value =
-                        self.adapted_reference_argument_read(own_start + source, source_type, ty);
+                    let value = self.adapted_reference_argument_read(
+                        own_start + source,
+                        source_type,
+                        adapter_type,
+                    );
                     super::checked_arguments::reference_argument(
                         self.ir,
                         parameter as u32,
@@ -569,7 +603,10 @@ impl BodyLowering<'_> {
             .expect("too many callable-reference adapter parameters");
         let call = self.same_file_call(super::source_calls::SameFileCall {
             target: callable.id,
-            dispatch: super::source_calls::DispatchOperand::plain(dispatch_receiver),
+            dispatch: super::source_calls::DispatchOperand {
+                receiver: dispatch_receiver,
+                class: dispatch_capture_slot.and(reflection_owner),
+            },
             extension_receiver,
             arguments: &arguments,
             specialized_parameters: &signature_parameters,
@@ -583,30 +620,20 @@ impl BodyLowering<'_> {
         let body = self
             .ir
             .callable_reference_adapter_body(call, signature_result, reference.ret);
-        let mut parameters = capture_types;
-        parameters.extend(reference.params.iter().copied());
-        let adapter_name = format!(
-            "$fir_callable_ref_{}_{}",
-            self.body.owner().raw(),
-            self.ir.functions.len()
-        );
-        let function = self.ir.add_fun(IrFunction {
-            name: adapter_name.clone(),
-            params: parameters.clone(),
-            ret: crate::types::stored_value_ty(reference.ret),
-            body: Some(body),
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
-        if reference.suspend {
-            self.ir.suspend_funs.push(function);
-        }
-        self.ir
-            .set_method_visibility(function, crate::types::Visibility::Private);
+        let function = self
+            .add_callable_reference_adapter(
+                super::callable_reference_adapters::CallableReferenceAdapterSpec::from_signature(
+                    "$fir_callable_ref",
+                    capture_types,
+                    reference,
+                    body,
+                ),
+            )
+            .function;
+        let total_params = self.ir.functions[function as usize].params.len();
         self.ir
             .lambda_own_params_from
-            .insert(function, parameters.len() as u32);
+            .insert(function, total_params as u32);
         self.attach_generated_static_to_lexical_class(function);
         let declaration_suspend = self
             .index
@@ -678,6 +705,11 @@ impl BodyLowering<'_> {
                     .ok_or(FirLoweringFailure::MissingProperty(*property))?;
             }
             FirPropertyReferenceTarget::Classifier { .. } => {}
+            // Only a KLIB body lowering records an emitted property, and it builds the checked
+            // reference itself.
+            FirPropertyReferenceTarget::Emitted { .. } => {
+                return Err(FirLoweringFailure::UnsupportedPropertyReferenceTarget);
+            }
             FirPropertyReferenceTarget::External { getter, setter, .. } => {
                 if !matches!(getter.as_ref(), FirPropertyTarget::External { .. })
                     || setter
@@ -724,6 +756,26 @@ impl BodyLowering<'_> {
         ))))
     }
 
+    /// The declaration and substitutions a library serializes for a primitive that lowering
+    /// expands in place.
+    pub(super) fn kept_suspension_call(
+        kept: &crate::fir::FirKeptCall,
+    ) -> Option<Box<crate::ir::IrKeptSuspensionCall>> {
+        let FirCallTarget::External {
+            declaration,
+            result,
+            ..
+        } = &kept.target
+        else {
+            return None;
+        };
+        Some(Box::new(crate::ir::IrKeptSuspensionCall {
+            target: *declaration,
+            ret: result.get(),
+            substitutions: lower_substitutions(&kept.substitutions),
+        }))
+    }
+
     pub(super) fn checked_call(
         &mut self,
         call: &FirCall,
@@ -732,6 +784,15 @@ impl BodyLowering<'_> {
         let dispatch_class = self.dispatch_class(call.dispatch_receiver);
         let dispatch_receiver = self.receiver(call.dispatch_receiver)?;
         let extension_receiver = self.receiver(call.extension_receiver)?;
+        if let Some(forwarder_id) = call.delegated_forwarder {
+            return self.checked_delegated_function_call(
+                forwarder_id,
+                call,
+                dispatch_receiver,
+                dispatch_class,
+                extension_receiver,
+            );
+        }
         match &call.target {
             FirCallTarget::Module(target) => {
                 let target = &super::expect_realization::realized_callable(self.index, *target);
@@ -780,11 +841,14 @@ impl BodyLowering<'_> {
                 declared_receiver,
                 declaring_receiver,
                 parameters,
+                declared_parameters,
+                inline_modifiers,
                 result,
                 declared_result,
                 overridden_results,
                 semantic_role,
                 intrinsic_const: _,
+                numeric_unary: _,
                 overridden_declarations,
                 suspend,
                 inline,
@@ -800,6 +864,8 @@ impl BodyLowering<'_> {
                     declared_receiver: *declared_receiver,
                     declaring_receiver: *declaring_receiver,
                     parameters,
+                    declared_parameters: declared_parameters.as_deref(),
+                    inline_modifiers,
                     result: *result,
                     declared_result: *declared_result,
                     overridden_results,
@@ -1033,12 +1099,21 @@ impl BodyLowering<'_> {
                     (
                         crate::fir::FirClassifierCallable::ArrayConstructor { element },
                         [size, initializer],
-                    ) => self.array_construction_from_values(
-                        *result,
-                        *element,
-                        *size,
-                        Some((*initializer, parameters[1].get())),
-                    ),
+                    ) => {
+                        let direct_inlined =
+                            super::shared_cells::array_constructor_direct_lambda(self.body, call)
+                                .is_some();
+                        self.array_construction_from_values(
+                            *result,
+                            *element,
+                            *size,
+                            Some(super::arrays::ArrayInitializerInput {
+                                value: *initializer,
+                                ty: parameters[1].get(),
+                                direct_inlined,
+                            }),
+                        )
+                    }
                     _ => Err(FirLoweringFailure::UnsupportedIntrinsicCall),
                 }
             }
@@ -1330,7 +1405,16 @@ impl BodyLowering<'_> {
         target: &FirPropertyTarget,
         receivers: CheckedPropertyReceivers<'_>,
         substitutions: &[FirTypeSubstitution],
+        delegated_forwarder: Option<crate::fir::ResolvedDelegatedMemberId>,
     ) -> Result<ExprId, FirLoweringFailure> {
+        if let Some(forwarder_id) = delegated_forwarder {
+            return self.checked_delegated_property_access(
+                forwarder_id,
+                receivers,
+                None,
+                substitutions,
+            );
+        }
         let CheckedPropertyReceivers {
             dispatch_receiver,
             extension_receiver,
@@ -1363,6 +1447,7 @@ impl BodyLowering<'_> {
                 Ok(expression)
             }
             FirPropertyTarget::External {
+                dispatch_type,
                 property,
                 receiver,
                 parameters,
@@ -1389,6 +1474,7 @@ impl BodyLowering<'_> {
                     target: *property,
                     dispatch: dispatch.clone(),
                     receiver_ty: *receiver,
+                    dispatch_type: *dispatch_type,
                     parameters,
                     result: *result,
                     extension_receiver_parameter: *extension_receiver_parameter,
@@ -1413,7 +1499,16 @@ impl BodyLowering<'_> {
         value: crate::fir::FirExprId,
         conversion: Option<crate::fir::FirConversion>,
         substitutions: &[FirTypeSubstitution],
+        delegated_forwarder: Option<crate::fir::ResolvedDelegatedMemberId>,
     ) -> Result<ExprId, FirLoweringFailure> {
+        if let Some(forwarder_id) = delegated_forwarder {
+            return self.checked_delegated_property_access(
+                forwarder_id,
+                receivers,
+                Some((value, conversion)),
+                substitutions,
+            );
+        }
         let CheckedPropertyReceivers {
             dispatch_receiver,
             extension_receiver,
@@ -1447,6 +1542,7 @@ impl BodyLowering<'_> {
                 Ok(expression)
             }
             FirPropertyTarget::External {
+                dispatch_type,
                 property,
                 receiver,
                 parameters,
@@ -1484,6 +1580,7 @@ impl BodyLowering<'_> {
                 let dispatch_receiver = self.receiver(dispatch_receiver)?;
                 let extension_receiver = self.receiver(extension_receiver)?;
                 self.external_property_access(super::source_calls::ExternalPropertyRequest {
+                    dispatch_type: *dispatch_type,
                     target: *property,
                     dispatch: dispatch.clone(),
                     receiver_ty: *receiver,
@@ -1513,7 +1610,7 @@ impl BodyLowering<'_> {
             .transpose()
     }
 
-    fn arguments(
+    pub(super) fn arguments(
         &mut self,
         target: CallableId,
         arguments: &[FirCallArgument],
@@ -1543,7 +1640,7 @@ impl BodyLowering<'_> {
             .collect()
     }
 
-    fn external_arguments(
+    pub(super) fn external_arguments(
         &mut self,
         arguments: &[FirCallArgument],
         parameters: &[crate::fir::ResolvedTy],
@@ -1629,7 +1726,7 @@ pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate
                 inline_dependency: *inline_dependency,
             }
         }
-        crate::fir::FirIntrinsic::PrimitiveCompare { operand } => {
+        crate::fir::FirIntrinsic::PrimitiveCompare { operand, .. } => {
             crate::ir::IrIntrinsic::PrimitiveCompare {
                 operand: operand.get(),
                 relational_operator: false,

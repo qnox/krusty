@@ -78,9 +78,15 @@ impl KeyPath<'_> {
             .class
             .map(|class| format!("/class-{class}"))
             .unwrap_or_default();
+        // kotlinc names the package of a file without one `<root>`.
+        let package = if self.package.is_empty() {
+            "<root>"
+        } else {
+            self.package
+        };
         format!(
-            "fun-{}{class}/pkg-{}/file-{}",
-            self.signature, self.package, self.file_name
+            "fun-{}{class}/pkg-{package}/file-{}",
+            self.signature, self.file_name
         )
     }
 
@@ -196,6 +202,19 @@ mod tests {
         assert_eq!(marker("Sc.$anonymous$()Unit", "Rcv", 0), 164465008);
         assert_eq!(marker("$anonymous$()Unit", "Plain", 0), -1634122829);
         assert_eq!(marker("Sc.$anonymous$()Unit", "Rcv", 1), 2088493223);
+    }
+
+    /// The key kotlinc 2.4.21 gave `Greeting(String)Unit` of the root package's `a.kt`.
+    #[test]
+    fn the_root_package_is_keyed_as_root() {
+        let key = KeyPath {
+            signature: "Greeting(String)Unit",
+            package: "",
+            file_name: "a.kt",
+            within: None,
+            class: None,
+        };
+        assert_eq!(key.path(), "fun-Greeting(String)Unit/pkg-<root>/file-a.kt");
     }
 
     #[test]

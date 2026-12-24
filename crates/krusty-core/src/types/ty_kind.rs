@@ -102,12 +102,21 @@ pub enum TyKind {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct CaptureId(pub u32);
 
+/// The resolved classifier parameter whose projection introduced a capture.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub struct CaptureOrigin {
+    pub classifier: TypeName,
+    pub argument: u32,
+}
+
 /// The bounds a capture was made with: the use-site projection it replaces and the bounds that
 /// projection and the argument's formal give it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct CaptureBounds {
     /// The projected argument as written (`StarProjection`, `OutProjection` or `InProjection`).
     pub projection: Ty,
+    /// The originating parameter, before substitution through an applied supertype.
+    pub origin: Option<CaptureOrigin>,
     /// The type the capture is a subtype of.
     pub upper: Ty,
     /// The type the capture is a supertype of: `Nothing` unless the projection is `in X`.

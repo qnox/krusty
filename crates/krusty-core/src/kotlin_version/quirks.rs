@@ -119,7 +119,8 @@ macro_rules! quirks {
             since: $since:expr,
             fixed_in: $fixed_in:expr,
             kind: $kind:ident,
-            platforms: [$($platform:ident),* $(,)?] $(,)?
+            platforms: [$($platform:ident),* $(,)?]
+            $(, corpus_cases: [$($case:literal),* $(,)?])? $(,)?
         }
     )*) => {
         /// One release-specific kotlinc behavior. See the module documentation.
@@ -154,6 +155,26 @@ macro_rules! quirks {
                 }
             }
 
+            /// The upstream corpus cases (paths relative to `compiler/testData/codegen/box`) that
+            /// exist to exercise this quirk. kotlinc's own answer to such a case is the defect or
+            /// platform behavior, so a lane compiles it with the quirk fixed; the quirk's fixture
+            /// proves both the kotlinc behavior and krusty's fix.
+            pub const fn corpus_cases(self) -> &'static [&'static str] {
+                match self {
+                    $(Quirk::$name => &[$($($case),*)?],)*
+                }
+            }
+
+            /// The quirk that declares the corpus case at `path`, if any.
+            pub fn covering_corpus_case(path: &str) -> Option<Quirk> {
+                Self::ALL.iter().copied().find(|quirk| {
+                    quirk
+                        .corpus_cases()
+                        .iter()
+                        .any(|case| path.ends_with(&format!("/{case}")))
+                })
+            }
+
             /// The quirk's name, as a fix argument names it.
             pub const fn name(self) -> &'static str {
                 match self {
@@ -165,6 +186,16 @@ macro_rules! quirks {
 }
 
 quirks! {
+    /// A lambda result that is a bare name only the call's expected type resolves is committed to
+    /// that bound, so the body's value is cast to it, through Kotlin 2.4; 2.5 keeps the body's own
+    /// result type. Every other bounded result keeps its own type on both.
+    LambdaResultCommitsToExpectedBound {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+        corpus_cases: [],
+    }
     /// A qualifier-only classifier hides an expected-type value of the same name (KT-80943).
     ContextSensitiveResolutionStopsAtClassifierWithoutValue {
         since: None,
@@ -400,6 +431,27 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// The JVM backend of kotlinc 2.4 cannot lower a callable reference that binds more than one
+    /// value into its carrier: two or more context arguments, or a bound receiver together with a
+    /// context argument. `FunctionReferenceLowering` and `PropertyReferenceLowering` fail with an
+    /// internal error, and a single context compiles. From 2.5 the carrier records bound contexts
+    /// in an array.
+    JvmContextualReferenceBindingSeveralValuesCrashes {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm],
+    }
+    /// A JVM SAM lambda whose type parameter has several bounds instantiates the interface method at
+    /// the parameter's erasure, its first bound, so the metafactory cannot convert the slot to a
+    /// lambda parameter written as another bound, and the program dies at its first call. From 2.5
+    /// kotlinc links the call.
+    JvmSamLambdaBoundErasedSlotFailsToLink {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [Jvm],
+    }
     /// A JVM function reference constructor calls its bound receiver `receiver0` through 2.4.
     /// From 2.5 kotlinc names that parameter `receiver`.
     BoundFunctionReferenceNumbersReceiver {
@@ -546,6 +598,14 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// The body constant evaluator recognizes numeric `inc` and `dec` by builtin callable
+    /// identity, independently of the language feature for constant initializers.
+    NumericStepCallsAreFolded {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [],
+    }
     /// The IR constant folder folds `Char.code` of a constant (`f('a'.code)` loads `97` with no
     /// inlined call). From 2.5 it leaves the inline getter to run, so the call ends an inlined
     /// call and the line table marks the caller's line again; a `const val` initializer is still
@@ -629,6 +689,15 @@ quirks! {
         fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Output,
         platforms: [],
+    }
+    /// Kotlin 2.5 writes the parameters of a callable reference's adapter into a KLIB with the
+    /// `ADAPTER_PARAMETER_FOR_CALLABLE_REFERENCE` origin; through 2.4 they are ordinary `DEFINED`
+    /// value parameters.
+    KlibReferenceAdapterParametersHaveAdapterOrigin {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Native, WasmJs, WasmWasi],
     }
     /// Through 2.4 a JVM callable reference's adapter can restore its reference line at its
     /// return. Kotlin 2.5 gives the rich adapter's synthetic return undefined source offsets.
@@ -787,6 +856,16 @@ quirks! {
         kind: Defect,
         platforms: [Native, WasmJs, WasmWasi],
     }
+    /// kotlinc-wasm compares a callable reference converted in place to a Kotlin fun interface
+    /// without the context arguments the reference binds, so two such conversions of one
+    /// declaration over different contexts are equal. The same reference held in a value first
+    /// keeps its contexts in its identity, and the JVM compares them either way.
+    WasmFusedFunInterfaceReferenceIgnoresContexts {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// Kotlin/Wasm 2.4 can construct the same singleton twice when its superclass initializer
     /// reads the singleton before publication. From 2.5 the recursive read sees null.
     WasmReentersSingletonConstruction {
@@ -812,6 +891,17 @@ quirks! {
         fixed_in: None,
         kind: Defect,
         platforms: [Native, WasmJs, WasmWasi],
+    }
+    /// A Kotlin subclass of a Kotlin collection base inherits a mutable-only JDK member
+    /// (`MutableMap.remove(key, value)`) with the Kotlin slots of its type arguments
+    /// (`remove(String, int)`) through Kotlin 2.4. From 2.5.0 the member is the Java declaration
+    /// its mapped scope holds, whose positions are boxed, null-accepting platform types
+    /// (`remove(String, Integer)`).
+    MutableOnlyJdkMemberKeepsKotlinSlots {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
     }
     /// A Kotlin subclass of a Java class that realizes a builtin under another JVM name and also
     /// declares a method under the builtin's Kotlin name (`charAt(int)` beside its own
@@ -908,6 +998,50 @@ quirks! {
         kind: Defect,
         platforms: [Native],
     }
+    /// kotlinc-native builds a `fun interface` conversion written directly over a bound callable
+    /// reference (`num(u::hashCode)`) as a different kind of object than a conversion of a
+    /// function value read from a variable (`val stored = u::hashCode; num(stored)`), and the two
+    /// are never equal. Two fused conversions are equal, as are two of stored values; the JVM
+    /// treats all of them as wrapping the same reference, so they are equal there.
+    NativeFusedFunInterfaceReferenceDiffersFromWrappedValue {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
+    /// When an inlined lambda parameter receives a safe-call primitive smart cast and is then
+    /// stored in a reference slot (`value?.let { val boxed: Any = it; boxed === original }`),
+    /// kotlinc-native keeps the guarded receiver's object box (`true`). kotlinc on the JVM and
+    /// kotlinc-wasm unbox the lambda parameter and box again (`false`). `-Xjvm-platform-behavior`
+    /// gives the JVM's answer on Native.
+    NativeSmartCastReusesGuardedPrimitiveBox {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [Native],
+    }
+    /// `val x: Int = f()!!` over `fun <T> f() = 1L as T` reads the erased result as the exact
+    /// wrapper on kotlinc-native (debug mode) and kotlinc-wasm, so the `Long` throws
+    /// `ClassCastException`. kotlinc on the JVM null-checks the object and reads it through
+    /// `Number.intValue`, which answers `1`. `-Xfix-kotlinc-defects` gives the JVM's answer.
+    GenericNumberAssertionChecksExactWrapper {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native, WasmJs, WasmWasi],
+        corpus_cases: ["casts/objectToPrimitiveWithAssertion.kt"],
+    }
+    /// When a nullable primitive safe call passes its smart-cast value through an inline scope
+    /// function whose result returns the receiver (`value?.also {}`), kotlinc-wasm unboxes and
+    /// re-boxes the returned integer (`returned === original` is `false`). kotlinc on the JVM
+    /// and kotlinc-native preserve the original guarded box (`true`). `-Xjvm-platform-behavior`
+    /// gives the JVM's answer on Wasm.
+    WasmSafeCallAlsoReboxesPrimitive {
+        since: None,
+        fixed_in: None,
+        kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
+    }
     /// kotlinc-wasm runs no atomicfu transform, so an atomic array stays the runtime's class and
     /// its `size` answers the array's length. kotlinc's JVM and Native atomicfu transforms lower
     /// no read of an atomic array but its elements', and reject `size` ("Function invocation is
@@ -953,7 +1087,7 @@ quirks! {
     /// and Kotlin/Wasm leave the value as `Any` and answer `"kept"`.
     WhileBreakPublishesFalseEdge {
         since: None,
-        fixed_in: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
         kind: Defect,
         platforms: [Native],
     }
@@ -997,6 +1131,47 @@ quirks! {
     /// (`null as Int`) still checks the box. Only the Wasm backend tests it.
     NullablePrimitiveUnboxTraps {
         since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
+    /// A copy of an inline function's anonymous object that renames its own outer instance
+    /// (`this$0$inline_fun`) numbers the new field after how many fields share the base name, so
+    /// beside a declared field of the numbered name it declares one name twice and the JVM refuses
+    /// the class (`ClassFormatError`). Fixed, the copy skips every name the class holds.
+    InlineObjectRenamedFieldRepeatsADeclaredName {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm],
+    }
+    /// Kotlin/Native compiles `a == b` for a non-nullable `a` as a call of `a.equals(b)` that
+    /// tests nothing, so a `null` an unchecked cast let into that type (an unchecked generic
+    /// result, a type variable inferred as an intersection of incompatible bounds) is read through
+    /// address zero and the program dies of `SIGSEGV`. The JVM compares `null` safely.
+    NativeEqualityReceiverIsNotChecked {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
+    /// kotlinc-native fails to compile a call of a function with a type parameter whose first
+    /// bound is an interface and whose later bound is a primitive class
+    /// (`<X> where X : Comparable<Int>, X : Int`): it erases the parameter through the interface
+    /// and reads the argument as the primitive, which its LLVM lowering rejects ("Types are
+    /// different: 'ptr' and 'i32'", "Invalid record"). The JVM compiles it. Fixed, krusty
+    /// compiles the call.
+    PrimitiveBoundAfterInterfaceBoundCrashes {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
+    /// kotlinc-wasm compiles the same call of a function with a primitive class bound after an
+    /// interface bound to a module the host refuses ("Invalid types for ref.cast"). Fixed, krusty
+    /// compiles the call.
+    WasmPrimitiveBoundAfterInterfaceBoundIsInvalid {
+        since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
@@ -1237,6 +1412,22 @@ impl QuirkFixes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quirk_declares_the_corpus_cases_that_exercise_it() {
+        assert_eq!(
+            Quirk::covering_corpus_case(
+                "/x/compiler/testData/codegen/box/casts/objectToPrimitiveWithAssertion.kt"
+            ),
+            Some(Quirk::GenericNumberAssertionChecksExactWrapper)
+        );
+        assert_eq!(
+            Quirk::covering_corpus_case(
+                "/x/codegen/box/casts/otherObjectToPrimitiveWithAssertion.kt"
+            ),
+            None
+        );
+    }
 
     #[test]
     fn each_registered_quirk_can_be_selected_and_removed_independently() {

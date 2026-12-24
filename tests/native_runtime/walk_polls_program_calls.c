@@ -46,14 +46,6 @@ static KRef keep_accumulator(KRef self, KRef accumulator, KRef element) {
     return accumulator;
 }
 
-static KRef compare_equal(KRef self, KRef a, KRef b) {
-    (void)self;
-    (void)a;
-    (void)b;
-    (void)f_logged();
-    return kt_box_int(0);
-}
-
 static KRef select_one(KRef self, KRef element) {
     (void)self;
     (void)element;
@@ -65,7 +57,6 @@ FUNCTION_VALUE(f_false, pred_false)
 FUNCTION_VALUE(f_true, pred_true)
 FUNCTION_VALUE(f_identity, identity)
 FUNCTION_VALUE(f_fold, keep_accumulator)
-FUNCTION_VALUE(f_compare, compare_equal)
 FUNCTION_VALUE(f_select, select_one)
 
 static void w_map(KRef s) { (void)kt_iterable_map(s, f_identity); }
@@ -83,7 +74,6 @@ static void w_fold(KRef s) { (void)kt_iterable_fold(s, kt_box_int(0), f_fold); }
 static void w_for_each_indexed(KRef s) { kt_iterable_for_each_indexed(s, f_fold); }
 static void w_to_list(KRef s) { (void)kt_iterable_to_list(s); }
 static void w_reversed(KRef s) { (void)kt_iterable_reversed(s); }
-static void w_sorted_with(KRef s) { (void)kt_iterable_sorted_with(s, f_compare); }
 static void w_index_of(KRef s) { (void)kt_iterable_index_of(s, tag(9, "")); }
 static void w_join(KRef s) { (void)kt_iterable_join_to_string(s); }
 static void w_plus(KRef s) { (void)kt_iterable_plus_element(s, tag(5, "")); }
@@ -112,7 +102,6 @@ static const Walk walks[] = {
     {"forEachIndexed", w_for_each_indexed},
     {"toList", w_to_list},
     {"reversed", w_reversed},
-    {"sortedWith", w_sorted_with},
     {"indexOf", w_index_of},
     {"joinToString", w_join},
     {"plus", w_plus},

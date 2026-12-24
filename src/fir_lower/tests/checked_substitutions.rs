@@ -24,6 +24,8 @@ fn external_call_keeps_checked_type_substitutions_until_provider_realization() {
                 declared_receiver: None,
                 declaring_receiver: None,
                 parameters: Box::new([]),
+                declared_parameters: None,
+                inline_modifiers: Box::new([]),
                 result: resolved(Ty::String),
                 declared_result: None,
                 overridden_results: Box::new([]),
@@ -33,6 +35,7 @@ fn external_call_keeps_checked_type_substitutions_until_provider_realization() {
                 extension_receiver_parameter: None,
                 semantic_role: Some(crate::types::SemanticCallRole::KotlinAnyToString),
                 intrinsic_const: false,
+                numeric_unary: None,
                 overridden_declarations: Box::new([]),
             },
             dispatch_receiver: None,
@@ -49,6 +52,7 @@ fn external_call_keeps_checked_type_substitutions_until_provider_realization() {
                 reified_runtime: resolved(Ty::String),
                 additional_bounds: Box::new([]),
             }]),
+            delegated_forwarder: None,
         }),
     });
     let statement = body.add_statement(FirStatement {

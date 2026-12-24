@@ -6,8 +6,9 @@ use crate::types::{type_name, Ty};
 fn string_comparison_keeps_its_jvm_call_and_publishes_its_language_role() {
     let stdlib = crate::toolchain::stdlib_jar().expect("selected reference stdlib");
     let jdk = crate::toolchain::jdk_modules().expect("selected reference JDK modules");
-    let libraries =
-        initialized_libraries(std::rc::Rc::new(super::Classpath::new(vec![stdlib, jdk])));
+    let libraries = initialized_libraries(std::sync::Arc::new(super::Classpath::new(vec![
+        stdlib, jdk,
+    ])));
     let declarations =
         crate::symbol_resolver::declared_member_callables(&libraries, Ty::String, "compareTo");
     let [comparison] = declarations.functions() else {
@@ -37,7 +38,7 @@ fn string_comparison_keeps_its_jvm_call_and_publishes_its_language_role() {
 fn stdlib_kclass_name_getters_carry_the_class_name_operation() {
     use crate::libraries::{ClassNameKind, CompilerIntrinsic};
     let stdlib = crate::toolchain::stdlib_jar().expect("selected reference stdlib");
-    let libraries = initialized_libraries(std::rc::Rc::new(super::Classpath::new(vec![stdlib])));
+    let libraries = initialized_libraries(std::sync::Arc::new(super::Classpath::new(vec![stdlib])));
     for (name, kind) in [
         ("simpleName", ClassNameKind::Simple),
         ("qualifiedName", ClassNameKind::Qualified),
@@ -95,7 +96,7 @@ fn stdlib_kclass_name_getters_carry_the_class_name_operation() {
     }
 }
 
-fn initialized_libraries(classpath: std::rc::Rc<super::Classpath>) -> JvmLibraries {
+fn initialized_libraries(classpath: std::sync::Arc<super::Classpath>) -> JvmLibraries {
     JvmLibraries::new(classpath).expect("JVM provider initialization")
 }
 
@@ -103,7 +104,7 @@ fn initialized_libraries(classpath: std::rc::Rc<super::Classpath>) -> JvmLibrari
 fn list_storage_plans_use_the_selected_stdlib_and_its_array_list_alias() {
     use crate::libraries::{CompilerIntrinsic, ListStorageConstruction};
     let stdlib = crate::toolchain::stdlib_jar().expect("selected reference stdlib");
-    let libraries = initialized_libraries(std::rc::Rc::new(super::Classpath::new(vec![stdlib])));
+    let libraries = initialized_libraries(std::sync::Arc::new(super::Classpath::new(vec![stdlib])));
     for (name, expected) in [
         ("emptyList", &[ListStorageConstruction::ReadonlyEmpty][..]),
         (
@@ -230,9 +231,9 @@ fn a_dependency_closed_range_lookalike_keeps_its_body() {
     std::fs::create_dir_all(path.parent().expect("package")).expect("create package");
     std::fs::write(&path, writer.finish()).expect("write dependency facade");
 
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![directory.clone()],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![directory.clone()]),
+    ));
     let symbols = libraries.symbols(
         SymbolNamespace::Package(type_name("kotlin/ranges")),
         "contains",
@@ -303,7 +304,7 @@ fn a_foreign_alias_cannot_change_the_stdlib_list_storage_plan() {
         .paired_stdlib_type_alias_expansion(identity)
         .is_none());
     let stdlib = crate::toolchain::stdlib_jar().expect("selected reference stdlib");
-    let classpath = std::rc::Rc::new(super::Classpath::new(vec![directory.clone(), stdlib]));
+    let classpath = std::sync::Arc::new(super::Classpath::new(vec![directory.clone(), stdlib]));
     assert_eq!(
         classpath
             .paired_stdlib_type_alias_expansion(identity)
@@ -420,9 +421,9 @@ fn a_repository_named_stdlib_owns_its_builtins() {
     std::fs::create_dir_all(&directory).expect("create repository directory");
     let repository_stdlib = directory.join("kotlin-stdlib-2.3.20.jar");
     std::fs::copy(&stdlib, &repository_stdlib).expect("copy stdlib under its repository name");
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![repository_stdlib],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![repository_stdlib]),
+    ));
     assert_eq!(
         nullable_string_plus_role(&libraries),
         Some(crate::libraries::CompilerIntrinsic::StringPlus)
@@ -436,9 +437,9 @@ fn selected_stdlib_builtins_publish_range_contains_but_an_earlier_copy_does_not(
     let Some(stdlib) = crate::toolchain::stdlib_jar() else {
         return;
     };
-    let trusted = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib.clone()],
-    )));
+    let trusted = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib.clone()]),
+    ));
     assert_eq!(
         required_closed_range_contains_roles(&trusted),
         vec![Some(crate::libraries::CompilerIntrinsic::ClosedRangeContains); 4],
@@ -477,9 +478,9 @@ fn selected_stdlib_builtins_publish_range_contains_but_an_earlier_copy_does_not(
         .or_else(|_| std::fs::copy(&common, &paired_common).map(|_| ()))
         .expect("pair the selected stdlib with common declarations");
 
-    let shadowed = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![dependency, selected_stdlib],
-    )));
+    let shadowed = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![dependency, selected_stdlib]),
+    ));
     assert_eq!(
         required_closed_range_contains_roles(&shadowed),
         vec![None; 4],
@@ -500,9 +501,9 @@ fn paired_stdlib_enum_entries_keeps_its_exact_common_role_through_symbols() {
     let Some(stdlib) = crate::toolchain::stdlib_jar() else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib]),
+    ));
     let symbols = libraries.symbols(
         SymbolNamespace::Package(type_name("kotlin/enums")),
         "enumEntries",
@@ -544,13 +545,13 @@ fn an_older_api_compile_does_not_narrow_a_later_one_on_the_same_classpath() {
         receivers.sort_by_key(|receiver| format!("{receiver:?}"));
         receivers
     }
-    let shared = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(vec![stdlib.clone()]));
+    let shared = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(vec![stdlib.clone()]));
     let older = set_value_receivers(
         &initialized_libraries(shared.clone())
             .with_api_version(crate::language_version::LanguageVersion::new(1, 3)),
     );
     let current_after_older = set_value_receivers(&initialized_libraries(shared));
-    let current_alone = set_value_receivers(&initialized_libraries(std::rc::Rc::new(
+    let current_alone = set_value_receivers(&initialized_libraries(std::sync::Arc::new(
         crate::jvm::classpath::Classpath::new(vec![stdlib]),
     )));
 
@@ -577,9 +578,9 @@ fn physical_object_superclass_is_semantic_any_before_receiver_selection() {
     let bytes = crate::jvm::classfile::ClassWriter::new(internal, "java/lang/Object").finish();
     std::fs::write(&path, bytes).expect("write class");
 
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![directory.clone()],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![directory.clone()]),
+    ));
     let leaf = type_name(internal);
     let any = crate::types::wk::any();
     let classifier = libraries
@@ -634,9 +635,9 @@ fn erased_top_clone_realizes_object_but_not_semantic_any() {
     ) else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib, jdk],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+    ));
     let object_owner = crate::types::wk::java_object();
     let any = crate::types::wk::any();
     let object_classifier = libraries
@@ -681,9 +682,9 @@ fn concrete_java_collection_keeps_its_kotlin_interface_faces() {
     ) else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib, jdk],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+    ));
     let list = libraries
         .classifier_record(type_name("kotlin/collections/List"))
         .expect("Kotlin List classifier");
@@ -715,9 +716,9 @@ fn mapped_any_equals_publishes_its_semantic_role() {
     ) else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib, jdk],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+    ));
     let selected = crate::symbol_resolver::members_in_hierarchy(
         &libraries,
         Ty::obj_name(crate::types::wk::any()),
@@ -759,9 +760,9 @@ fn comparable_compare_to_publishes_its_semantic_role() {
     ) else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib, jdk],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
+    ));
     let selected = crate::symbol_resolver::members_in_hierarchy(
         &libraries,
         Ty::obj_name(crate::types::wk::comparable()),
@@ -786,9 +787,9 @@ fn reflection_declarations_publish_their_semantic_roles() {
     let Some(stdlib) = crate::toolchain::stdlib_jar() else {
         return;
     };
-    let libraries = initialized_libraries(std::rc::Rc::new(crate::jvm::classpath::Classpath::new(
-        vec![stdlib],
-    )));
+    let libraries = initialized_libraries(std::sync::Arc::new(
+        crate::jvm::classpath::Classpath::new(vec![stdlib]),
+    ));
 
     let callable_declarations = libraries.declared_callables_for(
         Ty::obj("kotlin/reflect/KCallable"),
@@ -965,7 +966,7 @@ fn kotlin_property_accessors_publish_their_exact_method_annotations() {
     std::fs::create_dir_all(path.parent().expect("package")).expect("package directory");
     std::fs::write(&path, writer.finish()).expect("dependency class");
     for classifier_first in [false, true] {
-        let libraries = initialized_libraries(std::rc::Rc::new(super::Classpath::new(vec![
+        let libraries = initialized_libraries(std::sync::Arc::new(super::Classpath::new(vec![
             directory.clone(),
         ])));
         if classifier_first {
@@ -1012,8 +1013,8 @@ fn kotlin_property_accessors_publish_their_exact_method_annotations() {
             }
         }
     }
-    let libraries = initialized_libraries(std::rc::Rc::new(super::Classpath::new(vec![
-        directory.clone()
+    let libraries = initialized_libraries(std::sync::Arc::new(super::Classpath::new(vec![
+        directory.clone(),
     ])));
     let missing = crate::symbol_resolver::declared_member_callables(
         &libraries,
@@ -1043,8 +1044,9 @@ fn kotlin_property_accessors_publish_their_exact_method_annotations() {
 fn range_construction_helpers_declare_their_kotlin_parameters() {
     let stdlib = crate::toolchain::stdlib_jar().expect("selected reference stdlib");
     let jdk = crate::toolchain::jdk_modules().expect("selected reference JDK modules");
-    let libraries =
-        initialized_libraries(std::rc::Rc::new(super::Classpath::new(vec![stdlib, jdk])));
+    let libraries = initialized_libraries(std::sync::Arc::new(super::Classpath::new(vec![
+        stdlib, jdk,
+    ])));
     let declared = |callable: Option<crate::libraries::LibraryCallable>| {
         callable
             .expect("a range helper")
@@ -1057,6 +1059,47 @@ fn range_construction_helpers_declare_their_kotlin_parameters() {
             .expect("a range construction");
         assert_eq!(declared(construction.until), Some(vec![element, element]));
         assert!(construction.through_static.is_none());
+    }
+    for (lo, hi, expected_descriptor) in [
+        (Ty::Byte, Ty::Byte, "(BB)Lkotlin/ranges/IntRange;"),
+        (Ty::Short, Ty::Short, "(SS)Lkotlin/ranges/IntRange;"),
+        (Ty::Byte, Ty::Short, "(BS)Lkotlin/ranges/IntRange;"),
+        (Ty::Int, Ty::Long, "(IJ)Lkotlin/ranges/LongRange;"),
+        (Ty::Long, Ty::Byte, "(JB)Lkotlin/ranges/LongRange;"),
+    ] {
+        let construction = libraries
+            .range_construction(lo, hi)
+            .expect("a narrow or mixed integral range construction");
+        let until = construction.until.expect("an until helper");
+        assert_eq!(until.descriptor, expected_descriptor);
+        assert_eq!(until.declared_params.map(Vec::from), Some(vec![lo, hi]));
+    }
+    for (lo, hi, expected_params, expected_descriptor) in [
+        (
+            Ty::ty_param("T", Ty::Byte),
+            Ty::ty_param("T", Ty::Byte),
+            vec![Ty::Byte, Ty::Byte],
+            "(BB)Lkotlin/ranges/IntRange;",
+        ),
+        (
+            Ty::Int,
+            Ty::ty_param("T", Ty::Long),
+            vec![Ty::Int, Ty::Long],
+            "(IJ)Lkotlin/ranges/LongRange;",
+        ),
+        (
+            Ty::ty_param("T", Ty::Char),
+            Ty::ty_param("T", Ty::Char),
+            vec![Ty::Char, Ty::Char],
+            "(CC)Lkotlin/ranges/CharRange;",
+        ),
+    ] {
+        let construction = libraries
+            .range_construction(lo, hi)
+            .expect("a bounded type parameter range construction");
+        let until = construction.until.expect("an until helper");
+        assert_eq!(until.descriptor, expected_descriptor);
+        assert_eq!(until.declared_params.map(Vec::from), Some(expected_params));
     }
     for element in [Ty::Double, Ty::Float] {
         let construction = libraries
@@ -1105,8 +1148,8 @@ fn an_enum_publishes_each_entry_with_the_annotations_its_field_states() {
     let path = directory.join("fixture");
     std::fs::create_dir_all(&path).expect("fixture directory");
     std::fs::write(path.join("Mode.class"), writer.finish()).expect("write class");
-    let libraries = initialized_libraries(std::rc::Rc::new(super::Classpath::new(vec![
-        directory.clone()
+    let libraries = initialized_libraries(std::sync::Arc::new(super::Classpath::new(vec![
+        directory.clone(),
     ])));
 
     let entries = libraries
@@ -1125,4 +1168,291 @@ fn an_enum_publishes_each_entry_with_the_annotations_its_field_states() {
         type_name("fixture/Wire")
     );
     assert_eq!(libraries.enum_entries(type_name("java/lang/String")), None);
+}
+
+#[test]
+fn top_level_jvmoverloads_bridges_are_omitted_on_kotlin_facades() {
+    use crate::jvm::classfile::{ACC_FINAL, ACC_PUBLIC, ACC_STATIC, ACC_SYNTHETIC};
+    use crate::metadata::builder::{build_package, FnMeta};
+    use crate::metadata::module::{build_kotlin_module, PackagePart};
+    use crate::metadata::DeclaredValueParameter;
+
+    let directory = std::env::temp_dir().join(format!(
+        "krusty-top-level-jvmoverloads-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let mut function = FnMeta::plain(
+        "makeTag",
+        vec![("name".into(), Ty::String), ("active".into(), Ty::Boolean)],
+        Ty::String,
+    );
+    function.param_modifiers = vec![
+        DeclaredValueParameter::defaulted(false),
+        DeclaredValueParameter::defaulted(true),
+    ];
+    let (d1, d2) = build_package(&[function], &[], &[], (Some("fixture"), &[]), false);
+    let mut writer =
+        crate::jvm::classfile::ClassWriter::new("fixture/OverloadsKt", "java/lang/Object");
+    writer.set_access(ACC_PUBLIC | ACC_FINAL);
+    for (flags, name, descriptor) in [
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+            "makeTag",
+            "(Ljava/lang/String;Z)Ljava/lang/String;",
+        ),
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_SYNTHETIC,
+            "makeTag$default",
+            "(Ljava/lang/String;ZILjava/lang/Object;)Ljava/lang/String;",
+        ),
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+            "makeTag",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+        ),
+    ] {
+        let mut body = crate::jvm::classfile::CodeBuilder::new(4);
+        body.aconst_null();
+        body.areturn();
+        writer.add_method(flags, name, descriptor, &body);
+    }
+    writer.set_kotlin_metadata(
+        2,
+        crate::jvm::classfile::MetadataStamp {
+            version: [2, 2, 0],
+            pre_release: false,
+        },
+        48,
+        &crate::metadata::encoding::bytes_to_strings(&d1),
+        &d2,
+    );
+    let facade = directory.join("fixture/OverloadsKt.class");
+    std::fs::create_dir_all(facade.parent().expect("package")).expect("package directory");
+    std::fs::write(&facade, writer.finish()).expect("facade class");
+    let module = directory.join("META-INF/fixture.kotlin_module");
+    std::fs::create_dir_all(module.parent().expect("META-INF")).expect("META-INF");
+    std::fs::write(
+        &module,
+        build_kotlin_module(
+            &[("fixture".into(), vec![PackagePart::from("OverloadsKt")])],
+            [2, 2, 0],
+        ),
+    )
+    .expect("kotlin_module");
+
+    let libraries = initialized_libraries(std::sync::Arc::new(super::Classpath::new(vec![
+        directory.clone(),
+    ])));
+    let overloads = libraries.top_level_overloads("makeTag", type_name("fixture"));
+    std::fs::remove_dir_all(&directory).expect("remove fixture");
+
+    let descriptors = overloads
+        .iter()
+        .map(|overload| {
+            (
+                overload.callable.descriptor.as_str(),
+                overload.callable.default_call,
+                overload.callable.declared_params.as_deref(),
+                overload
+                    .callable
+                    .default_realization
+                    .as_deref()
+                    .map(|default| default.descriptor.as_str()),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        descriptors,
+        vec![(
+            "(Ljava/lang/String;Z)Ljava/lang/String;",
+            false,
+            Some(&[Ty::String, Ty::Boolean][..]),
+            Some("(Ljava/lang/String;ZILjava/lang/Object;)Ljava/lang/String;"),
+        )]
+    );
+}
+
+#[test]
+fn jvmstatic_object_members_attach_receiverless_default_realization() {
+    use crate::jvm::classfile::{ACC_FINAL, ACC_PRIVATE, ACC_PUBLIC, ACC_STATIC, ACC_SYNTHETIC};
+    use crate::metadata::class_builder::{
+        build_class, ClassTail, FnMeta, JvmClassSignatures, JvmFunctionSignature,
+    };
+    use crate::metadata::DeclaredValueParameter;
+
+    let directory = std::env::temp_dir().join(format!(
+        "krusty-jvmstatic-object-defaults-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    let mut basic = FnMeta::plain(
+        "basic".into(),
+        vec![("a".into(), Ty::String), ("b".into(), Ty::String)],
+        Ty::String,
+    );
+    basic.param_modifiers = vec![
+        DeclaredValueParameter::defaulted(false),
+        DeclaredValueParameter::defaulted(true),
+    ];
+    let mut overloaded = FnMeta::plain(
+        "overloaded".into(),
+        vec![("a".into(), Ty::String), ("b".into(), Ty::Boolean)],
+        Ty::String,
+    );
+    overloaded.param_modifiers = vec![
+        DeclaredValueParameter::defaulted(false),
+        DeclaredValueParameter::defaulted(true),
+    ];
+    let owner = type_name("fixture/Obj");
+    let (d1, d2) = build_class(
+        &crate::metadata::class_id::ResolvedClassId::declared(
+            owner,
+            type_name("fixture"),
+            &["Obj"],
+        ),
+        &[],
+        &[],
+        &[basic, overloaded],
+        &[],
+        &ClassTail {
+            // Class kind OBJECT (5 << 6) and visibility PUBLIC (3 << 1).
+            flags: (5 << 6) | (3 << 1),
+            ..ClassTail::default()
+        },
+        &JvmClassSignatures {
+            functions: vec![
+                JvmFunctionSignature {
+                    name: Some("basic".into()),
+                    desc: Some("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;".into()),
+                },
+                JvmFunctionSignature {
+                    name: Some("overloaded".into()),
+                    desc: Some("(Ljava/lang/String;Z)Ljava/lang/String;".into()),
+                },
+            ],
+            ..JvmClassSignatures::default()
+        },
+    )
+    .expect("object metadata encodes cleanly");
+
+    let mut writer = crate::jvm::classfile::ClassWriter::new("fixture/Obj", "java/lang/Object");
+    writer.set_access(ACC_PUBLIC | ACC_FINAL);
+    writer.add_field(
+        ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+        "INSTANCE",
+        "Lfixture/Obj;",
+    );
+    let mut init = crate::jvm::classfile::CodeBuilder::new(2);
+    init.aload(0);
+    init.invokespecial(writer.methodref("java/lang/Object", "<init>", "()V"), 1, 0);
+    init.ret_void();
+    writer.add_method(ACC_PRIVATE, "<init>", "()V", &init);
+    for (flags, name, descriptor) in [
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+            "basic",
+            "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;",
+        ),
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_SYNTHETIC,
+            "basic$default",
+            "(Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;",
+        ),
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+            "overloaded",
+            "(Ljava/lang/String;Z)Ljava/lang/String;",
+        ),
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_FINAL,
+            "overloaded",
+            "(Ljava/lang/String;)Ljava/lang/String;",
+        ),
+        (
+            ACC_PUBLIC | ACC_STATIC | ACC_SYNTHETIC,
+            "overloaded$default",
+            "(Ljava/lang/String;ZILjava/lang/Object;)Ljava/lang/String;",
+        ),
+    ] {
+        let mut body = crate::jvm::classfile::CodeBuilder::new(4);
+        body.aconst_null();
+        body.areturn();
+        writer.add_method(flags, name, descriptor, &body);
+    }
+    writer.set_kotlin_metadata(
+        1,
+        crate::jvm::classfile::MetadataStamp {
+            version: [2, 2, 0],
+            pre_release: false,
+        },
+        48,
+        &crate::metadata::encoding::bytes_to_strings(&d1),
+        &d2,
+    );
+    let class_file = directory.join("fixture/Obj.class");
+    std::fs::create_dir_all(class_file.parent().expect("package")).expect("package directory");
+    std::fs::write(&class_file, writer.finish()).expect("object class");
+
+    let libraries = initialized_libraries(std::sync::Arc::new(super::Classpath::new(vec![
+        directory.clone(),
+    ])));
+    let obj_ty = Ty::obj_name(owner);
+    let basic_members = libraries.member_functions(obj_ty, "basic");
+    let overloaded_members = libraries.member_functions(obj_ty, "overloaded");
+    std::fs::remove_dir_all(&directory).expect("remove fixture");
+
+    assert_eq!(basic_members.overloads.len(), 1);
+    let basic_callable = &basic_members.overloads[0].callable;
+    assert_eq!(
+        basic_callable.member_realization,
+        crate::libraries::MemberRealization::Direct {
+            pass_receiver: false
+        }
+    );
+    assert_eq!(
+        basic_callable
+            .default_realization
+            .as_deref()
+            .map(|default| (
+                default.owner,
+                default.name.as_str(),
+                default.descriptor.as_str()
+            )),
+        Some((
+            owner,
+            "basic$default",
+            "(Ljava/lang/String;Ljava/lang/String;ILjava/lang/Object;)Ljava/lang/String;",
+        ))
+    );
+
+    assert_eq!(overloaded_members.overloads.len(), 1);
+    let overloaded_callable = &overloaded_members.overloads[0].callable;
+    assert_eq!(
+        overloaded_callable.member_realization,
+        crate::libraries::MemberRealization::Direct {
+            pass_receiver: false
+        }
+    );
+    assert_eq!(
+        overloaded_callable
+            .default_realization
+            .as_deref()
+            .map(|default| (
+                default.owner,
+                default.name.as_str(),
+                default.descriptor.as_str()
+            )),
+        Some((
+            owner,
+            "overloaded$default",
+            "(Ljava/lang/String;ZILjava/lang/Object;)Ljava/lang/String;",
+        ))
+    );
 }

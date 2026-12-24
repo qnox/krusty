@@ -1,6 +1,6 @@
 //! Context and publication of values checked against an expected expression type.
 
-use super::{Checker, CheckerScope};
+use super::{Checker, CheckerScope, IntegerConstant};
 use crate::ast::{Expr, ExprId};
 use crate::fir::{DeclarationId, ResolvedModuleIndex};
 use crate::types::Ty;
@@ -19,6 +19,91 @@ pub(super) fn declaration_body_type(
 }
 
 impl Checker<'_> {
+    /// The type an integer literal, or an expression folded to an integer constant, takes where
+    /// `expected` is wanted; `None` for any other expression.
+    pub(super) fn integer_constant_type_for_expected(
+        &self,
+        expression: ExprId,
+        expected: Option<Ty>,
+    ) -> Option<Ty> {
+        Some(if let Expr::IntLit(value) = self.file.expr(expression) {
+            self.contextual_signed_integer_literal_type(*value, expected)
+        } else if let Expr::UIntLit(value) = self.file.expr(expression) {
+            self.contextual_unsigned_integer_literal_type(*value, expected)
+        } else {
+            match self.integer_constant_provenance(expression)? {
+                IntegerConstant::Signed(value) => {
+                    self.contextual_signed_integer_literal_type(i64::from(value), expected)
+                }
+                IntegerConstant::Unsigned(value) => {
+                    let Some(value) = i64::try_from(value).ok() else {
+                        return Some(Ty::ULong);
+                    };
+                    self.contextual_unsigned_integer_literal_type(value, expected)
+                }
+                IntegerConstant::DivisionByZero | IntegerConstant::ExplicitCall => self
+                    .contextual_integer_literal_type(
+                        expected,
+                        IntegerConstant::division_by_zero_type,
+                    ),
+            }
+        })
+    }
+
+    /// The expression type used by assignability and overload checks. Callable references keep a
+    /// nominal reflection type (`KFunction`/`KProperty`) and an exact callable signature; only a
+    /// functional expectation consumes the latter. Every checking seam uses this one policy.
+    pub(super) fn expression_type_for_expected(
+        &self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        nominal: Ty,
+        expected: Ty,
+    ) -> Ty {
+        self.expression_type_for_expected_with_numeric_class(
+            scope, expression, nominal, expected, true,
+        )
+    }
+
+    fn expression_type_for_expected_with_numeric_class(
+        &self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        nominal: Ty,
+        expected: Ty,
+        allow_numeric_class: bool,
+    ) -> Ty {
+        let expected = self.declared_function_semantic_type(expected);
+        if allow_numeric_class && self.numeric_class_conversion(expression, nominal, expected) {
+            // The conversion is the expression's value at this boundary; it is committed by
+            // `recorded_expression_type_for_expected`, never by this read-only probe.
+            expected
+        } else if let Some(literal) =
+            self.integer_constant_type_for_expected(expression, Some(expected))
+        {
+            literal
+        } else if expected.non_null().is_fun() {
+            self.expression_function_types(scope, expression, nominal)
+                .into_iter()
+                .find(|function| self.receiver_is_assignable(*function, expected))
+                .unwrap_or(nominal)
+        } else if !self.receiver_is_assignable(nominal, expected) {
+            if self.conditional_branches_admit_expected(expression, expected) {
+                expected
+            } else {
+                self.expr_access_path(expression)
+                    .map(|path| self.lookup_intersection_narrowing(scope, &path))
+                    .into_iter()
+                    .flatten()
+                    .find(|&constituent| self.receiver_is_assignable(constituent, expected))
+                    .unwrap_or(nominal)
+            }
+        } else {
+            self.intersection_constituent_for_expected(nominal, expected)
+                .unwrap_or(nominal)
+        }
+    }
+
     pub(super) fn recorded_expression_type_for_expected(
         &mut self,
         scope: &CheckerScope<'_>,
@@ -26,7 +111,40 @@ impl Checker<'_> {
         nominal: Ty,
         expected: Ty,
     ) -> Ty {
-        let contextual = self.expression_type_for_expected(scope, expression, nominal, expected);
+        self.recorded_expression_type_for_expected_with_numeric_class(
+            scope, expression, nominal, expected, true,
+        )
+    }
+
+    /// Individual conditional branches do not undergo `@kotlin.NumericClass` conversions; the
+    /// conditional expression as a whole converts at its enclosing boundary instead.
+    pub(super) fn recorded_branch_type_for_expected(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        nominal: Ty,
+        expected: Ty,
+    ) -> Ty {
+        self.recorded_expression_type_for_expected_with_numeric_class(
+            scope, expression, nominal, expected, false,
+        )
+    }
+
+    fn recorded_expression_type_for_expected_with_numeric_class(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expression: ExprId,
+        nominal: Ty,
+        expected: Ty,
+        allow_numeric_class: bool,
+    ) -> Ty {
+        let contextual = self.expression_type_for_expected_with_numeric_class(
+            scope,
+            expression,
+            nominal,
+            expected,
+            allow_numeric_class,
+        );
         let selected_intersection_projection = contextual != nominal
             && (self
                 .expr_access_path(expression)
@@ -42,15 +160,25 @@ impl Checker<'_> {
             self.selected_value_smartcasts
                 .insert(expression, contextual);
         }
-        if contextual != nominal
-            && !matches!(
-                self.file.expr(expression),
-                Expr::IntLit(_) | Expr::UIntLit(_)
-            )
-            && self.integer_constant_provenance(expression).is_some()
+        if allow_numeric_class
+            && contextual == expected
+            && self.numeric_class_conversion(expression, nominal, expected)
         {
-            self.selected_numeric_conversions
+            self.selected_numeric_class_conversions
                 .insert(expression, expected);
+            self.selected_numeric_conversions.remove(&expression);
+        } else {
+            self.selected_numeric_class_conversions.remove(&expression);
+            if contextual != nominal
+                && !matches!(
+                    self.file.expr(expression),
+                    Expr::IntLit(_) | Expr::UIntLit(_)
+                )
+                && self.integer_constant_provenance(expression).is_some()
+            {
+                self.selected_numeric_conversions
+                    .insert(expression, expected);
+            }
         }
         contextual
     }

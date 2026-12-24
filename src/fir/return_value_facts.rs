@@ -2,20 +2,33 @@
 //! checker mode the statuses were resolved under. Kotlin metadata and the annotations decide every
 //! status; this table only records them, once per declaration.
 
+use super::layered_tables::LayeredMap;
 use super::{DeclarationId, PropertyId};
 use crate::features::ReturnValueCheckerMode;
-use crate::fx_hash::HashMap;
 use crate::types::ReturnValueStatus;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct ReturnValueFacts {
     mode: ReturnValueCheckerMode,
-    properties: HashMap<PropertyId, ReturnValueStatus>,
+    properties: LayeredMap<PropertyId, ReturnValueStatus>,
     /// Keyed by the constructor's declaration, or by its classifier for an implicit primary one.
-    constructors: HashMap<DeclarationId, ReturnValueStatus>,
+    constructors: LayeredMap<DeclarationId, ReturnValueStatus>,
 }
 
 impl ReturnValueFacts {
+    pub(super) fn freeze(&mut self) {
+        self.properties.freeze();
+        self.constructors.freeze();
+    }
+
+    pub(super) fn fork(&self) -> Self {
+        Self {
+            mode: self.mode,
+            properties: self.properties.fork(),
+            constructors: self.constructors.fork(),
+        }
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.properties.is_empty() && self.constructors.is_empty()
     }

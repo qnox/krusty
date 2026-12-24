@@ -60,6 +60,7 @@ pub(super) fn lower_with_classifiers(
             callables: &CheckedBackendCallables::default(),
             dependency_exports: &DependencyExportSignatures::default(),
             module_name: "main",
+            program_module_name: "main",
             plan: &ModuleSlotPlan::empty(),
             initialization: FileInitialization::Eager,
         },
@@ -139,7 +140,7 @@ fn an_untyped_call_uses_only_its_published_declared_result() {
         dispatch_receiver: None,
     });
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(function)),
+        callee: Box::new(Callee::local(function)),
         dispatch_receiver: None,
         args: Vec::new(),
     });
@@ -181,7 +182,7 @@ fn a_checked_call_keeps_its_checked_type_over_declared_provenance() {
         dispatch_receiver: None,
     });
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(function)),
+        callee: Box::new(Callee::local(function)),
         dispatch_receiver: None,
         args: Vec::new(),
     });

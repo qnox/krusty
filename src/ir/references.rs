@@ -101,7 +101,8 @@ impl IrPropertyFunctionReference {
                     _ => None,
                 }
             }
-            crate::fir::FirPropertyReferenceTarget::Classifier { .. } => None,
+            crate::fir::FirPropertyReferenceTarget::Classifier { .. }
+            | crate::fir::FirPropertyReferenceTarget::Emitted { .. } => None,
         }
     }
 
@@ -162,6 +163,9 @@ pub enum IrConstructorReferenceDeclaration {
     Module(crate::fir::DeclarationId),
     /// A dependency declaration, including one referenced from an imported inline body.
     External(crate::fir::ExternalCallableId),
+    /// A constructor of a class private to its library, which no provider publishes: the
+    /// constructor its construction selects by place, of the reference's classifier.
+    Local(IrConstructorTarget),
 }
 
 /// A language-defined classifier callable a reference reflects. The physical name and descriptor
@@ -327,12 +331,13 @@ impl IrCallableReference {
 
     /// The conversion bits an adapted reference reports: vararg (1), suspend (2) and Unit (4).
     pub fn adaptation_flags(&self, profile: crate::kotlin_version::ReferenceProfile) -> u8 {
-        let reports_vararg = !self.constructs()
-            || profile
-                .has(crate::kotlin_version::Quirk::ConstructorReferenceReportsVarargConversion);
+        let reports_empty_and_after_default =
+            profile.has(crate::kotlin_version::Quirk::ConstructorReferenceReportsVarargConversion);
+        let reports_vararg = !self.constructs() || reports_empty_and_after_default;
         let mut flags = u8::from(self.suspend_conversion()) << 1;
         if let Some(adaptation) = self.adaptation.as_deref() {
-            let vararg_conversion = adaptation.vararg_conversion() && reports_vararg;
+            let vararg_conversion =
+                adaptation.vararg_conversion(reports_empty_and_after_default) && reports_vararg;
             let unit_conversion =
                 adaptation.result_type.get() == Ty::Unit && self.declaration_result != Ty::Unit;
             flags |= u8::from(vararg_conversion)
@@ -478,6 +483,70 @@ impl IrFile {
         ))
     }
 
+    /// Put the bound receiver of the callable-reference adapter `implementation` ahead of the
+    /// `contexts` values bound for its context parameters. The adapter takes them contexts first,
+    /// then the receiver, as the carrier class stores them; the class a fun interface conversion
+    /// fuses the reference into stores the receiver first (`$tmp2`, `$tmp0`, `$tmp1` for two
+    /// contexts), numbering the contexts from zero. `captures` leads with the contexts' values and
+    /// ends with the receiver's, and is reordered the same way.
+    pub fn bind_receiver_before_contexts(
+        &mut self,
+        implementation: FunId,
+        contexts: usize,
+        captures: &mut [ExprId],
+    ) {
+        let bound = contexts + 1;
+        debug_assert_eq!(captures.len(), bound, "a receiver follows the contexts");
+        captures.rotate_right(1);
+        // Several references sharing the adapter each order their own values, but the adapter
+        // itself is put in order once: its receiver is then the one numbered after the contexts.
+        let ordered = self
+            .facts(implementation)
+            .params
+            .as_ref()
+            .is_some_and(|info| {
+                matches!(
+                    info.identities.first().map(|identity| identity.role),
+                    Some(crate::ir::IrParameterRole::Generated(
+                        crate::ir::IrGeneratedParameterRole::SamAdapterCapture { ordinal }
+                    )) if ordinal as usize == contexts
+                )
+            });
+        if ordered {
+            return;
+        }
+        let function = &mut self.functions[implementation as usize];
+        function.params[..bound].rotate_right(1);
+        let body = function.body;
+        if let Some(info) = self.facts_mut(implementation).params.as_mut() {
+            info.identities[..bound].rotate_right(1);
+            for (position, identity) in info.identities[..bound].iter_mut().enumerate() {
+                // The receiver is numbered after the contexts, which keep their own order.
+                let ordinal = if position == 0 {
+                    contexts
+                } else {
+                    position - 1
+                };
+                *identity = crate::ir::IrParameterIdentity::generated(
+                    crate::ir::IrGeneratedParameterRole::SamAdapterCapture {
+                        ordinal: u32::try_from(ordinal).expect("few bound values"),
+                    },
+                    None,
+                );
+            }
+        }
+        if let Some(body) = body {
+            let receiver = u32::try_from(contexts).expect("few bound values");
+            super::traversal::remap_forest_value_indices(self, &[body], 0, &|index| match index
+                .cmp(&receiver)
+            {
+                std::cmp::Ordering::Less => index + 1,
+                std::cmp::Ordering::Equal => 0,
+                std::cmp::Ordering::Greater => index,
+            });
+        }
+    }
+
     /// Make the reference's adapter the implementation of a lambda: the reference's captures and
     /// bound receiver are the lambda's captured values, and a capture-free adapter gets the
     /// generated parameter frame and adapter provenance a SAM-converted source lambda's class
@@ -490,6 +559,47 @@ impl IrFile {
         let (implementation, captures, _, arity) =
             self.callable_reference_inline_template(expression)?;
         let parameters = u8::try_from(arity).ok()?;
+        // A reference that binds values stores them as fields of the class the conversion fuses
+        // it into, named for their position.
+        // Several references that share one adapter reach this once each; the first one settled
+        // the adapter's frame.
+        let settled = self
+            .facts(implementation)
+            .params
+            .as_ref()
+            .and_then(|info| info.identities.first())
+            .is_some_and(|identity| {
+                matches!(
+                    identity.role,
+                    crate::ir::IrParameterRole::Generated(
+                        crate::ir::IrGeneratedParameterRole::SamAdapterCapture { .. }
+                    )
+                )
+            });
+        if !captures.is_empty() && !settled {
+            let bound = u32::try_from(captures.len()).ok()?;
+            let identities = (0..bound)
+                .map(|ordinal| {
+                    crate::ir::IrParameterIdentity::generated(
+                        crate::ir::IrGeneratedParameterRole::SamAdapterCapture { ordinal },
+                        None,
+                    )
+                })
+                .chain((0..u32::from(parameters)).map(|ordinal| {
+                    crate::ir::IrParameterIdentity::generated(
+                        crate::ir::IrGeneratedParameterRole::ReferenceInvokeValue { ordinal },
+                        None,
+                    )
+                }))
+                .collect();
+            self.facts_mut(implementation).params =
+                Some(crate::ir::FnParamInfo::identities(identities));
+            self.lambda_own_params_from.insert(implementation, bound);
+            self.record_lambda_class_provenance(
+                implementation,
+                crate::ir::type_reflection::LambdaClassProvenance::SynthesizedAdapter,
+            );
+        }
         // A capture-free reference has a complete generated parameter frame; it can use the
         // same typed SAM-class realization as a source lambda without inventing capture names.
         if captures.is_empty() {
@@ -854,5 +964,50 @@ mod reflective_classifier_tests {
             recorded.reflective_classifiers.as_deref(),
             Some(reflective_classifier_identities(function_type).as_ref())
         );
+    }
+
+    #[test]
+    fn adaptation_flags_match_kotlinc_for_empty_and_defaulted_varargs() {
+        let adapted = |values: &[u32], default_at_or_before: bool| {
+            let mut r = reference(Ty::fun(
+                values.iter().map(|_| Ty::String).collect(),
+                Ty::Unit,
+            ));
+            let vararg_ty = crate::fir::ResolvedTy::new(Ty::array(Ty::String)).unwrap();
+            r.adaptation = Some(Box::new(crate::fir::FirReferenceAdaptation {
+                arguments: Box::new([crate::fir::FirAdaptedReferenceArgument::Vararg {
+                    values: values.to_vec().into_boxed_slice(),
+                    whole_array: false,
+                    mapped_whole: false,
+                    default_at_or_before,
+                    array_type: vararg_ty,
+                }]),
+                parameter_types: Box::new([vararg_ty]),
+                result_type: crate::fir::ResolvedTy::new(Ty::Unit).unwrap(),
+                suspend_conversion: false,
+            }));
+            r
+        };
+
+        let profile_2_4 = crate::kotlin_version::ReferenceProfile::default().with_quirk(
+            crate::kotlin_version::Quirk::ConstructorReferenceReportsVarargConversion,
+            false,
+        );
+        let profile_2_5 = profile_2_4.with_quirk(
+            crate::kotlin_version::Quirk::ConstructorReferenceReportsVarargConversion,
+            true,
+        );
+
+        let empty = adapted(&[], false);
+        assert_eq!(empty.adaptation_flags(profile_2_4) & 1, 0);
+        assert_eq!(empty.adaptation_flags(profile_2_5) & 1, 1);
+
+        let defaulted = adapted(&[0], true);
+        assert_eq!(defaulted.adaptation_flags(profile_2_4) & 1, 0);
+        assert_eq!(defaulted.adaptation_flags(profile_2_5) & 1, 1);
+
+        let plain = adapted(&[0], false);
+        assert_eq!(plain.adaptation_flags(profile_2_4) & 1, 1);
+        assert_eq!(plain.adaptation_flags(profile_2_5) & 1, 1);
     }
 }

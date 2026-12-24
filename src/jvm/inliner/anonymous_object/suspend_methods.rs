@@ -185,7 +185,7 @@ pub(super) fn transform(
     let completion_slot = last_parameter_slot(&body)?;
     let function = crate::jvm::bytecode_passes::coroutines::NamedFunction {
         owner,
-        continuation_class: continuation,
+        continuation_class: Some(continuation),
         source_file: source.file,
         line_number: source.line,
         completion_slot,
@@ -194,7 +194,7 @@ pub(super) fn transform(
     };
     let (body, machine) =
         match transform_named_function(body, &function).map_err(RegenerationError::Coroutine)? {
-            Transformed::TailCalls(body) => (body, None),
+            Transformed::TailCalls(body) => (*body, None),
             Transformed::StateMachine(machine) => {
                 let machine = *machine;
                 (

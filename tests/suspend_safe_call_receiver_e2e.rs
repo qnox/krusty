@@ -68,3 +68,100 @@ fn a_suspend_safe_call_keeps_its_receiver_inside_the_suspension_bracket() {
         assert_eq!(krusty, kotlinc, "{method} instruction stream");
     }
 }
+
+#[test]
+fn discarded_scalar_safe_calls_match_the_suspend_boxing_positions() {
+    // PLATFORM-SPECIFIC: kotlinc's JVM coroutine pass rewrites the primitive wrapper calls.
+    const SOURCE: &str = r#"
+suspend fun inlineBooleans(a: String?, b: String?, c: String?): List<Int> = buildList {
+    a?.let { add(it.length) }
+    b?.let { add(it.length) }
+    c?.let { add(it.length) }
+}
+suspend fun inlineInts(a: String?, b: String?, c: String?): List<Int> = buildList {
+    a?.let { it.length }
+    b?.let { it.length }
+    c?.let { it.length }
+}
+suspend fun directBooleans(a: MutableList<Int>?, b: MutableList<Int>?, c: MutableList<Int>?): List<Int> = buildList {
+    a?.add(1)
+    b?.add(2)
+    c?.add(3)
+}
+fun ordinary(a: String?, b: String?, c: String?): List<Int> = buildList {
+    a?.let { add(it.length) }
+    b?.let { add(it.length) }
+    c?.let { add(it.length) }
+}
+
+suspend fun implicitUnit(a: String?): List<Int> = buildList {
+    a?.let { add(it.length) }
+}
+suspend fun explicitUnit(a: String?): List<Int> = buildList {
+    a?.let { add(it.length) }
+    Unit
+}
+suspend fun explicitLabelReturn(a: String?): List<Int> = buildList {
+    a?.let { add(it.length) }
+    return@buildList
+}
+internal inline fun useUnit(block: () -> Unit) = block()
+suspend fun localScope(a: String?, result: MutableList<Int>) = useUnit {
+    a?.let { result.add(it.length) }
+}
+"#;
+    let classes = common::classes_against_kotlinc_module(&[("DiscardedSafeScalars.kt", SOURCE)]);
+    let (reference, krusty) = classes.class_listing("DiscardedSafeScalarsKt");
+    for method in [
+        "inlineBooleans",
+        "inlineInts",
+        "directBooleans",
+        "ordinary",
+        "implicitUnit",
+        "explicitUnit",
+        "explicitLabelReturn",
+        "localScope",
+    ] {
+        let marker = format!(" {method}(");
+        let reference = common::method_instructions(&reference, &marker);
+        let krusty = common::method_instructions(&krusty, &marker);
+        assert!(!reference.is_empty(), "{method}");
+        assert_eq!(krusty, reference, "{method}");
+    }
+}
+
+#[test]
+fn the_discarded_inline_unit_tail_survives_when_source_analysis_exceeds_its_budget() {
+    // PLATFORM-SPECIFIC: compares the JVM bytecode on both sides of kotlinc's optimizer limit.
+    let mut source = String::new();
+    for size in [4, 24, 36] {
+        let parameters = (0..size)
+            .map(|index| format!("p{index}: String? = null"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let selectors = (0..size)
+            .map(|index| format!(r#"        p{index}?.let {{ add("{index}" to it) }}"#))
+            .collect::<Vec<_>>()
+            .join("\n");
+        source.push_str(&format!(
+            r#"
+suspend fun collect{size}(pause: suspend () -> Unit, {parameters}): List<Pair<String, String>> {{
+    val fields = buildList {{
+{selectors}
+    }}
+    pause()
+    return fields
+}}
+"#
+        ));
+    }
+    let classes = common::classes_against_kotlinc_module(&[("SafeCallUnitTail.kt", &source)]);
+    let (reference, krusty) = classes.class_listing("SafeCallUnitTailKt");
+    for method in ["collect4", "collect24", "collect36"] {
+        let marker = format!(" {method}(");
+        let reference = common::method_instructions(&reference, &marker);
+        let krusty = common::method_instructions(&krusty, &marker);
+        assert!(!reference.is_empty(), "{method}");
+        assert_eq!(krusty, reference, "{method}");
+    }
+}

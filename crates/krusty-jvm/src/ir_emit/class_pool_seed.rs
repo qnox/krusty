@@ -91,6 +91,7 @@ fn seed_plain_class_pool(seed: PlainClassPoolSeed<'_>, cw: &mut ClassWriter) {
         } else {
             primary_ctor_annotations(c)
         },
+        &c.primary_ctor_annotations,
     );
 }
 
@@ -123,7 +124,8 @@ pub(super) fn seed_plain_constructor_tail(seed: PlainClassPoolSeed<'_>, cw: &mut
                 .len()
                 .checked_sub(c.constructor_prefix_count as usize)
                 .expect("constructor default prefix exceeds its parameters");
-            let masks = "I".repeat(default_mask_count(source_parameter_count));
+            let mask_shift = super::constructor_defaults::class_constructor_default_mask_shift(c);
+            let masks = "I".repeat(default_mask_count(mask_shift + source_parameter_count));
             format!(
                 "({}{masks}Lkotlin/jvm/internal/DefaultConstructorMarker;)V",
                 primary_ctor_parameter_descs(ir, c)

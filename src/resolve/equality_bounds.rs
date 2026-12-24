@@ -548,7 +548,9 @@ impl Checker<'_> {
         receiver: ExprId,
     ) -> Option<Ty> {
         match self.file.expr(receiver) {
-            Expr::Name(name) => self.class_literal_unbound_ty(scope, argument, name),
+            Expr::Name(name) => self
+                .class_literal_unbound_ty(scope, argument, name)
+                .map(|(ty, _)| ty),
             _ => self
                 .callable_ref_lhs_classifier_type(scope, receiver, argument)
                 .ok()

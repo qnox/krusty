@@ -95,10 +95,13 @@ fn machine_kind(ty: Ty) -> CKind {
     match ty {
         Ty::Unit => CKind::Void,
         Ty::Boolean => CKind::Scalar("kt_boolean"),
-        Ty::Byte => CKind::Scalar("kt_byte"),
-        Ty::Short => CKind::Scalar("kt_short"),
-        Ty::Int => CKind::Scalar("kt_int"),
-        Ty::Long => CKind::Scalar("kt_long"),
+        // An unsigned integer is a built-in value class that common lowering erases to the signed
+        // machine integer of its width (`machine_carrier`), so it is carried by that scalar and
+        // never as a reference; only its operations differ.
+        Ty::Byte | Ty::UByte => CKind::Scalar("kt_byte"),
+        Ty::Short | Ty::UShort => CKind::Scalar("kt_short"),
+        Ty::Int | Ty::UInt => CKind::Scalar("kt_int"),
+        Ty::Long | Ty::ULong => CKind::Scalar("kt_long"),
         Ty::Char => CKind::Scalar("kt_char"),
         Ty::Float => CKind::Scalar("kt_float"),
         Ty::Double => CKind::Scalar("kt_double"),
@@ -117,7 +120,9 @@ pub(super) const ENUM_FIELDS_END: u32 = HEADER_SIZE + 12;
 
 /// The field a value class's box holds its value in: the exact backing-field coordinate common IR
 /// recorded on its sole stored property. Never chosen by position or recovered from the property's
-/// spelling; a declaration with no coordinate or more than one declines.
+/// spelling; a declaration with no coordinate or more than one declines. The one exception is a
+/// class the target carries as a value without declaring one, whose single declared field is the
+/// storage.
 pub(super) fn value_field(ir: &IrFile, class: ClassId) -> Result<u32, Unsupported> {
     let declaration = &ir.classes[class as usize];
     let name = declaration.fq_name();
@@ -125,9 +130,18 @@ pub(super) fn value_field(ir: &IrFile, class: ClassId) -> Result<u32, Unsupporte
         .properties
         .iter()
         .filter_map(|property| property.backing_field);
-    let field = coordinates
-        .next()
-        .ok_or_else(|| format!("a value class whose property has no recorded field (`{name}`)"))?;
+    let Some(field) = coordinates.next() else {
+        // A class the target carries as a value without declaring one (`NativePointed`,
+        // [`krusty::backend::address_carriers`]) is its single declared field: a dependency class
+        // records its fields, not a property per field, so the declaration's one field is the exact
+        // storage the carrier stands for. A declared value class always records its coordinate.
+        return match declaration.fields.len() {
+            1 if is_carried_without_coordinate(declaration) => Ok(0),
+            _ => Err(format!(
+                "a value class whose property has no recorded field (`{name}`)"
+            )),
+        };
+    };
     if coordinates.next().is_some() {
         return Err(format!(
             "a single-field value class with more than one recorded property field (`{name}`)"
@@ -138,6 +152,16 @@ pub(super) fn value_field(ir: &IrFile, class: ClassId) -> Result<u32, Unsupporte
         .get(field as usize)
         .map(|_| field)
         .ok_or_else(|| format!("a value class whose property field is absent (`{name}`)"))
+}
+
+/// A class the target carries as a value without declaring one and whose library records no
+/// property coordinate for its field: its declared field is stored at its own physical type.
+fn is_carried_without_coordinate(declaration: &IrClass) -> bool {
+    !declaration.is_value
+        && declaration
+            .properties
+            .iter()
+            .all(|property| property.backing_field.is_none())
 }
 
 /// The type a field is STORED at. A value class's box holds its value at the underlying type its
@@ -151,20 +175,26 @@ pub(super) fn field_storage_ty(
     index: u32,
 ) -> Result<Ty, Unsupported> {
     let declaration = &ir.classes[class as usize];
-    if values.is_value_class(declaration.fq_name) && value_field(ir, class)? == index {
-        return values.underlying(declaration.fq_name).ok_or_else(|| {
+    let storage = if values.is_value_class(declaration.fq_name)
+        && !is_carried_without_coordinate(declaration)
+        && value_field(ir, class)? == index
+    {
+        values.underlying(declaration.fq_name).ok_or_else(|| {
             format!(
                 "a value class with no checked underlying type (`{}`)",
                 declaration.fq_name()
             )
-        });
-    }
-    Ok(super::captures::physical_ty(
-        ir,
-        class,
-        index,
-        declaration.fields[index as usize].ty,
-    ))
+        })?
+    } else {
+        super::captures::physical_ty(ir, class, index, declaration.fields[index as usize].ty)
+    };
+    // A `Unit` field holds the runtime `Unit` singleton as a traced reference slot so `Unit`
+    // delegates and properties store a valid reference without a zero-byte field representation.
+    Ok(if storage == Ty::Unit {
+        Ty::nullable(Ty::obj("kotlin/Any"))
+    } else {
+        storage
+    })
 }
 
 /// Whether a class is an enum: it extends `kotlin.Enum`, which no file declares.
@@ -208,19 +238,6 @@ const THROWABLE_REFERENCE_OFFSETS: &[u32] = &[
 /// [`crate::intrinsics::throwable_descriptor`]'s to know — this adds only the LAYOUT, which
 /// is a fact about emitting a subclass rather than about naming the base.
 pub(super) fn external_base(superclass: TypeName) -> Option<ExternalBase> {
-    // `kotlin.Number` carries NO state — every member it declares is an abstract conversion — so a
-    // subclass of it is laid out exactly as a subclass of `kotlin.Any` is, and it contributes
-    // `Any`'s own three slots. A caller reaching one of those conversions through a `Number`
-    // receiver is a separate question, answered where every runtime-known member is: the file knows
-    // the classes of its own that could stand behind the type, and a conversion takes no arguments.
-    if super::intrinsics::is_number_base(superclass) {
-        return Some(ExternalBase {
-            descriptor: "kt_type_number",
-            fields_end: HEADER_SIZE,
-            reference_offsets: &[],
-            any_slots: KOTLIN_ANY_SLOTS,
-        });
-    }
     // Each of these wears `KThrowable`'s layout and `Throwable`'s own `toString`; only the
     // descriptor — and so the position in the `catch`-matching chain — differs.
     let descriptor = super::intrinsics::throwable_descriptor(superclass)?;
@@ -273,8 +290,16 @@ pub(super) enum Slot {
     DeclaredBridge {
         parameters: Box<[Ty]>,
         result: Ty,
-        target_slot: u32,
+        target_slot: Option<u32>,
         target: FunId,
+    },
+    /// See [`class_tables::Slot::LaidOutBridge`].
+    LaidOutBridge {
+        declared: Box<[Ty]>,
+        declared_result: Ty,
+        implemented: Box<[Ty]>,
+        implemented_result: Ty,
+        target_slot: u32,
     },
     /// See [`class_tables::Slot::FunctionBridge`].
     FunctionBridge {
@@ -344,6 +369,9 @@ impl Slot {
                     slot: member.slot(),
                 },
             },
+            class_tables::Slot::ThrowableMember(member) => {
+                Self::Runtime(throwable_member_symbol(member))
+            }
             class_tables::Slot::Function(function) => Self::Function(function),
             class_tables::Slot::Abstract => Self::Abstract,
             class_tables::Slot::FieldGetter { class, field } => Self::FieldGetter { class, field },
@@ -367,6 +395,19 @@ impl Slot {
                 result,
                 target_slot,
                 target,
+            },
+            class_tables::Slot::LaidOutBridge {
+                declared,
+                declared_result,
+                implemented,
+                implemented_result,
+                target_slot,
+            } => Self::LaidOutBridge {
+                declared,
+                declared_result,
+                implemented,
+                implemented_result,
+                target_slot,
             },
             class_tables::Slot::FunctionBridge {
                 arity,
@@ -448,7 +489,10 @@ pub(super) fn module_plan(
 ) -> ModuleSlotPlan {
     ModuleSlotPlan::build_with_published_slots(
         classes,
-        &NativeRepresentation(values),
+        &NativeRepresentation {
+            values,
+            callables: declarations,
+        },
         declarations,
         &|name| {
             let Some(identity) = classifiers
@@ -465,15 +509,37 @@ pub(super) fn module_plan(
 }
 
 /// How Native carries values, as the shared tables ask it.
-struct NativeRepresentation<'v>(&'v ValueClassInventory);
+struct NativeRepresentation<'v> {
+    values: &'v ValueClassInventory,
+    callables: &'v krusty::backend::CheckedBackendCallables,
+}
 
 impl Representation for NativeRepresentation<'_> {
     fn same(&self, a: Ty, b: Ty) -> bool {
-        representation(self.0, a) == representation(self.0, b)
+        representation(self.values, a) == representation(self.values, b)
     }
 
     fn owns_base(&self, superclass: TypeName) -> bool {
         superclass == krusty::types::wk::kotlin_enum() || external_base(superclass).is_some()
+    }
+
+    fn runtime_exception_base(&self, superclass: TypeName) -> bool {
+        super::intrinsics::throwable_descriptor(superclass).is_some()
+    }
+
+    fn dependency_callable(
+        &self,
+        callable: krusty::fir::ExternalCallableId,
+    ) -> Option<&krusty::backend::BackendCallableFact> {
+        self.callables.callable(callable)
+    }
+}
+
+/// The runtime reader of one of `Throwable`'s two fields.
+pub(super) fn throwable_member_symbol(member: class_tables::ThrowableMember) -> &'static str {
+    match member {
+        class_tables::ThrowableMember::Message => "kt_throwable_message",
+        class_tables::ThrowableMember::Cause => "kt_throwable_cause",
     }
 }
 
@@ -596,6 +662,8 @@ impl ClassModel {
             }
             SlotKey::Getter(ResolvedPropertyOverrideTarget::External(_))
             | SlotKey::Setter(ResolvedPropertyOverrideTarget::External(_))
+            | SlotKey::LexicalGetter { .. }
+            | SlotKey::LexicalSetter { .. }
             | SlotKey::Any(_) => return None,
         };
         numbers.number(plan_key).map(Dispatch::Interface)
@@ -625,12 +693,13 @@ pub(super) fn build(
     plan: &ModuleSlotPlan,
     extended: &mut class_tables::module_interfaces::ExtendedNumbers,
     laid_out: &LaidOutClasses,
+    callables: &krusty::backend::CheckedBackendCallables,
 ) -> Result<ClassModel, Unsupported> {
     for class in &ir.classes {
         check_supported(class)?;
     }
     let numbered = class_tables::build_numbered(
-        &NativeRepresentation(values),
+        &NativeRepresentation { values, callables },
         ir,
         plan,
         extended,
@@ -808,8 +877,7 @@ fn layout_class(
 mod tests {
     use super::*;
     use krusty::backend::class_tables::fixtures::{
-        add_method, class, field, function, record_override, record_semantic_override,
-        stored_property,
+        add_method, class, field, function, record_any_override, record_override, stored_property,
     };
     use krusty::backend::class_tables::ANY_SLOTS;
     /// The first table number a method of a class takes: right after `kotlin.Any`'s.
@@ -824,6 +892,7 @@ mod tests {
             &ModuleSlotPlan::empty(),
             &mut Default::default(),
             &LaidOutClasses::default(),
+            &krusty::backend::CheckedBackendCallables::default(),
         )
     }
 
@@ -840,6 +909,44 @@ mod tests {
         let class = ir.add_class(value);
 
         assert_eq!(value_field(&ir, class), Ok(1));
+    }
+
+    #[test]
+    fn a_carried_class_that_is_no_value_class_stores_its_one_declared_field() {
+        let mut ir = IrFile::default();
+        let mut pointed = IrClass::synthetic(krusty::types::type_name("app/Pointed"));
+        pointed.fields = vec![field("rawPtr", Ty::Long)];
+        let class = ir.add_class(pointed);
+
+        assert_eq!(value_field(&ir, class), Ok(0));
+    }
+
+    #[test]
+    fn a_value_class_without_a_recorded_coordinate_declines() {
+        let mut ir = IrFile::default();
+        let mut value = IrClass::synthetic(krusty::types::type_name("app/Token"));
+        value.is_value = true;
+        value.ctor_param_count = 1;
+        value.fields = vec![field("payload", Ty::Int)];
+        let class = ir.add_class(value);
+
+        assert_eq!(
+            value_field(&ir, class),
+            Err("a value class whose property has no recorded field (`app/Token`)".to_string())
+        );
+    }
+
+    #[test]
+    fn a_class_of_several_fields_without_a_coordinate_declines() {
+        let mut ir = IrFile::default();
+        let mut pointed = IrClass::synthetic(krusty::types::type_name("app/Pair"));
+        pointed.fields = vec![field("a", Ty::Long), field("b", Ty::Long)];
+        let class = ir.add_class(pointed);
+
+        assert_eq!(
+            value_field(&ir, class),
+            Err("a value class whose property has no recorded field (`app/Pair`)".to_string())
+        );
     }
 
     #[test]
@@ -936,28 +1043,23 @@ mod tests {
     }
 
     #[test]
-    fn kotlin_any_slots_follow_exact_semantic_roles() {
+    fn kotlin_any_slots_follow_the_declared_signature() {
         let mut ir = IrFile::default();
         let p = class(&mut ir, "P", "kotlin/Any", 0);
-        let display = add_method(
-            &mut ir,
-            p,
-            function("display", "P", vec![], Ty::String, false),
-        );
-        record_semantic_override(
-            &mut ir,
-            p,
-            display,
-            krusty::types::SemanticCallRole::KotlinAnyToString,
-        );
-        // A familiar spelling without the selected declaration role is an unrelated member.
-        let overload = add_method(
+        let to_string = add_method(
             &mut ir,
             p,
             function("toString", "P", vec![], Ty::String, false),
         );
+        record_any_override(&mut ir, p, to_string, vec![], Ty::String);
+        // A familiar spelling whose declared signature is not `kotlin.Any`'s is an unrelated member.
+        let overload = add_method(
+            &mut ir,
+            p,
+            function("toString", "P", vec![Ty::Int], Ty::String, false),
+        );
         let model = build(&ir).expect("layout");
-        assert_eq!(model.layout(p).vtable[2], Slot::Function(display));
+        assert_eq!(model.layout(p).vtable[2], Slot::Function(to_string));
         assert_eq!(
             model.layout(p).vtable[FIRST as usize],
             Slot::Function(overload)
@@ -1044,6 +1146,44 @@ mod tests {
             error.contains("superclass declared outside this file"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_final_member_added_to_a_class_of_an_earlier_unit_is_called_directly() {
+        // The unit that owns the class laid out its table, which holds none of the members a later
+        // unit adds: a call reaches the added member by its own symbol, never through a slot.
+        let mut ir = IrFile::default();
+        let owned = class(&mut ir, "Owned", "kotlin/Any", 0);
+        ir.classes[owned as usize].fields = vec![field("value", Ty::Int)];
+        ir.classes[owned as usize].ownership = krusty::ir::ClassOwnership::EarlierUnit;
+        ir.classes[owned as usize].is_open = false;
+        let added = add_method(
+            &mut ir,
+            owned,
+            function("added", "Owned", vec![Ty::Int], Ty::Unit, false),
+        );
+        let model = build(&ir).expect("an earlier unit's class is laid out");
+        assert!(model.is_direct(added));
+        assert_eq!(model.layout(owned).fields[0].offset, 8);
+        assert_eq!(model.layout(owned).instance_size, 16);
+    }
+
+    #[test]
+    fn a_member_added_to_an_open_class_of_an_earlier_unit_is_not_called_directly() {
+        // A subclass may override the added member, so a call through the class's type must keep
+        // reaching it through a slot: only the members of a final class skip the earlier unit's
+        // table.
+        let mut ir = IrFile::default();
+        let owned = class(&mut ir, "Owned", "kotlin/Any", 0);
+        ir.classes[owned as usize].ownership = krusty::ir::ClassOwnership::EarlierUnit;
+        ir.classes[owned as usize].is_open = true;
+        let added = add_method(
+            &mut ir,
+            owned,
+            function("added", "Owned", vec![Ty::Int], Ty::Unit, false),
+        );
+        let model = build(&ir).expect("an open earlier-unit class keeps its slot path");
+        assert!(!model.is_direct(added));
     }
 
     #[test]
@@ -1270,6 +1410,7 @@ mod tests {
             &ModuleSlotPlan::empty(),
             &mut Default::default(),
             &LaidOutClasses::default(),
+            &krusty::backend::CheckedBackendCallables::default(),
         )
         .expect("layout");
         let foo_slot = model.slot(b, &SlotKey::Function(foo)).expect("foo's slot");
@@ -1339,7 +1480,7 @@ mod tests {
     }
 
     #[test]
-    fn an_any_like_spelling_does_not_replace_a_slot_without_the_exact_role() {
+    fn an_any_like_spelling_does_not_replace_a_slot_without_the_declared_signature() {
         let mut ir = IrFile::default();
         let p = class(&mut ir, "P", "kotlin/Any", 0);
         add_method(
@@ -1358,18 +1499,19 @@ mod tests {
             &mut ir,
             q,
             function(
-                "same",
+                "equals",
                 "Q",
-                vec![Ty::nullable(Ty::obj("fixture/Value"))],
+                vec![Ty::nullable(Ty::obj_name(krusty::types::wk::any()))],
                 Ty::Boolean,
                 false,
             ),
         );
-        record_semantic_override(
+        record_any_override(
             &mut ir,
             q,
             equals,
-            krusty::types::SemanticCallRole::KotlinAnyEquals,
+            vec![Ty::nullable(Ty::obj_name(krusty::types::wk::any()))],
+            Ty::Boolean,
         );
         let model = build(&ir).expect("layout");
         assert_eq!(
@@ -1417,5 +1559,45 @@ mod tests {
             Some(0),
             "a familiar spelling without the recorded role remains an ordinary overload"
         );
+    }
+
+    #[test]
+    fn unsigned_fields_lay_out_as_untraced_scalars_of_their_width() {
+        let mut ir = IrFile::default();
+        let mut holder = IrClass::synthetic(krusty::types::type_name("app/Unsigned"));
+        holder.fields = vec![field("u", Ty::UInt), field("l", Ty::ULong)];
+        let class = ir.add_class(holder);
+
+        let layout = build(&ir).expect("layout").layout(class).clone();
+        assert_eq!(layout.fields[0].kind, CKind::Scalar("kt_int"));
+        assert_eq!(layout.fields[1].kind, CKind::Scalar("kt_long"));
+        assert!(layout.reference_offsets.is_empty());
+    }
+
+    #[test]
+    fn an_unsigned_result_and_a_reference_result_are_carried_differently() {
+        let values = ValueClassInventory::default();
+        assert_ne!(
+            representation(&values, Ty::UInt),
+            representation(&values, Ty::obj("kotlin/Comparable")),
+        );
+        assert_eq!(
+            representation(&values, Ty::UInt).0,
+            representation(&values, Ty::Int).0
+        );
+    }
+
+    #[test]
+    fn unit_typed_field_lays_out_as_traced_reference_slot() {
+        let mut ir = IrFile::default();
+        let mut holder = IrClass::synthetic(krusty::types::type_name("app/ByUnit"));
+        holder.fields = vec![field("s$delegate", Ty::Unit)];
+        let class = ir.add_class(holder);
+
+        let model = build(&ir).expect("layout");
+        let layout = model.layout(class);
+        assert_eq!(layout.fields.len(), 1);
+        assert_eq!(layout.fields[0].kind, CKind::Ref);
+        assert_eq!(layout.reference_offsets, vec![layout.fields[0].offset]);
     }
 }

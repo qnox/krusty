@@ -16,6 +16,7 @@ use crate::fx_hash::{HashMap, HashSet};
 mod arrays;
 mod atomic_array_elements;
 mod blocks;
+mod call_result_types;
 mod callable_references;
 mod calls;
 mod class_initializers;
@@ -27,8 +28,10 @@ mod constructions;
 mod elvis_blocks;
 mod enum_members;
 mod instance_storage;
+pub(super) use instance_storage::EnclosingStorage;
 mod local_functions;
 mod loops;
+mod null_proofs;
 mod object_literals;
 mod property_references;
 mod safe_calls;
@@ -40,7 +43,9 @@ pub(super) mod termination;
 mod try_catch;
 mod type_operators;
 
-pub(super) use blocks::{lower_parameter_defaults, publish_parameter_defaults};
+pub(super) use blocks::{
+    lower_parameter_defaults, publish_parameter_defaults, DefaultMemberFields,
+};
 pub(super) use enum_members::ImplicitEnumMember;
 
 use super::decline::KlibBodyDeclineReason;
@@ -86,6 +91,9 @@ pub(super) struct LinkedCallee {
     /// Whether each of [`Self::params`] declares a default a call may leave it to, for a function
     /// this unit lowers; empty for every other callee, which no call may omit an argument of.
     pub(super) parameter_defaults: Vec<bool>,
+    /// The vararg parameter of a function this unit lowers: a call that leaves it out without a
+    /// default passes an empty pack.
+    pub(super) vararg: Option<usize>,
     /// The facts a target dispatches the call by, as for a source call of the same declaration.
     pub(super) edge: super::CallEdge,
 }
@@ -108,6 +116,8 @@ pub(super) enum LinkedReferenceTarget {
         name: Box<str>,
         function: FunId,
     },
+    /// A top-level function private to its file, which the unit emits as `function`.
+    PrivateFunction { name: Box<str>, function: FunId },
 }
 
 impl LinkedCallableReference {
@@ -145,6 +155,15 @@ pub(super) struct UninterceptedSuspensionCall {
 
 /// Joins the calls a body makes of public dependency declarations to the functions they invoke.
 pub(super) trait CallLinker {
+    /// Bind in `types` the type parameters the types of `arena` name that none of its
+    /// declarations declares, as [`super::foreign_type_parameters::bind`] reads them for the
+    /// library of the body being lowered.
+    fn bind_foreign_type_parameters(
+        &self,
+        arena: &KlibIrArena,
+        types: &mut KlibTypeParameters,
+    ) -> Lowered<()>;
+
     /// Read the checked declaration selected for this serialized SAM target, without lookup.
     fn sam_declaration(
         &self,
@@ -168,6 +187,19 @@ pub(super) trait CallLinker {
         &mut self,
         _callee: &KlibPublicIdSignature,
     ) -> Lowered<Option<KlibPublicIdSignature>> {
+        Ok(None)
+    }
+
+    /// The static function that fills the arguments a call of the dependency member `callee`
+    /// leaves out and calls the member through its dispatch receiver, when the member is bodyless
+    /// (an interface function) and so exports no default-argument entry of its own. `linked` is
+    /// the call's link of `callee`.
+    fn default_forwarder(
+        &mut self,
+        _ir: &mut IrFile,
+        _callee: &KlibPublicIdSignature,
+        _linked: &LinkedCallee,
+    ) -> Lowered<Option<FunId>> {
         Ok(None)
     }
 
@@ -239,6 +271,14 @@ pub(super) trait CallLinker {
     /// may be folded into a common-IR operation.
     fn requires_declaration(&self, callee: &KlibPublicIdSignature) -> Lowered<bool>;
 
+    /// The positions, among a call's receivers and arguments, of the operands that `callee`'s
+    /// declared contract promises non-null once the call returns normally
+    /// (`returns() implies (value != null)`), which kotlinc's smart cast reads as the bare value
+    /// afterwards. A linker that knows no contract proves none.
+    fn non_null_after_return(&self, _callee: &KlibPublicIdSignature) -> Lowered<Vec<usize>> {
+        Ok(Vec::new())
+    }
+
     /// Whether the serialized declaration of `member`, a function or a property accessor, carries
     /// a body. A function this unit declares gets its body only when its queued entry is lowered,
     /// so the declaration, not the lowered function, proves a member concrete. A linker that
@@ -300,6 +340,15 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// Whether `callee` is `kotlin.isInitialized`, the extension property of `KProperty0<*>`
+    /// that tests a `lateinit` property. Template linkers keep an ordinary call.
+    fn lateinit_initialization(
+        &self,
+        _callee: &crate::libraries::KlibDeclarationSignature,
+    ) -> Lowered<bool> {
+        Ok(false)
+    }
+
     /// The atomic array element access `callee` is, when its exact declaration is the target
     /// stdlib's authenticated intrinsic over an array. Template linkers keep an ordinary call.
     fn atomic_array_element(
@@ -326,6 +375,14 @@ pub(super) trait CallLinker {
         callee: &KlibPublicIdSignature,
     ) -> Lowered<LinkedCallee> {
         self.link(ir, callee)
+    }
+
+    fn link_super_accessor(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &KlibAccessorIdSignature,
+    ) -> Lowered<LinkedAccessorCall> {
+        self.link_accessor(ir, callee)
     }
 
     fn link_reference(
@@ -405,6 +462,16 @@ pub(super) trait CallLinker {
         unsupported("a type of a file-private interface")
     }
 
+    /// The host operation that constructs an instance of the external class private to this
+    /// library's file that `callee` names, linked as a call. `None` for any other constructor.
+    fn link_js_external_constructor(
+        &mut self,
+        _ir: &mut IrFile,
+        _callee: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Lowered<Option<LinkedCallee>> {
+        Ok(None)
+    }
+
     /// The constructor a file-local construction invokes. Template linkers keep the refusal.
     fn link_local_constructor(
         &mut self,
@@ -426,9 +493,9 @@ pub(super) trait CallLinker {
 
     /// The function a file-local call invokes: a top-level function private to the lowered
     /// body's file, or a member of a file-local class. Template linkers keep the refusal.
-    /// The getter of an inherited property that a call of the fake override `callee` of a local
-    /// class stands for. `None` when `callee` is no such fake override.
-    fn inherited_getter(
+    /// The member function or property accessor that a call of the fake override `callee` of a
+    /// local class stands for. `None` when `callee` is no such fake override.
+    fn inherited_local_member(
         &self,
         _callee: &crate::metadata::klib_ir::KlibIrSignature,
     ) -> Lowered<Option<crate::metadata::klib_ir::KlibIrSignature>> {
@@ -441,6 +508,12 @@ pub(super) trait CallLinker {
         _callee: &crate::metadata::klib_ir::KlibIrSignature,
     ) -> Lowered<LinkedCallee> {
         unsupported("a call of a file-private declaration")
+    }
+
+    /// Declare the formals of the generic function `function`, which `link_local_function` linked
+    /// and a callable reference to it reflects.
+    fn reflect_local_formals(&mut self, _ir: &mut IrFile, _function: FunId) -> Lowered<()> {
+        unsupported("a reference to a file-private declaration")
     }
 
     /// What a call of the property accessor `callee` reaches: the dependency property it reads or
@@ -460,6 +533,31 @@ pub(super) trait CallLinker {
         _callee: &KlibAccessorIdSignature,
     ) -> Lowered<LinkedAccessor> {
         unsupported("a property reference without an exact provider property")
+    }
+
+    /// The read-only property of a dependency class that the unit emits the getter of, which a
+    /// property reference names through its getter `callee`: the delegate handle of such a
+    /// property's own getter. `None` for a property the provider declares.
+    fn link_emitted_property(
+        &mut self,
+        _ir: &mut IrFile,
+        _callee: &KlibAccessorIdSignature,
+        _types: &KlibTypeParameters,
+    ) -> Lowered<Option<EmittedProperty>> {
+        Ok(None)
+    }
+
+    /// The read-only property private to its file that a property reference names through its
+    /// getter `getter` and its `property` symbol: the delegate handle of such a property's own
+    /// getter, which the unit emits as a function of its own. A getter that does not prove the
+    /// property declines with the reason it fails; a template linker emits no such function.
+    fn link_file_private_property(
+        &mut self,
+        _ir: &mut IrFile,
+        _getter: &crate::metadata::klib_ir::KlibIrSignature,
+        _property: &KlibIrSymbol,
+    ) -> Lowered<EmittedProperty> {
+        unsupported("a reference to a property private to its file")
     }
 
     /// The static storage of the top-level property whose backing field is `field`, which a body
@@ -501,6 +599,18 @@ pub(super) trait CallLinker {
     /// producer-checked body uses a value of the one where the other is expected for.
     fn is_subtype(&self, parameters: &KlibTypeParameters, sub: Ty, sup: Ty) -> bool;
 
+    /// [`Self::is_subtype`] with the hierarchy of the classes the body declares itself: `local`
+    /// gives the direct supertypes of one, and the model has no other evidence of it.
+    fn is_subtype_over(
+        &self,
+        parameters: &KlibTypeParameters,
+        sub: Ty,
+        sup: Ty,
+        _local: &dyn Fn(Ty) -> Option<Vec<Ty>>,
+    ) -> bool {
+        self.is_subtype(parameters, sub, sup)
+    }
+
     /// Whether `left` and `right` are one type in the calling compilation's class model, apart
     /// from projections that restate their parameter's declaration-site variance.
     fn same_type(&self, left: Ty, right: Ty) -> bool;
@@ -514,19 +624,22 @@ pub(super) trait CallLinker {
     /// changing the independent operand-coercion capability.
     fn constructor_bound(&self, parameters: &KlibTypeParameters, argument: Ty, bound: Ty) -> bool;
 
-    /// The dependency declaration a prepared object's member overrides, when `symbol` names one.
+    /// The dependency declarations a prepared object's member overrides, when `symbol` names
+    /// them.
     ///
-    /// The record is the shared override: the declaring classifier, and the declared and applied
-    /// signatures. `supertypes` are the object's. `property` selects a getter edge rather than a
-    /// function edge. `None` leaves the member without an edge.
-    fn dependency_override(
+    /// Each record is a shared override: the declaring classifier, and the declared and applied
+    /// signatures. A symbol naming a fake override yields one record for each declaration it
+    /// inherits. `supertypes` are the object's, `declared_supertypes` its serialized ones. `property` selects getter edges rather than
+    /// function edges. No record leaves the member without an edge.
+    fn dependency_overrides(
         &self,
         symbol: &KlibIrSymbol,
         supertypes: &[Ty],
+        declared_supertypes: &[crate::metadata::id_signature::KlibPublicIdSignature],
         property: bool,
-    ) -> Lowered<Option<super::same_library_class::MemberOverride>> {
-        let _ = (symbol, supertypes, property);
-        Ok(None)
+    ) -> Lowered<Vec<super::same_library_class::MemberOverride>> {
+        let _ = (symbol, supertypes, declared_supertypes, property);
+        Ok(Vec::new())
     }
 
     /// The provider callable `identity` publishes an override edge as.
@@ -551,6 +664,14 @@ pub(super) trait CallLinker {
         let _ = (operand, target);
         false
     }
+
+    /// Whether values of `ty` are references on every target, so a nullable value of its
+    /// classifier and a non-null one share one representation: a class that is neither a
+    /// primitive nor a value class. A linker with no declaration source cannot tell.
+    fn held_as_reference(&self, ty: Ty) -> bool {
+        let _ = ty;
+        false
+    }
 }
 
 /// What a constructor call does with the constructor it names.
@@ -566,13 +687,32 @@ pub(super) enum ConstructorRole {
 /// constructs and its declared value parameters, and, when the linking unit materializes that
 /// class, the constructor of the materialized class the call selects.
 pub(super) struct LinkedConstructor {
-    pub(super) target: crate::fir::ExternalCallableId,
+    pub(super) target: ConstructorTarget,
     pub(super) declaration: super::constructor_calls::ConstructorDeclaration,
     pub(super) materialized: Option<crate::ir::IrConstructorTarget>,
-    /// The function this unit runs as an allocation of a class the target lays out itself, whose
-    /// constructor runs statements of its own after its delegation: the target's class has no
-    /// place for them, as kotlinc's has.
+    /// The local allocating entry this unit runs for the selected constructor, either a value
+    /// class construction or the template of a constructor whose storage the target lays out.
     pub(super) body: Option<crate::ir::FunId>,
+}
+
+/// A read-only property of a dependency class whose getter the unit emits.
+pub(super) struct EmittedProperty {
+    /// The property's declared spelling.
+    pub(super) name: Box<str>,
+    /// The emitted getter: a member of `owner`, or a top-level function when there is none.
+    pub(super) getter: crate::ir::FunId,
+    pub(super) owner: Option<Ty>,
+    pub(super) ret: Ty,
+}
+
+/// Where a linked constructor call constructs.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ConstructorTarget {
+    /// The dependency constructor the provider realizes.
+    External(crate::fir::ExternalCallableId),
+    /// The constructor of a class the module being compiled redeclares, which the program links
+    /// the library's constructor signature to.
+    Program(crate::fir::DeclarationId),
 }
 
 /// The dependency property a call of one of its accessors reads or writes, as a source access of
@@ -636,11 +776,23 @@ pub(super) fn constant_value(constant: &KlibIrConstant, ty: Ty) -> Lowered<(IrCo
     Ok((value, ty))
 }
 
+/// Where a dependency top-level property's backing field lives.
+#[derive(Clone)]
+pub(super) enum StaticStorage {
+    /// Stored in `ir.statics[index]` of this unit.
+    Local(u32),
+    /// Materialized in an earlier dependency support unit and reached through its published entry.
+    External {
+        module: Box<str>,
+        file: u32,
+        slot: u32,
+    },
+}
+
 /// The static storage a top-level property's backing field is realized as in a unit.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct StaticField {
-    /// The property's entry in the unit's `IrFile::statics`.
-    pub(super) index: u32,
+    pub(super) storage: StaticStorage,
     pub(super) ty: Ty,
     /// Whether a body may store to it: the field is not final.
     pub(super) writable: bool,
@@ -652,7 +804,16 @@ pub(super) enum LinkedAccessorCall {
     Property(LinkedAccessor),
     /// The accessor function this unit emits, called as any function of the unit is: a member of
     /// a class the unit materializes, or a top-level accessor, generic ones among them.
-    Function(LinkedCallee),
+    Function(Box<LinkedCallee>),
+    /// The property `property` of `owner`, a class the module being compiled redeclares, which
+    /// the program links the library's accessor to: read or written, as `write` says, as another
+    /// file of the module accesses it. `ty` is the property's type.
+    Program {
+        property: crate::fir::PropertyId,
+        write: bool,
+        owner: TypeName,
+        ty: Ty,
+    },
 }
 
 /// The function a body is lowered into: its serialized symbol, the only target its `return`s may
@@ -668,6 +829,9 @@ pub(super) struct BodyLowering<'a> {
     arena: &'a KlibIrArena,
     function: LoweredFunction<'a>,
     header: &'a FunctionHeader,
+    /// The header's type parameters, with the type parameters of other declarations the body
+    /// names bound to their erasure.
+    types: KlibTypeParameters,
     builtins: &'a IrBuiltinOperators,
     ir: &'a mut IrFile,
     linker: &'a mut dyn CallLinker,
@@ -709,8 +873,12 @@ pub(super) struct BodyLowering<'a> {
     /// The declarations enclosing this closure whose `return`s its body may name, innermost last,
     /// with their result types: a non-local return, valid only where the closure is inlined.
     enclosing_returns: Vec<(KlibIrSymbol, Ty)>,
+    constructed_return: Option<blocks::ConstructedReturn>,
     /// The values the closures and local declarations nested in this body mention.
     nested_reads: HashSet<&'a KlibIrSymbol>,
+    /// `nested_reads` was computed for this body's statements, so a local absent from it is known
+    /// to be captured by no nested declaration.
+    frame_values_recorded: bool,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -721,11 +889,14 @@ impl<'a> BodyLowering<'a> {
         builtins: &'a IrBuiltinOperators,
         ir: &'a mut IrFile,
         linker: &'a mut dyn CallLinker,
-    ) -> Self {
-        Self {
+    ) -> Lowered<Self> {
+        let mut types = header.type_parameters().clone();
+        linker.bind_foreign_type_parameters(arena, &mut types)?;
+        Ok(Self {
             arena,
             function,
             header,
+            types,
             builtins,
             ir,
             linker,
@@ -743,10 +914,12 @@ impl<'a> BodyLowering<'a> {
             member_result: None,
             object_members: HashMap::default(),
             enclosing_returns: Vec::new(),
+            constructed_return: None,
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
             nested_reads: HashSet::default(),
-        }
+            frame_values_recorded: false,
+        })
     }
 
     /// This body as a member of the materialized class `class`, which `declaring` declares and
@@ -760,6 +933,7 @@ impl<'a> BodyLowering<'a> {
         fields: &[&'a crate::metadata::klib_ir::tree::KlibIrField],
         properties: Vec<(&'a KlibIrSymbol, &'a KlibIrSymbol)>,
         value: bool,
+        explicit_receiver: Option<Ty>,
     ) -> Self {
         let declared = &self.ir.classes[class as usize].fields;
         self.instance_storage = Some(instance_storage::InstanceStorageFrame::member(
@@ -770,9 +944,19 @@ impl<'a> BodyLowering<'a> {
                 .zip(declared)
                 .map(|(field, declared)| (&field.base.symbol, declared.ty, declared.is_final())),
             properties,
-            self.header.value_receiver(),
+            explicit_receiver.or_else(|| self.header.value_receiver()),
             value,
         ));
+        self
+    }
+
+    /// This member body as one of an inner class, whose property references may designate the
+    /// fields of the class holding its instance, `enclosing`.
+    pub(super) fn designating_within(mut self, enclosing: Option<EnclosingStorage<'a>>) -> Self {
+        self.instance_storage = self
+            .instance_storage
+            .take()
+            .map(|frame| frame.within(enclosing));
         self
     }
 
@@ -825,7 +1009,10 @@ impl<'a> BodyLowering<'a> {
                 access,
                 super_qualifier,
             } => {
-                let ty = self.ty(expression, "call")?;
+                let ty = expression
+                    .ty
+                    .ok_or(KlibBodyDeclineReason::UntypedExpression("call"))?;
+                let ty = self.call_result_semantic(arena, ty, access)?;
                 if let Some(qualifier) = super_qualifier {
                     (self.super_call(qualifier, access, ty)?, ty)
                 } else {
@@ -856,10 +1043,7 @@ impl<'a> BodyLowering<'a> {
                     return self.construct_declared_local_class(id);
                 }
                 let ty = self.ty(expression, "constructor call")?;
-                (
-                    self.constructor_call(access, *constructor_type_arguments, ty)?,
-                    ty,
-                )
+                return self.constructor_call(access, *constructor_type_arguments, ty);
             }
             KlibIrExprKind::DelegatingConstructorCall(_) => {
                 return unsupported("a delegating constructor call")
@@ -869,6 +1053,7 @@ impl<'a> BodyLowering<'a> {
             }
             KlibIrExprKind::FunctionReference { .. } => return unsupported("a function reference"),
             KlibIrExprKind::RichFunctionReference {
+                bound_values,
                 invoke,
                 overridden,
                 origin,
@@ -881,7 +1066,9 @@ impl<'a> BodyLowering<'a> {
                     let lowered = self.callable_reference(reference, ty)?;
                     return Ok(self.typed(lowered, ty));
                 }
-                if !super::closure_forms::unbound_rich_reference(&expression.kind) {
+                if !super::closure_forms::unbound_rich_reference(&expression.kind)
+                    && !super::closure_forms::adapted_rich_reference(self.arena, expression)
+                {
                     return unsupported("a bound or reflective rich function reference");
                 }
                 let ty = self.ty(expression, "closure")?;
@@ -896,7 +1083,7 @@ impl<'a> BodyLowering<'a> {
                         *invoke,
                         overridden,
                         ty,
-                        origin.as_deref(),
+                        super::closure_forms::closure_origin(self.arena, expression, origin),
                     );
                 };
                 // A suspend lambda overrides `SuspendFunctionN.invoke`, any other `FunctionN.invoke`.
@@ -918,7 +1105,8 @@ impl<'a> BodyLowering<'a> {
                         "a rich closure does not override its function invocation",
                     ));
                 }
-                (self.closure(*invoke, ty, origin.as_deref())?, ty)
+                let form = super::closure_forms::closure_origin(self.arena, expression, origin);
+                (self.closure(*invoke, ty, form, bound_values)?, ty)
             }
             // A reference to a property of this member's class designates its field for the
             // atomic access that consumes it, directly or as a lambda's result; the class's
@@ -993,6 +1181,16 @@ impl<'a> BodyLowering<'a> {
             } if origin == "OBJECT_LITERAL" => return self.object_literal(statements),
             KlibIrExprKind::Block { .. } => {
                 return unsupported("a block of a compiler-introduced form");
+            }
+            // A composite is a block that opens no scope: the variables it declares stay visible
+            // after it. A body's locals are declared by their symbols, so the block lowers as a
+            // block does.
+            KlibIrExprKind::Composite {
+                statements,
+                origin: None,
+            } => {
+                self.ty(expression, "composite block")?;
+                return self.block(statements);
             }
             KlibIrExprKind::Composite { .. } => return unsupported("a composite block"),
             KlibIrExprKind::ReturnableBlock {
@@ -1097,8 +1295,12 @@ impl<'a> BodyLowering<'a> {
                 catches,
                 finally,
             } => {
+                // A KLIB types a `try` by where it is used; checked FIR types one whose block and
+                // every `catch` leave the function as `Nothing`.
                 let ty = self.ty(expression, "`try`")?;
-                (self.try_expression(*result, catches, *finally, ty)?, ty)
+                let leaves = ty == Ty::Unit && self.terminates(id);
+                let lowered = self.try_expression(*result, catches, *finally, ty, leaves)?;
+                (lowered, if leaves { Ty::Nothing } else { ty })
             }
             KlibIrExprKind::Vararg {
                 element_type,
@@ -1109,7 +1311,7 @@ impl<'a> BodyLowering<'a> {
             }
             KlibIrExprKind::FunctionExpression { function, origin } => {
                 let ty = self.ty(expression, "closure")?;
-                (self.closure(*function, ty, origin.as_deref())?, ty)
+                (self.closure(*function, ty, origin.as_deref(), &[])?, ty)
             }
             KlibIrExprKind::DynamicMember { .. } => return unsupported("a dynamic member access"),
             KlibIrExprKind::DynamicOperator { .. } => return unsupported("a dynamic operator"),
@@ -1140,12 +1342,9 @@ impl<'a> BodyLowering<'a> {
 
     /// A type used in this body, including a non-public class of the body's own library.
     fn semantic(&self, id: KlibIrTypeId) -> Lowered<Ty> {
-        super::klib_types::semantic_type_in(
-            self.arena,
-            self.header.type_parameters(),
-            id,
-            &|signature| self.linker.local_class(signature),
-        )
+        super::klib_types::semantic_type_in(self.arena, &self.types, id, &|signature| {
+            self.linker.local_class(signature)
+        })
     }
 
     /// Whether `actual` is an anonymous or local class declared in this body and `expected` is
@@ -1153,6 +1352,14 @@ impl<'a> BodyLowering<'a> {
     fn local_class_subtype(&self, actual: Ty, expected: Ty) -> bool {
         if actual.is_nullable() && !expected.is_nullable() {
             return false;
+        }
+        // A serialized type of such a class applies the type parameters of the declaration it is
+        // local to, which the class itself does not declare: it names the same class.
+        if self.local_class(actual).is_some()
+            && actual.non_null().kotlin_class_internal()
+                == expected.non_null().kotlin_class_internal()
+        {
+            return true;
         }
         let parameters = self.header.type_parameters();
         self.local_class_supertypes(actual)
@@ -1210,6 +1417,12 @@ impl<'a> BodyLowering<'a> {
             || self
                 .linker
                 .is_subtype(self.header.type_parameters(), subtype, supertype)
+            || self.linker.is_subtype_over(
+                self.header.type_parameters(),
+                subtype,
+                supertype,
+                &|ty| self.local_class_supertypes(ty).map(Iterator::collect),
+            )
     }
 
     /// Lower `id` as a value used where `expected` is. The serialized body states every
@@ -1236,11 +1449,16 @@ impl<'a> BodyLowering<'a> {
         if is_value_of(actual, expected) {
             return Ok(lowered);
         }
-        // Prepared inline bodies can pass one of their generic function values to a call
-        // serialized with the same function shape at the declaration's erasures. This is a
-        // representation boundary, not a Kotlin function subtype conversion.
-        if matches!(actual.non_null().kind(), crate::types::TyKind::Fun(_))
-            && self.header.erased(actual) == expected
+        // A function value crosses into its own erasure unchanged: a prepared inline body passes
+        // one of its generic function values at the declaration's erasures, and a body that
+        // binds another declaration's type parameter to its erasure passes a generated atomicfu
+        // helper's action at `Any?` where its caller's lambda keeps the element type it reads.
+        // This is a representation boundary, not a Kotlin function subtype conversion; the value
+        // is used at the type it was declared with.
+        let erased_function = matches!(actual.non_null().kind(), crate::types::TyKind::Fun(_))
+            && self.header.erased(actual) == expected;
+        if erased_function
+            || (self.types.binds_any_erasure() && erases_function_positions(actual, expected))
         {
             let erased = self.coercion(lowered, expected);
             self.erasure_coercions.insert(erased);
@@ -1249,10 +1467,7 @@ impl<'a> BodyLowering<'a> {
         if let Some(widened) = self.nullable_widening(lowered, actual, expected) {
             return Ok(widened);
         }
-        if let Some(narrowed) = self.null_proven_field(id, lowered, actual, expected) {
-            return Ok(narrowed);
-        }
-        if let Some(narrowed) = self.type_parameter_smart_cast(lowered, actual, expected) {
+        if let Some(narrowed) = self.null_proven_read(id, lowered, actual, expected)? {
             return Ok(narrowed);
         }
         if site.is_some_and(|site| captures_star_projection(actual, expected, site)) {
@@ -1262,16 +1477,25 @@ impl<'a> BodyLowering<'a> {
         // as a value of the parameter, as an atomicfu helper initializes a `T` from the `Any?` its
         // field intrinsic reads. kotlinc's backends represent both by the parameter's erasure; the
         // value crosses with the coercion a generic declaration's boundary places.
-        if expected.is_ty_param() && expected.ty_param_bound() == Some(actual) {
+        // The parameter may be used nullable (`T?`): its erasure is its bound, made nullable.
+        let parameter = expected.non_null();
+        let erasure = parameter.ty_param_bound().map(|bound| {
+            if expected.is_nullable() {
+                Ty::nullable(bound)
+            } else {
+                bound
+            }
+        });
+        if parameter.is_ty_param() && erasure == Some(actual) {
             let coerced = self.coercion(lowered, expected);
             return Ok(self.typed(coerced, expected));
         }
         if let Some(read) = self.atomic_reference_read(lowered, actual, expected) {
             return Ok(read);
         }
-        let upcast = self
-            .upcast(lowered, actual, expected)
-            .ok_or(KlibBodyDeclineReason::ImplicitConversion)?;
+        let Some(upcast) = self.upcast(lowered, actual, expected) else {
+            return self.erased_use(id, lowered, expected);
+        };
         if upcast != lowered {
             let IrExpr::TypeOp {
                 klib_operand_coercion,
@@ -1396,6 +1620,15 @@ impl<'a> BodyLowering<'a> {
                 }
             }
             _ => serialized,
+        }
+    }
+
+    /// `value` without the coercion of a declared value to its erasure this lowering placed on
+    /// it: the value at its declared type.
+    fn without_erasure_coercion(&self, value: ExprId) -> ExprId {
+        match self.ir.expr(value) {
+            IrExpr::TypeOp { arg, .. } if self.erasure_coercions.contains(&value) => *arg,
+            _ => value,
         }
     }
 
@@ -1599,15 +1832,31 @@ impl<'a> BodyLowering<'a> {
             return self.non_local_return(target, value);
         }
         let expected = self.member_result.unwrap_or(self.header.body_result());
-        let mut value = if !member && self.header.erases_result() {
-            // An erased body leaves the smart cast of its result to a type parameter out with the
-            // parameter (`checkNotNull` returns its `value: T?` as `T` after its `null` test), and
-            // Kotlin's inliner casts the inlined result to the call's result type implicitly.
-            let lowered = self.expression(value)?;
-            self.implicit_cast_of(lowered, expected, expected)?
-        } else {
-            self.operand(value, expected)?
-        };
+        // A compiler plugin may return the call of an inline function it generated, typed `Unit`,
+        // whose expansion never ends (an atomicfu `loop` whose action returns from the caller).
+        // kotlinc inlines the call before it emits the return, which the expansion never
+        // reaches, so the call stands in the return's place and no value converts. A call
+        // already typed as the result returns as any value does.
+        if matches!(self.arena.expr(value).kind, KlibIrExprKind::Call { .. })
+            && self.terminates(value)
+            && self
+                .ty(self.arena.expr(value), "`return` value")
+                .is_ok_and(|ty| !is_value_of(ty, expected))
+        {
+            return self.expression(value);
+        }
+        let mut value =
+            if let Some(value) = self.constructed_return_value(target, value, expected)? {
+                value
+            } else if !member && self.header.erases_result() {
+                // An erased body leaves the smart cast of its result to a type parameter out with the
+                // parameter (`checkNotNull` returns its `value: T?` as `T` after its `null` test), and
+                // Kotlin's inliner casts the inlined result to the call's result type implicitly.
+                let lowered = self.expression(value)?;
+                self.implicit_cast_of(lowered, expected, expected)?
+            } else {
+                self.operand(value, expected)?
+            };
         if !member && self.header.body_result() != self.header.result() {
             value = self.declared_value(value, self.header.result());
         }
@@ -1630,7 +1879,10 @@ impl<'a> BodyLowering<'a> {
         else {
             return Err(KlibBodyDeclineReason::ForeignReturnTarget);
         };
-        let value = self.operand(value, result)?;
+        let value = match self.constructed_return_value(target, value, result)? {
+            Some(value) => value,
+            None => self.operand(value, result)?,
+        };
         let returned = self.ir.add_expr(IrExpr::Return(Some(value)));
         let depth = u32::try_from(frames + 1).expect("a closure nesting fits u32");
         self.ir.checked_return_depths.insert(returned, depth);
@@ -1653,6 +1905,54 @@ fn mismatch(detail: &str) -> KlibBodyDeclineReason {
 
 fn unsupported<T>(form: &'static str) -> Lowered<T> {
     Err(KlibBodyDeclineReason::UnsupportedOperation(form))
+}
+
+/// Whether `expected` is `actual`'s function type with some parameter or result types erased to
+/// `Any?`: the same `FunctionN` (or `SuspendFunctionN`) class and nullability, each position the
+/// same type, the top type an erased type parameter reads as, or the same class whose type
+/// arguments are erased the same way (`KMutableProperty0<Int>` as `KMutableProperty0<Any?>`).
+fn erases_function_positions(actual: Ty, expected: Ty) -> bool {
+    let (
+        crate::types::TyKind::Fun(actual_signature),
+        crate::types::TyKind::Fun(expected_signature),
+    ) = (actual.non_null().kind(), expected.non_null().kind())
+    else {
+        return false;
+    };
+    let top = Ty::nullable(Ty::obj("kotlin/Any"));
+    let position = |actual: Ty, expected: Ty| erases_type_arguments(actual, expected, top);
+    actual.is_nullable() == expected.is_nullable()
+        && actual_signature.params.len() == expected_signature.params.len()
+        && actual_signature.suspend == expected_signature.suspend
+        && actual_signature.context_count == expected_signature.context_count
+        && actual_signature.has_receiver == expected_signature.has_receiver
+        && position(actual_signature.ret, expected_signature.ret)
+        && actual_signature
+            .params
+            .iter()
+            .zip(&expected_signature.params)
+            .all(|(actual, expected)| position(*actual, *expected))
+}
+
+/// Whether `expected` is `actual` with some type arguments, at any depth, erased to `top`.
+fn erases_type_arguments(actual: Ty, expected: Ty, top: Ty) -> bool {
+    if actual == expected || expected == top {
+        return true;
+    }
+    let (
+        crate::types::TyKind::Obj(actual_name, actual_arguments),
+        crate::types::TyKind::Obj(expected_name, expected_arguments),
+    ) = (actual.non_null().kind(), expected.non_null().kind())
+    else {
+        return false;
+    };
+    actual.is_nullable() == expected.is_nullable()
+        && actual_name == expected_name
+        && actual_arguments.len() == expected_arguments.len()
+        && actual_arguments
+            .iter()
+            .zip(expected_arguments.iter())
+            .all(|(actual, expected)| erases_type_arguments(*actual, *expected, top))
 }
 
 /// A value typed `actual` is one of `expected` without a conversion: the same type, or the null
@@ -1733,7 +2033,13 @@ fn captures_star_projection(actual: Ty, expected: Ty, site: CaptureSite<'_>) -> 
         } else {
             have.is_in_projection() && alone_in_declaration
         };
-        if !capturable || !site.formals.contains(&name) || *want != bound {
+        // A construction typed `Holder<out Any>` reads the class parameter through that
+        // projection, which places the capture at its bound all the same.
+        let placed = match want.kind() {
+            crate::types::TyKind::OutProjection(inner) => inner,
+            _ => *want,
+        };
+        if !capturable || !site.formals.contains(&name) || placed != bound {
             return false;
         }
         captured = true;
@@ -1909,6 +2215,73 @@ mod capture_conversion_tests {
             key(star()),
             Ty::nullable(key(element)),
             site
+        ));
+    }
+}
+
+#[cfg(test)]
+mod function_class_tests {
+    use super::erases_function_positions;
+    use crate::types::Ty;
+
+    fn function(params: &[Ty], suspend: bool) -> Ty {
+        Ty::fun_with_shape(params.to_vec(), Ty::Unit, 0, false, suspend)
+    }
+
+    #[test]
+    fn a_function_value_crosses_into_a_function_type_of_its_function_class() {
+        let node = Ty::obj("demo/Node");
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        // A legacy atomicfu helper takes its action at `(Any?) -> Unit`; the caller's lambda
+        // reads a node.
+        assert!(erases_function_positions(
+            function(&[node], false),
+            function(&[any], false)
+        ));
+        assert!(!erases_function_positions(
+            function(&[node], false),
+            function(&[any, any], false)
+        ));
+        assert!(!erases_function_positions(
+            function(&[node], false),
+            function(&[any], true)
+        ));
+        assert!(!erases_function_positions(
+            Ty::nullable(function(&[node], false)),
+            function(&[any], false)
+        ));
+        // A position that is neither the same type nor the erased top type is no erasure.
+        assert!(!erases_function_positions(
+            function(&[node], false),
+            function(&[Ty::obj("demo/Other")], false)
+        ));
+        assert!(!erases_function_positions(node, any));
+    }
+
+    #[test]
+    fn a_function_result_with_erased_type_arguments_crosses_into_its_erasure() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let property = |argument: Ty| Ty::obj_args("kotlin/reflect/KMutableProperty0", &[argument]);
+        let getter = |result: Ty| Ty::fun_with_shape(Vec::new(), result, 0, false, false);
+        // A legacy atomicfu helper takes its property reference getter at
+        // `() -> KMutableProperty0<Any?>`; the caller's lambda reads an `Int` property.
+        assert!(erases_function_positions(
+            getter(property(Ty::Int)),
+            getter(property(any))
+        ));
+        // Another class, a type argument that is not erased to the top type, or another
+        // nullability is no erasure.
+        assert!(!erases_function_positions(
+            getter(property(Ty::Int)),
+            getter(Ty::obj_args("kotlin/reflect/KMutableProperty1", &[any]))
+        ));
+        assert!(!erases_function_positions(
+            getter(property(Ty::Int)),
+            getter(property(Ty::String))
+        ));
+        assert!(!erases_function_positions(
+            getter(property(Ty::Int)),
+            getter(Ty::nullable(property(any)))
         ));
     }
 }

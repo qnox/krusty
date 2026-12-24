@@ -209,7 +209,7 @@ fn separate_source_scopes_do_not_inherit_the_platforms_friend_paths() {
     let friend = fixture.friend_output.clone();
     let classpath = Classpath::new_with_friend_paths(paths, vec![friend.clone()])
         .with_source_friend_paths([(0, Vec::new()), (1, vec![friend])]);
-    let libraries = JvmLibraries::new(std::rc::Rc::new(classpath)).expect("JVM provider");
+    let libraries = JvmLibraries::new(std::sync::Arc::new(classpath)).expect("JVM provider");
     let sources = ["blocked", "friend", "platform"].map(|name| {
         format!(
             "fun {name}Class(): Int = lib.Hidden(1).value\n\

@@ -3,7 +3,8 @@
 //!
 //! A class is written only when every member is: its primary and secondary constructors with the
 //! delegation each makes, the properties its primary constructor declares with their backing
-//! fields and default accessors, and member functions whose bodies the body writer translates.
+//! fields and default accessors (a parameter that declares none is only a constructor parameter),
+//! and member functions whose bodies the body writer translates.
 //! Any other class keeps the file's ordinary IR unwritten, since that component lists every
 //! declaration of the file or none.
 
@@ -27,7 +28,10 @@ use super::property_ir::{
     DefaultAccessors, FieldInitializer, PreparedProperty,
 };
 use crate::fir::ResolvedPropertyOverrideTarget;
-use crate::ir::{CtorDelegateTarget, IrClass, IrExpr, IrFile, IrLocalPropertyLayout, IrProperty};
+use crate::ir::{
+    CtorDelegateTarget, IrClass, IrDataClassMemberRole, IrExpr, IrFile, IrLocalPropertyLayout,
+    IrProperty,
+};
 use crate::libraries::KlibDeclarationSignature;
 use crate::metadata::id_signature::{KlibAccessorIdSignature, KlibPublicIdSignature};
 use crate::metadata::protobuf::Pb;
@@ -46,6 +50,10 @@ pub(super) struct PreparedClass {
     type_parameters: Vec<PreparedTypeParameter>,
     supertypes: Vec<Ty>,
     members: Vec<PreparedMember>,
+    /// A value class's underlying property, by name and type.
+    value_representation: Option<(String, Ty)>,
+    /// The applications of annotations the class's declaration states.
+    annotations: Vec<super::annotation_ir::PreparedAnnotation>,
 }
 
 enum PreparedMember {
@@ -75,8 +83,14 @@ struct PreparedConstructor {
     signature: KlibPublicIdSignature,
     flags: u64,
     parameters: Vec<(String, Ty)>,
+    /// The position and element type of the `vararg` parameter, whose type in `parameters` is the
+    /// array Kotlin declares it as.
+    vararg: Option<(usize, Ty)>,
     /// Each parameter's default value, parallel to `parameters`.
     defaults: Vec<Option<ParameterDefault>>,
+    /// The applications of annotations each parameter's declaration states, parallel to
+    /// `parameters`.
+    parameter_annotations: Vec<Vec<super::annotation_ir::PreparedAnnotation>>,
     /// Whether this is the primary constructor, whose parameters the properties' backing fields
     /// are initialized from.
     primary: bool,
@@ -155,8 +169,28 @@ fn prepared_class(
     let primary_parameters = class
         .ctor_args
         .iter()
-        .map(|argument| Some((argument.name.clone()?, argument.ty)))
+        .map(|argument| {
+            let ty = if argument.is_vararg {
+                argument.ty.declared_vararg()?
+            } else {
+                argument.ty
+            };
+            Some((argument.name.clone()?, ty))
+        })
         .collect::<Option<Vec<_>>>()?;
+    let primary_vararg = match class
+        .ctor_args
+        .iter()
+        .enumerate()
+        .filter(|(_, argument)| argument.is_vararg)
+        .map(|(at, argument)| Some((at, vararg_element(argument.ty)?)))
+        .collect::<Option<Vec<_>>>()?
+        .as_slice()
+    {
+        [] => None,
+        [vararg] => Some(*vararg),
+        _ => return None,
+    };
     if !primary_parameters
         .iter()
         .all(|(_, ty)| supported_type(*ty, class_parameters))
@@ -198,8 +232,15 @@ fn prepared_class(
                 ir.class_ctor_defaults_name(class.fq_name_id())
                     .map(Vec::as_slice),
                 primary_parameters.len(),
+                class.is_annotation,
+            )?,
+            parameter_annotations: parameter_annotations(
+                &class.ctor_param_annotations,
+                primary_parameters.len(),
+                facts,
             )?,
             parameters: primary_parameters.clone(),
+            vararg: primary_vararg,
             primary: true,
             body: if class.is_enum {
                 enum_constructor_body(body_target, self_type, class.fq_name)
@@ -247,9 +288,17 @@ fn prepared_class(
             ));
         }
     }
+    let mut underlying = None;
     for (index, property) in class.properties.iter().enumerate() {
         let prepared = prepared_property(ir, file_name, class, index, property, &scope, facts)?;
         let parameter = prepared.initializing_parameter();
+        if class.is_value {
+            underlying = Some((
+                prepared.signature().clone(),
+                prepared.name().to_owned(),
+                prepared.ty(),
+            ));
+        }
         body_members.push((
             parameter.is_none().then_some(prepared.source_order()),
             parameter,
@@ -310,8 +359,19 @@ fn prepared_class(
                 },
             )?)?,
             flags,
-            defaults: parameter_defaults(&scope, Some(&constructor.defaults), parameters.len())?,
+            defaults: parameter_defaults(
+                &scope,
+                Some(&constructor.defaults),
+                parameters.len(),
+                false,
+            )?,
+            parameter_annotations: parameter_annotations(
+                &constructor.parameter_annotations,
+                parameters.len(),
+                facts,
+            )?,
             parameters,
+            vararg: None,
             primary: false,
             body: constructor_body(
                 &scope,
@@ -358,6 +418,13 @@ fn prepared_class(
         .methods
         .iter()
         .filter(|function| !property_accessors.contains(function))
+        .filter(|function| !ir.is_data_class_member(class.fq_name, **function))
+        // A lambda or reference implementation is a method of the class only in common IR. A body
+        // that holds one writes it where it is used, as kotlinc does, so it is not a member.
+        .filter(|function| {
+            ir.facts(**function).source_order.is_some()
+                || !ir.lambda_own_params_from.contains_key(*function)
+        })
     {
         let prepared = prepared_function(
             ir,
@@ -383,10 +450,50 @@ fn prepared_class(
             facts.exports.enum_members(class_id)?,
         )));
     }
+    let name = class_name(class)?;
+    let value_representation = match underlying {
+        Some((property, property_name, property_type)) if class.is_value => {
+            // The one backing field is the only state: the generated members read it.
+            if class.properties.len() != 1 || primary_parameters.len() != 1 {
+                return None;
+            }
+            let generated = super::body_tree::generated_members(
+                facts.builtins,
+                &super::body_tree::ValueClass {
+                    signature: &signature,
+                    name: &name,
+                    file_name,
+                    self_type,
+                    property: &property,
+                    property_name: &property_name,
+                    property_type,
+                    underlying: property_type
+                        .non_null()
+                        .obj_internal()
+                        .and_then(|name| super::body_tree::ClassPath::of(ir, facts.exports, name)),
+                    generates: super::body_tree::GeneratedMembers {
+                        to_string: ir
+                            .data_class_member(class.fq_name, IrDataClassMemberRole::ToString)
+                            .is_some(),
+                        hash_code: ir
+                            .data_class_member(class.fq_name, IrDataClassMemberRole::HashCode)
+                            .is_some(),
+                        equals: ir
+                            .data_class_member(class.fq_name, IrDataClassMemberRole::Equals)
+                            .is_some(),
+                    },
+                },
+            )?;
+            members.extend(generated.into_iter().map(PreparedMember::Function));
+            Some((property_name, property_type))
+        }
+        _ if class.is_value => return None,
+        _ => None,
+    };
     Some(PreparedClass {
         signature,
         source_order: ir.class_source_order(class_id)?,
-        name: class_name(class)?,
+        name,
         flags: crate::metadata::declaration_flags::class_flags(ir, class),
         self_type,
         type_parameters: class_parameters
@@ -395,10 +502,17 @@ fn prepared_class(
             .collect(),
         supertypes: supertypes(ir, class)?,
         members,
+        value_representation,
+        annotations: super::annotation_ir::prepare(&class.applied_annotations, facts)?,
     })
 }
 
 const VISIBILITY_BITS: u64 = 0b1110;
+
+/// The element type of a reference `vararg` parameter whose recorded type is the array `ty`.
+fn vararg_element(ty: Ty) -> Option<Ty> {
+    ty.is_reference_array().then(|| ty.array_elem()).flatten()
+}
 
 /// The default values of a constructor's `count` parameters, which `defaults` lists parallel to
 /// them when any is declared, translated in the constructor's `scope`.
@@ -406,6 +520,7 @@ fn parameter_defaults(
     scope: &BodyScope<'_>,
     defaults: Option<&[Option<crate::ir::ExprId>]>,
     count: usize,
+    annotation_class: bool,
 ) -> Option<Vec<Option<ParameterDefault>>> {
     let Some(defaults) = defaults else {
         return Some(vec![None; count]);
@@ -417,7 +532,28 @@ fn parameter_defaults(
         .iter()
         .map(|default| match default {
             None => Some(None),
+            Some(default) if annotation_class => {
+                ParameterDefault::of_annotation_element(scope, *default).map(Some)
+            }
             Some(default) => ParameterDefault::of(scope, *default).map(Some),
+        })
+        .collect()
+}
+
+/// The applications of annotations a constructor's `count` parameters state, which `declared` lists
+/// parallel to them when any parameter declares one.
+fn parameter_annotations(
+    declared: &[crate::ir::DeclarationAnnotations],
+    count: usize,
+    facts: &BodyFacts<'_>,
+) -> Option<Vec<Vec<super::annotation_ir::PreparedAnnotation>>> {
+    if !declared.is_empty() && declared.len() != count {
+        return None;
+    }
+    (0..count)
+        .map(|index| match declared.get(index) {
+            Some(annotations) => super::annotation_ir::prepare(annotations, facts),
+            None => Some(Vec::new()),
         })
         .collect()
 }
@@ -442,8 +578,7 @@ fn body_scope<'a>(
     }
 }
 
-/// A source class, top-level or a member of another class, with no applied annotations and no
-/// enum-entry body, data, value, inner or other special kind.
+/// A source class, top-level or a member of another class, with no enum-entry body, data, value, inner or other special kind.
 fn ordinary_class(class: &IrClass) -> bool {
     class.is_source_declared
         && !class.is_compiler_generated
@@ -456,7 +591,6 @@ fn ordinary_class(class: &IrClass) -> bool {
         )
         && !(class.is_enum_entry
             || class.is_data
-            || class.is_value
             || class.is_full_value
             || class.is_inner_class
             || class.is_local_class
@@ -464,7 +598,6 @@ fn ordinary_class(class: &IrClass) -> bool {
             || class.is_script)
         && class.captured_type_params.is_empty()
         && class.published_nested_classifiers.is_empty()
-        && !class.applied_annotations.declares_annotations()
         && !class.explicit_param_stores
         && class.pre_super_param_fields.is_empty()
         && class.super_arg_prelude.is_empty()
@@ -479,7 +612,7 @@ fn ordinary_class(class: &IrClass) -> bool {
         && class
             .ctor_args
             .iter()
-            .all(|argument| argument.is_field && !argument.is_vararg && argument.capture.is_none())
+            .all(|argument| argument.capture.is_none())
         // Every field backs a property: a property that stores nothing has none.
         && class.fields.len()
             == class
@@ -643,6 +776,15 @@ fn constructor_signature(
     class: &KlibPublicIdSignature,
     parameters: &[crate::metadata::semantic::KotlinType],
 ) -> KlibPublicIdSignature {
+    constructor_signature_with_vararg(class, parameters, None)
+}
+
+/// [`constructor_signature`] of a constructor whose parameter `vararg` is a `vararg`.
+pub(super) fn constructor_signature_with_vararg(
+    class: &KlibPublicIdSignature,
+    parameters: &[crate::metadata::semantic::KotlinType],
+    vararg: Option<usize>,
+) -> KlibPublicIdSignature {
     use crate::metadata::id_signature::{
         callable_signature, CallableShape, ClassScope, DeclarationContainer, Placement,
     };
@@ -669,7 +811,7 @@ fn constructor_signature(
             contexts: Vec::new(),
             receiver: None,
             params: parameters.iter().collect(),
-            vararg: None,
+            vararg,
             type_parameters: Vec::new(),
             expect: false,
             placement: Placement::Ordinary,
@@ -681,7 +823,10 @@ fn constructor_signature(
 fn public(target: CallTarget) -> Option<KlibPublicIdSignature> {
     match target {
         CallTarget::Public(signature) => Some(signature),
-        CallTarget::Accessor(_) | CallTarget::FilePrivate(_) | CallTarget::Module { .. } => None,
+        CallTarget::Accessor(_)
+        | CallTarget::FilePrivate(_)
+        | CallTarget::Module { .. }
+        | CallTarget::ModuleConstructor { .. } => None,
     }
 }
 
@@ -707,10 +852,8 @@ fn prepared_property(
         || property.setter.is_some()
         || property.storage_ty.is_some()
         || property.delegate_field.is_some()
-        || property.has_constant_initializer
         || !property.context_params.is_empty()
         || !property.type_params.is_empty()
-        || !property.annotations.is_empty()
         || property.needs_access_bridge
         || !matches!(
             property.visibility,
@@ -766,7 +909,11 @@ fn prepared_property(
         }
     };
     let getter_signature = accessor(false)?;
-    let ty = property.ty;
+    // A property a `vararg` parameter declares has the array type that parameter has.
+    let ty = match parameter {
+        Some(parameter) if class.ctor_args[parameter].is_vararg => property.ty.declared_vararg()?,
+        _ => property.ty,
+    };
     if !supported_type(ty, scope.type_parameters) {
         return None;
     }
@@ -782,7 +929,21 @@ fn prepared_property(
     } else {
         None
     };
-    Some(default_property(
+    let annotations = member_annotations(ir, class, property, id, parameter, true, facts)?;
+    let field_annotations = super::annotation_ir::prepare_field(
+        class
+            .field_annotations
+            .iter()
+            .find(|annotations| annotations.field == property.name)
+            .map(|field| &field.annotations),
+        facts,
+    )?;
+    let accessor_annotations = super::annotation_ir::prepare_accessors(
+        ir.accessor_annotations.get(&id),
+        property.is_var,
+        facts,
+    )?;
+    let mut prepared = default_property(
         DefaultAccessors {
             file_name,
             owner: Some(scope.parameters.first().copied()?),
@@ -797,7 +958,52 @@ fn prepared_property(
         },
         initializer,
         property.source_order,
-    ))
+    );
+    prepared.annotations = annotations;
+    prepared.set_field_annotations(field_annotations);
+    prepared.set_accessor_annotations(accessor_annotations);
+    Some(prepared)
+}
+
+/// The applications of annotations a member property's own declaration states. One that landed on
+/// its field is written there when the property stores one (`field_written`), and otherwise keeps
+/// the property from being written.
+fn member_annotations(
+    ir: &IrFile,
+    class: &IrClass,
+    property: &IrProperty,
+    id: crate::fir::PropertyId,
+    // The primary-constructor parameter that declares the property.
+    parameter: Option<usize>,
+    field_written: bool,
+    facts: &BodyFacts<'_>,
+) -> Option<Vec<super::annotation_ir::PreparedAnnotation>> {
+    let own = class.property_annotations.iter().find(|annotations| {
+        annotations.source_order == property.source_order && annotations.property == property.name
+    });
+    let field = class
+        .field_annotations
+        .iter()
+        .find(|annotations| annotations.field == property.name);
+    super::annotation_ir::prepare_property(
+        &property.annotations,
+        own.map(|own| &own.annotations),
+        &[field
+            .filter(|_| !field_written)
+            .map(|field| &field.annotations)],
+        ir.accessor_annotations.get(&id).map_or(0, |accessors| {
+            accessors.getter.declared_applications().len()
+                + accessors.setter.declared_applications().len()
+                + accessors.setter_parameter.declared_applications().len()
+        }) + field
+            .filter(|_| field_written)
+            .map_or(0, |field| field.annotations.declared_applications().len())
+            // Those that landed on the constructor parameter are written there.
+            + parameter
+                .and_then(|parameter| class.ctor_param_annotations.get(parameter))
+                .map_or(0, |annotations| annotations.declared_applications().len()),
+        facts,
+    )
 }
 
 /// A member `val` that stores nothing: one a getter body computes, or an abstract one (an
@@ -824,12 +1030,6 @@ fn prepared_getter_only_property(
         || property.initializer.is_some()
         || !property.context_params.is_empty()
         || !property.type_params.is_empty()
-        || !property.annotations.is_empty()
-        || property.getter.is_some_and(|getter| {
-            ir.function_annotations
-                .get(&getter)
-                .is_some_and(|annotations| annotations.declares_metadata_annotations())
-        })
         || property.needs_access_bridge
         || property.visibility != Visibility::Public
         || property.setter_visibility != property.visibility
@@ -853,14 +1053,6 @@ fn prepared_getter_only_property(
             } if *owner == class.fq_name && *at as usize == index => Some(*id),
             _ => None,
         })?;
-    // A bodyless getter can have a retained use-site annotation without a realized function.
-    if ir
-        .accessor_annotations
-        .get(&id)
-        .is_some_and(|annotations| annotations.getter.declares_metadata_annotations())
-    {
-        return None;
-    }
     let ty = property.ty;
     if !supported_type(ty, scope.type_parameters) {
         return None;
@@ -904,7 +1096,12 @@ fn prepared_getter_only_property(
     let getter = PreparedFunction {
         signature,
         name: format!("<get-{}>", property.name),
-        origin: "DEFINED",
+        // kotlinc marks an accessor without a written body as the compiler-supplied default one.
+        origin: if written.is_some() {
+            "DEFINED"
+        } else {
+            "DEFAULT_PROPERTY_ACCESSOR"
+        },
         file_name: file_name.to_owned(),
         flags: visibility | (modality << 4),
         inline_only: false,
@@ -917,9 +1114,28 @@ fn prepared_getter_only_property(
         type_parameters: Vec::new(),
         overridden: overridden_getters,
         source_order: None,
+        annotations: Vec::new(),
         body,
     };
-    Some(getter_only_property(
+    // A declared getter owns its applications as a function; a default one, or one without a body,
+    // states them as its property's accessor site. The setter sites cannot land on a getter-only
+    // property.
+    let accessors = ir.accessor_annotations.get(&id);
+    if accessors.is_some_and(|accessors| {
+        accessors.setter.declares_annotations() || accessors.setter_parameter.declares_annotations()
+    }) {
+        return None;
+    }
+    let getter_site = match written {
+        Some(getter) => ir.function_annotations.get(&getter),
+        None => accessors.map(|accessors| &accessors.getter),
+    };
+    let mut getter = getter;
+    if let Some(site) = getter_site {
+        getter.annotations = super::annotation_ir::prepare(site, facts)?;
+    }
+    let annotations = member_annotations(ir, class, property, id, None, false, facts)?;
+    let mut prepared = getter_only_property(
         property_signature,
         &property.name,
         property.visibility,
@@ -927,7 +1143,9 @@ fn prepared_getter_only_property(
         ty,
         getter,
         property.source_order,
-    ))
+    );
+    prepared.annotations = annotations;
+    Some(prepared)
 }
 
 /// The accessors of the direct supertypes' properties that the getter and the setter of `property`
@@ -942,11 +1160,9 @@ fn overridden_accessors(
 ) -> Option<(Vec<CallTarget>, Vec<CallTarget>)> {
     let mut getters = Vec::new();
     let mut setters = Vec::new();
-    let edges = ir
-        .property_overrides
-        .values()
-        .flatten()
-        .filter(|edge| edge.implementation == ResolvedPropertyOverrideTarget::Module(property));
+    let edges = ir.property_overrides.values().flatten().filter(|edge| {
+        edge.implementation.checked() == Some(ResolvedPropertyOverrideTarget::Module(property))
+    });
     for edge in edges {
         if edge.implementation_getter.is_some() || edge.implementation_setter.is_some() {
             return None;
@@ -978,9 +1194,10 @@ fn overridden_accessors(
             };
             match target {
                 CallTarget::Accessor(signature) => Some(signature),
-                CallTarget::Public(_) | CallTarget::FilePrivate(_) | CallTarget::Module { .. } => {
-                    None
-                }
+                CallTarget::Public(_)
+                | CallTarget::FilePrivate(_)
+                | CallTarget::Module { .. }
+                | CallTarget::ModuleConstructor { .. } => None,
             }
         };
         let names = super::inline_ir::inherited_names(ir, facts, class, edge.overridden_owner)?;
@@ -1012,15 +1229,16 @@ impl PreparedClass {
 
     /// Whether the bodies of the class's members link to the module's other files.
     pub(super) fn links(&self, module: &ModuleFunctions) -> bool {
-        self.members.iter().all(|member| match member {
-            PreparedMember::Constructor(constructor) => constructor.body.links(module),
-            PreparedMember::Property(property) => property.links(module),
-            PreparedMember::Function(function) => function.links(module),
-            PreparedMember::Initializer(body) => body.links(module),
-            PreparedMember::Class(nested) => nested.links(module),
-            PreparedMember::EnumEntry(entry) => entry.initializer.links(module),
-            PreparedMember::EnumMembers(_) => true,
-        })
+        super::annotation_ir::all_link(&self.annotations, module)
+            && self.members.iter().all(|member| match member {
+                PreparedMember::Constructor(constructor) => constructor.body.links(module),
+                PreparedMember::Property(property) => property.links(module),
+                PreparedMember::Function(function) => function.links(module),
+                PreparedMember::Initializer(body) => body.links(module),
+                PreparedMember::Class(nested) => nested.links(module),
+                PreparedMember::EnumEntry(entry) => entry.initializer.links(module),
+                PreparedMember::EnumMembers(_) => true,
+            })
     }
 }
 
@@ -1056,9 +1274,19 @@ impl<'w> ClassWriter<'w> {
         base.field_varint(1, symbol(signature, CLASS_SYMBOL));
         base.field_varint(2, u64::from(tables.string("DEFINED")));
         base.field_varint(4, class.flags);
+        for annotation in &class.annotations {
+            let encoded =
+                BodyEncoder::new(tables, 0, &[], &[]).annotation(&annotation.body, annotation.call);
+            base.repeated_message(5, &encoded);
+        }
         let this_symbol = symbol(tables.local_signature(), RECEIVER_PARAMETER_SYMBOL);
-        let this_receiver =
-            self.parameter("<this>", class.self_type, this_symbol, "INSTANCE_RECEIVER");
+        let this_receiver = self.parameter(
+            "<this>",
+            class.self_type,
+            this_symbol,
+            "INSTANCE_RECEIVER",
+            &[],
+        );
         let tables = &mut self.writer.tables;
         let name = tables.string(&class.name);
         let mut encoded = Pb::new();
@@ -1116,18 +1344,36 @@ impl<'w> ClassWriter<'w> {
             .map(|ty| u64::from(self.writer.tables.ty(*ty, &[])))
             .collect::<Vec<_>>();
         encoded.field_packed_varints(6, &supertypes);
+        if let Some((property, ty)) = &class.value_representation {
+            let tables = &mut self.writer.tables;
+            let mut representation = Pb::new();
+            representation.field_varint(1, u64::from(tables.string(property)));
+            representation.field_varint(2, u64::from(tables.ty(*ty, &[])));
+            encoded.field_message(7, &representation);
+        }
         self.writer.tables.class_parameters.clear();
         let mut declaration = Pb::new();
         declaration.field_message(2, &encoded);
         (signature, declaration.canonical().into_bytes())
     }
 
-    fn parameter(&mut self, name: &str, ty: Ty, symbol: u64, origin: &str) -> Pb {
-        let tables = &mut self.writer.tables;
+    fn parameter(
+        &mut self,
+        name: &str,
+        ty: Ty,
+        symbol: u64,
+        origin: &str,
+        annotations: &[super::annotation_ir::PreparedAnnotation],
+    ) -> Pb {
         let mut base = Pb::new();
         base.field_varint(1, symbol);
-        base.field_varint(2, u64::from(tables.string(origin)));
+        base.field_varint(2, u64::from(self.writer.tables.string(origin)));
         base.field_varint(4, 0);
+        for annotation in annotations {
+            let encoded = self.writer.annotation(annotation, symbol);
+            base.repeated_message(5, &encoded);
+        }
+        let tables = &mut self.writer.tables;
         let ty = tables.ty(ty, &[]);
         let name = tables.string(name);
         let mut parameter = Pb::new();
@@ -1165,7 +1411,17 @@ impl<'w> ClassWriter<'w> {
             }
         }
         for (index, (name, ty)) in constructor.parameters.iter().enumerate() {
-            let mut parameter = self.parameter(name, *ty, slots[index + 1], "DEFINED");
+            let mut parameter = self.parameter(
+                name,
+                *ty,
+                slots[index + 1],
+                "DEFINED",
+                &constructor.parameter_annotations[index],
+            );
+            if let Some((_, element)) = constructor.vararg.filter(|(at, _)| *at == index) {
+                let element = self.writer.tables.ty(element, &[]);
+                parameter.field_varint(3, u64::from(element));
+            }
             if let Some(default) = &constructor.defaults[index] {
                 let default =
                     self.writer

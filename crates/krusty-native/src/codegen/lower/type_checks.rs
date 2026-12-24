@@ -97,7 +97,8 @@ impl<'a> FileLowering<'a> {
             }
             krusty::backend::CheckedIrUnitKind::DependencySupport => {
                 self.exported.contains(&class)
-                    || self.dependency_signatures.classifier(class).is_some()
+                    || (self.dependency_signatures.classifier(class).is_some()
+                        && !self.runtime_owns_instances(class))
             }
         };
         if !named {
@@ -115,6 +116,13 @@ impl<'a> FileLowering<'a> {
         Ok((descriptor, Some(symbol)))
     }
 
+    /// Whether the runtime, not this file, makes the instances of `class`: an unsigned array's
+    /// instances are the runtime's views, which wear the runtime's descriptor even when this file
+    /// declares the class to lower the library's members of it.
+    fn runtime_owns_instances(&self, class: ClassId) -> bool {
+        Ty::obj_name(self.ir.classes[class as usize].fq_name).is_unsigned_array()
+    }
+
     /// The descriptor of the class of this file that `target` names. An unsigned array names none:
     /// its instances are the runtime's views, which wear the runtime's descriptor even when this
     /// file declares the class to lower the library's members of it.
@@ -126,6 +134,21 @@ impl<'a> FileLowering<'a> {
             .obj_internal()
             .and_then(|name| self.ir.class_id_by_name(name))?;
         Some(self.classes[class as usize].descriptor)
+    }
+
+    /// Whether `ty` is a library object that no unit of the program materialized, so that
+    /// [`Self::type_descriptor`] found no descriptor published for it. Its one instance is made
+    /// where its class is emitted, so with no class emitted there is no instance to test, and a
+    /// type test of it answers `false`.
+    pub(super) fn is_unmaterialized_library_object(&self, ty: Ty) -> bool {
+        ty.non_null()
+            .obj_internal()
+            .and_then(|name| self.classifiers.classifier(name))
+            .is_some_and(|fact| {
+                fact.kind == krusty::libraries::TypeKind::Object
+                    && !fact.source
+                    && fact.klib_identity.is_some()
+            })
     }
 
     /// The runtime descriptor for a represented type: a class of this file or of another file of
@@ -140,6 +163,16 @@ impl<'a> FileLowering<'a> {
         {
             return self.import_data(runtime.descriptor).map(Some);
         }
+        // `kotlin.Number` is laid out from the stdlib KLIB for subclass vtables, while its runtime
+        // marker `kt_type_number` is the shared ancestor of both laid-out `Number` subclasses and
+        // boxed primitives. Type checks and `Number::class` must therefore name `kt_type_number`
+        // even when `kotlin.Number` has a published layout.
+        if target
+            .obj_internal()
+            .is_some_and(super::classifier_shapes::is_number)
+        {
+            return self.import_data("kt_type_number").map(Some);
+        }
         if let Some(descriptor) = self.declared_class_descriptor(target) {
             return Ok(Some(descriptor));
         }
@@ -151,8 +184,10 @@ impl<'a> FileLowering<'a> {
                 .classifier(name)
                 .is_some_and(|fact| fact.source)
             {
-                let symbol =
-                    super::super::super::symbols::module_descriptor_symbol(self.module_name, name);
+                let symbol = super::super::super::symbols::module_descriptor_symbol(
+                    self.program_module_name,
+                    name,
+                );
                 return self.import_data(&symbol).map(Some);
             }
         }
@@ -203,15 +238,6 @@ impl<'a> FileLowering<'a> {
             Ty::UShort => "kt_type_ushort",
             Ty::UInt => "kt_type_uint",
             Ty::ULong => "kt_type_ulong",
-            // Kotlin's two built-in supertypes of the value types. Neither has instances of its
-            // own, so each is a descriptor the boxes point at — which is why naming one here is
-            // enough for `is` and needs nothing at the site.
-            _ if target
-                .obj_internal()
-                .is_some_and(super::classifier_shapes::is_number) =>
-            {
-                "kt_type_number"
-            }
             // `Unit` reaches a type check spelled as the object it is rather than as the carrier
             // `Ty::Unit` names, and it is one type either way.
             _ if target
@@ -844,11 +870,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// example) `Integer` would reject the `Long` that Kotlin's following `Number.intValue`
     /// accepts.
     pub(super) fn asserted_declaration_number(&self, expression: u32) -> Option<(u32, Ty)> {
-        if !self
-            .file
-            .ir
-            .declaration_result_coercions
-            .contains(&expression)
+        if self.checks_exact_number_wrapper()
+            || !self
+                .file
+                .ir
+                .declaration_result_coercions
+                .contains(&expression)
         {
             return None;
         }
@@ -870,6 +897,16 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             return None;
         }
         Some((*arg, primitive))
+    }
+
+    /// Whether this module reproduces kotlinc-native's exact-wrapper check of an erased generic
+    /// number result (`Quirk::GenericNumberAssertionChecksExactWrapper`), instead of the JVM's
+    /// read through `Number`.
+    fn checks_exact_number_wrapper(&self) -> bool {
+        self.file
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper)
     }
 
     /// Read an erased reference as a non-null Kotlin number. The cast to `Number` is observable:
@@ -928,7 +965,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let rendered = self
             .file
             .ir
-            .rendered_cast_target(target, &|_| package, false);
+            .rendered_cast_target(target, None, &|_| package, false);
         let data = self.file.string_data(rendered.as_bytes())?;
         let global = self
             .file
@@ -1290,28 +1327,42 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         Ok(Some(thrown.expect("a throwable constructor answers one")))
     }
 
-    /// The runtime reader for `e.message` or `e.cause`, and `None` for any other accessor.
+    /// Which `Throwable` field `e.message` or `e.cause` reads, and `None` for any other accessor.
     pub(super) fn throwable_field(
         &self,
         target: krusty::fir::ExternalPropertyId,
-    ) -> Option<&'static str> {
+    ) -> Option<krusty::backend::class_tables::ThrowableMember> {
         let property = self.file.callables.property(target)?;
         let getter = self.file.callables.callable(property.getter)?;
-        super::super::super::intrinsics::throwable_field(getter.physical_owner, &property.name)
+        krusty::backend::class_tables::ThrowableMember::of_declaration(getter)
     }
 
     /// `e.message` and `e.cause` — the two fields a `Throwable` carries, read by the runtime
     /// rather than by an offset here, because the class is the runtime's and so is its layout.
+    ///
+    /// A read through the receiver's own table answers what a class overriding the accessor says;
+    /// `nonvirtual`, a `super` read of the base's own accessor, reads the runtime's storage.
     pub(super) fn throwable_field_read(
         &mut self,
-        symbol: &str,
+        member: krusty::backend::class_tables::ThrowableMember,
+        nonvirtual: bool,
         receiver: u32,
     ) -> Result<Option<Value>, Unsupported> {
         let value = self.reference(receiver)?;
         if self.terminated {
             return Ok(None);
         }
-        self.runtime_call(symbol, &[any()], any(), &[value])
+        if nonvirtual {
+            let symbol = crate::classes::throwable_member_symbol(member);
+            return self.runtime_call(symbol, &[any()], any(), &[value]);
+        }
+        self.dispatch_through(
+            value,
+            super::model::Dispatch::Class(member.slot()),
+            &[],
+            any(),
+            &[],
+        )
     }
 }
 

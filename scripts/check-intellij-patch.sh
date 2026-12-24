@@ -68,6 +68,6 @@ fi
 compile="$scratch/build/jvm-rules/rules/impl/compile.bzl"
 grep -Fxq '        (javaCount == 0 or len(srcs.kt) > 0) and' "$compile"
 grep -Fxq '        not plugins.stubs_phase and' "$compile"
-grep -Fxq '        not plugins.compile_phase.classpath' "$compile"
+grep -Fxq '        all([id == "org.jetbrains.kotlin.kotlin-serialization-compiler-plugin" for id in plugins.compile_phase.classpath])' "$compile"
 grep -Fxq '            mnemonic = "KrustyCompile",' "$compile"
 grep -Fxq '            mnemonic = "JvmCompile",' "$compile"

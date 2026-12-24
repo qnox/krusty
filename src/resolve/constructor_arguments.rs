@@ -322,7 +322,7 @@ impl Checker<'_> {
         let Some(signature) = self.constructor_candidate_signature(scope, class, candidate) else {
             return false;
         };
-        let message = format!("too many arguments for '{signature}'.");
+        let message = crate::diagnostic_wording::too_many_arguments(&signature);
         let mut reported = false;
         for error in &failure.errors {
             let CallArgMappingError::TooManyArguments { argument, .. } = error else {
@@ -331,7 +331,8 @@ impl Checker<'_> {
             let Some(&expression) = arguments.args.get(*argument) else {
                 continue;
             };
-            self.diags.error(self.span(expression), message.clone());
+            self.diags
+                .report_error(self.span(expression), message.clone());
             reported = true;
         }
         reported
@@ -362,7 +363,7 @@ impl Checker<'_> {
             .all(|error| matches!(error, CallArgMappingError::MissingRequired { .. }))
         {
             for error in &failure.errors {
-                self.diags.report_finding(keyword, error.finding());
+                self.diags.report_finding(keyword, error.finding(None));
             }
             return true;
         }
@@ -388,8 +389,10 @@ impl Checker<'_> {
             }
         }
         for name in missing {
-            self.diags
-                .error(keyword, format!("no value passed for parameter '{name}'."));
+            self.diags.report_error(
+                keyword,
+                crate::diagnostic_wording::no_value_for_parameter(&name),
+            );
         }
         for error in &failure.errors {
             let CallArgMappingError::NoParameterNamed { argument, .. } = error else {
@@ -401,7 +404,7 @@ impl Checker<'_> {
                 .copied()
                 .flatten()
                 .unwrap_or(keyword);
-            self.diags.report_finding(name_span, error.finding());
+            self.diags.report_finding(name_span, error.finding(None));
         }
         true
     }
@@ -486,6 +489,60 @@ impl Checker<'_> {
             return true;
         }
         false
+    }
+
+    /// A secondary constructor that writes neither `this` nor `super` is an empty superclass call.
+    /// One selection decides it: a constructor that can be called with no arguments is recorded,
+    /// and every other result is the single omitted-delegation diagnostic.
+    pub(super) fn delegate_omitted_superclass(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        site: CtorDelegationSite<'_>,
+        owner: Option<TypeName>,
+    ) {
+        let CtorDelegationSite {
+            class,
+            secondary,
+            span,
+            ..
+        } = site;
+        let arguments = CtorDelegationCall::new(Vec::new(), Vec::new(), false);
+        let candidates = self.super_ctor_delegation_candidates(owner);
+        let SourceConstructorSelection::Selected {
+            resolved: selected, ..
+        } = self.select_source_constructor(scope, &arguments, &candidates, true)
+        else {
+            self.report_omitted_superclass_failure(class, secondary, span);
+            return;
+        };
+        if self.omitted_superclass_selects_error_constructor(class, secondary) {
+            return;
+        }
+        let selected = *selected;
+        if let Some(receiver) = &selected.outer_receiver {
+            self.mark_selected_implicit_receiver_used(scope, receiver, class);
+        }
+        if self.report_selected_delegation_diagnostic(span, &selected) {
+            return;
+        }
+        self.record_whole_array_delegation_arguments(&arguments, &selected);
+        self.resolved_ctor_delegations
+            .insert((class, secondary), selected);
+    }
+
+    /// The one diagnostic an omitted superclass delegation gets when no constructor can be called
+    /// with no arguments, including the error constructor a header call introduces.
+    pub(super) fn report_omitted_superclass_failure(
+        &mut self,
+        class: DeclId,
+        secondary: usize,
+        span: Span,
+    ) {
+        self.report_zero_arg_error_constructor_conflict(class, secondary);
+        self.diags.error(
+            span,
+            "explicit 'this' or 'super' call is required. There is no constructor in the superclass that can be called without arguments.".to_string(),
+        );
     }
 
     /// The delegating constructor, when `delegating` is that secondary's index.
@@ -865,7 +922,8 @@ impl Checker<'_> {
                     // A lambda's arity is contextual (an omitted parameter list can mean zero
                     // parameters or implicit `it`), so its provisional type cannot reject a function
                     // candidate. Non-lambda values already have a stable function shape and must match.
-                    lambda_literal || self.generic_function_constructor_arg_fits(expected, actual)
+                    lambda_literal
+                        || self.generic_function_constructor_arg_fits(None, expected, actual)
                 }
             }
     }
@@ -1196,7 +1254,7 @@ impl Checker<'_> {
 
     /// Bind the constructed classifier's type parameters from everything known at the call BEFORE a
     /// contextual (lambda) argument is checked: explicit type arguments, the expected result, and
-    /// the arguments already typed. `actuals` holds `Ty::Error` for a slot not yet typed.
+    /// the arguments already typed. `actuals` holds `None` for a slot with no usable evidence yet.
     ///
     /// This is the constructor half of ordinary bidirectional inference. Lambda input shaping and
     /// admitted nested result constraints use it: `Store<ROOT, DOMAIN>(wrapper: Wrapper<ROOT>, toDomain: (ROOT) -> DOMAIN)`
@@ -1209,7 +1267,7 @@ impl Checker<'_> {
         internal: TypeName,
         expected: Option<Ty>,
         plan: &ConstructionExpectations,
-        actuals: &[Ty],
+        actuals: &[Option<Ty>],
     ) -> crate::symbol_resolver::GSigBinds {
         let mut binds = crate::symbol_resolver::GSigBinds::default();
         if plan.type_params.is_empty() {
@@ -1217,10 +1275,10 @@ impl Checker<'_> {
         }
         let fixed = self.constructor_fixed_bindings(scope, call, internal, expected, plan);
         for (slot, shape) in plan.symbolic.iter().enumerate() {
-            let (Some(shape), Some(&actual)) = (*shape, actuals.get(slot)) else {
+            let (Some(shape), Some(Some(actual))) = (*shape, actuals.get(slot).copied()) else {
                 continue;
             };
-            if actual == Ty::Error || !shape.mentions_ty_param() {
+            if !shape.mentions_ty_param() {
                 continue;
             }
             crate::symbol_resolver::unify_inferred_ty(shape, actual, &mut binds);
@@ -1369,10 +1427,7 @@ impl Checker<'_> {
         arguments: &[ExprId],
     ) {
         for &argument in arguments {
-            if !matches!(
-                self.file.expr(argument),
-                Expr::Lambda { .. } | Expr::CallableRef { .. }
-            ) {
+            if !self.file.is_callable_syntax(argument) {
                 self.expr(scope, argument);
             }
         }

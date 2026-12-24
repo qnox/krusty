@@ -9,6 +9,9 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_SCRATCH: AtomicU64 = AtomicU64::new(0);
 
 /// The Java sources of a work request and the javac options its flags select.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -60,13 +63,14 @@ impl JavaCompilation {
     }
 
     /// Compile the Java sources with the javac of `java_home` against the Kotlin classes already in
-    /// `jar`, then `classpath`, and append every class file javac writes to `jar`.
+    /// `jar`, then `classpath`, append every class file javac writes to `jar`, and return the
+    /// sorted jar entry names that were appended.
     pub fn compile_into(
         &self,
         java_home: &Path,
         classpath: &[PathBuf],
         jar: &Path,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
         let javac = java_home
             .join("bin")
             .join(if cfg!(windows) { "javac.exe" } else { "javac" });
@@ -121,7 +125,9 @@ impl JavaCompilation {
         let mut entries = Vec::new();
         collect_entries(&classes, &classes, &mut entries)?;
         entries.sort();
-        super::append_entries(jar, entries)
+        let entry_names: Vec<String> = entries.iter().map(|(name, _)| name.clone()).collect();
+        super::append_entries(jar, entries)?;
+        Ok(entry_names)
     }
 }
 
@@ -219,7 +225,8 @@ impl Scratch {
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let path = jar.with_file_name(format!(".{name}.javac.{}", std::process::id()));
+        let seq = NEXT_SCRATCH.fetch_add(1, Ordering::Relaxed);
+        let path = jar.with_file_name(format!(".{name}.javac.{}.{seq}", std::process::id()));
         // A directory left by an earlier, killed request of this same worker holds stale classes.
         if path.exists() {
             std::fs::remove_dir_all(&path)
@@ -329,5 +336,26 @@ mod tests {
             "\"dir with space/B.java\""
         );
         assert_eq!(quote_argument("C:\\x\\B.java"), "\"C:\\\\x\\\\B.java\"");
+    }
+
+    #[test]
+    fn concurrent_scratch_directories_for_one_jar_are_distinct() {
+        let dir = std::env::temp_dir().join(format!("krusty-javac-scratch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let jar = dir.join("out.jar");
+        let first = Scratch::new(&jar).expect("first scratch");
+        let second = Scratch::new(&jar).expect("second scratch");
+        assert_ne!(first.path, second.path);
+        assert!(first.path.is_dir());
+        assert!(second.path.is_dir());
+        let first_path = first.path.clone();
+        let second_path = second.path.clone();
+        drop(first);
+        assert!(!first_path.exists());
+        assert!(second_path.is_dir());
+        drop(second);
+        assert!(!second_path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

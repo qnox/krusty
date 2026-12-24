@@ -33,9 +33,6 @@ pub struct IrLambdaClass {
     /// implementation's lambda-origin record. `None` means kotlinc's unlabeled `<this>` spelling;
     /// a backend formats a present label at the local-variable boundary.
     pub extension_receiver_label: Option<String>,
-    /// The function whose `$default` stub builds this lambda as a default argument value, inline
-    /// or not: the class's `EnclosingMethod` is that stub.
-    pub default_stub_owner: Option<FunId>,
     pub invoke: FunId,
     /// The lambda's function type: the class's `FunctionN` and its generic supertype.
     pub function_type: Ty,
@@ -82,7 +79,24 @@ pub struct IrLambdaClass {
     /// The callable reference a Kotlin fun interface was converted from, when this class is that
     /// conversion: it implements `FunctionAdapter`, whose delegate is a runtime reference built
     /// from this identity, and its interface method is the reference's own adapter.
-    pub function_delegate: Option<Box<FuncRef>>,
+    pub function_delegate: Option<Box<IrFunctionDelegate>>,
+}
+
+/// A value class whose carrier a fused fun-interface class stores in a bound field and must box
+/// through `box-impl` before passing it as an `Object` to its `FunctionAdapter` delegate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DelegateBoundValueClass {
+    pub value_class: TypeName,
+    pub nullable: bool,
+}
+
+/// The callable reference a fused fun-interface class reflects as its `FunctionAdapter` delegate,
+/// together with the value-class boxing each stored bound field requires before reaching
+/// `FunctionReferenceImpl` / `AdaptedFunctionReference`.
+#[derive(Clone, Debug)]
+pub struct IrFunctionDelegate {
+    pub reference: FuncRef,
+    pub bound_field_boxes: Vec<Option<DelegateBoundValueClass>>,
 }
 
 /// One captured value a lambda class stores in a field.

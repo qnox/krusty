@@ -27,13 +27,16 @@ use super::classfile::{
 use crate::fx_hash::{HashMap, HashSet};
 use crate::java_source::{
     lex_java, parse_raw_file, primitive_desc, resolve_internal_name_with_depth, DeclKind, FileCtx,
-    Member, RawDecl, ResolvedJavaName, SrcType, SrcWildcard, STUB_DEFAULT,
+    JavaFieldInitializer, Member, RawDecl, ResolvedJavaName, SrcType, SrcWildcard, STUB_DEFAULT,
 };
 
 #[cfg(test)]
 use crate::java_source::parse_source_file;
 
+mod constant_links;
 mod member_types;
+
+pub(crate) use constant_links::{JavaConstantReference, JavaSourceConstantLink};
 
 pub use member_types::{
     EmittedClassesHeaderWorld, JavaHeaderWorld, JavaMemberType, SourceModuleHeaderWorld,
@@ -104,12 +107,34 @@ enum JavaTypeLookup {
     Ambiguous,
 }
 
+pub(crate) struct JavaStubHeaders {
+    pub(crate) classes: Vec<(String, Vec<u8>)>,
+    pub(crate) constant_links: Vec<JavaSourceConstantLink>,
+}
+
 /// Generate stub classes for Java sources.
 pub fn stub_classes(
     sources: &[(String, String)],
     mode: StubMode,
     world: &dyn JavaHeaderWorld,
 ) -> Option<Vec<(String, Vec<u8>)>> {
+    build_stub_headers(sources, mode, world, false).map(|headers| headers.classes)
+}
+
+pub(crate) fn stub_classes_with_constants(
+    sources: &[(String, String)],
+    mode: StubMode,
+    world: &dyn JavaHeaderWorld,
+) -> Option<JavaStubHeaders> {
+    build_stub_headers(sources, mode, world, true)
+}
+
+fn build_stub_headers(
+    sources: &[(String, String)],
+    mode: StubMode,
+    world: &dyn JavaHeaderWorld,
+    collect_constant_links: bool,
+) -> Option<JavaStubHeaders> {
     // Two passes: collect every declared type's internal name first, so same-compilation Java
     // types resolve against each other regardless of file order.
     let mut parsed: Vec<(FileCtx, Vec<RawDecl>)> = Vec::new();
@@ -171,6 +196,7 @@ pub fn stub_classes(
             }),
     );
     let mut out = Vec::new();
+    let mut constant_links = Vec::new();
     let mut emitted: HashSet<&str> = HashSet::default();
     for (ctx, decls) in &parsed {
         for raw in decls {
@@ -190,13 +216,21 @@ pub fn stub_classes(
             };
             let type_variables = TypeVariables::for_declaration(raw, &declarations_by_internal);
             match r.emit(raw, &type_variables) {
-                Some(bytes) => out.push((raw.internal.clone(), bytes)),
+                Some(bytes) => {
+                    out.push((raw.internal.clone(), bytes));
+                    if collect_constant_links {
+                        constant_links.extend(r.constant_links(raw, &type_variables));
+                    }
+                }
                 None if mode.is_lenient() => continue,
                 None => return None,
             }
         }
     }
-    Some(out)
+    Some(JavaStubHeaders {
+        classes: out,
+        constant_links,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -929,7 +963,7 @@ impl Resolver<'_> {
             );
         }
 
-        for (name, ty, acc, constant) in &d.fields {
+        for (name, ty, acc, initializer) in &d.fields {
             let desc = self.desc(ty, tp)?;
             let fsig = if ty.has_type_arguments() || tp.contains(&ty.name) {
                 match self.sig(ty, tp) {
@@ -949,9 +983,12 @@ impl Resolver<'_> {
                 } else {
                     0
                 };
-            let constant = (acc & (ACC_STATIC | ACC_FINAL) == (ACC_STATIC | ACC_FINAL))
-                .then_some(constant.as_ref())
-                .flatten()
+            // A name-free initializer is evaluated here; one that reads other fields becomes a
+            // constant link, evaluated once every field it reads has a value.
+            let constant = initializer
+                .as_ref()
+                .filter(|_| acc & (ACC_STATIC | ACC_FINAL) == (ACC_STATIC | ACC_FINAL))
+                .and_then(|JavaFieldInitializer(expression)| expression.evaluate(&mut |_| None))
                 .and_then(|constant| constant.field_constant(&desc));
             let nullability = self.nullability_annotation(ty);
             w.add_field_late_sig(

@@ -1,11 +1,14 @@
 //! A call of an inline function in a dependency body is expanded from the function's lowered
 //! body, as kotlinc expands it when it links a library compiled before Kotlin 2.4.20.
 
-use super::demo_package::{demo_inlining, demo_suspend_inlining, operator, Body, Demo, T};
+use super::demo_package::{
+    demo_file_private_inlining, demo_inlining, demo_suspend_inlining, eqeq, operator, Body, Demo, T,
+};
 use super::{base, local_symbol, validated, DependencyBodyUnit};
 use crate::ir::{Callee, FunId, IrConst, IrExpr, IrFile};
 use crate::metadata::klib_ir::tree::{
     KlibIrBody, KlibIrExprId, KlibIrExprKind, KlibIrFileEntry, KlibIrFunction, KlibIrStatement,
+    KlibIrTypeOperator,
 };
 use crate::metadata::klib_ir::{KlibIrSymbol, KlibIrSymbolKind};
 
@@ -19,7 +22,8 @@ fn callers(ir: &IrFile, callee: FunId) -> Vec<FunId> {
         let mut pending = vec![body];
         while let Some(expression) = pending.pop() {
             if let IrExpr::Call { callee: called, .. } = ir.expr(expression) {
-                if **called == Callee::Local(callee) {
+                if matches!(&**called, Callee::Local { function: target, .. } if *target == callee)
+                {
                     found.push(function as FunId);
                     break;
                 }
@@ -280,6 +284,54 @@ fn a_lambda_argument_is_expanded_where_the_inline_body_invokes_it() {
 }
 
 #[test]
+fn a_lambda_argument_coerced_to_another_function_type_is_expanded_where_the_inline_body_invokes_it()
+{
+    let demo = demo_inlining(
+        &[
+            ("run", &[T::Function0Int], T::Int),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["run"],
+        |name, body| match name {
+            "run" => {
+                let invocation = invoke(body, 0);
+                Some(vec![body.ret(invocation)])
+            }
+            _ => {
+                let block = lambda(body, |body, target| {
+                    let captured = body.param(0);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, captured,
+                    ))]
+                });
+                let block =
+                    body.type_operator(KlibIrTypeOperator::ImplicitCast, block, T::Function0Int);
+                let call = body.call("run", vec![block], T::Int);
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller", "run"])
+        .expect("the inline call and its lambda expand");
+    let ir = unit.ir();
+    validated(ir);
+    let run = function_named(ir, "run");
+    let caller = function_named(ir, "caller");
+    assert_eq!(callers(ir, run), Vec::<FunId>::new());
+    assert_no_function_value(ir, caller);
+    // Both bodies end in a sole tail return, so no frame is left behind.
+    assert_eq!(loop_labels(ir, caller), Vec::<String>::new());
+    assert_eq!(
+        unit.callable_functions()
+            .map(|(_, function)| function)
+            .collect::<Vec<_>>(),
+        vec![caller],
+        "neither the inline function nor the lambda is exported"
+    );
+}
+
+#[test]
 fn a_lambda_invoked_twice_is_expanded_at_each_invocation_with_its_own_frame() {
     let demo = demo_inlining(
         &[
@@ -370,6 +422,319 @@ fn a_lambda_passed_on_to_another_inline_function_is_expanded_there() {
     );
 }
 
+/// `caller` passes a lambda to `outer(crossinline h)`, whose body hands `h` on to the inline
+/// `run2(a, b)` and captures it in the lambda it passes as `b`. atomicfu's generated
+/// `moveForward` does so: its `handler` goes to `loop` and into the action lambda.
+#[test]
+fn a_crossinline_lambda_passed_on_and_captured_is_expanded_where_it_is_invoked() {
+    let mut demo = demo_inlining(
+        &[
+            ("run2", &[T::Function0Int, T::Function0Int], T::Int),
+            ("outer", &[T::Function0Int], T::Int),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["run2", "outer"],
+        |name, body| match name {
+            "run2" => {
+                let second = invoke(body, 1);
+                Some(vec![body.ret(second)])
+            }
+            "outer" => {
+                let handler = body.param(0);
+                let action = lambda(body, |body, target| {
+                    let invocation = invoke(body, 0);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, invocation,
+                    ))]
+                });
+                let call = body.call("run2", vec![handler, action], T::Int);
+                Some(vec![body.ret(call)])
+            }
+            _ => {
+                let block = lambda(body, |body, target| {
+                    let captured = body.param(0);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, captured,
+                    ))]
+                });
+                let call = body.call("outer", vec![block], T::Int);
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    demo.facts.get_mut("outer").expect("outer").inline_modifiers =
+        Box::new([crate::types::InlineParameterModifier::Crossinline]);
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller", "outer", "run2"])
+        .expect("the crossinline lambda expands where each inline body invokes it");
+    let ir = unit.ir();
+    validated(ir);
+    assert_no_function_value(ir, function_named(ir, "caller"));
+}
+
+#[test]
+fn a_crossinline_lambda_passed_on_through_two_inline_calls_is_expanded_where_it_is_invoked() {
+    let mut demo = demo_inlining(
+        &[
+            ("run2", &[T::Function0Int, T::Function0Int], T::Int),
+            ("outer", &[T::Function0Int], T::Int),
+            ("middle", &[T::Function0Int], T::Int),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["run2", "outer", "middle"],
+        |name, body| match name {
+            "run2" => {
+                let second = invoke(body, 1);
+                Some(vec![body.ret(second)])
+            }
+            "outer" => {
+                let handler = body.param(0);
+                let action = lambda(body, |body, target| {
+                    let invocation = invoke(body, 0);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, invocation,
+                    ))]
+                });
+                let call = body.call("run2", vec![handler, action], T::Int);
+                Some(vec![body.ret(call)])
+            }
+            "middle" => {
+                let handler = body.param(0);
+                let call = body.call("outer", vec![handler], T::Int);
+                Some(vec![body.ret(call)])
+            }
+            _ => {
+                let block = lambda(body, |body, target| {
+                    let captured = body.param(0);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, captured,
+                    ))]
+                });
+                let call = body.call("middle", vec![block], T::Int);
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    for name in ["outer", "middle"] {
+        demo.facts.get_mut(name).expect(name).inline_modifiers =
+            Box::new([crate::types::InlineParameterModifier::Crossinline]);
+    }
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller", "middle", "outer", "run2"])
+        .expect("the crossinline lambda expands where each inline body invokes it");
+    let ir = unit.ir();
+    validated(ir);
+    assert_no_function_value(ir, function_named(ir, "caller"));
+}
+
+#[test]
+fn a_crossinline_lambda_passed_on_to_an_already_expanded_callee_is_expanded_where_it_is_invoked() {
+    let mut demo = demo_inlining(
+        &[
+            ("run2", &[T::Function0Int, T::Function0Int], T::Int),
+            ("outer", &[T::Function0Int], T::Int),
+            ("middle", &[T::Function0Int], T::Int),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["run2", "outer", "middle"],
+        |name, body| match name {
+            "run2" => {
+                let second = invoke(body, 1);
+                Some(vec![body.ret(second)])
+            }
+            "outer" => {
+                let handler = body.param(0);
+                let action = lambda(body, |body, target| {
+                    let invocation = invoke(body, 0);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, invocation,
+                    ))]
+                });
+                let call = body.call("run2", vec![handler, action], T::Int);
+                Some(vec![body.ret(call)])
+            }
+            "middle" => {
+                let handler = body.param(0);
+                let call = body.call("outer", vec![handler], T::Int);
+                Some(vec![body.ret(call)])
+            }
+            _ => {
+                let block = lambda(body, |body, target| {
+                    let captured = body.param(0);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, captured,
+                    ))]
+                });
+                let first = lambda(body, |body, target| {
+                    let captured = body.param(0);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, captured,
+                    ))]
+                });
+                let direct = body.call("outer", vec![first], T::Int);
+                let call = body.call("middle", vec![block], T::Int);
+                Some(vec![KlibIrStatement::Expression(direct), body.ret(call)])
+            }
+        },
+    );
+    for name in ["outer", "middle"] {
+        demo.facts.get_mut(name).expect(name).inline_modifiers =
+            Box::new([crate::types::InlineParameterModifier::Crossinline]);
+    }
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller", "middle", "outer", "run2"])
+        .expect("the crossinline lambda expands where each inline body invokes it");
+    let ir = unit.ir();
+    validated(ir);
+    assert_no_function_value(ir, function_named(ir, "caller"));
+}
+
+#[test]
+fn a_crossinline_lambda_passed_on_into_a_lambda_that_passes_it_on_again_is_expanded_where_it_is_invoked(
+) {
+    let mut demo = demo_inlining(
+        &[
+            ("run2", &[T::Function0Int, T::Function0Int], T::Int),
+            ("outer", &[T::Function0Int], T::Int),
+            ("middle", &[T::Function0Int], T::Int),
+            ("again", &[T::Function0Int], T::Int),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["run2", "outer", "middle", "again"],
+        |name, body| match name {
+            "run2" => {
+                let second = invoke(body, 1);
+                Some(vec![body.ret(second)])
+            }
+            "outer" => {
+                let handler = body.param(0);
+                let action = lambda(body, |body, target| {
+                    let handler = body.param(0);
+                    let invocation = body.call("again", vec![handler], T::Int);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, invocation,
+                    ))]
+                });
+                let call = body.call("run2", vec![handler, action], T::Int);
+                Some(vec![body.ret(call)])
+            }
+            "again" => {
+                let invocation = invoke(body, 0);
+                Some(vec![body.ret(invocation)])
+            }
+            "middle" => {
+                let handler = body.param(0);
+                let call = body.call("outer", vec![handler], T::Int);
+                Some(vec![body.ret(call)])
+            }
+            _ => {
+                let block = lambda(body, |body, target| {
+                    let captured = body.param(0);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, captured,
+                    ))]
+                });
+                let call = body.call("middle", vec![block], T::Int);
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    for name in ["outer", "middle", "again"] {
+        demo.facts.get_mut(name).expect(name).inline_modifiers =
+            Box::new([crate::types::InlineParameterModifier::Crossinline]);
+    }
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(
+        &mut unit,
+        "caller",
+        &["caller", "middle", "outer", "run2", "again"],
+    )
+    .expect("the crossinline lambda expands where each inline body invokes it");
+    let ir = unit.ir();
+    validated(ir);
+    assert_no_function_value(ir, function_named(ir, "caller"));
+}
+
+/// atomicfu's `findSegmentAndMoveForward`: a crossinline handler goes from a loop's condition to a
+/// callee that spins on it in a lambda, reading it and returning from the callee out of the lambda.
+#[test]
+fn a_crossinline_lambda_passed_to_a_callee_that_spins_on_it_is_expanded() {
+    let mut demo = demo_inlining(
+        &[
+            ("spin", &[T::Function0Int, T::Function0Int], T::Boolean),
+            ("advance", &[T::Function0Int, T::Int], T::Boolean),
+            ("find", &[T::Function0Int, T::Int], T::Int),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["spin", "advance", "find"],
+        |name, body| match name {
+            "spin" => {
+                let condition = body.boolean(true);
+                let step = invoke(body, 1);
+                let step = body.coerced(step);
+                let looped = body.block(vec![KlibIrStatement::Expression(step)], T::Unit);
+                let spin = body.loop_(1, condition, looped, false);
+                let done = body.boolean(false);
+                Some(vec![spin, body.ret(done)])
+            }
+            "advance" => {
+                let handler = body.param(0);
+                let action = lambda(body, |body, target| {
+                    let reached = body.boolean(true);
+                    let leave = body.return_(reached);
+                    let read = invoke(body, 0);
+                    let zero = body.int(0);
+                    let guard = body.call_signature(eqeq().0, vec![read, zero], None, T::Boolean);
+                    let early = body.branches("IF", vec![(guard, leave)], T::Unit);
+                    let invocation = invoke(body, 0);
+                    vec![
+                        KlibIrStatement::Expression(early),
+                        KlibIrStatement::Expression(lambda_return(body, target, invocation)),
+                    ]
+                });
+                let action =
+                    body.type_operator(KlibIrTypeOperator::ImplicitCast, action, T::Function0Int);
+                let call = body.call("spin", vec![handler, action], T::Boolean);
+                Some(vec![body.ret(call)])
+            }
+            "find" => {
+                let handler = body.param(0);
+                let step = body.param(1);
+                let moved = body.call("advance", vec![handler, step], T::Boolean);
+                let found = body.int(7);
+                let leave = body.return_(found);
+                let guarded = body.branches("IF", vec![(moved, leave)], T::Unit);
+                let condition = body.boolean(true);
+                let looped = body.block(vec![KlibIrStatement::Expression(guarded)], T::Unit);
+                let search = body.loop_(2, condition, looped, false);
+                let none = body.int(0);
+                Some(vec![search, body.ret(none)])
+            }
+            _ => {
+                let block = lambda(body, |body, target| {
+                    let captured = body.param(0);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, captured,
+                    ))]
+                });
+                let argument = body.param(0);
+                let call = body.call("find", vec![block, argument], T::Int);
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    for name in ["advance", "find"] {
+        demo.facts.get_mut(name).expect(name).inline_modifiers = Box::new([
+            crate::types::InlineParameterModifier::Crossinline,
+            crate::types::InlineParameterModifier::None,
+        ]);
+    }
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller", "find", "advance", "spin"])
+        .expect("the crossinline lambda expands where each inline body invokes it");
+    assert_no_function_value(unit.ir(), function_named(unit.ir(), "caller"));
+}
+
 #[test]
 fn a_lambda_parameter_the_inline_body_keeps_as_a_value_declines() {
     let demo = demo_inlining(
@@ -435,8 +800,10 @@ fn a_call_of_a_suspend_inline_function_without_a_prepared_copy_expands_its_seria
     assert_eq!(callers(ir, suspends), Vec::<FunId>::new());
 }
 
+/// kotlinc's `inline fun g(a: Int, b: Int = a): Int = b` and `fun caller(x: Int): Int = g(x)`: the
+/// call expands, and the omitted `b` is a local its default initializes from the supplied `a`.
 #[test]
-fn a_call_of_an_inline_function_leaving_an_argument_to_its_default_declines() {
+fn a_call_of_an_inline_function_leaving_an_argument_to_its_default_is_expanded() {
     let demo = demo_inlining(
         &[
             ("g", &[T::Int, T::Int], T::Int),
@@ -458,17 +825,65 @@ fn a_call_of_an_inline_function_leaving_an_argument_to_its_default_declines() {
         },
     );
     let mut unit = DependencyBodyUnit::default();
-    let decline = demo
+    let caller = demo
         .lower(&mut unit, "caller", &["caller", "g"])
-        .expect_err("the defaulted call would escape expansion");
-    assert_eq!(
-        decline.reason(),
-        &crate::klib_lowering::KlibBodyDeclineReason::UnsupportedOperation(
-            "a call of an inline function that leaves arguments to its defaults"
+        .expect("the defaulted call expands");
+    let ir = unit.ir();
+    validated(ir);
+    let g = function_named(ir, "g");
+    assert!(ir.inline_only_fns.contains(&g));
+    let calls_g = reached(ir, caller).into_iter().any(|expression| {
+        matches!(
+            expression,
+            IrExpr::Call { callee, .. }
+                if matches!(**callee, Callee::Local { function: f, .. } | Callee::LocalWithDefaults { function: f, .. } if f == g)
         )
+    });
+    assert!(!calls_g, "no call of the inline function remains");
+    let declarations = reached(ir, caller)
+        .into_iter()
+        .filter(|expression| matches!(expression, IrExpr::Variable { .. }))
+        .count();
+    assert_eq!(
+        declarations, 2,
+        "the supplied argument and the omitted parameter"
     );
-    assert!(unit.ir().inline_fns.is_empty());
-    assert!(unit.ir().inline_only_fns.is_empty());
+}
+
+/// kotlinc's `inline fun g(f: () -> Int = { 7 }): Int = f()` and `fun caller(): Int = g()`: an
+/// omitted spliced parameter whose default is a lambda literal is expanded like a literal argument.
+#[test]
+fn an_omitted_lambda_parameter_with_a_lambda_default_is_expanded_at_its_invocation() {
+    let demo = demo_inlining(
+        &[("g", &[T::Function0Int], T::Int), ("caller", &[], T::Int)],
+        &["g"],
+        |name, body| match name {
+            "g" => {
+                let seven = lambda(body, |body, target| {
+                    let value = body.int(7);
+                    vec![KlibIrStatement::Expression(lambda_return(
+                        body, target, value,
+                    ))]
+                });
+                body.default(0, seven);
+                let invocation = invoke(body, 0);
+                Some(vec![body.ret(invocation)])
+            }
+            _ => {
+                let call = body.call_omitting("g", vec![None], T::Int);
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    let caller = demo
+        .lower(&mut unit, "caller", &["caller", "g"])
+        .expect("the defaulted call expands");
+    let ir = unit.ir();
+    validated(ir);
+    assert_no_function_value(ir, caller);
+    let g = function_named(ir, "g");
+    assert!(ir.inline_only_fns.contains(&g));
 }
 
 #[test]
@@ -713,6 +1128,98 @@ fn a_valued_body_ending_in_a_call_of_an_inline_function_that_never_completes_low
     assert!(ir.inline_only_fns.contains(&forever));
     assert_eq!(callers(ir, forever), Vec::<FunId>::new());
     assert!(!ir.inline_only_fns.contains(&caller));
+}
+
+/// `caller(a: Int): Int`, whose body returns the call of `forever(a: Int)` (declared inline), whose
+/// body is a `while (true)` loop. atomicfu's generated `moveForward` returns the call of its
+/// `Unit`-typed `loop` helper so, as a `Boolean`; `forever` is typed `result`.
+fn returning_a_call_of_a_loop(result: T) -> Demo {
+    demo_inlining(
+        &[
+            ("forever", &[T::Int], result),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["forever"],
+        move |name, body| match name {
+            "forever" => {
+                let loop_body = body.block(Vec::new(), T::Unit);
+                let condition = body.boolean(true);
+                Some(vec![body.loop_(1, condition, loop_body, false)])
+            }
+            _ => {
+                let argument = body.param(0);
+                let call = body.call("forever", vec![argument], result);
+                Some(vec![body.ret(call)])
+            }
+        },
+    )
+}
+
+fn returns_in(ir: &IrFile) -> usize {
+    ir.exprs
+        .iter()
+        .filter(|expression| matches!(expression, IrExpr::Return(_)))
+        .count()
+}
+
+#[test]
+fn a_return_of_a_call_of_an_inline_function_that_never_completes_lowers() {
+    let demo = returning_a_call_of_a_loop(T::Unit);
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller", "forever"])
+        .expect("the expansion never reaches the return's value");
+    let ir = unit.ir();
+    validated(ir);
+    let forever = function_named(ir, "forever");
+    let caller = function_named(ir, "caller");
+    assert!(ir.inline_only_fns.contains(&forever));
+    assert!(!ir.inline_only_fns.contains(&caller));
+    // The call stands in the return's place: no `Unit` converts to `Int`, and no return carries it.
+    assert_eq!(returns_in(ir), 0);
+    assert_eq!(callers(ir, forever), Vec::<FunId>::new());
+}
+
+/// [`returning_a_call_of_a_loop`] with `forever` a top-level function private to its file, as
+/// atomicfu's generated `loop` helper of a top-level `inline` function is.
+#[test]
+fn a_return_of_a_call_of_a_file_private_inline_function_that_never_completes_lowers() {
+    let demo = demo_file_private_inlining(
+        &[
+            ("forever", &[T::Int], T::Unit),
+            ("caller", &[T::Int], T::Int),
+        ],
+        &["forever"],
+        &["forever"],
+        |name, body| match name {
+            "forever" => {
+                let loop_body = body.block(Vec::new(), T::Unit);
+                let condition = body.boolean(true);
+                Some(vec![body.loop_(1, condition, loop_body, false)])
+            }
+            _ => {
+                let argument = body.param(0);
+                let call = body.call("forever", vec![argument], T::Unit);
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller"])
+        .expect("the file-private expansion never reaches the return's value");
+    let ir = unit.ir();
+    validated(ir);
+    assert_eq!(returns_in(ir), 0);
+}
+
+#[test]
+fn a_return_of_a_call_typed_as_the_result_stays_a_return() {
+    let demo = returning_a_call_of_a_loop(T::Int);
+    let mut unit = DependencyBodyUnit::default();
+    demo.lower(&mut unit, "caller", &["caller", "forever"])
+        .expect("a call of the result's type returns as any value does");
+    let ir = unit.ir();
+    validated(ir);
+    assert_eq!(returns_in(ir), 1);
 }
 
 #[test]

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::reference_invocation_support::run_reference;
+use crate::reference_invocation_support::{run_reference, run_reference_live};
 use crate::reference_recording_support::recorded;
 
 const STDOUT: &str = "@stdout";
@@ -33,12 +33,40 @@ pub fn run_wasm_reference_program_with(
     paths: &[PathBuf],
     args: &[String],
 ) -> Option<Result<String, String>> {
+    run_wasm_reference_program_with_libraries(target, work, paths, args, &[])
+}
+
+/// Compile and link against the fixture-supplied KLIBs as well as directive dependencies. The
+/// result for explicit archives is live because their bytes are not part of the source recording.
+pub fn run_wasm_reference_program_with_libraries(
+    target: CompilationTarget,
+    work: &Path,
+    paths: &[PathBuf],
+    args: &[String],
+    libraries: &[PathBuf],
+) -> Option<Result<String, String>> {
+    run_wasm_reference_program_with_host(target, work, paths, args, libraries, None)
+}
+
+/// The same checked and linked program with an optional JavaScript host module imported before
+/// its entry. The host's contents participate in the reference observation's identity.
+pub fn run_wasm_reference_program_with_host(
+    target: CompilationTarget,
+    work: &Path,
+    paths: &[PathBuf],
+    args: &[String],
+    libraries: &[PathBuf],
+    host: Option<&Path>,
+) -> Option<Result<String, String>> {
+    if !libraries.is_empty() {
+        return run_live(target, work, paths, args, libraries, host);
+    }
     // The program and its run are recorded under the exact compiler identity like the KLIB they
     // link: a later run with the same sources and arguments replays the answer instead of starting
     // the reference compiler's JVM and Node.js again. A failure is recorded only when it is the
     // program's own answer (a reference compiler error or a Wasm trap); any other failure may be
     // the environment's, so it is returned without entering the recording.
-    let sources = paths
+    let mut sources = paths
         .iter()
         .map(|path| {
             (
@@ -50,13 +78,27 @@ pub fn run_wasm_reference_program_with(
             )
         })
         .collect::<Vec<_>>();
+    if let Some(host) = host {
+        sources.push((
+            host.file_name()
+                .expect("a host source is a file")
+                .to_string_lossy()
+                .into_owned(),
+            std::fs::read_to_string(host).expect("read the JavaScript host source"),
+        ));
+    }
     let sources = sources
         .iter()
         .map(|(name, text)| (name.as_str(), text.as_str()))
         .collect::<Vec<_>>();
     let unrecorded = RefCell::new(None);
-    let files = recorded(target, "wasm-program", &sources, args, |_| {
-        let outcome = run_live(target, work, paths, args)?;
+    let observation = if host.is_some() {
+        "wasm-program-with-host"
+    } else {
+        "wasm-program"
+    };
+    let files = recorded(target, observation, &sources, args, |_| {
+        let outcome = run_live(target, work, paths, args, libraries, host)?;
         let recordable = match &outcome {
             Ok(_) => true,
             Err(error) => {
@@ -89,12 +131,14 @@ pub fn run_wasm_reference_program_with(
     })
 }
 
-/// [`run_wasm_reference_program_with`] now, without consulting or writing a recording.
+/// Compile, link and execute with explicit archives or the shared source recording.
 fn run_live(
     target: CompilationTarget,
     work: &Path,
     paths: &[PathBuf],
     args: &[String],
+    archives: &[PathBuf],
+    host: Option<&Path>,
 ) -> Option<Result<String, String>> {
     let flag = match target {
         CompilationTarget::WasmJs => "-Xwasm-target=wasm-js",
@@ -103,13 +147,19 @@ fn run_live(
     };
     // The directives are part of the recorded sources, so the recording key leaves out the
     // host-specific paths of the plugin and the runtime KLIBs they select.
-    let (plugin_arguments, libraries) = directive_dependencies(target, paths);
+    let (plugin_arguments, mut libraries) = directive_dependencies(target, paths);
+    libraries.extend_from_slice(archives);
     let mut library_arguments = args.to_vec();
     library_arguments.extend(plugin_arguments);
     if !libraries.is_empty() {
         library_arguments.extend(["-libraries".to_owned(), joined(&libraries)]);
     }
-    let (library, klib) = run_reference(target, work, paths, &library_arguments, false)?;
+    let compile = if archives.is_empty() {
+        run_reference
+    } else {
+        run_reference_live
+    };
+    let (library, klib) = compile(target, work, paths, &library_arguments, false)?;
     if library.status != 0 {
         return Some(Err(format!("reference KLIB: {}", library.stderr)));
     }
@@ -133,21 +183,29 @@ fn run_live(
     if !linked.status.success() {
         return Some(Err(format!(
             "reference program: {}",
-            String::from_utf8_lossy(&linked.stderr)
+            crate::reference_invocation_support::reference_stderr(&linked.stderr)
         )));
     }
-    let run = Command::new("node")
-        .arg("--no-warnings")
-        .arg(program.join("reference.mjs"))
-        .output()
-        .expect("run Node.js");
-    if !run.status.success() {
+    let run = run_wasm_program(&program.join("reference.mjs"), host);
+    if !run.status.success() || (host.is_some() && !run.stderr.is_empty()) {
         return Some(Err(format!(
             "reference run: {}",
             String::from_utf8_lossy(&run.stderr)
         )));
     }
     Some(Ok(String::from_utf8_lossy(&run.stdout).into_owned()))
+}
+
+/// Run an emitted Wasm loader through the same bounded reference-program runner, optionally
+/// importing the JavaScript host's fixture before invoking the loader.
+pub fn run_wasm_program(loader: &Path, host: Option<&Path>) -> std::process::Output {
+    let mut command = Command::new("node");
+    command.arg("--no-warnings");
+    if let Some(host) = host {
+        command.arg("--import").arg(host);
+    }
+    command.arg(loader);
+    crate::reference_recording_support::run_program_bounded(command)
 }
 
 /// The compiler plugin arguments and the runtime KLIBs the plugin directives of `paths` select,
@@ -164,7 +222,7 @@ fn directive_dependencies(
         for corpus in krusty::conformance::plugin_corpus::enabled_by(&source) {
             arguments.extend(
                 corpus
-                    .compiler_arguments(krusty::kotlin_version::environment_release())
+                    .compiler_arguments(krusty::kotlin_version::environment_release(), target)
                     .unwrap_or_else(|reason| panic!("{reason}")),
             );
         }

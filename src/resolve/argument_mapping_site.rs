@@ -33,10 +33,11 @@ impl Checker<'_> {
         site: &ArgumentMappingSite,
         args: &[ExprId],
         failure: CallArgMappingFailure,
+        finding: impl Fn(&CallArgMappingError) -> crate::diag::Finding,
     ) {
         let reported_from = self.diags.diags.len();
         for error in failure.errors {
-            let finding = error.finding();
+            let finding = finding(&error);
             let compiler_span = match &error {
                 CallArgMappingError::NoParameterNamed { argument, .. }
                 | CallArgMappingError::NamedArgumentNotAllowed { argument }

@@ -51,14 +51,22 @@ impl Emitter<'_> {
                 let method = self
                     .cw
                     .methodref("kotlin/Unit", "toString", "()Ljava/lang/String;");
+                // The conversion is a call at the template's offsets, so it marks them before its
+                // invoke, after an inlined operand made the mapper forget the line.
+                self.mark_expression_start(concat, code);
                 code.invokevirtual(method, 0, 1);
             } else {
                 // A reference is passed to `valueOf(Object)`, which a smart cast reaches uncast.
                 self.emit_template_part(part, code);
-                let method = self
-                    .cw
-                    .methodref("java/lang/String", "valueOf", valueof_desc(ty));
-                code.invokestatic(method, slot_words(ty) as i32, 1);
+                // A value class is rendered by its `toString-impl`, which already answers the
+                // `String` the template is.
+                if !self.rendered_by_value_class_to_string(part) {
+                    let method = self
+                        .cw
+                        .methodref("java/lang/String", "valueOf", valueof_desc(ty));
+                    self.mark_expression_start(concat, code);
+                    code.invokestatic(method, slot_words(ty) as i32, 1);
+                }
             }
             return;
         }
@@ -71,8 +79,8 @@ impl Emitter<'_> {
         let constructor = self
             .cw
             .methodref("java/lang/StringBuilder", "<init>", "()V");
-        // A part that cannot carry the operand stack (`"${try {…} finally {}}"`) is spilled with
-        // every other part to a temp first, then the builder is built.
+        // A part that cannot carry the operand stack (e.g. a suspension or branching inline call)
+        // is spilled with every other part to a temp first, then the builder is built.
         if parts.iter().any(|&part| self.spills_operand_prefix(part)) {
             let temps = parts
                 .iter()
@@ -146,9 +154,39 @@ impl Emitter<'_> {
         self.spill_operand(part, ty, code)
     }
 
+    /// Whether template `part` is a non-null value class whose rendering through its
+    /// `toString-impl` leaves a `String` on the stack.
+    fn rendered_by_value_class_to_string(&self, part: u32) -> bool {
+        let ty = self.value_ty(part);
+        let semantic = self.ir.logical_type(part).unwrap_or(ty);
+        !semantic.is_nullable()
+            && (self.is_value_class_ty(&semantic)
+                || matches!(
+                    self.ir.expr(part),
+                    IrExpr::Call { callee, .. } if matches!(&**callee, Callee::Intrinsic {
+                        operation: krusty::ir::IrIntrinsic::UnsignedToString { .. },
+                        ..
+                    })
+                ))
+    }
+
     fn append(&mut self, concat: u32, expression: u32, code: &mut CodeBuilder) {
         let ty = self.value_ty(expression);
         let semantic = self.ir.logical_type(expression).unwrap_or(ty);
+        // A variable read keeps its declared type where it is appended: a lambda parameter whose
+        // implementation takes the erased `Object` is cast back to the declared `String` and
+        // appended as one (kotlinc's `checkcast String; append(String)`), unlike a generic call's
+        // result, which is appended as the erased value it is.
+        let ty = if matches!(self.ir.expr(expression), IrExpr::GetValue(_))
+            && jvm_is_erased_top(ir_ty_to_jvm(&ty))
+            && !jvm_is_erased_top(ir_ty_to_jvm(&semantic))
+            && !self.is_value_class_ty(&semantic)
+            && ir_ty_to_jvm(&semantic).is_reference()
+        {
+            semantic
+        } else {
+            ty
+        };
         if ty == Ty::Unit {
             let unit = Ty::obj("kotlin/Unit");
             self.emit_value_as(expression, unit, code);
@@ -255,6 +293,12 @@ impl Emitter<'_> {
         let ty = self.value_ty(part);
         let object = Ty::obj("java/lang/Object");
         if !ty.is_reference() {
+            // A generic declaration's result read as a primitive reaches the bootstrap as the box
+            // the declaration returns, as kotlinc passes it, with no cast or unboxing.
+            if let Some((result, slot)) = self.erased_scalar_result(part) {
+                self.emit_value(result, code);
+                return slot;
+            }
             self.emit_value(part, code);
             return ty;
         }
@@ -283,14 +327,14 @@ impl Emitter<'_> {
         const CHUNK_FLUSH_SLOTS: i32 = 199;
         // JVM 9 = major 53; kotlinc's `-Xstring-concat` default flips to `indy-with-constants` there,
         // unless the invocation selects `inline`.
-        let mode = self.string_concat;
+        let mode = self.expression_modes.string_concat;
         if self.cw.major() < 53 || mode == StringConcatMode::Inline {
             return false;
         }
         let with_constants = mode == StringConcatMode::IndyWithConstants;
-        // A branchy part (`v == null ? "null" : …`) merges with the earlier arguments on the
-        // stack, as kotlinc's does. One that cannot carry the stack at all (a `try`, a branching
-        // spliced inline) is spilled first, which only the `StringBuilder` form models.
+        // A branchy part (`v == null ? "null" : …`) and `try`/`catch` expressions merge with the
+        // earlier arguments on the stack. One that cannot carry the stack at all (e.g. a suspension
+        // or branching spliced inline) is spilled first, which only the `StringBuilder` form models.
         if parts.iter().any(|&part| self.spills_operand_prefix(part)) {
             return false;
         }

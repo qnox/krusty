@@ -30,6 +30,27 @@ pub struct DirectCFunction {
     symbol: Box<str>,
     abi: CFunctionAbi,
     variadic: bool,
+    dereferenced: bool,
+}
+
+/// A member accessor of a C struct class an interop library declares. The accessor reads or
+/// writes the member in place: the struct instance is the address of the C struct, and the member
+/// is `offset` bytes after it. Like [`DirectCFunction`], this is physical provider data a Native
+/// backend consumes after the checker selected the declaration.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct CStructMember {
+    offset: u64,
+}
+
+impl CStructMember {
+    pub(crate) fn new(offset: u64) -> Self {
+        Self { offset }
+    }
+
+    /// The member's distance from the start of its struct, in bytes.
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
 }
 
 /// Which side of the Native boundary defines the C function, and so what may cross it.
@@ -54,7 +75,22 @@ impl DirectCFunction {
             symbol: symbol.into(),
             abi,
             variadic: false,
+            dereferenced: false,
         }
+    }
+
+    /// A C global read by calling the function that returns its address (`*errno_location()`):
+    /// the property's value is what the call's result points to, not the result itself.
+    pub(crate) fn dereferenced(symbol: &str) -> Self {
+        Self {
+            dereferenced: true,
+            ..Self::new(symbol)
+        }
+    }
+
+    /// Whether the value is what the call's result points to rather than the result itself.
+    pub fn is_dereferenced(&self) -> bool {
+        self.dereferenced
     }
 
     /// The C function takes a variable argument list (`...`), which the declaration spells as a
@@ -161,6 +197,7 @@ pub struct KlibBodyCallable<'a> {
     declaration_modifiers: Option<super::KlibBodyDeclarationModifiers>,
     class_contract: Option<&'a super::KlibBodyClassContract>,
     accessor: Option<&'a super::KlibBodyAccessor>,
+    contract: Option<&'a crate::contracts::Contract>,
     /// Exact singleton dispatch receiver selected for this call edge. Common KLIB body lowering
     /// uses its semantic type to validate and consume the serialized receiver; target storage
     /// remains outside this target-free contract.
@@ -196,6 +233,7 @@ pub(crate) struct KlibBodyCallableShape<'a> {
     pub(crate) declaration_modifiers: Option<super::KlibBodyDeclarationModifiers>,
     pub(crate) class_contract: Option<&'a super::KlibBodyClassContract>,
     pub(crate) accessor: Option<&'a super::KlibBodyAccessor>,
+    pub(crate) contract: Option<&'a crate::contracts::Contract>,
 }
 
 impl<'a> KlibBodyCallable<'a> {
@@ -226,6 +264,7 @@ impl<'a> KlibBodyCallable<'a> {
             declaration_modifiers,
             class_contract,
             accessor,
+            contract,
         } = shape;
         Some(Self {
             name,
@@ -247,6 +286,7 @@ impl<'a> KlibBodyCallable<'a> {
             declaration_modifiers,
             class_contract,
             accessor,
+            contract,
             singleton_dispatch: singleton.map(SingletonDispatch::ty),
             singleton_classifier: singleton.map(|dispatch| dispatch.classifier),
             companion_receiver,
@@ -325,6 +365,31 @@ impl<'a> KlibBodyCallable<'a> {
         source.klib_body_class_contract(owner).filter(|class| {
             class.kind == super::TypeKind::Enum && class.module == self.identity.module
         })
+    }
+
+    /// The positions, among a call's receivers and arguments, of the operands the declaration's
+    /// contract promises non-null once a call returns normally. A top-level declaration's operands
+    /// are its extension receiver, if any, then its value parameters; a member's or a
+    /// context-taking declaration's layout is not read from here, so it names none.
+    pub(crate) fn non_null_after_return(self) -> Vec<usize> {
+        use crate::contracts::ParamRef;
+        let extension = match self.kind {
+            ExternalCallableKind::TopLevel => 0,
+            ExternalCallableKind::Extension => 1,
+            _ => return Vec::new(),
+        };
+        if self.context_count != 0 {
+            return Vec::new();
+        }
+        self.contract
+            .map(crate::contracts::Contract::non_null_after_return)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|param| match param {
+                ParamRef::Receiver => (extension == 1).then_some(0),
+                ParamRef::Param(index) => Some(extension + index),
+            })
+            .collect()
     }
 
     pub(crate) fn params(self) -> &'a [Ty] {
@@ -513,6 +578,9 @@ pub struct ExternalCallableRealization {
     /// Exact Native C entry authenticated while the provider still owned the interop archive,
     /// qualified annotation application, and declaration shape.
     pub direct_c_function: Option<DirectCFunction>,
+    /// Where an interop struct's member lives in the struct, authenticated while the provider
+    /// still owned the interop archive and the accessor's qualified `@CStruct.MemberAt`.
+    pub struct_member: Option<CStructMember>,
     /// KLIB-only serialized receiver contract for a classifier-associated companion extension.
     /// It is separate from source parameters because source lookup names the declaration through
     /// the classifier without a value receiver.
@@ -532,6 +600,12 @@ pub struct ExternalCallableRealization {
     pub default_parameters: crate::libraries::ParamFlags,
     /// Per logical parameter, whether its declared type is a function type annotated `@Composable`.
     pub composable_parameters: crate::libraries::ParamFlags,
+    /// The parameters the declaration's compiled entry takes after its source parameters, which a
+    /// compiler plugin's transformation appended (Compose's composer, `$changed` and `$default`).
+    /// Each provider publishes them from the compiled declaration it reads: the JVM provider from
+    /// the classfile entry, a KLIB provider from the serialized IR function. Empty when the entry
+    /// takes none, so a consumer never reads them off a physical descriptor.
+    pub synthetic_parameters: Box<[Ty]>,
     /// The applier scheme a Compose compiler recorded on the compiled declaration
     /// (`@ComposableInferredTarget`'s scheme, or `@ComposableTarget`'s applier as a one-applier
     /// scheme), which a caller's applier inference reads. `None` when it recorded none.
@@ -568,6 +642,7 @@ impl ExternalCallableRealization {
                 declaration_modifiers: self.klib_body_declaration_modifiers,
                 class_contract: self.klib_body_class_contract.as_ref(),
                 accessor: self.klib_body_accessor.as_ref(),
+                contract: self.callable.contract.as_deref(),
             },
             singleton,
             self.klib_body_companion_receiver.as_ref(),

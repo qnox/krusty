@@ -135,11 +135,7 @@ impl Checker<'_> {
             }
             return Ty::Error;
         }
-        if let Some(constant) = property.compile_time_constant.clone() {
-            let ty = constant.ty;
-            if let Some(expr) = expr {
-                self.resolved_constants.insert(expr, constant);
-            }
+        if let Some(ty) = self.record_selected_property_constant(expr, &property) {
             return ty;
         }
         if let Some(expr) = expr {
@@ -353,8 +349,9 @@ impl Checker<'_> {
         if self.settle_deferred_constructor_failure(scope, call, args, applicability) {
             return Some(Ty::Error);
         }
-        let reported = call_diagnostics::report_inapplicable_callable_candidates(
+        let reported = self.report_inapplicable_candidates(
             InapplicableTopLevelCall {
+                scope,
                 call,
                 name,
                 args,
@@ -364,15 +361,14 @@ impl Checker<'_> {
                 explicit_type_args,
             },
             candidates,
-            self,
         );
-        if !reported {
+        if reported.is_none() {
             self.diags.error(
                 self.call_callee_name_span(call),
                 INAPPLICABLE_OVERLOAD_PREFIX.to_string(),
             );
         }
-        Some(Ty::Error)
+        Some(reported.unwrap_or(Ty::Error))
     }
 
     /// The associated rung of `classifier`'s static scope for an unqualified call: the selected
@@ -590,6 +586,12 @@ impl Checker<'_> {
                     self.report_val_reassignment(target_span);
                 }
                 let value_ty = self.expr_expected(scope, value, property.property.ty);
+                let value_ty = self.recorded_expression_type_for_expected(
+                    scope,
+                    value,
+                    value_ty,
+                    property.property.ty,
+                );
                 self.expect_assignable(
                     property.property.ty,
                     value_ty,
@@ -603,10 +605,9 @@ impl Checker<'_> {
                 target_span,
                 format!("overload resolution ambiguity for property '{name}'"),
             ),
-            TopLevelPropertySelection::MissingContext(..) => self.diags.error(
-                target_span,
-                format!("No context argument for '{name}' found."),
-            ),
+            TopLevelPropertySelection::MissingContext(..) => {
+                self.no_context_argument(target_span, name)
+            }
             TopLevelPropertySelection::None => {}
         }
     }

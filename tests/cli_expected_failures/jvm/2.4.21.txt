@@ -64,7 +64,6 @@ compatqualEnable.args
 compatqualWrong.args
 contextReceiversAndParametersAtTheSameTime.args
 contextReceiversDeprecated.args
-contextSensitive.args
 dfaWarningExampleK2_23.args
 diagnosticTests/classAndFileClassClash.args
 diagnosticTests/classAndOtherFileClassClash.args
@@ -96,7 +95,6 @@ diagnosticTests/singleJavaFileRoots.args
 diagnosticTests/wrongAnnotationArgumentInCtor.args
 errorSuppressionWarning.args
 experimentalCheckers.args
-explicitContextArguments.args
 expression1.args
 extraArgCommonChecks/extraArgumentPassedInObsoleteForm.args
 extraArgCommonChecks/extraBooleanArgOverrideReversed.args
@@ -115,12 +113,8 @@ hmpp/scriptInCommonFragment.args
 hmpp/successfulCompilation.args
 hmpp/successfulCompilation2.args
 hmpp/successfulCompilationWithScript.args
-internalArgCommonChecks/internalArgEmptyFeatureName.args
 internalArgCommonChecks/internalArgEnableLanguageFeature.args
-internalArgCommonChecks/internalArgMissingModificator.args
 internalArgCommonChecks/internalArgPassValue.args
-internalArgCommonChecks/internalArgUnrecognizedFeature.args
-internalArgCommonChecks/internalArgWrongPrefix.args
 invalidMetadataVersion.args
 jdkHome/invalidMultipleJdkHome.args
 jdkHome/jdkPathDoesNotExist.args
@@ -132,16 +126,11 @@ jvmRecordWrongTarget.args
 k2SimpleMultiplatformGenericClass.args
 kmpDifferentAnnotationsSuppressed.args
 kotlinHomeWithoutStdlib.args
-kt51846_backendThreadsValidation1.args
-kt51846_backendThreadsValidation2.args
-kt51846_backendThreadsValidation3.args
 languageVersion/deprecatedLanguageVersion.args
 languageVersion/languageVersion.args
-legacySmartCastsAfterTry.args
 localTypeAliasesEnabled.args
 localTypeAliasesError.args
 modulesWithDependencyCycle.args
-multipleBackendThreads.args
 noStdlibK2.args
 nonLocalDisabled.args
 nullabilityAnnotations.args
@@ -167,7 +156,6 @@ progressiveModeOff.args
 progressiveModeOn.args
 replLaunchError.args
 reportAllWarnings.args
-reportInternalDiagnosticNames.args
 reportPerf.args
 reportPerfJson.args
 reportPerfJson_detailedPerf.args

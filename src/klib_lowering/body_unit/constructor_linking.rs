@@ -19,6 +19,33 @@ impl<'s> Linker<'_, 's> {
             )
         })?;
         super::super::constructor_calls::require_constructor_kind(function)?;
+        // The module being compiled keeps the signature of a class it redeclares: the program
+        // constructs the module's class, as the module's own files do.
+        let redeclared = self
+            .sources
+            .callees
+            .constructor(&identity, self.sources.bodies)?
+            .filter(|declaration| self.program.redeclares(declaration.classifier));
+        if let Some(declaration) = redeclared {
+            let program = self
+                .program
+                .constructor(declaration.classifier, declaration.declared_parameters())
+                .ok_or_else(|| {
+                    KlibBodyDeclineReason::SignatureMismatch(
+                        "the module's redeclaration of a class has no constructor of the signature"
+                            .to_owned(),
+                    )
+                })?;
+            ir.module_constructions
+                .records
+                .insert(program.declaration, program.record.clone());
+            return Ok(LinkedConstructor {
+                target: ConstructorTarget::Program(program.declaration),
+                declaration,
+                materialized: None,
+                body: None,
+            });
+        }
         if matches!(self.sources.callees.get(&identity), Some(KlibCalleeFact::Selected(callables))
             if callables[0].kind() != crate::libraries::ExternalCallableKind::Constructor)
         {
@@ -49,7 +76,7 @@ impl<'s> Linker<'_, 's> {
             .ok_or_else(|| KlibBodyDeclineReason::UnsupportedCallee(Box::new(callee.clone())))?;
         if let Some(initializer) = retained_initializer {
             return Ok(LinkedConstructor {
-                target: initializer.target(),
+                target: ConstructorTarget::External(initializer.target()),
                 declaration,
                 materialized: None,
                 body: None,
@@ -79,6 +106,29 @@ impl<'s> Linker<'_, 's> {
                 ))
             }
         };
+        if selected
+            .class_contract()
+            .is_some_and(crate::libraries::KlibBodyClassContract::has_unit_box)
+        {
+            if role != ConstructorRole::Allocation {
+                return Err(KlibBodyDeclineReason::SignatureMismatch(
+                    "a value class allocating constructor cannot initialize a subclass".to_owned(),
+                ));
+            }
+            // The selected constructor either has a frozen allocating export or this unit
+            // owns its exact entry, as it would if the constructor were a root.
+            let body = if allocating {
+                None
+            } else {
+                Some(self.materialize_value_constructor(ir, selected)?)
+            };
+            return Ok(LinkedConstructor {
+                target: ConstructorTarget::External(target),
+                declaration,
+                materialized: None,
+                body,
+            });
+        }
         let body = self.runtime_owned_constructor(ir, &identity, selected, function, role)?;
         let materialized = if allocating {
             None
@@ -94,7 +144,7 @@ impl<'s> Linker<'_, 's> {
                 })
         };
         Ok(LinkedConstructor {
-            target,
+            target: ConstructorTarget::External(target),
             declaration,
             materialized,
             body,
@@ -157,6 +207,7 @@ impl<'s> Linker<'_, 's> {
             local_body: None,
             static_initialization: None,
             constructor_instance: Some(this),
+            abstract_slot: false,
         });
         Ok(Some(declared))
     }

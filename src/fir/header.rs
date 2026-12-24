@@ -41,12 +41,13 @@ use type_use_annotations::HeaderTypeUseAnnotationArena;
 pub(crate) use visibility_suppressions::HeaderVisibilitySuppressionApplication;
 use visibility_suppressions::HeaderVisibilitySuppressionArena;
 
-pub(super) mod actualization;
+pub(crate) mod actualization;
 
 pub(crate) use actualization::AnnotationConstructorDefaults;
 pub use actualization::{
     actualization, actualized_declaration_pairs, matched_expect_declarations, Actualization,
-    ActualizationTypeBindings, ActualizedDeclarationPair, UnactualizedMembers,
+    ActualizationTypeBindings, ActualizedDeclarationPair, AmbiguousExpect, ExpectActualMismatches,
+    UnactualizedMembers,
 };
 
 pub use super::declaration_stub::*;
@@ -179,6 +180,8 @@ pub enum HeaderInterfaceDelegateSource {
 pub struct HeaderInterfaceDelegation {
     pub supertype: u32,
     pub source: HeaderInterfaceDelegateSource,
+    /// 1-based source line of the delegate expression after `by`.
+    pub line: Option<u32>,
 }
 
 /// Temporary packed syntax required to resolve explicit declaration signatures after the source
@@ -832,6 +835,7 @@ fn extract_file_stub_inventory(
             visibility: function.visibility,
             flags: DeclarationFlags::default()
                 .with(DeclarationFlags::INLINE, function.is_inline())
+                .with(DeclarationFlags::EXTERNAL, function.is_external())
                 .with(DeclarationFlags::FINAL, function.is_final())
                 .with(DeclarationFlags::OPEN, function.is_open())
                 .with(DeclarationFlags::OVERRIDE, function.is_override())
@@ -1073,6 +1077,7 @@ fn extract_file_stub_inventory(
                 )
                 .with(DeclarationFlags::ENUM, class.is_enum())
                 .with(DeclarationFlags::FUN_INTERFACE, class.is_fun_interface)
+                .with(DeclarationFlags::EXTERNAL, class.is_external)
                 .with(DeclarationFlags::OPEN, class.is_open())
                 .with(DeclarationFlags::ABSTRACT, class.is_abstract())
                 .with(DeclarationFlags::SEALED, class.is_sealed())
@@ -1101,8 +1106,11 @@ fn extract_file_stub_inventory(
                 signature_inference: None,
                 initialization_order: None,
                 kind: DeclarationKind::Constructor,
-                visibility: class.primary_ctor_visibility,
-                flags: DeclarationFlags::default(),
+                visibility: class.primary_ctor_modifiers.visibility,
+                flags: DeclarationFlags::default().with(
+                    DeclarationFlags::ACTUAL,
+                    class.primary_ctor_modifiers.is_actual,
+                ),
             });
         }
         if let Some(companion) = class.companion {
@@ -1509,7 +1517,7 @@ fn extract_file_stub_inventory(
         );
         declaration_blocks.push((*declaration, first_stub..stubs.len()));
     }
-    multiplatform_declarations::retain_expect_constructor_signatures(
+    multiplatform_declarations::retain_expect_initialization_signatures(
         &mut stubs,
         ids,
         &expect_keywords,
@@ -2225,7 +2233,12 @@ pub fn extract_file_header_syntax(
                         })
                     })
                     .unwrap_or(HeaderInterfaceDelegateSource::ConstructorBodyInitializer);
-                Some(HeaderInterfaceDelegation { supertype, source })
+                let line = file.expr_line(delegation.value);
+                Some(HeaderInterfaceDelegation {
+                    supertype,
+                    source,
+                    line,
+                })
             }),
         );
         headers.insert_declaration(HeaderDeclaration {

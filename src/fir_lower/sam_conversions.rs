@@ -112,6 +112,7 @@ impl BodyLowering<'_> {
             suspend: conversion.suspend,
             source_suspend: conversion.source_suspend,
             requires_object_dispatch: conversion.requires_object_dispatch,
+            class_realization: false,
             overridden_results: conversion
                 .overridden_results
                 .iter()
@@ -138,8 +139,12 @@ impl BodyLowering<'_> {
         );
         let (implementation, expression) =
             self.ir.sam_function_value_adapter(target, function, name)?;
-        self.record_sam_adapter_origin(implementation);
-        self.place_sam_adapter_in_lifting_sequence(implementation);
+        // A Kotlin fun interface wraps the value in the file's shared `$sam$` class, not a lifted
+        // lambda method, so kotlinc's `$lambda$N` sequence does not count it.
+        if !conversion.kotlin_interface {
+            self.record_sam_adapter_origin(implementation);
+            self.place_sam_adapter_in_lifting_sequence(implementation);
+        }
         // The conversion's value is the interface, also for a call argument, which records no
         // type of its own.
         self.ir

@@ -146,6 +146,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
 
         fn argument_probe<'a, S: SignatureSemantics>(
             semantics: &S,
+            owner: DeclarationId,
             argument: &'a SigCallArgument,
             graph: &'a SignatureGraph,
             demand: &mut SignatureDemand<'_>,
@@ -163,8 +164,26 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 ..
             }) = graph.expr(argument.value)
             {
+                let parameter_types = if implicit_it {
+                    Box::default()
+                } else {
+                    graph
+                        .operands(parameters)
+                        .iter()
+                        .map(|parameter| match graph.expr(*parameter) {
+                            Some(SigExpr::ContextualParameter(_) | SigExpr::ImplicitIt { .. }) => {
+                                Ok(None)
+                            }
+                            _ => evaluate_expression(
+                                semantics, owner, *parameter, graph, demand, memo, computing,
+                            )
+                            .map(Some),
+                        })
+                        .collect::<Result<Vec<_>, _>>()?
+                        .into_boxed_slice()
+                };
                 return Ok(SigCallArgumentProbe::PostponedLambda {
-                    parameter_count: parameters.len,
+                    parameter_types,
                     implicit_it,
                     name,
                     spread: argument.spread,
@@ -201,8 +220,15 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     wrapped_contextual_call: true,
                 }));
             }
-            let ty =
-                evaluate_expression(semantics, argument.value, graph, demand, memo, computing)?;
+            let ty = evaluate_expression(
+                semantics,
+                owner,
+                argument.value,
+                graph,
+                demand,
+                memo,
+                computing,
+            )?;
             Ok(SigCallArgumentProbe::Typed(ResolvedSigCallArgument {
                 ty,
                 origin: argument.origin,
@@ -239,12 +265,14 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
         fn materialize_argument<'a, S: SignatureSemantics>(
             semantics: &S,
             argument: &'a SigCallArgument,
-            expectation: Option<ResolvedTy>,
-            graph: &'a SignatureGraph,
-            demand: &mut SignatureDemand<'_>,
-            memo: &mut HashMap<SigExprId, ResolvedTy>,
-            computing: &mut crate::fx_hash::HashSet<SigExprId>,
+            expectation: SigCallArgumentExpectation,
+            evaluation: &mut ExpressionEvaluation<'a, '_>,
         ) -> Result<ResolvedSigCallArgument<'a>, DiagnosticId> {
+            let owner = evaluation.owner;
+            let graph = evaluation.graph;
+            let demand = &mut *evaluation.demand;
+            let memo = &mut *evaluation.memo;
+            let computing = &mut *evaluation.computing;
             let name = argument.name.map(|name| {
                 graph
                     .name(name)
@@ -254,14 +282,18 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 graph.expr(argument.value),
                 Some(SigExpr::CallableReference(_) | SigExpr::BoundCallableReference { .. })
             ) {
-                let ty = evaluate_callable_reference(
-                    semantics,
-                    argument.value,
-                    expectation,
+                let mut sub_evaluation = ExpressionEvaluation {
+                    owner,
                     graph,
                     demand,
                     memo,
                     computing,
+                };
+                let ty = evaluate_callable_reference(
+                    semantics,
+                    argument.value,
+                    expectation.ty,
+                    &mut sub_evaluation,
                 )?;
                 return Ok(ResolvedSigCallArgument {
                     ty,
@@ -284,20 +316,25 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 suspend,
             }) = graph.expr(argument.value)
             else {
-                let ty = match expectation.and_then(|expected| {
+                let mut sub_evaluation = ExpressionEvaluation {
+                    owner,
+                    graph,
+                    demand,
+                    memo,
+                    computing,
+                };
+                let ty = match expectation.ty.and_then(|expected| {
                     evaluate_expression_with_expected(
                         semantics,
                         argument.value,
                         expected,
-                        graph,
-                        demand,
-                        memo,
-                        computing,
+                        &mut sub_evaluation,
                     )
                 }) {
                     Some(result) => result?,
                     None => evaluate_expression(
                         semantics,
+                        owner,
                         argument.value,
                         graph,
                         demand,
@@ -326,7 +363,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 .scope(scope)
                 .expect("a contextual function must retain its declaration scope")
                 .owner;
-            let Some(expectation) = expectation else {
+            let Some(expected) = expectation.ty else {
                 // A lambda passed to a non-functional parameter (for example `Any`) has no
                 // contextual function shape. Kotlin still gives an arrow-less, parameter-less
                 // literal its natural `() -> R` type. The placeholder for a possible implicit
@@ -336,8 +373,12 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     let read = graph.operands(parameters)[0];
                     let decision = ImplicitItDecision::without_own(read, result, graph);
                     record_implicit_it(read, decision, graph, memo);
-                    let result =
-                        evaluate_expression(semantics, result, graph, demand, memo, computing)?;
+                    semantics.enter_deferred_body(contextual_declaration);
+                    let result = evaluate_expression(
+                        semantics, owner, result, graph, demand, memo, computing,
+                    );
+                    semantics.exit_deferred_body(contextual_declaration);
+                    let result = result?;
                     let ty = semantics.make_contextual_function_type(
                         ContextualFunctionSite {
                             declaration: contextual_declaration,
@@ -371,11 +412,14 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         return Err(semantics.missing_signature_diagnostic(contextual_declaration));
                     }
                     resolved_parameters.push(evaluate_expression(
-                        semantics, parameter, graph, demand, memo, computing,
+                        semantics, owner, parameter, graph, demand, memo, computing,
                     )?);
                 }
+                semantics.enter_deferred_body(contextual_declaration);
                 let result =
-                    evaluate_expression(semantics, result, graph, demand, memo, computing)?;
+                    evaluate_expression(semantics, owner, result, graph, demand, memo, computing);
+                semantics.exit_deferred_body(contextual_declaration);
+                let result = result?;
                 let ty = semantics.make_contextual_function_type(
                     ContextualFunctionSite {
                         declaration: contextual_declaration,
@@ -399,7 +443,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     wrapped_contextual_call: false,
                 });
             };
-            let TyKind::Fun(expected) = expectation.get().non_null().kind() else {
+            let TyKind::Fun(expected) = expected.get().non_null().kind() else {
                 return Err(semantics.missing_signature_diagnostic(contextual_declaration));
             };
             let value_start = expected.context_count.min(expected.params.len())
@@ -439,7 +483,9 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         memo.insert(parameter, expected_value);
                         expected_value
                     }
-                    _ => evaluate_expression(semantics, parameter, graph, demand, memo, computing)?,
+                    _ => evaluate_expression(
+                        semantics, owner, parameter, graph, demand, memo, computing,
+                    )?,
                 };
                 actual_values.push(actual);
             }
@@ -464,12 +510,16 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             let contextual_receivers = &scoped_inputs[..contextual_count];
             let expected_result = ResolvedTy::new(expected.ret)
                 .map_err(|_| semantics.missing_signature_diagnostic(contextual_declaration))?;
+            let deferred_body = !expectation.inline_eager;
             semantics.enter_contextual_function(
                 contextual_declaration,
                 &scoped_inputs,
                 contextual_receivers,
                 contextual_receiver,
             );
+            if deferred_body {
+                semantics.enter_deferred_body(contextual_declaration);
+            }
             // The body's calls are inferred against this return. A constructor or return-only
             // generic (`HashMap()`, `mutableMapOf()`) has no argument evidence; without the
             // expectation it defaults its type arguments and then fails the subtype check with
@@ -478,30 +528,50 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             let thread_expected =
                 expected_result.get() != Ty::Unit && !expected_result.get().mentions_ty_param();
             let evaluated_result = if thread_expected {
-                match evaluate_expression_with_expected(
-                    semantics,
-                    result,
-                    expected_result,
+                let mut sub_evaluation = ExpressionEvaluation {
+                    owner,
                     graph,
                     demand,
                     memo,
                     computing,
+                };
+                match evaluate_expression_with_expected(
+                    semantics,
+                    result,
+                    expected_result,
+                    &mut sub_evaluation,
                 ) {
                     Some(evaluated) => evaluated,
-                    None => evaluate_expression(semantics, result, graph, demand, memo, computing),
+                    None => evaluate_expression(
+                        semantics, owner, result, graph, demand, memo, computing,
+                    ),
                 }
             } else {
-                evaluate_expression(semantics, result, graph, demand, memo, computing)
+                evaluate_expression(semantics, owner, result, graph, demand, memo, computing)
             };
             // The result is related to the expected one while the lambda's constraint frame is
             // still active: a discarded tail typed by a postponed variable constrains it to `Unit`.
-            let result = evaluated_result.and_then(|result| {
-                semantics.contextual_function_result(
+            let result = match evaluated_result {
+                Ok(result) => semantics.contextual_function_result(
                     contextual_declaration,
                     result,
                     expected_result,
-                )
-            });
+                ),
+                // A `Unit`-coerced lambda discards its tail expression just like a sequence's
+                // earlier statement effects: non-recursive body failures belong to body checking
+                // and do not stop the lambda from having type `(...) -> Unit`, while a recursive
+                // read of an in-progress declaration remains a signature cycle.
+                Err(failure)
+                    if expected_result.get() == Ty::Unit
+                        && failure.in_progress_declaration().is_none() =>
+                {
+                    Ok(expected_result)
+                }
+                Err(failure) => Err(failure),
+            };
+            if deferred_body {
+                semantics.exit_deferred_body(contextual_declaration);
+            }
             semantics.exit_contextual_function(
                 contextual_declaration,
                 contextual_count + usize::from(contextual_receiver.is_some()),
@@ -547,10 +617,11 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             materialized: &mut [Option<ResolvedSigCallArgument<'a>>],
             scheduler: &mut postponed_arguments::Scheduler,
             arguments: &'a [SigCallArgument],
-            expectations: &[Option<ResolvedTy>],
+            expectations: &[SigCallArgumentExpectation],
             evaluation: ExpressionEvaluation<'a, '_>,
         ) -> Result<(), DiagnosticId> {
             let ExpressionEvaluation {
+                owner,
                 graph,
                 demand,
                 memo,
@@ -559,21 +630,25 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             let mut first_failure = None;
             for index in postponed_arguments::argument_order(probes, expectations, arguments, graph)
             {
-                let expectation = expectations.get(index).copied().flatten();
+                let expectation = expectations.get(index).copied().unwrap_or_default();
                 if !scheduler.has_cross_argument_refinement() {
-                    match materialize_argument(
-                        semantics,
-                        &arguments[index],
-                        expectation,
+                    let mut sub_evaluation = ExpressionEvaluation {
+                        owner,
                         graph,
                         demand,
                         memo,
                         computing,
+                    };
+                    match materialize_argument(
+                        semantics,
+                        &arguments[index],
+                        expectation,
+                        &mut sub_evaluation,
                     ) {
                         Ok(resolved) => {
                             probes[index] = SigCallArgumentProbe::Typed(resolved);
                             materialized[index] = Some(resolved);
-                            scheduler.record(index, expectation, Vec::new());
+                            scheduler.record(index, expectation.ty, Vec::new());
                             return Ok(());
                         }
                         Err(failure) => {
@@ -587,21 +662,25 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     memo,
                     computing,
                     |memo, computing| {
-                        materialize_argument(
-                            semantics,
-                            &arguments[index],
-                            expectation,
+                        let mut sub_evaluation = ExpressionEvaluation {
+                            owner,
                             graph,
                             demand,
                             memo,
                             computing,
+                        };
+                        materialize_argument(
+                            semantics,
+                            &arguments[index],
+                            expectation,
+                            &mut sub_evaluation,
                         )
                     },
                 ) {
                     Ok((resolved, memo_entries)) => {
                         probes[index] = SigCallArgumentProbe::Typed(resolved);
                         materialized[index] = Some(resolved);
-                        scheduler.record(index, expectation, memo_entries);
+                        scheduler.record(index, expectation.ty, memo_entries);
                         return Ok(());
                     }
                     Err(failure) => {
@@ -624,10 +703,11 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             materialized: &mut [Option<ResolvedSigCallArgument<'a>>],
             scheduler: &mut postponed_arguments::Scheduler,
             arguments: &'a [SigCallArgument],
-            expectations: &[Option<ResolvedTy>],
+            expectations: &[SigCallArgumentExpectation],
             evaluation: ExpressionEvaluation<'a, '_>,
         ) -> Result<bool, DiagnosticId> {
             let ExpressionEvaluation {
+                owner,
                 graph,
                 demand,
                 memo,
@@ -636,27 +716,31 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             let Some(index) = scheduler.refresh_candidate(materialized, expectations) else {
                 return Ok(false);
             };
-            let expectation = expectations.get(index).copied().flatten();
+            let expectation = expectations.get(index).copied().unwrap_or_default();
             scheduler.invalidate(index, memo);
             let (resolved, memo_entries) = postponed_arguments::transactional(
                 semantics,
                 memo,
                 computing,
                 |memo, computing| {
-                    materialize_argument(
-                        semantics,
-                        &arguments[index],
-                        expectation,
+                    let mut sub_evaluation = ExpressionEvaluation {
+                        owner,
                         graph,
                         demand,
                         memo,
                         computing,
+                    };
+                    materialize_argument(
+                        semantics,
+                        &arguments[index],
+                        expectation,
+                        &mut sub_evaluation,
                     )
                 },
             )?;
             probes[index] = SigCallArgumentProbe::Typed(resolved);
             materialized[index] = Some(resolved);
-            scheduler.record(index, expectation, memo_entries);
+            scheduler.record(index, expectation.ty, memo_entries);
             Ok(true)
         }
 
@@ -664,11 +748,13 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             semantics: &S,
             expression: SigExprId,
             expected: Option<ResolvedTy>,
-            graph: &SignatureGraph,
-            demand: &mut SignatureDemand<'_>,
-            memo: &mut HashMap<SigExprId, ResolvedTy>,
-            computing: &mut crate::fx_hash::HashSet<SigExprId>,
+            evaluation: &mut ExpressionEvaluation<'_, '_>,
         ) -> Result<ResolvedTy, DiagnosticId> {
+            let owner = evaluation.owner;
+            let graph = evaluation.graph;
+            let demand = &mut *evaluation.demand;
+            let memo = &mut *evaluation.memo;
+            let computing = &mut *evaluation.computing;
             match graph.expr(expression) {
                 Some(SigExpr::CallableReference(target)) => {
                     let selection = graph
@@ -723,19 +809,19 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     let (receiver, use_value) = if use_value {
                         (
                             evaluate_expression(
-                                semantics, receiver, graph, demand, memo, computing,
+                                semantics, owner, receiver, graph, demand, memo, computing,
                             )?,
                             true,
                         )
                     } else {
                         let candidate = classifier.expect("a classifier candidate must exist");
                         match evaluate_expression(
-                            semantics, candidate, graph, demand, memo, computing,
+                            semantics, owner, candidate, graph, demand, memo, computing,
                         ) {
                             Ok(resolved) => (resolved, false),
                             Err(_) => (
                                 evaluate_expression(
-                                    semantics, receiver, graph, demand, memo, computing,
+                                    semantics, owner, receiver, graph, demand, memo, computing,
                                 )?,
                                 true,
                             ),
@@ -767,6 +853,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
         /// Mutable graph-walk state shared by recursive expression evaluation. The graph borrow
         /// outlives each short mutable reborrow of the demand and memoization state.
         struct ExpressionEvaluation<'graph, 'state> {
+            owner: DeclarationId,
             graph: &'graph SignatureGraph,
             demand: &'state mut dyn FnMut(DeclarationId) -> Result<ResolvedSignature, DiagnosticId>,
             memo: &'state mut HashMap<SigExprId, ResolvedTy>,
@@ -803,6 +890,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             forced_result_constraint: Option<SignatureCallResultConstraint>,
             evaluation: &mut ExpressionEvaluation<'_, '_>,
         ) -> Result<ResolvedTy, DiagnosticId> {
+            let owner = evaluation.owner;
             let graph = evaluation.graph;
             let demand = &mut *evaluation.demand;
             let memo = &mut *evaluation.memo;
@@ -815,9 +903,11 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 .expect("a deferred callable scope must belong to its graph");
             let result_constraint = match (forced_result_constraint, selection.expected) {
                 (Some(result_constraint), _) => Some(result_constraint),
-                (None, Some(expected)) => Some(SignatureCallResultConstraint::Direct(
-                    evaluate_expression(semantics, expected, graph, demand, memo, computing)?,
-                )),
+                (None, Some(expected)) => {
+                    Some(SignatureCallResultConstraint::Direct(evaluate_expression(
+                        semantics, owner, expected, graph, demand, memo, computing,
+                    )?))
+                }
                 (None, None) => None,
             };
             let expected = result_constraint.map(SignatureCallResultConstraint::expected);
@@ -841,6 +931,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         qualified.origin,
                         result_constraint,
                         ExpressionEvaluation {
+                            owner,
                             graph,
                             demand,
                             memo,
@@ -856,13 +947,15 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             let mut resolved_type_arguments = Vec::new();
             for argument in graph.operands(selection.type_arguments).iter().copied() {
                 resolved_type_arguments.push(evaluate_expression(
-                    semantics, argument, graph, demand, memo, computing,
+                    semantics, owner, argument, graph, demand, memo, computing,
                 )?);
             }
             let call_arguments = graph.call_arguments(arguments);
             let mut probes = call_arguments
                 .iter()
-                .map(|argument| argument_probe(semantics, argument, graph, demand, memo, computing))
+                .map(|argument| {
+                    argument_probe(semantics, owner, argument, graph, demand, memo, computing)
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             let mut postponed_scheduler = postponed_arguments::Scheduler::new(&probes);
 
@@ -902,6 +995,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     call_arguments,
                     &expectations,
                     ExpressionEvaluation {
+                        owner,
                         graph,
                         demand,
                         memo,
@@ -932,6 +1026,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     call_arguments,
                     &expectations,
                     ExpressionEvaluation {
+                        owner,
                         graph,
                         demand,
                         memo,
@@ -945,23 +1040,29 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             for (index, argument) in call_arguments.iter().enumerate() {
                 resolved_arguments.push(match materialized[index] {
                     Some(argument) => argument,
-                    None => with_nested_result_variables(
-                        semantics,
-                        scope,
-                        matches!(
-                            graph.expr(argument.value),
-                            Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. })
-                        ),
-                        materialize_argument(
-                            semantics,
-                            argument,
-                            expectations.get(index).copied().flatten(),
+                    None => {
+                        let mut sub_evaluation = ExpressionEvaluation {
+                            owner,
                             graph,
                             demand,
                             memo,
                             computing,
-                        )?,
-                    )?,
+                        };
+                        with_nested_result_variables(
+                            semantics,
+                            scope,
+                            matches!(
+                                graph.expr(argument.value),
+                                Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. })
+                            ),
+                            materialize_argument(
+                                semantics,
+                                argument,
+                                expectations.get(index).copied().unwrap_or_default(),
+                                &mut sub_evaluation,
+                            )?,
+                        )?
+                    }
                 });
             }
             semantics.select_call(
@@ -982,19 +1083,13 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             semantics: &S,
             expression: SigExprId,
             expected: ResolvedTy,
-            graph: &SignatureGraph,
-            demand: &mut SignatureDemand<'_>,
-            memo: &mut HashMap<SigExprId, ResolvedTy>,
-            computing: &mut crate::fx_hash::HashSet<SigExprId>,
+            evaluation: &mut ExpressionEvaluation<'_, '_>,
         ) -> Option<Result<ResolvedTy, DiagnosticId>> {
             evaluate_expression_with_result_constraint(
                 semantics,
                 expression,
                 SignatureCallResultConstraint::Direct(expected),
-                graph,
-                demand,
-                memo,
-                computing,
+                evaluation,
             )
         }
 
@@ -1002,13 +1097,37 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             semantics: &S,
             expression: SigExprId,
             result_constraint: SignatureCallResultConstraint,
-            graph: &SignatureGraph,
-            demand: &mut SignatureDemand<'_>,
-            memo: &mut HashMap<SigExprId, ResolvedTy>,
-            computing: &mut crate::fx_hash::HashSet<SigExprId>,
+            evaluation: &mut ExpressionEvaluation<'_, '_>,
         ) -> Option<Result<ResolvedTy, DiagnosticId>> {
+            let owner = evaluation.owner;
+            let graph = evaluation.graph;
+            let demand = &mut *evaluation.demand;
+            let memo = &mut *evaluation.memo;
+            let computing = &mut *evaluation.computing;
             let expected = result_constraint.expected();
             match graph.expr(expression)? {
+                SigExpr::IntegerLiteral(value) => {
+                    let natural = ResolvedTy::new(Ty::Int)
+                        .expect("the built-in Int literal type is always publishable");
+                    Some(Ok(semantics
+                        .adapted_integer_constant_branch(
+                            natural,
+                            IntegerConstant::Signed(value),
+                            expected,
+                        )
+                        .unwrap_or(natural)))
+                }
+                SigExpr::UnsignedIntegerLiteral(value) => {
+                    let natural = ResolvedTy::new(Ty::UInt)
+                        .expect("the built-in UInt literal type is always publishable");
+                    Some(Ok(semantics
+                        .adapted_integer_constant_branch(
+                            natural,
+                            IntegerConstant::Unsigned(value),
+                            expected,
+                        )
+                        .unwrap_or(natural)))
+                }
                 SigExpr::Call {
                     target,
                     arguments,
@@ -1020,6 +1139,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     qualified,
                     Some(result_constraint),
                     &mut ExpressionEvaluation {
+                        owner,
                         graph,
                         demand,
                         memo,
@@ -1039,6 +1159,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     origin,
                     Some(result_constraint),
                     ExpressionEvaluation {
+                        owner,
                         graph,
                         demand,
                         memo,
@@ -1050,66 +1171,87 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         Ok(expected) => expected,
                         Err(error) => return Some(Err(error)),
                     };
-                    evaluate_expression_with_expected(
-                        semantics,
-                        base,
-                        operand_expected,
+                    let mut sub_evaluation = ExpressionEvaluation {
+                        owner,
                         graph,
                         demand,
                         memo,
                         computing,
+                    };
+                    evaluate_expression_with_expected(
+                        semantics,
+                        base,
+                        operand_expected,
+                        &mut sub_evaluation,
                     )
                     .map(|result| result.and_then(|result| semantics.make_non_nullable(result)))
                 }
-                SigExpr::Nullable(base) => evaluate_expression_with_result_constraint(
-                    semantics,
-                    base,
-                    result_constraint.safe_lifted(),
-                    graph,
-                    demand,
-                    memo,
-                    computing,
-                )
-                .map(|result| result.and_then(|result| semantics.make_nullable(result))),
+                SigExpr::Nullable(base) => {
+                    let mut sub_evaluation = ExpressionEvaluation {
+                        owner,
+                        graph,
+                        demand,
+                        memo,
+                        computing,
+                    };
+                    evaluate_expression_with_result_constraint(
+                        semantics,
+                        base,
+                        result_constraint.safe_lifted(),
+                        &mut sub_evaluation,
+                    )
+                    .map(|result| result.and_then(|result| semantics.make_nullable(result)))
+                }
                 SigExpr::Sequence { effects, result } => {
                     // Statements are effects. A signature-time failure there is not fatal:
                     // `it.resume(Unit)` inside `suspendCoroutineUninterceptedOrReturn` is not
                     // applicable until the continuation's type variable is solved, and the body
                     // check reports it. Only the result is inferred under the expected return.
                     for effect in graph.operands(effects).iter().copied() {
-                        let _ =
-                            evaluate_expression(semantics, effect, graph, demand, memo, computing);
+                        let _ = evaluate_expression(
+                            semantics, owner, effect, graph, demand, memo, computing,
+                        );
                     }
+                    let mut sub_evaluation = ExpressionEvaluation {
+                        owner,
+                        graph,
+                        demand,
+                        memo,
+                        computing,
+                    };
                     Some(
                         evaluate_expression_with_result_constraint(
                             semantics,
                             result,
                             result_constraint,
-                            graph,
-                            demand,
-                            memo,
-                            computing,
+                            &mut sub_evaluation,
                         )
                         .unwrap_or_else(|| {
-                            evaluate_expression(semantics, result, graph, demand, memo, computing)
+                            evaluate_expression(
+                                semantics, owner, result, graph, demand, memo, computing,
+                            )
                         }),
                     )
                 }
                 SigExpr::MutableLocalFlow { current, declared } => Some(
-                    evaluate_expression(semantics, declared, graph, demand, memo, computing)
+                    evaluate_expression(semantics, owner, declared, graph, demand, memo, computing)
                         .and_then(|_| {
-                            evaluate_expression_with_result_constraint(
-                                semantics,
-                                current,
-                                result_constraint,
+                            let mut sub_evaluation = ExpressionEvaluation {
+                                owner,
                                 graph,
                                 demand,
                                 memo,
                                 computing,
+                            };
+                            evaluate_expression_with_result_constraint(
+                                semantics,
+                                current,
+                                result_constraint,
+                                &mut sub_evaluation,
                             )
                             .unwrap_or_else(|| {
                                 evaluate_expression(
-                                    semantics, current, graph, demand, memo, computing,
+                                    semantics, owner, current, graph, demand, memo, computing,
                                 )
                             })
                         }),
@@ -1119,23 +1261,30 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     result,
                     scope,
                 } => Some((|| {
-                    let receiver =
-                        evaluate_expression(semantics, receiver, graph, demand, memo, computing)?;
+                    let receiver = evaluate_expression(
+                        semantics, owner, receiver, graph, demand, memo, computing,
+                    )?;
                     let scope = graph
                         .scope(scope)
                         .expect("a scoped receiver must retain its declaration scope");
                     semantics.enter_scoped_receiver(scope.owner, receiver);
-                    let evaluated = evaluate_expression_with_result_constraint(
-                        semantics,
-                        result,
-                        result_constraint,
+                    let mut sub_evaluation = ExpressionEvaluation {
+                        owner,
                         graph,
                         demand,
                         memo,
                         computing,
+                    };
+                    let evaluated = evaluate_expression_with_result_constraint(
+                        semantics,
+                        result,
+                        result_constraint,
+                        &mut sub_evaluation,
                     )
                     .unwrap_or_else(|| {
-                        evaluate_expression(semantics, result, graph, demand, memo, computing)
+                        evaluate_expression(
+                            semantics, owner, result, graph, demand, memo, computing,
+                        )
                     });
                     semantics.exit_scoped_receiver(scope.owner);
                     evaluated
@@ -1151,18 +1300,22 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     let operand_expressions = graph.operands(operands).to_vec();
                     let mut resolved_operands = Vec::with_capacity(operand_expressions.len());
                     for operand in operand_expressions {
-                        let evaluated = match evaluate_expression_with_result_constraint(
-                            semantics,
-                            operand,
-                            result_constraint,
+                        let mut sub_evaluation = ExpressionEvaluation {
+                            owner,
                             graph,
                             demand,
                             memo,
                             computing,
+                        };
+                        let evaluated = match evaluate_expression_with_result_constraint(
+                            semantics,
+                            operand,
+                            result_constraint,
+                            &mut sub_evaluation,
                         ) {
                             Some(evaluated) => evaluated?,
                             None => evaluate_expression(
-                                semantics, operand, graph, demand, memo, computing,
+                                semantics, owner, operand, graph, demand, memo, computing,
                             )?,
                         };
                         resolved_operands.push(evaluated);
@@ -1188,13 +1341,14 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             evaluation: ExpressionEvaluation<'_, '_>,
         ) -> Result<ResolvedTy, DiagnosticId> {
             let ExpressionEvaluation {
+                owner,
                 graph,
                 demand,
                 memo,
                 computing,
             } = evaluation;
             let receiver =
-                evaluate_expression(semantics, receiver, graph, demand, memo, computing)?;
+                evaluate_expression(semantics, owner, receiver, graph, demand, memo, computing)?;
             let selection = graph
                 .member_selection(target)
                 .expect("a deferred member-call selection must belong to its graph");
@@ -1208,20 +1362,24 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             let mut resolved_type_arguments = Vec::new();
             for argument in graph.operands(selection.type_arguments).iter().copied() {
                 resolved_type_arguments.push(evaluate_expression(
-                    semantics, argument, graph, demand, memo, computing,
+                    semantics, owner, argument, graph, demand, memo, computing,
                 )?);
             }
             let result_constraint = match (result_constraint_override, selection.expected) {
                 (Some(result_constraint), _) => Some(result_constraint),
-                (None, Some(expected)) => Some(SignatureCallResultConstraint::Direct(
-                    evaluate_expression(semantics, expected, graph, demand, memo, computing)?,
-                )),
+                (None, Some(expected)) => {
+                    Some(SignatureCallResultConstraint::Direct(evaluate_expression(
+                        semantics, owner, expected, graph, demand, memo, computing,
+                    )?))
+                }
                 (None, None) => None,
             };
             let call_arguments = graph.call_arguments(arguments);
             let mut probes = call_arguments
                 .iter()
-                .map(|argument| argument_probe(semantics, argument, graph, demand, memo, computing))
+                .map(|argument| {
+                    argument_probe(semantics, owner, argument, graph, demand, memo, computing)
+                })
                 .collect::<Result<Vec<_>, _>>()?;
             let mut postponed_scheduler = postponed_arguments::Scheduler::new(&probes);
             // A later lambda can establish the input of an earlier source argument. Recompute the
@@ -1256,6 +1414,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     call_arguments,
                     &expectations,
                     ExpressionEvaluation {
+                        owner,
                         graph,
                         demand,
                         memo,
@@ -1284,6 +1443,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     call_arguments,
                     &expectations,
                     ExpressionEvaluation {
+                        owner,
                         graph,
                         demand,
                         memo,
@@ -1297,23 +1457,29 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             for (index, argument) in call_arguments.iter().enumerate() {
                 resolved_arguments.push(match materialized[index] {
                     Some(argument) => argument,
-                    None => with_nested_result_variables(
-                        semantics,
-                        scope,
-                        matches!(
-                            graph.expr(argument.value),
-                            Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. })
-                        ),
-                        materialize_argument(
-                            semantics,
-                            argument,
-                            expectations.get(index).copied().flatten(),
+                    None => {
+                        let mut sub_evaluation = ExpressionEvaluation {
+                            owner,
                             graph,
                             demand,
                             memo,
                             computing,
-                        )?,
-                    )?,
+                        };
+                        with_nested_result_variables(
+                            semantics,
+                            scope,
+                            matches!(
+                                graph.expr(argument.value),
+                                Some(SigExpr::Call { .. } | SigExpr::MemberCall { .. })
+                            ),
+                            materialize_argument(
+                                semantics,
+                                argument,
+                                expectations.get(index).copied().unwrap_or_default(),
+                                &mut sub_evaluation,
+                            )?,
+                        )?
+                    }
                 });
             }
             let selected = semantics.select_member_call(
@@ -1332,8 +1498,15 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                 .and_then(|declaration| graph.local_effect(declaration))
             {
                 semantics.enter_scoped_receiver(scope.owner, receiver);
-                let evaluated =
-                    evaluate_expression(semantics, effect.result, graph, demand, memo, computing);
+                let evaluated = evaluate_expression(
+                    semantics,
+                    owner,
+                    effect.result,
+                    graph,
+                    demand,
+                    memo,
+                    computing,
+                );
                 semantics.exit_scoped_receiver(scope.owner);
                 let effect_result = evaluated?;
                 Ok(if effect.determines_result {
@@ -1397,6 +1570,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
 
         fn evaluate_expression<S: SignatureSemantics>(
             semantics: &S,
+            owner: DeclarationId,
             expression: SigExprId,
             graph: &SignatureGraph,
             demand: &mut SignatureDemand<'_>,
@@ -1425,7 +1599,9 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         expression,
                         graph,
                         &mut |argument| {
-                            evaluate_expression(semantics, argument, graph, demand, memo, computing)
+                            evaluate_expression(
+                                semantics, owner, argument, graph, demand, memo, computing,
+                            )
                         },
                     );
                 }
@@ -1466,7 +1642,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         origin,
                     } => {
                         let expected = evaluate_expression(
-                            semantics, expected, graph, demand, memo, computing,
+                            semantics, owner, expected, graph, demand, memo, computing,
                         )?;
                         let scope = graph.scope(scope).expect(
                             "a contextual type expression must retain its declaration scope",
@@ -1485,7 +1661,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             .expect("a deferred value spelling must belong to its graph");
                         let expected = match selection.expected {
                             Some(expected) => Some(evaluate_expression(
-                                semantics, expected, graph, demand, memo, computing,
+                                semantics, owner, expected, graph, demand, memo, computing,
                             )?),
                             None => None,
                         };
@@ -1502,6 +1678,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         qualified,
                         None,
                         &mut ExpressionEvaluation {
+                            owner,
                             graph,
                             demand,
                             memo,
@@ -1516,12 +1693,22 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             .expected
                             .map(|expected| {
                                 evaluate_expression(
-                                    semantics, expected, graph, demand, memo, computing,
+                                    semantics, owner, expected, graph, demand, memo, computing,
                                 )
                             })
                             .transpose()?;
+                        let mut sub_evaluation = ExpressionEvaluation {
+                            owner,
+                            graph,
+                            demand,
+                            memo,
+                            computing,
+                        };
                         evaluate_callable_reference(
-                            semantics, expression, expected, graph, demand, memo, computing,
+                            semantics,
+                            expression,
+                            expected,
+                            &mut sub_evaluation,
                         )
                     }
                     SigExpr::BoundCallableReference { target, .. } => {
@@ -1532,12 +1719,22 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             .expected
                             .map(|expected| {
                                 evaluate_expression(
-                                    semantics, expected, graph, demand, memo, computing,
+                                    semantics, owner, expected, graph, demand, memo, computing,
                                 )
                             })
                             .transpose()?;
+                        let mut sub_evaluation = ExpressionEvaluation {
+                            owner,
+                            graph,
+                            demand,
+                            memo,
+                            computing,
+                        };
                         evaluate_callable_reference(
-                            semantics, expression, expected, graph, demand, memo, computing,
+                            semantics,
+                            expression,
+                            expected,
+                            &mut sub_evaluation,
                         )
                     }
                     SigExpr::ClassLiteral {
@@ -1572,7 +1769,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             classifier.expect("a classifier candidate must exist")
                         };
                         let selected = evaluate_expression(
-                            semantics, selected, graph, demand, memo, computing,
+                            semantics, owner, selected, graph, demand, memo, computing,
                         )?;
                         let classifier = if use_value {
                             None
@@ -1666,7 +1863,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                         classifier.expect("a classifier candidate must exist")
                                     };
                                     let selected = evaluate_expression(
-                                        semantics, selected, graph, demand, memo, computing,
+                                        semantics, owner, selected, graph, demand, memo, computing,
                                     )?;
                                     let reference_scope = graph.scope(reference.scope).expect(
                                     "a deferred callable-reference scope must belong to its graph",
@@ -1684,11 +1881,11 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             }
                         }
                         let receiver = evaluate_expression(
-                            semantics, receiver, graph, demand, memo, computing,
+                            semantics, owner, receiver, graph, demand, memo, computing,
                         )?;
                         let expected = match selection.expected {
                             Some(expected) => Some(evaluate_expression(
-                                semantics, expected, graph, demand, memo, computing,
+                                semantics, owner, expected, graph, demand, memo, computing,
                             )?),
                             None => None,
                         };
@@ -1707,6 +1904,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         origin,
                         None,
                         ExpressionEvaluation {
+                            owner,
                             graph,
                             demand,
                             memo,
@@ -1724,10 +1922,12 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         // semantics records source diagnostics while evaluating a dependency (for
                         // example, both eager reads in `val x = later + after`); returning after the
                         // left failure would make diagnostic completeness depend on operand order.
-                        let lhs =
-                            evaluate_expression(semantics, lhs, graph, demand, memo, computing);
-                        let rhs =
-                            evaluate_expression(semantics, rhs, graph, demand, memo, computing);
+                        let lhs = evaluate_expression(
+                            semantics, owner, lhs, graph, demand, memo, computing,
+                        );
+                        let rhs = evaluate_expression(
+                            semantics, owner, rhs, graph, demand, memo, computing,
+                        );
                         let (lhs, rhs) = match (lhs, rhs) {
                             (Ok(lhs), Ok(rhs)) => (lhs, rhs),
                             (Err(diagnostic), _) | (Ok(_), Err(diagnostic)) => {
@@ -1750,14 +1950,14 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         // selection that commits to it is a recursive problem, so the call moves
                         // to the lower-priority alternative.
                         let callee = match evaluate_expression(
-                            semantics, callee, graph, demand, memo, computing,
+                            semantics, owner, callee, graph, demand, memo, computing,
                         ) {
                             Ok(callee) => callee,
                             Err(failure) if failure.in_progress_declaration().is_some() => {
                                 match later {
                                     Some(later) => {
                                         return evaluate_expression(
-                                            semantics, later, graph, demand, memo, computing,
+                                            semantics, owner, later, graph, demand, memo, computing,
                                         );
                                     }
                                     None => return Err(failure),
@@ -1769,7 +1969,9 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             .call_arguments(arguments)
                             .iter()
                             .map(|argument| {
-                                argument_probe(semantics, argument, graph, demand, memo, computing)
+                                argument_probe(
+                                    semantics, owner, argument, graph, demand, memo, computing,
+                                )
                             })
                             .collect::<Result<Vec<_>, _>>()?;
                         let scope = graph.scope(scope).expect(
@@ -1783,7 +1985,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             (Ok(expectations), _) => expectations,
                             (Err(_), Some(later)) => {
                                 return evaluate_expression(
-                                    semantics, later, graph, demand, memo, computing,
+                                    semantics, owner, later, graph, demand, memo, computing,
                                 );
                             }
                             (Err(diagnostic), None) => return Err(diagnostic),
@@ -1791,14 +1993,18 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         let mut resolved_arguments = Vec::new();
                         for (index, argument) in graph.call_arguments(arguments).iter().enumerate()
                         {
-                            resolved_arguments.push(materialize_argument(
-                                semantics,
-                                argument,
-                                expectations.get(index).copied().flatten(),
+                            let mut sub_evaluation = ExpressionEvaluation {
+                                owner,
                                 graph,
                                 demand,
                                 memo,
                                 computing,
+                            };
+                            resolved_arguments.push(materialize_argument(
+                                semantics,
+                                argument,
+                                expectations.get(index).copied().unwrap_or_default(),
+                                &mut sub_evaluation,
                             )?);
                         }
                         match semantics.select_invoke(
@@ -1811,7 +2017,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             InvokeSelection::Selected(result) => Ok(result),
                             InvokeSelection::Inapplicable(diagnostic) => match later {
                                 Some(later) => evaluate_expression(
-                                    semantics, later, graph, demand, memo, computing,
+                                    semantics, owner, later, graph, demand, memo, computing,
                                 ),
                                 None => Err(diagnostic),
                             },
@@ -1827,11 +2033,15 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         let mut resolved_parameters = Vec::new();
                         for parameter in graph.operands(parameters).iter().copied() {
                             resolved_parameters.push(evaluate_expression(
-                                semantics, parameter, graph, demand, memo, computing,
+                                semantics, owner, parameter, graph, demand, memo, computing,
                             )?);
                         }
-                        let result =
-                            evaluate_expression(semantics, result, graph, demand, memo, computing)?;
+                        semantics.enter_deferred_body(owner);
+                        let result = evaluate_expression(
+                            semantics, owner, result, graph, demand, memo, computing,
+                        );
+                        semantics.exit_deferred_body(owner);
+                        let result = result?;
                         semantics.make_function_type(
                             &resolved_parameters,
                             result,
@@ -1842,9 +2052,9 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     }
                     // The literal's evaluation records which `it` this read names; an
                     // undecided read has no type yet.
-                    SigExpr::ImplicitIt { parameter, .. } => {
-                        evaluate_expression(semantics, parameter, graph, demand, memo, computing)
-                    }
+                    SigExpr::ImplicitIt { parameter, .. } => evaluate_expression(
+                        semantics, owner, parameter, graph, demand, memo, computing,
+                    ),
                     SigExpr::ContextualParameter(declaration)
                     | SigExpr::ContextualReceiver(declaration) => {
                         Err(semantics.missing_signature_diagnostic(declaration))
@@ -1876,14 +2086,15 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         scope,
                     } => {
                         let receiver = evaluate_expression(
-                            semantics, receiver, graph, demand, memo, computing,
+                            semantics, owner, receiver, graph, demand, memo, computing,
                         )?;
                         let scope = graph
                             .scope(scope)
                             .expect("a scoped receiver must retain its declaration scope");
                         semantics.enter_scoped_receiver(scope.owner, receiver);
-                        let evaluated =
-                            evaluate_expression(semantics, result, graph, demand, memo, computing);
+                        let evaluated = evaluate_expression(
+                            semantics, owner, result, graph, demand, memo, computing,
+                        );
                         semantics.exit_scoped_receiver(scope.owner);
                         evaluated
                     }
@@ -1900,7 +2111,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         // on a failed effect fails on its own read of it.
                         for effect in graph.operands(effects).iter().copied() {
                             if let Err(failure) = evaluate_expression(
-                                semantics, effect, graph, demand, memo, computing,
+                                semantics, owner, effect, graph, demand, memo, computing,
                             ) {
                                 // A committed read of a declaration still being inferred is a
                                 // recursive-inference outcome, not an effect's own diagnostic.
@@ -1909,11 +2120,17 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                 }
                             }
                         }
-                        evaluate_expression(semantics, result, graph, demand, memo, computing)
+                        evaluate_expression(
+                            semantics, owner, result, graph, demand, memo, computing,
+                        )
                     }
                     SigExpr::MutableLocalFlow { current, declared } => {
-                        evaluate_expression(semantics, declared, graph, demand, memo, computing)?;
-                        evaluate_expression(semantics, current, graph, demand, memo, computing)
+                        evaluate_expression(
+                            semantics, owner, declared, graph, demand, memo, computing,
+                        )?;
+                        evaluate_expression(
+                            semantics, owner, current, graph, demand, memo, computing,
+                        )
                     }
                     SigExpr::Delegate {
                         delegate,
@@ -1922,12 +2139,12 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         site,
                     } => {
                         let delegate = evaluate_expression(
-                            semantics, delegate, graph, demand, memo, computing,
+                            semantics, owner, delegate, graph, demand, memo, computing,
                         )?;
                         let expected = expected
                             .map(|expected| {
                                 evaluate_expression(
-                                    semantics, expected, graph, demand, memo, computing,
+                                    semantics, owner, expected, graph, demand, memo, computing,
                                 )
                             })
                             .transpose()?;
@@ -1943,7 +2160,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                 extension,
                             } => ResolvedSignatureDelegateSiteKind::Member {
                                 dispatch: evaluate_expression(
-                                    semantics, dispatch, graph, demand, memo, computing,
+                                    semantics, owner, dispatch, graph, demand, memo, computing,
                                 )?,
                                 extension,
                             },
@@ -1995,7 +2212,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         let mut branch_failure = None;
                         for operand in operand_expressions.iter().copied() {
                             match evaluate_expression(
-                                semantics, operand, graph, demand, memo, computing,
+                                semantics, owner, operand, graph, demand, memo, computing,
                             ) {
                                 Ok(resolved) => resolved_operands.push(resolved),
                                 Err(diagnostic)
@@ -2080,14 +2297,18 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                     continue;
                                 }
                                 let expectation = open.unwrap_or(sibling);
-                                let Some(Ok(rebound)) = evaluate_expression_with_expected(
-                                    semantics,
-                                    operand,
-                                    expectation,
+                                let mut sub_evaluation = ExpressionEvaluation {
+                                    owner,
                                     graph,
                                     demand,
                                     memo,
                                     computing,
+                                };
+                                let Some(Ok(rebound)) = evaluate_expression_with_expected(
+                                    semantics,
+                                    operand,
+                                    expectation,
+                                    &mut sub_evaluation,
                                 ) else {
                                     continue;
                                 };
@@ -2112,38 +2333,57 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         semantics.least_upper_bound(scope, origin, &resolved_operands)
                     }
                     SigExpr::Nullable(base) => semantics.make_nullable(evaluate_expression(
-                        semantics, base, graph, demand, memo, computing,
+                        semantics, owner, base, graph, demand, memo, computing,
                     )?),
                     SigExpr::NonNullable(base) => semantics.make_non_nullable(evaluate_expression(
-                        semantics, base, graph, demand, memo, computing,
+                        semantics, owner, base, graph, demand, memo, computing,
                     )?),
                     SigExpr::NotNullOperator(base) => not_null_operator_result(
                         semantics,
-                        evaluate_expression(semantics, base, graph, demand, memo, computing)?,
+                        evaluate_expression(
+                            semantics, owner, base, graph, demand, memo, computing,
+                        )?,
                     ),
                     SigExpr::CastNarrowed {
                         value,
                         target,
                         scope,
                     } => {
-                        let value =
-                            evaluate_expression(semantics, value, graph, demand, memo, computing)?;
-                        let target =
-                            evaluate_expression(semantics, target, graph, demand, memo, computing)?;
+                        let value = evaluate_expression(
+                            semantics, owner, value, graph, demand, memo, computing,
+                        )?;
+                        let target = evaluate_expression(
+                            semantics, owner, target, graph, demand, memo, computing,
+                        )?;
                         let scope = graph
                             .scope(scope)
                             .expect("a cast narrowing must retain its declaration scope");
                         semantics.narrow_successful_cast(scope, value, target)
+                    }
+                    SigExpr::StableNarrowed { value, narrowed } => {
+                        let read = evaluate_expression(
+                            semantics, owner, value, graph, demand, memo, computing,
+                        )?;
+                        let stable = value_selection_origin(graph, value)
+                            .is_some_and(|origin| semantics.value_read_is_stable(origin));
+                        if stable {
+                            evaluate_expression(
+                                semantics, owner, narrowed, graph, demand, memo, computing,
+                            )
+                        } else {
+                            Ok(read)
+                        }
                     }
                     SigExpr::ExpectedValue {
                         value,
                         expected,
                         scope,
                     } => {
-                        let value =
-                            evaluate_expression(semantics, value, graph, demand, memo, computing)?;
+                        let value = evaluate_expression(
+                            semantics, owner, value, graph, demand, memo, computing,
+                        )?;
                         let expected = evaluate_expression(
-                            semantics, expected, graph, demand, memo, computing,
+                            semantics, owner, expected, graph, demand, memo, computing,
                         )?;
                         let scope = graph
                             .scope(scope)
@@ -2159,11 +2399,13 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                     } => {
                         // The call statement is also a sequence effect ahead of this read, so its
                         // selection is memoized; a failed call narrows nothing and reports itself.
-                        let selected =
-                            evaluate_expression(semantics, call, graph, demand, memo, computing)
-                                .is_ok();
-                        let value =
-                            evaluate_expression(semantics, value, graph, demand, memo, computing)?;
+                        let selected = evaluate_expression(
+                            semantics, owner, call, graph, demand, memo, computing,
+                        )
+                        .is_ok();
+                        let value = evaluate_expression(
+                            semantics, owner, value, graph, demand, memo, computing,
+                        )?;
                         let proven = selected
                             && call_selection_origin(graph, call).is_some_and(|origin| {
                                 semantics.call_proves_argument_non_null(origin, argument, condition)
@@ -2186,12 +2428,14 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                 .copied()
                                 .any(|completion| {
                                     evaluate_expression(
-                                        semantics, completion, graph, demand, memo, computing,
+                                        semantics, owner, completion, graph, demand, memo,
+                                        computing,
                                     )
                                     .is_ok_and(|ty| ty.get() == Ty::Nothing)
                                 });
                         evaluate_expression(
                             semantics,
+                            owner,
                             if any_diverges { narrowed } else { value },
                             graph,
                             demand,
@@ -2218,14 +2462,16 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                             ),
                         };
                         let receiver = evaluate_expression(
-                            semantics, receiver, graph, demand, memo, computing,
+                            semantics, owner, receiver, graph, demand, memo, computing,
                         );
                         let argument = evaluate_expression(
-                            semantics, argument, graph, demand, memo, computing,
+                            semantics, owner, argument, graph, demand, memo, computing,
                         );
                         let local_operator = local_operator.and_then(|operator| {
-                            evaluate_expression(semantics, operator, graph, demand, memo, computing)
-                                .ok()
+                            evaluate_expression(
+                                semantics, owner, operator, graph, demand, memo, computing,
+                            )
+                            .ok()
                         });
                         let in_place = match (receiver, argument) {
                             (Ok(receiver), Ok(argument)) => {
@@ -2246,6 +2492,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         };
                         evaluate_expression(
                             semantics,
+                            owner,
                             if in_place { narrowed } else { value },
                             graph,
                             demand,
@@ -2257,12 +2504,14 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         base,
                         substitutions,
                     } => {
-                        let base =
-                            evaluate_expression(semantics, base, graph, demand, memo, computing)?;
+                        let base = evaluate_expression(
+                            semantics, owner, base, graph, demand, memo, computing,
+                        )?;
                         let mut resolved_substitutions = Vec::new();
                         for substitution in graph.substitutions(substitutions) {
                             let value = evaluate_expression(
                                 semantics,
+                                owner,
                                 substitution.value,
                                 graph,
                                 demand,
@@ -2296,6 +2545,7 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
         let mut memo = HashMap::default();
         let evaluated = evaluate_expression(
             self.semantics,
+            declaration,
             result,
             graph,
             demand,
@@ -2399,6 +2649,40 @@ fn result_abbreviation<S: SignatureSemantics>(
             selected_type_abbreviation(semantics, graph, classifier)
                 .map(|abbreviation| ResolvedTypeAbbreviations::from(abbreviation).below(0))
         }
+        // A written type is the value of an `as` cast: its type carries the alias it was spelled
+        // through.
+        SigExpr::Type { origin, .. } => {
+            let root = semantics.type_result_abbreviation(origin);
+            // A written application's arguments are expressions of their own, and one spelled
+            // through an alias abbreviates its place in the result (`List<Handler>`). An alias use
+            // takes its arguments from the alias's formals, whose places are not the written ones.
+            let nested: Vec<_> = if root.is_some() {
+                Vec::new()
+            } else {
+                graph
+                    .written_type_application_arguments(expression)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(argument, index)| {
+                        let abbreviations = result_abbreviation(semantics, graph, argument, memo)?;
+                        Some(
+                            abbreviations
+                                .below(index)
+                                .iter()
+                                .cloned()
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                    .flatten()
+                    .collect()
+            };
+            ResolvedTypeAbbreviations::with_parameter_names(
+                root.into_iter().chain(nested),
+                memo.get(&expression).and_then(|ty| {
+                    semantics.type_result_parameter_names(graph, expression, ty.get())
+                }),
+            )
+        }
         SigExpr::Sequence { result, .. } => result_abbreviation(semantics, graph, result, memo),
         SigExpr::MutableLocalFlow { declared, .. } => {
             result_abbreviation(semantics, graph, declared, memo)
@@ -2465,6 +2749,13 @@ fn not_null_operator_result<S: SignatureSemantics>(
     }
     Ok(ResolvedTy::new(result)
         .expect("the bound of a published nullable intersection is publishable"))
+}
+
+fn value_selection_origin(graph: &SignatureGraph, expression: SigExprId) -> Option<OriginId> {
+    match graph.expr(expression)? {
+        SigExpr::Value(selection) => graph.value_selection(selection).map(|s| s.origin),
+        _ => None,
+    }
 }
 
 fn call_selection_origin(graph: &SignatureGraph, expression: SigExprId) -> Option<OriginId> {

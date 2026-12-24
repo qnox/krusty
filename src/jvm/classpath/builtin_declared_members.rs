@@ -7,7 +7,69 @@ use crate::libraries::{
     DeclaredConstructor, DeclaredFunction, DeclaredMembers, DeclaredParameter, DeclaredProperty,
 };
 
+pub(super) struct BuiltinConstructor {
+    pub(super) params: Vec<Ty>,
+    pub(super) param_names: Vec<String>,
+    pub(super) param_defaults: Vec<bool>,
+    pub(super) vararg: Option<usize>,
+    pub(super) visibility: crate::types::Visibility,
+}
+
+pub(super) fn constructors_from_metadata(
+    constructors: Vec<super::super::metadata::BuiltinConstructor>,
+    resolve: impl Fn(&super::super::metadata::BuiltinTy) -> Ty,
+) -> Vec<BuiltinConstructor> {
+    constructors
+        .into_iter()
+        .map(|constructor| BuiltinConstructor {
+            params: constructor.params.iter().map(&resolve).collect(),
+            param_names: constructor.param_names,
+            param_defaults: constructor.param_defaults,
+            vararg: constructor.vararg,
+            visibility: constructor.visibility,
+        })
+        .collect()
+}
+
+/// What a classless builtin declares beyond its members: its own annotations, and the entries of
+/// an enum in declaration order.
+pub(super) struct BuiltinDeclaredFacts {
+    pub(super) annotations: Vec<crate::metadata::semantic::AnnotationApplication>,
+    pub(super) enum_entries: Vec<String>,
+}
+
+impl
+    From<(
+        Vec<crate::metadata::semantic::AnnotationApplication>,
+        Vec<String>,
+    )> for BuiltinDeclaredFacts
+{
+    fn from(
+        (annotations, enum_entries): (
+            Vec<crate::metadata::semantic::AnnotationApplication>,
+            Vec<String>,
+        ),
+    ) -> Self {
+        Self {
+            annotations,
+            enum_entries,
+        }
+    }
+}
+
 impl Classpath {
+    /// The annotations a Kotlin builtin classifier declares on itself.
+    pub fn builtin_class_annotations(
+        &self,
+        internal: TypeName,
+    ) -> Vec<crate::metadata::semantic::AnnotationApplication> {
+        let file = self.builtins_file_for_package(Self::builtins_package_for(internal));
+        file.canonical_name(internal)
+            .and_then(|canonical| file.get_name(canonical))
+            .map(|class| class.declared.annotations.clone())
+            .unwrap_or_default()
+    }
+
     /// Constructors declared by a classless Kotlin builtin. Their descriptor is deliberately empty:
     /// the declaration is semantic metadata, while a backend intrinsic owns the platform realization
     /// (`Array(size, init)` has no JVM `<init>` method).
@@ -69,6 +131,41 @@ impl Classpath {
                     constructor.vararg,
                 );
                 member
+            })
+            .collect()
+    }
+
+    /// The entries a classless Kotlin builtin enum (`kotlin.annotation.AnnotationTarget`) declares,
+    /// in declaration order.
+    pub fn builtin_enum_entries(&self, internal: TypeName) -> Vec<String> {
+        let file = self.builtins_file_for_package(Self::builtins_package_for(internal));
+        file.get_name(internal)
+            .map(|class| class.declared.enum_entries.clone())
+            .unwrap_or_default()
+    }
+
+    /// The source parameter lists of the constructors a classless Kotlin builtin declares, as the
+    /// metadata path publishes them for a class read from a class file. An annotation builtin
+    /// (`kotlin.annotation.Target`) is applied through them.
+    pub fn builtin_constructor_parameter_lists(
+        &self,
+        internal: TypeName,
+    ) -> Vec<crate::libraries::ParamList> {
+        let file = self.builtins_file_for_package(Self::builtins_package_for(internal));
+        let Some(class) = file.get_name(internal) else {
+            return Vec::new();
+        };
+        class
+            .constructors
+            .iter()
+            .map(|constructor| crate::libraries::ParamList {
+                visibility: constructor.visibility,
+                names: constructor.param_names.clone(),
+                defaults: constructor.param_defaults.as_slice().into(),
+                types: constructor.params.clone(),
+                recv_fun: Vec::new().into(),
+                vararg: constructor.vararg,
+                annotation: None,
             })
             .collect()
     }

@@ -7,7 +7,6 @@ use crate::libraries::{
 };
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::TypeName;
-use std::rc::Rc;
 
 #[derive(Clone, Debug)]
 pub(crate) struct CallableImport {
@@ -125,7 +124,7 @@ pub(super) fn symbols_at_scope_level(
     name: &str,
     packages: &[TypeName],
     owners_may_be_classifiers: bool,
-) -> Vec<Rc<ResolvedSymbols>> {
+) -> Vec<std::sync::Arc<ResolvedSymbols>> {
     packages
         .iter()
         .filter_map(|pkg| {
@@ -157,7 +156,9 @@ pub(super) fn symbols_at_scope_level(
 }
 
 /// `record` without the callables that dispatch on a companion object's instance.
-fn without_companion_object_members(record: &Rc<ResolvedSymbols>) -> Rc<ResolvedSymbols> {
+fn without_companion_object_members(
+    record: &std::sync::Arc<ResolvedSymbols>,
+) -> std::sync::Arc<ResolvedSymbols> {
     let (mut functions, mut properties) = record.callables.clone().into_parts();
     let declared = functions.overloads.len() + properties.overloads.len();
     functions
@@ -167,11 +168,11 @@ fn without_companion_object_members(record: &Rc<ResolvedSymbols>) -> Rc<Resolved
         .overloads
         .retain(|property| property.getter.singleton_dispatch.is_none());
     if functions.overloads.len() + properties.overloads.len() == declared {
-        return Rc::clone(record);
+        return std::sync::Arc::clone(record);
     }
     let mut filtered = (**record).clone();
     filtered.callables = Callables::from_parts(functions, properties);
-    Rc::new(filtered)
+    std::sync::Arc::new(filtered)
 }
 
 fn has_callables(record: &ResolvedSymbols) -> bool {
@@ -182,7 +183,7 @@ pub(super) fn symbols_in_function_scope(
     src: &dyn SymbolSource,
     name: &str,
     scope: FunctionScopeRef<'_>,
-) -> Vec<Rc<ResolvedSymbols>> {
+) -> Vec<std::sync::Arc<ResolvedSymbols>> {
     symbol_levels_in_function_scope(src, name, scope)
         .into_iter()
         .next()
@@ -193,7 +194,7 @@ pub(super) fn symbol_levels_in_function_scope(
     src: &dyn SymbolSource,
     name: &str,
     scope: FunctionScopeRef<'_>,
-) -> Vec<Vec<Rc<ResolvedSymbols>>> {
+) -> Vec<Vec<std::sync::Arc<ResolvedSymbols>>> {
     tagged_symbol_levels_in_function_scope(src, name, scope)
         .into_iter()
         .map(|level| level.symbols)
@@ -226,7 +227,7 @@ impl FunctionScopeLevelKind {
 pub(super) struct FunctionScopeLevel {
     pub(super) kind: FunctionScopeLevelKind,
     pub(super) rank: u32,
-    pub(super) symbols: Vec<Rc<ResolvedSymbols>>,
+    pub(super) symbols: Vec<std::sync::Arc<ResolvedSymbols>>,
 }
 
 impl FunctionScopeLevel {
@@ -341,7 +342,7 @@ pub(super) fn declaration_levels_in_function_scope(
     }
 }
 
-pub(super) fn callables_from_symbols(symbols: &[Rc<ResolvedSymbols>]) -> Callables {
+pub(super) fn callables_from_symbols(symbols: &[std::sync::Arc<ResolvedSymbols>]) -> Callables {
     let mut functions = FunctionSet::default();
     let mut properties = PropertySet::default();
     for record in symbols {
@@ -431,7 +432,7 @@ pub(super) fn fn_in_scope(o: &FunctionInfo, fn_scope: Option<FunctionScopeRef<'_
 }
 
 /// Materialize one scope level's functions when the consumer needs ownership of the full set.
-fn function_set_from_symbols(symbols: &[Rc<ResolvedSymbols>]) -> FunctionSet {
+fn function_set_from_symbols(symbols: &[std::sync::Arc<ResolvedSymbols>]) -> FunctionSet {
     let capacity = symbols
         .iter()
         .map(|record| record.callables.functions().len())
@@ -447,7 +448,7 @@ fn function_set_from_symbols(symbols: &[Rc<ResolvedSymbols>]) -> FunctionSet {
 /// Receiver walks filter a level down to applicable extensions, so they copy only retained
 /// candidates rather than every overload in every record.
 pub(super) fn level_functions(
-    symbols: &[Rc<ResolvedSymbols>],
+    symbols: &[std::sync::Arc<ResolvedSymbols>],
 ) -> impl Iterator<Item = &FunctionInfo> {
     symbols
         .iter()
@@ -456,7 +457,7 @@ pub(super) fn level_functions(
 
 /// Property overloads borrowed in record order.
 pub(super) fn level_properties(
-    symbols: &[Rc<ResolvedSymbols>],
+    symbols: &[std::sync::Arc<ResolvedSymbols>],
 ) -> impl Iterator<Item = &PropertyInfo> {
     symbols
         .iter()
@@ -511,7 +512,10 @@ impl SymbolResolver<'_> {
     /// Callable records by Kotlin scope-tower level, nearest first. A declaration with the same
     /// spelling but the wrong callable facet or an inapplicable receiver does not hide a declaration
     /// at the next level; selection, not lookup, decides which level is the first applicable one.
-    pub(super) fn symbol_levels_in_scope(&self, name: &str) -> Vec<Vec<Rc<ResolvedSymbols>>> {
+    pub(super) fn symbol_levels_in_scope(
+        &self,
+        name: &str,
+    ) -> Vec<Vec<std::sync::Arc<ResolvedSymbols>>> {
         self.fn_scope
             .map(|scope| symbol_levels_in_function_scope(&self.src, name, scope))
             .unwrap_or_default()
@@ -531,7 +535,7 @@ impl SymbolResolver<'_> {
     pub(super) fn top_level_tower(
         &self,
         name: &str,
-    ) -> (FunctionSet, Vec<Vec<Rc<ResolvedSymbols>>>) {
+    ) -> (FunctionSet, Vec<Vec<std::sync::Arc<ResolvedSymbols>>>) {
         let levels = self
             .fn_scope
             .map(|scope| tagged_symbol_levels_in_function_scope(&self.src, name, scope))
@@ -624,7 +628,7 @@ impl SymbolResolver<'_> {
 
     pub(super) fn nearest_top_level_properties(
         &self,
-        levels: Vec<Vec<Rc<ResolvedSymbols>>>,
+        levels: Vec<Vec<std::sync::Arc<ResolvedSymbols>>>,
     ) -> Vec<PropertyInfo> {
         levels
             .iter()
@@ -695,7 +699,11 @@ mod tests {
     fn classifier_facets_do_not_stop_callable_scope_selection() {
         struct SplitScope;
         impl SymbolSource for SplitScope {
-            fn symbols(&self, namespace: SymbolNamespace, name: &str) -> Rc<ResolvedSymbols> {
+            fn symbols(
+                &self,
+                namespace: SymbolNamespace,
+                name: &str,
+            ) -> std::sync::Arc<ResolvedSymbols> {
                 let mut record = ResolvedSymbols::default();
                 if namespace == SymbolNamespace::Package(crate::types::type_name("near")) {
                     let classifier = crate::types::type_name("near/Selected");
@@ -719,7 +727,7 @@ mod tests {
                         )],
                     });
                 }
-                Rc::new(record)
+                std::sync::Arc::new(record)
             }
         }
         let imports = FunctionImportScope::new(
@@ -772,7 +780,7 @@ mod tests {
             )
         };
         let record = |owners: &[&str]| {
-            Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 companion_extensions: crate::libraries::Callables::None,
                 builtin_classifier: false,
                 classifier_name: None,
@@ -838,7 +846,7 @@ mod tests {
         let level = |rank, overloads| FunctionScopeLevel {
             kind: FunctionScopeLevelKind::Import,
             rank,
-            symbols: vec![Rc::new(ResolvedSymbols {
+            symbols: vec![std::sync::Arc::new(ResolvedSymbols {
                 callables: Callables::Functions(FunctionSet { overloads }),
                 ..ResolvedSymbols::default()
             })],

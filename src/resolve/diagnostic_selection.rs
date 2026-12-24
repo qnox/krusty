@@ -341,8 +341,8 @@ impl Checker<'_> {
         if actual == Ty::Null {
             return self.span(value);
         }
-        // The form must have a written callable name. Object literals use a synthetic
-        // constructor call in the AST, and class literals use the callable reference shape.
+        // Object literals use a synthetic call, and class literals use the callable reference
+        // shape, although neither has a written callable name.
         if !self
             .file
             .language
@@ -356,6 +356,11 @@ impl Checker<'_> {
             && !self.file.class_literal_references.contains(&value.0)
         {
             match self.file.expr(value) {
+                // A collection literal has a synthetic callee. Cover the written brackets and
+                // elements when the reference points inside the value.
+                Expr::Call { .. } if self.file.collection_literal_calls.contains(&value.0) => {
+                    return self.span(value);
+                }
                 Expr::Call { .. } => return self.call_callee_name_span(value),
                 Expr::Member { name, .. }
                 | Expr::SafeCall { name, .. }

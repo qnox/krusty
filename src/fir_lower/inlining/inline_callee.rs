@@ -29,7 +29,7 @@ pub(in super::super) enum InlineCallee {
 }
 
 /// What an expansion records about its callee.
-pub(super) struct InlineFrame {
+pub(in super::super) struct InlineFrame {
     /// The name the expansion's frames are opened under.
     pub(super) name: String,
     /// The declaration whose body is copied. A call-site specialization of a lambda or an

@@ -148,6 +148,7 @@ impl ProductionSignatureSemantics<'_> {
             {
                 return self
                     .apply_demanded_member(
+                        scope,
                         receiver.get(),
                         &member,
                         &signature,
@@ -158,17 +159,19 @@ impl ProductionSignatureSemantics<'_> {
             }
         } else if let Some(source) = selected.source_key {
             if let Some(signature) =
-                self.demanded_source_signature(None, selected.stable_declaration, demand)?
+                self.demanded_source_signature(selected.stable_declaration, demand)?
             {
                 return self
                     .apply_demanded_source_callable(
+                        scope,
                         source,
-                        Some(receiver.get()),
-                        &signature,
-                        &argument_types,
-                        None,
-                        &[],
-                        None,
+                        super::demanded_source_call::DemandedSourceCall::with_mapped_arguments(
+                            Some(receiver.get()),
+                            &signature,
+                            &argument_types,
+                            &[],
+                            None,
+                        ),
                     )
                     .map(Some);
             }

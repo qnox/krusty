@@ -7,15 +7,27 @@ use super::streamed_type_alias_header_by_declaration;
 use crate::diag::DiagSink;
 use crate::fir::{DeclarationKind, SourceFileId, StreamedHeaderModule};
 
+/// The compact headers of one source file and the lexical names its nested aliases resolve against.
+pub(in crate::resolve) struct CompactAliasFile<'a> {
+    pub(in crate::resolve) headers: &'a StreamedHeaderModule,
+    pub(in crate::resolve) local_contexts: Option<&'a [PassOneLocalClassContext]>,
+    pub(in crate::resolve) file_class_names: &'a [ClassNames],
+    pub(in crate::resolve) source: SourceFileId,
+}
+
 pub(in crate::resolve) fn publish_compact_nested_aliases(
     table: &mut SymbolTable,
-    headers: &StreamedHeaderModule,
-    local_contexts: Option<&[PassOneLocalClassContext]>,
-    file_class_names: &[ClassNames],
-    source: SourceFileId,
+    file: CompactAliasFile<'_>,
     visible_file_aliases: &[(String, Vec<String>, crate::ast::TypeRef)],
+    install_scope: &mut dyn FnMut(&mut ClassNames, crate::types::TypeName, &crate::ast::TypeRef),
     diags: &mut DiagSink,
 ) {
+    let CompactAliasFile {
+        headers,
+        local_contexts,
+        file_class_names,
+        source,
+    } = file;
     let aliases = headers
         .stubs
         .iter()
@@ -56,28 +68,7 @@ pub(in crate::resolve) fn publish_compact_nested_aliases(
         );
 
         let mut names = base_names.clone();
-        // A nested classifier's simple spelling is visible inside its owning classifier. Compact
-        // ownership is authoritative; no source-containment or `DeclId` recovery is needed.
-        for classifier in headers.stubs.iter().filter(|stub| {
-            stub.source == source
-                && stub.kind == DeclarationKind::Classifier
-                && headers
-                    .declarations
-                    .anchor(stub.id)
-                    .is_some_and(|anchor| anchor.owner == Some(*owner))
-        }) {
-            let Some((source_name, identity)) = compact_classifier_identity(headers, classifier)
-            else {
-                continue;
-            };
-            let simple = source_name
-                .rsplit(['.', '$'])
-                .next()
-                .unwrap_or(&source_name)
-                .to_owned();
-            // This declaring scope is nearer than the file's classifier inventory.
-            names.insert_name(simple, identity);
-        }
+        install_scope(&mut names, owner_identity, target);
         if let Some(context) = context {
             for (source_name, identity) in context.sibling_classifiers(headers, *owner) {
                 names.insert_name(source_name, identity);

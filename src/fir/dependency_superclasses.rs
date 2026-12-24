@@ -68,6 +68,6 @@ impl ResolvedModuleIndex {
             self.dependency_superclasses.is_empty(),
             "the dependency superclasses are published once"
         );
-        self.dependency_superclasses = superclasses.into_boxed_slice();
+        *self.dependency_superclasses = superclasses.into_boxed_slice();
     }
 }

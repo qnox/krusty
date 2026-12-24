@@ -1,7 +1,7 @@
 //! An e2e compile gives the JVM provider the release's API level, so a stdlib declaration with
 //! `@SinceKotlin` of that release is selected, as kotlinc selects it.
 use std::path::PathBuf;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use krusty::compilation_target::CompilationTarget;
 use krusty::diag::{line_col, DiagSink, Severity};
@@ -55,7 +55,7 @@ fn krusty_errors(api_version: LanguageVersion) -> Vec<String> {
         &[],
     )
     .expect("release settings");
-    let cp = Rc::new(Classpath::new(vec![
+    let cp = Arc::new(Classpath::new(vec![
         stdlib(),
         common::jdk_modules().to_path_buf(),
     ]));

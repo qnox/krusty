@@ -197,7 +197,7 @@ impl ExistingLibrary {
                 constructors: Vec::new(),
                 hidden_member_properties: Default::default(),
                 hidden_deprecated_callables: Default::default(),
-                declared_callables,
+                declared_callables: declared_callables.into(),
                 declared_callable_order: Vec::new(),
                 members: Vec::new(),
                 methods_as_declarations: false,
@@ -222,6 +222,7 @@ impl ExistingLibrary {
                 annotation_targets: None,
                 mapped_collection: None,
                 mapped_builtin: false,
+                is_external: false,
                 annotation_element_defaults: Vec::new(),
                 deprecation: None,
             })
@@ -234,13 +235,13 @@ impl crate::symbol_source::SymbolSource for ExistingLibrary {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<ResolvedSymbols> {
+    ) -> std::sync::Arc<ResolvedSymbols> {
         let classifier_name =
             Self::classifier_internal(namespace, name).map(crate::types::type_name);
         let classifier = classifier_name.and_then(|internal| self.classifier_record(internal));
         if let crate::symbol_source::SymbolNamespace::Classifier(owner) = namespace {
             if let Some(property) = Self::associated_property(owner, name) {
-                return std::rc::Rc::new(ResolvedSymbols {
+                return std::sync::Arc::new(ResolvedSymbols {
                     callables: Callables::Properties(PropertySet {
                         overloads: vec![property],
                     }),
@@ -260,7 +261,7 @@ impl crate::symbol_source::SymbolSource for ExistingLibrary {
                 Ty::Int,
                 "()I",
             );
-            return std::rc::Rc::new(ResolvedSymbols {
+            return std::sync::Arc::new(ResolvedSymbols {
                 callables: Callables::Properties(PropertySet {
                     overloads: vec![PropertyInfo {
                         stores_backing_field: false,
@@ -308,7 +309,7 @@ impl crate::symbol_source::SymbolSource for ExistingLibrary {
             == crate::symbol_source::SymbolNamespace::Package(crate::types::type_name("support")))
         .then_some(name)
         .filter(|name| matches!(*name, "adjust" | "configure" | "transform")) else {
-            return std::rc::Rc::new(ResolvedSymbols {
+            return std::sync::Arc::new(ResolvedSymbols {
                 classifier_declaration: classifier
                     .as_ref()
                     .and(classifier_name)
@@ -362,7 +363,7 @@ impl crate::symbol_source::SymbolSource for ExistingLibrary {
             ret: Ty::Unit,
             return_policy: Default::default(),
         });
-        std::rc::Rc::new(ResolvedSymbols {
+        std::sync::Arc::new(ResolvedSymbols {
             companion_extensions: crate::libraries::Callables::None,
             builtin_classifier: false,
             classifier_declaration: classifier
@@ -779,7 +780,7 @@ fn conflicting_overload_diagnostics_sort_candidate_displays_stably() {
             "Conflicting overloads:\n\
                  fun namedPair(left: Int, right: String): Int\n\
                  fun namedPair(left: Int, right: String): String",
-            "no parameter with name 'unknown' found.",
+            "No parameter with name 'unknown' found.",
             "none of the following candidates is applicable:\n\n\
                  fun namedPair(left: Int, right: String): Int\n\
                  fun namedPair(left: Int, right: String): String\n\
@@ -946,7 +947,7 @@ fn exhausted_conflict_display_budget_preserves_qualified_call_diagnostics() {
         .filter(|diagnostic| diagnostic.file == 0)
         .map(|diagnostic| diagnostic.msg.as_str())
         .collect::<Vec<_>>();
-    assert!(target_messages.contains(&"no parameter with name 'unknown' found."));
+    assert!(target_messages.contains(&"No parameter with name 'unknown' found."));
     assert!(!target_messages.contains(&"none of the following candidates is applicable:"));
     assert!(!target_messages
         .iter()
@@ -972,7 +973,7 @@ fn unrelated_inferred_return_arity_diagnostic_keeps_return_type() {
     assert!(diagnostics
         .diags
         .iter()
-        .any(|diagnostic| { diagnostic.msg == "too many arguments for 'fun inferred(): Int'." }));
+        .any(|diagnostic| { diagnostic.msg == "Too many arguments for 'fun inferred(): Int'." }));
 }
 
 #[test]
@@ -2001,6 +2002,7 @@ fn preexisting_warning_does_not_mark_a_source_as_unparseable() {
         msg: "existing warning".to_string(),
         identity: None,
         file: 0,
+        notes: Vec::new(),
     });
     let inputs = [SourceInput::kotlin("fun value(): Int = 1")];
     let analysis = analyze_source_set_in(
@@ -2059,7 +2061,7 @@ fn invalid_dependency_metadata_is_one_terminal_frontend_diagnostic() {
     )
     .expect("write shadowed valid class");
 
-    let classpath = std::rc::Rc::new(Classpath::new(vec![
+    let classpath = std::sync::Arc::new(Classpath::new(vec![
         root.join("earlier"),
         root.join("later"),
     ]));
@@ -2236,4 +2238,77 @@ fn anonymous_object_captures_a_local_typed_by_a_declared_return() {
                   \u{20}   object { fun get(): Item = item }\n\
                   }";
     assert_eq!(editor_diagnostics(source), Vec::new());
+}
+
+#[test]
+fn unit_lambda_with_broken_tail_still_publishes_enclosing_return_type() {
+    let source = "fun wrap(block: () -> Unit): Int = 0\n\
+                  fun f() = wrap { broken() }\n\
+                  fun useF(): String = f()";
+    assert_eq!(
+        editor_diagnostics(source),
+        vec![
+            (
+                0,
+                source.find("broken").expect("broken") as u32,
+                "Unresolved reference 'broken'.".to_string(),
+            ),
+            (
+                0,
+                source.rfind("f()").expect("f()") as u32,
+                "Return type mismatch: expected 'String', actual 'Int'.".to_string(),
+            ),
+        ]
+    );
+}
+
+#[test]
+fn unit_lambda_with_recursive_tail_still_reports_recursive_problem() {
+    let source = "fun wrap(block: () -> Unit): Int = 0\n\
+                  fun f() = wrap { f() }";
+    assert_eq!(
+        editor_diagnostics(source),
+        vec![(
+            0,
+            source.find("wrap { f() }").expect("wrap call") as u32,
+            "type checking has run into a recursive problem. Easiest workaround: specify the types of your declarations explicitly.".to_string(),
+        )]
+    );
+}
+
+#[test]
+fn out_of_range_integer_literal_in_contextual_lambda_return_is_rejected() {
+    let source = "fun takeByte(block: (Int) -> Byte): Int = 0\n\
+                  fun f() = takeByte { 1000 }";
+    assert_eq!(
+        editor_diagnostics(source),
+        vec![(
+            0,
+            source.find("1000").expect("literal") as u32,
+            "Return type mismatch: expected 'Byte', actual 'Int'.".to_string(),
+        )]
+    );
+}
+
+#[test]
+fn build_list_unit_lambda_with_broken_tail_keeps_earlier_constraints() {
+    let source = "class Box<T> { fun add(v: T) {} }\n\
+                  fun <T> buildBox(block: Box<T>.() -> Unit): Box<T> = Box()\n\
+                  fun f() = buildBox { add(1); broken() }\n\
+                  fun useF(): Box<String> = f()";
+    assert_eq!(
+        editor_diagnostics(source),
+        vec![
+            (
+                0,
+                source.find("broken").expect("broken") as u32,
+                "Unresolved reference 'broken'.".to_string(),
+            ),
+            (
+                0,
+                source.rfind("f()").expect("f()") as u32,
+                "Return type mismatch: expected 'Box<String>', actual 'Box<Int>'.".to_string(),
+            ),
+        ]
+    );
 }

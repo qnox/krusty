@@ -7,8 +7,9 @@ use crate::ast::{BinOp, ClassDecl, ClassInit, Expr, ExprId, File, FunBody, Stmt,
 
 use crate::types::Ty;
 
-use super::scope::{Ns, PathRoot, ScopeKind};
-use super::{local_class_capture_expressions, Checker, CheckerScope};
+use super::catch_flow::TryBodyWrites;
+use super::scope::{DeclinedFlowNarrowing, Ns, PathRoot, ScopeKind};
+use super::{local_class_capture_expressions, Checker, CheckerScope, NarrowPath};
 
 /// Resolve a loop's writes to the exact bindings visible at its entry. Definite replacements are
 /// separate from compound assignments: Kotlin retains saved Boolean implications across both the
@@ -370,6 +371,21 @@ enum LoopParts<'a> {
 #[derive(Clone, Copy)]
 struct LoopEntryBinding {
     flow_identity: u32,
+    /// The binding's identity in a checked region's write set, when it has one.
+    capture_identity: Option<u32>,
+}
+
+/// The writes a checked loop performed and what each variable read as at its entry.
+pub(super) struct CheckedLoop {
+    writes: TryBodyWrites,
+    entry_reads: HashMap<u32, Ty>,
+}
+
+/// What a checked loop leaves behind: the writes it performed, and what each variable visible at
+/// its entry read as there, by flow identity.
+struct LoopExit<'a> {
+    writes: &'a TryBodyWrites,
+    entry_reads: &'a HashMap<u32, Ty>,
 }
 
 /// Collect every name reassigned (`=`, compound assignment, or inc/dec) anywhere in an expression,
@@ -420,6 +436,14 @@ pub(super) fn collect_all_reassigned(file: &File, expression: ExprId, out: &mut 
 /// condition is inside its loop. A `continue` or `return` does not leave to the code after the
 /// loop. The break counts even when it is not reachable and even from a lambda or local declaration:
 /// kotlinc does not smart-cast past it.
+/// The facts a loop's condition proves where the loop is left, and how it was left.
+struct LoopConditionExit<'a> {
+    narrowings: (&'a [(NarrowPath, Ty)], &'a [DeclinedFlowNarrowing]),
+    left_by_break: bool,
+    /// Whether Kotlin/Native's unchecked `as?` defect applies to a breaking exit of this loop kind.
+    native_break_publishes: bool,
+}
+
 fn body_breaks_this_loop(file: &File, body: ExprId, label: Option<&str>) -> bool {
     expression_breaks_loop(file, body, label, 0)
 }
@@ -533,7 +557,7 @@ impl Checker<'_> {
         body: ExprId,
         label: Option<String>,
     ) {
-        self.check_loop_with_writes(scope, &[cond, body], |checker| {
+        let checked = self.check_loop_keeping_writes(scope, &[cond, body], |checker| {
             let ct = checker.expr(scope, cond);
             checker.expect_assignable(Ty::Boolean, ct, checker.span(cond), "while condition");
             // `while (x != null) …` — the condition holds on body entry, so narrow stable
@@ -557,23 +581,53 @@ impl Checker<'_> {
         // Kotlin/Native still answers `(x as? String)` with that value
         // (`WhileBreakPublishesFalseEdge`) and does not publish the fact, so `x.length` stays
         // unresolved there as it does on the JVM and on Kotlin/Wasm.
-        let break_exits = body_breaks_this_loop(self.file, body, label.as_deref());
-        if break_exits {
-            if self.while_break_publishes_false_edge() {
-                let (casts, _) = self.condition_narrowings(scope, cond, false);
-                for (path, ty) in casts {
-                    scope.note_defect_cast(path, ty);
-                }
-            }
+        let (casts, declined) = self.condition_narrowings(scope, cond, false);
+        let published = self.publish_condition_exit(
+            scope,
+            cond,
+            LoopConditionExit {
+                narrowings: (&casts, &declined),
+                left_by_break: body_breaks_this_loop(self.file, body, label.as_deref()),
+                native_break_publishes: self.while_break_publishes_false_edge(),
+            },
+        );
+        if !published {
             // The body may have replaced the value the condition read. The same exit clear that
             // drops a narrowing of a written root drops this unpublished fact.
-            self.clear_narrowings_for_loop_parts(scope, LoopParts::Independent(&[cond, body]));
-            return;
+            self.clear_loop_exit(scope, LoopParts::Independent(&[cond, body]), &checked);
         }
-        let (casts, declined) = self.condition_narrowings(scope, cond, false);
+    }
+
+    /// What the code after a loop may assume from the condition that ends it. A loop is left
+    /// through its condition only when the condition is false, on the value it just read, so the
+    /// false edge's narrowings hold afterwards (`while (e != null && e !is Header)` leaves `e` a
+    /// `Header?`). A `break` leaves on whatever the body had, so nothing is published then:
+    /// `while (x !is String) { break }` does not make `x` a `String`.
+    ///
+    /// Returns whether the false edge was published; a loop that was left by `break` leaves its
+    /// exit clear to the caller.
+    fn publish_condition_exit(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        cond: ExprId,
+        exit: LoopConditionExit<'_>,
+    ) -> bool {
+        let (casts, declined) = exit.narrowings;
+        if exit.left_by_break {
+            // Kotlin/Native still answers `(x as? String)` with the value
+            // (`WhileBreakPublishesFalseEdge`) and does not publish the fact, so `x.length` stays
+            // unresolved there as it does on the JVM and on Kotlin/Wasm.
+            if exit.native_break_publishes {
+                for (path, ty) in casts {
+                    scope.note_defect_cast(path.clone(), *ty);
+                }
+            }
+            return false;
+        }
         let compound = matches!(self.file.expr(cond), Expr::Binary { op: BinOp::Or, .. });
-        self.apply_narrowings(scope, &casts, &declined, compound);
+        self.apply_narrowings(scope, casts, declined, compound);
         self.apply_condition_exclusions(scope, cond, false);
+        true
     }
 
     /// Record `x as T` / `x as? T` and return the target the expression has. A safe cast whose
@@ -650,33 +704,66 @@ impl Checker<'_> {
             body,
             condition: cond,
         };
-        self.clear_narrowings_for_loop_parts(scope, parts);
+        let entry_reads = self.clear_narrowings_for_loop_parts(scope, parts, None);
         // Unlike a while body, a do-while block and its condition share one lexical scope:
         // `do { val x = ... } while (x)` is legal Kotlin. Keep that scope alive through
         // condition checking instead of rebuilding declarations from typed syntax.
-        let do_scope = scope.child(ScopeKind::Block);
-        let body_shape = self.file.expr(body).clone();
-        if let Some(label) = &label {
-            self.loop_labels.push(label.clone());
-        }
-        self.loop_depth += 1;
-        match body_shape {
-            Expr::Block { stmts, trailing } => {
-                self.discarded_exprs.insert(body);
-                self.expr_inner_block_in_scope(&do_scope, body, None, false, stmts, trailing);
-                self.report_unbound_call_result_type_parameter(&do_scope, body);
+        let mut exit_narrowings = None;
+        let (_, writes) = self.try_body_written_bindings(|checker| {
+            let do_scope = scope.child(ScopeKind::Block);
+            let body_shape = checker.file.expr(body).clone();
+            if let Some(label) = &label {
+                checker.loop_labels.push(label.clone());
             }
-            _ => {
-                self.expr_statement(&do_scope, body);
+            checker.loop_depth += 1;
+            match body_shape {
+                Expr::Block { stmts, trailing } => {
+                    checker.discarded_exprs.insert(body);
+                    checker
+                        .expr_inner_block_in_scope(&do_scope, body, None, false, stmts, trailing);
+                    checker.report_unbound_call_result_type_parameter(&do_scope, body);
+                }
+                _ => {
+                    checker.expr_statement(&do_scope, body);
+                }
             }
+            let ct = checker.expr(&do_scope, cond);
+            checker.expect_assignable(Ty::Boolean, ct, checker.span(cond), "do-while condition");
+            // The loop is left only when the condition is false, on the value it just read, so
+            // `do { p = next() } while (p == null)` leaves `p` non-null. Read it in the scope the
+            // condition was checked in: a do-while body's declarations are visible to it.
+            exit_narrowings = Some(checker.condition_narrowings(&do_scope, cond, false));
+            checker.loop_depth -= 1;
+            if label.is_some() {
+                checker.loop_labels.pop();
+            }
+            Ty::Unit
+        });
+        self.clear_narrowings_for_loop_parts(
+            scope,
+            parts,
+            Some(LoopExit {
+                writes: &writes,
+                entry_reads: &entry_reads,
+            }),
+        );
+        if let Some((casts, declined)) = exit_narrowings {
+            // A `break` in the body, or inside the condition itself, can leave before the
+            // condition has finished reading its operands. Kotlin/Native's
+            // `WhileBreakPublishesFalseEdge` reads that value as the condition's false edge for a
+            // `do`/`while` as it does for a `while`.
+            let breaks = body_breaks_this_loop(self.file, body, label.as_deref())
+                || body_breaks_this_loop(self.file, cond, label.as_deref());
+            self.publish_condition_exit(
+                scope,
+                cond,
+                LoopConditionExit {
+                    narrowings: (&casts, &declined),
+                    left_by_break: breaks,
+                    native_break_publishes: self.while_break_publishes_false_edge(),
+                },
+            );
         }
-        let ct = self.expr(&do_scope, cond);
-        self.expect_assignable(Ty::Boolean, ct, self.span(cond), "do-while condition");
-        self.loop_depth -= 1;
-        if label.is_some() {
-            self.loop_labels.pop();
-        }
-        self.clear_narrowings_for_loop_parts(scope, parts);
     }
 
     pub(super) fn check_loop_body(
@@ -696,16 +783,27 @@ impl Checker<'_> {
         }
     }
 
-    fn clear_narrowings_for_loop_parts(&mut self, scope: &CheckerScope<'_>, parts: LoopParts<'_>) {
+    fn clear_narrowings_for_loop_parts(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        parts: LoopParts<'_>,
+        exit: Option<LoopExit<'_>>,
+    ) -> HashMap<u32, Ty> {
+        let mut entry_reads = HashMap::default();
         let mut entry = HashMap::default();
         let mut shadowed = HashSet::default();
         scope.visit_bindings(Ns::Value, |name, binding| {
             if shadowed.insert(name.to_string()) {
                 if let Some(local) = binding.value() {
+                    entry_reads.insert(
+                        local.flow_identity,
+                        scope.local_narrowing(name).unwrap_or(local.ty),
+                    );
                     entry.insert(
                         name.to_string(),
                         LoopEntryBinding {
                             flow_identity: local.flow_identity,
+                            capture_identity: local.lexical_capture_identity,
                         },
                     );
                 }
@@ -718,7 +816,21 @@ impl Checker<'_> {
                 scope.forget_paths_rooted_at(&PathRoot::Value(binding.flow_identity));
                 if definite {
                     self.forget_implied_facts(scope, binding.flow_identity);
-                    self.record_local_read_fact(scope, &name, None);
+                    // Past the loop the variable holds its value from the entry or from one of the
+                    // loop's writes, so it keeps a type every one of them proves (`kotlinc`
+                    // reads `e` as `Any` after `while (c) { e = "x" }` when `e != null` held at
+                    // the entry). Without a checked loop, nothing is known.
+                    let proved = exit.as_ref().and_then(|exit| {
+                        let local = self.lookup(scope, &name)?;
+                        let identity = binding.capture_identity?;
+                        self.loop_exit_read(
+                            local.declared_ty,
+                            *exit.entry_reads.get(&binding.flow_identity)?,
+                            exit.writes,
+                            identity,
+                        )
+                    });
+                    self.record_local_read_fact(scope, &name, proved);
                 } else {
                     // Only a plain assignment ends the variable's smart cast at the loop entry; an
                     // operator write (`i++`, `i += 1`) leaves the proof in place, as in kotlinc.
@@ -726,6 +838,7 @@ impl Checker<'_> {
                 }
             }
         }
+        entry_reads
     }
 
     /// Account for back-edge writes on entry and clear any proof about those values at the exit.
@@ -735,9 +848,46 @@ impl Checker<'_> {
         expressions: &[ExprId],
         check: impl FnOnce(&mut Self),
     ) {
+        self.check_loop_keeping_writes(scope, expressions, check);
+    }
+
+    /// [`Self::check_loop_with_writes`] that also hands back what the loop wrote, for a caller
+    /// that clears the loop's exit again.
+    fn check_loop_keeping_writes(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        expressions: &[ExprId],
+        check: impl FnOnce(&mut Self),
+    ) -> CheckedLoop {
         let parts = LoopParts::Independent(expressions);
-        self.clear_narrowings_for_loop_parts(scope, parts);
-        check(self);
-        self.clear_narrowings_for_loop_parts(scope, parts);
+        let entry_reads = self.clear_narrowings_for_loop_parts(scope, parts, None);
+        let (_, writes) = self.try_body_written_bindings(|checker| {
+            check(checker);
+            Ty::Unit
+        });
+        let checked = CheckedLoop {
+            writes,
+            entry_reads,
+        };
+        self.clear_loop_exit(scope, parts, &checked);
+        checked
+    }
+
+    /// Clear what a checked loop's writes invalidated at its exit, keeping the type every write and
+    /// the entry still prove.
+    fn clear_loop_exit(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        parts: LoopParts<'_>,
+        checked: &CheckedLoop,
+    ) {
+        self.clear_narrowings_for_loop_parts(
+            scope,
+            parts,
+            Some(LoopExit {
+                writes: &checked.writes,
+                entry_reads: &checked.entry_reads,
+            }),
+        );
     }
 }

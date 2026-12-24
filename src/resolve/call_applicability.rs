@@ -25,6 +25,10 @@ pub(super) struct CallCandidateScore {
     /// parameter's class. The candidate stays for a lone-candidate report, but an overload the
     /// result does reach replaces it.
     pub(super) unreachable_result: bool,
+    /// A callable-reference argument reaches a `Unit`-returning function parameter only because
+    /// that parameter discards the reference's own non-`Unit` result. kotlinc ranks such an
+    /// adapted candidate below one that takes the reference as it is.
+    pub(super) discards_reference_result: bool,
 }
 
 /// Receiver application and argument mapping keep separate declaration coordinates. Only source
@@ -74,6 +78,7 @@ impl CallCandidateScore {
             sam_signatures: Vec::new(),
             lambda_result_fits: true,
             unreachable_result: false,
+            discards_reference_result: false,
         }
     }
 
@@ -134,6 +139,7 @@ pub(super) fn score_with_declaration(
     let sam_signatures = std::cell::RefCell::new(vec![None; args.len()]);
     let lambda_result_mismatch = std::cell::Cell::new(false);
     let unreachable_result_seen = std::cell::Cell::new(false);
+    let discards_reference_result = std::cell::Cell::new(false);
     let record_sam = |source: usize, expected: Ty| {
         let signature = checker.semantic_sam_signature(expected)?;
         *sam_signatures.borrow_mut().get_mut(source)? = Some(signature);
@@ -174,6 +180,9 @@ pub(super) fn score_with_declaration(
         let expected = checker.declared_function_semantic_type(expected);
         note_reference_result(argument, expected);
         let semantic_actual = checker.argument_type_for_expected(scope, argument, actual, expected);
+        let semantic_actual =
+            super::receiver_capture::projection_capture::CallCaptures::new(&checker.fed_source())
+                .operand_beside(expected, semantic_actual);
         let semantic_actual = checker
             .unit_coerced_lambda_type(argument, expected, semantic_actual)
             .unwrap_or(semantic_actual);
@@ -285,6 +294,11 @@ pub(super) fn score_with_declaration(
         if contextual_name {
             return Some(2);
         }
+        // A `@kotlin.NumericClass` conversion is never an exact fit: a candidate needing one ranks
+        // below every candidate whose parameter takes the argument as it is.
+        if checker.numeric_class_conversion(argument, actual, expected) {
+            return Some(0);
+        }
         // A lambda/function-shaped value is not nominally assignable to its SAM classifier;
         // the conversion is precisely what makes the argument applicable. Evaluate that
         // semantic conversion before the ordinary nominal rejection below. Its score remains
@@ -308,6 +322,9 @@ pub(super) fn score_with_declaration(
                 .flatten()
         };
         if sam_conversion.is_some() {
+            if checker.sam_discards_reference_result(scope, expected, argument) {
+                discards_reference_result.set(true);
+            }
             return Some(0);
         }
         // A lambda literal with declared parameter types still postpones its body, so only its
@@ -357,7 +374,7 @@ pub(super) fn score_with_declaration(
         context_only_result
             .then_some(usize::from(contextual_call_result))
             .or_else(|| {
-                let fit = checker.member_argument_score(expected, semantic_actual)?;
+                let fit = checker.member_argument_score(Some(scope), expected, semantic_actual)?;
                 let inferred_fit = declared.is_some_and(|declared| {
                     declared.names_own_variable(
                         parameter,
@@ -392,7 +409,11 @@ pub(super) fn score_with_declaration(
                     .is_fun()
                     .then(|| {
                         checker
-                            .generic_function_constructor_arg_fits(expected, semantic_actual)
+                            .generic_function_constructor_arg_fits(
+                                Some(scope),
+                                expected,
+                                semantic_actual,
+                            )
                             .then_some(1)
                     })
                     .flatten()
@@ -448,7 +469,12 @@ pub(super) fn score_with_declaration(
                     note_reference_result(argument, expected);
                     Some(2)
                 }
-                _ => Some(0),
+                _ => {
+                    if checker.sam_discards_reference_result(scope, expected, argument) {
+                        discards_reference_result.set(true);
+                    }
+                    Some(0)
+                }
             };
         }
         if let TyKind::Fun(function) = expected.non_null().kind() {
@@ -546,6 +572,7 @@ pub(super) fn score_with_declaration(
             ),
             sam_signatures: sam_signatures.into_inner(),
             lambda_result_fits: !lambda_result_mismatch.get(),
+            discards_reference_result: discards_reference_result.get(),
             unreachable_result: unreachable_result_seen.get(),
         });
     }
@@ -576,6 +603,7 @@ pub(super) fn score_with_declaration(
             ),
             sam_signatures: sam_signatures.into_inner(),
             lambda_result_fits: !lambda_result_mismatch.get(),
+            discards_reference_result: discards_reference_result.get(),
             unreachable_result: unreachable_result_seen.get(),
         });
     }
@@ -596,6 +624,8 @@ pub(super) fn score_with_declaration(
         }
         let expected = if is_vararg_slot && !spread {
             parameter.array_read_elem().unwrap_or(Ty::Error)
+        } else if is_vararg_slot {
+            parameter.vararg_whole_array_expectation()
         } else {
             *parameter
         };
@@ -614,8 +644,33 @@ pub(super) fn score_with_declaration(
         ),
         sam_signatures: sam_signatures.into_inner(),
         lambda_result_fits: !lambda_result_mismatch.get(),
+        discards_reference_result: discards_reference_result.get(),
         unreachable_result: unreachable_result_seen.get(),
     })
+}
+
+/// Keep the candidates `preferred` accepts, unless it accepts none: a ranking that only demotes a
+/// candidate never leaves the call without one, so a lone demoted candidate still reports its own
+/// mismatch. Every "kept only when it is the sole kind" step of overload selection is this rule.
+pub(super) fn retain_preferred<T>(candidates: &mut Vec<T>, preferred: impl Fn(&T) -> bool) {
+    if candidates.iter().any(&preferred) {
+        candidates.retain(preferred);
+    }
+}
+
+/// The result-reachability preferences of overload selection, in kotlinc's order: a candidate
+/// whose result-only producer cannot reach its parameter's class, then one that takes a callable
+/// reference only by discarding the reference's own result, is kept only when no other kind is.
+/// Ordinary calls and member extensions both rank by this one operation.
+pub(super) fn retain_result_preferred<T>(
+    candidates: &mut Vec<T>,
+    unreachable_result: impl Fn(&T) -> bool,
+    discards_reference_result: impl Fn(&T) -> bool,
+) {
+    retain_preferred(candidates, |candidate| !unreachable_result(candidate));
+    retain_preferred(candidates, |candidate| {
+        !discards_reference_result(candidate)
+    });
 }
 
 /// Under `+EagerLambdaAnalysis` a lambda's analyzed result discriminates the applicable

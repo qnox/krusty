@@ -13,10 +13,13 @@
 //! for where the code holding the conversion stands ([`sam_class_name`]). A reference to a property
 //! is not given a name here: it prints the property instead.
 
-use krusty::backend::class_names::{member_class_names, site_container_name};
+use krusty::backend::class_names::{member_class_names, site_container_name, source_class_names};
 use krusty::backend::BackendClassifierSource;
-use krusty::ir::{ExprId, IrCallableReferenceTarget, IrExpr, IrFile, IrSamPlacement};
-use krusty::types::{FnSig, Ty, TyKind};
+use krusty::ir::{
+    ClassId, ExprId, IrCallableReferenceTarget, IrExpr, IrFile, IrLocalClassOwner, IrSamPlacement,
+    IrSiteClassContainer,
+};
+use krusty::types::{FnSig, Ty, TyKind, TypeName};
 
 /// What a function value's class name is derived from, apart from its captures.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -54,13 +57,20 @@ pub(super) fn named_shape(expression: &IrExpr, instance: Option<Ty>) -> Option<N
 /// container it names otherwise.
 ///
 /// The name is the container's qualified name, then `sam$`, the interface's qualified name with
-/// `_` for `.`, and `$0`: `p.q.C.sam$p_q_F$0`. The container is the member classifier whose
-/// member holds the conversion, or else the package of the file holding it, whose root adds no
-/// segment (`sam$kotlin_Comparator$0`). Inlined code stands in its caller. kotlinc-wasm 2.5.0-RC
-/// keeps one class per container and interface, so every such conversion shares the `$0` name.
-/// `wasm_sam_conversions_print_their_class_names` in `tests/kotlin_box_wasm_conformance.rs` pins
-/// them.
-pub(super) fn sam_class_name(ir: &IrFile, expression: ExprId) -> Option<String> {
+/// `_` for `.`, and `$0`: `p.q.C.sam$p_q_F$0`. The container is the nearest enclosing member
+/// classifier, or else the outermost local classifier or anonymous object declared in a top-level
+/// function (`p.q.Local.sam$p_q_F$0`, `p.q.<no name provided>.sam$p_q_F$0`), or the package of
+/// the file holding it, whose root adds no segment (`sam$kotlin_Comparator$0`). An enum entry body
+/// has no source container spelling and returns `None`. Inlined code stands in its caller.
+/// kotlinc-wasm keeps one class per container and interface, so every such conversion shares the
+/// `$0` name. `wasm_sam_conversions_print_their_class_names` and
+/// `wasm_local_and_anonymous_sam_conversions_print_their_class_names` in
+/// `tests/kotlin_box_wasm_conformance.rs` pin them.
+pub(super) fn sam_class_name(
+    ir: &IrFile,
+    expression: ExprId,
+    enclosing_class: Option<ClassId>,
+) -> Option<String> {
     let IrExpr::Lambda {
         sam: Some(target), ..
     } = ir.expr(expression)
@@ -69,10 +79,24 @@ pub(super) fn sam_class_name(ir: &IrFile, expression: ExprId) -> Option<String> 
     };
     // Boundary conversions: kotlinc-wasm spells these names into the class name it prints.
     let mut name = match target.placement {
-        IrSamPlacement::ThisFile => match ir.expression_owners.get(&expression) {
-            Some(&owner) => member_classifier_name(ir, owner)?,
-            None => ir.package.clone().unwrap_or_default(),
-        },
+        IrSamPlacement::ThisFile => {
+            if enclosing_class.is_some_and(|class| {
+                ir.classes
+                    .get(class as usize)
+                    .is_some_and(|declaration| declaration.is_enum_entry)
+            }) {
+                // Expressions in an enum entry body record the parent enum in `expression_owners`,
+                // not the entry subclass, so check the enclosing body's own class first.
+                return None;
+            }
+            match ir.expression_owners.get(&expression) {
+                Some(&owner) => sam_container_name(ir, owner)?,
+                None => ir.package.clone().unwrap_or_default(),
+            }
+        }
+        IrSamPlacement::Dependency(IrSiteClassContainer::Class(class)) => {
+            sam_container_name_for_class(ir, class)?
+        }
         IrSamPlacement::Dependency(container) => site_container_name(ir, container)?,
         IrSamPlacement::UnnamedDependencyClass => return None,
     };
@@ -89,14 +113,54 @@ pub(super) fn sam_class_name(ir: &IrFile, expression: ExprId) -> Option<String> 
     Some(name)
 }
 
-/// The qualified name of this file's member classifier `owner`. A local classifier or an
-/// anonymous object has none of this shape.
-fn member_classifier_name(ir: &IrFile, owner: krusty::types::TypeName) -> Option<String> {
+/// The qualified name of the container owning a SAM conversion inside `owner`.
+fn sam_container_name(ir: &IrFile, owner: TypeName) -> Option<String> {
     let class = ir.class_id_by_name(owner)?;
-    if krusty::backend::is_declared_in_executable_code(ir, class) {
-        return None;
+    sam_container_name_for_class(ir, class)
+}
+
+/// Walk `class` outward through any local or anonymous enclosing classes until reaching either the
+/// nearest member classifier or the outermost local/anonymous class inside a top-level callable.
+fn sam_container_name_for_class(ir: &IrFile, mut class: ClassId) -> Option<String> {
+    let mut seen = krusty::fx_hash::HashSet::default();
+    while seen.insert(class) {
+        let declaration = ir.classes.get(class as usize)?;
+        if declaration.is_enum_entry {
+            return None;
+        }
+        if !krusty::backend::is_declared_in_executable_code(ir, class) {
+            return Some(source_class_names(ir, class)?.qualified);
+        }
+        if let Some(site) = &declaration.site_name {
+            match site.container {
+                IrSiteClassContainer::Class(parent) => {
+                    class = parent;
+                    continue;
+                }
+                IrSiteClassContainer::Classifier(parent) => {
+                    return Some(member_class_names(parent).qualified);
+                }
+                IrSiteClassContainer::Package(_) => {
+                    return Some(source_class_names(ir, class)?.qualified);
+                }
+            }
+        }
+        if let Some(copy) = ir.specialized_anonymous_classes.get(&class) {
+            class = copy.source;
+            continue;
+        }
+        let provenance = ir.local_class_name_provenance.get(&class)?;
+        match provenance.lexical_owner {
+            Some(IrLocalClassOwner::Class(parent)) => {
+                class = parent;
+            }
+            Some(IrLocalClassOwner::External(parent)) => {
+                return Some(member_class_names(parent).qualified);
+            }
+            None => return Some(source_class_names(ir, class)?.qualified),
+        }
     }
-    Some(krusty::backend::class_names::source_class_names(ir, class)?.qualified)
+    None
 }
 
 fn function_signature(ty: Ty) -> Option<&'static FnSig> {
@@ -164,6 +228,58 @@ fn erased_capture(ty: Ty, classifiers: &dyn BackendClassifierSource) -> Option<T
     }
 }
 
+/// The simple class name kotlinc-wasm gives the Kotlin function value that wraps a JavaScript
+/// function of the type `signature`, in the package of the external declaration that passes it:
+/// `__JsClosureToKotlinClosure_` and the type in parentheses (`(Int,String)->Boolean`), measured with kotlinc-wasm 2.5.0. `None` when a parameter or the
+/// result is a type whose spelling in that name is not measured (a nullable function type, a
+/// `suspend` type).
+pub(super) fn js_closure_class_name(package: &[String], signature: &FnSig) -> Option<String> {
+    let prefix: String = package
+        .iter()
+        .map(|segment| format!("{segment}."))
+        .collect();
+    Some(format!(
+        "{prefix}__JsClosureToKotlinClosure_({})",
+        js_closure_function_type(signature)?
+    ))
+}
+
+/// A function type as a JavaScript closure's class name spells it: its parameters in
+/// parentheses, `->`, then its result. A nested function type is wrapped in parentheses.
+fn js_closure_function_type(signature: &FnSig) -> Option<String> {
+    if signature.suspend || signature.has_receiver || signature.context_count != 0 {
+        return None;
+    }
+    let params = signature
+        .params
+        .iter()
+        .map(|&param| js_closure_type(param))
+        .collect::<Option<Vec<_>>>()?;
+    Some(format!(
+        "({})->{}",
+        params.join(","),
+        js_closure_type(signature.ret)?
+    ))
+}
+
+/// A type as a JavaScript closure's class name spells it: its simple name, `?` when nullable.
+/// A nullable function type is not measured.
+fn js_closure_type(ty: Ty) -> Option<String> {
+    let name = match ty.non_null().kind() {
+        TyKind::Unit => "Unit".to_owned(),
+        TyKind::Obj(class, _) => member_class_names(class).simple,
+        TyKind::Fun(signature) if !ty.is_nullable() => {
+            return Some(format!("({})", js_closure_function_type(signature)?));
+        }
+        _ => return None,
+    };
+    Some(if ty.is_nullable() {
+        format!("{name}?")
+    } else {
+        name
+    })
+}
+
 /// The simple class name of a function value of `shape` capturing values encoded as `captures`.
 pub(super) fn class_name(shape: NamedShape, captures: &[String]) -> String {
     let mut name = String::new();
@@ -221,6 +337,8 @@ mod tests {
                 role: None,
                 companion: None,
                 enum_entries_accessor: None,
+                creator_field_type: None,
+                annotation_constructor: None,
             }))
         }
     }

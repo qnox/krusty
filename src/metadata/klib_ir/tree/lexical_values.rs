@@ -19,7 +19,7 @@ impl KlibIrArena {
         &self,
         initializer: KlibIrExprId,
     ) -> (Vec<&KlibIrSymbol>, Vec<&KlibIrSymbol>) {
-        self.lexical_reads_from(vec![initializer], HashSet::default())
+        self.lexical_reads_from(vec![initializer], HashSet::default(), None)
     }
 
     /// The value symbols reachable through a function and its nested closures, and the callees
@@ -29,19 +29,43 @@ impl KlibIrArena {
         &'a self,
         function: &'a KlibIrFunction,
     ) -> (Vec<&'a KlibIrSymbol>, Vec<&'a KlibIrSymbol>) {
+        self.lexical_references_with_return_value(function, None)
+    }
+
+    /// The lexical references after a checked lowering maps a return target to the implicit
+    /// value it returns. A nested closure referring to that target reads the value in turn.
+    pub(crate) fn lexical_references_with_return_value<'a>(
+        &'a self,
+        function: &'a KlibIrFunction,
+        return_value: Option<(&KlibIrSymbol, &'a KlibIrSymbol)>,
+    ) -> (Vec<&'a KlibIrSymbol>, Vec<&'a KlibIrSymbol>) {
         let mut pending = Vec::new();
         let mut declarations = HashSet::default();
         self.push_lexical_body(function, &mut declarations, &mut pending);
         pending.reverse();
-        self.lexical_reads_from(pending, declarations)
+        self.lexical_reads_from(pending, declarations, return_value)
+    }
+
+    /// The value symbols reachable through a block of statements (an `init` block) and its nested
+    /// closures, and the callees they call or construct.
+    pub(crate) fn lexical_references_in_statements<'a>(
+        &'a self,
+        statements: &'a [KlibIrStatement],
+    ) -> (Vec<&'a KlibIrSymbol>, Vec<&'a KlibIrSymbol>) {
+        let mut pending = Vec::new();
+        let mut declarations = HashSet::default();
+        self.push_lexical_statements(statements, &mut declarations, &mut pending);
+        pending.reverse();
+        self.lexical_reads_from(pending, declarations, None)
     }
 
     /// The value symbols a body reads and the function and constructor symbols it calls.
-    fn lexical_reads_from(
-        &self,
+    fn lexical_reads_from<'a>(
+        &'a self,
         mut pending: Vec<KlibIrExprId>,
         mut declarations: HashSet<KlibIrSymbol>,
-    ) -> (Vec<&KlibIrSymbol>, Vec<&KlibIrSymbol>) {
+        return_value: Option<(&KlibIrSymbol, &'a KlibIrSymbol)>,
+    ) -> (Vec<&'a KlibIrSymbol>, Vec<&'a KlibIrSymbol>) {
         let mut callees = Vec::new();
         let mut expressions = HashSet::default();
         let mut values = Vec::new();
@@ -63,6 +87,13 @@ impl KlibIrArena {
             match &expression.kind {
                 KlibIrExprKind::GetValue { symbol, .. }
                 | KlibIrExprKind::SetValue { symbol, .. } => values.push(symbol),
+                KlibIrExprKind::Return { target, .. } => {
+                    if let Some((_, value)) =
+                        return_value.filter(|(returned, _)| *returned == target)
+                    {
+                        values.push(value);
+                    }
+                }
                 KlibIrExprKind::ConstructorCall { access, .. }
                 | KlibIrExprKind::Call { access, .. } => callees.push(&access.symbol),
                 KlibIrExprKind::FunctionExpression { function, .. }
@@ -167,14 +198,14 @@ impl KlibIrArena {
 }
 
 impl KlibIrArena {
-    /// Value symbols the closures, local functions and local classes declared in `statements`
-    /// mention. A variable `statements` declare is captured by a nested declaration exactly when
-    /// it is among them: a serialized symbol names one declaration.
-    pub(crate) fn nested_lexical_value_symbols<'a>(
+    /// Value symbols mentioned by nested declarations, and writes evaluated in this frame.
+    /// A serialized symbol names one declaration, independently of its source spelling.
+    pub(crate) fn lexical_frame_value_uses<'a>(
         &'a self,
         statements: &'a [KlibIrStatement],
-    ) -> HashSet<&'a KlibIrSymbol> {
+    ) -> (HashSet<&'a KlibIrSymbol>, HashSet<&'a KlibIrSymbol>) {
         let mut nested = HashSet::default();
+        let mut writes = HashSet::default();
         let mut pending = Vec::new();
         self.push_frame_statements(statements, &mut nested, &mut pending);
         while let Some(id) = pending.pop() {
@@ -192,10 +223,14 @@ impl KlibIrArena {
                     nested.extend(self.lexical_value_symbols(self.function(*function)));
                     push_child_expressions(self, &self.expr(id).kind, &mut pending);
                 }
+                KlibIrExprKind::SetValue { symbol, value, .. } => {
+                    writes.insert(symbol);
+                    pending.push(*value);
+                }
                 kind => push_child_expressions(self, kind, &mut pending),
             }
         }
-        nested
+        (nested, writes)
     }
 
     /// Push the expressions `statements` evaluate in their own frame, and add the values their
@@ -215,7 +250,7 @@ impl KlibIrArena {
                     let mut declarations = HashSet::default();
                     let mut bodies = Vec::new();
                     self.push_lexical_class(self.class(*class), &mut declarations, &mut bodies);
-                    nested.extend(self.lexical_reads_from(bodies, declarations).0);
+                    nested.extend(self.lexical_reads_from(bodies, declarations, None).0);
                 }
                 statement => {
                     push_statement_expressions(self, std::slice::from_ref(statement), pending)

@@ -129,12 +129,15 @@ impl ProductionSignatureSemantics<'_> {
                     &argument_types,
                 );
                 let ty = self.apply_demanded_member_expecting(
-                    receiver.get(),
+                    scope,
                     member,
-                    &signature,
-                    &argument_types,
-                    type_arguments,
-                    expected.map(crate::fir::ResolvedTy::get),
+                    super::demanded_source_call::DemandedSourceCall::with_mapped_arguments(
+                        Some(receiver.get()),
+                        &signature,
+                        &argument_types,
+                        type_arguments,
+                        expected.map(crate::fir::ResolvedTy::get),
+                    ),
                 )?;
                 self.record_source_selected_publication(
                     origin,
@@ -165,15 +168,14 @@ impl ProductionSignatureSemantics<'_> {
             // A selected source extension is typed from its own demanded signature, located by its
             // stable identity: a member extension imported from an object has no top-level key.
             let signature = demand(declaration)?;
-            let call = super::demanded_source_call::DemandedSourceCall {
-                receiver: Some(receiver.get()),
-                signature: &signature,
-                arguments: &argument_types,
-                argument_kinds: None,
-                explicit_type_arguments: type_arguments,
-                expected: expected.map(crate::fir::ResolvedTy::get),
-            };
-            let ty = self.apply_demanded_declared_callable(declaration, call)?;
+            let call = super::demanded_source_call::DemandedSourceCall::with_mapped_arguments(
+                Some(receiver.get()),
+                &signature,
+                &argument_types,
+                type_arguments,
+                expected.map(crate::fir::ResolvedTy::get),
+            );
+            let ty = self.apply_demanded_declared_callable(scope, declaration, call)?;
             self.record_source_selected_publication(origin, publication, &signature, ty, inputs);
             return Ok(crate::fir::ResolvedMemberCall {
                 ty: Some(ty),

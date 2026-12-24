@@ -35,6 +35,8 @@ pub struct ClassNode {
     pub outer_class: Option<OuterClass>,
     /// `InnerClasses`, in table order.
     pub inner_classes: Vec<InnerClass>,
+    /// The ordered direct subclass names from a present `PermittedSubclasses` attribute.
+    pub permitted_subclasses: Option<Vec<String>>,
     pub visible_annotations: Vec<Annotation>,
     pub invisible_annotations: Vec<Annotation>,
     pub deprecated: bool,
@@ -99,6 +101,11 @@ pub struct ClassMethod {
 impl ClassNode {
     /// Read the class file `bytes`.
     pub fn read(bytes: &[u8]) -> Result<ClassNode, ClassReadError> {
-        read::read_class(bytes)
+        read::read_class(bytes, read::Purpose::Copy)
+    }
+
+    /// Read attributes needed for structural comparison, including those a class copy cannot emit.
+    pub fn read_for_comparison(bytes: &[u8]) -> Result<ClassNode, ClassReadError> {
+        read::read_class(bytes, read::Purpose::Compare)
     }
 }

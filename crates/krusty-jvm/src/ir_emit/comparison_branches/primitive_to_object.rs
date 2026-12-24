@@ -51,6 +51,29 @@ impl Emitter<'_> {
         true
     }
 
+    /// Evaluate both operands of a primitive-to-object comparison in statement position and discard them.
+    pub(super) fn emit_primitive_to_object_discard(
+        &mut self,
+        lhs: ExprId,
+        rhs: ExprId,
+        code: &mut CodeBuilder,
+    ) -> bool {
+        let Some(operands) = self.primitive_to_object_operands(lhs, rhs) else {
+            return false;
+        };
+        self.emit_operands(&[lhs, rhs], code);
+        if !code.is_dead() {
+            if operands.left_is_primitive {
+                code.pop();
+                discard(operands.primitive, code);
+            } else {
+                discard(operands.primitive, code);
+                code.pop();
+            }
+        }
+        true
+    }
+
     /// Whether `lhs == rhs` compares as `PrimitiveToObjectComparison`, a branch of its own.
     pub(super) fn is_primitive_to_object_comparison(&self, lhs: ExprId, rhs: ExprId) -> bool {
         self.primitive_to_object_operands(lhs, rhs).is_some()
@@ -111,7 +134,7 @@ impl Emitter<'_> {
             store(primitive, slot, code);
             (slot, self.lease_frame_temporary(temp, primitive))
         });
-        let height = code.stack_height().max(0);
+        let compare_stack = code.stack_snapshot();
         let compare = code.new_label();
         code.dup();
         if jvm_box_primitive(reference).is_some() {
@@ -132,7 +155,7 @@ impl Emitter<'_> {
         }
         code.goto(wrong_type);
         self.bind(compare, code);
-        code.set_stack(u16::try_from(height).unwrap_or(u16::MAX));
+        code.restore_stack(&compare_stack);
         unbox_prim_from(self.cw, code, reference, primitive);
         if let Some((slot, lease)) = stored {
             load(primitive, slot, code);

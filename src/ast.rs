@@ -38,7 +38,10 @@ pub use backing_field_reads::{accessor_uses_backing_field, getter_declares_field
 pub use binary_reference_tokens::BinaryReferenceTokens;
 pub(crate) use call_shape::explicit_call_receiver;
 pub use call_shape::{first_lambda_param_or_it, lambda_params_or_implicit};
-pub use constructors::{CtorDelegation, CtorDelegationCall, PrimaryCtorLines, SecondaryCtor};
+pub use constructors::{
+    CtorDelegation, CtorDelegationCall, PrimaryConstructorModifiers, PrimaryCtorLines,
+    SecondaryCtor,
+};
 pub use declaration_prefixes::{
     DeclarationPrefix, DeclarationPrefixes, ModifierKeyword, WrittenModifiers,
 };
@@ -318,7 +321,7 @@ impl WhenCondition {
 
 #[derive(Clone, Debug)]
 pub enum TemplatePart {
-    Str(KtString),
+    Str(KtString, Span, u32),
     Expr(ExprId),
 }
 
@@ -328,6 +331,9 @@ pub enum Stmt {
     Local {
         is_var: bool,
         name: String,
+        /// Span of the name identifier, where kotlinc reports a conflicting declaration. A
+        /// generated local carries the span of the construct that introduced it.
+        name_span: Span,
         ty: Option<TypeRef>,
         init: ExprId,
     },
@@ -336,6 +342,8 @@ pub enum Stmt {
     /// (whose initializer is mandatory).
     LocalLateinit {
         name: String,
+        /// Span of the name identifier, like [`Stmt::Local::name_span`].
+        name_span: Span,
         ty: TypeRef,
     },
     /// `val`/`var name (: type)? by delegate` — a local delegated property. Reads route through the
@@ -344,6 +352,8 @@ pub enum Stmt {
     LocalDelegate {
         is_var: bool,
         name: String,
+        /// Span of the name identifier, like [`Stmt::Local::name_span`].
+        name_span: Span,
         ty: Option<TypeRef>,
         delegate: ExprId,
         /// Span of the `by` keyword. A diagnostic about the delegate's suitability AS a delegate is
@@ -418,6 +428,9 @@ pub enum Stmt {
     /// `for (name in start <op> end (step s)?) body` over an integer range.
     For {
         name: String,
+        /// Span of the variable's name, where a mismatch with its declared type is reported.
+        name_span: Span,
+        ty: Option<TypeRef>,
         range: ForRange,
         body: ExprId,
         label: Option<String>,
@@ -425,6 +438,9 @@ pub enum Stmt {
     /// `for (name in iterable) body` over an array (element iteration).
     ForEach {
         name: String,
+        /// Span of the variable's name, where a mismatch with its declared type is reported.
+        name_span: Span,
+        ty: Option<TypeRef>,
         iterable: ExprId,
         body: ExprId,
         label: Option<String>,
@@ -472,6 +488,14 @@ pub struct DestructureEntry {
     pub name: String,
     /// Span of the written name, including a bare `_`.
     pub name_span: Span,
+    /// Span where this entry starts (`val`/`var` keyword when present, else `name_span`).
+    pub entry_span: Span,
+    /// Span of the explicit `= property` source name when present, else `name_span`.
+    pub property_span: Span,
+    /// 1-based source line of `entry_span`, attached after parsing.
+    pub entry_line: u32,
+    /// 1-based source line of `property_span`, attached after parsing.
+    pub property_line: u32,
     pub mutable: bool,
     pub ignored: bool,
 }
@@ -870,8 +894,7 @@ impl FunDecl {
     pub fn is_companion_block_member(&self) -> bool {
         self.flags.has(FdFlags::IS_COMPANION_BLOCK_MEMBER)
     }
-    /// The `external` modifier. krusty does not implement an external body; the modifier is
-    /// recorded because a declaration diagnostic renders it.
+    /// Whether this declaration implements its body through the target's external linkage.
     #[inline]
     pub fn is_external(&self) -> bool {
         self.flags.has(FdFlags::IS_EXTERNAL)
@@ -996,6 +1019,15 @@ impl std::ops::Deref for ClassDecl {
     }
 }
 
+/// A `context(…)` clause written on a class while `ContextParameters` is enabled.
+#[derive(Clone, Debug)]
+pub struct RejectedContextClause {
+    /// The `context` keyword the clause starts at.
+    pub span: Span,
+    /// The legacy-receiver entries written without a name, in source order.
+    pub unnamed: Vec<Span>,
+}
+
 #[derive(Clone, Debug)]
 pub struct ClassDecl {
     pub name: String,
@@ -1014,6 +1046,9 @@ pub struct ClassDecl {
     /// constructor inputs and implicit receivers of every instance body; they are not ordinary
     /// primary-constructor parameters or properties.
     pub context_params: Vec<Param>,
+    /// A context clause the language does not allow on a class, kept for the checker to report.
+    /// The classifier carries none of its parameters, so its body checks as if it were absent.
+    pub rejected_context: Option<RejectedContextClause>,
     /// Source names of enclosing declaration type parameters visible to a parser-hoisted local or
     /// anonymous classifier. These are uses of the enclosing declarations' semantic parameters,
     /// never declarations owned by this classifier. Pass 1 consumes this compact lexical inventory
@@ -1028,13 +1063,8 @@ pub struct ClassDecl {
     /// properties, initialization, and supertypes live on that ordinary [`ClassDecl`]; this edge only
     /// records Kotlin's outer-class-to-companion-value relationship.
     pub companion: Option<DeclId>,
-    /// The PRIMARY constructor's declared visibility (`class C protected constructor(…)`) —
-    /// `Public` when unmodified. Carried into `@Metadata` `Constructor.flags`; a protected one
-    /// also reaches the JVM `<init>` access flags.
-    pub primary_ctor_visibility: Visibility,
-    /// Span of an explicit primary-constructor visibility modifier. The data-copy visibility
-    /// migration diagnostic points at the modifier rather than the whole constructor.
-    pub primary_ctor_visibility_span: Option<Span>,
+    /// Declared visibility, modifier span, and `actual` flag of the primary constructor header.
+    pub primary_ctor_modifiers: PrimaryConstructorModifiers,
     /// Properties declared in the class *body* (`class C { val x = … }`) — backing field + accessor,
     /// initialized in the primary constructor.
     pub body_props: Vec<PropDecl>,
@@ -1069,6 +1099,8 @@ pub struct ClassDecl {
     /// `fun interface Name { fun m(…): R }` — a SAM (single-abstract-method) interface; a lambda is
     /// convertible to it.
     pub is_fun_interface: bool,
+    /// The declaration wrote `external`: its values are owned by the host, not by Kotlin.
+    pub is_external: bool,
     /// Inheritance modality (`final` / `open` / `abstract` / `sealed`). Replaces the old
     /// `is_open` + `is_abstract` + `is_sealed` booleans; read via the `is_open()` / `is_abstract()` /
     /// `is_sealed()` accessors (which preserve the prior bool semantics, incl. `sealed ⟹ abstract+open`).
@@ -1370,6 +1402,8 @@ pub struct PropDecl {
     pub is_lateinit: bool,
     /// The written `lateinit` modifier, when this property came from source.
     pub lateinit_span: Option<Span>,
+    /// The written `const` modifier, when this property came from source.
+    pub const_span: Option<Span>,
     /// `true` if the source declaration carried the `external` modifier.
     pub is_external: bool,
     /// `true` if the source declaration carried the `expect` modifier.
@@ -1693,6 +1727,9 @@ pub struct File {
     pub when_subject_variables: crate::fx_hash::HashSet<u32>,
     /// Assignment lvalue spans keyed by statement ID.
     pub assignment_target_spans: crate::fx_hash::HashMap<u32, Span>,
+    /// The span of the member name an assignment statement writes (`a.name = v`), keyed by
+    /// statement ID; a backticked name is longer than its decoded spelling.
+    pub assignment_member_name_spans: crate::fx_hash::HashMap<u32, Span>,
     /// `target.assign(value)` for `target = value`, the call kotlinc's assignment plugin makes of
     /// an assignment to an annotated `val`, keyed by statement ID.
     pub assignment_overload_calls: crate::fx_hash::HashMap<u32, ExprId>,
@@ -1727,6 +1764,9 @@ pub struct File {
     /// them as mutable locals, since their initialization is an ordinary store; the checker's
     /// definite-assignment analysis allows that store exactly once.
     pub deferred_val_declarations: crate::fx_hash::HashSet<StmtId>,
+    /// Local declarations the parser made for a desugaring (an inc/dec's receiver, value and
+    /// original). No source declares them, so no redeclaration conflict involves them.
+    pub generated_locals: crate::fx_hash::HashSet<StmtId>,
     /// Name of each NAMED annotation argument, keyed by that argument's own `ExprId`
     /// (`@Deprecated("gone", level = HIDDEN)` → the `HIDDEN` expression maps to `"level"`).
     /// Sparse: a positional argument has no entry. Annotation elements have defaults and may be
@@ -1948,6 +1988,8 @@ pub struct File {
     /// The full source range of a written type, keyed by its shorter classifier anchor.
     /// A type whose anchor already covers the full range needs no entry.
     pub written_type_spans: crate::fx_hash::HashMap<Span, Span>,
+    /// Complete written supertype list, keyed by its first type reference.
+    pub written_supertype_lists: crate::fx_hash::HashMap<u32, Span>,
     /// Every `typealias Name<T…> = Target`: the alias name, its declared type-parameter names, and
     /// the complete source target shape. Resolution binds this once for semantic use and metadata.
     pub type_alias_fun: Vec<(String, Vec<String>, TypeRef)>,
@@ -2021,11 +2063,13 @@ impl File {
         self.stmt_lines = Vec::new();
         self.assignment_target_lines = Default::default();
         self.deferred_val_declarations = Default::default();
+        self.generated_locals = Default::default();
         self.value_operator_spans = Default::default();
         self.when_subject_variables = Default::default();
         // Both return-label span tables are keyed by the arenas released here.
         self.return_label_spans.clear();
         self.assignment_target_spans = Default::default();
+        self.assignment_member_name_spans = Default::default();
         self.assignment_overload_calls = Default::default();
         self.compound_assignment_read_spans = Default::default();
         self.init_blocks = Default::default();
@@ -2151,6 +2195,14 @@ impl File {
 
     pub fn expr(&self, id: ExprId) -> &Expr {
         &self.expr_arena[id.0 as usize]
+    }
+
+    /// 1-based start line of parsed expression `expr`, when recorded.
+    pub fn expr_line(&self, expr: ExprId) -> Option<u32> {
+        self.expr_lines
+            .get(expr.0 as usize)
+            .copied()
+            .filter(|&line| line != 0)
     }
 
     pub fn stmt(&self, id: StmtId) -> &Stmt {
@@ -2312,17 +2364,24 @@ impl File {
                 access,
                 element,
                 indices,
+            } => {
+                fe(*receiver)
+                    || fe(*access)
+                    || fe(*element)
+                    || indices.iter().any(|&index| fe(index))
             }
-            | Expr::SafeIndexIncDec {
+            Expr::SafeIndexIncDec {
                 receiver,
                 access,
                 element,
                 indices,
+                updated,
                 ..
             } => {
                 fe(*receiver)
                     || fe(*access)
                     || fe(*element)
+                    || fe(*updated)
                     || indices.iter().any(|&index| fe(index))
             }
             Expr::Call { callee, args } => fe(*callee) || args.iter().any(|&a| fe(a)),
@@ -2493,6 +2552,15 @@ fn expr_refs_name_inner(
 // ---- S-expression debug printer (used by parser tests) ---------------------------------------
 
 impl File {
+    /// The whole written type that begins at `anchor` (its type arguments and nullability
+    /// included), or `anchor` itself when the type is written as that one token.
+    pub fn written_type_span(&self, anchor: Span) -> Span {
+        self.written_type_spans
+            .get(&anchor)
+            .copied()
+            .unwrap_or(anchor)
+    }
+
     pub fn debug_tree(&self) -> String {
         let mut s = String::new();
         for &d in &self.decls {
@@ -2835,7 +2903,7 @@ impl File {
                 out.push_str("(template");
                 for p in parts {
                     match p {
-                        TemplatePart::Str(s) => out.push_str(&format!(" {s:?}")),
+                        TemplatePart::Str(s, ..) => out.push_str(&format!(" {s:?}")),
                         TemplatePart::Expr(e) => {
                             out.push(' ');
                             self.write_expr(*e, out);

@@ -48,27 +48,32 @@ def descendants(root):
     return found
 
 
+def kind_of_argv(argv):
+    if not argv:
+        return None
+    line = ' '.join(argv)
+    # The Bazel integration runs a copy of the binary named `krusty.bin`, whose startup args pass
+    # `--jps-builder ... jvm-inc-builder_deploy.jar`; match the executable before scanning args.
+    if os.path.basename(argv[0]) in ('krusty', 'krusty.bin'):
+        return 'krusty'
+    # kotlinc's compile process: Gradle's Kotlin daemon, or the worker of intellij-community's own
+    # Bazel builder (`jvm-inc-builder_deploy.jar`), which compiles its Kotlin with the embedded
+    # compiler (and its Java with javac, in the same process).
+    if 'KotlinCompileDaemon' in line or 'jvm-inc-builder' in line:
+        return 'kotlin_daemon'
+    # The wrapper, the launcher, the daemon and its workers.
+    if any(m in line for m in ('org.gradle.', 'gradle-wrapper', 'gradle-cli-main')):
+        return 'gradle'
+    return 'other'
+
+
 def kind(pid):
     try:
         with open(f'/proc/{pid}/cmdline', 'rb') as f:
             argv = [a.decode(errors='replace') for a in f.read().split(b'\0') if a]
     except OSError:
         return None
-    if not argv:
-        return None
-    line = ' '.join(argv)
-    # kotlinc's compile process: Gradle's Kotlin daemon, or the worker of intellij-community's own
-    # Bazel builder (`jvm-inc-builder_deploy.jar`), which compiles its Kotlin with the embedded
-    # compiler (and its Java with javac, in the same process).
-    if 'KotlinCompileDaemon' in line or 'jvm-inc-builder' in line:
-        return 'kotlin_daemon'
-    # The Bazel integration runs a copy of the binary named `krusty.bin`.
-    if os.path.basename(argv[0]) in ('krusty', 'krusty.bin'):
-        return 'krusty'
-    # The wrapper, the launcher, the daemon and its workers.
-    if any(m in line for m in ('org.gradle.', 'gradle-wrapper', 'gradle-cli-main')):
-        return 'gradle'
-    return 'other'
+    return kind_of_argv(argv)
 
 
 def resident(pid):

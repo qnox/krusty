@@ -49,6 +49,7 @@ use type_aliases::decode_type_aliases;
 use type_decoding::{decode_metadata_type, MetadataTypeSource};
 #[cfg(test)]
 use type_facts::ParsedTypeFacts;
+pub(in crate::jvm) use type_facts::COMPOSABLE_ANNOTATION;
 use type_facts::{parse_type_facts, parse_type_nullable};
 
 pub use enclosing_type_parameters::{RawMetadata, ScopedTypeParameter};
@@ -746,6 +747,54 @@ fn decode_value_parameter_types(
     (declared, receiver_shape)
 }
 
+/// For each declared parameter, the declared parameters (by position) in a dependency cycle with it,
+/// itself included when it is in one: `E` in `E : Enum<E>`, and `A` and `B` in `A : Node<B>`,
+/// `B : Node<A>`. `names` are the declared parameters' names and `bounds` their decoded bounds.
+fn cyclic_parameters(names: &[String], bounds: &[Vec<Ty>]) -> Vec<Vec<usize>> {
+    fn mentioned(ty: Ty, names: &[String], out: &mut Vec<usize>) {
+        let ty = ty.non_null();
+        if let TyKind::TyParam(name, _) = ty.kind() {
+            if let Some(position) = names
+                .iter()
+                .position(|candidate| candidate == name.as_str())
+            {
+                out.push(position);
+            }
+        }
+        for argument in ty.type_args() {
+            mentioned(*argument, names, out);
+        }
+    }
+    let direct = bounds
+        .iter()
+        .map(|parameter_bounds| {
+            let mut out = Vec::new();
+            for bound in parameter_bounds {
+                mentioned(*bound, names, &mut out);
+            }
+            out
+        })
+        .collect::<Vec<_>>();
+    let reachable = |from: usize| {
+        let mut seen = vec![false; direct.len()];
+        let mut pending = direct[from].clone();
+        while let Some(next) = pending.pop() {
+            if !std::mem::replace(&mut seen[next], true) {
+                pending.extend(direct[next].iter().copied());
+            }
+        }
+        seen
+    };
+    let reach = (0..direct.len()).map(reachable).collect::<Vec<_>>();
+    (0..direct.len())
+        .map(|from| {
+            (0..direct.len())
+                .filter(|to| reach[from][*to] && reach[*to][from])
+                .collect()
+        })
+        .collect()
+}
+
 fn type_parameter_context(
     inherited: &[(u64, String)],
     inherited_bounds: &[Vec<Ty>],
@@ -768,27 +817,61 @@ fn type_parameter_context(
     }
     let mut formal_bounds = inherited_bounds.to_vec();
     formal_bounds.resize(inherited.len(), Vec::new());
-    // Upper bounds are decoded before the erasure map exists, so they see an empty bound table.
-    let bounds = HashMap::default();
-    let source = MetadataTypeSource {
-        type_table,
-        records,
-        d2,
-        tparams: &names,
-        bounds: &bounds,
-    };
-    formal_bounds.extend(resolved.into_iter().map(|parameter| {
-        let inline = parameter
-            .upper_bound_bodies
+    // A bound can name another parameter (`E : T?` with `T : Any`), whose own declared bound the
+    // decoded occurrence must carry. The first pass has no erasure table, so it sees every
+    // parameter as unbounded; each further pass decodes against the table of the one before, until
+    // the bounds stop changing (a chain of dependent parameters settles in as many passes as it is
+    // long). A parameter in a dependency cycle with another (`E : Enum<E>`, or `A : Node<B>` with
+    // `B : Node<A>`) never sees the bound of a parameter in its own cycle, which would nest one more
+    // bound into every pass: inside the cycle an occurrence stays the bare parameter, as the
+    // declaration spells it.
+    let inherited_count = inherited.len();
+    let decode_bounds = |bounds: &HashMap<String, Ty>, hidden: &[Vec<usize>]| {
+        resolved
             .iter()
-            .filter_map(|body| decode_metadata_type(body, &source, false, 0));
-        let indexed = parameter.upper_bound_ids.iter().filter_map(|id| {
-            let (body, nullable) = type_table_entry(type_table?, *id as usize)?;
-            decode_metadata_type(body, &source, nullable, 0)
-        });
-        inline.chain(indexed).collect()
-    }));
-    let erasure_bounds = primary_erasure_bounds(&formals, &formal_bounds);
+            .enumerate()
+            .map(|(position, parameter)| {
+                let mut visible = bounds.clone();
+                for cyclic in &hidden[position] {
+                    visible.remove(formals[inherited_count + cyclic].as_str());
+                }
+                let source = MetadataTypeSource {
+                    type_table,
+                    records,
+                    d2,
+                    tparams: &names,
+                    bounds: &visible,
+                };
+                let inline = parameter
+                    .upper_bound_bodies
+                    .iter()
+                    .filter_map(|body| decode_metadata_type(body, &source, false, 0));
+                let indexed = parameter.upper_bound_ids.iter().filter_map(|id| {
+                    let (body, nullable) = type_table_entry(type_table?, *id as usize)?;
+                    decode_metadata_type(body, &source, nullable, 0)
+                });
+                inline.chain(indexed).collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let mut bounds = HashMap::default();
+    let no_hidden = vec![Vec::new(); resolved.len()];
+    let first_pass = decode_bounds(&bounds, &no_hidden);
+    let hidden = cyclic_parameters(&formals[inherited_count..], &first_pass);
+    let mut erasure_bounds;
+    let mut passes = 0;
+    let mut declared_bounds = first_pass;
+    loop {
+        formal_bounds.truncate(inherited_count);
+        formal_bounds.extend(declared_bounds);
+        erasure_bounds = primary_erasure_bounds(&formals, &formal_bounds);
+        passes += 1;
+        if erasure_bounds == bounds || passes > formals.len() {
+            break;
+        }
+        bounds = erasure_bounds.clone();
+        declared_bounds = decode_bounds(&bounds, &hidden);
+    }
     Some(TypeParameterContext {
         names,
         formals,
@@ -1107,7 +1190,7 @@ pub fn decode_metadata(
             k,
             package_name: package_name.map(str::to_owned),
         },
-        this_class,
+        type_name(this_class),
         &[],
     )
 }
@@ -1116,7 +1199,7 @@ pub fn decode_metadata(
 /// inner class's outer classes' parameters (see [`ScopedTypeParameter`]).
 pub fn decode_metadata_within(
     raw: &RawMetadata,
-    this_class: &str,
+    this_class: TypeName,
     enclosing: &[ScopedTypeParameter],
 ) -> MetadataResult<KotlinMeta> {
     let (d1, d2, k, package_name) = (
@@ -1969,13 +2052,7 @@ const TYPE_ALIAS_TYPE_PARAMETER_FIELD: u64 = 3;
 pub use crate::metadata::decode::PackageFragmentDecodeError;
 
 pub fn parse_builtins(data: &[u8]) -> Result<BuiltinPackage, PackageFragmentDecodeError> {
-    let pf = crate::metadata::decode::strip_builtins_header(data).ok_or_else(|| {
-        PackageFragmentDecodeError {
-            offset: 0,
-            detail: "truncated Kotlin builtins version header".to_string(),
-        }
-    })?;
-    builtin_bridge::parse_package_fragment_checked(pf)
+    builtin_bridge::parse_builtins(data)
 }
 
 /// The JVM class access flags a `.kotlin_builtins` `Class.flags` word describes.
@@ -2143,7 +2220,7 @@ mod vararg_signature_tests;
 #[cfg(test)]
 mod module_reader_tests {
     use super::{
-        builtin_bridge, decode_metadata_type, decode_properties, parse_function, parse_type_facts,
+        decode_metadata_type, decode_properties, parse_function, parse_type_facts,
         primary_erasure_bounds, read_kotlin_module, value_parameter_type, MetaCtx,
         ParsedValueParam,
     };
@@ -2923,7 +3000,7 @@ mod module_reader_tests {
         // Exact bytes from Kotlin's checked-in `unpackedExampleKlib` fixture. Keeping them here
         // makes semantic KLIB decoding independent of an installed Kotlin distribution.
         let bytes = b"\x0a\x1d\x0a\x04main\x0a\x06kotlin\x0a\x04Unit\x0a\x07main.kt\x12\x0c\x0a\x02\x10\x01\x0a\x06\x08\x00\x10\x02\x18\x00\x1a\x1c\x1a\x07\x10\x00\x38\x00\xe0\x0a\x03\xf2\x01\x04\x0a\x02\x30\x01\xd8\x0a\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01\xe0\x0a\x00\xea\x0a\x00";
-        let package = builtin_bridge::parse_package_fragment_checked(bytes)
+        let package = crate::metadata::semantic::parse_package_fragment_checked(bytes)
             .expect("repository-owned semantic KLIB fragment");
         assert!(package.classes.is_empty());
         assert_eq!(package.functions.len(), 1);
@@ -2935,6 +3012,54 @@ mod module_reader_tests {
         assert_eq!(
             package.functions[0].ret,
             crate::metadata::semantic::KotlinType::class("kotlin/Unit")
+        );
+    }
+}
+
+#[cfg(test)]
+mod cyclic_parameter_tests {
+    use super::cyclic_parameters;
+    use crate::types::Ty;
+
+    fn parameter(name: &str) -> Ty {
+        Ty::ty_param(name, Ty::nullable(Ty::obj("kotlin/Any")))
+    }
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn a_parameter_bounded_by_itself_is_its_own_cycle() {
+        // E : Enum<E>
+        let bounds = vec![vec![Ty::obj_args("kotlin/Enum", &[parameter("E")])]];
+        assert_eq!(cyclic_parameters(&names(&["E"]), &bounds), vec![vec![0]]);
+    }
+
+    #[test]
+    fn mutually_bounded_parameters_share_one_cycle() {
+        // A : Node<B>, B : Node<A>, C : Node<A>
+        let bounds = vec![
+            vec![Ty::obj_args("Node", &[parameter("B")])],
+            vec![Ty::obj_args("Node", &[parameter("A")])],
+            vec![Ty::obj_args("Node", &[parameter("A")])],
+        ];
+        assert_eq!(
+            cyclic_parameters(&names(&["A", "B", "C"]), &bounds),
+            vec![vec![0, 1], vec![0, 1], vec![]]
+        );
+    }
+
+    #[test]
+    fn a_chain_of_dependent_parameters_has_no_cycle() {
+        // E : T?, T : Any
+        let bounds = vec![
+            vec![Ty::nullable(parameter("T"))],
+            vec![Ty::obj("kotlin/Any")],
+        ];
+        assert_eq!(
+            cyclic_parameters(&names(&["E", "T"]), &bounds),
+            vec![Vec::<usize>::new(), Vec::new()]
         );
     }
 }

@@ -40,6 +40,8 @@ use generated_members::Operand;
 mod host_imports;
 mod intrinsic_operations;
 mod js_code_functions;
+mod js_externals;
+pub(super) mod js_references;
 pub(super) mod library_members;
 mod linear_memory;
 mod local_delegates;
@@ -139,6 +141,9 @@ pub(super) struct FileInput<'a> {
     pub(super) dependency_exports: &'a DependencyExportSignatures,
     /// The source module the file belongs to, which numbers its interfaces' members.
     pub(super) module_name: &'a str,
+    /// The module whose declarations the file's module records name: its own, or the program's
+    /// for a support unit lowered into it.
+    pub(super) program_module_name: &'a str,
     pub(super) plan: &'a ModuleSlotPlan,
     /// When the file's top-level initializers run.
     pub(super) initialization: FileInitialization,
@@ -170,6 +175,7 @@ pub(super) fn lower_file(
         callables,
         dependency_exports,
         module_name,
+        program_module_name,
         plan,
         initialization,
     } = file;
@@ -202,7 +208,10 @@ pub(super) fn lower_file(
             signatures.push(Some(super::classes::method_type(module, ir, id as FunId)?));
             continue;
         }
-        if function.body.is_none() && !ir.host_imports.contains_key(&(id as FunId)) {
+        if function.body.is_none()
+            && !ir.host_imports.contains_key(&(id as FunId))
+            && !ir.js_externals.contains_key(&(id as FunId))
+        {
             return Err(format!("the bodiless function `{}`", function.name));
         }
         let params = function
@@ -292,11 +301,13 @@ pub(super) fn lower_file(
     };
     let planned_tables = planned_tables(ir, plan, module_tables, module, &runtime.objects);
     let reach = std::cell::RefCell::new(FileReach::default());
+    let unprinted_values = objects::UnprintedValues::new(ir, callables);
     let delegates = local_delegates::prepare(ir, module, runtime);
     let context = FileContext {
         array_range_checks,
         classifiers,
         module_name,
+        program_module_name,
         reference_file,
         numbers: plan.interfaces(),
         plan,
@@ -311,6 +322,7 @@ pub(super) fn lower_file(
         inert_singleton_bindings: &inert_singleton_bindings,
         properties: property_registry,
         reach: &reach,
+        unprinted_values: &unprinted_values,
         delegates: &delegates,
         class_initializers: &class_initializers,
     };
@@ -322,14 +334,33 @@ pub(super) fn lower_file(
             }
             continue;
         };
+        if let Some(external) = ir.js_externals.get(&(id as FunId)) {
+            if ir.host_imports.contains_key(&(id as FunId)) {
+                return Err("a JavaScript external with a second host declaration".into());
+            }
+            js_externals::define(module, runtime, index, signature, function, external)?;
+            continue;
+        }
         if let Some(import) = ir.host_imports.get(&(id as FunId)) {
             host_imports::host_import(module, ir, id as FunId, index, signature, import)?;
             continue;
         }
         if let Some(js) = js_code_functions::js_code_function(ir, callables, id as FunId)? {
             let import = if let Some(initializer) = js.dependency_initializer {
-                let initializer = indices[initializer as usize]
-                    .ok_or("a JavaScript function with an un-emitted file initializer")?;
+                let initializer = match initializer {
+                    js_code_functions::JsDependencyInitializer::Local(initializer) => indices
+                        [initializer as usize]
+                        .ok_or("a JavaScript function with an un-emitted file initializer")?,
+                    js_code_functions::JsDependencyInitializer::External(entry) => call_targets
+                        .instance(
+                            &krusty::backend::instance_links::InstanceEntry::DependencySupport(
+                                entry,
+                            ),
+                        )
+                        .ok_or(
+                            "a JavaScript function whose external file initializer is not linked",
+                        )?,
+                };
                 let import = module.declare();
                 let mut code = Code::default();
                 code.call(initializer);
@@ -485,7 +516,7 @@ pub(super) fn lower_file(
             }
         }
     }
-    if objects::holds_unprinted_values(ir, callables) {
+    if unprinted_values.first().is_some() {
         reach.bodiless_value(AnyMember::ToString);
     }
     class_literals::name_type_infos(module, runtime, classifiers);
@@ -533,6 +564,7 @@ struct FileContext<'a> {
     array_range_checks: bool,
     classifiers: &'a dyn krusty::backend::BackendClassifierSource,
     module_name: &'a str,
+    program_module_name: &'a str,
     /// Backend namespace of this file's local callable declarations.
     reference_file: u32,
     /// The module-wide numbers of the module's interface members.
@@ -558,6 +590,7 @@ struct FileContext<'a> {
     properties: &'a PropertyRegistry,
     /// What the file's bodies record for the module about calls through `kotlin.Any`'s slots.
     reach: &'a std::cell::RefCell<FileReach>,
+    unprinted_values: &'a objects::UnprintedValues<'a>,
     /// Local delegated-property accessors and the one object each property's convention receives.
     delegates: &'a local_delegates::Prepared,
     /// The class static plan and the initializer of each class it gives statics.
@@ -620,6 +653,8 @@ pub(super) fn carrier(ty: Ty) -> Result<Option<ValType>, Unsupported> {
         {
             REFERENCE
         }
+        // A star projection stands for some value of its bound, which it is carried as.
+        TyKind::StarProjection(bound) => return carrier(bound),
         _ => return Err(format!("the type `{}`", describe(ty))),
     }))
 }
@@ -842,6 +877,9 @@ struct Body<'a> {
     array_range_checks: bool,
     classifiers: &'a dyn krusty::backend::BackendClassifierSource,
     module_name: &'a str,
+    /// The module the module records of the body's file name, which a construction through
+    /// another file's constructor entry is keyed by.
+    program_module_name: &'a str,
     reference_file: u32,
     numbers: &'a ModuleInterfaces,
     plan: &'a ModuleSlotPlan,
@@ -862,6 +900,7 @@ struct Body<'a> {
     properties: &'a PropertyRegistry,
     /// What this file's bodies record for the module about calls through `kotlin.Any`'s slots.
     reach: &'a std::cell::RefCell<FileReach>,
+    unprinted_values: &'a objects::UnprintedValues<'a>,
     delegates: &'a local_delegates::Prepared,
     class_initializers: &'a class_statics::ClassInitializers,
     code: Code,
@@ -894,6 +933,9 @@ struct Body<'a> {
     /// `kotlin.Enum`'s `name` and `ordinal` for the enum constant whose construction is being
     /// lowered, taken by that construction's allocation.
     enum_base: Option<(Box<str>, u32)>,
+    /// The callable reference a fun-interface conversion is wrapping in place while its operand is
+    /// emitted, whose context arguments kotlinc-wasm leaves out of the reference's identity.
+    fused_reference: Option<krusty::ir::ExprId>,
 }
 
 impl<'a> Body<'a> {
@@ -917,6 +959,7 @@ impl<'a> Body<'a> {
         );
         Self {
             module_name: context.module_name,
+            program_module_name: context.program_module_name,
             reference_file: context.reference_file,
             array_range_checks: context.array_range_checks,
             classifiers: context.classifiers,
@@ -935,6 +978,7 @@ impl<'a> Body<'a> {
             inert_singleton_bindings: context.inert_singleton_bindings,
             properties: context.properties,
             reach: context.reach,
+            unprinted_values: context.unprinted_values,
             delegates: context.delegates,
             class_initializers: context.class_initializers,
             code: Code::default(),
@@ -963,6 +1007,7 @@ impl<'a> Body<'a> {
             cleanups: Vec::new(),
             scope: krusty::ir::IrEnclosure::File,
             enum_base: None,
+            fused_reference: None,
         }
     }
 
@@ -1108,18 +1153,35 @@ impl<'a> Body<'a> {
         if param == Ty::Unit {
             let unit = self.runtime.unit_object(self.module);
             self.code.global_get(unit);
+        } else if param == Ty::Nothing {
+            // A `Nothing` parameter keeps its reference slot (see `parameter_carrier_of`), and its
+            // argument produced no value. The call that reads it is unreachable, but it must
+            // still be well typed.
+            self.code.ref_null(NULL);
         }
     }
 
     /// Evaluate `id` and convert its value to the carrier of `target`.
     fn value(&mut self, id: u32, target: Ty) -> Result<(), Unsupported> {
+        let reference = |ty: Ty| matches!(carrier(ty), Ok(Some(ValType::Ref { .. })));
+        let id = if target.non_null().is_ty_param() {
+            self.smart_cast_ref_operand(id)?
+                .map_or(id, |(operand, _)| operand)
+        } else {
+            id
+        };
+        if !self.runtime.library().safe_call_also_reboxes_primitive
+            && reference(target)
+            && self.emit_preserved_reference_value(id, target)?
+        {
+            return Ok(());
+        }
         let stored = match *self.ir.expr(id) {
             IrExpr::GetValue(slot) if !self.cells.contains_key(&slot) => {
                 self.values.get(&slot).copied()
             }
             _ => None,
         };
-        let reference = |ty: Ty| matches!(carrier(ty), Ok(Some(ValType::Ref { .. })));
         if let Some((local, declared)) =
             stored.filter(|&(_, declared)| reference(declared) && reference(target))
         {
@@ -1152,6 +1214,194 @@ impl<'a> Body<'a> {
             );
         }
         self.coerce_emitted_value(source, target)
+    }
+
+    fn is_scalar_carrier(ty: Ty) -> bool {
+        matches!(
+            carrier(ty),
+            Ok(Some(
+                ValType::I32 | ValType::I64 | ValType::F32 | ValType::F64
+            ))
+        )
+    }
+
+    fn smart_cast_ref_matches_primitive(
+        &self,
+        leaf: u32,
+        inner_ty: Ty,
+        primitive: Ty,
+    ) -> Result<bool, Unsupported> {
+        let narrowed = self.ir.checked_type(leaf).unwrap_or(inner_ty);
+        let same_primitive = narrowed.non_null() == primitive;
+        let plain_reference = narrowed.non_null().boxed_ref().is_none()
+            && matches!(carrier(narrowed)?, Some(ValType::Ref { .. }));
+        Ok(same_primitive || plain_reference)
+    }
+
+    /// Unwrap scalar smart-cast coercions over a reference operand so identity checks and erased
+    /// reference reads see the original object reference instead of unboxing and re-boxing.
+    pub(super) fn smart_cast_ref_operand(
+        &self,
+        mut operand: u32,
+    ) -> Result<Option<(u32, Ty)>, Unsupported> {
+        let mut primitive = None;
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg: inner,
+            type_operand,
+            ..
+        } = self.ir.expr(operand)
+        {
+            if self.ir.declaration_result_coercions.contains(&operand)
+                || type_operand.is_nullable()
+                || !Self::is_scalar_carrier(*type_operand)
+                || primitive.is_some_and(|primitive| primitive != *type_operand)
+            {
+                return Ok(None);
+            }
+            primitive = Some(*type_operand);
+            operand = *inner;
+        }
+        let Some(primitive) = primitive else {
+            return Ok(None);
+        };
+        let Some(inner_ty) = self.type_of(operand)? else {
+            return Ok(None);
+        };
+        if !matches!(carrier(inner_ty)?, Some(ValType::Ref { .. })) {
+            return Ok(None);
+        }
+        Ok(self
+            .smart_cast_ref_matches_primitive(operand, inner_ty, primitive)?
+            .then_some((operand, inner_ty)))
+    }
+
+    /// Under `-Xjvm-platform-behavior`, keep the original guarded reference across an inline block
+    /// whose tail yields a reference-stored receiver (such as `value?.also {}`) instead of unboxing
+    /// and re-boxing it at the block's scalar completion type.
+    fn emit_preserved_reference_value(&mut self, id: u32, target: Ty) -> Result<bool, Unsupported> {
+        fn has_reference_tail(
+            body: &Body<'_>,
+            expr: u32,
+            primitive: Option<Ty>,
+            pending: &mut HashMap<u32, Ty>,
+        ) -> Result<bool, Unsupported> {
+            match body.ir.expr(expr) {
+                IrExpr::Block {
+                    stmts,
+                    value: Some(tail),
+                } if !body.diverges(expr) => {
+                    for &stmt in stmts {
+                        if let IrExpr::Variable {
+                            index, ty, init, ..
+                        } = body.ir.expr(stmt)
+                        {
+                            let is_cell = matches!(
+                                init,
+                                Some(init) if body.ir.shared_cell_element(*init).is_some()
+                            );
+                            if !is_cell && carrier(*ty)?.is_some() {
+                                let declared =
+                                    body.ir.erased_inline_declaration_type(stmt).unwrap_or(*ty);
+                                pending.insert(*index, declared);
+                            }
+                        }
+                    }
+                    has_reference_tail(body, *tail, primitive, pending)
+                }
+                IrExpr::TypeOp {
+                    op: IrTypeOp::ImplicitCoercion,
+                    arg,
+                    type_operand,
+                    ..
+                } if !body.ir.declaration_result_coercions.contains(&expr) => {
+                    if carrier(*type_operand)?.is_none() {
+                        return Ok(false);
+                    }
+                    let next_primitive = if Body::is_scalar_carrier(*type_operand) {
+                        if type_operand.is_nullable()
+                            || primitive.is_some_and(|existing| existing != *type_operand)
+                        {
+                            return Ok(false);
+                        }
+                        Some(*type_operand)
+                    } else if primitive.is_some() {
+                        // A scalar coercion wrapping a reference coercion cannot be proved an
+                        // identity-preserving smart-cast read.
+                        return Ok(false);
+                    } else {
+                        None
+                    };
+                    has_reference_tail(body, *arg, next_primitive, pending)
+                }
+                IrExpr::GetValue(slot) if !body.cells.contains_key(slot) => {
+                    let Some(declared) = pending
+                        .get(slot)
+                        .copied()
+                        .or_else(|| body.values.get(slot).map(|&(_, declared)| declared))
+                    else {
+                        return Ok(false);
+                    };
+                    if !matches!(carrier(declared)?, Some(ValType::Ref { .. })) {
+                        return Ok(false);
+                    }
+                    match primitive {
+                        Some(prim) => {
+                            let Some(inner_ty) = body.type_of(expr)? else {
+                                return Ok(false);
+                            };
+                            body.smart_cast_ref_matches_primitive(expr, inner_ty, prim)
+                        }
+                        None => Ok(true),
+                    }
+                }
+                _ => Ok(false),
+            }
+        }
+        let reference = matches!(
+            self.completing_type(id)?,
+            Some(ty) if matches!(carrier(ty), Ok(Some(ValType::Ref { .. })))
+        );
+        if reference && matches!(self.ir.expr(id), IrExpr::GetValue(_)) {
+            return Ok(false);
+        }
+        let mut pending = HashMap::default();
+        if !has_reference_tail(self, id, None, &mut pending)? {
+            return Ok(false);
+        }
+        match self.ir.expr(id).clone() {
+            IrExpr::Block {
+                stmts,
+                value: Some(tail),
+            } => {
+                for statement in stmts {
+                    self.statement(statement)?;
+                }
+                if !self.emit_preserved_reference_value(tail, target)? {
+                    self.value(tail, target)?;
+                }
+                Ok(true)
+            }
+            IrExpr::TypeOp {
+                op: IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } => {
+                if !self.emit_preserved_reference_value(arg, target)? {
+                    self.value(arg, target)?;
+                }
+                Ok(true)
+            }
+            IrExpr::GetValue(slot) => {
+                let Some((local, declared)) = self.values.get(&slot).copied() else {
+                    return Ok(false);
+                };
+                self.code.local_get(local);
+                self.coerce_emitted_value(declared, target)?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
     }
 
     /// The type `id` completes with. An inline body spliced at its call keeps the `Nothing` (or no
@@ -1240,7 +1490,7 @@ impl<'a> Body<'a> {
             } => IrExpr::type_op(op, arg, erased),
             node => node,
         };
-        if let Some(result) = self.class_is_instance_expression(id, &node) {
+        if let Some(result) = self.class_is_instance_expression(&node) {
             return result;
         }
         if let Some(result) = self.library_member_expression(id, &node) {
@@ -1280,7 +1530,7 @@ impl<'a> Body<'a> {
                 index,
                 init: Some(init),
                 ..
-            } if matches!(self.ir.expr(init), IrExpr::RefNew { .. }) => {
+            } if self.ir.shared_cell_element(init).is_some() => {
                 self.shared_cell_variable(index, init)?
             }
             IrExpr::Variable {
@@ -1402,7 +1652,7 @@ impl<'a> Body<'a> {
                 label,
                 inline_return_frame: _,
             } => self.while_(cond, body, update, post_test, label)?,
-            IrExpr::Break { label } => {
+            IrExpr::Break { label, .. } => {
                 let target = self.find_loop(label.as_deref())?.exit;
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
@@ -1414,7 +1664,7 @@ impl<'a> Body<'a> {
                 let target = frame.next;
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
-            IrExpr::PrimitiveBinOp { op, lhs, rhs, zero_divisor } => {
+            IrExpr::PrimitiveBinOp { op, lhs, rhs, zero_divisor, .. } => {
                 self.binary(id, op, lhs, rhs, zero_divisor)?
             },
             IrExpr::Equality { op, mode, lhs, rhs } => self.equality(op, mode, lhs, rhs)?,
@@ -1464,7 +1714,7 @@ impl<'a> Body<'a> {
                 callee: ref call_callee,
                 dispatch_receiver: None,
                 args,
-            } if let Callee::Local(function) | Callee::ClassStatic { function, .. } =
+            } if let Callee::Local { function, .. } | Callee::ClassStatic { function, .. } =
                 &**call_callee =>
             {
                 let params = self.ir.functions[*function as usize].params.clone();
@@ -1537,7 +1787,7 @@ impl<'a> Body<'a> {
                     .calls
                     .instance(
                         &krusty::backend::instance_links::InstanceEntry::ConstructorDefaults {
-                            module: self.module_name.into(),
+                            module: self.program_module_name.into(),
                             declaration: *constructor,
                         },
                     )
@@ -1553,6 +1803,23 @@ impl<'a> Body<'a> {
                     krusty::backend::default_arguments::mask_words(params.len()),
                 ));
                 self.direct_call(function, &frame, &args)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver: None,
+                args,
+            } if let Callee::DependencySupportEntry { entry, params, .. } = &**call_callee => {
+                let function = self
+                    .calls
+                    .instance(
+                        &krusty::backend::instance_links::InstanceEntry::DependencySupport(
+                            entry.clone(),
+                        ),
+                    )
+                    .ok_or_else(|| {
+                        "a dependency support call whose entry was not linked".to_string()
+                    })?;
+                self.direct_call(function, params, &args)?;
             }
             // Only a function whose whole body is the call realizes `js(…)`, by importing it.
             IrExpr::Call {
@@ -1784,7 +2051,7 @@ impl<'a> Body<'a> {
                 && defaults.is_empty()
                 && let Some(field) = self.throwable_field(*target) =>
             {
-                self.throwable_field_read(field, dispatch_receiver, &args, *ret)?;
+                self.throwable_field_read(field, false, dispatch_receiver, &args, *ret)?;
             }
             IrExpr::Call {
                 callee: ref call_callee,
@@ -1795,6 +2062,40 @@ impl<'a> Body<'a> {
                 && self.is_throwable_suppressed_setter(*target) =>
             {
                 self.throwable_suppressed_write(dispatch_receiver, &args, params, *ret)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver,
+                args,
+            } if let Callee::External {
+                target,
+                ret,
+                defaults,
+                extension_receiver_parameter,
+                ..
+            } = &**call_callee
+                && defaults.is_empty()
+                && let Some(conversion) = self
+                    .callables
+                    .callable(*target)
+                    .and_then(js_references::call_of) =>
+            {
+                // Source calls carry the extension in the receiver slot. Linked KLIB calls
+                // record the same operand as the declaration header's first argument.
+                let receiver = match (
+                    dispatch_receiver,
+                    args.as_slice(),
+                    *extension_receiver_parameter,
+                ) {
+                    (Some(receiver), [], None) => receiver,
+                    (None, [receiver], Some(0)) => *receiver,
+                    _ => {
+                        return Err(
+                            "a JavaScript reference conversion with malformed operands".into()
+                        )
+                    }
+                };
+                self.js_reference_conversion(conversion, receiver, *ret)?;
             }
             IrExpr::Call {
                 callee: ref call_callee,
@@ -1877,7 +2178,7 @@ impl<'a> Body<'a> {
                 args,
             } if let Callee::Intrinsic { operation, .. } = &**call_callee => {
                 if operation.enum_reflection_classifier().is_some_and(|classifier| {
-                    self.ir.is_reified_template_operation(self.scope, id, classifier)
+                    self.ir.is_reified_template_operation(self.scope, classifier)
                 }) {
                     // Only a reified declaration's own template reads the constants of its
                     // unsubstituted parameter. It keeps the arguments' effects, then traps as a
@@ -1897,6 +2198,13 @@ impl<'a> Body<'a> {
                 klib,
                 ..
             } => self.type_operation(id, op, arg, type_operand, klib.wasm)?,
+            IrExpr::NotNullAssert { operand, .. }
+                if let Some((erased, primitive)) = self.asserted_declaration_number(operand) =>
+            {
+                self.value(erased, objects::any())?;
+                self.require_nonnull_reference(REFERENCE)?;
+                self.number_read(primitive)?;
+            }
             IrExpr::NotNullAssert { operand, .. } => {
                 let operand_carrier = self.carrier_of(operand)?;
                 // `!!` on a nullable scalar reads the box back to its carrier. The box is keyed
@@ -1987,12 +2295,24 @@ impl<'a> Body<'a> {
                 index,
             } => {
                 self.guarded_field_read(receiver, class, index)?;
-                // A field that stores `kotlin.Unit`'s instance and is read where the checked use
-                // is `Unit` has no carrier there: the stored reference is discarded, as any value
-                // converted to a type without a carrier is.
-                let stored = self.ir.classes[class as usize].fields[index as usize].ty;
-                if carrier(stored)?.is_some() && self.carrier_of(id)?.is_none() {
-                    self.code.drop_();
+                // A field's storage instruction leaves its declared field type on the stack (with
+                // `Unit` fields stored as a singleton reference), whereas an inlined generic read
+                // (`WrapperDelegate<T>.value`) or `Unit` consumer may check at a substituted or
+                // carrier-free type.
+                let declared = self.ir.classes[class as usize].fields[index as usize].ty;
+                let stored = if declared == Ty::Unit
+                    && !self.ir.shared_class_capture_fields.contains_key(&(class, index))
+                {
+                    Ty::nullable(Ty::Unit)
+                } else {
+                    declared
+                };
+                match self.type_of(id)? {
+                    Some(target) => self.coerce_emitted_value(stored, target)?,
+                    None if carrier(stored)?.is_some() => {
+                        self.code.drop_();
+                    }
+                    None => {}
                 }
             }
             // The raw field a `lateinit` read would guard, for `::p.isInitialized` to compare with
@@ -2013,14 +2333,22 @@ impl<'a> Body<'a> {
                 class,
                 index,
                 receiver,
-                args,
+                args, ..
             } => self.method_call(class, index, receiver, &args)?,
             // `Unit` has no carrier: its one value is the absence of one.
             IrExpr::SingletonValue { .. } if self.carrier_of(id)?.is_none() => {}
             IrExpr::SingletonValue { classifier } => self.singleton(classifier)?,
             // The shared enum lowering realized every enum this file declares; a constant of
             // another file's enum is read through the entry that file exports.
-            IrExpr::EnumEntry { classifier, name } => {
+            IrExpr::EnumEntry {
+                self_receiver: Some(receiver),
+                ..
+            } => self.expression(receiver)?,
+            IrExpr::EnumEntry {
+                classifier,
+                name,
+                self_receiver: None,
+            } => {
                 let entry = self
                     .calls
                     .instance(
@@ -2057,16 +2385,9 @@ impl<'a> Body<'a> {
             )?,
             IrExpr::PropertyRead {
                 receiver: Some(receiver),
-                ty,
                 ..
             } => {
                 self.realized_property_read(id, receiver)?;
-                // A property stored as `kotlin.Unit`'s instance and read where the checked use is
-                // `Unit` has no carrier there: the stored reference is discarded, as any value
-                // converted to a type without a carrier is.
-                if carrier(ty)?.is_some() && self.carrier_of(id)?.is_none() {
-                    self.code.drop_();
-                }
             }
             IrExpr::PropertyWrite {
                 receiver: Some(receiver),
@@ -2154,8 +2475,8 @@ impl<'a> Body<'a> {
                 if let krusty::ir::IrCheckedOperation::ExternalPropertyRead {
                     target,
                     dispatch:
-                        krusty::ir::IrPropertyDispatch::Ordinary
-                        | krusty::ir::IrPropertyDispatch::Super { .. },
+                        dispatch @ (krusty::ir::IrPropertyDispatch::Ordinary
+                        | krusty::ir::IrPropertyDispatch::Super { .. }),
                     receiver,
                     arguments,
                     parameters,
@@ -2166,8 +2487,10 @@ impl<'a> Body<'a> {
                     && parameters.is_empty()
                     && let Some(field) = self.throwable_field_property(*target) =>
             {
-                // A `super` read of the base accessor uses the same storage.
-                self.throwable_field_read(field, *receiver, arguments, *result)?;
+                // A `super` read names the base's own accessor, which reads the runtime's storage;
+                // every other read dispatches, since a class may override the accessor.
+                let own = matches!(dispatch, krusty::ir::IrPropertyDispatch::Super { .. });
+                self.throwable_field_read(field, own, *receiver, arguments, *result)?;
             }
             IrExpr::Checked(ref checked_op)
                 if let krusty::ir::IrCheckedOperation::ExternalPropertyWrite {
@@ -2286,7 +2609,7 @@ impl<'a> Body<'a> {
                 callee: ref call_callee,
                 dispatch_receiver: Some(receiver),
                 args,
-            } if let Callee::Local(function) = &**call_callee => {
+            } if let Callee::Local { function, .. } = &**call_callee => {
                 self.local_member_call(*function, receiver, &args)?
             }
             IrExpr::Call {
@@ -2319,7 +2642,21 @@ impl<'a> Body<'a> {
                     Some(target) => self.sam_conversion_equality(target, captures.len())?,
                     None => function_values::FunctionEquality::Identity,
                 };
-                self.function_value(id, impl_fn, &captures, equality, sam.as_deref())?;
+                // kotlinc-wasm drops the contexts a reference converted in place binds from the
+                // conversion's equality and hash.
+                self.fused_reference = sam
+                    .as_deref()
+                    .filter(|target| {
+                        target.function_adapter
+                            && self
+                                .runtime
+                                .library()
+                                .fused_conversion_ignores_reference_contexts
+                    })
+                    .and_then(|_| captures.first().copied());
+                let value = self.function_value(id, impl_fn, &captures, equality, sam.as_deref());
+                self.fused_reference = None;
+                value?;
             }
             IrExpr::CallableReference(reference) => self.callable_reference(id, &reference)?,
             IrExpr::InvokeFunction {
@@ -2327,11 +2664,12 @@ impl<'a> Body<'a> {
                 args,
                 params,
                 ret,
+                ..
             } => self.invoke_function(func, &args, &params, ret)?,
             IrExpr::KClassLiteral {
                 classifier, value, ..
-            } => self.class_literal(id, classifier, value)?,
-            IrExpr::LocalDelegateAccess(access) => self.local_delegate_access(access)?,
+            } => self.class_literal(classifier, value)?,
+            IrExpr::LocalDelegateAccess(access) => self.local_delegate_access(id, access)?,
             IrExpr::LocalPropertyReference(reference) => {
                 self.local_property_reference(&reference)?
             }
@@ -2525,7 +2863,7 @@ impl<'a> Body<'a> {
 
 fn callee_kind(callee: &Callee) -> String {
     match callee {
-        Callee::Local(_) => "a local function with a receiver".to_string(),
+        Callee::Local { .. } => "a local function with a receiver".to_string(),
         Callee::External { .. } => "a library function".to_string(),
         Callee::Intrinsic { operation, .. } => format!("the intrinsic {operation:?}"),
         Callee::CrossFile { .. } | Callee::Module { .. } => {

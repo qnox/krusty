@@ -30,6 +30,15 @@ fun shifted(value: Int, offset: Int): Int = value.let { it + offset }
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
 
+#[test]
+fn chained_apply_anchors_the_call_line_before_the_lambda_frame() {
+    let source = include_str!("box_regressions/chainedApplyReceiverLine.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("ChainedApplyReceiverLine.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+}
+
 const LIB: &str = r#"
 inline fun <T, R> T.convert(block: (T) -> R): R = block(this)
 
@@ -131,14 +140,6 @@ fun chain(s: String?): Int {
     )]);
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
-}
-
-/// Nested labeled returns, the `finally` they leave, and a value-producing `also` share one
-/// portable program with the box inventory.
-#[test]
-fn a_unit_lambda_labeled_return_matches_the_shared_box() {
-    let source = include_str!("box_regressions/unitLambdaLabeledReturn.kt");
-    common::expect_box_ok_with_stdlib(source, "UnitLambdaLabeledReturn");
 }
 
 /// A labeled return from an outer `Unit` lambda must leave that lambda, not the inner one whose
@@ -380,5 +381,14 @@ fun use(value: String, f: (String) -> String): String {
     return result
 }
 "#,
+    );
+}
+
+#[test]
+fn a_bound_class_literal_stays_in_place_in_an_inline_argument() {
+    common::assert_classes_identical_to_kotlinc(
+        "InlineClassLiteralArgument",
+        include_str!("box_regressions/inlineClassLiteralArgument.kt"),
+        &["Failure"],
     );
 }

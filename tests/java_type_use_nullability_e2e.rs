@@ -255,6 +255,105 @@ fn assert_java_source_type_use_qualifiers(retention: &str) {
 }
 
 #[test]
+fn concurrent_map_override_preserves_nullable_callback_result() {
+    const SOURCE: &str = r#"
+import java.util.concurrent.ConcurrentHashMap
+
+fun box(): String {
+    val concrete = ConcurrentHashMap<String, ArrayDeque<Int>>()
+    concrete["concrete"] = ArrayDeque(listOf(1))
+    concrete.computeIfPresent("concrete") { _, entries ->
+        entries.removeFirstOrNull()
+        entries.ifEmpty { null }
+    }
+
+    val viaInterface: MutableMap<String, ArrayDeque<Int>> = concrete
+    viaInterface["interface"] = ArrayDeque(listOf(2))
+    viaInterface.computeIfPresent("interface") { _, _ -> null }
+    return if (concrete.isEmpty()) "OK" else "unexpected entries"
+}
+"#;
+    let expected = common::kotlinc_box_result_with_classpath(SOURCE, &[]);
+    assert_eq!(expected, "OK");
+    let stdlib = common::stdlib_jar();
+    let jdk = common::jdk_modules();
+    assert_eq!(
+        common::expect_box_run(SOURCE, "OverrideNullableCallback", &[stdlib], Some(&jdk)),
+        expected,
+    );
+}
+
+#[test]
+fn java_receiver_type_argument_preserves_nullable_callback_result() {
+    let (library, _) = common::javac_compile(
+        &[(
+            "Callbacks.java".to_owned(),
+            r#"
+package sample;
+
+import java.util.function.Function;
+
+public class Callbacks<V> {
+    public V projected(Function<? super V, ? extends V> callback) {
+        return callback.apply(null);
+    }
+
+    public V invariant(Function<V, V> callback) {
+        return callback.apply(null);
+    }
+}
+"#
+            .to_owned(),
+        )],
+        &[],
+    )
+    .expect("javac compiles the generic callback fixture");
+    const SOURCE: &str = r#"
+import sample.Callbacks
+
+fun box(): String {
+    val callbacks = Callbacks<String>()
+    check(callbacks.projected { null } == null)
+    check(callbacks.invariant { null } == null)
+    return "OK"
+}
+"#;
+    let expected =
+        common::kotlinc_box_result_with_classpath(SOURCE, std::slice::from_ref(&library));
+    assert_eq!(expected, "OK");
+    let stdlib = common::stdlib_jar();
+    let jdk = common::jdk_modules();
+    assert_eq!(
+        common::expect_box_run(
+            SOURCE,
+            "ReceiverNullableCallback",
+            &[stdlib, library],
+            Some(&jdk)
+        ),
+        expected,
+    );
+}
+
+#[test]
+fn kotlin_declared_java_callback_keeps_rigid_result() {
+    const SOURCE: &str = "import java.util.function.Function\n\
+        fun rigid(callback: Function<String, String>) {}\n\
+        fun probe() = rigid { null }\n";
+    let result = common::compiler_diagnostics(&[("Rigid.kt", SOURCE)], &[]);
+    let expected = ["Rigid.kt:3:23: null cannot be a value of a non-null type 'String'."];
+    assert_eq!(result.krusty_code, 1, "{}", result.krusty_stderr);
+    assert_eq!(result.reference_code, 1, "{}", result.reference_stderr);
+    assert_eq!(
+        common::rendered_error_blocks(&result.krusty_stderr, true),
+        expected
+    );
+    assert_eq!(
+        common::rendered_error_blocks(&result.reference_stderr, true),
+        expected
+    );
+}
+
+#[test]
 fn visible_classfile_type_use_qualifiers_keep_their_paths() {
     assert_classfile_type_use_qualifiers("RUNTIME");
 }
@@ -517,4 +616,85 @@ fn jspecify_rejects_nullable_arguments_to_default_non_null_class_bounds() {
         (1, 1)
     );
     diagnostics.assert_identical_stderr("the marked class has a non-null implicit upper bound");
+}
+
+#[test]
+fn java_nullness_enhancement_does_not_assert_java_call_operands() {
+    let java = [
+        (
+            "NullMarked.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.PACKAGE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NullMarked {}\n",
+        ),
+        (
+            "NonNull.java",
+            "package org.jspecify.annotations;\n\
+             import java.lang.annotation.*;\n\
+             @Target(ElementType.TYPE_USE) @Retention(RetentionPolicy.RUNTIME)\n\
+             public @interface NonNull {}\n",
+        ),
+        (
+            "package-info.java",
+            "@org.jspecify.annotations.NullMarked package sample;\n",
+        ),
+        (
+            "Api.java",
+            "package sample;\n\
+             public interface Api {\n\
+                 Api value();\n\
+                 Api use(Api input);\n\
+             }\n",
+        ),
+        (
+            "Other.java",
+            "package plain;\n\
+             import sample.Api;\n\
+             import org.jspecify.annotations.NonNull;\n\
+             public interface Other {\n\
+                 Api value();\n\
+                 Api use(Api input);\n\
+                 Api useExplicit(@NonNull Api input);\n\
+                 static void useStatic(@NonNull Api input) {}\n\
+                 Integer boxedValue();\n\
+                 void usePrimitive(@NonNull int input);\n\
+                 void useBoxed(@NonNull Integer input);\n\
+             }\n",
+        ),
+    ];
+    let java = java.map(|(name, source)| (name.to_owned(), source.to_owned()));
+    let (library, _) = common::javac_compile(&java, &[]).expect("compile the Java boundaries");
+    let source = r#"import plain.Other
+import sample.Api
+
+fun javaArgument(api: Api) { api.use(api.value()) }
+fun kotlinArgument(api: Api) { accept(api.value()) }
+fun explicitReturn(api: Api): Api = api.value()
+fun inferredReturn(api: Api) = api.value()
+private fun accept(input: Api) {}
+
+fun unmarkedToMarked(api: Api, other: Other) { api.use(other.value()) }
+fun markedToUnmarked(api: Api, other: Other) { other.use(api.value()) }
+fun markedToExplicit(api: Api, other: Other) { other.useExplicit(api.value()) }
+fun unmarkedToExplicit(other: Other) { other.useExplicit(other.value()) }
+fun unmarkedToStatic(other: Other) { Other.useStatic(other.value()) }
+fun unbox(other: Other) { other.usePrimitive(other.boxedValue()) }
+fun keepBoxed(other: Other) { other.useBoxed(other.boxedValue()) }
+"#;
+    let compared = common::compare_with_kotlinc_plugin_jdk_cp(
+        "EnhancedJavaArguments",
+        source,
+        "EnhancedJavaArgumentsKt",
+        &[library],
+        "1.8",
+        &[],
+    )
+    .expect("both compilers emit the Java boundary fixture");
+    assert!(
+        compared.krusty_bytes == compared.reference_bytes,
+        "Java argument assertions must match kotlinc:\nKrusty:\n{}\nkotlinc:\n{}",
+        compared.krusty,
+        compared.reference,
+    );
 }

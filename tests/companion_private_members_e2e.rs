@@ -280,26 +280,22 @@ annotation class Tagged {
     );
 }
 
-/// The annotation interface and its companion load and verify on the JVM: reading the companion
-/// goes through the annotation's `Companion` field, and the class literal is an annotation type.
 #[test]
-fn an_annotation_class_companion_loads_through_its_field() {
-    common::expect_box_ok_with_stdlib(
+fn a_companion_initializer_places_its_private_function_accessor_after_the_marker_constructor() {
+    let classes = common::classes_against_kotlinc_module(&[(
+        "Holder.kt",
         r#"
-annotation class Tagged {
+class Holder {
+    fun read(): String = shared()
+
     companion object {
-        const val LIMIT = 1
-        fun named() = "tagged"
+        private fun shared(): String = "O"
+        private fun value(): String = "K"
+        val values = listOf(shared(), value())
     }
 }
-
-fun box(): String {
-    val companion = Tagged
-    if (!Tagged::class.java.isAnnotation) return "fail: not an annotation"
-    if (companion.named() != "tagged") return "fail: companion"
-    return if (Tagged.LIMIT == 1) "OK" else "fail: limit"
-}
 "#,
-        "AnnotationCompanionLoads",
-    );
+    )]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }

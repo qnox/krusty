@@ -128,9 +128,6 @@ fn plan(declaration: &PropertyDeclaration) -> Result<PropertyAbi, Unsupported> {
             OwnerKind::Interface if flags.has(DeclarationFlags::CONST) => {
                 return Err("a cross-file interface constant".into());
             }
-            OwnerKind::Annotation => {
-                return Err("a cross-file annotation property".into());
-            }
             // A classifier constant is folded at its uses and stored as a static of the
             // classifier, not as a member of its instance.
             OwnerKind::Concrete | OwnerKind::Value if flags.has(DeclarationFlags::CONST) => {
@@ -141,11 +138,12 @@ fn plan(declaration: &PropertyDeclaration) -> Result<PropertyAbi, Unsupported> {
             OwnerKind::Value if !declaration.parameters.is_empty() => {
                 return Err("a cross-file extension or context property of a value class".into());
             }
-            OwnerKind::Concrete | OwnerKind::Value | OwnerKind::Interface => {
-                PropertyPlacement::Member {
-                    owner: owner.classifier,
-                }
-            }
+            OwnerKind::Concrete
+            | OwnerKind::Value
+            | OwnerKind::Interface
+            | OwnerKind::Annotation => PropertyPlacement::Member {
+                owner: owner.classifier,
+            },
         },
     };
     Ok(PropertyAbi {
@@ -165,7 +163,10 @@ impl FileLowering<'_> {
         self.ir
             .referenced_module_properties
             .get(target)
-            .is_some_and(|property| property.source.source != self.source)
+            .is_some_and(|property| {
+                property.source.source != self.source
+                    || self.unit_kind == krusty::backend::CheckedIrUnitKind::DependencySupport
+            })
     }
 
     /// The plan for a property declared in another file, from the module record common lowering
@@ -664,13 +665,13 @@ impl BodyLowering<'_, '_, '_> {
     ) -> Result<Option<Value>, Unsupported> {
         let (symbol, parameters, result) = if write {
             (
-                abi.setter_symbol(self.file.module_name),
+                abi.setter_symbol(self.file.program_module_name),
                 abi.setter_parameters(),
                 Ty::Unit,
             )
         } else {
             (
-                abi.getter_symbol(self.file.module_name),
+                abi.getter_symbol(self.file.program_module_name),
                 abi.getter_parameters(),
                 abi.ty,
             )

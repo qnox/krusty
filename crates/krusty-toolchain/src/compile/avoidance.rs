@@ -12,26 +12,23 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
 
 use sha2::{Digest, Sha256};
 
+use super::compiler::Compiler;
+
 /// The fingerprint of the inputs krusty's compilation with `arguments` reads, if krusty takes one.
-pub fn inputs(krusty: &Path, arguments: &[OsString]) -> Option<String> {
-    let ran = Command::new(krusty)
-        .arg("compilation-fingerprint")
-        .args(arguments)
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()?;
+pub fn inputs(compiler: &Compiler, arguments: &[OsString]) -> Option<String> {
+    let mut command_line = vec![OsString::from("compilation-fingerprint")];
+    command_line.extend_from_slice(arguments);
+    let ran = compiler.run(&command_line).ok()?;
     let fingerprint = String::from_utf8(ran.stdout).ok()?;
     let fingerprint = fingerprint.trim();
     let is_digest = fingerprint.len() == 64
         && fingerprint
             .bytes()
             .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
-    (ran.status.success() && is_digest).then(|| fingerprint.to_string())
+    (ran.status == 0 && is_digest).then(|| fingerprint.to_string())
 }
 
 /// The fingerprint of the inputs of a run of another tool than krusty (KSP): its `arguments`, then

@@ -62,6 +62,9 @@ fn iterator_loop(
             let condition = if premature_read {
                 let value = body.get(&symbol, T::Int);
                 body.call("condition", vec![value], T::Boolean)
+            } else if origin == "DEFINED" {
+                let receiver = body.get(&iterator_symbol, T::Int);
+                body.call("condition", vec![receiver], T::Boolean)
             } else {
                 body.boolean(false)
             };
@@ -89,11 +92,12 @@ fn iterator_loop(
 
 #[test]
 fn an_iterator_element_is_evaluated_once_before_its_destructured_bindings() {
-    for (origin, named) in [
-        ("IR_TEMPORARY_VARIABLE", false),
-        ("FOR_LOOP_VARIABLE", true),
+    for (origin, next_origin, named, call_count) in [
+        ("IR_TEMPORARY_VARIABLE", Some("FOR_LOOP_NEXT"), false, 2),
+        ("FOR_LOOP_VARIABLE", Some("FOR_LOOP_NEXT"), true, 2),
+        ("DEFINED", None, true, 3),
     ] {
-        let fixture = iterator_loop(origin, 0, Some("FOR_LOOP_NEXT"), false, false);
+        let fixture = iterator_loop(origin, 0, next_origin, false, false);
         let mut unit = DependencyBodyUnit::default();
         fixture
             .lower(&mut unit, "f", &["advance", "consume", "condition"])
@@ -146,7 +150,7 @@ fn an_iterator_element_is_evaluated_once_before_its_destructured_bindings() {
                 .iter()
                 .filter(|expr| matches!(expr, IrExpr::Call { .. }))
                 .count(),
-            2
+            call_count
         );
         let IrExpr::Block {
             stmts,
@@ -208,4 +212,16 @@ fn a_loop_condition_cannot_read_its_body_binding_and_decline_rolls_back_the_unit
         .declined("f", &["advance", "consume", "condition"]),
         "the KLIB body of `demo.f` (it reads a value it does not declare)"
     );
+}
+
+#[test]
+fn an_unmarked_loop_requires_both_calls_to_read_the_surrounding_iterator() {
+    let unsupported = "the KLIB body of `demo.f` (it uses a `for` loop body that does not open with its variable)";
+    for (foreign, premature_read) in [(true, false), (false, true)] {
+        assert_eq!(
+            iterator_loop("DEFINED", 0, None, foreign, premature_read)
+                .declined("f", &["advance", "consume", "condition"]),
+            unsupported
+        );
+    }
 }

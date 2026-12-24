@@ -72,10 +72,9 @@ mod tests {
         let broken = directory.join("broken.jar");
         std::fs::write(&broken, b"not a zip archive").expect("write broken classpath entry");
 
-        let result =
-            crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![
-                broken.clone(),
-            ])));
+        let result = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
+            Classpath::new(vec![broken.clone()]),
+        ));
         let error = match result {
             Ok(_) => panic!("an incomplete provider catalog must fail initialization"),
             Err(error) => error,

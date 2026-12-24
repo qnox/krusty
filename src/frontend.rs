@@ -8,6 +8,7 @@ use crate::diag::{DiagSink, Severity, Span};
 use crate::features::{LangFeatures, Session};
 pub use crate::fir::DeclarationId as FrontendDeclarationId;
 pub use crate::lexer::{NameToken as FrontendNameToken, NameTokenKind as FrontendNameTokenKind};
+pub(crate) use crate::libraries::SemanticPlatform as FrontendPlatform;
 use crate::libraries::{EmptySymbolSource, SemanticPlatform};
 use crate::plugins::registry::NativePlugins;
 use crate::script_definitions::ScriptDefinition;
@@ -21,12 +22,13 @@ mod library_classifiers;
 mod literal_spacing;
 mod local_class_names;
 pub(crate) use local_class_names::{
-    settle_generated_class_names, NameReadReceiver, ReferenceNameRead, ReferenceNameReads,
-    ResolvedNamingFacts, SettledGeneratedClassNames,
+    settle_generated_class_names, NameReadReceiver, ReferenceNameRead, ResolvedNamingFacts,
+    SettledGeneratedClassNames,
 };
 mod local_function_names;
 mod modifier_containing_declarations;
 mod no_expect_for_actual;
+mod plugin_declarations;
 mod published_declarations;
 mod published_overrides;
 mod reserved_declaration_names;
@@ -215,7 +217,7 @@ pub(crate) struct ReparseSource {
     /// The definition a script compiles against; `None` for any other source.
     script_definition: Option<ScriptDefinition>,
     #[cfg(test)]
-    parse_count: std::cell::Cell<usize>,
+    parse_count: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
     released_before_collection: bool,
 }
@@ -267,7 +269,8 @@ impl ReparseSource {
             "production declaration-unit streaming accepts Kotlin sources only"
         );
         #[cfg(test)]
-        self.parse_count.set(self.parse_count.get() + 1);
+        self.parse_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if self.kind == SourceKind::KotlinScript {
             // A script is one declaration: its script class.
             let features = module_features.for_source(&self.text);
@@ -349,7 +352,7 @@ impl ReparseSource {
 
     #[cfg(test)]
     fn parse_count(&self) -> usize {
-        self.parse_count.get()
+        self.parse_count.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     #[cfg(test)]
@@ -431,17 +434,8 @@ struct ActualizedHeaders {
     expect_sources: Vec<crate::source::ExpectStandIn>,
     /// Expect-owned defaults, as stable provider→target work.
     defaults: Vec<crate::fir::DefaultArgumentProvider>,
-    /// Implementations that did not write `actual`.
-    unmarked: Vec<crate::fir::DeclarationId>,
-    /// `expect` declarations an implementation was written for and none matched.
-    incompatible: crate::fx_hash::HashSet<crate::fir::DeclarationId>,
-    /// Matched classifiers and the `expect` members they never implemented.
-    unactualized_members: Vec<crate::fir::UnactualizedMembers>,
-    /// `actual` members rejected only for spelling their type parameters differently.
-    incompatible_members:
-        crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
-    /// Top-level implementations rejected against an `expect` declaration, with why.
-    incompatible_actuals: Vec<crate::fir::IncompatibleActual>,
+    /// What matching found wrong between an `expect` and the implementation written for it.
+    mismatches: crate::fir::ExpectActualMismatches,
 }
 
 fn actualize_headers_and_collect_inherited_defaults(
@@ -452,15 +446,13 @@ fn actualize_headers_and_collect_inherited_defaults(
     let crate::fir::Actualization {
         pairs,
         alias_callables,
-        unmarked,
-        incompatible,
-        unactualized_members,
-        incompatible_members,
-        incompatible_actuals,
+        mismatches,
+        incompatible_classifiers,
         lexical_classifiers,
     } = actualization;
     let matched = pairs
         .iter()
+        .chain(&incompatible_classifiers)
         .filter_map(|pair| {
             headers
                 .declarations
@@ -620,11 +612,7 @@ fn actualize_headers_and_collect_inherited_defaults(
         targets: actualized_targets,
         expect_sources,
         defaults: work,
-        unmarked,
-        incompatible,
-        unactualized_members,
-        incompatible_members,
-        incompatible_actuals,
+        mismatches,
     }
 }
 
@@ -720,9 +708,10 @@ fn report_unmatched_expect_roots(
             .and_then(crate::source::SourceFragment::name)
             .unwrap_or(compilation_module);
         let package = headers.sources.get(stub.source).map(|file| file.package);
-        diags.error_kind(
+        diags.error_named_kind(
             range,
             crate::diag::DiagnosticKind::Actualization,
+            crate::diag::names::NO_ACTUAL_FOR_EXPECT,
             crate::diagnostic_wording::no_actual_for_expect(
                 session.reference(),
                 name,
@@ -789,106 +778,82 @@ fn signature_default_work(
     work
 }
 
-/// Extend the Pass-1 default store across exact module override edges. The overriding callable is
-/// the semantic call target, while the nearest overridden declaration remains the expression
-/// provider. Both are stable declaration identities; no source coordinate or reparsed body crosses
-/// the pass boundary.
+/// Extend the Pass-1 default store using the resolved inherited-default provider for each module
+/// override. `override_plans` has already chosen each overriding callable's canonical default
+/// provider; this records Pass-1 default work only when one survived.
 fn inherit_override_default_work(
     headers: &mut crate::fir::StreamedHeaderModule,
     index: &crate::fir::ResolvedModuleIndex,
     work: &mut Vec<crate::fir::DefaultArgumentProvider>,
 ) {
-    let classifiers = headers
+    let mut providers = crate::fx_hash::HashMap::<_, Vec<_>>::default();
+    for item in work.iter().cloned() {
+        providers.entry(item.target).or_default().push(item);
+    }
+    let function_targets = headers
         .stubs
         .iter()
-        .filter(|stub| stub.kind == crate::fir::DeclarationKind::Classifier)
+        .filter(|stub| stub.kind == crate::fir::DeclarationKind::Function)
         .map(|stub| stub.id)
         .collect::<Vec<_>>();
-    let overrides = classifiers
-        .iter()
-        .flat_map(|classifier| index.function_overrides(*classifier))
-        .cloned()
-        .collect::<Vec<_>>();
-    loop {
-        let mut providers = crate::fx_hash::HashMap::<_, Vec<_>>::default();
-        for item in work.iter().cloned() {
-            providers.entry(item.target).or_default().push(item);
+    let mut additions = Vec::new();
+    for target in function_targets {
+        if providers.contains_key(&target) {
+            continue;
         }
-        let mut additions = Vec::new();
-        for edge in &overrides {
-            let (
-                crate::fir::ResolvedFunctionOverrideTarget::Module(implementation),
-                crate::fir::ResolvedFunctionOverrideTarget::Module(overridden),
-            ) = (edge.implementation, edge.overridden)
-            else {
-                continue;
-            };
-            let Some(target) = index
-                .callable(implementation)
-                .map(|callable| callable.declaration)
-            else {
-                continue;
-            };
-            if providers.contains_key(&target)
-                || additions
-                    .iter()
-                    .any(|item: &crate::fir::DefaultArgumentProvider| item.target == target)
-            {
-                continue;
+        let Some(callable) = index.callable_for_declaration(target) else {
+            continue;
+        };
+        let Some(crate::fir::ResolvedFunctionOverrideTarget::Module(provider_callable)) =
+            index.callable_default_provider(callable.id)
+        else {
+            continue;
+        };
+        let Some(provider_declaration) = index
+            .callable(provider_callable)
+            .map(|resolved| resolved.declaration)
+        else {
+            continue;
+        };
+        let Some(inherited) = providers.get(&provider_declaration) else {
+            continue;
+        };
+        let Some(crate::fir::HeaderDeclarationKind::Callable { parameters, .. }) = headers
+            .syntax
+            .declaration(target)
+            .map(|declaration| declaration.kind)
+        else {
+            continue;
+        };
+        let arity = headers.syntax.parameters(parameters).len();
+        if inherited
+            .iter()
+            .any(|provider| provider.parameters.len() != arity)
+        {
+            continue;
+        }
+        let mut defaults = vec![false; arity];
+        for provider in inherited {
+            for (slot, supplied) in defaults.iter_mut().zip(provider.parameters.iter()) {
+                *slot |= *supplied;
             }
-            let Some(overridden) = index
-                .callable(overridden)
-                .map(|callable| callable.declaration)
-            else {
-                continue;
-            };
-            let Some(inherited) = providers.get(&overridden) else {
-                continue;
-            };
-            let target_parameters = match headers
-                .syntax
-                .declaration(target)
-                .map(|declaration| declaration.kind)
-            {
-                Some(crate::fir::HeaderDeclarationKind::Callable { parameters, .. })
-                | Some(crate::fir::HeaderDeclarationKind::Constructor { parameters, .. }) => {
-                    parameters
-                }
-                _ => continue,
-            };
-            let arity = headers.syntax.parameters(target_parameters).len();
-            if inherited
+        }
+        if !defaults.iter().any(|default| *default) {
+            continue;
+        }
+        headers.syntax.set_parameter_defaults(parameters, &defaults);
+        additions.extend(
+            inherited
                 .iter()
-                .any(|provider| provider.parameters.len() != arity)
-            {
-                continue;
-            }
-            let mut defaults = vec![false; arity];
-            for provider in inherited {
-                for (slot, supplied) in defaults.iter_mut().zip(provider.parameters.iter()) {
-                    *slot |= *supplied;
-                }
-            }
-            if !defaults.iter().any(|default| *default) {
-                continue;
-            }
-            headers
-                .syntax
-                .set_parameter_defaults(target_parameters, &defaults);
-            additions.extend(inherited.iter().map(|provider| {
-                crate::fir::DefaultArgumentProvider {
+                .map(|provider| crate::fir::DefaultArgumentProvider {
                     target,
                     provider: provider.provider,
                     relation: crate::fir::DefaultArgumentRelation::InheritedOverride,
                     parameters: provider.parameters.clone(),
-                }
-            }));
-        }
-        if additions.is_empty() {
-            break;
-        }
-        work.extend(additions);
+                }),
+        );
     }
+    work.extend(additions);
     work.sort_by(|left, right| {
         (
             left.provider,
@@ -998,7 +963,7 @@ fn parse_script_tokens(
     diags: &mut DiagSink,
 ) -> File {
     let Some(file_stem) = file_stem else {
-        diags.error(
+        diags.internal_error(
             Span::new(0, 0),
             "internal error: a Kotlin script needs its file name",
         );
@@ -1351,7 +1316,7 @@ where
             script_definition: (source.kind == SourceKind::KotlinScript)
                 .then(|| script_definition.clone()),
             #[cfg(test)]
-            parse_count: std::cell::Cell::new(0),
+            parse_count: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             released_before_collection: false,
         });
@@ -1498,6 +1463,11 @@ where
     } else {
         crate::fx_hash::HashMap::default()
     };
+    let expect_classifiers = if multiplatform {
+        no_expect_for_actual::expect_classifiers(&files, &pass1_headers)
+    } else {
+        crate::fx_hash::HashMap::default()
+    };
     let source_classifiers = pass1_headers.source_classifiers();
     let platform_sources = sources
         .iter()
@@ -1570,14 +1540,12 @@ where
         matched_expect_declarations,
         actualized_targets,
         (actual_expect_sources, aliased_expects, replaced_expects, alias_callables),
-        incompatible_expects,
-        unactualized_members,
-        incompatible_members,
-        incompatible_actuals,
+        mismatches,
     ) = if multiplatform {
         let bindings =
             crate::resolve::actualization_type_bindings(&pass1_headers, platform.as_ref());
         let actualization = crate::fir::actualization(&pass1_headers, &bindings);
+        let incompatible_classifier_pairs = actualization.incompatible_classifiers.clone();
         aliased_annotation_defaults =
             type_alias_annotation_defaults::collect(&actualization.pairs, &pass1_headers, &files);
         let ActualizedHeaders {
@@ -1590,11 +1558,7 @@ where
             targets: actualized_targets,
             expect_sources,
             defaults,
-            unmarked,
-            incompatible,
-            unactualized_members,
-            incompatible_members,
-            incompatible_actuals,
+            mismatches,
         } = actualize_headers_and_collect_inherited_defaults(
             &mut pass1_headers,
             actualization,
@@ -1603,9 +1567,32 @@ where
         // Reported here, while every file's syntax is still live: the diagnostic points at the
         // declaration's NAME, and the compact inventory anchors only its whole range.
         no_expect_for_actual::report_unmarked_implementations(
-            &unmarked,
+            &mismatches.unmarked,
             &files,
             &pass1_headers,
+            diags,
+        );
+        no_expect_for_actual::report_ambiguous_actuals(
+            &mismatches.ambiguous_expects,
+            &files,
+            &pass1_headers,
+            session.reference(),
+            target,
+            &no_expect_for_actual::ModuleNames {
+                sources,
+                compilation: session.module_name(),
+            },
+            diags,
+        );
+        no_expect_for_actual::report_incompatible_classifiers(
+            &incompatible_classifier_pairs,
+            &pass1_headers,
+            session,
+            target,
+            &no_expect_for_actual::ModuleNames {
+                sources,
+                compilation: session.module_name(),
+            },
             diags,
         );
         pass1_headers.exclude_declaration_subtrees(
@@ -1651,10 +1638,7 @@ where
                 replaced_expects,
                 alias_callables,
             ),
-            incompatible,
-            unactualized_members,
-            incompatible_members,
-            incompatible_actuals,
+            mismatches,
         )
     } else {
         (
@@ -1663,10 +1647,7 @@ where
             crate::fx_hash::HashSet::default(),
             crate::fx_hash::HashSet::default(),
             (Vec::new(), Vec::new(), Vec::new(), Default::default()),
-            crate::fx_hash::HashSet::default(),
-            Vec::new(),
-            crate::fx_hash::HashMap::default(),
-            Vec::new(),
+            Default::default(),
         )
     };
     let platform = if inferred_count < files.len() {
@@ -1722,7 +1703,7 @@ where
             UnmatchedExpectRoots {
                 headers: &pass1_headers,
                 matched: &matched_expect_declarations,
-                incompatible: &incompatible_expects,
+                incompatible: &mismatches.incompatible,
                 symbols: &symbols,
                 session,
                 sources,
@@ -1737,7 +1718,7 @@ where
         .source_fragments
         .publish_actualized_alias_callables(alias_callables);
     prepare_symbols(&files, &mut symbols);
-    crate::resolve::install_streamed_plugin_declarations(&mut pass1_headers, &mut symbols);
+    plugin_declarations::install_streamed_plugin_declarations(&mut pass1_headers, &mut symbols);
     let bound_imports =
         crate::resolve::check_module_import_paths(&files[..inferred_end], &symbols, diags);
     let inline_capture_selection = pass1_headers.inline_body_ranges(files.len());
@@ -1806,6 +1787,7 @@ where
         // argument may name a top-level constant.
         crate::resolve::publish_checked_compile_time_constants(
             &files[..inferred_end],
+            &sources[..inferred_end],
             &mut symbols,
         );
         crate::resolve::publish_checked_declaration_annotations(
@@ -1828,11 +1810,13 @@ where
         // still live.
         if !expect_bodies_rejected {
             let counterparts = no_expect_for_actual::Counterparts {
-                incompatible_members: &incompatible_members,
-                rejected: &incompatible_actuals,
+                incompatible_members: &mismatches.incompatible_members,
+                rejected: &mismatches.incompatible_actuals,
                 written: &expected_members,
                 inferred_returns: &inferred_returns,
                 expect_members: &expect_members,
+                expect_classifiers: &expect_classifiers,
+                expect_headers: &mismatches.expect_classifier_headers,
             };
             no_expect_for_actual::report(
                 &unmatched_actuals,
@@ -1843,7 +1827,7 @@ where
                 diags,
             );
             no_expect_for_actual::report_unactualized_members(
-                &unactualized_members,
+                &mismatches.unactualized_members,
                 &unmatched_actuals,
                 &counterparts,
                 &symbols,
@@ -1960,6 +1944,7 @@ where
         // it (an annotation argument), exactly as when no other declaration failed.
         crate::resolve::publish_checked_compile_time_constants(
             &files[..inferred_end],
+            &sources[..inferred_end],
             &mut symbols,
         );
         // Declarations that finalized stay candidates, so their declaration annotations are
@@ -2000,9 +1985,6 @@ where
             file.release_body_arenas();
         }
     }
-    // Signatures are finalized above. Remember applied supertypes until this compilation's
-    // checking and inline preparation finish; the next source set must not see them.
-    let _supertype_projection = crate::resolve::SupertypeProjectionCache::enter();
     let (types, streamed) = if retain_inspection_analysis {
         let retained_anonymous_captures = crate::resolve::discover_anonymous_object_captures(
             &files[..inferred_end],

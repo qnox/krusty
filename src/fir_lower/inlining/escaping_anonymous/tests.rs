@@ -112,6 +112,7 @@ fn specialized_transport_removal_does_not_retag_original_prefix_debug_identity()
                 receiver,
                 crossinline_parameter: None,
                 inlined: false,
+                shared_cell: false,
             }),
             provenance: crate::ir::IrCtorParameterProvenance::Capture,
             capture_identity: None,
@@ -377,6 +378,7 @@ fn a_lambda_parameter_captured_by_a_nested_lambda_is_not_consumed() {
         args: Vec::new(),
         params: Vec::new(),
         ret: Ty::String,
+        owner: None,
     });
     let unit = ir.add_expr(IrExpr::UnitInstance);
     let captured = ir.add_expr(IrExpr::GetValue(1));
@@ -400,4 +402,206 @@ fn a_lambda_parameter_captured_by_a_nested_lambda_is_not_consumed() {
     let uses = parameter_lambda_uses(&ir, only_invoked, 1).expect("the parameter is only invoked");
     assert_eq!(uses.invocations, [invocation]);
     assert!(uses.forwards.is_empty());
+}
+
+#[test]
+fn every_construction_of_a_copy_selects_the_constructor_the_copy_declares() {
+    let formal = Ty::fun(vec![Ty::ty_param("T", Ty::obj("kotlin/Any"))], Ty::Unit);
+    let substituted = Ty::fun(vec![Ty::ty_param("U", Ty::obj("kotlin/Any"))], Ty::Unit);
+    let mut ir = crate::ir::IrFile::default();
+    let name = crate::types::type_name("specialized-anon#7");
+    let mut copy = crate::ir::IrClass::synthetic(name);
+    copy.is_anonymous_object = true;
+    copy.ctor_args.push(crate::ir::IrCtorArg {
+        name: None,
+        context_kind: crate::types::ContextParameterKind::None,
+        ty: formal,
+        declared_ty: None,
+        is_field: true,
+        field_index: Some(0),
+        has_default: false,
+        is_vararg: false,
+        type_param: None,
+        check: None,
+        anonymous_super_forward: None,
+        capture: None,
+        provenance: crate::ir::IrCtorParameterProvenance::Capture,
+        capture_identity: None,
+    });
+    let copy_id = ir.add_class(copy);
+    let construct = |ir: &mut crate::ir::IrFile, internal, parameters| {
+        ir.add_expr(IrExpr::New {
+            internal,
+            args: vec![0],
+            ctor_params: parameters,
+            declared_params: None,
+            ctor_desc: None,
+            external_target: None,
+            defaults: Box::new([]),
+            default_prefix_count: 0,
+        })
+    };
+    // A construction copied into another expansion's body kept the types that expansion
+    // substituted; one that names no parameter types and another class are left alone.
+    let copied = construct(&mut ir, name, Some(vec![substituted]));
+    let bare = construct(&mut ir, name, None);
+    let other = construct(
+        &mut ir,
+        crate::types::type_name("sample/Other"),
+        Some(vec![substituted]),
+    );
+
+    assert!(synchronize_copy_constructions(&mut ir, copy_id, name).is_ok());
+
+    {
+        let parameters = |expression: ExprId| match ir.expr(expression) {
+            IrExpr::New { ctor_params, .. } => ctor_params.clone(),
+            _ => unreachable!("only constructions are built"),
+        };
+        assert_eq!(parameters(copied), Some(vec![formal]));
+        assert_eq!(parameters(bare), None);
+        assert_eq!(parameters(other), Some(vec![substituted]));
+    }
+
+    // A recorded parameter list whose length differs from the copy's constructor is malformed IR.
+    let mismatched = construct(&mut ir, name, Some(vec![substituted, substituted]));
+    assert!(matches!(
+        synchronize_copy_constructions(&mut ir, copy_id, name),
+        Err(super::super::super::FirLoweringFailure::MalformedReifiedAnonymousObject { class, .. })
+            if class == name
+    ));
+    assert!(matches!(
+        ir.expr(mismatched),
+        IrExpr::New { ctor_params: Some(parameters), .. } if parameters.len() == 2
+    ));
+}
+
+#[test]
+fn retarget_property_operation_forwards_checked_substitutions_to_method_call() {
+    use crate::fir::{
+        DeclarationId, FirTypeSubstitution, PropertyId, ResolvedModuleIndex, ResolvedTy,
+        ResolvedTypeParameterFlags,
+    };
+    use crate::ir::{
+        IrCheckedOperation, IrFunction, IrGenericSig, IrLocalPropertyLayout, IrTypeParameter,
+    };
+
+    let any = Ty::nullable(Ty::obj("kotlin/Any"));
+    let mut module_index = ResolvedModuleIndex::default();
+    let param_u = module_index
+        .publish_type_parameter(
+            DeclarationId::from_raw(0),
+            0,
+            "U",
+            "Anon.ext::U",
+            ResolvedTypeParameterFlags::default(),
+            [(any, false)],
+        )
+        .unwrap();
+    let mut ir = crate::ir::IrFile::default();
+    let source_name = crate::types::type_name("sample/AnonSource");
+    let copy_name = crate::types::type_name("sample/AnonCopy");
+
+    let getter = ir.add_fun(IrFunction {
+        name: "getExt".to_owned(),
+        params: vec![Ty::Int],
+        ret: Ty::String,
+        body: None,
+        is_static: false,
+        dispatch_receiver: Some(source_name),
+        param_checks: Vec::new(),
+    });
+    let cloned_getter = ir.add_fun(IrFunction {
+        name: "getExt".to_owned(),
+        params: vec![Ty::Int],
+        ret: Ty::String,
+        body: None,
+        is_static: false,
+        dispatch_receiver: Some(copy_name),
+        param_checks: Vec::new(),
+    });
+    ir.signatures.insert(
+        cloned_getter,
+        IrGenericSig {
+            type_params: vec![IrTypeParameter {
+                name: "U".to_owned(),
+                semantic_name: "Anon.ext::U".to_owned(),
+                bounds: vec![(any, false)],
+                variance: crate::types::TypeVariance::Invariant,
+                reified: false,
+                captured_from_enclosing: false,
+                erased_upper_bound: Some(any),
+            }],
+            params: vec![Ty::Int],
+            ret: Some(Ty::String),
+            supers: Vec::new(),
+        },
+    );
+
+    let mut source_class = crate::ir::IrClass::synthetic(source_name);
+    source_class.methods.push(getter);
+    let source_id = ir.add_class(source_class);
+    let mut copy_class = crate::ir::IrClass::synthetic(copy_name);
+    copy_class.methods.push(cloned_getter);
+    let copy_id = ir.add_class(copy_class);
+
+    let property = PropertyId::from_raw(0);
+    ir.local_property_layouts.insert(
+        property,
+        IrLocalPropertyLayout::Member {
+            class: source_id,
+            owner: source_name,
+            backing_field: None,
+            getter: Some(getter),
+            setter: None,
+            interface: false,
+            name: "ext".to_owned(),
+            ty: Ty::String,
+            mutable: false,
+            private: false,
+            context_parameters: Vec::new(),
+            property: 0,
+        },
+    );
+
+    let receiver = ir.add_expr(IrExpr::GetValue(0));
+    let operation = ir.add_expr(IrExpr::Checked(Box::new(
+        IrCheckedOperation::PropertyRead {
+            target: property,
+            dispatch_receiver: Some(receiver),
+            extension_receiver: None,
+            context_arguments: Vec::new(),
+            substitutions: crate::ir::IrCheckedSubstitution::lower(&[FirTypeSubstitution {
+                parameter: crate::fir::FirTypeParameterRef::Module(param_u),
+                reified: false,
+                value: ResolvedTy::new(Ty::Int).unwrap(),
+                reified_runtime: ResolvedTy::new(Ty::Int).unwrap(),
+                additional_bounds: Box::new([]),
+            }]),
+        },
+    )));
+    let mut clones = crate::fx_hash::HashMap::default();
+    clones.insert(getter, cloned_getter);
+    let lineage = vec![(source_id, source_name)];
+    let context = CopiedPropertyContext {
+        copy_id,
+        source: source_id,
+        source_name,
+        lineage: &lineage,
+        clones: &clones,
+    };
+
+    retarget_property_operation(&module_index, &mut ir, operation, &context)
+        .expect("retarget succeeds");
+
+    assert_eq!(ir.validate_semantic_contracts(), Ok(()));
+    assert!(matches!(
+        ir.expr(operation),
+        IrExpr::MethodCall {
+            class,
+            index: 0,
+            type_arguments,
+            ..
+        } if *class == copy_id && type_arguments.as_ref() == [Ty::Int]
+    ));
 }

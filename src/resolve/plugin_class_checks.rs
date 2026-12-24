@@ -93,6 +93,7 @@ impl Checker<'_> {
         let context = FrontendClassCheckContext {
             kind,
             annotations: &annotations,
+            name_span: cl.name_span,
             annotation_class_arguments: &annotation_class_arguments,
             properties: &properties,
         };

@@ -152,6 +152,11 @@ pub enum IrCheckedOperation {
         /// Source identity of the loop variable. A representation backend attaches it to the
         /// declaration it creates; it must not recover the name from a slot or generated spelling.
         variable_name: Option<Box<str>>,
+        /// Whether `variable` holds a compiler-generated destructuring container (`<destruct>`)
+        /// rather than a source-named loop variable.
+        destructuring_container: bool,
+        /// The loop variable's declared semantic type (widened if source wrote `for (i: T in …)`).
+        variable_ty: Ty,
         counter: Ty,
         source: IrProgressionSource,
         /// The selected comparison ordering an unsigned counter; `None` for any other counter.

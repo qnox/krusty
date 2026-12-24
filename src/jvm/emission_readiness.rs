@@ -54,13 +54,14 @@ pub fn first_residual(ir: &IrFile) -> Option<String> {
             Callee::ModuleConstructorDefaultEntry { .. } => {
                 Some("a module constructor default-entry call")
             }
+            Callee::DependencySupportEntry { .. } => Some("a dependency support entry call"),
             Callee::ModuleWithDefaults { .. } => Some("a module call with unlowered defaults"),
             Callee::LocalWithDefaults { .. } => Some("a local call with unlowered defaults"),
             Callee::ClassStaticWithDefaults { .. } => {
                 Some("a class-static call with unlowered defaults")
             }
             Callee::External { .. } => Some("an unrealized external call"),
-            Callee::Local(_)
+            Callee::Local { .. }
             | Callee::LocalDefault(_)
             | Callee::ClassStatic { .. }
             | Callee::ClassStaticDefault { .. }

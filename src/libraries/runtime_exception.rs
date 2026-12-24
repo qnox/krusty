@@ -1,6 +1,7 @@
 //! Compiler-owned storage roles for authenticated platform exception declarations.
 
 use crate::types::{type_name, Ty, TypeName};
+use std::sync::OnceLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RuntimeExceptionKind {
@@ -50,9 +51,16 @@ impl RuntimeExceptionKind {
 
     /// The role whose language-runtime declaration is `classifier`, if any.
     pub fn of(classifier: TypeName) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|kind| kind.classifier() == classifier)
+        Self::classifiers()
+            .iter()
+            .position(|candidate| *candidate == classifier)
+            .map(|index| Self::ALL[index])
+    }
+
+    /// Each role's classifier, in `ALL` order, interned once.
+    fn classifiers() -> &'static [TypeName; 19] {
+        static CLASSIFIERS: OnceLock<[TypeName; 19]> = OnceLock::new();
+        CLASSIFIERS.get_or_init(|| Self::ALL.map(|kind| type_name(kind.spelling())))
     }
 
     /// `AssertionError(Any?)` renders its operand as the message and also uses it as the cause
@@ -64,7 +72,11 @@ impl RuntimeExceptionKind {
     /// The language-runtime declaration this storage operation requires. A classifier at this
     /// identity still needs the authenticated role; the identity alone grants no representation.
     pub fn classifier(self) -> TypeName {
-        type_name(match self {
+        Self::classifiers()[self as usize]
+    }
+
+    fn spelling(self) -> &'static str {
+        match self {
             Self::Throwable => "kotlin/Throwable",
             Self::Exception => "kotlin/Exception",
             Self::RuntimeException => "kotlin/RuntimeException",
@@ -84,7 +96,7 @@ impl RuntimeExceptionKind {
             Self::Assertion => "kotlin/AssertionError",
             Self::ExceptionInInitializer => "kotlin/ExceptionInInitializerError",
             Self::NoClassDefFound => "kotlin/NoClassDefFoundError",
-        })
+        }
     }
 }
 
@@ -135,8 +147,12 @@ mod tests {
             .into_iter()
             .map(position)
             .collect();
+        assert!(RuntimeExceptionKind::ALL
+            .into_iter()
+            .all(|kind| position(kind) == kind as usize));
         assert_eq!(positions, (0..19).collect::<Vec<_>>());
         for kind in RuntimeExceptionKind::ALL {
+            assert_eq!(kind.classifier(), crate::types::type_name(kind.spelling()));
             assert_eq!(RuntimeExceptionKind::of(kind.classifier()), Some(kind));
         }
     }

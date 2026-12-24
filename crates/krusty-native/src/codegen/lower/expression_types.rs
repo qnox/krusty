@@ -127,7 +127,7 @@ impl BodyLowering<'_, '_, '_> {
             }
             // A declaration's result, at the type the declaration gives it.
             IrExpr::Call { callee, .. } => match &**callee {
-                Callee::Local(function)
+                Callee::Local { function, .. }
                 | Callee::ClassStatic { function, .. }
                 | Callee::LocalWithDefaults { function, .. }
                 | Callee::ClassStaticWithDefaults { function, .. } => {
@@ -139,6 +139,7 @@ impl BodyLowering<'_, '_, '_> {
                 | Callee::ModuleWithDefaults { ret, .. }
                 | Callee::ModuleDefaultEntry { ret, .. }
                 | Callee::ModuleConstructorDefaultEntry { ret, .. }
+                | Callee::DependencySupportEntry { ret, .. }
                 | Callee::Super { ret, .. }
                 // Another file's function returns what its declaration fixes; both files carry
                 // that type by the same projection, a value class as its value.
@@ -253,9 +254,7 @@ impl BodyLowering<'_, '_, '_> {
         {
             return None;
         }
-        if self.lazy_getter(target, receiver).is_some()
-            || self.pair_getter(target, receiver).is_some()
-        {
+        if self.pair_getter(target, receiver).is_some() {
             return Some(any());
         }
         if let Some(name) = self.indexed_value_getter(target, receiver) {

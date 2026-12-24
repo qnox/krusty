@@ -59,7 +59,10 @@ fn directory() -> PathBuf {
 }
 
 fn libraries(root: &Path) -> JvmLibraries {
-    JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![root.to_path_buf()]))).unwrap()
+    JvmLibraries::new(std::sync::Arc::new(Classpath::new(
+        vec![root.to_path_buf()],
+    )))
+    .unwrap()
 }
 
 #[test]
@@ -210,7 +213,7 @@ fn builtin_declaration_names_do_not_replace_missing_exact_kotlin_metadata_names(
         &[],
     );
     std::fs::write(directory.join("kotlin/Unit.class"), writer.finish()).unwrap();
-    let classpath = std::rc::Rc::new(Classpath::new(vec![directory.clone()]));
+    let classpath = std::sync::Arc::new(Classpath::new(vec![directory.clone()]));
     let class = classpath.find_name(type_name("kotlin/Unit")).unwrap();
     assert!(class.meta.class_visibility.is_some());
     assert_eq!(class.meta.class_declaration_name, None);
@@ -228,7 +231,7 @@ fn builtin_declaration_names_do_not_replace_missing_exact_kotlin_metadata_names(
 #[test]
 fn builtin_declaration_names_retain_selected_stdlib_nested_and_companion_owners() {
     let stdlib = crate::toolchain::stdlib_jar().expect("selected reference stdlib");
-    let libraries = JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![stdlib]))).unwrap();
+    let libraries = JvmLibraries::new(std::sync::Arc::new(Classpath::new(vec![stdlib]))).unwrap();
     for (identity, owner, name) in [
         (
             "kotlin/collections/Map.Entry",

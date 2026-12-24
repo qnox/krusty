@@ -32,12 +32,25 @@ use crate::fx_hash::HashMap;
 use crate::ir::{ClassId, IrFile};
 use crate::types::{Ty, TyKind, TypeName};
 
-/// A closed expression operation selected by a frontend plugin after ordinary name and overload
-/// resolution. Core lowering copies this payload into an [`crate::ir::IrExpr::PluginPlaceholder`];
-/// only the named plugin interprets the operation and data. This keeps plugin API recognition and
-/// target realization out of the lowerer.
+/// A closed expression plan selected by a frontend plugin after ordinary name and overload
+/// resolution. Core lowering either copies a plugin-owned operation payload into an
+/// [`crate::ir::IrExpr::PluginPlaceholder`] (`Operation`), or directly materializes a
+/// frontend-composed operand (`Synthesized`). This keeps plugin API recognition and target
+/// realization out of the lowerer.
 #[derive(Clone, Debug)]
-pub struct PluginExpressionPlan {
+pub enum PluginExpressionPlan {
+    /// Lower the source expression into a plugin-owned placeholder operation over source and
+    /// synthesized operands.
+    Operation(PluginOperationPlan),
+    /// Replace the source expression directly with a frontend-composed synthesized operand
+    /// (such as a singleton accessor call or nested plugin operation), keeping the source
+    /// expression's origin and checked type.
+    Synthesized(PluginSynthesizedOperand),
+}
+
+/// Payload for a plugin-owned expression operation over source and synthesized operands.
+#[derive(Clone, Debug)]
+pub struct PluginOperationPlan {
     pub plugin: &'static str,
     pub operation: &'static str,
     pub data: Vec<TypeName>,
@@ -128,6 +141,9 @@ pub struct FrontendSelectedCall {
     /// source receiver. Its stable scope coordinate remains keyed by `expression` in `TypeInfo`.
     pub implicit_receiver: Option<Ty>,
     pub owner: TypeName,
+    /// Declaring package of a top-level or package-level extension callable, target-neutrally
+    /// without JVM file-facade class names; `None` for member and companion callables.
+    pub top_level_package: Option<TypeName>,
     pub name: String,
     pub params: Vec<Ty>,
     pub ret: Ty,
@@ -250,6 +266,8 @@ pub struct FrontendDeclaredFunction {
 pub struct FrontendClassCheckContext<'a> {
     pub kind: crate::libraries::TypeKind,
     pub annotations: &'a [TypeName],
+    /// The span of the class's name.
+    pub name_span: crate::diag::Span,
     /// Explicit class-literal arguments grouped by the ordinal of the annotation occurrence, as in
     /// [`FrontendClassifierHeader::annotation_class_arguments`].
     pub annotation_class_arguments: &'a [(u32, TypeName)],
@@ -381,6 +399,9 @@ pub struct PluginContext {
     /// `@SerialInfo` meta-annotation.
     serial_info_annotations: crate::fx_hash::HashSet<TypeName>,
     target_type_descriptor: fn(Ty) -> Option<String>,
+    /// The target names the getters a plugin calls by the property they are bound to, so no JVM
+    /// descriptor is spelled for them.
+    property_bound_getters: bool,
     /// Types this compilation does NOT declare, mapped to the serializer that already exists for
     /// them: the one a class names for itself with `@Serializable(with = …)`, or the one another
     /// file's or a dependency's compilation generated for its kind. A plugin can only DERIVE a
@@ -410,6 +431,7 @@ impl Default for PluginContext {
             class_annotations: HashMap::default(),
             serial_info_annotations: crate::fx_hash::HashSet::default(),
             target_type_descriptor: no_target_type_descriptor,
+            property_bound_getters: false,
             external_serializers: crate::fx_hash::HashMap::default(),
             runtime_serializers: crate::fx_hash::HashSet::default(),
             external_serializer_objects: crate::fx_hash::HashMap::default(),
@@ -425,6 +447,7 @@ impl Clone for PluginContext {
             class_annotations: self.class_annotations.clone(),
             serial_info_annotations: self.serial_info_annotations.clone(),
             target_type_descriptor: self.target_type_descriptor,
+            property_bound_getters: self.property_bound_getters,
             external_serializers: self.external_serializers.clone(),
             runtime_serializers: self.runtime_serializers.clone(),
             external_serializer_objects: self.external_serializer_objects.clone(),
@@ -450,6 +473,15 @@ impl PluginContext {
     pub fn with_target_type_descriptor(mut self, f: fn(Ty) -> Option<String>) -> Self {
         self.target_type_descriptor = f;
         self
+    }
+
+    pub fn with_property_bound_getters(mut self) -> Self {
+        self.property_bound_getters = true;
+        self
+    }
+
+    pub fn property_bound_getters(&self) -> bool {
+        self.property_bound_getters
     }
 
     pub fn target_type_descriptor(&self, ty: Ty) -> Option<String> {
@@ -746,7 +778,7 @@ fn annotation_value_mentions_class(value: &crate::ir::AnnoValue, canonical_type:
         crate::ir::AnnoValue::Array(values) => values
             .iter()
             .any(|value| annotation_value_mentions_class(value, canonical_type)),
-        crate::ir::AnnoValue::Const(_) | crate::ir::AnnoValue::Enum(_, _) => false,
+        crate::ir::AnnoValue::Const(_) | crate::ir::AnnoValue::Enum { .. } => false,
     }
 }
 
@@ -756,7 +788,7 @@ fn no_target_type_descriptor(_ty: Ty) -> Option<String> {
 
 /// A native IR plugin with explicit hooks for supertype generation, declaration generation, and IR
 /// body transformation.
-pub trait IrPlugin {
+pub trait IrPlugin: Send + Sync {
     fn name(&self) -> &str;
 
     /// Contribute declarations that source code may reference. These declarations are published
@@ -1133,6 +1165,28 @@ pub fn complete_enabled(
     classifiers: &dyn crate::types::ClassifierFactSource,
 ) {
     let ctx = PluginContext::from_ir(ir).with_target_type_descriptor(target_type_descriptor);
+    complete_in(ir, plugins, module_name, ctx, classifiers);
+}
+
+/// [`complete_enabled`] for a KLIB target, which spells no JVM descriptor: a getter a plugin calls
+/// is named by the property it is bound to.
+pub fn complete_enabled_for_klib(
+    ir: &mut IrFile,
+    plugins: &registry::NativePlugins,
+    module_name: &str,
+    classifiers: &dyn crate::types::ClassifierFactSource,
+) {
+    let ctx = PluginContext::from_ir(ir).with_property_bound_getters();
+    complete_in(ir, plugins, module_name, ctx, classifiers);
+}
+
+fn complete_in(
+    ir: &mut IrFile,
+    plugins: &registry::NativePlugins,
+    module_name: &str,
+    ctx: PluginContext,
+    classifiers: &dyn crate::types::ClassifierFactSource,
+) {
     if !triggered(ir, plugins, &ctx) {
         return;
     }

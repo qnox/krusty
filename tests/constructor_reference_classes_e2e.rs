@@ -46,3 +46,49 @@ fn constructor_references_are_classes() {
             .unwrap_or_else(|diff| panic!("{class} differs from kotlinc: {diff}"));
     }
 }
+
+#[test]
+fn a_java_constructor_reference_finalizes_an_inferred_signature() {
+    // PLATFORM-SPECIFIC: the overloaded constructor is selected from Java classfile declarations.
+    let source = r#"
+import java.math.BigDecimal
+
+private fun decode(text: String? = "2") = text?.let(::BigDecimal)
+
+private class Decoder {
+    private fun read(text: String? = "3") = text?.let(::BigDecimal)
+    fun checkDefaults() = read()?.toInt() == 3 && read(text = null) == null
+}
+
+fun box(): String {
+    check(decode()?.toInt() == 2)
+    check(decode(text = "4")?.toInt() == 4)
+    check(decode(text = null) == null)
+    check(decode(null) == null)
+    check(Decoder().checkDefaults())
+    return "OK"
+}
+"#;
+    common::expect_box_same_as_kotlinc(source, "JavaConstructorReferenceInferredResult");
+}
+
+#[test]
+fn a_generic_java_constructor_reference_keeps_its_inferred_type() {
+    // PLATFORM-SPECIFIC: the constructor and its generic signature come from the JDK.
+    let source = r#"
+import java.util.concurrent.atomic.AtomicReference
+
+typealias Strings = AtomicReference<String>
+private fun generic(text: String? = "O") = text?.let(::AtomicReference)
+private fun throughAlias(text: String? = "K") = text?.let(::Strings)
+
+fun box(): String {
+    check(generic(text = null) == null)
+    check(throughAlias(null) == null)
+    val a: String = generic()?.get() ?: return "missing generic"
+    val b: String = throughAlias()?.get() ?: return "missing alias"
+    return a + b
+}
+"#;
+    common::expect_box_same_as_kotlinc(source, "GenericJavaConstructorReferenceInferredResult");
+}

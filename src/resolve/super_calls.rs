@@ -58,6 +58,9 @@ pub struct ResolvedSuperCall {
     /// callable identity remains available for ordinary accessor calls, but checked FIR uses this
     /// declaration identity to retain property semantics through target-independent lowering.
     pub external_property: Option<crate::fir::ExternalPropertyId>,
+    /// Semantic producer of a `super` property selection, used when checked FIR names the
+    /// platform null-check for a narrowed value.
+    pub property_producer: Option<crate::libraries::PropertyProducer>,
     /// The selected declaration is a `suspend` function, so the call is a suspension point.
     pub suspend: bool,
     /// Exact identities of the declarations the selected declaration overrides, as the member
@@ -123,6 +126,7 @@ impl ResolvedSuperCall {
             shadowing_kotlin_property: None,
             source_member,
             external_property,
+            property_producer: None,
             suspend,
             overridden_declarations,
         })
@@ -170,6 +174,7 @@ impl ResolvedSuperCall {
             shadowing_kotlin_property: None,
             source_member: selected.source_member,
             external_property: callable.external_property_identity,
+            property_producer: None,
             suspend: false,
             overridden_declarations: callable.overridden_declarations,
         })
@@ -364,6 +369,7 @@ impl Checker<'_> {
                 .property
                 .as_ref()
                 .and_then(|property| property.stable_declaration);
+            let property_producer = selected.property.as_ref().map(|property| property.producer);
             let shadowing_kotlin_property = selected.shadowing_kotlin_property;
             if setter {
                 let setter = selected.setter()?;
@@ -374,6 +380,7 @@ impl Checker<'_> {
                     setter,
                     property_declaration,
                 )?;
+                target.property_producer = property_producer;
                 target.shadowing_kotlin_property = shadowing_kotlin_property;
                 Some(target)
             } else {
@@ -384,6 +391,7 @@ impl Checker<'_> {
                 let mut target =
                     ResolvedSuperCall::selected(receiver.clone(), owner, interface, member.member)?;
                 target.property_declaration = property_declaration;
+                target.property_producer = property_producer;
                 target.shadowing_kotlin_property = shadowing_kotlin_property;
                 Some(target)
             }
@@ -468,6 +476,42 @@ impl Checker<'_> {
         member.owner.is_none_or(|owner| {
             self.callable_accessible(member.visibility, owner, member.external_identity)
         })
+    }
+
+    /// Source arguments are checked against the selected expect signature. Emission consumes the
+    /// exact dependency body the header matcher paired with that declaration.
+    pub(super) fn selected_super_function(
+        &self,
+        receiver: ImplicitReceiverSelection,
+        qualifier: TypeName,
+        interface: bool,
+        member: crate::libraries::LibraryMember,
+    ) -> Option<ResolvedSuperCall> {
+        let Some(actual) = member
+            .stable_declaration
+            .and_then(|declaration| self.module.actualized_alias_callable(declaration))
+        else {
+            return ResolvedSuperCall::selected(receiver, qualifier, interface, member);
+        };
+        let dispatch_owner = actual.receiver.kotlin_class_internal()?;
+        let source = self.fed_source();
+        let actual_callable = source.external_callable(actual.external)?.callable;
+        if actual_callable.external_identity != Some(actual.external) {
+            return None;
+        }
+        let actual_member = crate::symbol_resolver::ResolvedMember::from_callable(
+            actual.receiver,
+            actual_callable,
+            false,
+        );
+        let mut selected =
+            ResolvedSuperCall::selected(receiver, dispatch_owner, interface, actual_member.member)?;
+        selected.qualifier = qualifier;
+        // These are the argument and result types already checked through the expect interface.
+        // The implementation declaration and ABI remain the dependency provider's exact member.
+        selected.params = member.params;
+        selected.ret = member.ret;
+        Some(selected)
     }
 
     pub(super) fn select_super_instance(

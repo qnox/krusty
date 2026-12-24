@@ -15,9 +15,10 @@
 //! | `plugin` | the plugin's name (required, unique) |
 //! | `directive` | the `// <DIRECTIVE>` that makes a case compile with the plugin; the corpus runner puts it on every upstream case, which carries none of its own |
 //! | `plugin-jar` | the reference compiler's plugin jar, an [artifact](Artifact) |
+//! | `native-plugin-jar` | the reference compiler's plugin jar on Kotlin/Native, an [artifact](Artifact), where `plugin-jar` does not load there: kotlinc-native runs on the relocated (`-embeddable`) compiler, so a plugin built against the unrelocated IntelliJ classes of the distribution fails to link. Defaults to `plugin-jar` |
 //! | `plugin-option` | `<plugin id>:<option>=<value>`, passed as `-P plugin:<id>:<option>`; repeatable |
 //! | `runtime` | a jar the case compiles and runs against, an [artifact](Artifact); repeatable |
-//! | `klib-runtime` | `<group>:<artifact>:<version>`: the Native and Wasm KLIB form of the runtime. Maven Central publishes it per target as `<artifact>-linuxx64`, `<artifact>-wasm-js` and `<artifact>-wasm-wasi`; JVM and JS have none. Repeatable |
+//! | `klib-runtime` | `[<repository>:]<group>:<artifact>:<version>`: the Native and Wasm KLIB form of the runtime. A repository publishes it per target as `<artifact>-linuxx64`, `<artifact>-wasm-js` and `<artifact>-wasm-wasi`; JVM and JS have none, and a library no repository publishes for a target (the Compose runtime has no `wasm-wasi` KLIB) is a target its cases name through `// TARGET_BACKEND:`. The repository is `maven` (Maven Central, the default) or `google` (Google's Maven repository). Repeatable |
 //! | `upstream` | a `JetBrains/kotlin` directory holding the plugin's cases, read at the tag `v<Kotlin version>`; repeatable |
 //! | `support` | a `JetBrains/kotlin` source file every case compiles with, as another file of its module; repeatable |
 //! | `stubs` | a directory of Java sources, relative to the descriptor, compiled into a runtime the cases link against |
@@ -47,6 +48,10 @@ const DESCRIPTORS: &[(&str, &str)] = &[
     (
         "src/plugins/parcelize/boxes",
         include_str!("../plugins/parcelize/boxes/corpus.txt"),
+    ),
+    (
+        "src/plugins/powerassert/boxes",
+        include_str!("../plugins/powerassert/boxes/corpus.txt"),
     ),
     (
         "src/plugins/serialization/boxes",
@@ -256,27 +261,84 @@ pub enum CaseCheck {
     Classes,
 }
 
-/// The Native and Wasm KLIB form of a plugin's runtime: one Maven Central coordinate whose artifact
-/// carries the target's name as a suffix.
+/// The Maven repository that publishes a runtime's KLIB.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum KlibRepository {
+    #[default]
+    MavenCentral,
+    Google,
+}
+
+/// The Native and Wasm KLIB form of a plugin's runtime: one Maven coordinate whose artifact carries
+/// the target's name as a suffix.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KlibRuntime {
+    pub repository: KlibRepository,
     pub group: String,
     pub artifact: String,
     pub version: String,
 }
 
+/// The suffix a runtime artifact carries for `target`; `Ok(None)` for the targets without a KLIB
+/// form (JVM and JS).
+fn klib_target_suffix(
+    target: crate::compilation_target::CompilationTarget,
+) -> Result<Option<String>, String> {
+    use crate::compilation_target::CompilationTarget;
+    Ok(Some(match target {
+        CompilationTarget::Native => crate::native_target::NativeTarget::host()
+            .and_then(|host| host.konan_name())
+            .map(|konan| konan.replace('_', ""))
+            .ok_or_else(|| "this host has no Kotlin/Native target".to_string())?,
+        CompilationTarget::WasmJs => "wasm-js".to_string(),
+        CompilationTarget::WasmWasi => "wasm-wasi".to_string(),
+        CompilationTarget::Jvm | CompilationTarget::Js => return Ok(None),
+    }))
+}
+
+impl KlibRuntime {
+    /// This runtime's KLIB for the target named by `suffix`, downloaded when it is not cached.
+    fn fetch(&self, suffix: &str) -> Result<PathBuf, String> {
+        let artifact = format!("{}-{suffix}", self.artifact);
+        match self.repository {
+            KlibRepository::MavenCentral => crate::toolchain::fetch_maven_artifact_or_reason(
+                &self.group,
+                &artifact,
+                &self.version,
+                "klib",
+            ),
+            KlibRepository::Google => crate::toolchain::fetch_google_maven_artifact_or_reason(
+                &self.group,
+                &artifact,
+                &self.version,
+                "klib",
+            ),
+        }
+    }
+}
+
 impl KlibRuntime {
     fn parse(text: &str) -> Result<Self, String> {
+        let malformed = || {
+            format!("klib runtime `{text}` is not `[<repository>:]<group>:<artifact>:<version>`")
+        };
         let parts: Vec<&str> = text.split(':').collect();
-        match parts.as_slice() {
-            [group, artifact, version] if parts.iter().all(|part| !part.is_empty()) => Ok(Self {
+        if parts.iter().any(|part| part.is_empty()) {
+            return Err(malformed());
+        }
+        let (repository, coordinate) = match parts.as_slice() {
+            ["maven", rest @ ..] => (KlibRepository::MavenCentral, rest),
+            ["google", rest @ ..] => (KlibRepository::Google, rest),
+            rest => (KlibRepository::MavenCentral, rest),
+        };
+        match coordinate {
+            [group, artifact, version] => Ok(Self {
+                repository,
                 group: (*group).to_string(),
                 artifact: (*artifact).to_string(),
                 version: (*version).to_string(),
             }),
-            _ => Err(format!(
-                "klib runtime `{text}` is not `<group>:<artifact>:<version>`"
-            )),
+            _ => Err(malformed()),
         }
     }
 }
@@ -290,6 +352,7 @@ pub struct PluginCorpus {
     pub dir: String,
     pub directive: Option<String>,
     pub plugin_jar: Option<Artifact>,
+    pub native_plugin_jar: Option<Artifact>,
     pub options: Vec<PluginOption>,
     pub runtime: Vec<Artifact>,
     pub klib_runtime: Vec<KlibRuntime>,
@@ -322,6 +385,7 @@ impl PluginCorpus {
             }
         };
         let mut jar_text = None;
+        let mut native_jar_text = None;
         let mut bracket_text = None;
         for line in text.lines().map(str::trim) {
             if line.is_empty() || line.starts_with('#') {
@@ -338,6 +402,7 @@ impl PluginCorpus {
                 "plugin" => once(&mut plugin, key, value)?,
                 "directive" => once(&mut directive, key, value)?,
                 "plugin-jar" => once(&mut jar_text, key, value)?,
+                "native-plugin-jar" => once(&mut native_jar_text, key, value)?,
                 "kotlin" => once(&mut bracket_text, key, value)?,
                 "stubs" => once(&mut stubs, key, value)?,
                 "check" => once(&mut check_text, key, value)?,
@@ -360,6 +425,10 @@ impl PluginCorpus {
         if let Some(text) = jar_text {
             plugin_jar = Some(Artifact::parse(&text)?);
         }
+        let native_plugin_jar = native_jar_text
+            .as_deref()
+            .map(Artifact::parse)
+            .transpose()?;
         if let Some(text) = bracket_text {
             kotlin = Some(KotlinBracket::parse(&text)?);
         }
@@ -369,6 +438,11 @@ impl PluginCorpus {
             Some(other) => return Err(format!("`check = {other}` is neither `box` nor `classes`")),
         };
         let plugin = plugin.ok_or("a descriptor names no `plugin`")?;
+        if plugin_jar.is_none() && native_plugin_jar.is_some() {
+            return Err(format!(
+                "plugin `{plugin}` has a `native-plugin-jar` but no `plugin-jar`"
+            ));
+        }
         if plugin_jar.is_none() && !options.is_empty() {
             return Err(format!("plugin `{plugin}` has options but no `plugin-jar`"));
         }
@@ -377,6 +451,7 @@ impl PluginCorpus {
             dir: String::new(),
             directive,
             plugin_jar,
+            native_plugin_jar,
             options,
             runtime,
             klib_runtime,
@@ -411,27 +486,37 @@ impl PluginCorpus {
         &self,
         target: crate::compilation_target::CompilationTarget,
     ) -> Result<Vec<PathBuf>, String> {
-        use crate::compilation_target::CompilationTarget;
-        let suffix = match target {
-            CompilationTarget::Native => crate::native_target::NativeTarget::host()
-                .and_then(|host| host.konan_name())
-                .map(|konan| konan.replace('_', ""))
-                .ok_or_else(|| "this host has no Kotlin/Native target".to_string())?,
-            CompilationTarget::WasmJs => "wasm-js".to_string(),
-            CompilationTarget::WasmWasi => "wasm-wasi".to_string(),
-            CompilationTarget::Jvm | CompilationTarget::Js => return Ok(Vec::new()),
+        let Some(suffix) = klib_target_suffix(target)? else {
+            return Ok(Vec::new());
         };
         self.klib_runtime
             .iter()
-            .map(|runtime| {
-                crate::toolchain::fetch_maven_artifact_or_reason(
-                    &runtime.group,
-                    &format!("{}-{suffix}", runtime.artifact),
-                    &runtime.version,
-                    "klib",
-                )
-            })
+            .map(|runtime| runtime.fetch(&suffix))
             .collect()
+    }
+
+    /// The one runtime KLIB of the pinned artifact `artifact` for `target`, provisioned on first
+    /// use, without provisioning the corpus's other runtimes; `Ok(None)` for the targets without a
+    /// KLIB form (JVM and JS). `Err` says why it could not be provisioned, and also when the
+    /// corpus pins no such artifact.
+    pub fn klib_runtime_library(
+        &self,
+        target: crate::compilation_target::CompilationTarget,
+        artifact: &str,
+    ) -> Result<Option<PathBuf>, String> {
+        let runtime = self
+            .klib_runtime
+            .iter()
+            .find(|runtime| runtime.artifact == artifact)
+            .ok_or_else(|| {
+                format!(
+                    "the {} corpus pins no `{artifact}` runtime KLIB",
+                    self.plugin
+                )
+            })?;
+        klib_target_suffix(target)?
+            .map(|suffix| runtime.fetch(&suffix))
+            .transpose()
     }
 
     /// The reference jar of the runtime artifact `artifact` the corpus pins.
@@ -441,8 +526,24 @@ impl PluginCorpus {
             .find_map(|runtime| runtime.pinned_version(artifact))
     }
 
+    /// The plugin jar the reference compiler for `target` loads.
+    fn reference_plugin_jar(
+        &self,
+        target: crate::compilation_target::CompilationTarget,
+    ) -> Option<&Artifact> {
+        let native = target == crate::compilation_target::CompilationTarget::Native;
+        native
+            .then_some(self.native_plugin_jar.as_ref())
+            .flatten()
+            .or(self.plugin_jar.as_ref())
+    }
+
     /// The kotlinc arguments that load the plugin: `-Xplugin` and one `-P` per option.
-    pub fn compiler_arguments(&self, compiler: KotlinVersion) -> Result<Vec<String>, String> {
+    pub fn compiler_arguments(
+        &self,
+        compiler: KotlinVersion,
+        target: crate::compilation_target::CompilationTarget,
+    ) -> Result<Vec<String>, String> {
         let name = &self.plugin;
         let directive = self.directive.as_deref().unwrap_or(name);
         if !self.kotlin.contains(compiler) {
@@ -453,7 +554,7 @@ impl PluginCorpus {
             ));
         }
         // A library-only corpus loads no compiler plugin; its directive only links the runtime.
-        let Some(plugin_jar) = self.plugin_jar.as_ref() else {
+        let Some(plugin_jar) = self.reference_plugin_jar(target) else {
             return Ok(Vec::new());
         };
         let jar = plugin_jar.resolve_or_reason().map_err(|reason| {
@@ -513,6 +614,7 @@ pub fn enabled_by(src: &str) -> impl Iterator<Item = &'static PluginCorpus> + '_
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::compilation_target::CompilationTarget;
 
     #[test]
     fn shipped_descriptors_parse_with_unique_directives() {
@@ -530,6 +632,7 @@ mod tests {
                 "atomicfu",
                 "compose",
                 "parcelize",
+                "powerassert",
                 "serialization",
                 "kotlinx-coroutines"
             ]
@@ -540,6 +643,7 @@ mod tests {
     fn a_descriptor_reads_every_key() {
         let corpus = PluginCorpus::parse(
             "# comment\nplugin = demo\ndirective = WITH_DEMO\nplugin-jar = dist:demo.jar\n\
+             native-plugin-jar = dist:demo-embeddable.jar\n\
              plugin-option = demo.id:flag=true\nruntime = maven:g:a:1.0 | dist:a.jar\nklib-runtime = g:a:1.0\n\
              upstream = plugins/demo/testData/box\nsupport = plugins/demo/testData/lib.kt\n\
              stubs = stubs\ncheck = classes\nkotlin = 2.4.0..2.4.20\n",
@@ -553,6 +657,9 @@ mod tests {
                 directive: Some("WITH_DEMO".into()),
                 plugin_jar: Some(Artifact {
                     sources: vec![ArtifactSource::Dist("demo.jar".into())]
+                }),
+                native_plugin_jar: Some(Artifact {
+                    sources: vec![ArtifactSource::Dist("demo-embeddable.jar".into())]
                 }),
                 options: vec![PluginOption {
                     plugin_id: "demo.id".into(),
@@ -569,6 +676,7 @@ mod tests {
                     ]
                 }],
                 klib_runtime: vec![KlibRuntime {
+                    repository: KlibRepository::MavenCentral,
                     group: "g".into(),
                     artifact: "a".into(),
                     version: "1.0".into()
@@ -586,6 +694,43 @@ mod tests {
         assert!(corpus.enabled_by("// WITH_DEMO\nfun box() = \"OK\""));
         assert!(!corpus.enabled_by("fun box() = \"OK\""));
         assert_eq!(corpus.runtime_version("a"), Some("1.0"));
+    }
+
+    #[test]
+    fn a_klib_runtime_names_its_repository_or_defaults_to_maven_central() {
+        let runtime = |text: &str| KlibRuntime::parse(text).unwrap();
+        let google = runtime("google:androidx.collection:collection:1.5.0");
+        assert_eq!(google.repository, KlibRepository::Google);
+        assert_eq!(
+            (
+                google.group.as_str(),
+                google.artifact.as_str(),
+                google.version.as_str()
+            ),
+            ("androidx.collection", "collection", "1.5.0")
+        );
+        assert_eq!(
+            runtime("maven:org.jetbrains.kotlinx:atomicfu:0.28.0").repository,
+            KlibRepository::MavenCentral
+        );
+        assert_eq!(
+            runtime("org.jetbrains.kotlinx:atomicfu:0.28.0").repository,
+            KlibRepository::MavenCentral
+        );
+        for malformed in [
+            "google:g:a",
+            "ftp:g:a:1",
+            "g:a",
+            "google::a:1",
+            "maven:g:a:1:2",
+        ] {
+            assert_eq!(
+                KlibRuntime::parse(malformed).unwrap_err(),
+                format!(
+                    "klib runtime `{malformed}` is not `[<repository>:]<group>:<artifact>:<version>`"
+                )
+            );
+        }
     }
 
     #[test]
@@ -647,7 +792,7 @@ mod tests {
         assert_eq!(corpus.directive.as_deref(), Some("WITH_KOTLINX_COROUTINES"));
         assert!(corpus.plugin_jar.is_none());
         assert_eq!(
-            corpus.compiler_arguments(KotlinVersion::V2_4_21),
+            corpus.compiler_arguments(KotlinVersion::V2_4_21, CompilationTarget::Native),
             Ok(Vec::new())
         );
         assert!(corpus.enabled_by("// WITH_KOTLINX_COROUTINES\nfun box() = \"OK\""));
@@ -669,13 +814,90 @@ mod tests {
     }
 
     #[test]
+    fn one_pinned_klib_runtime_is_selected_without_provisioning_the_others() {
+        let corpus = named("compose");
+        assert_eq!(
+            corpus.klib_runtime_library(CompilationTarget::Jvm, "runtime"),
+            Ok(None),
+            "the JVM has no KLIB form"
+        );
+        assert_eq!(
+            corpus.klib_runtime_library(CompilationTarget::WasmJs, "no-such-runtime"),
+            Err("the compose corpus pins no `no-such-runtime` runtime KLIB".to_string())
+        );
+    }
+
+    #[test]
+    fn the_compose_corpus_links_its_runtime_from_google_maven_and_loads_a_relocated_plugin_on_native(
+    ) {
+        let corpus = named("compose");
+        let klibs: Vec<_> = corpus
+            .klib_runtime
+            .iter()
+            .map(|runtime| {
+                (
+                    runtime.repository,
+                    runtime.group.as_str(),
+                    runtime.artifact.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            klibs,
+            [
+                (
+                    KlibRepository::Google,
+                    "androidx.compose.runtime",
+                    "runtime"
+                ),
+                (
+                    KlibRepository::Google,
+                    "androidx.compose.runtime",
+                    "runtime-annotation"
+                ),
+                (KlibRepository::Google, "androidx.collection", "collection"),
+                (KlibRepository::Google, "androidx.annotation", "annotation"),
+                (
+                    KlibRepository::MavenCentral,
+                    "org.jetbrains.kotlinx",
+                    "kotlinx-coroutines-core"
+                ),
+                (
+                    KlibRepository::MavenCentral,
+                    "org.jetbrains.kotlinx",
+                    "atomicfu"
+                ),
+            ]
+        );
+        let jar = |target| corpus.reference_plugin_jar(target).cloned();
+        assert_eq!(jar(CompilationTarget::Jvm), corpus.plugin_jar);
+        assert_eq!(jar(CompilationTarget::WasmJs), corpus.plugin_jar);
+        assert_ne!(jar(CompilationTarget::Native), corpus.plugin_jar);
+        assert_eq!(jar(CompilationTarget::Native), corpus.native_plugin_jar);
+    }
+
+    #[test]
+    fn a_corpus_without_a_native_plugin_jar_loads_the_same_jar_on_native() {
+        let corpus = named("serialization");
+        assert!(corpus.native_plugin_jar.is_none());
+        assert_eq!(
+            corpus.reference_plugin_jar(CompilationTarget::Native),
+            corpus.plugin_jar.as_ref()
+        );
+        assert_eq!(
+            PluginCorpus::parse("plugin = a\nnative-plugin-jar = dist:x.jar\n").unwrap_err(),
+            "plugin `a` has a `native-plugin-jar` but no `plugin-jar`"
+        );
+    }
+
+    #[test]
     fn a_version_outside_the_bracket_refuses_the_directive() {
         let corpus = PluginCorpus::parse(
             "plugin = demo\ndirective = WITH_DEMO\nplugin-jar = dist:demo.jar\nkotlin = 2.4.20..\n",
         )
         .unwrap();
         assert_eq!(
-            corpus.compiler_arguments(KotlinVersion::new(2, 4, 0)),
+            corpus.compiler_arguments(KotlinVersion::new(2, 4, 0), CompilationTarget::Jvm),
             Err(
                 "box directive `// WITH_DEMO` is not available for kotlinc 2.4.0: the demo corpus \
                  covers Kotlin 2.4.20.."

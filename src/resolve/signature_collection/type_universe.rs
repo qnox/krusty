@@ -9,11 +9,33 @@
 use super::*;
 use crate::spelling::Spelled;
 
-struct BootstrapSymbolSource<'a> {
+pub(in crate::resolve) struct BootstrapSymbolSource<'a> {
     declarations: &'a crate::fx_hash::HashSet<TypeName>,
     aliases: &'a crate::fx_hash::HashSet<TypeName>,
     enclosing_names: &'a crate::fx_hash::HashSet<TypeName>,
     libraries: &'a dyn SymbolSource,
+}
+
+/// Module declarations and aliases ready to overlay a library [`SymbolSource`] during Pass-1
+/// signature collection.
+pub(in crate::resolve) struct SourceBootstrapSymbols {
+    declarations: crate::fx_hash::HashSet<TypeName>,
+    aliases: crate::fx_hash::HashSet<TypeName>,
+    enclosing_names: crate::fx_hash::HashSet<TypeName>,
+}
+
+impl SourceBootstrapSymbols {
+    pub(in crate::resolve) fn over<'a>(
+        &'a self,
+        libraries: &'a dyn SymbolSource,
+    ) -> BootstrapSymbolSource<'a> {
+        BootstrapSymbolSource {
+            declarations: &self.declarations,
+            aliases: &self.aliases,
+            enclosing_names: &self.enclosing_names,
+            libraries,
+        }
+    }
 }
 
 /// Every name enclosing a source declaration or alias, indexed once for package probes while the
@@ -31,6 +53,38 @@ fn bootstrap_enclosing_names(
         }
     }
     enclosing
+}
+
+impl BootstrapSymbolSource<'_> {
+    /// The classifier a source declaration or alias of this module occupies at the key, which
+    /// shadows whatever the libraries declare there. `None` when the key is not source-declared.
+    fn declared_facet(
+        &self,
+        namespace: crate::symbol_source::SymbolNamespace,
+        name: &str,
+    ) -> Option<crate::libraries::ClassifierFacet> {
+        let declaration = match namespace {
+            crate::symbol_source::SymbolNamespace::Package(package) => {
+                crate::types::existing_type_name_child(package, name)
+            }
+            crate::symbol_source::SymbolNamespace::Classifier(owner) => {
+                crate::types::existing_type_name_nested_child(owner, name)
+            }
+        }
+        .filter(|declaration| {
+            self.declarations.contains(declaration) || self.aliases.contains(declaration)
+        })?;
+        Some(crate::libraries::ClassifierFacet {
+            classifier_name: Some(declaration),
+            classifier_declaration: Some(crate::libraries::ClassifierDeclaration::Ordinary(
+                declaration,
+            )),
+            classifier: Some(std::sync::Arc::new(
+                crate::libraries::LibraryType::declaration_header(),
+            )),
+            builtin_classifier: false,
+        })
+    }
 }
 
 impl SymbolSource for BootstrapSymbolSource<'_> {
@@ -54,37 +108,34 @@ impl SymbolSource for BootstrapSymbolSource<'_> {
         self.libraries.platform_flexible_upper_bound(lower)
     }
 
+    fn classifier_symbols(
+        &self,
+        namespace: crate::symbol_source::SymbolNamespace,
+        name: &str,
+    ) -> std::sync::Arc<crate::libraries::ClassifierFacet> {
+        self.declared_facet(namespace, name).map_or_else(
+            || self.libraries.classifier_symbols(namespace, name),
+            std::sync::Arc::new,
+        )
+    }
+
     fn symbols(
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         let library = self.libraries.symbols(namespace, name);
-        let declaration = match namespace {
-            crate::symbol_source::SymbolNamespace::Package(package) => {
-                crate::types::existing_type_name_child(package, name)
-            }
-            crate::symbol_source::SymbolNamespace::Classifier(owner) => {
-                crate::types::existing_type_name_nested_child(owner, name)
-            }
-        };
-        if declaration.is_some_and(|declaration| {
-            self.declarations.contains(&declaration) || self.aliases.contains(&declaration)
-        }) {
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols {
-                classifier_name: declaration,
-                classifier_declaration: declaration
-                    .map(crate::libraries::ClassifierDeclaration::Ordinary),
-                classifier: Some(std::sync::Arc::new(
-                    crate::libraries::LibraryType::declaration_header(),
-                )),
+        match self.declared_facet(namespace, name) {
+            Some(facet) => std::sync::Arc::new(crate::libraries::ResolvedSymbols {
+                classifier_name: facet.classifier_name,
+                classifier_declaration: facet.classifier_declaration,
+                classifier: facet.classifier,
+                builtin_classifier: facet.builtin_classifier,
                 callables: library.callables.clone(),
                 companion_extensions: library.companion_extensions.clone(),
-                builtin_classifier: false,
                 importable_declaration: library.importable_declaration,
-            })
-        } else {
-            library
+            }),
+            None => library,
         }
     }
 
@@ -118,6 +169,8 @@ pub(in crate::resolve) struct SourceTypeUniverse {
     /// Identities this module declares as a base class, for classifying a parenless supertype
     /// before `ModuleSymbols` can exist.
     pub(in crate::resolve) user_base_classes: crate::fx_hash::HashSet<TypeName>,
+    /// Source declarations and aliases ready to overlay libraries during Pass-1 inheritance walks.
+    pub(in crate::resolve) bootstrap_symbols: SourceBootstrapSymbols,
 }
 
 pub(in crate::resolve) fn source_type_universe(
@@ -222,7 +275,7 @@ pub(in crate::resolve) fn source_type_universe(
     // — kotlinc semantics — never to an arbitrary classpath class. A classpath `typealias`
     // (`ArrayList` → `java/util/ArrayList`) resolves through the same probe: `resolve_type` returns the
     // alias's target.
-    let mut class_names = ClassNames::new(std::rc::Rc::new(HashMap::default()));
+    let mut class_names = ClassNames::new(std::sync::Arc::new(HashMap::default()));
     // A user-declared top-level class *shadows* any classpath/JDK type of the same simple name
     // (legal Kotlin — the JDK one would need an explicit import). Only a duplicate among the
     // user's own declarations is a conflict, so track which names the user has defined. The dedup
@@ -314,6 +367,11 @@ pub(in crate::resolve) fn source_type_universe(
         bootstrap_declarations.insert(generated.identity);
         class_names.insert_name(generated.source_name.clone(), generated.identity);
     }
+    let bootstrap_symbols = SourceBootstrapSymbols {
+        enclosing_names: bootstrap_enclosing_names(&bootstrap_declarations, &source_aliases),
+        declarations: bootstrap_declarations,
+        aliases: source_aliases,
+    };
     // (The library set's `seed` already merged the intrinsic Kotlin built-in → target class mapping,
     // e.g. the ported `JavaToKotlinClassMap`, beneath any classpath/user declarations.)
 
@@ -332,7 +390,6 @@ pub(in crate::resolve) fn source_type_universe(
             HashMap::default();
         let source_count = compact_headers.map_or(files.len(), |headers| headers.sources.len());
         let mut imports_by_file = Vec::with_capacity(source_count);
-        let enclosing_names = bootstrap_enclosing_names(&bootstrap_declarations, &source_aliases);
         for file_index in 0..source_count {
             let mut imap: HashMap<String, Vec<String>> = HashMap::default();
             for import in source_imports[file_index]
@@ -345,12 +402,7 @@ pub(in crate::resolve) fn source_type_universe(
                     paths.push(path);
                 }
             }
-            let source = BootstrapSymbolSource {
-                declarations: &bootstrap_declarations,
-                aliases: &source_aliases,
-                enclosing_names: &enclosing_names,
-                libraries,
-            };
+            let source = bootstrap_symbols.over(libraries);
             let own = source_package_ids[file_index];
             let explicit_star = source_imports[file_index]
                 .iter()
@@ -468,14 +520,17 @@ pub(in crate::resolve) fn source_type_universe(
                     }
                 };
                 let full = full.map(|full| libraries.canonical_source_type_name(full));
-                if let Some(identity) = full.filter(|identity| source_aliases.contains(identity)) {
+                if let Some(identity) =
+                    full.filter(|identity| bootstrap_symbols.aliases.contains(identity))
+                {
                     file_source_aliases.insert(name.clone(), identity);
                 }
                 // A structural alias has no classifier facet to install in `ClassNames`; its
                 // selected template below is the binding. A class-target alias keeps its temporary
                 // classifier edge so legacy signature collection and the compact graph agree.
                 let full = full.filter(|identity| {
-                    !source_aliases.contains(identity) || classifier_aliases.contains(identity)
+                    !bootstrap_symbols.aliases.contains(identity)
+                        || classifier_aliases.contains(identity)
                 });
                 if let Some(segment) = unresolved {
                     file_unresolved.insert(name.clone(), segment);
@@ -513,7 +568,7 @@ pub(in crate::resolve) fn source_type_universe(
                                 .packages
                                 .iter()
                                 .filter_map(|&package| {
-                                    let record = source.symbols(
+                                    let record = source.classifier_symbols(
                                         crate::symbol_source::SymbolNamespace::Package(package),
                                         &source_name,
                                     );
@@ -744,6 +799,7 @@ pub(in crate::resolve) fn source_type_universe(
         file_class_names,
         user_defined,
         user_base_classes,
+        bootstrap_symbols,
     }
 }
 
@@ -820,6 +876,14 @@ fn expand_type_aliases(
     }
 }
 
+/// A typealias declared in a classifier. Its expansion shares the nested-alias fixpoint.
+struct NestedSourceAlias {
+    owner: TypeName,
+    name: String,
+    formals: Vec<String>,
+    target: TypeRef,
+}
+
 fn seed_source_alias_expansions(
     file_class_names: &mut [ClassNames],
     file_type_aliases: &[Vec<(String, Vec<String>, TypeRef)>],
@@ -849,8 +913,9 @@ fn seed_source_alias_expansions(
                     continue;
                 }
                 let (alias, formals, target) = &file_type_aliases[file_index][alias_index];
-                let waits =
-                    module.target_waits_for_alias(file_index, &target.name, &seeded, &skipped);
+                let waits = reference_waits_for_alias(target, &mut |name| {
+                    module.target_waits_for_alias(file_index, name, &seeded, &skipped)
+                });
                 let package = source_package_ids[file_index];
                 match source_alias_expansion(
                     &names,
@@ -868,6 +933,9 @@ fn seed_source_alias_expansions(
                     SourceAliasSeed::Ready(expansion) => {
                         seeded[file_index][alias_index] = Some(expansion);
                         progressed = true;
+                        // The next alias in this file resolves against the expansions just
+                        // seeded. Readiness and `ty_of_ref` share this snapshot.
+                        module.install_selected(&mut names, file_index, &seeded);
                     }
                     SourceAliasSeed::Skip => skipped[file_index][alias_index] = true,
                     SourceAliasSeed::Wait => {}
@@ -936,6 +1004,36 @@ impl SourceAliasModule<'_> {
     }
 }
 
+/// Whether any alias named by `target` is still unseeded. The head name and every nested part
+/// — the result, arguments, function components, and qualifier arguments — share this walk.
+/// `name_waits` is the caller's notion of a name that has not been installed yet.
+pub(in crate::resolve) fn reference_waits_for_alias(
+    target: &TypeRef,
+    name_waits: &mut impl FnMut(&str) -> bool,
+) -> bool {
+    if name_waits(&target.name) {
+        return true;
+    }
+    target
+        .fun_params
+        .iter()
+        .any(|component| reference_waits_for_alias(component, name_waits))
+        || target
+            .arg
+            .as_deref()
+            .is_some_and(|component| reference_waits_for_alias(component, name_waits))
+        || target
+            .targs
+            .iter()
+            .any(|component| reference_waits_for_alias(component, name_waits))
+        || target.qualifier_arguments.iter().any(|segment| {
+            segment
+                .arguments
+                .iter()
+                .any(|component| reference_waits_for_alias(component, name_waits))
+        })
+}
+
 pub(in crate::resolve) fn source_alias_expansion(
     names: &ClassNames,
     formals: &[String],
@@ -958,16 +1056,16 @@ pub(in crate::resolve) fn source_alias_expansion(
     let expansion = ty_of_ref(target, names, &symbolic, &mut diags);
     if expansion.mentions_error() {
         // A target that is already an unresolved alias has its error expansion. This alias is
-        // unresolved too. A target that is merely not seeded yet is still waiting.
+        // unresolved too, through the same record. A component that this snapshot has not
+        // installed yet is still waiting. A function alias whose components are not waiting is
+        // unresolved as well: the missing classifier does not appear on a later pass.
         let target_is_unresolved = names
             .alias_expansion(&target.name)
             .is_some_and(|alias| alias.expansion.mentions_error());
-        return if target_is_unresolved {
+        return if target_is_unresolved || (!chained && !target_may_be_pending_alias) {
             unresolved_alias_seed(declaration, formals)
-        } else if function_syntax || chained || target_may_be_pending_alias {
-            SourceAliasSeed::Wait
         } else {
-            unresolved_alias_seed(declaration, formals)
+            SourceAliasSeed::Wait
         };
     }
     let Some(target_classifier) = crate::libraries::type_alias_target_classifier(expansion) else {
@@ -995,6 +1093,144 @@ fn unresolved_alias_seed(
         declaration.declaration_name,
         formals,
     ))
+}
+
+fn nested_source_aliases(files: &[File]) -> Vec<Vec<NestedSourceAlias>> {
+    files
+        .iter()
+        .map(|file| {
+            let mut aliases = Vec::new();
+            for &declaration in &file.decls {
+                let Decl::Class(class) = file.decl(declaration) else {
+                    continue;
+                };
+                if class.type_aliases.is_empty() {
+                    continue;
+                }
+                // The owner is the declaration's own identity in its file's package; a simple-name
+                // lookup in the module-wide inventory would take another package's `Host`.
+                let owner = type_name(&class_internal(file, &class.name));
+                for alias in &class.type_aliases {
+                    aliases.push(NestedSourceAlias {
+                        owner,
+                        name: alias.name.clone(),
+                        formals: alias.type_params.clone(),
+                        target: alias.target.clone(),
+                    });
+                }
+            }
+            aliases
+        })
+        .collect()
+}
+
+/// Seed nested alias expansions once supertypes are known.
+///
+/// The classifier scope is [`install_nested_alias_classifier_scope`]: the static rung supplies
+/// own and companion classifiers, and inherited nested classifiers use the body-scope
+/// installation. A sibling alias that is not seeded yet stays unresolved for this pass, so a
+/// same-named top-level class is not installed in its place.
+pub(in crate::resolve) fn seed_nested_alias_expansions(
+    files: &[File],
+    file_class_names: &mut [ClassNames],
+    inheritance: &InheritedNestedClassifiers<'_>,
+) {
+    let nested_aliases = nested_source_aliases(files);
+    let mut nested_seeded: Vec<Vec<Option<crate::libraries::AliasExpansion>>> = nested_aliases
+        .iter()
+        .map(|aliases| vec![None; aliases.len()])
+        .collect();
+    let mut nested_skipped: Vec<Vec<bool>> = nested_aliases
+        .iter()
+        .map(|aliases| vec![false; aliases.len()])
+        .collect();
+    loop {
+        let mut progressed = false;
+        for (file_index, file) in files.iter().enumerate() {
+            let nested = &nested_aliases[file_index];
+            for alias_index in 0..nested.len() {
+                if nested_seeded[file_index][alias_index].is_some()
+                    || nested_skipped[file_index][alias_index]
+                {
+                    continue;
+                }
+                let owner = nested[alias_index].owner;
+                let target = nested[alias_index].target.clone();
+                let mut blocked = false;
+                let waits = reference_waits_for_alias(&target, &mut |name| {
+                    let mut current = Some(owner);
+                    while let Some(candidate) = current {
+                        if let Some((index, _)) =
+                            nested.iter().enumerate().find(|(index, other)| {
+                                *index != alias_index
+                                    && other.owner == candidate
+                                    && other.name == name
+                            })
+                        {
+                            if nested_seeded[file_index][index].is_none()
+                                && !nested_skipped[file_index][index]
+                            {
+                                return true;
+                            }
+                            if nested_skipped[file_index][index] {
+                                blocked = true;
+                            }
+                            return false;
+                        }
+                        current = candidate.nested_owner();
+                    }
+                    false
+                });
+                if waits {
+                    continue;
+                }
+                if blocked {
+                    nested_skipped[file_index][alias_index] = true;
+                    continue;
+                }
+                let mut scope_names = file_class_names[file_index].clone();
+                for expansion in nested_seeded[file_index].iter().flatten() {
+                    scope_names.record_alias_expansion(expansion.clone());
+                }
+                install_nested_alias_classifier_scope(
+                    &mut scope_names,
+                    file,
+                    owner,
+                    &target,
+                    inheritance,
+                );
+                let alias = &nested[alias_index];
+                match source_alias_expansion(
+                    &scope_names,
+                    &alias.formals,
+                    &alias.target,
+                    SourceAliasDeclaration {
+                        identity: crate::types::type_name_child(alias.owner, &alias.name),
+                        declaration_name: crate::types::ClassifierDeclarationName::Nested {
+                            owner: alias.owner,
+                            name: alias.name.as_str().into(),
+                        },
+                    },
+                    waits,
+                ) {
+                    SourceAliasSeed::Ready(expansion) => {
+                        nested_seeded[file_index][alias_index] = Some(expansion);
+                        progressed = true;
+                    }
+                    SourceAliasSeed::Skip => nested_skipped[file_index][alias_index] = true,
+                    SourceAliasSeed::Wait => {}
+                }
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    for (names, seeded) in file_class_names.iter_mut().zip(&nested_seeded) {
+        for expansion in seeded.iter().flatten() {
+            names.record_alias_expansion(expansion.clone());
+        }
+    }
 }
 
 #[cfg(test)]

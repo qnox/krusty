@@ -6,7 +6,7 @@
 //! for the star. A type that is stored (a declaration's inferred type, a published expression type)
 //! cannot name it, so it is approximated by the use-site projection that reads the same values.
 
-use super::{CaptureId, Ty, TyKind, TypeName, TypeVariance};
+use super::{CaptureId, CaptureOrigin, Ty, TyKind, TypeName, TypeVariance};
 
 /// Which side of a value flow an occurrence is on, which decides the bound a capture approximates
 /// to there.
@@ -18,14 +18,18 @@ enum Flow {
     Write,
 }
 
-/// The declared variance of a classifier's formal, where the position being approximated has a
-/// class model to ask.
+/// The declared variance of a classifier parameter when the approximation has its class model.
 type Variance<'a> = Option<&'a dyn Fn(TypeName, usize) -> TypeVariance>;
+
+fn declared_variance(variance: Variance<'_>, owner: TypeName, index: usize) -> TypeVariance {
+    variance.map_or(TypeVariance::Invariant, |read| read(owner, index))
+}
 
 /// Whether a projection of a capture is approximated with the capture inside it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Projected {
     Approximate,
+    Published,
     Keep,
     /// A type that declares the values it receives: what a projection or a function parameter
     /// admits is read, as the type of the declaration that introduces them.
@@ -41,7 +45,39 @@ impl Flow {
     }
 }
 
+/// The upper bound of a capture of `out upper` on a formal declared with `formal_bound`: kotlinc
+/// intersects the projection with the formal's declared bounds, so a value of the capture is also
+/// a member of each of them (`out W` on `T : X, T : Z` reads as `W & X & Z`). A declaration
+/// publishes the projection itself (`W`), which the intersection records as its approximation. An
+/// undeclared bound adds nothing.
+fn out_upper_of(upper: Ty, formal_bound: Ty) -> Ty {
+    let trivial = Ty::obj("kotlin/Any");
+    if formal_bound.non_null() == trivial || formal_bound.mentions_capture() {
+        return upper;
+    }
+    let bounds = match formal_bound.kind() {
+        TyKind::Intersection(parts) => parts.as_slice().to_vec(),
+        _ => vec![formal_bound],
+    };
+    // `Any` (the declared `T : Any`) is a supertype of every non-null projection: it adds nothing.
+    let parts = std::iter::once(upper)
+        .chain(
+            bounds
+                .into_iter()
+                .filter(|bound| !(bound.non_null() == trivial && !upper.is_nullable())),
+        )
+        .collect::<Vec<_>>();
+    if let [only] = parts.as_slice() {
+        return *only;
+    }
+    Ty::intersection_approximated_to(&parts, Some(upper))
+}
+
 impl Ty {
+    pub(super) fn out_upper(upper: Ty, formal_bound: Ty) -> Ty {
+        out_upper_of(upper, formal_bound)
+    }
+
     /// This type with every capture replaced by what the position reads of it: a capture on its
     /// own (a value's type) reads as its upper bound, and as a classifier argument it becomes the
     /// use-site projection it was made from (`MutableList<Cap(*)>` is `MutableList<*>`). A capture
@@ -86,6 +122,14 @@ impl Ty {
             return self;
         }
         approximate(self, Flow::Read, Projected::Keep, Some(variance))
+    }
+
+    /// Approximate a selected result for publication through its declared classifier slots.
+    pub fn approximate_published_captures(
+        self,
+        variance: &dyn Fn(TypeName, usize) -> TypeVariance,
+    ) -> Ty {
+        approximate(self, Flow::Read, Projected::Published, Some(variance))
     }
 
     /// What a value must be to fit `self`: a capture with a lower bound (`Cap(in X)`) admits
@@ -155,6 +199,49 @@ impl Ty {
         }
     }
 
+    /// The captures this type mentions with the projection each stands for, in order of first
+    /// appearance and without repeating an identity.
+    pub fn captures_in_order(self, found: &mut Vec<(CaptureId, Ty)>) {
+        match self.kind() {
+            TyKind::Captured(id, bounds) => {
+                if !found.iter().any(|(known, _)| *known == id) {
+                    found.push((id, bounds.projection));
+                }
+            }
+            TyKind::Obj(_, arguments) => {
+                for argument in arguments.iter() {
+                    argument.captures_in_order(found);
+                }
+            }
+            TyKind::Fun(signature) => {
+                for parameter in signature.params.iter() {
+                    parameter.captures_in_order(found);
+                }
+                signature.ret.captures_in_order(found);
+            }
+            TyKind::Nullable(inner)
+            | TyKind::PlatformNullable(inner)
+            | TyKind::MutabilityFlexible(inner)
+            | TyKind::DefinitelyNotNull(inner)
+            | TyKind::InProjection(inner)
+            | TyKind::OutProjection(inner)
+            | TyKind::StarProjection(inner)
+            | TyKind::RawProjection(inner) => inner.captures_in_order(found),
+            TyKind::Intersection(parts) => {
+                for part in parts.iter() {
+                    part.captures_in_order(found);
+                }
+            }
+            TyKind::Unit
+            | TyKind::Null
+            | TyKind::Nothing
+            | TyKind::Error
+            | TyKind::Pending
+            | TyKind::TyParam(..)
+            | TyKind::Var(..) => {}
+        }
+    }
+
     /// Whether a capture occurs anywhere in this type.
     pub fn mentions_capture(self) -> bool {
         match self.kind() {
@@ -189,6 +276,105 @@ impl Ty {
     }
 }
 
+fn published_capture_argument(
+    ty: Ty,
+    classifier: TypeName,
+    index: usize,
+    variance: Variance<'_>,
+) -> Option<Ty> {
+    let (inner, non_null) = match ty.kind() {
+        TyKind::DefinitelyNotNull(inner) => (inner, true),
+        _ => (ty, false),
+    };
+    let TyKind::Captured(_, bounds) = inner.kind() else {
+        return None;
+    };
+    let declared = || declared_variance(variance, classifier, index);
+    let upper = || {
+        let bound = if non_null {
+            bounds.upper.definitely_non_null()
+        } else {
+            bounds.upper
+        };
+        approximate(bound, Flow::Read, Projected::Published, variance)
+    };
+    if non_null {
+        let lower = || {
+            approximate(
+                bounds.lower.definitely_non_null(),
+                Flow::Write,
+                Projected::Published,
+                variance,
+            )
+        };
+        match (bounds.projection.kind(), declared()) {
+            (TyKind::OutProjection(_) | TyKind::InProjection(_), TypeVariance::Out) => {
+                return Some(upper());
+            }
+            (TyKind::OutProjection(_) | TyKind::InProjection(_), TypeVariance::In) => {
+                return Some(lower());
+            }
+            (TyKind::OutProjection(_), TypeVariance::Invariant) => {
+                return Some(Ty::out_projection(upper()));
+            }
+            (TyKind::InProjection(_), TypeVariance::Invariant) => {
+                return Some(Ty::in_projection(lower()));
+            }
+            _ => {}
+        }
+    }
+    // A covariant slot reads what a capture of `in X` holds as the bound the capture is read
+    // through: `Holder<in String>.items` is `List<Any?>`.
+    if matches!(bounds.projection.kind(), TyKind::InProjection(_))
+        && declared() == TypeVariance::Out
+    {
+        return Some(upper());
+    }
+    // An invariant slot holds what a capture of `out X` is read through as that same projection.
+    if matches!(bounds.projection.kind(), TyKind::OutProjection(_))
+        && declared() == TypeVariance::Invariant
+    {
+        return Some(Ty::out_projection(upper()));
+    }
+    let source = bounds
+        .origin
+        .filter(|_| bounds.projection.is_star_projection())?;
+    match declared() {
+        TypeVariance::Out => Some(upper()),
+        TypeVariance::In => Some(bounds.lower),
+        TypeVariance::Invariant if matches!(source, CaptureOrigin { classifier: owner, argument } if owner == classifier && argument as usize == index) => {
+            if bounds.upper.mentions_capture() || bounds.upper.mentions_projection() {
+                Some(bounds.projection)
+            } else {
+                Some(Ty::star_projection(bounds.upper))
+            }
+        }
+        TypeVariance::Invariant => Some(Ty::out_projection(upper())),
+    }
+}
+
+fn published_argument(
+    ty: Ty,
+    classifier: TypeName,
+    index: usize,
+    variance: Variance<'_>,
+) -> Option<Ty> {
+    if let Some(argument) = published_capture_argument(ty, classifier, index, variance) {
+        return Some(argument);
+    }
+    if !matches!(ty.non_null().kind(), TyKind::Obj(..)) || !ty.mentions_capture() {
+        return None;
+    }
+    let declared = declared_variance(variance, classifier, index);
+    let upper = || approximate(ty, Flow::Read, Projected::Published, variance);
+    Some(match declared {
+        TypeVariance::Out => upper(),
+        TypeVariance::In if ty.is_nullable() => Ty::nullable(Ty::Nothing),
+        TypeVariance::In => Ty::Nothing,
+        TypeVariance::Invariant => Ty::out_projection(upper()),
+    })
+}
+
 fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>) -> Ty {
     if !ty.mentions_capture() {
         return ty;
@@ -203,41 +389,59 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>)
             &arguments
                 .iter()
                 .enumerate()
-                .map(|(index, &argument)| match argument.kind() {
-                    TyKind::Captured(_, bounds)
-                        if matches!(
-                            bounds.projection.kind(),
-                            TyKind::StarProjection(_) | TyKind::OutProjection(_)
-                        ) && variance.is_some_and(|variance| {
-                            variance(classifier, index) == TypeVariance::Out
-                        }) =>
-                    {
-                        approximate(bounds.upper, Flow::Read, projected, variance)
+                .map(|(index, &argument)| {
+                    if projected == Projected::Published && flow == Flow::Read {
+                        if let Some(argument) =
+                            published_argument(argument, classifier, index, variance)
+                        {
+                            return argument;
+                        }
                     }
-                    // A contravariant formal takes what a capture of its projection admits, which
-                    // nothing does for `out` and `*`: `In<Cap(out T)>` is `In<Nothing>`.
-                    TyKind::Captured(_, bounds)
-                        if matches!(
-                            bounds.projection.kind(),
-                            TyKind::StarProjection(_) | TyKind::OutProjection(_)
-                        ) && variance.is_some_and(|variance| {
-                            variance(classifier, index) == TypeVariance::In
-                        }) =>
-                    {
-                        approximate(bounds.lower, Flow::Write, projected, variance)
+                    match argument.kind() {
+                        TyKind::Captured(_, bounds)
+                            if matches!(
+                                bounds.projection.kind(),
+                                TyKind::StarProjection(_) | TyKind::OutProjection(_)
+                            ) && variance.is_some_and(|variance| {
+                                variance(classifier, index) == TypeVariance::Out
+                            }) =>
+                        {
+                            approximate(bounds.upper, Flow::Read, projected, variance)
+                        }
+                        // A contravariant formal takes what a capture of its projection admits, which
+                        // nothing does for `out` and `*`: `In<Cap(out T)>` is `In<Nothing>`.
+                        TyKind::Captured(_, bounds)
+                            if matches!(
+                                bounds.projection.kind(),
+                                TyKind::StarProjection(_) | TyKind::OutProjection(_)
+                            ) && variance.is_some_and(|variance| {
+                                variance(classifier, index) == TypeVariance::In
+                            }) =>
+                        {
+                            approximate(bounds.lower, Flow::Write, projected, variance)
+                        }
+                        // The bare star a capture stands for reads as the bound its formal declares
+                        // when that bound is a plain type. A bound that is itself projected (a
+                        // recursive formal's `Entity<*>`) is what the star stands for without naming.
+                        TyKind::Captured(_, bounds)
+                            if matches!(bounds.projection.kind(), TyKind::StarProjection(_))
+                                && !bounds.upper.mentions_capture()
+                                && !bounds.upper.mentions_projection() =>
+                        {
+                            Ty::star_projection(bounds.upper)
+                        }
+                        TyKind::Captured(_, bounds) => bounds.projection,
+                        _ => approximate(
+                            argument,
+                            if projected == Projected::Published {
+                                flow
+                            } else {
+                                Flow::Read
+                            },
+                            projected,
+                            variance,
+                        ),
                     }
-                    // The bare star a capture stands for reads as the bound its formal declares
-                    // when that bound is a plain type. A bound that is itself projected (a
-                    // recursive formal's `Entity<*>`) is what the star stands for without naming.
-                    TyKind::Captured(_, bounds)
-                        if matches!(bounds.projection.kind(), TyKind::StarProjection(_))
-                            && !bounds.upper.mentions_capture()
-                            && !bounds.upper.mentions_projection() =>
-                    {
-                        Ty::star_projection(bounds.upper)
-                    }
-                    TyKind::Captured(_, bounds) => bounds.projection,
-                    _ => approximate(argument, Flow::Read, projected, variance),
                 })
                 .collect::<Vec<_>>(),
         ),
@@ -275,15 +479,20 @@ fn approximate(ty: Ty, flow: Flow, projected: Projected, variance: Variance<'_>)
             ty
         }
         TyKind::InProjection(inner) => {
-            let flow = if projected == Projected::Declared {
-                Flow::Read
-            } else {
-                Flow::Write
+            let flow = match projected {
+                Projected::Declared => Flow::Read,
+                Projected::Published => flow.flipped(),
+                _ => Flow::Write,
             };
             Ty::in_projection(approximate(inner, flow, projected, variance))
         }
         TyKind::OutProjection(inner) => {
-            Ty::out_projection(approximate(inner, Flow::Read, projected, variance))
+            let flow = if projected == Projected::Published {
+                flow
+            } else {
+                Flow::Read
+            };
+            Ty::out_projection(approximate(inner, flow, projected, variance))
         }
         TyKind::StarProjection(inner) => {
             Ty::star_projection(approximate(inner, Flow::Read, projected, variance))
@@ -362,6 +571,82 @@ mod tests {
     }
 
     #[test]
+    fn a_star_capture_keeps_its_original_slot_and_projects_its_bound_elsewhere() {
+        let owner = Ty::obj("test/Pair").obj_internal().expect("classifier");
+        let bound = Ty::obj("kotlin/CharSequence");
+        let capture = Ty::captured_argument(
+            CaptureId(1),
+            star(),
+            bound,
+            super::super::CaptureOrigin {
+                classifier: owner,
+                argument: 0,
+            },
+        );
+        let both = Ty::obj_args_name(owner, &[capture, capture]);
+        assert_eq!(
+            both.approximate_published_captures(&|_, _| TypeVariance::Invariant),
+            Ty::obj_args_name(
+                owner,
+                &[Ty::star_projection(bound), Ty::out_projection(bound)]
+            ),
+        );
+        assert_eq!(
+            Ty::obj_args("test/Wrapped", &[capture])
+                .approximate_published_captures(&|_, _| TypeVariance::Invariant),
+            Ty::obj_args("test/Wrapped", &[Ty::out_projection(bound)]),
+        );
+        let explicit = Ty::obj_args("test/Wrapped", &[star()]);
+        assert_eq!(explicit.approximate_captures(), explicit);
+    }
+
+    #[test]
+    fn published_nested_captures_follow_the_outer_formal_variance() {
+        let classifier = |name| Ty::obj(name).obj_internal().expect("classifier");
+        let captured = Ty::captured_argument(
+            CaptureId(1),
+            star(),
+            any_nullable(),
+            CaptureOrigin {
+                classifier: classifier("test/Owner"),
+                argument: 0,
+            },
+        )
+        .definitely_non_null();
+        let wrapper = classifier("test/Wrapper");
+        let reader = classifier("test/ReadOnly");
+        let consumer = classifier("test/Consumer");
+        let member = Ty::obj_args_name(wrapper, &[captured]);
+        let approximated = Ty::obj_args_name(wrapper, &[Ty::out_projection(Ty::obj("kotlin/Any"))]);
+        let variance = |owner, _| {
+            if owner == reader {
+                TypeVariance::Out
+            } else if owner == consumer {
+                TypeVariance::In
+            } else {
+                TypeVariance::Invariant
+            }
+        };
+        assert_eq!(
+            Ty::obj_args_name(wrapper, &[member]).approximate_published_captures(&variance),
+            Ty::obj_args_name(wrapper, &[Ty::out_projection(approximated)]),
+        );
+        assert_eq!(
+            Ty::obj_args_name(reader, &[member]).approximate_published_captures(&variance),
+            Ty::obj_args_name(reader, &[approximated]),
+        );
+        assert_eq!(
+            Ty::obj_args_name(consumer, &[member]).approximate_published_captures(&variance),
+            Ty::obj_args_name(consumer, &[Ty::Nothing]),
+        );
+        assert_eq!(
+            Ty::obj_args_name(consumer, &[Ty::nullable(member)])
+                .approximate_published_captures(&variance),
+            Ty::obj_args_name(consumer, &[Ty::nullable(Ty::Nothing)]),
+        );
+    }
+
+    #[test]
     fn a_function_parameter_writes_its_capture() {
         let consumer = Ty::fun_with_shape(vec![captured_star(1)], Ty::Unit, 0, false, false);
         assert_eq!(
@@ -381,5 +666,23 @@ mod tests {
             Ty::nullable(captured_star(1)).approximate_captures(),
             any_nullable()
         );
+    }
+    #[test]
+    fn an_out_capture_is_also_each_declared_bound_of_its_formal() {
+        let (w, x, z) = (Ty::obj("W"), Ty::obj("X"), Ty::obj("Z"));
+        let formal = Ty::intersection(&[x, z]);
+        let capture = Ty::captured(CaptureId(1), Ty::out_projection(w), formal);
+        let upper = capture.contributed_to_out_projection();
+        assert_eq!(upper, Ty::intersection_approximated_to(&[w, x, z], Some(w)));
+        assert_eq!(capture.approximate_captures(), upper);
+    }
+
+    #[test]
+    fn an_undeclared_or_trivial_formal_bound_adds_nothing_to_an_out_capture() {
+        let throwable = Ty::obj("kotlin/Throwable");
+        for formal in [any_nullable(), Ty::obj("kotlin/Any")] {
+            let capture = Ty::captured(CaptureId(1), Ty::out_projection(throwable), formal);
+            assert_eq!(capture.contributed_to_out_projection(), throwable);
+        }
     }
 }

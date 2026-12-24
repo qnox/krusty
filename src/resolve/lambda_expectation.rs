@@ -47,8 +47,66 @@ impl<'a> FunctionLambdaInputLayout<'a> {
     }
 }
 
+/// The selected member's generic signature and argument mapping for postponed references.
+pub(super) struct MemberReferenceShape {
+    pub(super) signature: crate::libraries::GenericSig,
+    pub(super) parameter_indices: Vec<usize>,
+    pub(super) postponed: LambdaCallShape,
+}
+
+impl MemberReferenceShape {
+    pub(super) fn from_member(
+        signature: &crate::libraries::GenericSig,
+        bindings: &crate::symbol_resolver::GSigBinds,
+        indices: &[usize],
+        is_packed: impl Fn(usize, usize) -> bool,
+        file: &File,
+        args: &[ExprId],
+    ) -> Option<Self> {
+        if signature.formals.is_empty()
+            || !args
+                .iter()
+                .any(|&argument| matches!(file.expr(argument), Expr::CallableRef { .. }))
+        {
+            return None;
+        }
+        Some(Self {
+            signature: signature.clone(),
+            parameter_indices: indices.to_vec(),
+            postponed: LambdaCallShape {
+                generic_formals: signature.formals.clone(),
+                fixed_input_bindings: bindings.clone(),
+                argument_parameters: indices
+                    .iter()
+                    .enumerate()
+                    .map(|(index, &parameter)| {
+                        packed_vararg_element(
+                            signature.params[parameter],
+                            is_packed(index, parameter),
+                        )
+                    })
+                    .collect(),
+                ..LambdaCallShape::default()
+            },
+        })
+    }
+
+    /// Apply the current call bindings to the exact parameter this argument mapped to.
+    pub(super) fn parameter_type(
+        &self,
+        argument: usize,
+        bindings: &crate::symbol_resolver::GSigBinds,
+    ) -> Option<Ty> {
+        let declared = *self.postponed.argument_parameters.get(argument)?;
+        Some(crate::symbol_resolver::ty_subst_keep_unbound(
+            declared, bindings,
+        ))
+    }
+}
+
 /// Contextual lambda shapes supplied by one selected module member, in source-argument order.
 pub(super) struct MemberLambdaShape {
+    pub(super) references: Option<MemberReferenceShape>,
     pub(super) param_types: Vec<Option<Vec<Ty>>>,
     pub(super) expected_types: Vec<Option<Ty>>,
     pub(super) signatures: Vec<Option<&'static crate::types::FnSig>>,
@@ -122,7 +180,40 @@ pub(super) fn module_member_lambda_shape(
             )
         })
         .collect::<Vec<_>>();
+    let expected_types: Vec<_> = indices
+        .iter()
+        .zip(&packed)
+        .map(|(&parameter, &packed)| {
+            generic_member
+                .and_then(|plan| {
+                    plan.method
+                        .signature
+                        .params
+                        .get(parameter)
+                        .copied()
+                        .map(|shape| {
+                            crate::symbol_resolver::ty_subst_keep_unbound(
+                                shape,
+                                &plan.call_bindings,
+                            )
+                        })
+                })
+                .or_else(|| member.params.get(parameter).copied())
+                .map(|shape| packed_vararg_element(shape, packed))
+                .map(|expected| lambda_function_expectation(source, expected))
+        })
+        .collect();
     let mut shape = MemberLambdaShape {
+        references: generic_member.and_then(|plan| {
+            MemberReferenceShape::from_member(
+                &plan.method.signature,
+                &plan.call_bindings,
+                &indices,
+                |index, _| packed[index],
+                file,
+                args,
+            )
+        }),
         param_types: indices
             .iter()
             .zip(&packed)
@@ -132,54 +223,21 @@ pub(super) fn module_member_lambda_shape(
                     .or_else(|| module_member_lambda_params(source, member, parameter, packed))
             })
             .collect(),
-        expected_types: indices
-            .iter()
-            .zip(&packed)
-            .map(|(&parameter, &packed)| {
-                generic_member
-                    .and_then(|plan| {
-                        plan.method
-                            .signature
-                            .params
-                            .get(parameter)
-                            .copied()
-                            .map(|shape| {
-                                crate::symbol_resolver::ty_subst_keep_unbound(
-                                    shape,
-                                    &plan.call_bindings,
-                                )
-                            })
-                    })
-                    .or_else(|| member.params.get(parameter).copied())
-                    .map(|shape| packed_vararg_element(shape, packed))
-            })
-            .collect(),
         signatures: indices
             .iter()
             .zip(&packed)
-            .map(|(&parameter, &packed)| {
-                let semantic = generic_member
-                    .and_then(|plan| {
-                        plan.method
-                            .signature
-                            .params
-                            .get(parameter)
-                            .copied()
-                            .map(|shape| {
-                                crate::symbol_resolver::ty_subst_keep_unbound(
-                                    shape,
-                                    &plan.call_bindings,
-                                )
-                            })
-                    })
-                    .or_else(|| {
-                        member
-                            .generic_sig
-                            .as_ref()
-                            .and_then(|signature| signature.params.get(parameter).copied())
-                    })
-                    .or_else(|| member.params.get(parameter).copied())
-                    .map(|shape| packed_vararg_element(shape, packed));
+            .enumerate()
+            .map(|(index, (&parameter, &packed))| {
+                let semantic = if generic_member.is_some() {
+                    expected_types[index]
+                } else {
+                    member
+                        .generic_sig
+                        .as_ref()
+                        .and_then(|signature| signature.params.get(parameter).copied())
+                        .or_else(|| member.params.get(parameter).copied())
+                        .map(|shape| packed_vararg_element(shape, packed))
+                };
                 // A functional interface parameter expects the function shape of its abstract
                 // method, result included, as a function-typed one does.
                 semantic.and_then(|parameter| {
@@ -190,6 +248,7 @@ pub(super) fn module_member_lambda_shape(
                 })
             })
             .collect(),
+        expected_types,
         receivers: indices
             .iter()
             .map(|&parameter| {
@@ -259,6 +318,20 @@ pub(super) fn module_member_lambda_shape(
     Some(shape)
 }
 
+/// The expectation a lambda argument is shaped against: a functional interface parameter expects
+/// the function type of its abstract method, result included, as a function-typed one does, so
+/// the postponed lambda frame reads one shape for both. Any other expectation stays as it is.
+fn lambda_function_expectation(source: &dyn SymbolSource, expected: Ty) -> Ty {
+    if expected.non_null().is_fun() {
+        return expected;
+    }
+    match crate::symbol_resolver::function_shape(source, expected) {
+        Some(function) if expected.is_nullable() => Ty::nullable(function),
+        Some(function) => function,
+        None => expected,
+    }
+}
+
 /// Declared parameter types of a generic member plan, in source-argument order.
 ///
 /// A missing parameter is an invariant failure. The ordinary lambda path is a different rule, and
@@ -325,6 +398,9 @@ pub(super) struct FunctionalArgumentExpectation {
     /// remains open until this call's inference solves it. Other type parameters belong to an
     /// enclosing declaration and are fixed inside the body being checked.
     callee_formals: Vec<crate::types::TyParamName>,
+    /// The result is only bounded by the call's expected type: its variable was solved by that
+    /// bound alone, so the body sees it as a hint and the call keeps the variable open.
+    pub(super) result_bounded: bool,
 }
 
 impl FunctionalArgumentExpectation {
@@ -393,6 +469,7 @@ pub(super) fn functional_argument_expectation(
                     sam_conversion: false,
                     inlined,
                     callee_formals,
+                    result_bounded: false,
                 })
             }
             _ if has_receiver => {
@@ -428,23 +505,43 @@ pub(super) fn functional_argument_expectation(
                     sam_conversion: false,
                     inlined,
                     callee_formals,
+                    result_bounded: false,
                 })
             }
             _ => {
-                let function = crate::symbol_resolver::function_shape(sam_source, param)?;
-                let TyKind::Fun(shape) = function.kind() else {
-                    return None;
+                let target = param.non_null();
+                if let TyKind::Fun(shape) = target.kind() {
+                    let (context_types, receiver, value_params) = shape.split();
+                    return Some(FunctionalArgumentExpectation {
+                        context_types,
+                        value_params,
+                        receiver,
+                        result: Some(shape.ret),
+                        callable_type: Some(target),
+                        sam_conversion: false,
+                        inlined,
+                        callee_formals,
+                        result_bounded: false,
+                    });
+                }
+                let sam = crate::symbol_resolver::semantic_sam_signature(sam_source, target)?;
+                let rigid = sam.argument_function_shape();
+                let TyKind::Fun(rigid_shape) = rigid.kind() else {
+                    unreachable!("a SAM signature always produces a function type");
                 };
-                let (context_types, receiver, value_params) = shape.split();
+                let (context_types, receiver, value_params) = rigid_shape.split();
+                let result = Some(sam.ret);
+                let callable_type = Some(sam.function_shape());
                 Some(FunctionalArgumentExpectation {
                     context_types,
                     value_params,
                     receiver,
-                    result: Some(shape.ret),
-                    callable_type: Some(function),
-                    sam_conversion: !param.non_null().is_fun(),
+                    result,
+                    callable_type,
+                    sam_conversion: true,
                     inlined,
                     callee_formals,
+                    result_bounded: false,
                 })
             }
         }
@@ -468,6 +565,7 @@ mod tests {
                 .iter()
                 .map(|formal| crate::types::TyParamName::new(formal))
                 .collect(),
+            result_bounded: false,
         }
     }
 

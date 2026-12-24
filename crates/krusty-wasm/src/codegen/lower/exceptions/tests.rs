@@ -1,5 +1,5 @@
 use super::*;
-use krusty::backend::BackendCallableFact;
+use krusty::backend::{BackendCallableFact, BackendCompilerIntrinsic as CompilerIntrinsic};
 use krusty::libraries::{
     ExternalCallableKind, InlineKind, MemberRealization, RuntimeExceptionKind,
 };
@@ -20,6 +20,7 @@ fn declaration() -> BackendCallableFact {
         compiler_intrinsic: None,
         semantic_role: None,
         overridden_declarations: Box::new([]),
+        overridden_interface_slots: Box::new([]),
         builtin_implementations: Box::new([]),
         member_realization: MemberRealization::Intrinsic(CompilerIntrinsic::ThrowableConstructor {
             kind: RuntimeExceptionKind::IllegalState,
@@ -45,6 +46,7 @@ fn declaration() -> BackendCallableFact {
         declaration_signature: None,
         dependency_callable: None,
         direct_c_function: None,
+        struct_member: None,
         klib_body_companion_receiver: None,
         klib_body_type_parameters: Box::new([]),
         klib_body_declaration_modifiers: None,
@@ -55,9 +57,11 @@ fn declaration() -> BackendCallableFact {
         declares_parameter_defaults: false,
         default_parameters: Default::default(),
         composable_parameters: Default::default(),
+        synthetic_parameters: Default::default(),
         target_scheme: None,
         annotations: Box::new([]),
         signature_polymorphic: false,
+        contract: None,
     }
 }
 
@@ -164,7 +168,10 @@ fn a_different_owner_or_incomplete_constructor_frame_declines() {
 fn finally_preflight_finds_every_control_transfer_before_emission() {
     for transfer in [
         IrExpr::Return(None),
-        IrExpr::Break { label: None },
+        IrExpr::Break {
+            label: None,
+            inline_return: false,
+        },
         IrExpr::Continue {
             label: Some("outer".into()),
         },

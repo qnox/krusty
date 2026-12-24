@@ -1,5 +1,6 @@
 //! Source-annotation queries and annotations synthesized on serialization-plugin declarations.
 
+use crate::ir::local_class_names::{local_class_owner_prefix, push_declaration_tail};
 use crate::ir::{
     AnnoValue, AppliedAnnotation, ClassId, DeclarationAnnotations, IrConst, IrFile,
     RetainedAnnotation,
@@ -92,9 +93,26 @@ pub(super) fn serial_name_of(
 /// name because it is also a legal source identifier.
 pub(super) fn class_serial_name(ir: &IrFile, class_id: ClassId) -> KtString {
     class_serial_name_override(ir, class_id).unwrap_or_else(|| {
-        ir.class_source_qualified_name(class_id)
+        class_qualified_serial_name(ir, class_id)
             .expect("a serializable source classifier has a qualified declaration name")
     })
+}
+
+fn class_qualified_serial_name(ir: &IrFile, class_id: ClassId) -> Option<KtString> {
+    let Some(provenance) = ir.local_class_name_provenance.get(&class_id) else {
+        return ir.class_source_qualified_name(class_id);
+    };
+    let mut path = local_class_owner_prefix(provenance, |owner| {
+        class_qualified_serial_name(ir, owner)?
+            .as_str()
+            .map(str::to_owned)
+    })?;
+    let started_empty = path.is_empty();
+    push_declaration_tail(&mut path, provenance, &provenance.parents);
+    if started_empty && path.starts_with('.') {
+        path.remove(0);
+    }
+    Some(KtString::from(path))
 }
 
 /// Whether the class states its own `@SerialName`.
@@ -187,7 +205,10 @@ pub(super) fn generated_serializer_annotations() -> DeclarationAnnotations {
                 ),
                 (
                     "level".to_string(),
-                    AnnoValue::Enum(type_name("kotlin/DeprecationLevel"), "HIDDEN".to_string()),
+                    AnnoValue::enum_entry(
+                        type_name("kotlin/DeprecationLevel"),
+                        "HIDDEN".to_string(),
+                    ),
                 ),
             ],
         },
@@ -201,7 +222,12 @@ pub(super) fn generated_serializer_annotations() -> DeclarationAnnotations {
 
 #[cfg(test)]
 mod tests {
-    use super::write_self_annotations;
+    use super::{class_serial_name, write_self_annotations};
+    use crate::enclosing_declarations::EnclosingDeclaration;
+    use crate::ir::{
+        IrClass, IrFile, IrLocalClassNameProvenance, IrLocalClassNameRoot, IrLocalClassOwner,
+        IrModuleSource,
+    };
     use crate::types::type_name;
 
     #[test]
@@ -211,5 +237,103 @@ mod tests {
         assert_eq!(applications.len(), 1);
         assert_eq!(applications[0].internal, type_name("kotlin/jvm/JvmStatic"));
         assert!(applications[0].values.is_empty());
+    }
+
+    #[test]
+    fn local_serial_names_match_kotlinc_qualified_paths() {
+        let mut ir = IrFile::default();
+        let root_src = IrLocalClassNameRoot::Source(IrModuleSource {
+            source: crate::fir::SourceFileId::from_raw(0),
+            package: type_name(""),
+        });
+        let pkg_src = IrLocalClassNameRoot::Source(IrModuleSource {
+            source: crate::fir::SourceFileId::from_raw(1),
+            package: type_name("demo/pkg"),
+        });
+
+        let local_id = ir.add_class(IrClass::synthetic(type_name("__krusty_local_1")));
+        ir.local_class_name_provenance.insert(
+            local_id,
+            IrLocalClassNameProvenance {
+                source: root_src,
+                lexical_owner: None,
+                segments: vec!["Local".into()].into_boxed_slice(),
+                ordinal: None,
+                parents: vec![EnclosingDeclaration::Function("foo".into())].into_boxed_slice(),
+            },
+        );
+
+        let top_local = ir.add_class(IrClass::synthetic(type_name("demo/pkg/__krusty_local_2")));
+        ir.local_class_name_provenance.insert(
+            top_local,
+            IrLocalClassNameProvenance {
+                source: pkg_src,
+                lexical_owner: None,
+                segments: vec!["LocalInTop".into()].into_boxed_slice(),
+                ordinal: None,
+                parents: vec![EnclosingDeclaration::Function("topFun".into())].into_boxed_slice(),
+            },
+        );
+
+        let host = ir.add_class(IrClass::synthetic(type_name("demo/pkg/Host")));
+        ir.record_class_source_qualified_name(host, "demo.pkg.Host");
+        let member_local = ir.add_class(IrClass::synthetic(type_name("demo/pkg/__krusty_local_3")));
+        ir.local_class_name_provenance.insert(
+            member_local,
+            IrLocalClassNameProvenance {
+                source: pkg_src,
+                lexical_owner: Some(IrLocalClassOwner::Class(host)),
+                segments: vec!["LocalInMember".into()].into_boxed_slice(),
+                ordinal: None,
+                parents: vec![EnclosingDeclaration::Function("memberFun".into())]
+                    .into_boxed_slice(),
+            },
+        );
+
+        let lambda_local = ir.add_class(IrClass::synthetic(type_name("demo/pkg/__krusty_local_4")));
+        ir.local_class_name_provenance.insert(
+            lambda_local,
+            IrLocalClassNameProvenance {
+                source: pkg_src,
+                lexical_owner: None,
+                segments: vec!["LocalInLambda".into()].into_boxed_slice(),
+                ordinal: None,
+                parents: vec![
+                    EnclosingDeclaration::Function("inLambda".into()),
+                    EnclosingDeclaration::Lambda,
+                ]
+                .into_boxed_slice(),
+            },
+        );
+
+        let getter_local = ir.add_class(IrClass::synthetic(type_name("demo/pkg/__krusty_local_5")));
+        ir.local_class_name_provenance.insert(
+            getter_local,
+            IrLocalClassNameProvenance {
+                source: pkg_src,
+                lexical_owner: None,
+                segments: vec!["LocalInGetter".into()].into_boxed_slice(),
+                ordinal: None,
+                parents: vec![EnclosingDeclaration::Getter("prop".into())].into_boxed_slice(),
+            },
+        );
+
+        assert_eq!(class_serial_name(&ir, local_id).as_str(), Some("foo.Local"));
+        assert_eq!(
+            class_serial_name(&ir, top_local).as_str(),
+            Some("demo.pkg.topFun.LocalInTop")
+        );
+        assert_eq!(
+            class_serial_name(&ir, member_local).as_str(),
+            Some("demo.pkg.Host.memberFun.LocalInMember")
+        );
+        assert_eq!(
+            class_serial_name(&ir, lambda_local).as_str(),
+            Some("demo.pkg.inLambda.<anonymous>.LocalInLambda")
+        );
+        assert_eq!(
+            class_serial_name(&ir, getter_local).as_str(),
+            Some("demo.pkg.<get-prop>.LocalInGetter")
+        );
     }
 }

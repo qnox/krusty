@@ -6,6 +6,8 @@
 //! the unit function, so it is unique in the unit and names nothing else.
 
 use super::super::decline::KlibBodyDeclineReason;
+use super::super::for_loops::call_reads_iterator;
+use super::super::local_values::IS_VAR;
 use super::{mismatch, unsupported, BodyLowering, Lowered};
 use crate::ir::{
     Callee, ExprId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrIntrinsic, IrProgressionSource,
@@ -58,9 +60,9 @@ impl BodyLowering<'_> {
                 statements,
                 origin: None,
             } if post_test => statements.as_slice(),
-            KlibIrExprKind::Block { .. } => {
-                return unsupported("a loop whose body is a block the compiler introduced")
-            }
+            // A body written without braces is one statement, and a statement the compiler
+            // introduced a block for (`when (x) { ... }` with a subject, `i++`, `a += b`, `a?.b()`)
+            // is an expression like any other: expression lowering lowers or declines its form.
             _ => &single,
         };
         self.labeled_loop(serialized, post_test, statements, None)
@@ -116,9 +118,27 @@ impl BodyLowering<'_> {
         if !matches!(origin.as_deref(), None | Some("FOR_LOOP_INNER_WHILE")) {
             return unsupported("a `for` loop body that does not open with its variable");
         }
-        let temporary = match self.arena.variable(*binding).base.origin.as_str() {
+        let variable = self.arena.variable(*binding);
+        let temporary = match variable.base.origin.as_str() {
             "FOR_LOOP_VARIABLE" => None,
-            "IR_TEMPORARY_VARIABLE" if self.is_loop_element(*binding, *iterator) => Some(*binding),
+            // Older Kotlin IR marks the inner block and omits the origin on its protocol calls.
+            "DEFINED"
+                if origin.as_deref() == Some("FOR_LOOP_INNER_WHILE")
+                    && variable.base.flags & IS_VAR == 0
+                    && variable.initializer.is_some_and(|initializer| {
+                        call_reads_iterator(self.arena, initializer, *iterator, None)
+                    })
+                    && call_reads_iterator(self.arena, serialized.condition, *iterator, None) =>
+            {
+                None
+            }
+            "IR_TEMPORARY_VARIABLE"
+                if variable.initializer.is_some_and(|initializer| {
+                    call_reads_iterator(self.arena, initializer, *iterator, Some("FOR_LOOP_NEXT"))
+                }) =>
+            {
+                Some(*binding)
+            }
             _ => return unsupported("a `for` loop body that does not open with its variable"),
         };
         let iterator = self.unnamed_local(*iterator)?;
@@ -353,6 +373,8 @@ impl BodyLowering<'_> {
             .add_expr(IrExpr::Checked(Box::new(IrCheckedOperation::RangeLoop {
                 variable: local.index,
                 variable_name: Some(name.into()),
+                destructuring_container: false,
+                variable_ty: Ty::Int,
                 counter: Ty::Int,
                 source: IrProgressionSource::Literal {
                     operation,
@@ -468,6 +490,8 @@ impl BodyLowering<'_> {
             IrCheckedOperation::RangeLoop {
                 variable: local.index,
                 variable_name: Some(name.into()),
+                destructuring_container: false,
+                variable_ty: counter,
                 counter,
                 source: IrProgressionSource::Literal {
                     operation,
@@ -516,42 +540,6 @@ impl BodyLowering<'_> {
         Ok(self.named_local(local.index, ty, init, &name))
     }
 
-    /// A destructured loop binding is an immutable temporary of the iterator's next element.
-    /// Its call still goes through ordinary selected-callee lowering; the serialized protocol
-    /// origin and exact receiver identity establish only this temporary's place in the loop.
-    fn is_loop_element(&self, binding: KlibIrVariableId, iterator: KlibIrVariableId) -> bool {
-        let Some(initializer) = self.arena.variable(binding).initializer else {
-            return false;
-        };
-        let KlibIrExprKind::Call {
-            access,
-            super_qualifier: None,
-        } = &self.arena.expr(initializer).kind
-        else {
-            return false;
-        };
-        if access.origin.as_deref() != Some("FOR_LOOP_NEXT") {
-            return false;
-        }
-        let receiver = match &access.arguments {
-            KlibIrArguments::Flat(arguments) => match arguments.as_slice() {
-                [Some(receiver)] => *receiver,
-                _ => return false,
-            },
-            KlibIrArguments::Split {
-                dispatch_receiver: Some(receiver),
-                extension_receiver: None,
-                values,
-            } if values.is_empty() => *receiver,
-            _ => return false,
-        };
-        matches!(
-            &self.arena.expr(receiver).kind,
-            KlibIrExprKind::GetValue { symbol, .. }
-                if symbol == &self.arena.variable(iterator).base.symbol
-        )
-    }
-
     /// A loop labeled for the jumps that name `serialized`, whose body block holds `statements`.
     /// A loop's body block, opening with the element `temporary` binds when there is one.
     fn loop_body(
@@ -585,7 +573,15 @@ impl BodyLowering<'_> {
                 .and_then(|body| Ok((self.operand(serialized.condition, Ty::Boolean)?, body)))
         } else {
             self.operand(serialized.condition, Ty::Boolean)
-                .and_then(|cond| Ok((cond, self.loop_body(statements, temporary)?)))
+                .and_then(|cond| {
+                    // The body runs where the condition held: a null test of a `var` no statement
+                    // of the body can store to (before the read it guards) narrows it there.
+                    let proofs = self.region_condition_proofs(serialized.condition, true, &[]);
+                    let entered = self.enter_null_proofs(proofs);
+                    let body = self.loop_body(statements, temporary);
+                    self.leave_null_proofs(entered);
+                    Ok((cond, body?))
+                })
         };
         self.loops.pop();
         let (cond, body) = lowered?;
@@ -620,7 +616,10 @@ impl BodyLowering<'_> {
         Ok(self.ir.add_expr(if resume {
             IrExpr::Continue { label }
         } else {
-            IrExpr::Break { label }
+            IrExpr::Break {
+                label,
+                inline_return: false,
+            }
         }))
     }
 }

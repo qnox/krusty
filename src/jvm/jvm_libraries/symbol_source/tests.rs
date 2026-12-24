@@ -5,7 +5,7 @@ use crate::types::ClassifierDeclarationName;
 #[test]
 fn declaration_name_query_jvm_keeps_own_alias_and_optional_annotation_records() {
     let stdlib = crate::toolchain::stdlib_jar().expect("selected reference stdlib");
-    let libraries = JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![stdlib]))).unwrap();
+    let libraries = JvmLibraries::new(std::sync::Arc::new(Classpath::new(vec![stdlib]))).unwrap();
     assert_eq!(
         libraries
             .classifier_declaration_name(Key::TypeAlias(type_name("kotlin/collections/ArrayList"))),
@@ -102,8 +102,11 @@ fn declaration_name_query_jvm_preserves_snapshot_ownership_and_unknown_metadata(
             std::fs::write(root.join("name_query/AliasesKt.class"), facade.finish()).unwrap();
         }
         snapshots.push(
-            JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![root, stdlib.clone()])))
-                .unwrap(),
+            JvmLibraries::new(std::sync::Arc::new(Classpath::new(vec![
+                root,
+                stdlib.clone(),
+            ])))
+            .unwrap(),
         );
     }
     for _ in 0..2 {

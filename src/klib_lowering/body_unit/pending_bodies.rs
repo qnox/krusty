@@ -3,7 +3,7 @@
 
 use super::super::body_lowering::{
     lower_parameter_defaults, publish_parameter_defaults, BodyLowering, CallLinker,
-    LoweredFunction, StaticField,
+    DefaultMemberFields, LoweredFunction, StaticField,
 };
 use super::super::decline::{KlibBodyDecline, KlibBodyDeclineReason};
 use super::super::function_lowering::FunctionHeader;
@@ -28,9 +28,13 @@ pub(super) struct PendingBody<'a> {
     /// The static a top-level property's initialization stores, and its serialized initializer.
     pub(super) static_initialization:
         Option<(StaticField, crate::metadata::klib_ir::tree::KlibIrExprId)>,
-    /// The class's `this` symbol, when the body is a constructor of a class the target lays out
-    /// itself, run as a function that builds and returns the instance.
+    /// The class's `this` symbol for an allocating constructor template, which builds and
+    /// returns the instance.
     pub(super) constructor_instance: Option<&'a KlibIrSymbol>,
+    /// A member of which only the parameter defaults lower, for the default-argument entry that
+    /// fills them: an abstract member's dispatch slot, which has no body, or a value class's
+    /// primary entry, whose body is the box construction its allocating entry already carries.
+    pub(super) abstract_slot: bool,
 }
 
 /// What a materialized constructor's private initialization function runs.
@@ -46,6 +50,40 @@ pub(super) enum PendingInitialization<'a> {
     /// The arguments of each constant of a materialized enum class, in declaration order, which
     /// lower to the constants' own rather than to the function's body.
     EnumEntries(Vec<super::super::enum_classes::EnumEntryInitialization>),
+}
+
+impl<'s> MemberClass<'s> {
+    /// Attach the same class storage to a member body and each of its default arguments.
+    pub(in super::super) fn with_member_fields<'a>(
+        &self,
+        lowering: BodyLowering<'a>,
+    ) -> BodyLowering<'a>
+    where
+        's: 'a,
+    {
+        self.with_receiver_fields(lowering, None)
+    }
+
+    fn with_receiver_fields<'a>(
+        &self,
+        lowering: BodyLowering<'a>,
+        receiver: Option<crate::types::Ty>,
+    ) -> BodyLowering<'a>
+    where
+        's: 'a,
+    {
+        lowering
+            .reading_through(
+                self.class,
+                self.declaring,
+                &self.fields,
+                self.properties.clone(),
+                self.contract.is_value,
+                receiver,
+            )
+            .reading_outer_instance(self.class, self.outer)
+            .designating_within(self.enclosing.clone())
+    }
 }
 
 /// Lower one pending body into the function the unit declared for it.
@@ -65,9 +103,10 @@ pub(super) fn lower_pending_body<'a>(
         symbol: body.symbol,
         function: body.function,
     };
+    let name = ir.functions[body.function as usize].name.clone();
     let declined = |reason| match reason {
         KlibBodyDeclineReason::CalleeDeclined(decline) => *decline,
-        reason => KlibBodyDecline::new(body.identity.declaration.clone(), reason),
+        reason => KlibBodyDecline::new(body.identity.declaration.clone(), reason).named(&name),
     };
     if linker
         .lower_enum_entry_arguments(ir, builtins, &body)
@@ -81,12 +120,31 @@ pub(super) fn lower_pending_body<'a>(
         .constructors
         .get(&body.identity)
         .and_then(|constructor| constructor.secondary);
-    let lowering = BodyLowering::new(body.arena, function, &body.header, builtins, ir, linker);
+    if body.abstract_slot {
+        return publish_parameter_defaults(
+            body.arena,
+            function,
+            &body.header,
+            builtins,
+            ir,
+            linker,
+            None,
+        )
+        .map_err(declined);
+    }
+    let lowering = BodyLowering::new(body.arena, function, &body.header, builtins, ir, linker)
+        .map_err(declined)?;
     let lowered = if let Some((field, initializer)) = body.static_initialization {
         lowering.initialize_static(field, initializer)
     } else if let Some(this) = body.constructor_instance {
         lowering
-            .constructor_template_body(this, body.statements)
+            .constructor_template_body(this, body.statements, |lowering, instance| {
+                if let Some(member) = &body.value_member {
+                    member.with_receiver_fields(lowering, Some(instance))
+                } else {
+                    lowering
+                }
+            })
             .and_then(|lowered| {
                 publish_parameter_defaults(
                     body.arena,
@@ -100,26 +158,54 @@ pub(super) fn lower_pending_body<'a>(
                 .map(|()| lowered)
             })
     } else if let Some(local) = &body.local_body {
+        use super::super::same_library_class::LocalBody;
         match local {
-            super::super::same_library_class::LocalBody::Initialize(plan) => {
-                lowering.initialize_local(plan)
-            }
-            super::super::same_library_class::LocalBody::Member(member) => {
-                lowering.reading_local_fields(member).body(body.statements)
-            }
+            LocalBody::Initialize(plan) => lowering.initialize_local(plan).and_then(|lowered| {
+                // The constructor of a class private to its library file is lowered with the
+                // class, so its default-argument entry reads the defaults beside the class as a
+                // materialized class's does.
+                publish_constructor_defaults(
+                    body.arena,
+                    function,
+                    &body.header,
+                    builtins,
+                    ir,
+                    linker,
+                    (plan.class, None),
+                )
+                .map(|()| lowered)
+            }),
+            LocalBody::Delegation(secondary) => lowering
+                .reading_local_fields(&secondary.member)
+                .delegate_local(secondary, body.statements)
+                .and_then(|lowered| {
+                    publish_constructor_defaults(
+                        body.arena,
+                        function,
+                        &body.header,
+                        builtins,
+                        ir,
+                        linker,
+                        (secondary.member.class, Some(secondary.secondary)),
+                    )
+                    .map(|()| lowered)
+                }),
+            LocalBody::Member(member) => lowering
+                .reading_local_fields(member)
+                .body(body.statements)
+                .and_then(|lowered| {
+                    publish_parameter_defaults(
+                        body.arena,
+                        function,
+                        &body.header,
+                        builtins,
+                        ir,
+                        linker,
+                        local.member_fields().map(DefaultMemberFields::Local),
+                    )
+                    .map(|()| lowered)
+                }),
         }
-        .and_then(|lowered| {
-            publish_parameter_defaults(
-                body.arena,
-                function,
-                &body.header,
-                builtins,
-                ir,
-                linker,
-                local.member_fields(),
-            )
-            .map(|()| lowered)
-        })
     } else {
         match (&body.initialization, &body.value_member) {
             (Some((class, PendingInitialization::Class(plan))), _) => {
@@ -168,16 +254,7 @@ pub(super) fn lower_pending_body<'a>(
                 unreachable!("an enum's entry frame is lowered before any function body")
             }
             (None, value_member) => match value_member {
-                Some(member) => lowering
-                    .reading_through(
-                        member.class,
-                        member.declaring,
-                        &member.fields,
-                        member.properties.clone(),
-                        member.contract.is_value,
-                    )
-                    .reading_outer_instance(member.class, member.outer)
-                    .body(body.statements),
+                Some(member) => member.with_member_fields(lowering).body(body.statements),
                 None => lowering.body(body.statements),
             }
             .and_then(|lowered| {
@@ -188,7 +265,7 @@ pub(super) fn lower_pending_body<'a>(
                     builtins,
                     ir,
                     linker,
-                    None,
+                    value_member.as_ref().map(DefaultMemberFields::Materialized),
                 )
                 .map(|()| lowered)
             }),

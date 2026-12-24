@@ -27,23 +27,35 @@ impl Translation<'_> {
         let ir = self.scope.ir;
         // A lambda's value is a function of its implementation's own parameters.
         let function = ir.functions.get(implementation as usize)?;
+        let suspend = ir.suspend_funs.contains(&implementation);
+        let source_arity = usize::from(arity).checked_sub(usize::from(suspend))?;
         let ty = match ir.logical_type(expression) {
             // A lambda with a receiver declares it as its local function's extension receiver,
             // which the local function writer does not record.
             Some(ty) if matches!(ty.kind(), TyKind::Fun(shape) if shape.has_receiver) => {
                 return None;
             }
+            Some(ty) if matches!(ty.kind(), TyKind::Fun(shape) if shape.suspend != suspend) => {
+                return None;
+            }
             Some(ty) => function_class(ty)?,
-            None => Ty::obj_args_name(
-                crate::types::TypeName::from(format!("kotlin/Function{arity}").as_str()),
-                &function
-                    .params
-                    .get(captures.len()..)?
-                    .iter()
-                    .copied()
-                    .chain(std::iter::once(function.ret))
-                    .collect::<Vec<_>>(),
-            ),
+            None => {
+                let family = if suspend {
+                    "kotlin/coroutines/SuspendFunction"
+                } else {
+                    "kotlin/Function"
+                };
+                Ty::obj_args_name(
+                    crate::types::TypeName::from(format!("{family}{source_arity}").as_str()),
+                    &function
+                        .params
+                        .get(captures.len()..)?
+                        .iter()
+                        .copied()
+                        .chain(std::iter::once(function.ret))
+                        .collect::<Vec<_>>(),
+                )
+            }
         };
         let captured = captures
             .iter()
@@ -54,13 +66,19 @@ impl Translation<'_> {
             .collect::<Option<Vec<_>>>()?;
         self.local_function(LocalFunction {
             implementation,
-            arity: usize::from(arity),
+            arity: source_arity,
             captured,
             ty,
             name: "<anonymous>".to_owned(),
-            overridden_class: "kotlin/Function",
+            overridden_class: if suspend {
+                "kotlin/coroutines/SuspendFunction"
+            } else {
+                "kotlin/Function"
+            },
             reflection_target: None,
             origin: Some("LAMBDA"),
+            parameter_names: Vec::new(),
+            suspend,
         })
     }
 
@@ -83,9 +101,7 @@ impl Translation<'_> {
             return None;
         }
         let function = *ir.checked_callable_functions.get(&callable)?;
-        let (signature, None) = self.scope.declarations.get(function)? else {
-            return None;
-        };
+        let (signature, _) = self.scope.declarations.get(function)?;
         let TyKind::Fun(shape) = reference.function_type.kind() else {
             return None;
         };
@@ -102,6 +118,21 @@ impl Translation<'_> {
             ),
             &arguments,
         );
+        // kotlinc types the reference's parameters after the declaration's: a value parameter
+        // keeps its name, a receiver has none.
+        let identities = ir.function_parameter_identities(function)?;
+        let declared = ir.functions.get(function as usize)?;
+        let leading = usize::from(declared.dispatch_receiver.is_some());
+        let parameter_names = std::iter::repeat_n(None, leading)
+            .chain(identities.iter().map(|identity| {
+                matches!(identity.role, crate::ir::IrParameterRole::Value)
+                    .then(|| identity.source_name.clone())
+                    .flatten()
+            }))
+            .collect::<Vec<_>>();
+        if parameter_names.len() != shape.params.len() {
+            return None;
+        }
         self.local_function(LocalFunction {
             implementation: reference.adapter,
             arity: shape.params.len(),
@@ -111,6 +142,8 @@ impl Translation<'_> {
             overridden_class: "kotlin/reflect/KFunction",
             reflection_target: Some(signature.clone()),
             origin: None,
+            parameter_names,
+            suspend: false,
         })
     }
 
@@ -122,15 +155,19 @@ impl Translation<'_> {
             || function.params.len() != captures + found.arity
             || !self.supported(found.ty)
             || !self.supported(function.ret)
-            || ir.suspend_funs.contains(&found.implementation)
+            || ir.suspend_funs.contains(&found.implementation) != found.suspend
         {
             return None;
         }
-        let TyKind::Obj(_, arguments) = found.ty.kind() else {
+        let TyKind::Obj(class, arguments) = found.ty.kind() else {
             return None;
         };
+        let classifier = crate::libraries::function_classifiers::classifier(class)?;
         // Function and function-value classes take each parameter, then the result.
-        if arguments.len() != found.arity + 1 {
+        if classifier.is_suspend() != found.suspend
+            || classifier.arity() != found.arity
+            || arguments.len() != found.arity + 1
+        {
             return None;
         }
         let id = self.next_lambda;
@@ -158,6 +195,7 @@ impl Translation<'_> {
                     }))
                     .collect(),
                 locals: HashMap::default(),
+                extra_values: HashMap::default(),
                 assigned: assigned_locals(ir, body),
                 loops: Vec::new(),
                 lambda: Some(id),
@@ -165,10 +203,7 @@ impl Translation<'_> {
             };
         let enclosing = std::mem::replace(&mut self.frame, frame);
         let statements = match ir.expr(body) {
-            IrExpr::Block { stmts, value: None } => stmts
-                .iter()
-                .map(|statement| self.statement(*statement))
-                .collect::<Option<Vec<_>>>(),
+            IrExpr::Block { stmts, value: None } => self.statements(stmts),
             _ => None,
         };
         self.frame = enclosing;
@@ -189,12 +224,141 @@ impl Translation<'_> {
                 statements: statements?,
                 overridden: class.member_function("invoke", &format!("invoke({operands}){{}}")),
                 reflection_target: found.reflection_target,
+                parameter_names: found.parameter_names,
                 origin: found.origin,
+                suspend: found.suspend,
             })),
         )
     }
 
-    /// A call of a function value, `FunctionN.invoke` over the value and its arguments.
+    /// Rebuilds the continuation lambda for a spliced `suspendCoroutineUninterceptedOrReturn`
+    /// expansion from the kept declaration's block parameter type, continuation binding, and
+    /// rehomed body.
+    pub(super) fn spliced_suspension_lambda(
+        &mut self,
+        stmts: &[ExprId],
+        body: ExprId,
+        block_ty: Ty,
+    ) -> Option<BodyExprId> {
+        if matches!(block_ty.kind(), TyKind::Fun(shape) if shape.has_receiver || shape.suspend) {
+            return None;
+        }
+        let lambda_ty = function_class(block_ty)?;
+        let TyKind::Obj(class_name, arguments) = lambda_ty.kind() else {
+            return None;
+        };
+        let (&lambda_ret, param_tys) = arguments.split_last()?;
+        let arity = param_tys.len();
+        if arity != 1 {
+            return None;
+        }
+        let ir = self.scope.ir;
+        let mut continuation_binding = None;
+        let mut implementation = None;
+        for &stmt in stmts {
+            match ir.expr(stmt) {
+                IrExpr::Variable {
+                    index,
+                    ty,
+                    init: Some(init),
+                    named: _,
+                } if matches!(ir.expr(*init), IrExpr::CurrentContinuation) => {
+                    if continuation_binding.is_some() {
+                        return None;
+                    }
+                    continuation_binding = Some((stmt, *index, *ty));
+                }
+                IrExpr::InlineFrameMarker => {
+                    if let Some(crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
+                        implementation: marker_fn,
+                        ..
+                    }) = ir.debug_local_provenance(stmt)
+                    {
+                        implementation = Some(marker_fn);
+                    }
+                }
+                _ => return None,
+            }
+        }
+        let (cont_stmt, cont_slot, cont_ty) = continuation_binding?;
+        if !self.supported(cont_ty) || !self.supported(lambda_ret) || !self.supported(lambda_ty) {
+            return None;
+        }
+        let cont_name = ir.value_names.get(&cont_stmt).cloned().or_else(|| {
+            implementation
+                .and_then(|fid| ir.function_parameter_identities(fid))
+                .and_then(|names| {
+                    names
+                        .last()
+                        .and_then(|identity| identity.source_name.clone())
+                })
+        })?;
+        let id = self.next_lambda;
+        self.next_lambda += 1;
+        let mut extra_values = self.frame.extra_values.clone();
+        extra_values.insert(
+            cont_slot,
+            (
+                ValueRef::LambdaParameter {
+                    lambda: id,
+                    index: 0,
+                },
+                cont_ty,
+            ),
+        );
+        let frame = Frame {
+            parameters: self.frame.parameters.clone(),
+            locals: self.frame.locals.clone(),
+            extra_values,
+            assigned: assigned_locals(ir, body),
+            loops: Vec::new(),
+            lambda: Some(id),
+            inline_return: None,
+        };
+        let enclosing = std::mem::replace(&mut self.frame, frame);
+        let statements = match ir.expr(body) {
+            IrExpr::Block { stmts, value: None } => self.statements(stmts),
+            IrExpr::Block {
+                stmts,
+                value: Some(value),
+            } => self.statements(stmts).and_then(|mut statements| {
+                let value = self.expr(*value)?;
+                let returned =
+                    self.push(Ty::Nothing, BodyKind::LambdaReturn { lambda: id, value })?;
+                statements.push(super::BodyStatement::Expression(returned));
+                Some(statements)
+            }),
+            _ => self.expr(body).and_then(|value| {
+                let returned =
+                    self.push(Ty::Nothing, BodyKind::LambdaReturn { lambda: id, value })?;
+                Some(vec![super::BodyStatement::Expression(returned)])
+            }),
+        };
+        self.frame = enclosing;
+        let operands = (0..arity)
+            .map(|index| format!("1:{index}"))
+            .collect::<Vec<_>>()
+            .join(";");
+        let class = KlibPublicIdSignature::classifier(class_name);
+        self.push(
+            lambda_ty,
+            BodyKind::Lambda(Box::new(BodyLambda {
+                id,
+                name: "<anonymous>".to_owned(),
+                parameters: vec![(cont_name, cont_ty)],
+                result: lambda_ret,
+                statements: statements?,
+                overridden: class.member_function("invoke", &format!("invoke({operands}){{}}")),
+                reflection_target: None,
+                parameter_names: Vec::new(),
+                origin: Some("LAMBDA"),
+                suspend: false,
+            })),
+        )
+    }
+
+    /// A call of a function value, `FunctionN.invoke` or `SuspendFunctionN.invoke`, over the value
+    /// and its arguments.
     pub(super) fn invoke_function(
         &mut self,
         function: ExprId,
@@ -222,13 +386,14 @@ impl Translation<'_> {
         let target = KlibPublicIdSignature::classifier(class)
             .member_function("invoke", &format!("invoke({operands}){{}}"));
         let mut arguments = vec![function];
-        for argument in args {
-            arguments.push(self.expr(*argument)?);
+        for (argument, expected) in args.iter().zip(params) {
+            let argument = self.expr(*argument)?;
+            arguments.push(self.non_null_use(argument, *expected)?);
         }
-        self.push(
-            ret,
-            call(CallTarget::Public(target), arguments, Some("INVOKE")),
-        )
+        let suspend = crate::libraries::function_classifiers::classifier(class)
+            .is_some_and(crate::libraries::function_classifiers::FunctionClassifier::is_suspend);
+        let origin = (!suspend).then_some("INVOKE");
+        self.push(ret, call(CallTarget::Public(target), arguments, origin))
     }
 
     /// A variable a closure writes, boxed as kotlinc boxes it: in a `SharedVariableBox<T>`.
@@ -287,10 +452,14 @@ pub(super) struct LocalFunction {
     overridden_class: &'static str,
     reflection_target: Option<CallTarget>,
     origin: Option<&'static str>,
+    /// The `@ParameterName` of each parameter's type; empty for a lambda.
+    parameter_names: Vec<Option<String>>,
+    suspend: bool,
 }
 
-/// The Kotlin class of a function value's type: `kotlin.FunctionN` for a function type, or the
-/// class it already is (`KFunctionN`).
+/// The Kotlin class of a function value's type: `kotlin.FunctionN` or
+/// `kotlin.coroutines.SuspendFunctionN` for a function type, or the class it already is
+/// (`KFunctionN`).
 pub(super) fn function_class(ty: Ty) -> Option<Ty> {
     match ty.kind() {
         TyKind::Fun(_) => function_type_class(ty),
@@ -299,17 +468,22 @@ pub(super) fn function_class(ty: Ty) -> Option<Ty> {
     }
 }
 
-/// `(P1, …, Pn) -> R` as the class type `kotlin.FunctionN<P1, …, Pn, R>` Kotlin IR writes. A
-/// receiver is the class's first argument, and the type tables mark the class
-/// `@ExtensionFunctionType`. `None` for a function type with contexts or `suspend`, which carry
-/// more than the class.
+/// `(P1, …, Pn) -> R` as `kotlin.FunctionN<P1, …, Pn, R>` and `suspend (P1, …, Pn) -> R` as
+/// `kotlin.coroutines.SuspendFunctionN<P1, …, Pn, R>` Kotlin IR writes. A receiver is the class's
+/// first argument, and the type tables mark the class `@ExtensionFunctionType`. `None` for a
+/// function type with context parameters, which carry more than the class.
 pub(in crate::klib) fn function_type_class(ty: Ty) -> Option<Ty> {
     let TyKind::Fun(shape) = ty.kind() else {
         return None;
     };
-    if shape.context_count != 0 || shape.suspend {
+    if shape.context_count != 0 {
         return None;
     }
+    let family = if shape.suspend {
+        "kotlin/coroutines/SuspendFunction"
+    } else {
+        "kotlin/Function"
+    };
     let arguments = shape
         .params
         .iter()
@@ -317,7 +491,7 @@ pub(in crate::klib) fn function_type_class(ty: Ty) -> Option<Ty> {
         .chain(std::iter::once(shape.ret))
         .collect::<Vec<_>>();
     Some(Ty::obj_args_name(
-        crate::types::TypeName::from(format!("kotlin/Function{}", shape.params.len()).as_str()),
+        crate::types::TypeName::from(format!("{family}{}", shape.params.len()).as_str()),
         &arguments,
     ))
 }
@@ -346,6 +520,7 @@ pub(super) fn shared_box_member(member: SharedBoxMember) -> Option<CallTarget> {
         name: "T".to_owned(),
         id,
         nullable: false,
+        type_annotations: Box::default(),
     };
     let package = ["kotlin".to_owned(), "internal".to_owned()];
     let classes = [ClassScope {

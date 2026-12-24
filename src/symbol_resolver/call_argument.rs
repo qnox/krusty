@@ -21,8 +21,12 @@ pub(crate) enum CallArgKind {
     Spread(Ty),
     /// A lambda literal whose function shape may still contain `Ty::Error` probes.
     LambdaLiteral(Ty),
-    /// A callable reference retains both its nominal reflection type and exact function shape.
-    CallableReference { nominal: Ty, function: Ty },
+    /// A function value that carries a distinct callable view or can discard its result.
+    FunctionValue {
+        nominal: Ty,
+        function: Ty,
+        allows_unit_coercion: bool,
+    },
     /// A generic nested call whose result awaits an enclosing expected parameter type.
     ExpectedTypeCallable {
         provisional: Ty,
@@ -82,9 +86,14 @@ impl CallArgKind {
             Self::Typed(ty) => Self::Typed(map(ty)),
             Self::Spread(ty) => Self::Spread(map(ty)),
             Self::LambdaLiteral(ty) => Self::LambdaLiteral(map(ty)),
-            Self::CallableReference { nominal, function } => Self::CallableReference {
+            Self::FunctionValue {
+                nominal,
+                function,
+                allows_unit_coercion,
+            } => Self::FunctionValue {
                 nominal: map(nominal),
                 function: map(function),
+                allows_unit_coercion,
             },
             Self::ExpectedTypeCallable {
                 provisional,
@@ -142,7 +151,7 @@ impl CallArgKind {
             | Self::Spread(ty)
             | Self::LambdaLiteral(ty)
             | Self::IntegerLiteral { ty, .. } => *ty,
-            Self::CallableReference { nominal, .. } => *nominal,
+            Self::FunctionValue { nominal, .. } => *nominal,
             Self::ExpectedTypeCallable { provisional, .. }
             | Self::CollectionLiteral { provisional, .. } => *provisional,
             // This probe never becomes an expression type. Applicability recognizes the explicit
@@ -153,9 +162,32 @@ impl CallArgKind {
 
     pub(crate) fn function_type(&self) -> Option<Ty> {
         match self {
-            Self::CallableReference { function, .. } => Some(*function),
+            Self::FunctionValue { function, .. } => Some(*function),
             kind => kind.ty().is_fun().then(|| kind.ty()),
         }
+    }
+
+    pub(super) fn allows_sam_unit_coercion(&self) -> bool {
+        matches!(
+            self,
+            Self::LambdaLiteral(_)
+                | Self::FunctionValue {
+                    allows_unit_coercion: true,
+                    ..
+                }
+        )
+    }
+
+    /// When this argument is a typed lambda literal passed to a function-typed parameter, decide
+    /// applicability solely by value-parameter arity and parameter/return compatibility rather
+    /// than falling through to raw total-arity or function-value assignability.
+    pub(super) fn lambda_literal_fits_function(
+        &self,
+        src: &dyn SymbolSource,
+        parameter: Ty,
+    ) -> Option<bool> {
+        (self.is_lambda_literal() && self.ty() != Ty::Error && parameter.non_null().is_fun())
+            .then(|| super::overload_selection::fun_arg_matches(src, &parameter, &self.ty(), true))
     }
 
     /// Whether this argument can be passed to a parameter of type `parameter` when overload
@@ -176,9 +208,10 @@ impl CallArgKind {
         if self.is_lambda_literal() && self.ty() == Ty::Error {
             return super::untyped_lambda_pertinent(lib, src, parameter);
         }
-        let function = self.function_type().unwrap_or_else(|| self.ty());
-        let sam = (self.is_lambda_literal() || self.function_type().is_some())
-            && super::sam_arg_matches(lib, src, parameter, function);
+        if let Some(fits) = self.lambda_literal_fits_function(src, parameter) {
+            return fits;
+        }
+        let sam = super::sam_arg_matches(src, parameter, self);
         sam || super::arg_fits_source(lib, src, &parameter, &self.type_for(parameter))
             || self.binds_result_to(src, parameter)
     }
@@ -203,13 +236,15 @@ impl CallArgKind {
         }
     }
 
-    /// Semantic input contributed by this argument to generic call inference.
+    /// Semantic input `(parameter, actual)` contributed by this argument to generic call
+    /// inference.
     ///
-    /// A callable reference has a nominal reflection type for ordinary assignability, but a
-    /// functional-interface parameter is constrained by the reference's exact function shape.
-    /// Keeping this distinction here prevents each top-level/member/static selection path from
-    /// independently deciding whether to feed `KFunctionN` or `(P) -> R` into the generic solver.
-    pub(crate) fn inference_type(&self, source: &dyn SymbolSource, parameter: Ty) -> Ty {
+    /// A callable reference has a nominal reflection type for ordinary assignability, but an
+    /// unimplemented functional-interface parameter is constrained against the SAM method's
+    /// function shape and the argument's exact function shape. Keeping that decision in one place
+    /// ensures top-level, member, and constructor callers agree on both the argument input type
+    /// and the projected parameter shape.
+    pub(crate) fn inference_pair(&self, source: &dyn SymbolSource, parameter: Ty) -> (Ty, Ty) {
         if let Some(sam) = super::semantic_sam_signature(source, parameter) {
             // A solved application is the exact interface: `Worker<TokenA>` does not instantiate
             // `Worker<TokenB>`. An unsolved `Worker<T>` has no application yet, so any
@@ -226,13 +261,19 @@ impl CallArgKind {
                     && semantic_arg_assignable(source, &parameter, &nominal)
             };
             if already {
-                return nominal;
+                return (parameter, nominal);
             }
-            self.function_type()
-                .unwrap_or_else(|| self.type_for(parameter))
-        } else {
-            self.type_for(parameter)
+            if let Some(function) = self.function_type() {
+                return (sam.function_shape(), function);
+            }
+            return (parameter, self.type_for(parameter));
         }
+        (parameter, self.type_for(parameter))
+    }
+
+    /// Semantic input contributed by this argument to generic call inference.
+    pub(crate) fn inference_type(&self, source: &dyn SymbolSource, parameter: Ty) -> Ty {
+        self.inference_pair(source, parameter).1
     }
 
     /// Whether this argument's nominal type is the fun interface `target`, or a subtype of it.
@@ -269,6 +310,24 @@ impl CallArgKind {
 
     pub(crate) fn is_lambda_literal(&self) -> bool {
         matches!(self, Self::LambdaLiteral(_))
+    }
+
+    /// This argument with `instantiate` applied to a lambda literal's inputs. A lambda takes the
+    /// inputs it does not write from the parameter, so they name the callee's own formals; once
+    /// inference binds those formals, the parameter's inputs and the lambda's must agree again.
+    pub(crate) fn with_lambda_inputs_instantiated(&self, instantiate: impl Fn(Ty) -> Ty) -> Self {
+        let Self::LambdaLiteral(ty) = self else {
+            return self.clone();
+        };
+        let TyKind::Fun(signature) = ty.kind() else {
+            return self.clone();
+        };
+        let inputs = signature
+            .params
+            .iter()
+            .map(|input| instantiate(*input))
+            .collect();
+        Self::LambdaLiteral(signature.with_components(inputs, signature.ret))
     }
 
     /// This argument as overload applicability sees it before any lambda body is analyzed: a
@@ -627,7 +686,7 @@ mod tests {
         ) else {
             return;
         };
-        let source = crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        let source = crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(vec![stdlib, jdk]),
         ))
         .expect("JVM provider initialization");
@@ -680,6 +739,102 @@ mod tests {
         assert!(!CallArgKind::LambdaLiteral(Ty::Error).supplies_fixed_argument_type());
         assert!(
             CallArgKind::LambdaLiteral(Ty::fun(Vec::new(), Ty::Int)).supplies_fixed_argument_type()
+        );
+    }
+
+    #[test]
+    fn inference_pair_projects_unimplemented_sam_arguments_to_their_function_shapes() {
+        use crate::libraries::{Callables, LibraryMember, LibraryType, ResolvedSymbols, TypeKind};
+        use crate::symbol_source::SymbolNamespace;
+        use crate::types::{type_name, TypeParameters};
+
+        struct SamSource;
+
+        impl SymbolSource for SamSource {
+            fn symbols(
+                &self,
+                namespace: SymbolNamespace,
+                name: &str,
+            ) -> std::sync::Arc<ResolvedSymbols> {
+                let any = Ty::nullable(Ty::obj("kotlin/Any"));
+                let identity = namespace.existing_classifier(name);
+                let classifier = identity.and_then(|identity| {
+                    if identity == type_name("fixture/SamBox") {
+                        let t = Ty::ty_param("T", any);
+                        let mut sam = LibraryType::declaration_header();
+                        sam.kind = TypeKind::Interface;
+                        sam.sam_eligible = true;
+                        sam.type_parameters =
+                            TypeParameters::invariant(vec!["T".to_string()], vec![vec![any]]);
+                        sam.own_type_parameter_count = sam.type_params().len();
+                        let mut invoke = LibraryMember::new(
+                            "convert".into(),
+                            vec![Ty::String],
+                            t,
+                            "(Ljava/lang/String;)Ljava/lang/Object;".into(),
+                        );
+                        invoke.set_is_abstract(true);
+                        sam.members.push(invoke);
+                        return Some(std::sync::Arc::new(sam));
+                    }
+                    if identity == type_name("fixture/ImplementingSam") {
+                        let mut impl_type = LibraryType::declaration_header();
+                        impl_type.supertypes = vec![type_name("fixture/SamBox")].into();
+                        impl_type.supertype_templates =
+                            vec![Ty::obj_args("fixture/SamBox", &[Ty::Int])];
+                        return Some(std::sync::Arc::new(impl_type));
+                    }
+                    None
+                });
+                use crate::libraries::ClassifierDeclaration;
+                std::sync::Arc::new(ResolvedSymbols {
+                    companion_extensions: Callables::None,
+                    builtin_classifier: false,
+                    classifier_name: classifier.as_ref().and(identity),
+                    classifier_declaration: classifier
+                        .as_ref()
+                        .and(identity)
+                        .map(ClassifierDeclaration::Ordinary),
+                    classifier,
+                    callables: Callables::None,
+                    importable_declaration: false,
+                })
+            }
+        }
+
+        let source = SamSource;
+        let t = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
+        let unsolved_sam = Ty::obj_args("fixture/SamBox", &[t]);
+        let solved_sam = Ty::obj_args("fixture/SamBox", &[Ty::String]);
+        let implementing_sam = Ty::obj("fixture/ImplementingSam");
+        let fun_ty = Ty::fun(vec![Ty::String], Ty::Int);
+        let fun_arg = CallArgKind::FunctionValue {
+            nominal: Ty::obj_args("kotlin/reflect/KFunction1", &[Ty::String, Ty::Int]),
+            function: fun_ty,
+            allows_unit_coercion: true,
+        };
+        let impl_arg = CallArgKind::FunctionValue {
+            nominal: implementing_sam,
+            function: fun_ty,
+            allows_unit_coercion: false,
+        };
+
+        assert_eq!(
+            fun_arg.inference_pair(&source, unsolved_sam),
+            (Ty::fun(vec![Ty::String], t), fun_ty)
+        );
+        assert_eq!(
+            impl_arg.inference_pair(&source, unsolved_sam),
+            (unsolved_sam, implementing_sam)
+        );
+        assert_eq!(
+            impl_arg.inference_pair(&source, solved_sam),
+            (Ty::fun(vec![Ty::String], Ty::String), fun_ty)
+        );
+        let plain_fun_param = Ty::fun(vec![Ty::String], t);
+        assert_eq!(
+            fun_arg.inference_pair(&source, plain_fun_param),
+            (plain_fun_param, fun_ty)
         );
     }
 }

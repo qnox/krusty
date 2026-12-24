@@ -115,7 +115,7 @@ pub(super) fn vc_mangle_once(
     base: &str,
     params: &[Ty],
     ret: &Ty,
-    under: &Under,
+    under: &(impl ValueClassNames + ?Sized),
     is_file_class: bool,
     is_suspend: bool,
 ) -> String {
@@ -141,7 +141,7 @@ pub(super) fn vc_member_impl_name(
     source_name: &str,
     params: &[Ty],
     ret: &Ty,
-    under: &Under,
+    under: &(impl ValueClassNames + ?Sized),
     is_suspend: bool,
 ) -> String {
     let mangled = vc_member_entry_name(source_name, params, ret, under, is_suspend);
@@ -159,7 +159,7 @@ pub(super) fn vc_member_entry_name(
     source_name: &str,
     params: &[Ty],
     ret: &Ty,
-    under: &Under,
+    under: &(impl ValueClassNames + ?Sized),
     is_suspend: bool,
 ) -> String {
     vc_mangle(source_name, params, ret, under, false, is_suspend)
@@ -192,7 +192,7 @@ pub(super) struct ModuleCallOwner {
 pub(super) fn module_call_jvm_name(
     signature: ModuleCallSignature<'_>,
     owner: ModuleCallOwner,
-    under: &Under,
+    under: &(impl ValueClassNames + ?Sized),
 ) -> (String, Vec<(usize, Ty)>) {
     let ModuleCallSignature {
         name,
@@ -224,7 +224,7 @@ pub(super) fn module_call_jvm_name(
                 .non_null()
                 .is_ty_param()
                 .then_some(())
-                .filter(|_| under.contains_key(&classifier))
+                .filter(|_| under.names_value_class(classifier))
                 .map(|_| (index, erased))
         })
         .collect::<Vec<_>>();
@@ -282,6 +282,17 @@ pub(super) fn vc_mangle(
     krusty::jvm::inline_class::mangled_name(base, &pinfo, requires_param_mangling, ret_opt)
 }
 
+/// The JVM name of a member `base` of a class that takes `params` and answers `ret`, mangled as
+/// kotlinc mangles a member whose declared signature mentions a value class.
+pub(crate) fn member_jvm_name(
+    ir: &krusty::ir::IrFile,
+    base: &str,
+    params: &[Ty],
+    ret: &Ty,
+) -> String {
+    vc_mangle(base, params, ret, ir, false, false)
+}
+
 /// kotlinc's `IrType.getRequiresMangling` for a value parameter: its erased upper bound is a value
 /// class other than `kotlin.Result` (`!isClassWithFqName(RESULT_FQ_NAME)`). The exemption decides
 /// only whether the parameter TRIGGERS a mangle; once another parameter or the return does, a
@@ -327,8 +338,12 @@ pub(crate) fn overload_name(
         return ir.functions[function as usize].name.clone();
     }
     let (source_name, parameters, result) = &ir.vc_declared_sigs[&function];
+    let suspend = ir.suspend_funs.contains(&function);
+    // The continuation participates in the JVM wrapper, while `vc_mangle` adds its semantic
+    // mangling slot separately from the source parameters.
     let kept_parameters = kept
         .iter()
+        .filter(|&&index| !(suspend && index == parameters.len()))
         .map(|&index| parameters[index])
         .collect::<Vec<_>>();
     vc_mangle(
@@ -337,7 +352,7 @@ pub(crate) fn overload_name(
         result,
         ir,
         file_class,
-        ir.suspend_funs.contains(&function),
+        suspend,
     )
 }
 
@@ -364,6 +379,7 @@ mod tests {
                 bounds: Box::new([(Ty::UInt, false)]),
                 variance: TypeVariance::Invariant,
                 reified: false,
+                captured_from_enclosing: false,
             },
             IrCallableTypeParameter {
                 name: "T".into(),
@@ -371,6 +387,7 @@ mod tests {
                 bounds: Box::new([(Ty::obj("kotlin/Any"), false)]),
                 variance: TypeVariance::Invariant,
                 reified: false,
+                captured_from_enclosing: false,
             },
         ];
 

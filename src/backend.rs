@@ -21,6 +21,7 @@ mod dependency_facts;
 mod dependency_inline_bodies;
 mod dependency_metadata;
 pub mod fragment_actualization;
+pub mod kotlinc_crashes;
 pub(crate) use constructor_initializers::initializer_declarations;
 pub use constructor_initializers::ConstructorInitializerDeclaration;
 mod dependency_signature;
@@ -40,6 +41,7 @@ pub mod receiver_property_accessors;
 pub mod reference_names;
 pub(crate) mod source_atomic_fields;
 mod source_class_members;
+pub mod target_calls;
 pub mod throwable_storage;
 pub use source_class_members::SourceMemberAnnotations;
 pub mod value_classes;
@@ -52,7 +54,7 @@ pub use dependency_facts::referenced_dependencies;
 pub use dependency_facts::{
     BackendCallableFact, BackendCompilerIntrinsic, BackendPropertyFact, BackendSemanticCallRole,
     CheckedBackendCallables, DependencyCallableSignature, DependencyClassifier,
-    DependencyFactError, DependencyGetterSignature,
+    DependencyFactError, DependencyGetterSignature, InheritedDefaultHolder,
 };
 pub(crate) use dependency_inline_bodies::{
     CheckedDependencyInlineBodies, CheckedDependencyInlineBody, PrepareDependencyInlineBodies,
@@ -76,8 +78,9 @@ pub use entry::ProgramEntry;
 pub use entry::{Entry, BOX_RESULT_FRAME};
 
 pub use module_facts::{
-    BackendClassifierFact, BackendClassifierSource, BackendFactError, BackendModuleFacts,
-    CheckedBackendClassifiers, DependencyImplementor, EnumEntriesAccessor, UndeterminedType,
+    AnnotationConstructorFact, BackendClassifierFact, BackendClassifierSource, BackendFactError,
+    BackendModuleFacts, CheckedBackendClassifiers, DependencyImplementor, EnumEntriesAccessor,
+    UndeterminedType,
 };
 pub use source_class_members::{
     SourceClassMembers, SourceFunctionSignature, SourceMemberFunction, SourceMemberProperty,
@@ -125,19 +128,80 @@ pub struct CheckedIrFile<'a> {
     /// these, so a declaration the frontend published is realized and no unrequested one appears.
     pub native_plugins: &'a crate::plugins::registry::NativePlugins,
     pub module_name: &'a str,
+    /// The module whose declarations this unit's module records name: a source file's own module,
+    /// or the program module a dependency-support unit is lowered into, which a library body's
+    /// reference to a class that module redeclares reaches.
+    pub program_module_name: &'a str,
     pub stems: &'a [String],
     /// Where each checked node came from. A backend that declines a construct reports it at the
     /// source span of the node it declined, which common IR identifies by origin.
     pub origins: &'a crate::fir::OriginStore,
+    /// The compiler plugins have realized what they declared at the handoff and rewritten this
+    /// file's bodies. A file is realized once, by whichever consumer needs the realized IR first.
+    pub(crate) plugins_realized: bool,
 }
 
-impl CheckedIrFile<'_> {
+impl<'a> CheckedIrFile<'a> {
+    /// Realize the compiler plugins' declarations in this file, once, for a target that
+    /// serializes or lowers IR as the plugins left it. A KLIB target names no JVM type descriptor
+    /// for them.
+    pub(crate) fn realize_plugins(&mut self) {
+        if std::mem::replace(&mut self.plugins_realized, true) {
+            return;
+        }
+        crate::plugins::complete_enabled_for_klib(
+            &mut self.ir,
+            self.native_plugins,
+            self.module_name,
+            &self.classifiers,
+        );
+    }
+
     /// The source file (by index into the module's sources) and span a checked node came from.
     pub fn origin_span(&self, origin: crate::fir::OriginId) -> Option<(u32, crate::diag::Span)> {
         self.origins
             .source_span(origin)
             .map(|(source, span)| (source.raw(), span))
     }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn dependency_support_for_test(
+        ir: IrFile,
+        kind: CheckedIrUnitKind,
+        classifiers: CheckedBackendClassifiers<'a>,
+        instance_entries: Vec<(instance_links::InstanceEntry, crate::ir::FunId)>,
+        meta: TestSupportUnit<'a>,
+    ) -> Self {
+        let mut dependency_exports = DependencyExportSignatures::default();
+        for (instance, entry) in instance_entries {
+            dependency_exports.record_instance_entry(instance, entry);
+        }
+        Self {
+            ir,
+            kind,
+            source: crate::fir::SourceFileId::from_raw(0),
+            classifiers,
+            callables: CheckedBackendCallables::default(),
+            klib_first_stage_inlining: false,
+            klib_dependency_inline_bodies: None,
+            dependency_exports,
+            native_plugins: meta.native_plugins,
+            module_name: meta.module_name,
+            program_module_name: meta.module_name,
+            stems: meta.stems,
+            origins: meta.origins,
+            plugins_realized: false,
+        }
+    }
+}
+
+/// Test-only borrowed unit metadata for constructing a [`CheckedIrFile`] directly.
+#[cfg(any(test, feature = "test-support"))]
+pub struct TestSupportUnit<'a> {
+    pub native_plugins: &'a crate::plugins::registry::NativePlugins,
+    pub module_name: &'a str,
+    pub stems: &'a [String],
+    pub origins: &'a crate::fir::OriginStore,
 }
 
 /// One emitted artifact: a target-relative path and its bytes (e.g. `Foo.class`, a `.wasm` module).
@@ -151,7 +215,7 @@ pub struct FloatingPointText {
 }
 
 /// Target-owned policy for common IR lowerings which run before emission closure.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy)]
 pub struct CommonIrPreparation {
     pub counted_loops: counted_loops::CountedLoopPolicy,
     pub enums: enums::Contract,
@@ -159,6 +223,11 @@ pub struct CommonIrPreparation {
     /// ([`property_reference_values::realize`]) instead of leaving it to the target's own
     /// reference objects.
     pub property_reference_values: bool,
+    /// The target's own rewrite of the calls it realizes itself, run once the common lowerings
+    /// above have bound each call's type arguments: Native reads `kotlinx.cinterop.typeOf<T>()`
+    /// as the companion of `T`. It runs ahead of the emission closure because the dependency
+    /// units are cut and lowered from the bodies it leaves behind.
+    pub target_calls: Option<target_calls::TargetCalls>,
 }
 
 /// An unsupported checked shape or a failed invariant during common-IR preparation.
@@ -170,9 +239,11 @@ pub enum CommonIrPreparationError {
     Invariant(String),
 }
 
-pub trait Backend {
+/// A target's lowering of checked files. One backend lowers the files of a module from several
+/// threads, each against a state of its own, so both are shareable.
+pub trait Backend: Sync {
     /// Cross-file state accumulated while lowering.
-    type State: Default;
+    type State: Default + Send + Sync;
 
     /// The platform this backend emits for. The analysis it consumes must have been checked under
     /// the same platform's rules.
@@ -211,7 +282,7 @@ pub trait Backend {
                 crate::diag::Span::new(0, 0),
                 self.capability_decline(declined.construct()),
             ),
-            CommonIrPreparationError::Invariant(error) => diags.error(
+            CommonIrPreparationError::Invariant(error) => diags.internal_error(
                 crate::diag::Span::new(0, 0),
                 format!("internal error: {error}"),
             ),
@@ -262,6 +333,11 @@ pub trait Backend {
         false
     }
 
+    /// Whether this target can import JavaScript declarations used by an emitted KLIB body.
+    fn imports_js_externals(&self) -> bool {
+        false
+    }
+
     /// A positive target implementation of a provider-authenticated declaration. This does not
     /// authorize common folding or replace a retained dependency export.
     fn realizes_dependency_intrinsic(&self, _operation: BackendCompilerIntrinsic) -> bool {
@@ -293,8 +369,8 @@ pub trait Backend {
     /// common lowering keeps for the file, which is how it decides what the target lays out.
     fn dependency_classifier_representation(
         &self,
-    ) -> std::rc::Rc<dyn Fn(DependencyClassifier) -> bool> {
-        std::rc::Rc::new(|_| false)
+    ) -> std::sync::Arc<dyn Fn(DependencyClassifier) -> bool + Send + Sync> {
+        std::sync::Arc::new(|_| false)
     }
 
     /// The dependency classes this target lays out itself (each one it
@@ -365,6 +441,17 @@ pub trait Backend {
         state: &mut Self::State,
         diags: &mut DiagSink,
     ) -> Vec<Artifact>;
+
+    /// The state one source file lowers against on its own, for a backend whose files are
+    /// independent: lowering a file reads what the module fixed before its first file and never
+    /// what lowering another file recorded. `None` when every file lowers into one shared program.
+    fn file_state(&self, _module: &Self::State) -> Option<Self::State> {
+        None
+    }
+
+    /// Fold what one file recorded in its [`Backend::file_state`] into the module's state. Files
+    /// are joined in source order, whatever order they were lowered in.
+    fn join_file_state(&self, _module: &mut Self::State, _file: Self::State) {}
 
     /// Acknowledge only a defined initializer in the target's canonical physical registry after
     /// file emission. This never grants allocation, and artifact presence is not evidence.

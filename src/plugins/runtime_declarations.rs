@@ -32,6 +32,9 @@ pub enum RuntimeDeclaration {
     /// A top-level extension function of this package. Its receiver is the first of the declared
     /// parameters.
     PackageExtension(TypeName),
+    /// The getter of a top-level extension property of this package; the requirement's name is the
+    /// property's and its one declared parameter is the receiver.
+    PackageExtensionGetter(TypeName),
     /// A member function this classifier declares.
     Member(TypeName),
     /// The getter of a member property this classifier declares; the requirement's name is the
@@ -71,6 +74,7 @@ pub fn record_requirements(
             self.0.push(function.requirement());
             Ok(BoundRuntimeFunction {
                 target: ExternalCallableId::from_raw(0),
+                type_parameters: Vec::new(),
                 params: function.params.clone(),
                 ret: function.ret,
             })
@@ -92,6 +96,10 @@ pub fn record_requirements(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundRuntimeFunction {
     pub target: ExternalCallableId,
+    /// The selected declaration's type parameters, in its declared order. When non-empty, `params`
+    /// and `ret` are the declaration's own signature over them; the type arguments of a call are
+    /// bound to them by position.
+    pub type_parameters: Vec<crate::types::TyParamName>,
     pub params: Vec<Ty>,
     pub ret: Ty,
 }
@@ -133,6 +141,9 @@ pub struct PluginClassifier {
     pub supertypes: Vec<TypeName>,
     /// The annotations applied to it, with their arguments.
     pub annotations: Vec<ResolvedAnnotation>,
+    /// The classifier its static `CREATOR` field is declared as, for a source class that declares
+    /// one: a `@JvmField` property named `CREATOR` of its companion.
+    pub creator_field_type: Option<TypeName>,
 }
 
 impl RuntimeFunction {
@@ -150,7 +161,8 @@ impl RuntimeFunction {
     pub fn described(&self) -> String {
         let owner = match self.declaration {
             RuntimeDeclaration::Package(package)
-            | RuntimeDeclaration::PackageExtension(package) => package,
+            | RuntimeDeclaration::PackageExtension(package)
+            | RuntimeDeclaration::PackageExtensionGetter(package) => package,
             RuntimeDeclaration::Member(owner)
             | RuntimeDeclaration::MemberGetter(owner)
             | RuntimeDeclaration::Static(owner)

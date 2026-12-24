@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # Checks one corpus project out at its pinned commit, applies its patch, and rewrites its Kotlin
-# version pin to the newest release in `kotlin-versions`. `run.sh` and `bench.sh` share it.
+# version pin (`<file>:<key>=<version>`, with `<version>` in `kotlin-versions`) when one is set.
+# `run.sh` and `bench.sh` share it.
 #
 #   checkout.sh <name> <checkout dir>
 #
-# Fails fast: an unknown project, a failed fetch, a checkout that is not the pinned commit, a patch
-# that does not apply, or a version pin that does not match exactly one assignment stops it.
+# Fails fast: an unknown project, an invalid or unknown Kotlin version pin, a failed fetch, a
+# checkout that is not the pinned commit, a patch that does not apply, or a version pin that does
+# not match exactly one assignment stops it.
 set -euo pipefail
 
 name=$1
@@ -21,10 +23,26 @@ if [ -z "$row" ]; then
 fi
 IFS=$'\t' read -r _ url commit _ _ pin _ <<<"$row"
 
-kotlin=$(sed 's/#.*//' "$repo_root/kotlin-versions" | awk 'NF { print $1 }' | "$repo_root/scripts/sort-kotlin-versions.sh" | tail -n 1)
-if [ -z "$kotlin" ]; then
-  echo "kotlin-versions lists no release" >&2
-  exit 2
+pin_file=
+pin_key=
+pin_version=
+if [ "$pin" != - ]; then
+  if [[ "$pin" != *:*=* ]]; then
+    echo "$name: invalid Kotlin version pin '$pin' (expected <file>:<key>=<version> or -)" >&2
+    exit 2
+  fi
+  pin_file=${pin%%:*}
+  rest=${pin#*:}
+  pin_key=${rest%%=*}
+  pin_version=${rest#*=}
+  if [ -z "$pin_file" ] || [ -z "$pin_key" ] || [ -z "$pin_version" ] || [[ "$pin_version" == *=* ]]; then
+    echo "$name: invalid Kotlin version pin '$pin' (expected <file>:<key>=<version> or -)" >&2
+    exit 2
+  fi
+  if ! sed 's/#.*//' "$repo_root/kotlin-versions" | awk 'NF { print $1 }' | grep -Fxq "$pin_version"; then
+    echo "$name: Kotlin version '$pin_version' is not listed in kotlin-versions" >&2
+    exit 2
+  fi
 fi
 
 rm -rf "$checkout"
@@ -40,6 +58,6 @@ fi
 if [ -f "$here/patches/$name.patch" ]; then
   git -C "$checkout" apply "$here/patches/$name.patch"
 fi
-if [ "$pin" != - ]; then
-  python3 "$here/pin.py" "$checkout/${pin%%:*}" "${pin#*:}" "$kotlin"
+if [ -n "$pin_file" ]; then
+  python3 "$here/pin.py" "$checkout/$pin_file" "$pin_key" "$pin_version"
 fi

@@ -21,6 +21,7 @@ use crate::types::{Ty, TypeName};
 use super::checked_arguments::{
     materialize_checked_arguments, CheckedArgumentSlot, CheckedArgumentValue,
 };
+use super::dependency_templates::DependencyInlineDecision;
 use super::inline_body::{ExternalCollectionTransformPlan, ExternalInlineCallRequest};
 use super::{BodyLowering, FirLoweringFailure};
 
@@ -41,6 +42,7 @@ struct NormalizedCheckedArguments {
     slots: Vec<Option<ExprId>>,
     inline_lambdas: Vec<Option<ExprId>>,
     defaults: Vec<u32>,
+    boundary_coercions: Vec<ExprId>,
 }
 
 #[derive(Clone, Copy)]
@@ -70,9 +72,9 @@ pub(super) struct SelectedOperandRequest<'a> {
 
 /// A member call's lowered dispatch receiver with the module class it statically has.
 #[derive(Clone, Copy)]
-pub(super) struct DispatchOperand {
-    pub(super) receiver: Option<ExprId>,
-    pub(super) class: Option<TypeName>,
+pub(crate) struct DispatchOperand {
+    pub(crate) receiver: Option<ExprId>,
+    pub(crate) class: Option<TypeName>,
 }
 
 /// One intrinsic call: the selected operation and the operands already lowered for it.
@@ -115,48 +117,52 @@ impl DispatchOperand {
     }
 }
 
-pub(super) struct ExternalPropertyRequest<'a> {
-    pub(super) target: ExternalPropertyId,
-    pub(super) dispatch: crate::fir::FirPropertyDispatch,
-    pub(super) receiver_ty: Option<ResolvedTy>,
-    pub(super) parameters: &'a [ResolvedTy],
-    pub(super) result: ResolvedTy,
-    pub(super) extension_receiver_parameter: Option<u32>,
-    pub(super) dispatch_receiver: DispatchOperand,
-    pub(super) extension_receiver: Option<ExprId>,
-    pub(super) arguments: &'a [IrCheckedArgument],
-    pub(super) substitutions: &'a [crate::fir::FirTypeSubstitution],
-    pub(super) write: bool,
+pub(crate) struct ExternalPropertyRequest<'a> {
+    pub(crate) target: ExternalPropertyId,
+    pub(crate) dispatch: crate::fir::FirPropertyDispatch,
+    pub(crate) receiver_ty: Option<ResolvedTy>,
+    /// The checked type the getter's expansion binds its class parameters from.
+    pub(crate) dispatch_type: Option<ResolvedTy>,
+    pub(crate) parameters: &'a [ResolvedTy],
+    pub(crate) result: ResolvedTy,
+    pub(crate) extension_receiver_parameter: Option<u32>,
+    pub(crate) dispatch_receiver: DispatchOperand,
+    pub(crate) extension_receiver: Option<ExprId>,
+    pub(crate) arguments: &'a [IrCheckedArgument],
+    pub(crate) substitutions: &'a [crate::fir::FirTypeSubstitution],
+    pub(crate) write: bool,
 }
 
-pub(super) struct ExternalCallRequest<'a> {
-    pub(super) target: ExternalCallableId,
-    pub(super) singleton_dispatch: Option<TypeName>,
-    pub(super) default_provider: Option<ExternalCallableId>,
-    pub(super) receiver_ty: Option<ResolvedTy>,
-    pub(super) declared_receiver: Option<ResolvedTy>,
+pub(crate) struct ExternalCallRequest<'a> {
+    pub(crate) target: ExternalCallableId,
+    pub(crate) singleton_dispatch: Option<TypeName>,
+    pub(crate) default_provider: Option<ExternalCallableId>,
+    pub(crate) receiver_ty: Option<ResolvedTy>,
+    pub(crate) declared_receiver: Option<ResolvedTy>,
     /// The checked dispatch receiver applied as the member's generic declaring class, when the
     /// receiver names a subclass of it.
-    pub(super) declaring_receiver: Option<ResolvedTy>,
-    pub(super) parameters: &'a [ResolvedTy],
-    pub(super) result: ResolvedTy,
-    pub(super) declared_result: Option<ResolvedTy>,
-    pub(super) overridden_results: &'a [ResolvedTy],
-    pub(super) semantic_role: Option<crate::types::SemanticCallRole>,
-    pub(super) overridden_declarations: &'a [crate::types::OverriddenDeclaration],
-    pub(super) suspend: bool,
-    pub(super) inline: crate::fir::InlineKind,
-    pub(super) inline_plan: Option<&'a crate::fir::FirInlineBodyPlan>,
-    pub(super) substitutions: &'a [crate::fir::FirTypeSubstitution],
-    pub(super) extension_receiver_parameter: Option<u32>,
-    pub(super) dispatch_receiver: Option<ExprId>,
+    pub(crate) declaring_receiver: Option<ResolvedTy>,
+    pub(crate) parameters: &'a [ResolvedTy],
+    pub(crate) declared_parameters: Option<&'a [ResolvedTy]>,
+    pub(crate) inline_modifiers: &'a [crate::types::InlineParameterModifier],
+    pub(crate) result: ResolvedTy,
+    pub(crate) declared_result: Option<ResolvedTy>,
+    pub(crate) overridden_results: &'a [ResolvedTy],
+    pub(crate) semantic_role: Option<crate::types::SemanticCallRole>,
+    pub(crate) overridden_declarations: &'a [crate::types::OverriddenDeclaration],
+    pub(crate) suspend: bool,
+    pub(crate) inline: crate::fir::InlineKind,
+    pub(crate) inline_plan: Option<&'a crate::fir::FirInlineBodyPlan>,
+    pub(crate) substitutions: &'a [crate::fir::FirTypeSubstitution],
+    pub(crate) extension_receiver_parameter: Option<u32>,
+    pub(crate) dispatch_receiver: Option<ExprId>,
     /// The module class `dispatch_receiver` statically has, when it names the call's owner.
-    pub(super) dispatch_class: Option<TypeName>,
-    pub(super) extension_receiver: Option<ExprId>,
-    pub(super) arguments: &'a [IrCheckedArgument],
+    pub(crate) dispatch_class: Option<TypeName>,
+    pub(crate) extension_receiver: Option<ExprId>,
+    pub(crate) arguments: &'a [IrCheckedArgument],
     /// Source line of the call, when the lowering site carries one. An inline-body expansion
     /// attributes its frame to it; an ordinary dependency call does not consume it.
-    pub(super) source_line: Option<u32>,
+    pub(crate) source_line: Option<u32>,
 }
 
 /// A checked construction of a dependency constructor. `parameters` are the selected specialized
@@ -201,7 +207,7 @@ impl BodyLowering<'_> {
         }
         match self.ir.expr(expression) {
             IrExpr::Call { callee, .. }
-                if let Callee::Local(function) | Callee::ClassStatic { function, .. } =
+                if let Callee::Local { function, .. } | Callee::ClassStatic { function, .. } =
                     &**callee =>
             {
                 if self.ir.suspend_funs.contains(function) {
@@ -261,10 +267,18 @@ impl BodyLowering<'_> {
             return None;
         };
         let lambda = self.expression_with_conversion(*value, *conversion).ok()?;
+        let kept = match operation {
+            crate::fir::FirIntrinsic::SuspendCoroutineUninterceptedOrReturn {
+                kept_call: Some(kept),
+                ..
+            } => super::BodyLowering::kept_suspension_call(kept),
+            _ => None,
+        };
         let invocation = self.ir.invoke_with_current_continuation(lambda)?;
         // The unintercepted primitive is kotlinc's own inline intrinsic: the block it is given
         // opens a frame named after it.
-        let crate::fir::FirIntrinsic::SuspendCoroutineUninterceptedOrReturn { callee } = operation
+        let crate::fir::FirIntrinsic::SuspendCoroutineUninterceptedOrReturn { callee, .. } =
+            operation
         else {
             return None;
         };
@@ -272,6 +286,8 @@ impl BodyLowering<'_> {
             invocation,
             super::inlining::LambdaParameterBinding::Declared {
                 callee: Some(callee),
+                default_entry: false,
+                default_lambda: None,
                 specialization: None,
             },
         )?;
@@ -299,7 +315,7 @@ impl BodyLowering<'_> {
             }
         }
         self.ir
-            .mark_unintercepted_suspension(invocation, result.get());
+            .mark_unintercepted_suspension(invocation, result.get(), kept);
         Some(invocation)
     }
 
@@ -311,6 +327,7 @@ impl BodyLowering<'_> {
             target,
             dispatch,
             receiver_ty,
+            dispatch_type,
             parameters,
             result,
             extension_receiver_parameter,
@@ -333,6 +350,37 @@ impl BodyLowering<'_> {
             .iter()
             .map(|parameter| parameter.get())
             .collect::<Vec<_>>();
+        // A read of an `inline` dependency property is a call of its getter, expanded from the
+        // getter's template as a call of an inline function is. A getter without a template is
+        // an ordinary read unless it must be inlined.
+        if !write && self.ir.same_module_inlining() == crate::ir::SameModuleInlining::ExpandInIr {
+            if let Some((getter, must_inline)) =
+                self.dependency_templates.inline_property_getter(target)
+            {
+                match self
+                    .dependency_templates
+                    .inline_decision(self.ir, getter, must_inline)
+                {
+                    DependencyInlineDecision::Expand(template) => {
+                        return self.dependency_inline_call(
+                            dependency_inline::DependencyInlineCall {
+                                target: getter,
+                                template,
+                                parameter_types: &parameter_types,
+                                dispatch_receiver,
+                                dispatch_type: dispatch_type.map(|receiver| receiver.get()),
+                                extension_receiver,
+                                extension_receiver_parameter,
+                                arguments,
+                                substitutions,
+                            },
+                        );
+                    }
+                    DependencyInlineDecision::Unsupported => return None,
+                    DependencyInlineDecision::Ordinary => {}
+                }
+            }
+        }
         let SelectedSemanticOperands {
             statements,
             receiver,
@@ -404,6 +452,8 @@ impl BodyLowering<'_> {
             declared_receiver,
             declaring_receiver,
             parameters,
+            declared_parameters,
+            inline_modifiers,
             result,
             declared_result,
             overridden_results,
@@ -475,12 +525,14 @@ impl BodyLowering<'_> {
         }
         if inline.can_inline()
             && self.ir.same_module_inlining() == crate::ir::SameModuleInlining::ExpandInIr
-            && !self.dependency_templates.compiler_implemented(target)
         {
-            match self.dependency_templates.template(self.ir, target).cloned() {
-                Some(template) => {
-                    // A selected template is an obligation: a call it cannot expand fails the
-                    // file, never retried as a call of the dependency function.
+            match self
+                .dependency_templates
+                .inline_decision(self.ir, target, inline.must_inline())
+            {
+                // A selected template is an obligation: a call it cannot expand fails the
+                // file, never retried as a call of the dependency function.
+                DependencyInlineDecision::Expand(template) => {
                     return self.dependency_inline_call(dependency_inline::DependencyInlineCall {
                         target,
                         template,
@@ -497,14 +549,14 @@ impl BodyLowering<'_> {
                 }
                 // A declaration without a legal call has no fallback when its body cannot be
                 // expanded: the call is unsupported rather than an ordinary dependency call.
-                None if inline.must_inline() && self.dependency_templates.provides_templates() => {
+                DependencyInlineDecision::Unsupported => {
                     crate::trace_compiler!(
                         "lower",
                         "the must-inline dependency function {target:?} has no template"
                     );
                     return None;
                 }
-                None => {}
+                DependencyInlineDecision::Ordinary => {}
             }
         }
         let SelectedSemanticOperands {
@@ -539,8 +591,14 @@ impl BodyLowering<'_> {
                 }
             }
         }
+        let delegated_forwarder = dispatch_receiver
+            .is_some()
+            .then(|| self.delegated_forwarder(dispatch_class, target))
+            .flatten();
+        let arg_count = args.len();
         let call = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder,
                 target,
                 default_provider,
                 params: parameter_types,
@@ -563,7 +621,7 @@ impl BodyLowering<'_> {
                 .external_singleton_dispatches
                 .insert(call, singleton);
         }
-        argument_boundaries::record(self.ir, call, &boundary_parameters, &boundary_defaults);
+        argument_boundaries::record(self.ir, call, &boundary_parameters, &boundary_defaults, &[]);
         if let Some(role) = semantic_role {
             self.ir.semantic_call_roles.insert(call, role);
         }
@@ -581,6 +639,33 @@ impl BodyLowering<'_> {
             self.ir.call_declared_ret.insert(call, result.get());
         }
         if inline.can_inline() {
+            let kept = (0..boundary_parameters.len())
+                .filter(|slot| !boundary_defaults.contains(&(*slot as u32)))
+                .collect::<Vec<_>>();
+            if kept.len() == arg_count {
+                if inline_modifiers.len() == boundary_parameters.len() {
+                    let modifiers = kept
+                        .iter()
+                        .map(|&slot| {
+                            if extension_receiver_parameter == Some(slot as u32) {
+                                crate::types::InlineParameterModifier::Noinline
+                            } else {
+                                inline_modifiers[slot]
+                            }
+                        })
+                        .collect::<Box<[crate::types::InlineParameterModifier]>>();
+                    self.ir.call_inline_modifiers.insert(call, modifiers);
+                }
+                if let Some(declared) = declared_parameters
+                    .filter(|declared| declared.len() == boundary_parameters.len())
+                {
+                    let params = kept
+                        .iter()
+                        .map(|&slot| declared[slot].get())
+                        .collect::<Box<[Ty]>>();
+                    self.ir.call_declared_params.insert(call, params);
+                }
+            }
             self.ir.inline_call_sites.insert(call);
         }
         if suspend {
@@ -784,6 +869,7 @@ impl BodyLowering<'_> {
                 let default = self.ir.add_expr(IrExpr::Const(IrConst::Int(*default)));
                 let capacity_call = self.ir.add_expr(IrExpr::Call {
                     callee: Box::new(Callee::External {
+                        delegated_forwarder: None,
                         target: call.declaration,
                         default_provider: None,
                         params: call.parameters.iter().map(|ty| ty.get()).collect(),
@@ -945,6 +1031,7 @@ impl BodyLowering<'_> {
         };
         let append_call = self.ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target: append_target,
                 default_provider: None,
                 params: append_params,
@@ -1046,7 +1133,7 @@ impl BodyLowering<'_> {
             dispatch_receiver: receiver,
             args,
         });
-        argument_boundaries::record(self.ir, call, &parameter_types, &defaults);
+        argument_boundaries::record(self.ir, call, &parameter_types, &defaults, &[]);
         Some(self.wrap_call_statements(statements, call))
     }
 
@@ -1215,11 +1302,13 @@ impl BodyLowering<'_> {
     /// captured lambda operand can reference them. A root operand that is already a plain value —
     /// a local read or a constant — and is used exactly once by this very call needs no local of
     /// its own: re-reading it where the call consumes it is the same value in the same order. So
-    /// does the last operand local whatever its value, unless it suspends (a suspension point
-    /// stays a statement of its own): evaluating it where the call consumes it
-    /// still runs it after every operand before it, and the target then reads an `@InlineOnly`
-    /// callee's argument in place as kotlinc does. A direct element of a vararg operand folds the
-    /// same way: the array is built when that argument is evaluated, so the element runs after the
+    /// does the last operand local whatever its value, unless it suspends. A receiver with no
+    /// supplied value arguments can suspend in place: there is no intervening operand evaluation,
+    /// and coroutine lowering still identifies the suspension within the receiver.
+    /// Evaluating the folded value where the call consumes it still runs it after every surviving
+    /// statement. The target then reads an `@InlineOnly` callee's argument in place as kotlinc does.
+    /// A direct element of a vararg operand also folds back because the array is built when that
+    /// argument is evaluated, so the element runs after the
     /// arguments before it and is stored into the array instead of into a local of its own.
     /// Keeping a foldable local costs a slot and a copy the reference compiler does not emit, and
     /// shifts every local the spliced body goes on to use.
@@ -1268,10 +1357,19 @@ impl BodyLowering<'_> {
             {
                 plain = *arg;
             }
+            let sole_receiver = || {
+                args.is_empty()
+                    && receiver
+                        .is_some_and(|operand| self.reads_slot_through_coercions(operand, slot))
+            };
             let source = match self.ir.expr(plain) {
                 IrExpr::GetValue(source) => Some(*source),
                 IrExpr::Const(_) => None,
-                _ if index + 1 == statements.len() && !self.operand_suspends(init) => None,
+                _ if index + 1 == statements.len()
+                    && (sole_receiver() || !self.operand_suspends(init)) =>
+                {
+                    None
+                }
                 _ => continue,
             };
             // Replacement is a root call operand, or one direct element of its vararg array.
@@ -1481,7 +1579,7 @@ impl BodyLowering<'_> {
             defaults: defaults.into_boxed_slice(),
             default_prefix_count,
         });
-        self.record_annotation_construction(construction, classifier, annotation)?;
+        self.record_annotation_construction(construction, classifier, annotation, true)?;
         Some(self.wrap_call_statements(statements, construction))
     }
 
@@ -1490,6 +1588,7 @@ impl BodyLowering<'_> {
         construction: ExprId,
         classifier: crate::types::TypeName,
         annotation: Option<&FirAnnotationConstruction>,
+        external: bool,
     ) -> Option<()> {
         let Some(annotation) = annotation else {
             return Some(());
@@ -1531,6 +1630,7 @@ impl BodyLowering<'_> {
                 arguments: annotation.arguments.clone(),
                 defaults,
                 scopes: vec![enclosing_class],
+                external,
             },
         );
         Some(())
@@ -1560,6 +1660,7 @@ impl BodyLowering<'_> {
                 Some(self.ir.add_expr(IrExpr::EnumEntry {
                     classifier: *classifier,
                     name: name.clone(),
+                    self_receiver: None,
                 }))
             }
             FirAnnotationDefaultValue::KClass(classifier) => {
@@ -1586,17 +1687,32 @@ impl BodyLowering<'_> {
                 }))
             }
             FirAnnotationDefaultValue::Annotation {
+                constructor,
                 classifier,
                 members,
                 values,
+                defaults,
                 arguments,
             } => {
-                if members.len() != values.len() {
+                if members.len() != values.len() || members.len() != defaults.len() {
                     return None;
                 }
-                let args = values
+                let mut args = Vec::new();
+                let mut omitted_defaults = Vec::new();
+                for (ordinal, value) in values.iter().enumerate() {
+                    let ordinal_u32 = u32::try_from(ordinal).ok()?;
+                    if arguments.omits(ordinal_u32) && defaults[ordinal].is_some() {
+                        omitted_defaults.push(ordinal_u32);
+                    } else {
+                        args.push(self.lower_annotation_default(value)?);
+                    }
+                }
+                let lowered_defaults = defaults
                     .iter()
-                    .map(|value| self.lower_annotation_default(value))
+                    .map(|default| match default {
+                        Some(default) => self.lower_annotation_default(default).map(Some),
+                        None => Some(None),
+                    })
                     .collect::<Option<Vec<_>>>()?;
                 let ctor_params = members.iter().map(|(_, ty)| *ty).collect();
                 let construction = self.ir.add_expr(IrExpr::New {
@@ -1606,18 +1722,25 @@ impl BodyLowering<'_> {
                     declared_params: None,
                     ctor_desc: None,
                     external_target: None,
-                    defaults: Box::new([]),
+                    defaults: omitted_defaults.into_boxed_slice(),
                     default_prefix_count: 0,
                 });
+                if let Some(constructor) = *constructor {
+                    self.ir
+                        .module_constructions
+                        .selected
+                        .insert(construction, constructor);
+                }
                 self.ir.annotation_constructions.insert(
                     construction,
                     crate::ir::IrAnnotationConstruction {
                         interface: *classifier,
                         members: members.clone(),
                         arguments: arguments.clone(),
-                        defaults: vec![None; members.len()],
+                        defaults: lowered_defaults,
                         // Evaluated where the constructions omitting this element are.
                         scopes: Vec::new(),
+                        external: constructor.is_none(),
                     },
                 );
                 Some(construction)
@@ -1708,7 +1831,7 @@ impl BodyLowering<'_> {
             .module_constructions
             .selected
             .insert(construction, constructor);
-        self.record_annotation_construction(construction, classifier, annotation)?;
+        self.record_annotation_construction(construction, classifier, annotation, false)?;
         Some(self.wrap_call_statements(statements, construction))
     }
 
@@ -1722,6 +1845,7 @@ impl BodyLowering<'_> {
         specialized: Ty,
         direct: bool,
         statements: &mut Vec<ExprId>,
+        boundary_coercions: Option<&mut Vec<ExprId>>,
     ) -> ExprId {
         let receiver = if direct {
             // Passed in place, a scalar receiver the declaration takes as a reference
@@ -1746,11 +1870,15 @@ impl BodyLowering<'_> {
             self.spill_call_operand(receiver, specialized, statements)
         };
         if !specialized.is_reference() && declared.is_reference() {
-            self.ir.add_expr(IrExpr::type_op(
+            let coercion = self.ir.add_expr(IrExpr::type_op(
                 IrTypeOp::ImplicitCoercion,
                 receiver,
                 declared,
-            ))
+            ));
+            if let Some(boundary_coercions) = boundary_coercions {
+                boundary_coercions.push(coercion);
+            }
+            coercion
         } else {
             receiver
         }
@@ -1846,6 +1974,7 @@ impl BodyLowering<'_> {
             }
             None => None,
         };
+        let mut boundary_coercions = Vec::new();
         let extension_receiver = match extension_receiver {
             Some(receiver) => {
                 let ty = declared_extension_receiver?.get();
@@ -1856,6 +1985,7 @@ impl BodyLowering<'_> {
                     specialized,
                     direct,
                     &mut statements,
+                    Some(&mut boundary_coercions),
                 ))
             }
             None => None,
@@ -1877,6 +2007,7 @@ impl BodyLowering<'_> {
             true,
         )?;
         statements.extend(normalized.statements);
+        boundary_coercions.extend(normalized.boundary_coercions);
         let mut slots = normalized.slots;
         let mut inline_lambdas = normalized.inline_lambdas;
 
@@ -1948,8 +2079,13 @@ impl BodyLowering<'_> {
         // declaration's default stub, as kotlinc's does, so it expands nothing here. Any other call
         // either stays a call the backend inlines from the callee's compiled body, or expands the
         // callee's template here.
+        // A function the file declares inlines its compiled `$default` stub when the call omits
+        // arguments, as kotlinc does; a template of another file still expands.
+        let inlines_default_stub = has_defaults
+            && function
+                .is_some_and(|function| !self.ir.foreign_inline_templates.contains(&function));
         let route = (callable.is_inline() && inherited_default_provider.is_none()).then(|| {
-            self.same_module_inline_route(target, function, &inline_lambdas, has_defaults)
+            self.same_module_inline_route(target, function, has_defaults && !inlines_default_stub)
         });
         if let Some(inline_route::InlineCallRoute::Expansion(reason)) = route {
             crate::trace_compiler!(
@@ -2001,6 +2137,7 @@ impl BodyLowering<'_> {
                 })
             };
             self.ir.inline_regions.insert(expanded);
+            self.ir.record_inline_expansion(expanded, target);
             return Some(Ok(expanded));
         }
         let physical_function =
@@ -2034,11 +2171,16 @@ impl BodyLowering<'_> {
                 } else {
                     receiver
                 };
+                let type_arguments = match self.local_call_type_arguments(function, substitutions) {
+                    Ok(type_arguments) => type_arguments,
+                    Err(error) => return Some(Err(error)),
+                };
                 self.ir.add_expr(IrExpr::MethodCall {
                     class,
                     index: method,
                     receiver,
                     args: slots,
+                    type_arguments,
                 })
             }
             Some(receiver) if !has_defaults => {
@@ -2085,10 +2227,16 @@ impl BodyLowering<'_> {
             Some(_) => return None,
             None if has_defaults => {
                 if let Some(function) = physical_function {
+                    let type_arguments =
+                        match self.local_call_type_arguments(function, substitutions) {
+                            Ok(type_arguments) => type_arguments,
+                            Err(error) => return Some(Err(error)),
+                        };
                     self.ir.add_expr(IrExpr::Call {
                         callee: Box::new(Callee::LocalWithDefaults {
                             function,
                             defaults: default_argument_positions.clone().into_boxed_slice(),
+                            type_arguments,
                         }),
                         dispatch_receiver: None,
                         args: slots.into_iter().flatten().collect(),
@@ -2114,10 +2262,16 @@ impl BodyLowering<'_> {
                 }
             }
             None if !has_defaults && physical_function.is_some() => {
+                let function = physical_function.expect("same-file callable realization");
+                let type_arguments = match self.local_call_type_arguments(function, substitutions) {
+                    Ok(type_arguments) => type_arguments,
+                    Err(error) => return Some(Err(error)),
+                };
                 self.ir.add_expr(IrExpr::Call {
-                    callee: Box::new(Callee::Local(
-                        physical_function.expect("same-file callable realization"),
-                    )),
+                    callee: Box::new(Callee::Local {
+                        function,
+                        type_arguments,
+                    }),
                     dispatch_receiver: None,
                     args: slots.into_iter().collect::<Option<Vec<_>>>()?,
                 })
@@ -2144,13 +2298,16 @@ impl BodyLowering<'_> {
             call,
             &selected_declaration_parameter_types,
             &default_argument_positions,
+            &boundary_coercions,
         );
         // Preserve the declaration's unspecialized result on the concrete call node. Value-class
         // realization needs this checked distinction: a member declared to return `X` yields X's raw
         // carrier, while a generic `T` merely specialized to `X` yields a boxed value across erasure.
         // External/library calls publish the same fact in their respective constructors.
         self.ir.call_declared_ret.insert(call, declaration_result);
-        if !has_defaults {
+        // A call inlined from the compiled `$default` stub names each declared parameter, omitted
+        // ones included, as the stub's operands do.
+        if !has_defaults || route == Some(inline_route::InlineCallRoute::CompiledBody) {
             self.ir.call_declared_params.insert(
                 call,
                 selected_declaration_parameter_types.into_boxed_slice(),
@@ -2176,6 +2333,17 @@ impl BodyLowering<'_> {
         Some(Ok(self.wrap_call_statements(statements, call)))
     }
 
+    /// Checked type arguments passed to a same-file generic `function`, in the order of its
+    /// declared type parameters. Fails unless every own parameter of `function` has a single
+    /// checked substitution.
+    fn local_call_type_arguments(
+        &self,
+        function: crate::ir::FunId,
+        substitutions: &[crate::fir::FirTypeSubstitution],
+    ) -> Result<Box<[Ty]>, super::FirLoweringFailure> {
+        checked_local_call_type_arguments(self.ir, self.index, function, substitutions)
+    }
+
     /// Consume the checker's parameter mapping once for all ordinary source calls. This is the
     /// only lowering operation that groups repeated vararg fragments, preserves source evaluation
     /// order, and distinguishes an omitted default from an expression. Call kinds may choose how a
@@ -2193,6 +2361,7 @@ impl BodyLowering<'_> {
         let mut statements = Vec::new();
         let mut inline_lambdas = vec![None; parameter_types.len()];
         let mut defaults = Vec::new();
+        let mut boundary_coercions = Vec::new();
         let implicit_context_values = arguments
             .iter()
             .filter_map(|argument| match argument {
@@ -2226,6 +2395,11 @@ impl BodyLowering<'_> {
                         {
                             inline_lambdas[parameter] = Some(value);
                         }
+                        if let IrExpr::Lambda { impl_fn, .. } = *self.ir.expr(value) {
+                            if preserve {
+                                self.ir.facts_mut(impl_fn).inlined_by_callee = true;
+                            }
+                        }
                         let value = if preserve || self.ir.is_delegated_property_operand(value) {
                             value
                         } else if direct
@@ -2244,11 +2418,13 @@ impl BodyLowering<'_> {
                             } => {
                                 let declared = *declared_parameters.get(parameter)?;
                                 if !parameter_ty.is_reference() && declared.is_reference() {
-                                    self.ir.add_expr(IrExpr::type_op(
+                                    let coercion = self.ir.add_expr(IrExpr::type_op(
                                         IrTypeOp::ImplicitCoercion,
                                         value,
                                         declared,
-                                    ))
+                                    ));
+                                    boundary_coercions.push(coercion);
+                                    coercion
                                 } else {
                                     value
                                 }
@@ -2325,6 +2501,7 @@ impl BodyLowering<'_> {
             slots,
             inline_lambdas,
             defaults,
+            boundary_coercions,
         })
     }
 
@@ -2354,6 +2531,128 @@ impl BodyLowering<'_> {
     fn direct_call_operand(&mut self, value: ExprId, _target: Ty) -> ExprId {
         value
     }
+}
+
+/// Checked type arguments passed to a same-file generic `function`, in the order of its own
+/// declared type parameters (excluding captured enclosing parameters). Fails cleanly if a generic
+/// call lacks an unambiguous checked substitution for every own parameter.
+pub(super) fn checked_local_call_type_arguments(
+    ir: &crate::ir::IrFile,
+    index: &crate::fir::ResolvedModuleIndex,
+    function: crate::ir::FunId,
+    substitutions: &[crate::fir::FirTypeSubstitution],
+) -> Result<Box<[Ty]>, super::FirLoweringFailure> {
+    checked_call_type_arguments(
+        ir,
+        index,
+        function,
+        substitutions.iter().map(|substitution| {
+            (
+                substitution.parameter,
+                substitution.value.get(),
+                substitution
+                    .additional_bounds
+                    .iter()
+                    .map(|bound| bound.get()),
+            )
+        }),
+    )
+}
+
+pub(super) fn checked_ir_call_type_arguments(
+    ir: &crate::ir::IrFile,
+    index: &crate::fir::ResolvedModuleIndex,
+    function: crate::ir::FunId,
+    substitutions: &[crate::ir::IrCheckedSubstitution],
+) -> Result<Box<[Ty]>, super::FirLoweringFailure> {
+    checked_call_type_arguments(
+        ir,
+        index,
+        function,
+        substitutions.iter().map(|substitution| {
+            (
+                substitution.parameter,
+                substitution.value,
+                substitution.additional_bounds.iter().copied(),
+            )
+        }),
+    )
+}
+
+fn checked_call_type_arguments<B>(
+    ir: &crate::ir::IrFile,
+    index: &crate::fir::ResolvedModuleIndex,
+    function: crate::ir::FunId,
+    substitutions: impl IntoIterator<Item = (crate::fir::FirTypeParameterRef, Ty, B)>,
+) -> Result<Box<[Ty]>, super::FirLoweringFailure>
+where
+    B: IntoIterator<Item = Ty>,
+{
+    let Some(signature) = ir.signatures.get(&function) else {
+        return Ok(Box::default());
+    };
+    let declared = signature
+        .declared_type_parameters()
+        .map(|formal| formal.semantic_name.as_str())
+        .collect::<Vec<_>>();
+    if declared.is_empty() {
+        return Ok(Box::default());
+    }
+    let arguments =
+        bind_declared_type_arguments(index, &declared, substitutions).map_err(|parameter| {
+            super::FirLoweringFailure::DuplicateLocalTypeArgument {
+                function,
+                parameter,
+            }
+        })?;
+    let actual = arguments.iter().flatten().count();
+    arguments
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .map(Vec::into_boxed_slice)
+        .ok_or(super::FirLoweringFailure::MissingLocalTypeArguments {
+            function,
+            expected: declared.len(),
+            actual,
+        })
+}
+
+/// Binds each declared type parameter, named by its semantic name, to its single checked
+/// substitution. A slot stays `None` when the call has no substitution for it; the error is the
+/// semantic name of a parameter substituted twice.
+pub(super) fn bind_declared_type_arguments<B>(
+    index: &crate::fir::ResolvedModuleIndex,
+    declared: &[&str],
+    substitutions: impl IntoIterator<Item = (crate::fir::FirTypeParameterRef, Ty, B)>,
+) -> Result<Vec<Option<Ty>>, String>
+where
+    B: IntoIterator<Item = Ty>,
+{
+    let mut arguments = vec![None; declared.len()];
+    for (parameter, primary, additional_bounds) in substitutions {
+        let crate::fir::FirTypeParameterRef::Module(parameter) = parameter else {
+            continue;
+        };
+        let Some(semantic) = index.type_parameter_semantic_name(parameter) else {
+            continue;
+        };
+        let Some(slot) = declared.iter().position(|formal| *formal == semantic) else {
+            continue;
+        };
+        if arguments[slot].is_some() {
+            return Err(semantic.to_owned());
+        }
+        let mut additional = additional_bounds.into_iter().peekable();
+        let value = if additional.peek().is_none() {
+            primary
+        } else {
+            let mut parts = vec![primary];
+            parts.extend(additional);
+            Ty::intersection(&parts)
+        };
+        arguments[slot] = Some(value);
+    }
+    Ok(arguments)
 }
 
 /// A lambda literal, or a callable reference whose adapter is that literal, stays in the argument
@@ -2409,89 +2708,7 @@ pub(crate) fn inline_argument_template(
     }
 }
 
-/// Move a lambda's independently numbered value-producing body into its enclosing callable.
-/// Captures and lambda parameters map to already-evaluated outer slots; lambda-local slots are
-/// packed above the enclosing body's current temporary high-water mark. Nested lambda bodies retain
-/// their own numbering, while their capture operands are remapped with the surrounding expression.
-pub(super) fn rehome_inline_body_values(
-    ir: &mut crate::ir::IrFile,
-    root: ExprId,
-    formal_slots: &[u32],
-    local_base: u32,
-) -> Option<u32> {
-    fn mapped(index: u32, formal_slots: &[u32], local_base: u32) -> Option<(u32, u32)> {
-        if let Some(slot) = formal_slots.get(index as usize) {
-            return Some((*slot, 0));
-        }
-        let local = index.checked_sub(formal_slots.len() as u32)?;
-        Some((local_base.checked_add(local)?, local.checked_add(1)?))
-    }
-
-    fn visit(
-        ir: &mut crate::ir::IrFile,
-        expression: ExprId,
-        formal_slots: &[u32],
-        local_base: u32,
-        local_count: &mut u32,
-        visited: &mut crate::fx_hash::HashSet<ExprId>,
-    ) -> Option<()> {
-        if !visited.insert(expression) {
-            return Some(());
-        }
-        match &mut ir.exprs[expression as usize] {
-            IrExpr::GetValue(index) => {
-                let (mapped, count) = mapped(*index, formal_slots, local_base)?;
-                *index = mapped;
-                *local_count = (*local_count).max(count);
-            }
-            IrExpr::SetValue { var, .. } | IrExpr::Variable { index: var, .. } => {
-                let (mapped, count) = mapped(*var, formal_slots, local_base)?;
-                *var = mapped;
-                *local_count = (*local_count).max(count);
-            }
-            IrExpr::Try { catches, .. } => {
-                for catch in catches {
-                    let (mapped, count) = mapped(catch.var, formal_slots, local_base)?;
-                    catch.var = mapped;
-                    *local_count = (*local_count).max(count);
-                }
-            }
-            IrExpr::Checked(checked_op) => {
-                if let crate::ir::IrCheckedOperation::RangeLoop { variable, .. } = &mut **checked_op
-                {
-                    let (mapped, count) = mapped(*variable, formal_slots, local_base)?;
-                    *variable = mapped;
-                    *local_count = (*local_count).max(count);
-                }
-            }
-            _ => {}
-        }
-        if let IrExpr::Lambda { captures, .. } = &ir.exprs[expression as usize] {
-            let captures = captures.clone();
-            for capture in captures {
-                visit(ir, capture, formal_slots, local_base, local_count, visited)?;
-            }
-            return Some(());
-        }
-        let mut children = Vec::new();
-        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| children.push(child));
-        for child in children {
-            visit(ir, child, formal_slots, local_base, local_count, visited)?;
-        }
-        Some(())
-    }
-
-    let mut local_count = 0;
-    visit(
-        ir,
-        root,
-        formal_slots,
-        local_base,
-        &mut local_count,
-        &mut crate::fx_hash::HashSet::default(),
-    )?;
-    Some(local_count)
-}
+pub(super) use crate::inline_expansion::rehome_inline_body_values;
 
 /// The line a spliced block body starts on: the first statement's line, or the start of the first
 /// expression it reaches. An implicit coercion writes no line before its operand, so the body
@@ -2517,4 +2734,319 @@ fn block_start_line(ir: &crate::ir::IrFile, body: ExprId) -> Option<u32> {
             }
         }
     }
+}
+
+/// Inputs for lowering one plugin-introduced module call through [`BodyLowering::same_file_call`].
+pub(crate) struct ModuleCallRequest<'a> {
+    pub target: CallableId,
+    pub dispatch: DispatchOperand,
+    pub extension_receiver: Option<ExprId>,
+    pub arguments: &'a [IrCheckedArgument],
+    pub specialized_parameters: &'a [Ty],
+    pub substitutions: &'a [crate::fir::FirTypeSubstitution],
+    pub source_line: Option<u32>,
+}
+
+/// Lowers one plugin-introduced module call through [`BodyLowering::same_file_call`], publishing
+/// cross-file callable headers and preserving argument boundaries, inline routes, suspend markers,
+/// and receiver facts.
+pub(crate) fn lower_plugin_module_call(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    request: ModuleCallRequest<'_>,
+) -> Option<Result<ExprId, FirLoweringFailure>> {
+    if !ir.checked_callable_functions.contains_key(&request.target) {
+        super::module_declarations::publish_callable(index, ir, request.target).ok()?;
+    }
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        lowering.same_file_call(SameFileCall {
+            target: request.target,
+            dispatch: request.dispatch,
+            extension_receiver: request.extension_receiver,
+            arguments: request.arguments,
+            specialized_parameters: request.specialized_parameters,
+            substitutions: request.substitutions,
+            source_line: request.source_line,
+        })
+    })
+}
+
+/// Lowers one plugin-introduced external call through [`BodyLowering::external_call`], preserving
+/// inline expansion, argument boundaries, override edges, default ordinals, and receiver facts.
+pub(crate) fn lower_plugin_external_call(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    request: ExternalCallRequest<'_>,
+) -> Option<ExprId> {
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        lowering.external_call(request)
+    })
+}
+
+/// Lowers a plugin-introduced unary builtin (`Boolean.not`, unary +/-, `inv`) through
+/// [`BodyLowering::lower_unary_op`] and records its `IrBuiltinCall` provenance.
+pub(crate) fn lower_plugin_unary(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    operation: crate::fir::FirUnaryOperation,
+    operand: (ExprId, Ty),
+    result: Ty,
+) -> ExprId {
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        if let Some(constant) =
+            super::constant_evaluation::fold_ir_unary(lowering.ir, operation, operand, result)
+        {
+            let expr = lowering.ir.add_expr(IrExpr::Const(constant));
+            lowering.ir.set_logical_type(expr, result);
+            return expr;
+        }
+        let (operand_id, operand_ty) = operand;
+        let (operand_id, effective_ty) = if matches!(
+            operation,
+            crate::fir::FirUnaryOperation::Identity | crate::fir::FirUnaryOperation::Negate
+        ) && operand_ty != result
+        {
+            let widened = lowering.lower_numeric_conversion(operand_id, result);
+            lowering.ir.set_logical_type(widened, result);
+            (widened, result)
+        } else {
+            (operand_id, operand_ty)
+        };
+        let expr = lowering.lower_unary_op(operation, operand_id, result);
+        lowering.ir.set_logical_type(expr, result);
+        lowering.ir.builtin_calls.insert(
+            expr,
+            crate::ir::IrBuiltinCall {
+                kind: crate::ir::IrBuiltinCallKind::Unary(operation),
+                result,
+                operands: vec![effective_ty],
+            },
+        );
+        expr
+    })
+}
+
+/// Checked operands and operation metadata for a plugin-introduced primitive binary operator.
+pub(crate) struct PluginBinaryRequest {
+    pub(crate) operation: crate::fir::FirBinaryOperation,
+    pub(crate) zero_divisor: Option<crate::ir::ZeroDivisorCheck>,
+    pub(crate) lhs: (ExprId, Ty, Ty),
+    pub(crate) rhs: (ExprId, Ty, Ty),
+    pub(crate) result: Ty,
+}
+
+/// Lowers a plugin-introduced primitive binary builtin (arithmetic, bitwise, or shift) through
+/// [`BodyLowering::lower_binary_op`] with operand widening and records `IrBuiltinCall` provenance.
+pub(crate) fn lower_plugin_binary(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    request: PluginBinaryRequest,
+) -> ExprId {
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        if let Some(constant) = super::constant_evaluation::fold_ir_binary(
+            lowering.ir,
+            request.operation,
+            request.lhs,
+            request.rhs,
+            request.result,
+        ) {
+            let expr = lowering.ir.add_expr(IrExpr::Const(constant));
+            lowering.ir.set_logical_type(expr, request.result);
+            return expr;
+        }
+        let widen = |lowering: &mut BodyLowering<'_>, (id, actual, target): (ExprId, Ty, Ty)| {
+            if actual == target {
+                return id;
+            }
+            let converted = lowering.lower_numeric_conversion(id, target);
+            lowering.ir.set_logical_type(converted, target);
+            converted
+        };
+        let (_, _, lhs_target) = request.lhs;
+        let (_, _, rhs_target) = request.rhs;
+        let lhs_id = widen(lowering, request.lhs);
+        let rhs_id = widen(lowering, request.rhs);
+        let expr = lowering.lower_binary_op(
+            request.operation,
+            lhs_id,
+            rhs_id,
+            request.result,
+            request.zero_divisor,
+            false,
+        );
+        lowering.ir.set_logical_type(expr, request.result);
+        lowering.ir.builtin_calls.insert(
+            expr,
+            crate::ir::IrBuiltinCall {
+                kind: crate::ir::IrBuiltinCallKind::Binary(request.operation),
+                result: request.result,
+                operands: vec![lhs_target, rhs_target],
+            },
+        );
+        expr
+    })
+}
+
+/// Lowers a plugin-introduced `String.plus` / `String?.plus` call as a checked
+/// [`IrExpr::StringConcat`] template node without inserting a `builtin_calls` provenance entry.
+pub(crate) fn lower_plugin_string_plus(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    lhs: (ExprId, Ty),
+    rhs: (ExprId, Ty),
+) -> ExprId {
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        if let Some(constant) = super::constant_evaluation::fold_ir_binary(
+            lowering.ir,
+            crate::fir::FirBinaryOperation::Add,
+            (lhs.0, lhs.1, lhs.1),
+            (rhs.0, rhs.1, rhs.1),
+            Ty::String,
+        ) {
+            let expr = lowering.ir.add_expr(IrExpr::Const(constant));
+            lowering.ir.set_logical_type(expr, Ty::String);
+            return expr;
+        }
+        let (lhs_id, lhs_ty) = lhs;
+        let (rhs_id, rhs_ty) = rhs;
+        lowering.ir.set_logical_type(lhs_id, lhs_ty);
+        lowering.ir.set_logical_type(rhs_id, rhs_ty);
+        let expr = lowering.ir.add_expr(IrExpr::StringConcat(
+            vec![lhs_id, rhs_id],
+            crate::ir::IrConcatForm::Template,
+        ));
+        lowering.ir.set_logical_type(expr, Ty::String);
+        expr
+    })
+}
+
+/// Lowers a plugin-introduced numeric conversion (`toInt`, `toLong`, etc.) through
+/// [`BodyLowering::lower_numeric_conversion`] and records its `IrBuiltinCall` provenance.
+pub(crate) fn lower_plugin_numeric_conversion(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    operand: (ExprId, Ty),
+    to: Ty,
+) -> ExprId {
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        let (operand_id, operand_ty) = operand;
+        let expr = lowering.lower_numeric_conversion(operand_id, to);
+        lowering.ir.set_logical_type(expr, to);
+        lowering.ir.builtin_calls.insert(
+            expr,
+            crate::ir::IrBuiltinCall {
+                kind: crate::ir::IrBuiltinCallKind::NumericConversion,
+                result: to,
+                operands: vec![operand_ty],
+            },
+        );
+        expr
+    })
+}
+
+/// Lowers a plugin-introduced primitive `compareTo` call through [`BodyLowering::intrinsic_call`]
+/// with operand widening through [`BodyLowering::lower_numeric_conversion`], recording its
+/// `IrBuiltinCall` provenance.
+pub(crate) fn lower_plugin_primitive_compare(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    operand_ty: Ty,
+    lhs: (ExprId, Ty),
+    rhs: (ExprId, Ty),
+) -> Option<ExprId> {
+    let resolved_operand = ResolvedTy::new(operand_ty).ok()?;
+    let resolved_int = ResolvedTy::new(Ty::Int).ok()?;
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        let widen = |lowering: &mut BodyLowering<'_>, (value, from): (ExprId, Ty)| {
+            if from == operand_ty {
+                return value;
+            }
+            let widened = lowering.lower_numeric_conversion(value, operand_ty);
+            lowering.ir.set_logical_type(widened, operand_ty);
+            widened
+        };
+        let lhs = widen(lowering, lhs);
+        let rhs = widen(lowering, rhs);
+        let fir_intrinsic = crate::fir::FirIntrinsic::PrimitiveCompare {
+            operand: resolved_operand,
+            direct_relational: false,
+        };
+        let args = [IrCheckedArgument::Expression {
+            parameter: 0,
+            value: rhs,
+            context: Default::default(),
+        }];
+        let expr = lowering.intrinsic_call(IntrinsicCall {
+            operation: super::checked::lower_fir_intrinsic(&fir_intrinsic),
+            receiver_ty: Some(resolved_operand),
+            parameters: &[resolved_operand],
+            result: resolved_int,
+            dispatch_receiver: Some(lhs),
+            extension_receiver: None,
+            arguments: &args,
+        })?;
+        lowering.ir.set_logical_type(expr, Ty::Int);
+        lowering.ir.builtin_calls.insert(
+            expr,
+            crate::ir::IrBuiltinCall {
+                kind: crate::ir::IrBuiltinCallKind::Intrinsic,
+                result: Ty::Int,
+                operands: Vec::new(),
+            },
+        );
+        Some(expr)
+    })
+}
+
+/// Lowers one plugin-introduced dependency property read or write through
+/// [`BodyLowering::external_property_access`].
+pub(crate) fn lower_plugin_external_property_access(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    request: ExternalPropertyRequest<'_>,
+) -> Option<ExprId> {
+    with_plugin_lowering(index, templates, ir, owner, |lowering| {
+        lowering.external_property_access(request)
+    })
+}
+
+fn with_plugin_lowering<T>(
+    index: &crate::fir::ResolvedModuleIndex,
+    templates: &mut super::dependency_templates::DependencyTemplateCache,
+    ir: &mut crate::ir::IrFile,
+    owner: crate::fir::DeclarationId,
+    lower: impl FnOnce(&mut BodyLowering<'_>) -> T,
+) -> T {
+    let body = crate::fir::FirBody::new(crate::fir::BodyOwnerId::from_raw(owner.raw()));
+    let next_temporary = crate::inline_expansion::fresh_value_base(ir);
+    let mut lowering = BodyLowering::new(
+        &body,
+        index,
+        ir,
+        false,
+        super::BodyScopes {
+            capture_slots: Default::default(),
+            local_callable_scopes: vec![Default::default()],
+            published_local_callables: Default::default(),
+        },
+        templates,
+    );
+    lowering.next_temporary = next_temporary;
+    lower(&mut lowering)
 }

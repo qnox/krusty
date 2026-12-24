@@ -21,10 +21,11 @@ impl Checker<'_> {
         else {
             return false;
         };
-        let Some((failure, _)) = take_unanimous_mapping_error(&mut failures) else {
+        let Some((failure, candidate)) = take_unanimous_mapping_error(&mut failures) else {
             return false;
         };
-        self.report_call_arg_mapping_error(call, args, failure);
+        let declaration = self.mapping_candidate_display(&candidate.callable.name, &candidate);
+        self.report_call_arg_mapping_error(call, args, failure, Some(&declaration));
         self.diags.sort_source_order_from(reported_from);
         true
     }
@@ -34,6 +35,7 @@ impl Checker<'_> {
         call: ExprId,
         args: &[ExprId],
         failure: CallArgMappingFailure,
+        callee: Option<&str>,
     ) {
         crate::trace_compiler!(
             "resolve",
@@ -42,6 +44,6 @@ impl Checker<'_> {
             failure.errors,
         );
         let site = self.call_mapping_site(call, args);
-        self.report_argument_mapping_errors(&site, args, failure);
+        self.report_argument_mapping_errors(&site, args, failure, |error| error.finding(callee));
     }
 }

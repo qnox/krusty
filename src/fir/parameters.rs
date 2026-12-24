@@ -185,7 +185,7 @@ impl ResolvedValueParameterHeader {
     }
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) enum CallableEqualityBound {
     Written(super::ResolvedTy),
     Inherited(super::ResolvedTy),
@@ -504,6 +504,16 @@ impl ResolvedModuleIndex {
             parameters
                 .iter()
                 .map(|parameter| parameter.flags.has_default())
+                .collect()
+        })
+    }
+
+    /// Per declared parameter of `callable` (context parameters first), whether it is the `vararg`.
+    pub(crate) fn callable_vararg_bitmap(&self, callable: CallableId) -> Option<Vec<bool>> {
+        self.callable_parameters.get(&callable).map(|parameters| {
+            parameters
+                .iter()
+                .map(|parameter| parameter.flags.is_vararg())
                 .collect()
         })
     }

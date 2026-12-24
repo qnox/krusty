@@ -88,15 +88,27 @@ impl Checker<'_> {
         if standard_factory(classifier).is_some() {
             return true;
         }
-        self.resolver()
+        !self
+            .collection_literal_operator_candidates(classifier)
+            .is_empty()
+    }
+
+    /// The classifier's ordinary companion operator remains available independently of companion
+    /// blocks. The associated `of` scope participates only when that language feature is enabled.
+    pub(super) fn collection_literal_operator_candidates(
+        &self,
+        classifier: TypeName,
+    ) -> Vec<FunctionInfo> {
+        let resolver = self.resolver();
+        let mut candidates = resolver
             .classifier_call_candidates(classifier, "of")
-            .into_iter()
-            .flat_map(|(_, candidates)| candidates)
-            .chain(
-                self.resolver()
-                    .classifier_associated_callables(classifier, "of"),
-            )
-            .any(|candidate| candidate.flags.operator)
+            .map(|(_, candidates)| candidates)
+            .unwrap_or_default();
+        if self.file.language.companion_blocks {
+            candidates.extend(resolver.classifier_associated_callables(classifier, "of"));
+        }
+        candidates.retain(|candidate| candidate.flags.operator);
+        candidates
     }
 
     /// The kind of a collection-literal argument before it is postponed against a call's

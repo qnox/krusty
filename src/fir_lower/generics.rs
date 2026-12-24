@@ -169,10 +169,15 @@ pub(super) fn classifier_type_parameters(
     index: &ResolvedModuleIndex,
     declaration: DeclarationId,
 ) -> Vec<IrTypeParameter> {
-    classifier_type_parameter_layout(index, declaration)
-        .0
+    let (layout, own_count) = classifier_type_parameter_layout(index, declaration);
+    layout
         .iter()
-        .map(|parameter| type_parameter(index, *parameter))
+        .enumerate()
+        .map(|(ordinal, parameter)| {
+            let mut lowered = type_parameter(index, *parameter);
+            lowered.captured_from_enclosing = ordinal >= own_count;
+            lowered
+        })
         .collect()
 }
 

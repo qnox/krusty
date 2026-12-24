@@ -1134,7 +1134,7 @@ fn a_function_type_supertype_contributes_its_invoke_as_the_sam_method() {
 fn a_nullable_function_value_conversion_names_the_dependency_method() {
     let mut paths = crate::toolchain::classpath_jars_for("// WITH_STDLIB");
     paths.extend(crate::toolchain::jdk_modules());
-    let classpath = std::rc::Rc::new(crate::jvm::classpath::Classpath::new(paths));
+    let classpath = std::sync::Arc::new(crate::jvm::classpath::Classpath::new(paths));
     let (body, _) = checked_function_body_with_platform(
         "fun start(g: (() -> Unit)?): Thread = Thread(g)\n",
         "start",
@@ -1188,17 +1188,17 @@ impl crate::symbol_source::SymbolSource for UnidentifiedSam {
         &self,
         namespace: crate::symbol_source::SymbolNamespace,
         name: &str,
-    ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+    ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
         let package =
             crate::symbol_source::SymbolNamespace::Package(crate::types::type_name("test"));
         if namespace == package && name == "Action" {
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+            std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                 classifier_name: Some(self.action),
                 classifier: Some(std::sync::Arc::clone(&self.classifier)),
                 ..crate::libraries::ResolvedSymbols::default()
             })
         } else {
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols::default())
+            std::sync::Arc::new(crate::libraries::ResolvedSymbols::default())
         }
     }
 }

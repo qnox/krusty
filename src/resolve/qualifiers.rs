@@ -1,6 +1,6 @@
 //! Left-to-right qualified-name resolution over the common symbol-source boundary.
 
-use crate::ast::ExprId;
+use crate::ast::{Expr, ExprId, File, IncDecAccess, Stmt};
 use crate::libraries::ClassifierDeclaration;
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::TypeName;
@@ -61,12 +61,49 @@ pub(super) enum QualifierInput<'a> {
     Root(&'a str),
 }
 
+/// Collect the expanded `++`/`--` operands that evaluate to runtime values and must be bound once
+/// before the read and write.
+pub(super) fn incdec_runtime_operands(
+    file: &File,
+    access: &IncDecAccess,
+    mut resolve_qualifier: impl FnMut(ExprId) -> Result<ResolvedQualifier, QualifierError>,
+) -> Vec<ExprId> {
+    let index_access = matches!(
+        file.stmt(access.store),
+        Stmt::AssignIndex { .. } | Stmt::AssignSafeIndex { .. }
+    );
+    access
+        .operands
+        .iter()
+        .copied()
+        .filter(|operand| {
+            !matches!(file.expr(*operand), Expr::Name(name) if super::super_calls::is_super_qualifier(name))
+                && is_incdec_runtime_operand(resolve_qualifier(*operand), index_access)
+        })
+        .collect()
+}
+
+/// Whether an expanded `++`/`--` operand evaluates to a runtime value that must be bound once
+/// before the read and write. Property accesses treat a classifier prefix (`A.x++`, `Host.y++`)
+/// as a static qualifier; index accesses (`A[1]++`, `Host[1]++`, `m[Key]++`) evaluate object
+/// and companion classifiers as runtime singleton values.
+fn is_incdec_runtime_operand(
+    qualifier: Result<ResolvedQualifier, QualifierError>,
+    index_access: bool,
+) -> bool {
+    match qualifier {
+        Ok(ResolvedQualifier::Value) | Err(QualifierError::NotANameChain { .. }) => true,
+        Ok(ResolvedQualifier::Classifier(_)) => index_access,
+        Ok(ResolvedQualifier::Package(_)) | Err(_) => false,
+    }
+}
+
 pub(super) fn classifier_identity<S: SymbolSource + ?Sized>(
     source: &S,
     namespace: SymbolNamespace,
     name: &str,
 ) -> Option<TypeName> {
-    source.symbols(namespace, name).classifier_name
+    source.classifier_symbols(namespace, name).classifier_name
 }
 
 pub(super) fn walk_qualifier<S: SymbolSource + ?Sized>(
@@ -102,7 +139,7 @@ fn walk_qualifier_with_binding_identity<S: SymbolSource + ?Sized>(
             }
             ResolvedQualifier::Package(package) => {
                 let namespace = SymbolNamespace::Package(package);
-                let record = source.symbols(namespace, segment);
+                let record = source.classifier_symbols(namespace, segment);
                 if let Some(classifier) = record.classifier_name {
                     declaration_identity = record.classifier_declaration.clone();
                     classifier_segment.get_or_insert(
@@ -121,7 +158,7 @@ fn walk_qualifier_with_binding_identity<S: SymbolSource + ?Sized>(
             }
             ResolvedQualifier::Classifier(owner) => {
                 let namespace = SymbolNamespace::Classifier(owner);
-                let record = source.symbols(namespace, segment);
+                let record = source.classifier_symbols(namespace, segment);
                 let Some(classifier) = record.classifier_name else {
                     return Err(QualifierError::UnresolvedSegment {
                         expression: *segment_expression,
@@ -275,7 +312,7 @@ pub(super) fn classifier_path_with_binding_identity<S: SymbolSource + ?Sized>(
         (ResolvedQualifier::Classifier(classifier), None)
     } else {
         let namespace = SymbolNamespace::Package(TypeName::ROOT);
-        let record = source.symbols(namespace, root_name);
+        let record = source.classifier_symbols(namespace, root_name);
         if let Some(classifier) = record.classifier_name {
             (
                 ResolvedQualifier::Classifier(classifier),
@@ -332,10 +369,10 @@ mod tests {
             &self,
             namespace: SymbolNamespace,
             name: &str,
-        ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
             let package = crate::types::type_name("Clash");
             if namespace == SymbolNamespace::Package(package) && name == "Tail" {
-                return std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                return std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                     classifier_name: Some(crate::types::type_name("Clash/Tail")),
                     classifier_declaration: Some(ClassifierDeclaration::Ordinary(
                         crate::types::type_name("Clash/Tail"),
@@ -346,7 +383,7 @@ mod tests {
                     ..Default::default()
                 });
             }
-            std::rc::Rc::new(crate::libraries::ResolvedSymbols::default())
+            std::sync::Arc::new(crate::libraries::ResolvedSymbols::default())
         }
     }
 
@@ -382,10 +419,10 @@ mod tests {
                 &self,
                 namespace: SymbolNamespace,
                 name: &str,
-            ) -> std::rc::Rc<crate::libraries::ResolvedSymbols> {
+            ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
                 let package = crate::types::type_name("fixture");
                 if namespace == SymbolNamespace::Package(package) && name == "Transform" {
-                    return std::rc::Rc::new(crate::libraries::ResolvedSymbols {
+                    return std::sync::Arc::new(crate::libraries::ResolvedSymbols {
                         classifier_name: Some(crate::types::type_name("fixture/Outer$Nested")),
                         classifier_declaration: Some(ClassifierDeclaration::TypeAlias(
                             crate::libraries::AliasExpansion {
@@ -403,7 +440,7 @@ mod tests {
                         ..Default::default()
                     });
                 }
-                std::rc::Rc::new(crate::libraries::ResolvedSymbols::default())
+                std::sync::Arc::new(crate::libraries::ResolvedSymbols::default())
             }
         }
 
@@ -432,5 +469,62 @@ mod tests {
                 Some(1),
             )),
         );
+    }
+
+    #[test]
+    fn incdec_runtime_operand_spills_classifiers_only_for_index_accesses() {
+        let classifier = crate::types::type_name("example/Singleton");
+        let package = crate::types::type_name("example");
+
+        assert!(is_incdec_runtime_operand(
+            Ok(ResolvedQualifier::Value),
+            false
+        ));
+        assert!(is_incdec_runtime_operand(
+            Ok(ResolvedQualifier::Value),
+            true
+        ));
+        assert!(is_incdec_runtime_operand(
+            Err(QualifierError::NotANameChain {
+                expression: ExprId(0),
+            }),
+            false,
+        ));
+        assert!(is_incdec_runtime_operand(
+            Err(QualifierError::NotANameChain {
+                expression: ExprId(0),
+            }),
+            true,
+        ));
+
+        assert!(!is_incdec_runtime_operand(
+            Ok(ResolvedQualifier::Classifier(classifier)),
+            false,
+        ));
+        assert!(is_incdec_runtime_operand(
+            Ok(ResolvedQualifier::Classifier(classifier)),
+            true,
+        ));
+
+        for index_access in [false, true] {
+            assert!(!is_incdec_runtime_operand(
+                Ok(ResolvedQualifier::Package(package)),
+                index_access,
+            ));
+            assert!(!is_incdec_runtime_operand(
+                Err(QualifierError::UnresolvedSegment {
+                    expression: None,
+                    name: "Missing".to_string(),
+                }),
+                index_access,
+            ));
+            assert!(!is_incdec_runtime_operand(
+                Err(QualifierError::AmbiguousRoot {
+                    expression: None,
+                    name: "Clash".to_string(),
+                }),
+                index_access,
+            ));
+        }
     }
 }

@@ -8,7 +8,7 @@ use crate::fir::{
 };
 use crate::libraries::DefaultValue;
 use crate::symbol_source::SymbolSource;
-use crate::types::TypeName;
+use crate::types::{Ty, TyKind, TypeName};
 
 pub(super) struct MatchedAnnotation {
     expect_constructor: DeclarationId,
@@ -101,6 +101,13 @@ pub(super) fn check(
             crate::resolve::dependency_annotation_defaults::dependency_annotation_defaults(
                 libraries, &actual, &members,
             );
+        let symbols = crate::fir::StreamedModuleSymbols::for_file(index, annotation.source);
+        let realized = |classifier| {
+            crate::symbol_source::realized_classifier(classifier, &|classifier| {
+                symbols.actualized_expect(classifier)
+            })
+            .unwrap_or(classifier)
+        };
         for (ordinal, expect) in expected.iter().enumerate() {
             let Some(name) = index.callable_parameter_name(constructor.id, ordinal as u32) else {
                 continue;
@@ -113,7 +120,7 @@ pub(super) fn check(
                 continue;
             };
             if let (Some(expect), Some(actual)) = (expect, actual) {
-                if !same_default(expect, actual) {
+                if !same_default(expect, actual, &realized) {
                     diags.set_file(annotation.source);
                     diags.error_named(
                         annotation.actual_keyword,
@@ -126,7 +133,11 @@ pub(super) fn check(
     }
 }
 
-fn same_default(expect: &DefaultValue, actual: &DefaultValue) -> bool {
+fn same_default(
+    expect: &DefaultValue,
+    actual: &DefaultValue,
+    realized: &impl Fn(TypeName) -> TypeName,
+) -> bool {
     match (expect, actual) {
         (
             DefaultValue::Array {
@@ -135,7 +146,7 @@ fn same_default(expect: &DefaultValue, actual: &DefaultValue) -> bool {
             DefaultValue::Array {
                 elements: actual, ..
             },
-        ) => same_arguments(expect, actual),
+        ) => same_arguments(expect, actual, realized),
         (
             DefaultValue::Annotation {
                 classifier: expect_class,
@@ -150,13 +161,29 @@ fn same_default(expect: &DefaultValue, actual: &DefaultValue) -> bool {
                 ..
             },
         ) => {
-            expect_class == actual_class
-                && expect_members == actual_members
-                && same_arguments(expect, actual)
+            realized(*expect_class) == realized(*actual_class)
+                && expect_members.len() == actual_members.len()
+                && expect_members.iter().zip(actual_members).all(
+                    |((expect_name, expect_ty), (actual_name, actual_ty))| {
+                        expect_name == actual_name
+                            && same_member_type(*expect_ty, *actual_ty, realized)
+                    },
+                )
+                && same_arguments(expect, actual, realized)
         }
         (DefaultValue::KClass(expect), DefaultValue::KClass(actual)) => {
-            same_class_literal(*expect, *actual)
+            same_class_literal(*expect, *actual, realized)
         }
+        (
+            DefaultValue::EnumEntry {
+                classifier: expect,
+                name: expect_name,
+            },
+            DefaultValue::EnumEntry {
+                classifier: actual,
+                name: actual_name,
+            },
+        ) => realized(*expect) == realized(*actual) && expect_name == actual_name,
         (DefaultValue::Float(expect), DefaultValue::Float(actual)) => {
             expect.to_bits() == actual.to_bits() || (expect.is_nan() && actual.is_nan())
         }
@@ -167,32 +194,53 @@ fn same_default(expect: &DefaultValue, actual: &DefaultValue) -> bool {
     }
 }
 
+fn same_member_type(left: Ty, right: Ty, realized: &impl Fn(TypeName) -> TypeName) -> bool {
+    if left == right {
+        return true;
+    }
+    let (TyKind::Obj(left_class, left_args), TyKind::Obj(right_class, right_args)) =
+        (left.kind(), right.kind())
+    else {
+        return false;
+    };
+    realized(left_class) == realized(right_class)
+        && left_args.len() == right_args.len()
+        && left_args
+            .iter()
+            .zip(right_args.iter())
+            .all(|(&left, &right)| same_member_type(left, right, realized))
+}
+
 /// A class literal names the selected classifier, independently of implicit star projections.
 /// A reference-array literal also names its component class, so retain every dimension.
-fn same_class_literal(left: crate::types::Ty, right: crate::types::Ty) -> bool {
+fn same_class_literal(left: Ty, right: Ty, realized: &impl Fn(TypeName) -> TypeName) -> bool {
     if left == right {
         return true;
     }
     let Some(classifier) = left.kotlin_class_internal() else {
         return false;
     };
-    if Some(classifier) != right.kotlin_class_internal() {
+    if Some(realized(classifier)) != right.kotlin_class_internal().map(realized) {
         return false;
     }
     if !left.is_reference_array() {
         return true;
     }
     match (left.array_elem(), right.array_elem()) {
-        (Some(left), Some(right)) => same_class_literal(left, right),
+        (Some(left), Some(right)) => same_class_literal(left, right, realized),
         (None, None) => true,
         _ => false,
     }
 }
 
-fn same_arguments(expect: &[DefaultValue], actual: &[DefaultValue]) -> bool {
+fn same_arguments(
+    expect: &[DefaultValue],
+    actual: &[DefaultValue],
+    realized: &impl Fn(TypeName) -> TypeName,
+) -> bool {
     expect.len() == actual.len()
         && expect
             .iter()
             .zip(actual)
-            .all(|(expect, actual)| same_default(expect, actual))
+            .all(|(expect, actual)| same_default(expect, actual, realized))
 }

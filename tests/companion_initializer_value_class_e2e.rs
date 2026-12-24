@@ -8,32 +8,13 @@
 
 use super::common;
 
-const SOURCE: &str = r#"@JvmInline
-value class Id(val raw: Int)
-
-class Holder {
-    companion object {
-        var counter = 0
-        val zero = Id(0)
-        init {
-            counter += 1
-        }
-    }
-}
-
-fun box(): String = if (Holder.zero.raw == 0 && Holder.counter == 1) "OK" else "fail"
-"#;
+const SOURCE: &str = include_str!("box_regressions/movedInitializerRuns.kt");
 
 #[test]
 fn moved_initializer_constructs_the_carrier() {
     common::assert_classes_identical_to_kotlinc(
         "CompanionInitializerValueClass",
-        SOURCE,
+        &common::portable_sources::for_jvm(SOURCE),
         &["Holder"],
     );
-}
-
-#[test]
-fn moved_initializer_runs() {
-    common::expect_box_ok_with_stdlib(SOURCE, "CompanionInitializerValueClass");
 }

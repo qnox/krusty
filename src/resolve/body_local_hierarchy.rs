@@ -85,9 +85,16 @@ impl Checker<'_> {
                 .map(|class| crate::symbol_resolver::classifier_bindings(&class, receiver))
                 .unwrap_or_else(active_bindings)
         };
-        declared
-            .iter()
-            .map(|supertype| crate::symbol_resolver::ty_subst_keep_unbound(*supertype, &bindings))
-            .collect()
+        // A local classifier that declares no supertype inherits `kotlin.Any` like every other
+        // classifier, so its direct edges are completed by the same shared rule.
+        crate::assignable::with_implicit_any(
+            internal,
+            declared
+                .iter()
+                .map(|supertype| {
+                    crate::symbol_resolver::ty_subst_keep_unbound(*supertype, &bindings)
+                })
+                .collect(),
+        )
     }
 }

@@ -33,6 +33,79 @@ fn dependency_super_property_keeps_property_identity_and_non_virtual_dispatch() 
 }
 
 #[test]
+fn inherited_dependency_super_property_keeps_property_identity_and_non_virtual_dispatch() {
+    let source = "class MyCal : java.util.GregorianCalendar() {\n\
+                  override fun getFirstDayOfWeek(): Int = super.firstDayOfWeek\n\
+                  override fun setFirstDayOfWeek(value: Int) { super.firstDayOfWeek = value }\n\
+              }\n";
+    let (read_body, _) =
+        checked_function_body_with_platform(source, "getFirstDayOfWeek", jvm_stdlib_semantics());
+    let FirExprKind::PropertyRead {
+        target:
+            FirPropertyTarget::External {
+                dispatch: crate::fir::FirPropertyDispatch::Super { owner, interface },
+                ..
+            },
+        ..
+    } = &read_body
+        .expr(root_expression(&read_body))
+        .expect("inherited super property read")
+        .kind
+    else {
+        panic!("inherited dependency super property read must remain a checked property access")
+    };
+    assert!(owner.matches("java/util/GregorianCalendar"));
+    assert!(!interface);
+
+    let (write_body, _) =
+        checked_function_body_with_platform(source, "setFirstDayOfWeek", jvm_stdlib_semantics());
+    let FirExprKind::PropertyWrite {
+        target:
+            FirPropertyTarget::External {
+                dispatch: crate::fir::FirPropertyDispatch::Super { owner, interface },
+                ..
+            },
+        ..
+    } = &write_body
+        .expr(only_block_statement(&write_body))
+        .expect("inherited super property write")
+        .kind
+    else {
+        panic!("inherited dependency super property write must remain a checked property access")
+    };
+    assert!(owner.matches("java/util/GregorianCalendar"));
+    assert!(!interface);
+
+    let narrowed_source = "class MyCal : java.util.GregorianCalendar() {\n\
+                           override fun getTimeZone(): java.util.TimeZone = super.timeZone\n\
+                       }\n";
+    let (narrowed_body, _) =
+        checked_function_body_with_platform(narrowed_source, "getTimeZone", jvm_stdlib_semantics());
+    let FirExprKind::ImplicitConversion {
+        conversion:
+            FirConversion {
+                kind: FirConversionKind::PlatformNarrowing { narrowing, .. },
+                ..
+            },
+        ..
+    } = &narrowed_body
+        .expr(root_expression(&narrowed_body))
+        .expect("narrowed super property read")
+        .kind
+    else {
+        panic!("narrowed inherited Java super property read must record PlatformNarrowing")
+    };
+    assert_eq!(
+        narrowed_body
+            .platform_narrowing(*narrowing)
+            .expect("narrowing record")
+            .message
+            .as_deref(),
+        Some("getTimeZone(...)"),
+    );
+}
+
+#[test]
 fn legacy_enum_entries_priority_selects_companion_property_first() {
     let (body, _) = checked_function_body(
         "// LANGUAGE: +EnumEntries -PrioritizedEnumEntries\n\
@@ -103,6 +176,7 @@ fn top_level_property_read_keeps_only_its_stable_property_identity() {
         extension_receiver,
         context_arguments: _,
         substitutions,
+        ..
     } = &body
         .expr(root_expression(&body))
         .expect("root expression")
@@ -318,7 +392,7 @@ fn dependency_static_field_read_keeps_only_its_provider_identity() {
     let mut classpath = crate::toolchain::classpath_jars_for("");
     classpath.push(jdk);
     let platform = Box::new(
-        crate::jvm::jvm_libraries::JvmLibraries::new(std::rc::Rc::new(
+        crate::jvm::jvm_libraries::JvmLibraries::new(std::sync::Arc::new(
             crate::jvm::classpath::Classpath::new(classpath),
         ))
         .expect("JVM provider initialization"),
@@ -349,6 +423,7 @@ fn dependency_static_field_read_keeps_only_its_provider_identity() {
         extension_receiver,
         context_arguments,
         substitutions,
+        ..
     } = &body.expr(property).expect("static field read").kind
     else {
         panic!("a selected dependency field must become checked property FIR")
@@ -1383,4 +1458,53 @@ fn the_char_code_realization_alone_does_not_end_an_inlined_call() {
     assert!(!char_code_ends_inlined_call(Some(
         crate::libraries::InlineKind::None
     )));
+}
+
+#[test]
+fn generic_member_extension_property_read_publishes_the_selected_type_argument() {
+    let (body, _) = checked_function_body(
+        "class Host {\n\
+             val <T> T.self: T get() = this\n\
+             fun read(): String = \"x\".self\n\
+         }\n",
+        "read",
+    );
+    let FirExprKind::PropertyRead { substitutions, .. } = &body
+        .expr(root_expression(&body))
+        .expect("member extension property read")
+        .kind
+    else {
+        panic!("a member extension property read must stay a checked property read")
+    };
+    let [substitution] = substitutions.as_ref() else {
+        panic!("expected one substitution, got {substitutions:?}")
+    };
+    assert_eq!(substitution.value.get(), Ty::String);
+}
+
+#[test]
+fn generic_member_extension_property_write_publishes_the_selected_type_argument() {
+    let (body, _) = checked_function_body(
+        "class Host {\n\
+             var <T> T.cell: T\n\
+                 get() = this\n\
+                 set(value) {}\n\
+             fun write() { \"x\".cell = \"y\" }\n\
+         }\n",
+        "write",
+    );
+    let FirExprKind::PropertyWrite {
+        substitutions: write,
+        ..
+    } = &body
+        .expr(only_block_statement(&body))
+        .expect("member extension property write")
+        .kind
+    else {
+        panic!("a member extension property write must stay a checked property write")
+    };
+    let [substitution] = write.as_ref() else {
+        panic!("expected one substitution, got {write:?}")
+    };
+    assert_eq!(substitution.value.get(), Ty::String);
 }

@@ -20,7 +20,7 @@ use crate::metadata::klib_ir::KlibIrSignature;
 use std::sync::Arc;
 
 mod emitted_callables;
-pub(crate) use emitted_callables::EmittedCallForms;
+pub(crate) use emitted_callables::{EmittedCallForms, KlibTypeArgument};
 mod lexical_values;
 
 macro_rules! arena_id {
@@ -106,9 +106,30 @@ impl KlibIrArena {
         })
     }
 
+    /// Whether a class or function of this arena declares the type parameter `symbol`.
+    pub(crate) fn declares_type_parameter(&self, symbol: &KlibIrSymbol) -> bool {
+        self.classes
+            .iter()
+            .flat_map(|class| &class.type_parameters)
+            .chain(
+                self.functions
+                    .iter()
+                    .flat_map(|function| &function.type_parameters),
+            )
+            .any(|parameter| parameter.base.symbol == *symbol)
+    }
+
     /// The `index`th function of this arena, in decoding order.
     pub fn function_at(&self, index: usize) -> &KlibIrFunction {
         &self.functions[index]
+    }
+
+    /// The calls, constructions and callable references of every function this arena holds: the
+    /// declaration the tree is rooted at and the closures, local functions and members nested in it.
+    pub(crate) fn callable_symbols_of_every_function(&self) -> impl Iterator<Item = &KlibIrSymbol> {
+        self.functions
+            .iter()
+            .flat_map(|function| self.callable_symbols(function))
     }
 
     /// Serialized call identities reachable from exactly `function`'s body. Nested declarations
@@ -320,8 +341,9 @@ impl KlibIrArena {
 
 impl KlibIrArena {
     /// The expressions the members of `class` evaluate: member and accessor bodies with their
-    /// parameter defaults, field initializers and anonymous initializers. A constructor and a class
-    /// nested in `class` are not included.
+    /// parameter defaults, field initializers and anonymous initializers, and the secondary
+    /// constructors' delegations and statements. A primary constructor and a class nested in
+    /// `class` are not included.
     pub(crate) fn class_member_roots(&self, class: &KlibIrClass) -> Vec<KlibIrExprId> {
         let mut roots = Vec::new();
         let push_function = |function: KlibIrFunctionId, roots: &mut Vec<KlibIrExprId>| {
@@ -341,9 +363,22 @@ impl KlibIrArena {
                     .filter_map(|parameter| parameter.default_value),
             );
         };
+        let own_constructors = class
+            .members
+            .iter()
+            .filter_map(|member| match member {
+                KlibIrMember::Function(function) if self.function(*function).constructor => {
+                    Some(&self.function(*function).base.symbol.signature)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
         for member in &class.members {
             match member {
-                KlibIrMember::Function(function) => push_function(*function, &mut roots),
+                KlibIrMember::Function(function) => {
+                    push_function(*function, &mut roots);
+                    self.push_secondary_constructor_roots(*function, &own_constructors, &mut roots);
+                }
                 KlibIrMember::Property(property) => {
                     for accessor in property.getter.iter().chain(property.setter.iter()) {
                         push_function(*accessor, &mut roots);
@@ -358,6 +393,41 @@ impl KlibIrArena {
             self.push_member_initializer_roots(member, &mut roots);
         }
         roots
+    }
+
+    /// The expressions a secondary constructor of `class` evaluates: its delegation to another
+    /// constructor of the class and the statements after it, with its parameter defaults. The
+    /// primary constructor's are the class's initialization and superclass delegation.
+    fn push_secondary_constructor_roots(
+        &self,
+        function: KlibIrFunctionId,
+        own_constructors: &[&crate::metadata::klib_ir::KlibIrSignature],
+        roots: &mut Vec<KlibIrExprId>,
+    ) {
+        let function = self.function(function);
+        let Some(KlibIrBody::Block(statements)) = &function.body else {
+            return;
+        };
+        let delegates_within_class = function.constructor
+            && matches!(
+                statements.first(),
+                Some(KlibIrStatement::Expression(first))
+                    if matches!(
+                        &self.expr(*first).kind,
+                        KlibIrExprKind::DelegatingConstructorCall(access)
+                            if own_constructors.contains(&&access.symbol.signature)
+                    )
+            );
+        if !delegates_within_class {
+            return;
+        }
+        push_executable_statements(self, statements, roots);
+        roots.extend(
+            function
+                .regular_parameters
+                .iter()
+                .filter_map(|parameter| parameter.default_value),
+        );
     }
 
     /// Only the field and anonymous-initializer expressions run by class initialization. Ordinary
@@ -855,6 +925,16 @@ pub struct KlibIrDeclarationBase {
     pub annotations: Vec<KlibIrAnnotation>,
 }
 
+impl KlibIrDeclarationBase {
+    /// The wire spelling of Kotlin's `IrDeclarationOrigin.GeneratedByPlugin`.
+    pub(crate) fn generated_by_plugin(&self) -> bool {
+        self.origin
+            .strip_prefix("GENERATED[")
+            .and_then(|origin| origin.strip_suffix(']'))
+            .is_some_and(|plugin| !plugin.is_empty())
+    }
+}
+
 /// An annotation application: a constructor call of the annotation class.
 #[derive(Clone, Debug, PartialEq)]
 pub struct KlibIrAnnotation {
@@ -957,6 +1037,15 @@ pub struct KlibIrFunction {
 }
 
 impl KlibIrFunction {
+    /// Whether a value parameter of this function serializes a default a call may leave it to.
+    pub fn declares_default(&self) -> bool {
+        self.context_parameters
+            .iter()
+            .chain(&self.extension_receiver)
+            .chain(&self.regular_parameters)
+            .any(|parameter| parameter.default_value.is_some())
+    }
+
     /// The synthetic body of an enum's compiler-generated member (`values`, `valueOf` or the
     /// `entries` getter): the producer's own record that the backend provides the implementation.
     pub fn enum_special_member(&self) -> Option<KlibIrSyntheticBody> {

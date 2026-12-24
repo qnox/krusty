@@ -16,7 +16,12 @@ pub(in crate::codegen) mod calls;
 
 /// Each array classifier, the storage classifier its `storage` property has, and the element
 /// whose array form owns that storage: `Any?` for the reference array.
-fn storage_classifiers() -> [(TypeName, TypeName, Ty); 9] {
+fn storage_classifiers() -> &'static [(TypeName, TypeName, Ty); 9] {
+    static TABLE: std::sync::OnceLock<[(TypeName, TypeName, Ty); 9]> = std::sync::OnceLock::new();
+    TABLE.get_or_init(build_storage_classifiers)
+}
+
+fn build_storage_classifiers() -> [(TypeName, TypeName, Ty); 9] {
     let any = Ty::nullable(Ty::obj_name(krusty::types::wk::any()));
     [
         ("kotlin/Array", "kotlin/wasm/internal/WasmAnyArray", any),
@@ -71,9 +76,9 @@ fn storage_property_element(array: TypeName, name: &str, result: Ty) -> Option<T
         return None;
     }
     storage_classifiers()
-        .into_iter()
+        .iter()
         .find(|(owner, storage, _)| *owner == array && result == Ty::obj_name(*storage))
-        .map(|(_, _, element)| element)
+        .map(|(_, _, element)| *element)
 }
 
 /// The element whose array form's storage a value of `storage` is, as the storage class's own
@@ -87,9 +92,9 @@ fn storage_element(storage: Ty) -> Option<Ty> {
 /// The element the members of the storage class `storage` read and write.
 fn own_storage_element(storage: TypeName) -> Option<Ty> {
     storage_classifiers()
-        .into_iter()
+        .iter()
         .find(|(_, candidate, element)| *candidate == storage && *element != Ty::Boolean)
-        .map(|(_, _, element)| element)
+        .map(|(_, _, element)| *element)
 }
 
 /// Whether `result` is the `WasmCharArray` a `String` keeps its UTF-16 code units in, and `name`
@@ -290,7 +295,7 @@ mod tests {
 
     #[test]
     fn only_an_array_classifiers_own_storage_property_is_realized() {
-        for (array, storage, _) in storage_classifiers() {
+        for (array, storage, _) in storage_classifiers().iter().copied() {
             assert!(realizes_storage_getter(DependencyGetterSignature {
                 owner: array,
                 name: "storage",

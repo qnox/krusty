@@ -109,7 +109,7 @@ impl<'s> Linker<'_, 's> {
             builtins,
             ir,
             self,
-        )
+        )?
         .enum_entry_arguments(*class, &arguments)?;
         Ok(true)
     }
@@ -175,6 +175,7 @@ impl<'s> Linker<'_, 's> {
             local_body: None,
             static_initialization: None,
             constructor_instance: None,
+            abstract_slot: false,
         });
     }
 }

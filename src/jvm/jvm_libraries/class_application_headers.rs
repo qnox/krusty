@@ -336,7 +336,7 @@ mod tests {
     }
 
     fn libraries(headers: Vec<(String, Vec<u8>)>) -> JvmLibraries {
-        let classpath = std::rc::Rc::new(Classpath::new(Vec::new()));
+        let classpath = std::sync::Arc::new(Classpath::new(Vec::new()));
         classpath.set_stub_overlay(headers);
         JvmLibraries::new(classpath).expect("header-only fixture")
     }
@@ -525,7 +525,7 @@ mod tests {
     #[test]
     fn classless_builtins_keep_their_authoritative_formal_variances() {
         let stdlib = crate::toolchain::stdlib_jar().expect("selected reference stdlib");
-        let source = JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![stdlib])))
+        let source = JvmLibraries::new(std::sync::Arc::new(Classpath::new(vec![stdlib])))
             .expect("builtin provider");
         let identity = type_name("kotlin/collections/List");
         assert!(source.cp.find_name(identity).is_none());
@@ -543,7 +543,7 @@ mod tests {
     #[test]
     fn a_physical_mapped_class_keeps_its_invariant_java_formal_policy() {
         let stdlib = crate::toolchain::stdlib_jar().expect("selected reference stdlib");
-        let source = JvmLibraries::new(std::rc::Rc::new(Classpath::new(vec![stdlib])))
+        let source = JvmLibraries::new(std::sync::Arc::new(Classpath::new(vec![stdlib])))
             .expect("builtin provider");
         let physical = type_name("java/util/List");
         assert_eq!(source.cp.builtin_class_variances_name(physical), None);

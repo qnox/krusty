@@ -13,8 +13,9 @@ use crate::fx_hash::HashMap;
 use crate::jvm::bytecode_passes::fix_stack::fix_stack;
 use crate::jvm::bytecode_passes::insn_list::EditableMethod;
 use crate::jvm::class_node::ClassNode;
+use crate::jvm::classfile::ACC_STATIC;
 use crate::jvm::method_node::{Category, Insn, MethodNode, Node};
-use crate::jvm::source_map::SourceMap;
+use crate::jvm::source_map::{LineCopier, SourceMap};
 
 use super::super::class_roles::RegeneratedClass;
 use super::super::lambda_expansion::{self, Lambda, SourceLines};
@@ -189,7 +190,7 @@ pub(super) fn inline_into(
         lines,
         caller,
         own: HashMap::default(),
-        lambda: HashMap::default(),
+        lambda: LineCopier::default(),
         failed: None,
     };
     let lambda_expansion::Expanded {
@@ -280,12 +281,15 @@ impl ClassRoles for WithOwnCopy<'_> {
     }
 }
 
-/// The method's own parameters (`this` first), then one slot for each of `lambdas` lambdas.
+/// The method's own parameters, with the receiver first for instance methods, then one slot for
+/// each of `lambdas` lambdas.
 fn own_parameters(method: &MethodNode, lambdas: usize) -> Result<Parameters, RegenerationError> {
     let malformed = RegenerationError::Unsupported("a malformed method descriptor");
     let arguments =
         crate::jvm::bytecode_passes::descriptors::argument_types(&method.desc).ok_or(malformed)?;
-    let parameters = std::iter::once(Category::Reference)
+    let receiver = (method.access & ACC_STATIC == 0).then_some(Category::Reference);
+    let parameters = receiver
+        .into_iter()
         .chain(arguments.iter().map(|ty| Category::of_descriptor(ty)))
         .map(|category| Parameter {
             category,
@@ -355,7 +359,7 @@ struct MethodLines<'a> {
     lines: &'a mut CopiedLines,
     caller: &'a SourceMap,
     own: HashMap<u16, u16>,
-    lambda: HashMap<u16, u16>,
+    lambda: LineCopier,
     failed: Option<RegenerationError>,
 }
 
@@ -385,22 +389,12 @@ impl SourceLines for MethodLines<'_> {
     }
 
     fn lambda(&mut self, line: u16) -> Option<u16> {
-        if let Some(&known) = self.lambda.get(&line) {
-            return Some(known);
-        }
         let mapped = self
-            .caller
-            .resolve(line)
-            .and_then(|(name, path, source, call_site)| {
-                self.lines
-                    .map
-                    .map_copied_line(name, path, source, call_site)
-            });
+            .lambda
+            .map(&mut self.lines.map, self.caller, line)
+            .and_then(|to| u16::try_from(to).ok());
         match mapped {
-            Some(to) => {
-                self.lambda.insert(line, to);
-                Some(to)
-            }
+            Some(to) => Some(to),
             None => {
                 self.failed.get_or_insert(RegenerationError::Unsupported(
                     "a lambda line the caller's source map does not cover",
@@ -408,5 +402,53 @@ impl SourceLines for MethodLines<'_> {
                 None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jvm::bytecode_passes::opcodes::ARETURN;
+
+    struct NoClasses;
+
+    impl ClassRoles for NoClasses {
+        fn regenerated_class(&self, _: &str) -> Option<RegeneratedClass> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_static_method_returning_its_captured_callback_keeps_the_value() {
+        let mut method = MethodNode::new(
+            ACC_STATIC,
+            "read",
+            "(LOwner;)Lkotlin/jvm/functions/Function1;",
+        );
+        method.max_locals = 1;
+        method.max_stack = 1;
+        method.nodes = vec![
+            Node::Insn(Insn::Var { op: ALOAD, slot: 0 }),
+            Node::Insn(Insn::Field {
+                op: GETFIELD,
+                owner: "Owner".to_owned(),
+                name: "callback".to_owned(),
+                desc: "Lkotlin/jvm/functions/Function1;".to_owned(),
+            }),
+            Node::Insn(Insn::Op(ARETURN)),
+        ];
+        let parameters = own_parameters(&method, 1).expect("a static entry and one capture");
+        assert_eq!(parameters.real_size(), 1);
+        let method = prepared_body(&method, "Owner", &["callback"], &parameters)
+            .expect("the callback read becomes a load of the captured parameter");
+        assert_eq!(
+            functional_arguments::keeps_lambda_through_objects(
+                &method,
+                &parameters,
+                &NoClasses,
+                &[]
+            ),
+            Ok(true)
+        );
     }
 }

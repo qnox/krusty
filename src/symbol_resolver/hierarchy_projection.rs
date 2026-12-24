@@ -1,80 +1,10 @@
 //! Applied classifier hierarchy and receiver projection.
 
-use std::cell::{Cell, RefCell};
-
 use super::{ty_subst_keep_unbound, unify_ty_from_symbols, GSigBinds};
-use crate::fx_hash::HashMap as FxHashMap;
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind, TypeName};
 
 pub(crate) use crate::libraries::classifier_bindings;
-
-thread_local! {
-    /// Owned projection lists. These are hierarchy results, not `Ty::Obj` argument slices, so they
-    /// stay in this map and are freed when the compilation drops it.
-    static PROJECTION_CACHE: RefCell<Option<FxHashMap<Ty, Box<[Ty]>>>> = const { RefCell::new(None) };
-    static PROJECTION_CACHE_DEPTH: Cell<u32> = const { Cell::new(0) };
-}
-
-/// Remembers applied supertypes for the enclosing compilation. The map is empty until a
-/// compilation enters it, and it dies with that compilation, so a later source set cannot reuse a
-/// classifier that happened to share a name. Each stored list is owned by the map.
-pub(crate) struct SupertypeProjectionCache;
-
-impl SupertypeProjectionCache {
-    pub(crate) fn enter() -> Self {
-        PROJECTION_CACHE_DEPTH.with(|depth| {
-            if depth.get() == 0 {
-                PROJECTION_CACHE.with(|cache| *cache.borrow_mut() = Some(FxHashMap::default()));
-            }
-            depth.set(depth.get().saturating_add(1));
-        });
-        Self
-    }
-}
-
-impl Drop for SupertypeProjectionCache {
-    fn drop(&mut self) {
-        PROJECTION_CACHE_DEPTH.with(|depth| {
-            let next = depth.get().saturating_sub(1);
-            depth.set(next);
-            if next == 0 {
-                PROJECTION_CACHE.with(|cache| *cache.borrow_mut() = None);
-            }
-        });
-    }
-}
-
-fn projection_cache_get(ty: Ty) -> Option<Vec<Ty>> {
-    PROJECTION_CACHE.with(|cache| {
-        cache
-            .borrow()
-            .as_ref()?
-            .get(&ty)
-            .map(|applied| applied.to_vec())
-    })
-}
-
-fn projection_cache_insert(ty: Ty, applied: &[Ty]) {
-    PROJECTION_CACHE.with(|cache| {
-        let mut cache = cache.borrow_mut();
-        let Some(cache) = cache.as_mut() else {
-            return;
-        };
-        cache.insert(ty, applied.to_vec().into_boxed_slice());
-    });
-}
-
-#[cfg(test)]
-fn stored_projection_ptr(ty: Ty) -> Option<*const Ty> {
-    PROJECTION_CACHE.with(|cache| {
-        cache
-            .borrow()
-            .as_ref()?
-            .get(&ty)
-            .map(|applied| applied.as_ptr())
-    })
-}
 
 /// The classifier whose declarations form an expression type's member scope. `Nothing` has no
 /// instances of its own, but Kotlin still exposes the ordinary `Any` members on a bottom-typed
@@ -149,27 +79,11 @@ pub(crate) fn direct_supertypes(source: &dyn SymbolSource, ty: Ty) -> Vec<Ty> {
     // arity-independent `kotlin.Function<R>`. The normalized `FunctionN` declaration records that
     // second edge; keeping it there makes a missing classifier record a frontend error instead of
     // silently bypassing the provider with a parallel hierarchy path.
-    let key = ty.non_null();
-    if key.is_fun() {
-        if let Some(cached) = projection_cache_get(key) {
-            return cached;
-        }
-        let applied = vec![crate::libraries::function_classifiers::supertype_classifier(key)];
-        projection_cache_insert(key, &applied);
-        return applied;
+    let receiver = ty.non_null();
+    if receiver.is_fun() {
+        return vec![crate::libraries::function_classifiers::supertype_classifier(receiver)];
     }
-    if let Some(cached) = projection_cache_get(ty) {
-        return cached;
-    }
-    let Some(internal) = ty.kotlin_class_internal() else {
-        return Vec::new();
-    };
-    let Some(classifier) = source.classifier_for_hierarchy(internal) else {
-        return Vec::new();
-    };
-    let applied = projected_supertypes(source, &classifier, ty);
-    projection_cache_insert(ty, &applied);
-    applied
+    source.project_nominal_supertypes(ty).unwrap_or_default()
 }
 
 /// Applied semantic hierarchy in breadth-first order. Providers expose only direct declarations;
@@ -178,6 +92,50 @@ pub(crate) fn applied_hierarchy(source: &dyn SymbolSource, root: Ty) -> Vec<(Typ
     crate::assignable::applied_hierarchy_through(root, |_, applied| {
         direct_supertypes(source, applied)
     })
+}
+
+/// Ordered non-interface superclass chain of `root`, nearest superclass first, stopping before
+/// `kotlin/Any` / `java/lang/Object` / `TypeName::ROOT` or on any cycle.
+///
+/// Interfaces have no inherited superclass bridge chain and return empty. Every source/dependency
+/// hierarchy walk shares this single traversal rule.
+pub(crate) fn superclass_chain_through(
+    root: TypeName,
+    mut is_interface: impl FnMut(TypeName) -> bool,
+    mut direct_supertypes: impl FnMut(TypeName) -> Vec<TypeName>,
+) -> Vec<TypeName> {
+    if is_interface(root) {
+        return Vec::new();
+    }
+    let any = crate::types::wk::any();
+    let object = crate::types::wk::java_object();
+    let mut seen = crate::fx_hash::HashSet::default();
+    seen.insert(root);
+    let mut current = root;
+    let mut chain = Vec::new();
+    while let Some(superclass) = direct_supertypes(current)
+        .into_iter()
+        .find(|&sup| sup != any && sup != object && sup != TypeName::ROOT && !is_interface(sup))
+        .filter(|&sc| seen.insert(sc))
+    {
+        chain.push(superclass);
+        current = superclass;
+    }
+    chain
+}
+
+/// Ordered non-interface superclass chain of `root` over a unified [`SymbolSource`].
+pub(crate) fn superclass_chain(source: &dyn SymbolSource, root: TypeName) -> Vec<TypeName> {
+    superclass_chain_through(
+        root,
+        |owner| source.classifier(owner).is_some_and(|c| c.is_interface()),
+        |owner| {
+            source
+                .classifier(owner)
+                .map(|c| c.supertypes.iter().collect())
+                .unwrap_or_default()
+        },
+    )
 }
 
 /// Apply a runtime subtype named without source arguments to the generic arguments already known on
@@ -259,8 +217,8 @@ pub(crate) fn apply_subtype_arguments_from_supertype(
 /// supertypes of a Java raw type are raw: `Child extends Parent<C>` read raw is `Parent` raw over
 /// `C`'s erasure, and a supertype argument that is not one of `Child`'s formals erases `Parent`
 /// to its own raw application.
-pub(super) fn projected_supertypes(
-    source: &dyn SymbolSource,
+pub(crate) fn projected_supertypes(
+    source: &(impl SymbolSource + ?Sized),
     classifier: &crate::libraries::LibraryType,
     ty: Ty,
 ) -> Vec<Ty> {
@@ -408,7 +366,6 @@ mod tests {
     use crate::symbol_source::{SymbolNamespace, SymbolSource};
     use crate::types::{type_name, TypeParameters};
     use std::cell::Cell;
-    use std::rc::Rc;
     use std::sync::Arc;
 
     #[test]
@@ -471,12 +428,16 @@ mod tests {
     }
 
     impl SymbolSource for OneClassifier {
-        fn symbols(&self, _namespace: SymbolNamespace, name: &str) -> Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            _namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             self.queries.set(self.queries.get() + 1);
             if name != "CacheProbe" {
-                return Rc::new(ResolvedSymbols::default());
+                return std::sync::Arc::new(ResolvedSymbols::default());
             }
-            Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 classifier_name: Some(crate::types::type_name("sample/CacheProbe")),
                 classifier: Some(Arc::clone(&self.classifier)),
                 ..ResolvedSymbols::default()
@@ -497,64 +458,49 @@ mod tests {
     }
 
     #[test]
-    fn a_compilation_reuses_one_applied_supertype_projection() {
-        let (source, ty) = probe("kotlin/Any");
-        let _cache = SupertypeProjectionCache::enter();
-        assert_eq!(direct_supertypes(&source, ty), vec![Ty::obj("kotlin/Any")]);
-        assert_eq!(source.queries.get(), 1);
-        assert_eq!(direct_supertypes(&source, ty), vec![Ty::obj("kotlin/Any")]);
-        assert_eq!(source.queries.get(), 1);
-    }
+    fn applied_supertype_projections_belong_to_one_source_view() {
+        use crate::symbol_source::{CachedCompositeSource, SymbolQueryCache};
 
-    #[test]
-    fn a_later_compilation_does_not_reuse_the_previous_projection() {
-        let (first, ty) = probe("kotlin/Any");
-        {
-            let _cache = SupertypeProjectionCache::enter();
-            assert_eq!(direct_supertypes(&first, ty), vec![Ty::obj("kotlin/Any")]);
-        }
-        let (second, ty) = probe("kotlin/Number");
-        let _cache = SupertypeProjectionCache::enter();
-        assert_eq!(
-            direct_supertypes(&second, ty),
-            vec![Ty::obj("kotlin/Number")]
-        );
-        assert_eq!(second.queries.get(), 1);
-    }
+        let (common, ty) = probe("kotlin/Any");
+        let (platform, _) = probe("kotlin/Number");
+        let common_cache = SymbolQueryCache::default();
+        let platform_cache = SymbolQueryCache::default();
+        let common_view = CachedCompositeSource::new(vec![&common], &common_cache);
+        let platform_view = CachedCompositeSource::new(vec![&platform], &platform_cache);
 
-    #[test]
-    fn a_cached_projection_is_owned_by_the_compilation() {
-        let (source, ty) = probe("kotlin/Any");
-        {
-            let _cache = SupertypeProjectionCache::enter();
-            let applied = direct_supertypes(&source, ty);
-            let stored = stored_projection_ptr(ty).expect("projection stored");
-            let interned = crate::types::intern_tys(&applied);
-            assert_eq!(applied.as_slice(), interned);
-            assert_ne!(
-                stored,
-                interned.as_ptr(),
-                "a hierarchy result must not be the global type-argument slice"
+        for _ in 0..2 {
+            assert_eq!(direct_supertypes(&common_view, ty), [Ty::obj("kotlin/Any")]);
+            assert_eq!(
+                direct_supertypes(&platform_view, ty),
+                [Ty::obj("kotlin/Number")]
             );
-        };
-        assert!(stored_projection_ptr(ty).is_none());
+        }
+        assert_eq!(common.queries.get(), 1);
+        assert_eq!(platform.queries.get(), 1);
     }
 
     #[test]
     fn an_absent_classifier_is_looked_up_again() {
+        use crate::symbol_source::{CachedCompositeSource, SymbolQueryCache};
+
         let (source, _) = probe("kotlin/Any");
+        let cache = SymbolQueryCache::default();
+        let view = CachedCompositeSource::new(vec![&source], &cache);
         let absent = Ty::obj("sample/Absent");
-        let _cache = SupertypeProjectionCache::enter();
-        assert!(direct_supertypes(&source, absent).is_empty());
+        assert!(direct_supertypes(&view, absent).is_empty());
         assert_eq!(source.queries.get(), 1);
-        assert!(direct_supertypes(&source, absent).is_empty());
+        assert!(direct_supertypes(&view, absent).is_empty());
         assert_eq!(source.queries.get(), 2);
     }
 
     struct FunctionClassifiers;
 
     impl SymbolSource for FunctionClassifiers {
-        fn symbols(&self, namespace: SymbolNamespace, name: &str) -> std::rc::Rc<ResolvedSymbols> {
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<ResolvedSymbols> {
             let identity = namespace.existing_classifier(name);
             let classifier = identity.and_then(|identity| {
                 if identity == type_name("sample/IndirectCallable") {
@@ -576,7 +522,7 @@ mod tests {
                 }
                 function_classifiers::classifier(identity).map(function_classifiers::synthetic)
             });
-            std::rc::Rc::new(ResolvedSymbols {
+            std::sync::Arc::new(ResolvedSymbols {
                 companion_extensions: crate::libraries::Callables::None,
                 builtin_classifier: false,
                 classifier_name: classifier.as_ref().and(identity),
@@ -721,5 +667,45 @@ mod tests {
             Ty::obj_args("sample/Function1", &[Ty::Int, Ty::Int]),
             function,
         ));
+    }
+
+    #[test]
+    fn superclass_chain_skips_interfaces_root_any_and_stops_on_cycles() {
+        let leaf = TypeName::from("p/Leaf");
+        let iface = TypeName::from("p/Iface");
+        let java_mid = TypeName::from("p/JavaMid");
+        let kt_base = TypeName::from("p/KtBase");
+        let any = crate::types::wk::any();
+        let is_iface = |name| name == iface;
+        let parents = |name: TypeName| match () {
+            _ if name == leaf => vec![iface, java_mid],
+            _ if name == java_mid => vec![kt_base, iface],
+            _ if name == kt_base => vec![any],
+            _ => Vec::new(),
+        };
+        assert_eq!(
+            superclass_chain_through(leaf, is_iface, parents),
+            vec![java_mid, kt_base]
+        );
+        assert!(superclass_chain_through(iface, is_iface, parents).is_empty());
+
+        let cyc_a = TypeName::from("p/A");
+        let cyc_b = TypeName::from("p/B");
+        assert_eq!(
+            superclass_chain_through(
+                cyc_a,
+                |_| false,
+                |name| {
+                    if name == cyc_a {
+                        vec![cyc_b]
+                    } else if name == cyc_b {
+                        vec![cyc_a]
+                    } else {
+                        Vec::new()
+                    }
+                }
+            ),
+            vec![cyc_b]
+        );
     }
 }
