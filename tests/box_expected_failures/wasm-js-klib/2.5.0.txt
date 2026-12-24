@@ -44,7 +44,6 @@ casts/wasmCastMessagesWasmJs.kt
 classes/kt2566_2.kt
 classes/nestedInitBlocksWithLambda.kt
 closures/closuresAsSingleton.kt
-collections/clashWithInternalMapMethod.kt
 constants/kt9532.kt
 coroutines/controlFlow/breakFinally.kt
 coroutines/controlFlow/doWhileStatement.kt

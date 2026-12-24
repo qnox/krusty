@@ -2603,7 +2603,7 @@ fn composable_calls(
         .filter_map(|(index, expression)| {
             let origin = match expression {
                 IrExpr::Call { callee, .. } => match &**callee {
-                    Callee::Local(function)
+                    Callee::Local { function, .. }
                     | Callee::LocalDefault(function)
                     | Callee::LocalWithDefaults { function, .. }
                     | Callee::ClassStatic { function, .. }

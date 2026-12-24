@@ -51,7 +51,7 @@ impl IrFile {
                 IrExpr::Call {
                     callee: call_callee,
                     ..
-                } if let Callee::Local(function) = &**call_callee
+                } if let Callee::Local { function, .. } = &**call_callee
                     && self.lambda_origins.contains_key(function) =>
                 {
                     Some((index as ExprId, *function))
@@ -146,7 +146,7 @@ impl IrFile {
                 IrExpr::Call {
                     callee: ref call_callee,
                     ..
-                } if let Callee::Local(function) = &**call_callee
+                } if let Callee::Local { function, .. } = &**call_callee
                     && self.lambda_origins.contains_key(function) =>
                 {
                     Some(*function)
@@ -320,7 +320,7 @@ fn retarget_direct_inline_implementation(expression: &mut IrExpr, source: FunId,
         ..
     } = expression
     {
-        if let Callee::Local(function) = &mut **call_callee {
+        if let Callee::Local { function, .. } = &mut **call_callee {
             if *function == source {
                 *function = target;
             }

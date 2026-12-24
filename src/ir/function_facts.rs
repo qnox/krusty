@@ -82,6 +82,10 @@ pub struct FunctionFacts {
     /// inlines (a parameter that is not `noinline`), kept as an operand instead of converted to a
     /// function value. A lambda a call receives as a value keeps this unset.
     pub inlined_by_callee: bool,
+    /// The scope this lambda implementation's literal is written in: what a declaration inside the
+    /// lambda's body, which names the lambda's function or [`IrEnclosure::Lambda`], is nested in.
+    /// Every lambda has one except a literal with no enclosing scope.
+    pub written_in: Option<super::IrEnclosure>,
     /// Whether this static function stands for a member of a class the target realizes: it takes
     /// the member's dispatch receiver as its first parameter, so a call of the member reaches it
     /// with the receiver ahead of the arguments.
@@ -109,7 +113,8 @@ impl FunctionFacts {
             parameter_spans,
             continuation_ordinal,
             contract,
-            type_variable_parameters
+            type_variable_parameters,
+            written_in
         );
         self.debug_locals |= source.debug_locals;
         self.inlined_by_callee |= source.inlined_by_callee;
@@ -170,6 +175,11 @@ impl FunctionFactColumn {
 
 impl IrFile {
     /// Give `target` the facts `source` states.
+    /// The scope the literal `function` implements is written in.
+    pub fn lambda_written_in(&self, function: FunId) -> Option<super::IrEnclosure> {
+        self.function_facts.get(function).written_in
+    }
+
     pub(crate) fn inherit_function_facts(&mut self, source: FunId, target: FunId) {
         let facts = self.function_facts.get(source).clone();
         self.function_facts.get_mut(target).inherit_from(&facts);
