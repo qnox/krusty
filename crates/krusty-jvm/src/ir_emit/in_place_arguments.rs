@@ -166,7 +166,7 @@ fn straight_line_intrinsic(operation: &IrIntrinsic) -> bool {
             | IrIntrinsic::Ieee754Equals { .. }
     ) || matches!(
         operation,
-        IrIntrinsic::EnumValueOf { classifier }
+        IrIntrinsic::EnumValueOf { classifier, .. }
             if matches!(classifier.non_null().kind(), TyKind::Obj(..))
     )
 }

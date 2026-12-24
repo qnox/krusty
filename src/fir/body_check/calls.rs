@@ -1592,6 +1592,10 @@ impl BodyFirChecker<'_> {
         let reified_enum_operation = super::enum_reflection::reified_parameter_operation(
             selected.callable.compiler_intrinsic,
             selected.callable.ret,
+            selected
+                .callable
+                .external_identity
+                .filter(|_| selected.callable.inline.can_inline()),
             |classifier| {
                 ResolvedTy::new(classifier).map_err(|error| {
                     self.failure(

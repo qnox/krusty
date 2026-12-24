@@ -736,8 +736,8 @@ fn expression_reified_parameters(
         } if let krusty::ir::Callee::Intrinsic {
             operation:
                 krusty::ir::IrIntrinsic::TypeOf { ty: classifier }
-                | krusty::ir::IrIntrinsic::EnumValueOf { classifier }
-                | krusty::ir::IrIntrinsic::EnumValues { classifier }
+                | krusty::ir::IrIntrinsic::EnumValueOf { classifier, .. }
+                | krusty::ir::IrIntrinsic::EnumValues { classifier, .. }
                 | krusty::ir::IrIntrinsic::EnumEntries { classifier },
             ..
         } = &**call_callee =>

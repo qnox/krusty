@@ -1888,6 +1888,19 @@ impl Translation<'_> {
                 let array = self.operand_type(dispatch_receiver?)?;
                 (array_member(array, *operation)?, *ret)
             }
+            // `enumValueOf<T>`, `enumValues<T>` and `enumEntries<T>` of a reified parameter are
+            // written as the standard library's own call with that parameter as its one type
+            // argument, which is what kotlinc serializes and what the reader specializes.
+            Callee::Intrinsic { operation, ret }
+                if let Some((classifier, identity)) = operation.enum_reflection_call() =>
+            {
+                let fact = self.scope.callables.callable(identity)?;
+                if !self.supported(classifier) || !self.supported(*ret) {
+                    return None;
+                }
+                type_arguments = vec![classifier];
+                (call_target(fact)?, *ret)
+            }
             _ => return None,
         };
         let vararg = match callee {

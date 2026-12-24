@@ -4,7 +4,7 @@
 //! statics once the call's result names a concrete classifier. A type parameter stays
 //! unrealized until an inline expansion substitutes it.
 
-use crate::fir::{FirClassifierCallable, FirIntrinsic, ResolvedTy};
+use crate::fir::{ExternalCallableId, FirClassifierCallable, FirIntrinsic, ResolvedTy};
 use crate::libraries::CompilerIntrinsic;
 use crate::types::{Ty, TypeName};
 
@@ -14,26 +14,37 @@ use crate::types::{Ty, TypeName};
 pub(super) fn reified_parameter_operation<E>(
     intrinsic: Option<CompilerIntrinsic>,
     ret: Ty,
+    inline_dependency: Option<ExternalCallableId>,
     resolve: impl FnOnce(Ty) -> Result<ResolvedTy, E>,
 ) -> Result<Option<FirIntrinsic>, E> {
-    let (classifier, operation): (_, fn(ResolvedTy) -> FirIntrinsic) = match intrinsic {
-        Some(CompilerIntrinsic::EnumValueOf) => (Some(ret), |classifier| {
-            FirIntrinsic::EnumValueOf { classifier }
+    let (classifier, operation): (
+        _,
+        fn(ResolvedTy, Option<ExternalCallableId>) -> FirIntrinsic,
+    ) = match intrinsic {
+        Some(CompilerIntrinsic::EnumValueOf) => (Some(ret), |classifier, inline_dependency| {
+            FirIntrinsic::EnumValueOf {
+                classifier,
+                inline_dependency,
+            }
         }),
-        Some(CompilerIntrinsic::EnumValues) => (ret.array_elem(), |classifier| {
-            FirIntrinsic::EnumValues { classifier }
-        }),
-        Some(CompilerIntrinsic::EnumEntries) => {
-            (ret.non_null().type_args().first().copied(), |classifier| {
-                FirIntrinsic::EnumEntries { classifier }
+        Some(CompilerIntrinsic::EnumValues) => {
+            (ret.array_elem(), |classifier, inline_dependency| {
+                FirIntrinsic::EnumValues {
+                    classifier,
+                    inline_dependency,
+                }
             })
         }
+        Some(CompilerIntrinsic::EnumEntries) => (
+            ret.non_null().type_args().first().copied(),
+            |classifier, _| FirIntrinsic::EnumEntries { classifier },
+        ),
         _ => return Ok(None),
     };
     let Some(classifier) = classifier.filter(|ty| ty.non_null().is_ty_param()) else {
         return Ok(None);
     };
-    Ok(Some(operation(resolve(classifier)?)))
+    Ok(Some(operation(resolve(classifier)?, inline_dependency)))
 }
 
 pub(super) fn selected_classifier_call(
@@ -143,10 +154,12 @@ mod tests {
             reified_parameter_operation(
                 Some(CompilerIntrinsic::EnumValues),
                 Ty::array(parameter),
+                None,
                 resolved
             ),
             Ok(Some(FirIntrinsic::EnumValues {
-                classifier: ResolvedTy::new(parameter).unwrap()
+                classifier: ResolvedTy::new(parameter).unwrap(),
+                inline_dependency: None,
             }))
         );
     }
@@ -155,15 +168,22 @@ mod tests {
     fn enum_value_of_a_reified_parameter_is_a_template_operation() {
         let parameter = Ty::ty_param("T", Ty::obj("kotlin/Enum"));
         assert_eq!(
-            reified_parameter_operation(Some(CompilerIntrinsic::EnumValueOf), parameter, resolved),
+            reified_parameter_operation(
+                Some(CompilerIntrinsic::EnumValueOf),
+                parameter,
+                None,
+                resolved
+            ),
             Ok(Some(FirIntrinsic::EnumValueOf {
-                classifier: ResolvedTy::new(parameter).unwrap()
+                classifier: ResolvedTy::new(parameter).unwrap(),
+                inline_dependency: None,
             }))
         );
         assert_eq!(
             reified_parameter_operation(
                 Some(CompilerIntrinsic::EnumValueOf),
                 Ty::obj("Color"),
+                None,
                 resolved
             ),
             Ok(None)
@@ -176,6 +196,7 @@ mod tests {
             reified_parameter_operation(
                 Some(CompilerIntrinsic::EnumValues),
                 Ty::array(Ty::obj("Color")),
+                None,
                 resolved
             ),
             Ok(None)
