@@ -395,9 +395,14 @@ fn inline_callee(ir: &IrFile, site: ExprId) -> Result<Option<FunId>, KlibBodyDec
 struct InlinedLambda {
     function: FunId,
     captures: Vec<u32>,
+    /// The type arguments the lambda's body reads. A default lambda belongs to the inline function
+    /// it is a default of, so its body names that function's type parameters, which the call
+    /// expanding the default binds; a lambda a caller passes names the caller's own.
+    bindings: TypeBindings,
 }
 
 /// The type arguments an expanded body reads, by the type parameter they bind.
+#[derive(Clone, Default)]
 struct TypeBindings {
     arguments: HashMap<String, Ty>,
     reified: HashMap<String, Ty>,
@@ -515,13 +520,18 @@ impl Expansion {
                 })?;
                 let copy = self.default_copy(ir, default, &frame, &bindings)?;
                 if spliced && matches!(ir.expr(copy), IrExpr::Lambda { sam: None, .. }) {
-                    self.lambda(ir, copy, &mut statements)?
+                    let slot = self.lambda(ir, copy, &mut statements)?;
+                    if let Some(lambda) = slot.and_then(|slot| self.lambdas.get_mut(&slot)) {
+                        lambda.bindings = bindings.clone();
+                    }
+                    slot
                 } else {
                     let ty = parameter.ok_or_else(|| {
                         KlibBodyDeclineReason::SignatureMismatch(
                             "an inline call omits a parameter its function lacks".to_owned(),
                         )
                     })?;
+                    let ty = crate::types::ty_subst_keep_unbound(ty, &bindings.arguments);
                     Some(self.declare(ir, &mut statements, ty, copy)?)
                 }
             } else {
@@ -539,6 +549,7 @@ impl Expansion {
                 match (lambda, omits, parameter) {
                     (Some(slot), ..) => Some(slot),
                     (None, true, Some(ty)) => {
+                        let ty = crate::types::ty_subst_keep_unbound(ty, &bindings.arguments);
                         Some(self.declare(ir, &mut statements, ty, argument)?)
                     }
                     (None, ..) => {
@@ -634,6 +645,7 @@ impl Expansion {
                 InlinedLambda {
                     function: impl_fn,
                     captures: slots,
+                    bindings: TypeBindings::default(),
                 }
             }
             _ => return Ok(None),
@@ -731,7 +743,14 @@ impl Expansion {
             .map(|slot| InlineOperand::Slot(*slot))
             .chain(args.into_iter().map(InlineOperand::Value))
             .collect();
-        self.splice(ir, site, lambda.function, operands, Vec::new())?;
+        self.splice_bound(
+            ir,
+            site,
+            lambda.function,
+            operands,
+            Vec::new(),
+            &lambda.bindings,
+        )?;
         Ok(())
     }
 
