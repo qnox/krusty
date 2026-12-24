@@ -343,6 +343,7 @@ pub(in super::super) fn expand_calls_from(
     let mut expansion = Expansion {
         next_temporary: crate::inline_expansion::fresh_value_base(ir),
         stack: HashSet::default(),
+        definition_stacks: HashMap::default(),
         lambdas: HashMap::default(),
         blocks: HashSet::default(),
         prepared: HashSet::default(),
@@ -408,6 +409,10 @@ struct Expansion {
     next_temporary: u32,
     /// The inline functions and lambdas whose expansion is in progress.
     stack: HashSet<FunId>,
+    /// The expansions in progress where each inlined lambda was written. A lambda's body runs in
+    /// its callee's expansion, but it belongs to the caller: a call in it is recursive only through
+    /// what was being expanded where the lambda is written.
+    definition_stacks: HashMap<FunId, HashSet<FunId>>,
     /// The local each inlined parameter's lambda stands in, by the slot the copied bodies read.
     lambdas: HashMap<u32, InlinedLambda>,
     /// The unintercepted suspension blocks expanded into the bodies that suspend through them.
@@ -631,6 +636,9 @@ impl Expansion {
                 }
                 // The lambda is expanded at each invocation, never created.
                 ir.inline_only_fns.insert(impl_fn);
+                self.definition_stacks
+                    .entry(impl_fn)
+                    .or_insert_with(|| self.stack.clone());
                 InlinedLambda {
                     function: impl_fn,
                     captures: slots,
@@ -731,7 +739,13 @@ impl Expansion {
             .map(|slot| InlineOperand::Slot(*slot))
             .chain(args.into_iter().map(InlineOperand::Value))
             .collect();
-        self.splice(ir, site, lambda.function, operands, Vec::new())?;
+        let written = self.definition_stacks.get(&lambda.function).cloned();
+        let running = written.map(|written| std::mem::replace(&mut self.stack, written));
+        let expanded = self.splice(ir, site, lambda.function, operands, Vec::new());
+        if let Some(running) = running {
+            self.stack = running;
+        }
+        expanded?;
         Ok(())
     }
 
