@@ -42337,7 +42337,12 @@ impl<'a> Checker<'a> {
         if let Some(receiver_ref) = self.file.anon_fun_receivers.get(&e.0).cloned() {
             return self.check_anonymous_extension_function(scope, e, &receiver_ref, label);
         }
-        self.check_lambda_shape_with_postponed_diagnostics(scope, e, shape, label, mode)
+        let checked =
+            self.check_lambda_shape_with_postponed_diagnostics(scope, e, shape, label, mode);
+        // A lambda passed to a call is not finalized as an expression: freeze its value facts
+        // here, and let a closed re-check replace a probe's.
+        self.record_flexible_value(e);
+        checked
     }
 
     pub(super) fn check_lambda_shape_with_postponed_diagnostics(
