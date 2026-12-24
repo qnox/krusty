@@ -404,7 +404,10 @@ fn supertype_application(
             Some(_) => return Err(mismatch("an object repeats one overridden supertype")),
         }
     }
-    found.ok_or_else(|| mismatch("an override's declaring type is not a supertype of the object"))
+    // `Any` is the supertype of every class, declared or not.
+    found
+        .or_else(|| (owner == crate::types::type_name("kotlin/Any")).then(|| Ty::obj_name(owner)))
+        .ok_or_else(|| mismatch("an override's declaring type is not a supertype of the object"))
 }
 
 struct AdmittedInterface {
@@ -708,7 +711,7 @@ impl DeclaredClassModel<'_> {
             None
         };
         let resolve = |signature: &KlibIrSignature| classifier(self.bodies, self.module, signature);
-        class_formals(arena, class, outer, &resolve).ok()
+        class_formals(arena, self.bodies, self.module, class, outer, &resolve).ok()
     }
 }
 
@@ -875,7 +878,7 @@ pub(super) fn linked_member(
 ) -> super::body_lowering::LinkedCallee {
     let declared = &ir.functions[function as usize];
     super::body_lowering::LinkedCallee {
-        callee: crate::ir::Callee::Local(function),
+        callee: crate::ir::Callee::local(function),
         receiver: Some(class.self_type),
         params: declared.params.clone(),
         ret: declared.ret,
@@ -1111,7 +1114,7 @@ fn prepare_interface<'a>(
         variances: _,
         bounds,
         // An interface is never inner, so no outer instance's type parameters are its own.
-    } = class_formals(arena, class, None, &resolve)?;
+    } = class_formals(arena, source.bodies, source.module, class, None, &resolve)?;
     let AuthenticatedSupertypes {
         supertypes,
         interfaces,
@@ -1321,7 +1324,7 @@ fn prepare<'a>(
         ),
         None => None,
     };
-    let formals = class_formals(arena, class, outer, &resolve)?;
+    let formals = class_formals(arena, source.bodies, source.module, class, outer, &resolve)?;
     prepare_class(
         source,
         signature,
@@ -2307,9 +2310,14 @@ fn local_superclass_roots(scope: &MemberScope<'_>) -> Vec<Ty> {
         let Some((arena, class)) = scope.bodies.module_local_class(scope.module, &signature) else {
             break;
         };
-        let Ok(ClassFormals { types, formals, .. }) =
-            class_formals(arena, class, None, scope.resolve)
-        else {
+        let Ok(ClassFormals { types, formals, .. }) = class_formals(
+            arena,
+            scope.bodies,
+            scope.module,
+            class,
+            None,
+            scope.resolve,
+        ) else {
             break;
         };
         let Some(arguments) = applied
@@ -2391,6 +2399,8 @@ struct ClassFormals {
 
 fn class_formals(
     arena: &KlibIrArena,
+    bodies: &KlibDeclarationBodies,
+    module: &str,
     class: &KlibIrClass,
     outer: Option<&KlibIrClass>,
     resolve: &dyn Fn(&KlibIrSignature) -> Result<Option<TypeName>, KlibBodyDeclineReason>,
@@ -2456,6 +2466,9 @@ fn class_formals(
             return Err(mismatch("a non-public class repeats a type parameter"));
         }
     }
+    // A field or bound may name another public declaration's own type parameter, as a plugin
+    // wrote it; it reads as that parameter's erasure.
+    super::foreign_type_parameters::bind(&mut types, arena, bodies, module)?;
     Ok(ClassFormals {
         types,
         formals,
@@ -2727,6 +2740,23 @@ mod tests {
                 &lookup
             ),
             Err(mismatch("an object repeats one overridden supertype")),
+        );
+    }
+
+    #[test]
+    fn any_is_the_supertype_of_an_object_that_declares_none() {
+        let lookup = |_: Ty, _: TypeName| None;
+        let any = type_name("kotlin/Any");
+        assert_eq!(
+            supertype_application(&[], any, &lookup),
+            Ok(Ty::obj_name(any))
+        );
+        let other = type_name("fixture/Tag");
+        assert_eq!(
+            supertype_application(&[], other, &lookup),
+            Err(mismatch(
+                "an override's declaring type is not a supertype of the object"
+            )),
         );
     }
 

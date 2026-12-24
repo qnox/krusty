@@ -20,7 +20,7 @@ use crate::metadata::klib_ir::KlibIrSignature;
 use std::sync::Arc;
 
 mod emitted_callables;
-pub(crate) use emitted_callables::EmittedCallForms;
+pub(crate) use emitted_callables::{EmittedCallForms, KlibTypeArgument};
 mod lexical_values;
 
 macro_rules! arena_id {
@@ -874,6 +874,16 @@ pub struct KlibIrDeclarationBase {
     /// The serialized flag word, bit layout per declaration kind, kept undecoded.
     pub flags: u64,
     pub annotations: Vec<KlibIrAnnotation>,
+}
+
+impl KlibIrDeclarationBase {
+    /// The wire spelling of Kotlin's `IrDeclarationOrigin.GeneratedByPlugin`.
+    pub(crate) fn generated_by_plugin(&self) -> bool {
+        self.origin
+            .strip_prefix("GENERATED[")
+            .and_then(|origin| origin.strip_suffix(']'))
+            .is_some_and(|plugin| !plugin.is_empty())
+    }
 }
 
 /// An annotation application: a constructor call of the annotation class.

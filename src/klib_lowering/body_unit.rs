@@ -55,6 +55,7 @@ pub(super) mod inline_functions;
 mod local_class;
 mod member_accessors;
 mod metadata_functions;
+mod outside_members;
 mod pending_bodies;
 use pending_bodies::{lower_pending_body, PendingBody, PendingInitialization};
 mod private_members;
@@ -1412,6 +1413,14 @@ impl<'s> CallLinker for Linker<'_, 's> {
         self.declare_inherited_members(ir, signature, owner)
     }
 
+    fn link_js_external_constructor(
+        &mut self,
+        ir: &mut IrFile,
+        callee: &KlibIrSignature,
+    ) -> Result<Option<LinkedCallee>, KlibBodyDeclineReason> {
+        Ok(self.file_local_js_external(ir, callee))
+    }
+
     fn link_local_constructor(
         &mut self,
         ir: &mut IrFile,
@@ -1446,6 +1455,9 @@ impl<'s> CallLinker for Linker<'_, 's> {
             return self.link_local_member(ir, callee);
         };
         let signature = KlibDeclarationSignature::FileLocal { file, slot };
+        if let Some(linked) = self.file_local_js_external(ir, callee) {
+            return Ok(linked);
+        }
         // A top-level function private to its file is the declaration of its own tree; every
         // other file-local function the library serializes is a member of a file-local class.
         match self.file_local_origin(file, slot) {
@@ -1768,17 +1780,29 @@ impl<'s> CallLinker for Linker<'_, 's> {
         &mut self,
         ir: &mut IrFile,
         callee: &KlibAccessorIdSignature,
+        types: &super::klib_types::KlibTypeParameters,
     ) -> Result<Option<EmittedProperty>, KlibBodyDeclineReason> {
         let identity = self.accessor_identity(callee)?;
         let Some(linked) = self.private_class_member(ir, &identity)? else {
             return Ok(None);
         };
-        let (Callee::Local(getter), Some(owner)) = (linked.callee, linked.receiver) else {
+        let (
+            Callee::Local {
+                function: getter, ..
+            },
+            Some(owner),
+        ) = (linked.callee, linked.receiver)
+        else {
             return Ok(None);
         };
         let Some(name) = callee.property().declaration().segments().last() else {
             return Ok(None);
         };
+        // A reference reflects the property's type, which may name the class's type parameters:
+        // the class declares them as an installed class does.
+        if let Some(class) = owner.kotlin_class_internal() {
+            self.publish_continuation_owner(ir, &identity.module, class, types)?;
+        }
         Ok(Some(EmittedProperty {
             name: name.as_str().into(),
             getter,
@@ -1822,7 +1846,10 @@ impl<'s> CallLinker for Linker<'_, 's> {
         };
         let name = Box::<str>::from(name);
         let linked = self.link_local_function(ir, getter)?;
-        let Callee::Local(getter) = linked.callee else {
+        let Callee::Local {
+            function: getter, ..
+        } = linked.callee
+        else {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "a property private to its file whose getter is not a function of this unit",
             ));
@@ -2038,6 +2065,12 @@ impl<'s> CallLinker for Linker<'_, 's> {
             {
                 return Ok(linked);
             }
+            if let Some(linked) = self
+                .private_interface_member(ir, &identity)
+                .map_err(callee_declined)?
+            {
+                return Ok(linked);
+            }
         }
         if let Some(linked) = self
             .installed_member(ir, &identity)
@@ -2130,7 +2163,7 @@ impl<'s> Linker<'_, 's> {
         let vararg = parameter_vararg(declaration);
         let declaration = &ir.functions[function as usize];
         Ok(LinkedCallee {
-            callee: Callee::Local(function),
+            callee: Callee::local(function),
             receiver: None,
             params: declaration.params.clone(),
             ret: declaration.ret,
@@ -2267,70 +2300,6 @@ impl<'s> Linker<'_, 's> {
         })
     }
 
-    /// The header of `declaration`, a callable realized outside this unit (by the target, by its
-    /// provider, or by an earlier unit), with the formals of its class. A member of a generic
-    /// class is read at its class's type arguments, which the call binds from its dispatch
-    /// receiver.
-    fn outside_member_header(
-        &self,
-        selected: Option<KlibBodyCallable<'s>>,
-        purpose: HeaderPurpose,
-        arena: &'s KlibIrArena,
-        declaration: &'s KlibIrFunction,
-    ) -> Result<(FunctionHeader, Vec<String>), KlibBodyDeclineReason> {
-        let class = match selected {
-            Some(selected)
-                if selected
-                    .class_contract()
-                    .is_some_and(|class| !class.parameters.formals.is_empty()) =>
-            {
-                Some(super::class_headers::authenticate(
-                    selected,
-                    self.sources.bodies,
-                )?)
-            }
-            _ => None,
-        };
-        match class {
-            Some(class) => {
-                super::class_headers::authenticate_receiver(
-                    class.contract,
-                    class.arena,
-                    class.function,
-                )?;
-                let header = super::function_lowering::raw_function_header_with_class(
-                    selected,
-                    purpose,
-                    class.arena,
-                    class.function,
-                    class.types,
-                )?;
-                Ok((header, class.formals))
-            }
-            None => Ok((
-                raw_function_header(selected, purpose, arena, declaration)?,
-                Vec::new(),
-            )),
-        }
-    }
-
-    /// The facts a call of the member `identity`, which a target realizes, carries, as the
-    /// unit's closure froze them from the member hierarchy.
-    fn external_member_edge(
-        &self,
-        identity: &KlibDependencyCallable,
-    ) -> Result<super::CallEdge, KlibBodyDeclineReason> {
-        self.sources
-            .callees
-            .member_edge(identity)
-            .cloned()
-            .ok_or_else(|| {
-                KlibBodyDeclineReason::SignatureMismatch(
-                    "a member realized outside the unit has no frozen call edge".to_owned(),
-                )
-            })
-    }
-
     /// The exact declaration of the `indices` getter a loop calls, which dependency preparation
     /// reached as the loop's edge.
     fn indices_getter_identity(
@@ -2390,7 +2359,7 @@ impl<'s> Linker<'_, 's> {
             ));
         };
         Ok(LinkedCallee {
-            callee: Callee::Local(function),
+            callee: Callee::local(function),
             receiver: Some(receiver),
             params: params.to_vec(),
             ret: declared.ret,
@@ -2650,6 +2619,18 @@ impl<'s> Linker<'_, 's> {
     ) -> Result<FunId, KlibBodyDeclineReason> {
         // A host function has no body to queue; the target imports it.
         if let Some(declared) = host_imports::declare(ir, arena, function, &header) {
+            if !function.type_parameters.is_empty() {
+                super::function_lowering::sign_type_parameters(
+                    ir,
+                    declared,
+                    function,
+                    &header,
+                    selected,
+                    &mut |name| {
+                        self.bound_is_interface(&identity.module, header.type_parameters(), name)
+                    },
+                )?;
+            }
             self.functions.insert(identity.clone(), declared);
             return Ok(declared);
         }
@@ -2690,6 +2671,18 @@ impl<'s> Linker<'_, 's> {
         }
         let callee = inline_functions::Candidate::new(declared, function, &header, selected);
         callee.declare(ir, self.root, identity, &mut |name| self.is_interface(name))?;
+        if !function.type_parameters.is_empty() {
+            super::function_lowering::sign_type_parameters(
+                ir,
+                declared,
+                function,
+                &header,
+                selected,
+                &mut |name| {
+                    self.bound_is_interface(&identity.module, header.type_parameters(), name)
+                },
+            )?;
+        }
         self.functions.insert(identity.clone(), declared);
         if let Some(formals) = self.private_members.get_mut(identity) {
             *formals = header.own_formals(function);
