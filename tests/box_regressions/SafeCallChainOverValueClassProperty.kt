@@ -1,4 +1,4 @@
-@JvmInline
+OPTIONAL_JVM_INLINE_ANNOTATION
 value class Label(val text: String)
 
 class Item(val label: Label, val name: String)

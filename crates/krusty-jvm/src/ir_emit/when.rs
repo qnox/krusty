@@ -210,7 +210,7 @@ impl Emitter<'_> {
         let null_path = exit.map_or_else(|| code.new_label(), |(label, _)| label);
         // A guard folded to a constant `null` receiver jumps unconditionally: the selector is dead
         // and is not laid down, as `emit_when` treats a constant-false arm.
-        let always_null = if self.never_null_chain_guards.remove(&expression) {
+        let always_null = if self.safe_call_chains.take_never_null_guard(expression) {
             // `x == null` on a non-null value class: the operand is evaluated and dropped.
             self.emit_discarded_comparison(guard, code);
             false
@@ -318,7 +318,7 @@ impl Emitter<'_> {
         }
         self.bind(null_path, code);
         // A chain's inner guards jumped here before its later receiver temporaries were stored.
-        if let Some(temporaries) = self.safe_call_exit_temporaries.remove(&null_path) {
+        if let Some(temporaries) = self.safe_call_chains.take_exit_temporaries(null_path) {
             self.unassigned_values.extend(temporaries);
         }
         code.restore_stack(&emission.entry_stack);
