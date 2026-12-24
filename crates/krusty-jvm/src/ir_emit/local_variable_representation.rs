@@ -32,6 +32,9 @@ pub(super) fn slot_type(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Ty {
     if let Some((_, _, slot)) = shared_cell_snapshot(ir, declaration) {
         return slot;
     }
+    if let Some(element) = spliced_cell_element(ir, declaration) {
+        return crate::shared_captures::holder_ty(&element);
+    }
     let declared = ir
         .deferred_local_types
         .get(&declaration)
@@ -43,6 +46,21 @@ pub(super) fn slot_type(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Ty {
         slot => slot,
     };
     erased_inline_parameter_slot(ir, declaration, semantic).unwrap_or(slot)
+}
+
+/// The element of the cell a spliced lambda's capture local holds: the local's initializer reads
+/// the class field that stores the cell, so the local is the cell and not the captured value.
+fn spliced_cell_element(ir: &IrFile, declaration: ExprId) -> Option<Ty> {
+    let IrExpr::Variable {
+        init: Some(initializer),
+        ..
+    } = ir.expr(declaration)
+    else {
+        return None;
+    };
+    matches!(ir.expr(*initializer), IrExpr::GetField { .. })
+        .then(|| ir.shared_cell_element(*initializer))
+        .flatten()
 }
 
 /// A safe cast snapshots an object cell's field before testing it, without narrowing that field
@@ -96,6 +114,9 @@ fn erased_inline_parameter_slot(ir: &IrFile, declaration: ExprId, semantic: Ty) 
 
 /// The built-in primitive a declaration holds boxed in its erased inline type-parameter slot.
 pub(super) fn boxed_scalar_slot(ir: &IrFile, declaration: ExprId, semantic: Ty) -> Option<Ty> {
+    if spliced_cell_element(ir, declaration).is_some() {
+        return None;
+    }
     let primitive = ir_ty_to_jvm(&stored_value_ty(semantic));
     (primitive.scalar_value_repr() == Some(primitive)
         && slot_type(ir, declaration, semantic).is_reference())
@@ -316,6 +337,30 @@ impl Emitter<'_> {
         }
     }
 
+    /// The slot a default lambda's parameter shares with the operand it stores again inside the
+    /// lambda's frame: kotlinc loads and stores the one local (`aload_2; astore_2`), the frame
+    /// naming it. The declaration reads exactly the value whose slot it takes.
+    fn default_lambda_parameter_slot(
+        &self,
+        declaration: ExprId,
+        initializer: Option<ExprId>,
+        slot_ty: Ty,
+    ) -> Option<u16> {
+        if !matches!(
+            self.ir.debug_local_provenance(declaration),
+            Some(IrDebugLocalProvenance::DefaultLambdaParameter { .. })
+        ) {
+            return None;
+        }
+        let IrExpr::GetValue(stored) = self.ir.expr(initializer?) else {
+            return None;
+        };
+        self.slots
+            .get(stored)
+            .filter(|(_, existing)| *existing == slot_ty)
+            .map(|(slot, _)| *slot)
+    }
+
     pub(super) fn emit_local_variable(
         &mut self,
         declaration: ExprId,
@@ -383,7 +428,8 @@ impl Emitter<'_> {
             .filter(|(_, existing)| {
                 *existing == slot_ty || (is_reference(*existing) && is_reference(slot_ty))
             })
-            .map(|(slot, _)| slot);
+            .map(|(slot, _)| slot)
+            .or_else(|| self.default_lambda_parameter_slot(declaration, initializer, slot_ty));
         // Reserve source declarations and argument-order holders before evaluating the initializer.
         // kotlinc's frame does the same, so an initializer's temporary occupies the next slot
         // rather than the variable's. An expanded callable's formal binding instead starts after
@@ -396,15 +442,31 @@ impl Emitter<'_> {
         // folding declares the inner receiver's temporary first and keeps it until the chain
         // ends, so this one takes the slot above it.
         let chained_receiver = self.is_chained_receiver(index);
+        let is_elvis_temporary = self.ir.elvis_temporaries.contains_key(&declaration);
+        let over_safe_call = initializer.is_some_and(|initializer| {
+            matches!(
+                self.ir.expr(initializer),
+                IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
+            )
+        });
+        let enter_slot = |emitter: &mut Self| {
+            if holds_operand {
+                emitter
+                    .frame
+                    .enter(super::frame_map::FrameKey::CallOperand(index), slot_ty)
+            } else if is_elvis_temporary && !over_safe_call {
+                let slot = emitter
+                    .frame
+                    .enter_without_peak(super::frame_map::FrameKey::Value(index), slot_ty);
+                emitter.slots.insert(index, (slot, slot_ty));
+                emitter.unassigned_values.insert(index);
+                slot
+            } else {
+                emitter.enter_unassigned_value(index, slot_ty, false)
+            }
+        };
         let entered = reused.or_else(|| {
-            (!chained_receiver && (!holds_operand || holds_evaluation)).then(|| {
-                if holds_operand {
-                    self.frame
-                        .enter(super::frame_map::FrameKey::CallOperand(index), slot_ty)
-                } else {
-                    self.enter_unassigned_value(index, slot_ty, false)
-                }
-            })
+            (!chained_receiver && (!holds_operand || holds_evaluation)).then(|| enter_slot(self))
         });
 
         if let Some(cell) = initializer.and_then(|value| self.stored_shared_cell(value)) {
@@ -423,12 +485,7 @@ impl Emitter<'_> {
             // mark to do it.
             // An elvis over a safe call shares that call's null test and declares no temporary of
             // its own.
-            let over_safe_call = matches!(
-                self.ir.expr(initializer),
-                IrExpr::Block { value: Some(guard), .. } if self.ir.null_guards.contains(guard)
-            );
-            let inside_condition = guard.is_some()
-                || self.ir.elvis_temporaries.contains_key(&declaration) && !over_safe_call;
+            let inside_condition = guard.is_some() || is_elvis_temporary && !over_safe_call;
             let materialize = |emitter: &mut Self, code: &mut CodeBuilder| {
                 emitter.materialize_initializer(
                     declaration,
@@ -441,7 +498,7 @@ impl Emitter<'_> {
             };
             if inside_condition {
                 self.in_condition(|emitter| materialize(emitter, code));
-            } else if over_safe_call && self.ir.elvis_temporaries.contains_key(&declaration) {
+            } else if over_safe_call && is_elvis_temporary {
                 let outer = self
                     .inside_folded_elvis_safe_call
                     .replace(super::slot_words(slot_ty));

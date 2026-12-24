@@ -375,7 +375,7 @@ impl MachineStorage for ContinuationFields {
                     unreachable!("a copied call retains its node kind")
                 };
                 match &mut **callee {
-                    Callee::Local(function) | Callee::ClassStatic { function, .. }
+                    Callee::Local { function, .. } | Callee::ClassStatic { function, .. }
                         if self.suspend_functions.contains(function) => {}
                     Callee::External { params, ret, .. } => {
                         params.push(continuation_ty);

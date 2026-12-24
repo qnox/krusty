@@ -348,9 +348,9 @@ pub(super) fn inline_functions_exporting_private_access(
     exporting
 }
 
-/// The inline functions of this file whose compiled body some other JVM class of the file
-/// inlines: a call recorded as inlined from a compiled body, in a context whose owner is not the
-/// context declaring the callee.
+/// The inline functions of this file whose body some other JVM class of the file inlines: a call
+/// recorded as inlined from a compiled body, or an expansion copied from the declaration, in a
+/// context whose owner is not the context declaring the callee.
 fn compiled_inline_callees_of_other_classes(
     ir: &IrFile,
     contexts: &[EmissionContext],
@@ -373,6 +373,12 @@ fn compiled_inline_callees_of_other_classes(
             if let Some(callee) = ir.compiled_inline_call(expression) {
                 if declaring_owner(callee).is_some_and(|owner| owner != context.owner) {
                     callees.insert(callee);
+                }
+            }
+            // A same-module expansion copies the declaration's body into this class too.
+            for frame in ir.inline_copy_provenance(expression).into_iter().flatten() {
+                if declaring_owner(frame.function).is_some_and(|owner| owner != context.owner) {
+                    callees.insert(frame.function);
                 }
             }
             krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| stack.push(child));
@@ -449,7 +455,7 @@ fn inline_template_dependencies(ir: &IrFile, root: krusty::ir::ExprId) -> Vec<u3
 
 fn local_callee_function(callee: &krusty::ir::Callee) -> Option<u32> {
     match callee {
-        krusty::ir::Callee::Local(function)
+        krusty::ir::Callee::Local { function, .. }
         | krusty::ir::Callee::LocalDefault(function)
         | krusty::ir::Callee::LocalWithDefaults { function, .. }
         | krusty::ir::Callee::ClassStatic { function, .. }
@@ -1277,7 +1283,7 @@ impl Walk<'_> {
             IrExpr::Call {
                 callee: call_callee,
                 ..
-            } if let Callee::Local(function) = &**call_callee
+            } if let Callee::Local { function, .. } = &**call_callee
                 && self.helper_access.foreign_owner(*function).is_none() =>
             {
                 self.local_function_owner(*function)

@@ -202,6 +202,33 @@ impl CodeBuilder {
         }
     }
 
+    /// Mark `line` on the jump the code ends on, which an inlined frame's return leaves behind
+    /// its body (it targets the next instruction; its operand is written when the method
+    /// finishes): kotlinc writes the frame's closing line before that return. Returns whether
+    /// the code ended on such a jump; otherwise nothing is marked.
+    pub fn mark_line_on_trailing_jump(&mut self, line: u32) -> bool {
+        const GOTO: u8 = 0xa7;
+        const NOP: u8 = 0x00;
+        let mut end = self.bytes.len();
+        // The `nop` the inliner writes behind the jump belongs to the closing line too.
+        if self.bytes.last() == Some(&NOP) && end > 3 && self.bytes[end - 4] == GOTO {
+            end -= 1;
+        }
+        if end < 3 || self.bytes[end - 3] != GOTO {
+            return false;
+        }
+        let jump = (end - 3) as u16;
+        if self.line_marks.last().is_some_and(|&(pc, _)| pc > jump) {
+            return false;
+        }
+        let line = line.min(u32::from(u16::MAX)) as u16;
+        if self.lines.mark(line) {
+            self.line_marks.push((jump, line));
+            self.line_binds.entry(jump).or_insert(self.next_bind);
+        }
+        true
+    }
+
     /// An entry for `line` at the current offset without consulting the mapper: a line the
     /// inliner copies with an inline body, or the caller's line kotlinc registers again after an
     /// inlined call inside a condition (`markLineNumberAfterInlineIfNeeded`). The line the mapper
@@ -359,7 +386,7 @@ impl CodeBuilder {
     /// next mark of any line is written.
     pub fn line_after_inline(&mut self, register: bool) {
         if let Some(line) = self.lines.after_inline(register) {
-            self.inlined_line(line);
+            self.restore_inlined_caller_line(line);
         }
     }
 
@@ -494,7 +521,7 @@ impl CodeBuilder {
                 self.inlined_line_marks.remove(position);
             }
         }
-        self.inlined_line(line);
+        self.restore_inlined_caller_line(line);
     }
 
     /// The recorded `LineNumberTable` marks (empty for a body emitted without line info).
@@ -652,6 +679,17 @@ mod tests {
             code.inlined_line_marks().collect::<Vec<_>>(),
             [(0, 4), (1, 4)]
         );
+    }
+
+    #[test]
+    fn resuming_an_inlined_line_after_its_anchor_puts_that_line_in_effect() {
+        let mut code = CodeBuilder::new(0);
+        code.mark_line(4);
+        code.nop();
+        code.forget_line();
+        code.resume_inlined_line_after_trailing_nop(4);
+        code.mark_line(4);
+        assert_eq!(code.line_marks(), &[(0, 4), (1, 4)]);
     }
 
     #[test]

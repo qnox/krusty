@@ -38,6 +38,7 @@ pub(in crate::codegen) fn target_owns_call(
 ) -> bool {
     super::declared_by_string_builder(fact)
         || super::array_storage::calls::call_of(fact).is_some()
+        || super::js_references::call_of(fact).is_some()
         || fact
             .declared_signature()
             .and_then(krusty::backend::throwable_storage::SuppressionAccessor::from_declaration)

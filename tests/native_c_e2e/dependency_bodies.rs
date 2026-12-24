@@ -59,6 +59,63 @@ import platform.posix.getpid
 fun process(): Int = getpid()
 ";
 
+const ERRNO_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import platform.posix.close
+import platform.posix.errno
+import platform.posix.kill
+
+fun failedClose(): Int {
+    close(-1)
+    return errno
+}
+
+fun failedCalls(): String {
+    close(-1)
+    val first = errno
+    kill(2147483647, 0)
+    val second = errno
+    val kept = errno
+    return \"$first/$second/$kept\"
+}
+";
+
+const ERRNO_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+
+import lib.failedCalls
+import lib.failedClose
+import platform.posix.close
+import platform.posix.errno
+
+fun box(): String {
+    close(-1)
+    if (errno != 9) return \"source EBADF expected, got $errno\"
+    val own = failedClose()
+    if (own != 9) return \"EBADF expected, got $own\"
+    val calls = failedCalls()
+    return if (calls == \"9/3/3\") \"OK\" else \"errno across calls: $calls\"
+}
+";
+
+const VARIADIC_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import platform.posix.F_GETFD
+import platform.posix.fcntl
+
+fun descriptorFlags(): Int = fcntl(1, F_GETFD)
+";
+
+const VARIADIC_CONSUMER: &str = "\
+import lib.descriptorFlags
+
+fun box(): String = if (descriptorFlags() >= 0) \"OK\" else \"fcntl failed\"
+";
+
 const PROCESS_CONSUMER: &str = "\
 import lib.process
 
@@ -131,10 +188,30 @@ fn compile_consumer(
     libraries: &[KlibLibraryInput],
     consumer: &str,
 ) -> Result<Vec<Vec<u8>>, String> {
-    let (libraries, imports) =
-        krusty_native::NativeKlibInputs::open(libraries, target, KlibSignatureLink::default())
-            .map(krusty_native::NativeKlibInputs::into_parts)
-            .expect("open the consumer's KLIBs");
+    compile_consumer_with_platform(
+        target,
+        libraries,
+        consumer,
+        &krusty_native::PlatformLibraries::none(),
+    )
+}
+
+/// As [`compile_consumer`], with krusty's own `platform` libraries standing in for the stock
+/// ones among `libraries`.
+fn compile_consumer_with_platform(
+    target: NativeTarget,
+    libraries: &[KlibLibraryInput],
+    consumer: &str,
+    platform: &krusty_native::PlatformLibraries,
+) -> Result<Vec<Vec<u8>>, String> {
+    let (libraries, imports) = krusty_native::NativeKlibInputs::open_with_platform(
+        libraries,
+        target,
+        KlibSignatureLink::default(),
+        platform,
+    )
+    .map(krusty_native::NativeKlibInputs::into_parts)
+    .expect("open the consumer's KLIBs");
     assert!(imports.is_empty(), "the consumer links no shared library");
     let inputs = [SourceInput::kotlin(consumer).with_file_stem("main")];
     let stems = ["main".to_owned()];
@@ -865,6 +942,77 @@ fn an_official_library_body_passes_the_ptr_of_a_pointed_to_a_values_ref_paramete
     );
 }
 
+/// Compile `consumer_source` against a library built from `producer_source` by the official
+/// compiler, with the posix library krusty carries; the official program must answer `OK` first.
+fn run_against_official_library_with_carried_posix(
+    producer_source: &str,
+    consumer_source: &str,
+    message: &str,
+) {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let Some(root) = crate::reference_recording_support::kotlin_native_root() else {
+        return require("the Kotlin/Native distribution");
+    };
+    let scratch = Scratch::new();
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, producer_source, consumer_source),
+        "OK\n"
+    );
+    let producer = scratch.0.join("producer");
+    std::fs::create_dir_all(&producer).expect("create the producer directory");
+    let library = official_library(&producer, producer_source, &[])
+        .expect("the Kotlin/Native distribution built the oracle");
+    let stock_posix = root
+        .join("klib/platform")
+        .join("linux_x64")
+        .join("org.jetbrains.kotlin.native.platform.posix");
+    let platform = krusty_native::PlatformLibraries::prebuilt(
+        krusty::kotlin_version::environment_release(),
+        target,
+    )
+    .expect("the carried platform libraries");
+    let objects = compile_consumer_with_platform(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(stock_posix),
+            KlibLibraryInput::dependency(library),
+        ],
+        consumer_source,
+        &platform,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "{}",
+        message
+    );
+}
+
+#[test]
+fn an_official_library_body_reads_errno_through_the_carried_posix_library() {
+    run_against_official_library_with_carried_posix(
+        ERRNO_PRODUCER,
+        ERRNO_CONSUMER,
+        "the library body reads errno through krusty's own posix library",
+    );
+}
+
+#[test]
+fn an_official_library_body_calls_a_variadic_c_function_with_an_empty_pack() {
+    run_against_official_library_with_carried_posix(
+        VARIADIC_PRODUCER,
+        VARIADIC_CONSUMER,
+        "the library body passes an empty vararg pack to a variadic C function",
+    );
+}
+
 // PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
 const SIZE_OF_CONSUMER: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
@@ -905,5 +1053,54 @@ fn a_source_call_of_size_of_reads_the_companion_of_its_type_argument() {
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
         "`sizeOf<T>()` and `alignOf<T>()` read `T`'s companion `CVariable.Type`, as kotlinc's \
          interop lowering resolves `typeOf<T>()`"
+    );
+}
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
+const PINNED_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.addressOf
+import kotlinx.cinterop.get
+import kotlinx.cinterop.set
+import kotlinx.cinterop.usePinned
+
+fun box(): String {
+    val numbers = intArrayOf(5, 3, 9, 1)
+    var sum = 0
+    numbers.usePinned { pinned ->
+        val address = pinned.addressOf(0)
+        for (index in 0 until numbers.size) sum += address[index]
+        address[1] = 40
+    }
+    if (sum != 18) return \"sum: $sum\"
+    if (numbers[1] != 40) return \"write: ${numbers[1]}\"
+    val bytes = ByteArray(3)
+    bytes.usePinned { it.addressOf(2)[0] = 7 }
+    return if (bytes[2] == 7.toByte()) \"OK\" else \"bytes: ${bytes.toList()}\"
+}
+";
+
+#[test]
+fn a_source_pins_an_array_and_reads_and_writes_through_its_element_address() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", PINNED_CONSUMER),
+        "OK\n"
+    );
+    let objects = compile_consumer(target, &[stdlib], PINNED_CONSUMER)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`usePinned` addresses the array's elements in place"
     );
 }

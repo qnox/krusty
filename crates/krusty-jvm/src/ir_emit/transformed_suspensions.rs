@@ -15,7 +15,7 @@ use std::cell::RefCell;
 use super::scalar_coercion::{semantic_scalar_adapter, unbox_prim_from};
 use super::{jvm_declared_ty, EmitRun, Emitter};
 use crate::suspend::{ContinuationMetadata, TransformedMachine};
-use krusty::ir::{ExprId, IrExpr, IrFile, IrTypeOp};
+use krusty::ir::{Callee, ExprId, IrExpr, IrFile, IrTypeOp};
 use krusty::jvm::bytecode::CodegenMarker;
 use krusty::jvm::bytecode_passes::coroutines::markers::SuspendMarker;
 use krusty::jvm::bytecode_passes::coroutines::CoroutinePolicy;
@@ -50,6 +50,9 @@ pub(super) struct TransformedSuspensions {
     /// The first invoke of an inline lambda parameter in a body kept for inlining: kotlinc marks
     /// the start of every later `Unit`-returning invoke as a suspension point.
     first_inlined_invoke: Option<ExprId>,
+    /// The `nop` of a copied body's closing line, owed to the fall-through return that follows:
+    /// kotlinc writes the function's own closing line before it.
+    owed_closing_nop: Option<usize>,
 }
 
 /// What a local declaration's initializer is, as far as the suspension points kotlinc's coroutine
@@ -75,6 +78,29 @@ pub(super) enum SuspensionResult {
 }
 
 impl Emitter<'_> {
+    /// Owe the `nop` of a copied body's closing line to the return that follows it. The debt
+    /// holds only while no other line is marked in between.
+    pub(super) fn owe_closing_nop(&mut self, code: &CodeBuilder) {
+        self.transformed_suspensions.owed_closing_nop = Some(code.line_marks().len());
+    }
+
+    /// Whether the code still ends on the closing line whose `nop` is owed.
+    pub(super) fn owes_closing_nop(&self, code: &CodeBuilder) -> bool {
+        self.transformed_suspensions.owed_closing_nop == Some(code.line_marks().len())
+    }
+
+    /// Pay the owed closing `nop`, when there is one.
+    pub(super) fn pay_closing_nop(&mut self, code: &mut CodeBuilder) {
+        if self
+            .transformed_suspensions
+            .owed_closing_nop
+            .take()
+            .is_some()
+        {
+            code.nop();
+        }
+    }
+
     /// The declared result of `e` when it is a suspension point the transformer takes.
     /// Whether kotlinc's coroutine transformer builds this method's machine: its suspension
     /// markers are then the transformer's stand-in instructions.
@@ -426,10 +452,24 @@ impl Emitter<'_> {
         }
     }
 
+    /// Whether `e` is an inline call whose body the splice writes into this method: the splice
+    /// brackets it after the call's own operands are bound, as kotlinc's `inlineCall` does, so the
+    /// caller's stack is not saved ahead of them.
+    fn is_spliced_inline_call(&self, e: ExprId) -> bool {
+        matches!(
+            self.ir.expr(e),
+            IrExpr::Call { callee, .. }
+                if matches!(&**callee, Callee::Static { inline, .. } if inline.can_inline())
+        )
+    }
+
     /// Open suspension point `e`, before its arguments. A block has no invoke to mark: it is the
     /// point from its first instruction.
     pub(super) fn open_transformed_suspension(&mut self, e: ExprId, code: &mut CodeBuilder) {
-        if self.transformed_suspensions.results.contains_key(&e) && self.is_marked(e) {
+        if self.transformed_suspensions.results.contains_key(&e)
+            && self.is_marked(e)
+            && !self.is_spliced_inline_call(e)
+        {
             code.inline_call_marker(true);
         }
         if self.is_transformed_block(e) {
@@ -483,7 +523,9 @@ impl Emitter<'_> {
             {
                 self.unbox_on_resume(value_class, carrier, code);
             }
-            code.inline_call_marker(false);
+            if !self.is_spliced_inline_call(e) {
+                code.inline_call_marker(false);
+            }
         } else if self.transformed_suspensions.kept_for_inlining && result == Ty::Unit {
             // The invoke of an inline lambda parameter returning `Unit` in a body kept for
             // inlining: the lambda replaces it, and kotlinc marks where its result is on the stack.
@@ -587,6 +629,7 @@ impl Emitter<'_> {
             inline_lambda_frames: None,
             kept_for_inlining: false,
             first_inlined_invoke: None,
+            owed_closing_nop: None,
         };
         self.suspend_lambda_parameter_reads = machine
             .lambda
