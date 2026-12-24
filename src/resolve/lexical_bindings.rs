@@ -74,6 +74,21 @@ impl super::Checker<'_> {
             .expect("too many lexical bindings in one bounded checker");
         identity
     }
+
+    /// Isolate lexical and implicit-receiver capture identity allocation inside an independent
+    /// executable region so sibling declarations or bodies skipped in one pass cannot shift the
+    /// capture identities assigned in another pass.
+    pub(super) fn with_scoped_capture_identities<R>(
+        &mut self,
+        check: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let saved_lexical = self.next_lexical_capture_identity;
+        let saved_receivers = self.receiver_capture_ids.clone();
+        let result = check(self);
+        self.next_lexical_capture_identity = saved_lexical;
+        self.receiver_capture_ids = saved_receivers;
+        result
+    }
 }
 
 /// A source declaration role, not a parser-arena or checker binding id. Source spans are retained

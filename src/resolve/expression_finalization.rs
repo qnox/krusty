@@ -11,6 +11,7 @@ pub(super) fn finalize(
     ty: Ty,
 ) {
     checker.check_expression_usage(scope, expression);
+    checker.check_expression_rules(expression);
     checker.check_static_access_type_arguments(expression);
     checker.check_expression_qualifier_tree(expression);
     checker.finish_return_value_check(expression, ty);

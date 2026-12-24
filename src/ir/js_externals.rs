@@ -73,4 +73,7 @@ pub struct IrJsExternal {
     pub result: IrJsExternalType,
     /// The function values the operands cross as, by `Function::callback`.
     pub callbacks: Vec<IrJsExternalCallback>,
+    /// The package of the external declaration, which qualifies the class kotlinc-wasm gives a
+    /// function value that wraps a JavaScript function this declaration passes.
+    pub package: Vec<String>,
 }
