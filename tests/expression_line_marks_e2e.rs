@@ -939,3 +939,23 @@ fn an_interface_delegate_store_is_marked_at_its_delegate_expression() {
 
 const INTERFACE_DELEGATE_STORE_LINE: &str =
     include_str!("box_regressions/interfaceDelegateStoreLine.kt");
+
+/// The loop of an array constructor is built without offsets, so its increment marks no line, even
+/// where a statement line is in effect around it.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn an_array_constructor_loop_marks_no_line_of_its_own() {
+    let source = ARRAY_CONSTRUCTOR_LOOP_LINES;
+    common::byte_diff_against_kotlinc_cp(
+        "ArrayConstructorLoopLines",
+        source,
+        "ArrayConstructorLoopLinesKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("the reference kotlinc is provisioned")
+    .unwrap_or_else(|why| panic!("{why}"));
+    common::expect_box_same_as_kotlinc(source, "ArrayConstructorLoopLinesBox");
+}
+
+const ARRAY_CONSTRUCTOR_LOOP_LINES: &str =
+    include_str!("box_regressions/arrayConstructorLoopLines.kt");

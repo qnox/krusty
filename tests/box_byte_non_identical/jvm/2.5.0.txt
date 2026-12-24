@@ -36,7 +36,6 @@ basics/k42000_crossmodule.kt
 basics/spread_operator_0.kt
 basics/unchecked_cast6.kt
 bce/bceCases.kt
-bce/delegatedProperty.kt
 bce/forEachIndexedTest.kt
 bce/inheritance.kt
 boxingOptimization/checkcastAndInstanceOf.kt
