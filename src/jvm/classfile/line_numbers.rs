@@ -287,7 +287,23 @@ impl CodeBuilder {
         if self.bytes.len() <= u16::MAX as usize {
             let pc = self.bytes.len() as u16;
             self.dead_line.revive(&mut self.line_marks, pc);
+            self.dead_line.joined_at = Some(self.bytes.len());
+            self.dead_line.joined_after_never_returning =
+                std::mem::take(&mut self.dead_line.never_returning_run);
         }
+    }
+
+    /// The code being written ends on a call that never returns: the dead run that follows it
+    /// started right after that call.
+    pub fn note_never_returning_call(&mut self) {
+        self.dead_line.never_returning_run = true;
+    }
+
+    /// Whether reachable code resumes right here, nothing was emitted since, and the dead run it
+    /// resumes after started right after a call that never returns.
+    pub fn just_joined_after_never_returning_call(&self) -> bool {
+        self.dead_line.joined_at == Some(self.bytes.len())
+            && self.dead_line.joined_after_never_returning
     }
 
     /// Whether label `index`, bound at `pc`, was bound after that offset's first line entry, so
@@ -359,7 +375,7 @@ impl CodeBuilder {
     /// next mark of any line is written.
     pub fn line_after_inline(&mut self, register: bool) {
         if let Some(line) = self.lines.after_inline(register) {
-            self.inlined_line(line);
+            self.restore_inlined_caller_line(line);
         }
     }
 
@@ -494,7 +510,7 @@ impl CodeBuilder {
                 self.inlined_line_marks.remove(position);
             }
         }
-        self.inlined_line(line);
+        self.restore_inlined_caller_line(line);
     }
 
     /// The recorded `LineNumberTable` marks (empty for a body emitted without line info).
@@ -536,6 +552,13 @@ pub(super) struct DeadLine {
     /// Resumption offset `(line_marks_index, resume_pc)` for every revived dead line still in
     /// `line_marks`.
     revived_pcs: Vec<(usize, u16)>,
+    /// The offset reachable code last resumed at after dead code, until an instruction follows.
+    joined_at: Option<usize>,
+    /// The code being written ended on a call that never returns, and no dead code has been
+    /// resumed since.
+    never_returning_run: bool,
+    /// The dead run that ended at `joined_at` started right after a call that never returns.
+    joined_after_never_returning: bool,
 }
 
 impl DeadLine {
@@ -652,6 +675,17 @@ mod tests {
             code.inlined_line_marks().collect::<Vec<_>>(),
             [(0, 4), (1, 4)]
         );
+    }
+
+    #[test]
+    fn resuming_an_inlined_line_after_its_anchor_puts_that_line_in_effect() {
+        let mut code = CodeBuilder::new(0);
+        code.mark_line(4);
+        code.nop();
+        code.forget_line();
+        code.resume_inlined_line_after_trailing_nop(4);
+        code.mark_line(4);
+        assert_eq!(code.line_marks(), &[(0, 4), (1, 4)]);
     }
 
     #[test]

@@ -31,6 +31,9 @@ impl<'s> Linker<'_, 's> {
         if let Some(linked) = self.private_class_member(ir, &identity)? {
             return Ok(LinkedAccessorCall::Function(Box::new(linked)));
         }
+        if let Some(linked) = self.private_interface_member(ir, &identity)? {
+            return Ok(LinkedAccessorCall::Function(Box::new(linked)));
+        }
         if let Some(linked) = self.top_level_accessor(ir, &identity)? {
             return Ok(LinkedAccessorCall::Function(Box::new(linked)));
         }

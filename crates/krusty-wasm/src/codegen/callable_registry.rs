@@ -1132,6 +1132,7 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
@@ -1576,7 +1577,7 @@ mod tests {
         assert!(matches!(
             declaration.expr(*forward),
             IrExpr::Call { callee, dispatch_receiver: None, .. }
-                if **callee == Callee::Local(function)
+                if matches!(&**callee, Callee::Local { function: target, .. } if *target == function)
         ));
     }
 

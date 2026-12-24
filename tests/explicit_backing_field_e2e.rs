@@ -418,3 +418,155 @@ fn an_explicit_backing_field_getter_is_typed_by_its_property() {
         built.krusty
     );
 }
+
+#[test]
+fn explicit_backing_field_with_defaults_and_inline_matches_kotlinc() {
+    const SRC: &str = include_str!("box_regressions/explicitBackingFieldWithDefaultsAndInline.kt");
+    let (_, rest) = SRC
+        .split_once("// FILE: Holder.kt\n")
+        .expect("fixture defines Holder.kt");
+    let (holder, main) = rest
+        .split_once("// FILE: Main.kt\n")
+        .expect("fixture defines Main.kt");
+    let sources = [("Holder.kt", holder), ("Main.kt", main)];
+    common::expect_box_ok_files_with_stdlib(
+        &sources,
+        "explicit_backing_field_with_defaults_and_inline",
+    );
+
+    let classes = common::classes_against_kotlinc_module(&sources);
+    let (ref_holder, krusty_holder) = classes.class_listing("Holder");
+    for member in [
+        "int getCountInline()",
+        "int addViaPrivate(java.lang.String)",
+        "void privateAdd(java.lang.String)",
+        "int record(java.lang.String, java.util.List<java.lang.String>)",
+    ] {
+        let reference = common::method_instructions(&ref_holder, member);
+        assert!(!reference.is_empty(), "kotlinc writes Holder.{member}");
+        assert_eq!(
+            common::method_instructions(&krusty_holder, member),
+            reference,
+            "Holder.{member}"
+        );
+    }
+    let holder_internal_inline_headers = ref_holder
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            ((trimmed.starts_with("public ") || trimmed.starts_with("private "))
+                && trimmed.ends_with(';')
+                && trimmed.contains('(')
+                && (trimmed.contains("mutateInline")
+                    || trimmed.contains("getMutableItems")
+                    || trimmed.contains("readBacked")))
+            .then(|| trimmed.trim_end_matches(';').to_string())
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(holder_internal_inline_headers.len(), 4, "{ref_holder}");
+    for member in &holder_internal_inline_headers {
+        let reference = common::method_instructions(&ref_holder, member);
+        assert!(!reference.is_empty(), "kotlinc writes Holder.{member}");
+        assert_eq!(
+            common::method_instructions(&krusty_holder, member),
+            reference,
+            "Holder.{member}"
+        );
+    }
+
+    let (ref_internal, krusty_internal) = classes.class_listing("InternalHolder");
+    let reference = common::method_instructions(
+        &ref_internal,
+        "java.util.List<java.lang.String> addAndRead(java.lang.String)",
+    );
+    assert!(
+        !reference.is_empty(),
+        "kotlinc writes InternalHolder.addAndRead"
+    );
+    assert_eq!(
+        common::method_instructions(
+            &krusty_internal,
+            "java.util.List<java.lang.String> addAndRead(java.lang.String)"
+        ),
+        reference,
+        "InternalHolder.addAndRead"
+    );
+
+    let (ref_anon, krusty_anon) = classes.class_listing("HolderKt$viaAnon$o$1");
+    for member in ["public HolderKt$viaAnon$o$1()", "int size()"] {
+        let reference = owner_read_instructions(&ref_anon, member);
+        assert!(
+            !reference.is_empty(),
+            "kotlinc writes HolderKt$viaAnon$o$1.{member}"
+        );
+        assert_eq!(
+            owner_read_instructions(&krusty_anon, member),
+            reference,
+            "HolderKt$viaAnon$o$1.{member}"
+        );
+    }
+
+    let (_, krusty_main) = classes.class_listing("MainKt");
+    let box_insns = common::method_instructions(&krusty_main, "java.lang.String box()");
+    assert!(!box_insns.is_empty(), "krusty writes MainKt.box");
+    assert!(
+        box_insns
+            .iter()
+            .any(|line| line.contains("Method Holder.getItems")),
+        "MainKt.box inlines Holder inline bodies through getter:\n{}",
+        box_insns.join("\n")
+    );
+    assert!(
+        box_insns
+            .iter()
+            .any(|line| line.contains("Method Holder.getBacked")),
+        "MainKt.box inlines Holder backed reads through getter:\n{}",
+        box_insns.join("\n")
+    );
+    assert!(
+        !box_insns.iter().any(|line| line.contains("getfield")),
+        "MainKt.box must not emit getfield for inlined explicit backing fields:\n{}",
+        box_insns.join("\n")
+    );
+}
+
+#[test]
+fn internal_inline_capturing_anonymous_object_backing_field_matches_kotlinc() {
+    const SRC: &str = r#"
+class Outer {
+    val backed: Any
+        field: String = "ok"
+
+    internal inline fun viaAnon(): Int {
+        val o = object {
+            val innerProp: Any
+                field: String = "abc"
+            val len: Int = innerProp.length
+            fun size(): Int = innerProp.length + backed.length
+        }
+        return o.len + o.size()
+    }
+}
+
+fun box(): String = if (Outer().viaAnon() == 8) "OK" else "fail"
+"#;
+    common::expect_box_ok_files_with_stdlib(
+        &[("Outer.kt", SRC)],
+        "internal_inline_capturing_anonymous_object_backing_field",
+    );
+
+    let classes = common::classes_against_kotlinc_module(&[("Outer.kt", SRC)]);
+    let (ref_anon, krusty_anon) = classes.class_listing("Outer$viaAnon$o$1");
+    for member in ["public Outer$viaAnon$o$1(Outer)", "int size()"] {
+        let reference = owner_read_instructions(&ref_anon, member);
+        assert!(
+            !reference.is_empty(),
+            "kotlinc writes Outer$viaAnon$o$1.{member}"
+        );
+        assert_eq!(
+            owner_read_instructions(&krusty_anon, member),
+            reference,
+            "Outer$viaAnon$o$1.{member}"
+        );
+    }
+}

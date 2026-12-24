@@ -138,6 +138,23 @@ pub(super) fn supertype_preorder(
     classifiers: &CheckedDispatchClassifiers<'_>,
     root: TypeName,
 ) -> Result<Vec<TypeName>, MissingClassifier> {
+    dfs_supertype_preorder(classifiers, root, true)
+}
+
+/// Supertype DFS preorder following exact source declaration order without moving a superclass
+/// chain ahead of preceding interfaces, matching `kotlinc`'s `BridgeLowering` traversal.
+pub(super) fn declaration_supertype_preorder(
+    classifiers: &CheckedDispatchClassifiers<'_>,
+    root: TypeName,
+) -> Result<Vec<TypeName>, MissingClassifier> {
+    dfs_supertype_preorder(classifiers, root, false)
+}
+
+fn dfs_supertype_preorder(
+    classifiers: &CheckedDispatchClassifiers<'_>,
+    root: TypeName,
+    superclass_first: bool,
+) -> Result<Vec<TypeName>, MissingClassifier> {
     if root.starts_with("[") || krusty::types::Ty::obj_name(root).is_array() {
         return Ok(Vec::new());
     }
@@ -159,6 +176,10 @@ pub(super) fn supertype_preorder(
         let Some(fact) = fact else {
             continue;
         };
+        if !superclass_first {
+            pending.extend(fact.supertypes.iter().copied().rev());
+            continue;
+        }
         let mut superclasses = Vec::new();
         let mut interfaces = Vec::new();
         let mut tops = Vec::new();
@@ -212,7 +233,11 @@ pub(super) fn inherits(
         if !seen.insert(current) {
             continue;
         }
-        let (fact, twin) = lookup_classifier(classifiers, current)?;
+        let (fact, twin) = match lookup_classifier(classifiers, current) {
+            Ok(found) => found,
+            Err(_) if krusty::jvm::jvm_class_map::is_jvm_erased_top(current) => continue,
+            Err(missing) => return Err(missing),
+        };
         if let Some(twin) = twin {
             if !seen.insert(twin) {
                 continue;
@@ -545,6 +570,110 @@ mod tests {
                 krusty::types::type_name("[Ljava/lang/Object;")
             ),
             Ok(Vec::new())
+        );
+    }
+
+    #[test]
+    fn declaration_supertype_preorder_follows_source_supertype_declaration_order() {
+        fn iface(supertypes: &[TypeName]) -> Arc<BackendClassifierFact> {
+            let mut fact = (*class(supertypes)).clone();
+            fact.kind = krusty::libraries::TypeKind::Interface;
+            Arc::new(fact)
+        }
+
+        let object = krusty::types::type_name("java/lang/Object");
+
+        // J1 : IAny, D() where D : A() -> declaration DFS visits IAny before D, A;
+        // whereas virtual fake-override selection visits D, A before IAny.
+        let a = krusty::types::type_name("review/A");
+        let b = krusty::types::type_name("review/B");
+        let c = krusty::types::type_name("review/C");
+        let d = krusty::types::type_name("review/D");
+        let e = krusty::types::type_name("review/E");
+        let f = krusty::types::type_name("review/F");
+        let g = krusty::types::type_name("review/G");
+        let h = krusty::types::type_name("review/H");
+        let i = krusty::types::type_name("review/I");
+        let j = krusty::types::type_name("review/J");
+        let i_any = krusty::types::type_name("review/IAny");
+        let j1 = krusty::types::type_name("review/J1");
+
+        // Diamond: IB : IA; C1 : IB, IA vs C2 : IA, IB
+        let ia = krusty::types::type_name("review/IA");
+        let ib = krusty::types::type_name("review/IB");
+        let c1 = krusty::types::type_name("review/C1");
+        let c2 = krusty::types::type_name("review/C2");
+
+        let mut facts = Facts::default();
+        facts.0.insert(i_any, iface(&[]));
+        facts.0.insert(a, class(&[object]));
+        facts.0.insert(b, iface(&[]));
+        facts.0.insert(c, iface(&[]));
+        facts.0.insert(d, class(&[a, b, c]));
+        facts.0.insert(e, iface(&[]));
+        facts.0.insert(f, iface(&[]));
+        facts.0.insert(g, class(&[d, e, f]));
+        facts.0.insert(h, iface(&[]));
+        facts.0.insert(i, iface(&[]));
+        facts.0.insert(j, class(&[g, h, i]));
+        facts.0.insert(j1, class(&[i_any, d]));
+
+        facts.0.insert(ia, iface(&[]));
+        facts.0.insert(ib, iface(&[ia]));
+        facts.0.insert(c1, class(&[ib, ia]));
+        facts.0.insert(c2, class(&[ia, ib]));
+
+        let ir = krusty::ir::IrFile::default();
+        let classifiers = CheckedDispatchClassifiers::new(&ir, &facts);
+
+        assert_eq!(
+            declaration_supertype_preorder(&classifiers, j1),
+            Ok(vec![j1, i_any, d, a, object, b, c])
+        );
+        assert_eq!(
+            supertype_preorder(&classifiers, j1),
+            Ok(vec![j1, d, a, object, b, c, i_any])
+        );
+
+        let deep_order = declaration_supertype_preorder(&classifiers, j).unwrap();
+        let pos = |ty| deep_order.iter().position(|&entry| entry == ty).unwrap();
+        assert!(pos(a) < pos(b));
+        assert!(pos(a) < pos(c));
+        assert!(pos(a) < pos(e));
+        assert!(pos(a) < pos(f));
+
+        let c1_order = declaration_supertype_preorder(&classifiers, c1).unwrap();
+        assert_eq!(c1_order, vec![c1, ib, ia]);
+        let c2_order = declaration_supertype_preorder(&classifiers, c2).unwrap();
+        assert_eq!(c2_order, vec![c2, ia, ib]);
+
+        // Local IrClass whose `supertypes` stores `[superclass, interfaces...]` while
+        // `interfaces_before_superclass` records where `superclass` was written.
+        let la = krusty::types::type_name("review/LA");
+        let ld = krusty::types::type_name("review/LD");
+        let local_name = krusty::types::type_name("review/MainKt$box$Local1");
+        facts.0.insert(la, iface(&[]));
+        facts.0.insert(ld, class(&[object]));
+        let mut local_ir = krusty::ir::IrFile::default();
+        let mut local_class = krusty::ir::IrClass::synthetic(local_name);
+        local_class.is_source_declared = true;
+        local_class.is_local_class = true;
+        local_class.superclass = ld;
+        local_class.supertypes = vec![
+            krusty::types::Ty::obj_name(ld),
+            krusty::types::Ty::obj_name(la),
+        ];
+        local_class.interfaces = vec![la].into();
+        local_class.interfaces_before_superclass = 1;
+        local_ir.add_class(local_class);
+        let local_classifiers = CheckedDispatchClassifiers::new(&local_ir, &facts);
+        assert_eq!(
+            declaration_supertype_preorder(&local_classifiers, local_name),
+            Ok(vec![local_name, la, ld, object])
+        );
+        assert_eq!(
+            supertype_preorder(&local_classifiers, local_name),
+            Ok(vec![local_name, ld, object, la])
         );
     }
 }

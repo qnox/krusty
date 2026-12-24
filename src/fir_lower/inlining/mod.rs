@@ -16,6 +16,7 @@ use crate::inline_expansion::{
 
 mod caller_sites;
 mod converted_inline_lambda;
+mod default_lambda_frame;
 mod escaping_anonymous;
 mod escaping_lambda;
 mod immediate_lambda;
@@ -56,9 +57,10 @@ pub(super) fn splice_inline_property_accessors(
 }
 
 pub(super) fn publish_reified_anonymous_accessors(
+    index: &crate::fir::ResolvedModuleIndex,
     ir: &mut crate::ir::IrFile,
 ) -> Result<(), super::FirFileLoweringFailure> {
-    escaping_anonymous::publish_accessors(ir).map_err(super::FirFileLoweringFailure::Body)
+    escaping_anonymous::publish_accessors(index, ir).map_err(super::FirFileLoweringFailure::Body)
 }
 
 /// What one physical operand position of an inline expansion fills.
@@ -694,6 +696,7 @@ impl BodyLowering<'_> {
         // The declaration's own lambda each spliced default copies.
         let mut default_lambda_origin = HashMap::default();
         let mut default_copies = Vec::new();
+        let mut default_lambda_captures: HashMap<usize, Vec<ExprId>> = HashMap::default();
         for &index in &default_lambdas {
             let IrExpr::Lambda {
                 impl_fn: declared, ..
@@ -711,6 +714,11 @@ impl BodyLowering<'_> {
             };
             default_lambda_implementations.push(impl_fn);
             default_lambda_origin.insert(impl_fn, declared);
+            // The stub builds the lambda from locals of its own: each value it captures is stored
+            // in one before the callee's frame opens, and the spliced body reads that copy.
+            let stored =
+                self.store_default_lambda_captures(lambda, defaults[index]?, function, &frame)?;
+            default_lambda_captures.insert(index, stored);
             // The lambda is the expansion's copy of the declaration's default.
             frame.record_copy(self.ir, lambda, function);
             // The lambda's body is the callee's code of the lambda's own class.
@@ -735,6 +743,8 @@ impl BodyLowering<'_> {
                 // kotlinc's `$default` stub still holds the branch that stores a default lambda,
                 // which its inliner expands in place.
                 if default_lambdas.contains(&index) {
+                    operand_declarations
+                        .extend(default_lambda_captures.remove(&index).unwrap_or_default());
                     let branch = self.default_lambda_branch(defaults[index]?, function, &frame);
                     operand_declarations.push(branch);
                     continue;
@@ -1211,10 +1221,14 @@ impl BodyLowering<'_> {
         // this expansion has succeeded; otherwise the original call still needs that body.
         // A default lambda's implementation stays a method of the declaration's default stub,
         // whichever way this expansion took its body.
+        // A lambda the expansion also keeps as a value (a suspend lambda captures it and invokes it
+        // when it runs) stays a method of its own: only the invocations were spliced.
+        let kept_as_value = implementations_kept_as_values(self.ir, cloned_root);
         for function in inlined_escaping_implementations
             .into_iter()
             .filter(|function| !default_lambda_implementation_set.contains(function))
             .chain(directly_spliced_implementations)
+            .filter(|function| !kept_as_value.contains(function))
         {
             self.ir.inline_only_fns.insert(function);
             self.ir.functions[function as usize].body = None;
@@ -1354,6 +1368,7 @@ impl BodyLowering<'_> {
         }
         let fallthrough = self.ir.add_expr(IrExpr::Break {
             label: Some(label.clone()),
+            inline_return: false,
         });
         let loop_body = self.ir.add_expr(IrExpr::Block {
             stmts: vec![cloned_root, fallthrough],
@@ -1631,6 +1646,18 @@ impl BodyLowering<'_> {
             .ir
             .function_parameter_identities(impl_fn)
             .map(<[crate::ir::IrParameterIdentity]>::to_vec);
+        // A default lambda is code of its own class, inlined from the callee's `$default` entry:
+        // its captures and operands are stored before the frame opens, and the lambda's parameters
+        // are stored again, under their names, once it has.
+        let default_lambda_frame = matches!(
+            binding,
+            LambdaParameterBinding::Declared {
+                default_lambda: Some(_),
+                ..
+            }
+        );
+        // Each is (operand slot, the slot of its frame declaration, type, source name).
+        let mut frame_parameters: Vec<(u32, u32, Ty, String)> = Vec::new();
         for (parameter, (value, ty)) in captures
             .into_iter()
             .chain(args)
@@ -1681,6 +1708,28 @@ impl BodyLowering<'_> {
                         .flatten()
                 };
                 match (self.ir.expr(value), &source_name, binding) {
+                    // A default lambda's parameter is an unnamed local until its frame opens.
+                    (_, Some(_), _) if default_lambda_frame && !indexed_parameters => {
+                        let slot = self.allocate_temporary();
+                        let declaration = self.ir.add_expr(IrExpr::Variable {
+                            index: slot,
+                            ty,
+                            init: Some(value),
+                            named: false,
+                        });
+                        self.ir.call_operand_bindings.insert(declaration);
+                        declarations.push(declaration);
+                        // The body reads the frame's own declaration, a fresh value stored from
+                        // the operand's: no backend rebinds a live index.
+                        match source_name {
+                            Some(name) => {
+                                let frame = self.allocate_temporary();
+                                frame_parameters.push((slot, frame, ty, name));
+                                frame
+                            }
+                            None => slot,
+                        }
+                    }
                     // A literal constant operand of a reference or anonymous function invoked in
                     // place stays at its reads instead of taking a local.
                     (IrExpr::Const(_), None, _) if operand_temporary_in_place => {
@@ -1842,6 +1891,7 @@ impl BodyLowering<'_> {
                 }
             }
             declarations.push(marker);
+            declarations.extend(self.default_lambda_frame_parameters(frame_parameters));
         }
         let (body, _) = crate::ir::clone_expression_dag(self.ir, inline_body);
         // An empty spliced body has no instruction after its parameter/frame locals begin. Keep
@@ -1955,6 +2005,24 @@ fn unit_only_body_result(ir: &crate::ir::IrFile, root: ExprId) -> Option<ExprId>
     };
     (matches!(ir.expr(*unit), IrExpr::UnitInstance) && ir.is_unit_only_scaffolding(root))
         .then_some(*unit)
+}
+
+/// The implementations of the lambdas `root` still builds as values: the splice replaced every
+/// invocation it could, so a lambda left in the expansion is called through its method.
+fn implementations_kept_as_values(ir: &crate::ir::IrFile, root: ExprId) -> HashSet<u32> {
+    let mut kept = HashSet::default();
+    let mut seen = HashSet::default();
+    let mut pending = vec![root];
+    while let Some(expression) = pending.pop() {
+        if !seen.insert(expression) {
+            continue;
+        }
+        if let IrExpr::Lambda { impl_fn, .. } = ir.expr(expression) {
+            kept.insert(*impl_fn);
+        }
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+    }
+    kept
 }
 
 #[cfg(test)]
