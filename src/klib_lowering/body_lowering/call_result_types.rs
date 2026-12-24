@@ -56,7 +56,12 @@ pub(super) fn checked_call_result(
 ///   (the serialization plugin's `serializer(vararg)` is declared `KSerializer<*>`, and the
 ///   plugin types the call it synthesizes to a serializer such as `JsonNull.serializer()` by the
 ///   star-projected `KSerializer`): a star projection is a supertype of every instantiation, so
-///   the serialized call type still admits the applied result.
+///   the serialized call type still admits the applied result;
+/// - an argument the declaration spells as a nullable type parameter may be serialized as
+///   `in Nothing?` when the receiver binds that parameter through a captured `out` projection
+///   (`KSerializer<out Any>.nullable` answers `KSerializer<T?>`): the producer approximates the
+///   captured `T?` from below by its lower bound, and `in Nothing?` admits every nullable
+///   argument, the applied one included.
 ///
 /// Each argument is compared on its own with `same_type`; a nested argument is never tolerated.
 fn writes_formal_arguments_as_one_representation(
@@ -91,6 +96,11 @@ fn writes_formal_arguments_as_one_representation(
             .all(|((&declared, &applied), &serialized)| {
                 same_type(applied, serialized)
                     || match (declared.kind(), serialized.kind()) {
+                        (TyKind::Nullable(inner), TyKind::InProjection(lower))
+                            if matches!(inner.kind(), TyKind::TyParam(..)) =>
+                        {
+                            applied.is_nullable() && same_type(lower, Ty::nullable(Ty::Nothing))
+                        }
                         (TyKind::Nullable(inner), _)
                             if matches!(inner.kind(), TyKind::TyParam(..)) =>
                         {
@@ -319,6 +329,32 @@ mod tests {
             result(declared, applied, serializer(Ty::star_projection(any))),
             Ok(serializer(Ty::star_projection(any))),
             "a star admits the applied argument"
+        );
+        // A receiver captured from `out Any` answers `Serializer<T?>` as `Serializer<in Nothing?>`.
+        let nullable_formal = serializer(Ty::nullable(formal));
+        let lower = Ty::in_projection(Ty::nullable(Ty::Nothing));
+        assert_eq!(
+            result(
+                nullable_formal,
+                serializer(Ty::nullable(any)),
+                serializer(lower)
+            ),
+            Ok(serializer(lower)),
+            "`in Nothing?` admits the applied nullable argument"
+        );
+        assert_eq!(
+            result(
+                nullable_formal,
+                serializer(Ty::nullable(any)),
+                serializer(Ty::in_projection(any))
+            ),
+            disagreement,
+            "another lower bound"
+        );
+        assert_eq!(
+            result(declared, applied, serializer(lower)),
+            disagreement,
+            "a declared plain parameter is never written `in Nothing?`"
         );
     }
 
