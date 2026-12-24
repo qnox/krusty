@@ -23861,6 +23861,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     c.publish_member_declaring_receivers();
     c.report_operator_of_overloads();
     c.report_unshaped_lambda_parameters();
+    c.report_returns_to_builtin_suspend();
     for (call, warnings) in c.inferred_empty_intersection_warnings.take() {
         if c.resolved_calls.contains_key(&call) {
             let span = c.call_callee_name_span(call);

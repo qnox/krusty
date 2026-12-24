@@ -92,6 +92,10 @@ pub(super) struct LambdaReturnScopes {
     pub(super) contextual_java_sam_constructor: Option<ExprId>,
     /// The last expressions of lambda bodies coerced to `Unit`, which kotlinc checks against it.
     pub(super) unit_coerced_tails: HashSet<ExprId>,
+    /// Returns written `return@name` that resolved to a call argument's implicit label, by the
+    /// start of the return, with that lambda. Whether the call is the built-in `suspend` is known
+    /// only once it is selected, so [`Checker::report_returns_to_builtin_suspend`] decides.
+    implicit_label_returns: HashMap<u32, (ExprId, Span)>,
 }
 
 impl Default for LambdaReturnScopes {
@@ -112,6 +116,7 @@ impl Default for LambdaReturnScopes {
             unit_from_exits: HashSet::default(),
             contextual_java_sam_constructor: None,
             unit_coerced_tails: HashSet::default(),
+            implicit_label_returns: HashMap::default(),
         }
     }
 }
@@ -379,6 +384,15 @@ impl Checker<'_> {
         span: Span,
         label_span: Option<Span>,
     ) {
+        if let (Some(ReturnTarget::Lambda(lambda)), Some(label_span)) = (target, label_span) {
+            if !self.file.lambda_labels.contains_key(&lambda.0)
+                && self.file.lambda_call_labels.contains_key(&lambda.0)
+            {
+                self.lambda_returns
+                    .implicit_label_returns
+                    .insert(span.lo, (lambda, Span::new(span.lo, label_span.hi)));
+            }
+        }
         if self.return_is_prohibited(target) {
             self.diags
                 .report_error(span, crate::diagnostic_wording::return_not_allowed());
@@ -891,6 +905,33 @@ impl Checker<'_> {
 }
 
 impl Checker<'_> {
+    /// Report each `return@suspend` that leaves a lambda only through the implicit label of the
+    /// built-in `suspend` call it is passed to (`RETURN_FOR_BUILT_IN_SUSPEND`).
+    pub(super) fn report_returns_to_builtin_suspend(&mut self) {
+        let mut returns: Vec<(ExprId, Span)> = self
+            .lambda_returns
+            .implicit_label_returns
+            .values()
+            .copied()
+            .collect();
+        returns.sort_by_key(|(_, span)| span.lo);
+        for (lambda, span) in returns {
+            let passed_to_builtin_suspend = self.resolved_calls.iter().any(|(call, resolved)| {
+                matches!(self.file.expr(*call), Expr::Call { args, .. } if args.contains(&lambda))
+                    && matches!(resolved, super::ResolvedCall::TopLevel(top_level)
+                        if top_level.callable.name == "suspend"
+                            && top_level.callable.declaration_owner
+                                == Some(crate::types::SemanticCallableOwner::Package(type_name("kotlin"))))
+            });
+            if passed_to_builtin_suspend {
+                self.diags.report_error(
+                    span,
+                    crate::diagnostic_wording::return_for_built_in_suspend(),
+                );
+            }
+        }
+    }
+
     /// Report a `return@label` whose label denotes no enclosing lambda.
     ///
     /// The reference compiler words this `unresolved label.` and points at the `@` token rather than
