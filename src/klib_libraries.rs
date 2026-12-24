@@ -15,6 +15,7 @@ mod builtin_realizations;
 mod classifier_records;
 mod classifier_signatures;
 mod collection_roles;
+mod compiled_entries;
 mod declaration_bodies;
 mod declaration_signatures;
 mod direct_c_calls;
@@ -42,8 +43,8 @@ use crate::types::TypeName;
 pub use archives::OpenedKlibLibraries;
 pub use archives::{KlibLibrariesOpenError, KlibLibraryInput, KlibStdlibSemantics};
 pub(crate) use declaration_bodies::{
-    member_signature, EmittedBody, KlibCalleeOrigin, LocatedClass, LocatedMember,
-    LocatedStaticField,
+    member_signature, EmittedBody, EmittedRootsReach, KlibCalleeOrigin, LocatedClass,
+    LocatedMember, LocatedStaticField,
 };
 pub use declaration_bodies::{
     KlibBodyLibrary, KlibDeclarationBodies, KlibDeclarationBodiesError, KlibSignatureLink,
