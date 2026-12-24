@@ -45,7 +45,7 @@ impl Emitter<'_> {
                 self.local_function_declared_types(fid)
             }
             IrExpr::Call { callee, .. } => match &**callee {
-                Callee::Local(fid)
+                Callee::Local { function: fid, .. }
                 | Callee::ClassStatic { function: fid, .. }
                 | Callee::LocalDefault(fid)
                 | Callee::ClassStaticDefault { function: fid, .. } => {

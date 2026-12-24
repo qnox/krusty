@@ -23,6 +23,7 @@ mod argument_types;
 mod bodiless;
 mod branches;
 mod call_values;
+mod callback_parameters;
 mod composable_types;
 mod declarations;
 mod inline_library_calls;
@@ -30,7 +31,11 @@ mod property_reads;
 pub(super) use branches::{BranchGroup, BranchGroups};
 use branches::{Branched, GroupPlacement};
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
-use composable_types::{composable_arity, composable_return_arity, reject_composable_types};
+use callback_parameters::reject_result_callback_arguments;
+use composable_types::{
+    composable_arity, composable_return_arity, declared_composable_callback,
+    reject_composable_types,
+};
 use declarations::{
     composable_declarations, signature_string, simple_type_name, unsupported_defaults,
     unsupported_group_annotation, Declaration, FunctionNames, GROUP_ANNOTATIONS,
@@ -77,8 +82,8 @@ pub(super) struct LambdaTaker {
 /// A composable function the transform turns into a restartable group.
 pub(super) struct RestartableFunction {
     pub(super) function: FunId,
-    /// Whether the function is a restartable group. A composable function with a result and no
-    /// composable call has no group: it takes the composer parameters and its trace markers only.
+    /// Whether the function owns a restartable group. A traced result function uses the incoming
+    /// composer and change mask for any callback invocation inside its source and trace markers.
     pub(super) restartable: bool,
     /// A function that is not restartable is in a replace group instead of source-information
     /// markers: it overrides a declaration.
@@ -298,12 +303,18 @@ pub(super) fn record(
         .iter()
         .map(|declaration| declaration.function)
         .collect::<crate::fx_hash::HashSet<_>>();
+    let callback_arity = |ir: &IrFile, function, index| {
+        let callback = declared_composable_callback(ir, function, index, composable)?;
+        let traced = package_functions.contains(&function)
+            && composable_functions.contains(&function)
+            && ir.functions[function as usize].ret != Ty::Unit;
+        (callback.ret == Ty::Unit || traced).then_some(callback.params.len() as u32)
+    };
     reject_composable_types(
         ir,
         composable,
         |function, index| {
-            package_functions.contains(&function)
-                && composable_arity(ir, function, index, composable).is_some()
+            package_functions.contains(&function) && callback_arity(ir, function, index).is_some()
         },
         |function| {
             package_functions.contains(&function)
@@ -312,6 +323,7 @@ pub(super) fn record(
         },
         rejections,
     );
+    reject_result_callback_arguments(ir, source, composable, &composable_functions, rejections);
     property_reads::call_composable_getters(ir, source, composable, rejections);
     super::class_stability::declare(ir, source, runtime, rejections);
     if ir.file_annotations.applications().any(|annotation| {
@@ -369,7 +381,7 @@ pub(super) fn record(
         handled.insert(declaration.function);
         let span = declaration.signature_span;
         let lambdas = (0..declaration.params.len())
-            .map(|index| composable_arity(ir, declaration.function, index, composable))
+            .map(|index| callback_arity(ir, declaration.function, index))
             .collect::<Vec<_>>();
         // An extension receiver is the first value of the frame, ahead of the declared parameters.
         let receiver_stability = declaration
@@ -475,7 +487,7 @@ pub(super) fn record(
             CallValues::Parameters(parameter_count)
         };
         if plain {
-            if let Some(what) = unsupported_plain_body(ir, &body, &calls, &lambdas) {
+            if let Some(what) = unsupported_plain_body(ir, &body, &calls) {
                 rejections.push(PluginRejection {
                     refusal: true,
                     span,
@@ -506,6 +518,16 @@ pub(super) fn record(
             } else {
                 value_calls(ir, call, &calls, &mut direct);
             }
+        }
+        if plain {
+            let last = *body
+                .statements
+                .last()
+                .expect("a traced result has a closing return");
+            let IrExpr::Return(Some(value)) = ir.exprs[last as usize] else {
+                unreachable!("a traced result has a checked closing return");
+            };
+            matching_value_calls(ir, value, &|call| invoked(call).is_some(), &mut direct);
         }
         direct_calls.extend(direct.iter().copied());
         // The calls that may pass a composable lambda: the composable ones and those of functions
@@ -1356,18 +1378,13 @@ fn call_location(positions: &Utf16Offsets, span: crate::diag::Span) -> String {
     format!("{}@{start}L{}", positions.line(span.lo), end - start)
 }
 
-/// What a composable function with a result does that the pass does not cover yet. The function
-/// has no group, so its body makes no composable call and writes no lambda. Its one `return` ends
-/// the body.
+/// A traced result body can invoke a callback parameter without owning a group. Named composable
+/// calls and newly created lambdas still require their own checked placement.
 fn unsupported_plain_body(
     ir: &IrFile,
     body: &FunctionBody,
     calls: &HashMap<ExprId, ComposableCall>,
-    lambdas: &[Option<u32>],
 ) -> Option<&'static str> {
-    if lambdas.iter().any(Option::is_some) {
-        return Some("a composable function with a result and a composable lambda parameter");
-    }
     let Some((&last, leading)) = body.statements.split_last() else {
         return Some("a composable function with a result and no `return`");
     };
@@ -1385,10 +1402,10 @@ fn unsupported_plain_body(
         }
         match &ir.exprs[expression as usize] {
             IrExpr::Return(_) => {
-                return Some("a composable function with a result and an early `return`")
+                return Some("a composable function with a result and an early `return`");
             }
             IrExpr::Lambda { .. } => {
-                return Some("a composable function with a result that writes a lambda")
+                return Some("a composable function with a result that writes a lambda");
             }
             _ => {}
         }
@@ -1743,7 +1760,9 @@ fn unsupported_module_call(ir: &IrFile, call: ExprId) -> Option<&'static str> {
     } else if !matches!(callable.result.kind(), TyKind::Unit) {
         Some("a call to a composable function of another file with a result")
     } else if callable.parameters.iter().any(|&ty| !is_known_stable(ty)) {
-        Some("a call to a composable function of another file with a parameter whose stability kotlinc infers")
+        Some(
+            "a call to a composable function of another file with a parameter whose stability kotlinc infers",
+        )
     } else {
         None
     }
@@ -2445,9 +2464,10 @@ impl BodyScope<'_> {
     }
 }
 
-/// A use of a composable `() -> Unit` parameter the transform does not handle yet: anything but
-/// calling it, passing it to a composable lambda parameter as a statement of the body, or returning
-/// it from a function whose return type is the composable function type of its own arity.
+/// A use of a composable callback parameter the transform does not handle yet: anything but a
+/// planned invocation, passing it to a composable lambda parameter as a statement of the body, or
+/// returning it from a function whose return type is the composable function type of its own
+/// arity. Validate the use edge so permitting an invocation cannot permit a value escape.
 fn unsupported_lambda_use(
     ir: &IrFile,
     source: &PluginSourceView<'_>,
@@ -2456,42 +2476,52 @@ fn unsupported_lambda_use(
     (lambdas, returned): (&[Option<u32>], Option<u32>),
     composable: TypeName,
 ) -> Option<&'static str> {
-    let mut covered = crate::fx_hash::HashSet::default();
-    for &statement in direct {
-        match &ir.exprs[statement as usize] {
-            IrExpr::InvokeFunction { func, .. } => {
-                covered.insert(*func);
-            }
-            IrExpr::Call { callee, args, .. } => covered.extend(
-                supplied_arguments(callee, args)
-                    .filter(|&(parameter, _)| {
-                        composable_lambda_parameter(ir, source, callee, parameter, composable)
-                    })
-                    .map(|(_, argument)| argument),
-            ),
-            _ => {}
-        }
-    }
+    let planned = direct
+        .iter()
+        .copied()
+        .collect::<crate::fx_hash::HashSet<_>>();
+    let callback_read = |expression| {
+        matches!(ir.exprs[expression as usize], IrExpr::GetValue(index)
+            if lambdas.get(index as usize).is_some_and(Option::is_some))
+    };
     let mut pending = vec![block];
     while let Some(expression) = pending.pop() {
-        if let IrExpr::Return(Some(result)) = ir.exprs[expression as usize] {
-            if let IrExpr::GetValue(index) = ir.exprs[result as usize] {
-                if returned.is_some() && lambdas.get(index as usize) == Some(&returned) {
-                    covered.insert(result);
+        match &ir.exprs[expression as usize] {
+            IrExpr::Return(Some(result))
+                if returned.is_some()
+                    && matches!(ir.exprs[*result as usize], IrExpr::GetValue(index)
+                        if lambdas.get(index as usize) == Some(&returned)) => {}
+            IrExpr::InvokeFunction { func, args, .. } if callback_read(*func) => {
+                if !planned.contains(&expression) {
+                    return Some("a composable callback invocation outside a supported expression");
                 }
+                pending.extend(args.iter().copied());
             }
-        }
-        if let IrExpr::GetValue(index) = ir.exprs[expression as usize] {
-            if lambdas.get(index as usize).is_some_and(Option::is_some)
-                && !covered.contains(&expression)
-            {
+            IrExpr::Call {
+                callee,
+                args,
+                dispatch_receiver,
+                ..
+            } if planned.contains(&expression) => {
+                pending.extend(dispatch_receiver.iter().copied());
+                pending.extend(supplied_arguments(callee, args).filter_map(
+                    |(parameter, argument)| {
+                        (!(callback_read(argument)
+                            && composable_lambda_parameter(
+                                ir, source, callee, parameter, composable,
+                            )))
+                        .then_some(argument)
+                    },
+                ));
+            }
+            IrExpr::GetValue(_) if callback_read(expression) => {
                 return Some(
                     "a composable lambda parameter used other than by calling it or passing it \
                      to a composable lambda parameter",
                 );
             }
+            _ => push_body_children(ir, expression, &mut pending),
         }
-        push_body_children(ir, expression, &mut pending);
     }
     None
 }
@@ -2526,6 +2556,15 @@ fn value_calls(
     calls: &HashMap<ExprId, ComposableCall>,
     out: &mut Vec<ExprId>,
 ) {
+    matching_value_calls(ir, expression, &|call| calls.contains_key(&call), out);
+}
+
+fn matching_value_calls(
+    ir: &IrFile,
+    expression: ExprId,
+    is_call: &impl Fn(ExprId) -> bool,
+    out: &mut Vec<ExprId>,
+) {
     if matches!(
         ir.exprs[expression as usize],
         IrExpr::Call { .. }
@@ -2543,10 +2582,10 @@ fn value_calls(
             | IrExpr::NotNullAssert { .. }
     ) {
         crate::ir::for_each_child(&ir.exprs, expression, &mut |child| {
-            value_calls(ir, child, calls, out);
+            matching_value_calls(ir, child, is_call, out);
         });
     }
-    if calls.contains_key(&expression) {
+    if is_call(expression) {
         out.push(expression);
     }
 }
@@ -2726,7 +2765,7 @@ fn composable_calls(
         .filter_map(|(index, expression)| {
             let origin = match expression {
                 IrExpr::Call { callee, .. } => match &**callee {
-                    Callee::Local(function)
+                    Callee::Local { function, .. }
                     | Callee::LocalDefault(function)
                     | Callee::LocalWithDefaults { function, .. }
                     | Callee::ClassStatic { function, .. }

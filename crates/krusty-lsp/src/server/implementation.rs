@@ -50,7 +50,9 @@ use crate::uri::{file_uri_to_path, path_to_file_uri};
 use crate::worker::{source_set_fits, MAX_SOURCE_SET_BYTES};
 
 mod analysis_batch_application;
+mod source_diagnostic;
 use krusty::diag::{Diagnostic, DiagnosticKind, Severity};
+use source_diagnostic::compiler_diagnostic;
 
 pub const MAX_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_HEADER_BYTES: usize = 8 * 1024;
@@ -3399,21 +3401,12 @@ pub(super) fn lsp_diagnostic_message(mut message: String) -> String {
 
 fn analysis_limit_diagnostics() -> DiagnosticIndex {
     DiagnosticIndex::from_diagnostics(
-        vec![Diagnostic {
-            span: krusty::diag::Span::new(0, 0),
-            editor_span: None,
-            identity: None,
-            name: None,
-            severity: Severity::Error,
-            kind: DiagnosticKind::Compiler,
-            msg: format!(
+        vec![compiler_diagnostic(Severity::Error, krusty::diag::Span::new(0, 0), format!(
                 "workspace analysis limit exceeded (maximum {} MiB of open source, {} MiB per analysis group, and {} open documents)",
                 MAX_OPEN_SOURCE_BYTES / (1024 * 1024),
                 MAX_SOURCE_SET_BYTES / (1024 * 1024),
                 MAX_OPEN_DOCUMENTS
-            ),
-            file: 0,
-        }],
+            ))],
         "",
         &mut DiagnosticBudget::default(),
     )
@@ -4203,16 +4196,11 @@ mod tests {
     }
 
     fn analysis_with_diagnostic(message: &str) -> DocumentAnalysis {
-        DocumentAnalysis::with_diagnostics(vec![Diagnostic {
-            span: krusty::diag::Span::new(0, 1),
-            editor_span: None,
-            identity: None,
-            name: None,
-            severity: Severity::Error,
-            kind: DiagnosticKind::Compiler,
-            msg: message.to_string(),
-            file: 0,
-        }])
+        DocumentAnalysis::with_diagnostics(vec![compiler_diagnostic(
+            Severity::Error,
+            krusty::diag::Span::new(0, 1),
+            message.to_string(),
+        )])
     }
 
     struct RecordingBackend {
@@ -5104,16 +5092,13 @@ mod tests {
         let maximum_message = "x".repeat(MAX_SOURCE_SET_DIAGNOSTIC_TEXT_BYTES);
         let batch = AnalysisBatch::from_versions(
             vec![("file:///a.kt".into(), 1)],
-            vec![DocumentAnalysis::with_diagnostics(vec![Diagnostic {
-                span: krusty::diag::Span::new(0, 3),
-                editor_span: None,
-                identity: None,
-                name: None,
-                severity: Severity::Error,
-                kind: DiagnosticKind::Compiler,
-                msg: maximum_message,
-                file: 0,
-            }])],
+            vec![DocumentAnalysis::with_diagnostics(vec![
+                compiler_diagnostic(
+                    Severity::Error,
+                    krusty::diag::Span::new(0, 3),
+                    maximum_message,
+                ),
+            ])],
             Vec::new(),
             false,
         );
@@ -6528,16 +6513,11 @@ mod tests {
             sources
                 .iter()
                 .map(|_| DocumentAnalysis {
-                    diagnostics: vec![Diagnostic {
-                        span: krusty::diag::Span::new(0, 1),
-                        editor_span: None,
-                        identity: None,
-                        name: None,
-                        severity: Severity::Error,
-                        kind: DiagnosticKind::Compiler,
-                        msg: "boom".to_string(),
-                        file: 0,
-                    }],
+                    diagnostics: vec![compiler_diagnostic(
+                        Severity::Error,
+                        krusty::diag::Span::new(0, 1),
+                        "boom".to_string(),
+                    )],
                     ..DocumentAnalysis::empty()
                 })
                 .collect::<Vec<_>>()
@@ -6567,16 +6547,11 @@ mod tests {
         let messages = service.apply_analysis_batch(AnalysisBatch::from_versions(
             vec![("file:///a.kt".into(), 1)],
             vec![DocumentAnalysis {
-                diagnostics: vec![Diagnostic {
-                    span: krusty::diag::Span::new(0, 1),
-                    editor_span: None,
-                    identity: None,
-                    name: None,
-                    severity: Severity::Error,
-                    kind: DiagnosticKind::Compiler,
-                    msg: "boom".to_string(),
-                    file: 0,
-                }],
+                diagnostics: vec![compiler_diagnostic(
+                    Severity::Error,
+                    krusty::diag::Span::new(0, 1),
+                    "boom".to_string(),
+                )],
                 ..DocumentAnalysis::empty()
             }],
             Vec::new(),
@@ -6634,16 +6609,11 @@ mod tests {
         let messages = service.apply_analysis_batch(AnalysisBatch::from_versions(
             vec![("file:///a.kt".into(), 1)],
             vec![DocumentAnalysis {
-                diagnostics: vec![Diagnostic {
-                    span: krusty::diag::Span::new(0, 1),
-                    editor_span: None,
-                    identity: None,
-                    name: None,
-                    severity: Severity::Error,
-                    kind: DiagnosticKind::Compiler,
-                    msg: "boom".to_string(),
-                    file: 0,
-                }],
+                diagnostics: vec![compiler_diagnostic(
+                    Severity::Error,
+                    krusty::diag::Span::new(0, 1),
+                    "boom".to_string(),
+                )],
                 ..DocumentAnalysis::empty()
             }],
             Vec::new(),
@@ -6875,26 +6845,16 @@ mod tests {
     fn diagnostic_index_is_compact_interned_and_source_set_bounded() {
         assert_eq!(std::mem::size_of::<DiagnosticEntry>(), 20);
         let diagnostics = vec![
-            Diagnostic {
-                span: krusty::diag::Span::new(0, 1),
-                editor_span: None,
-                identity: None,
-                name: None,
-                severity: Severity::Error,
-                kind: DiagnosticKind::Compiler,
-                msg: "same message".to_string(),
-                file: 0,
-            },
-            Diagnostic {
-                span: krusty::diag::Span::new(2, 3),
-                editor_span: None,
-                identity: None,
-                name: None,
-                severity: Severity::Warning,
-                kind: DiagnosticKind::Compiler,
-                msg: "same message".to_string(),
-                file: 0,
-            },
+            compiler_diagnostic(
+                Severity::Error,
+                krusty::diag::Span::new(0, 1),
+                "same message".to_string(),
+            ),
+            compiler_diagnostic(
+                Severity::Warning,
+                krusty::diag::Span::new(2, 3),
+                "same message".to_string(),
+            ),
         ];
         let mut budget = DiagnosticBudget::default();
         let index = DiagnosticIndex::from_diagnostics(diagnostics, "a\nb", &mut budget);
@@ -6930,15 +6890,12 @@ mod tests {
             ])
         );
 
-        let diagnostic = || Diagnostic {
-            span: krusty::diag::Span::new(0, 0),
-            editor_span: None,
-            identity: None,
-            name: None,
-            severity: Severity::Error,
-            kind: DiagnosticKind::Compiler,
-            msg: "bounded".to_string(),
-            file: 0,
+        let diagnostic = || {
+            compiler_diagnostic(
+                Severity::Error,
+                krusty::diag::Span::new(0, 0),
+                "bounded".to_string(),
+            )
         };
         let mut entry_limited = DiagnosticBudget {
             entries: MAX_SOURCE_SET_DIAGNOSTIC_ENTRIES,
@@ -6978,15 +6935,12 @@ mod tests {
         let source = format!("{prefix}\r\n😀tail");
         let emoji = u32::try_from(prefix.len() + 2).unwrap();
         let diagnostics = (0..4096)
-            .map(|_| Diagnostic {
-                span: krusty::diag::Span::new(emoji, emoji + 4),
-                editor_span: None,
-                identity: None,
-                name: None,
-                severity: Severity::Error,
-                kind: DiagnosticKind::Compiler,
-                msg: "late source diagnostic".to_string(),
-                file: 0,
+            .map(|_| {
+                compiler_diagnostic(
+                    Severity::Error,
+                    krusty::diag::Span::new(emoji, emoji + 4),
+                    "late source diagnostic".to_string(),
+                )
             })
             .collect();
         let mut position_budget = DiagnosticBudget::default();
@@ -6996,15 +6950,12 @@ mod tests {
 
         let large_message = "m".repeat(128 * 1024);
         let repeated = (0..100)
-            .map(|_| Diagnostic {
-                span: krusty::diag::Span::new(0, 0),
-                editor_span: None,
-                identity: None,
-                name: None,
-                severity: Severity::Warning,
-                kind: DiagnosticKind::Compiler,
-                msg: large_message.clone(),
-                file: 0,
+            .map(|_| {
+                compiler_diagnostic(
+                    Severity::Warning,
+                    krusty::diag::Span::new(0, 0),
+                    large_message.clone(),
+                )
             })
             .collect();
         let mut output_budget = DiagnosticBudget::default();
@@ -7178,16 +7129,11 @@ mod tests {
             files: vec![IndexedFile {
                 references: crate::DefinitionIndex::default(),
                 uri: "file:///w/Swept.kt".to_string(),
-                diagnostics: vec![Diagnostic {
-                    span: krusty::diag::Span::new(4, 9),
-                    editor_span: None,
-                    identity: None,
-                    name: None,
-                    severity: Severity::Error,
-                    kind: DiagnosticKind::Compiler,
-                    msg: "swept boom".to_string(),
-                    file: 0,
-                }],
+                diagnostics: vec![compiler_diagnostic(
+                    Severity::Error,
+                    krusty::diag::Span::new(4, 9),
+                    "swept boom".to_string(),
+                )],
                 text_hash: 3,
                 text: "val broken = 1\n".to_string(),
             }],
@@ -7223,16 +7169,11 @@ mod tests {
             files: vec![IndexedFile {
                 references: crate::DefinitionIndex::default(),
                 uri: uri.clone(),
-                diagnostics: vec![Diagnostic {
-                    span: krusty::diag::Span::new(0, 1),
-                    editor_span: None,
-                    identity: None,
-                    name: None,
-                    severity: Severity::Error,
-                    kind: DiagnosticKind::Compiler,
-                    msg: "will be deleted".to_string(),
-                    file: 0,
-                }],
+                diagnostics: vec![compiler_diagnostic(
+                    Severity::Error,
+                    krusty::diag::Span::new(0, 1),
+                    "will be deleted".to_string(),
+                )],
                 text_hash: 1,
                 text: "x\n".to_string(),
             }],
@@ -7351,16 +7292,11 @@ mod tests {
             files: vec![IndexedFile {
                 references: crate::DefinitionIndex::default(),
                 uri: indexed_uri.to_string(),
-                diagnostics: vec![Diagnostic {
-                    span: krusty::diag::Span::new(0, 1),
-                    editor_span: None,
-                    identity: None,
-                    name: None,
-                    severity: Severity::Error,
-                    kind: DiagnosticKind::Compiler,
-                    msg: "indexed".to_string(),
-                    file: 0,
-                }],
+                diagnostics: vec![compiler_diagnostic(
+                    Severity::Error,
+                    krusty::diag::Span::new(0, 1),
+                    "indexed".to_string(),
+                )],
                 text_hash: 1,
                 text: "x".to_string(),
             }],
@@ -7419,16 +7355,11 @@ mod tests {
             files: vec![IndexedFile {
                 references: crate::DefinitionIndex::default(),
                 uri: uri.to_string(),
-                diagnostics: vec![Diagnostic {
-                    span: krusty::diag::Span::new(0, 1),
-                    editor_span: None,
-                    identity: None,
-                    name: None,
-                    severity: Severity::Error,
-                    kind: DiagnosticKind::Compiler,
-                    msg: "stale disk diagnostic".to_string(),
-                    file: 0,
-                }],
+                diagnostics: vec![compiler_diagnostic(
+                    Severity::Error,
+                    krusty::diag::Span::new(0, 1),
+                    "stale disk diagnostic".to_string(),
+                )],
                 text_hash: 1,
                 text: "x".to_string(),
             }],
@@ -7461,16 +7392,11 @@ mod tests {
             files: vec![IndexedFile {
                 references: crate::DefinitionIndex::default(),
                 uri: "file:///w/Swept.kt".to_string(),
-                diagnostics: vec![Diagnostic {
-                    span: krusty::diag::Span::new(0, 3),
-                    editor_span: None,
-                    identity: None,
-                    name: None,
-                    severity: Severity::Error,
-                    kind: DiagnosticKind::Compiler,
-                    msg: "swept boom".to_string(),
-                    file: 0,
-                }],
+                diagnostics: vec![compiler_diagnostic(
+                    Severity::Error,
+                    krusty::diag::Span::new(0, 3),
+                    "swept boom".to_string(),
+                )],
                 text_hash: 1,
                 text: "val x = 1\n".to_string(),
             }],
@@ -7514,16 +7440,11 @@ mod tests {
             files: vec![IndexedFile {
                 references: crate::DefinitionIndex::default(),
                 uri: "file:///w/Swept.kt".to_string(),
-                diagnostics: vec![Diagnostic {
-                    span: krusty::diag::Span::new(0, 3),
-                    editor_span: None,
-                    identity: None,
-                    name: None,
-                    severity: Severity::Error,
-                    kind: DiagnosticKind::Compiler,
-                    msg: "swept boom".to_string(),
-                    file: 0,
-                }],
+                diagnostics: vec![compiler_diagnostic(
+                    Severity::Error,
+                    krusty::diag::Span::new(0, 3),
+                    "swept boom".to_string(),
+                )],
                 text_hash: 1,
                 text: "val x = 1\n".to_string(),
             }],
@@ -7569,16 +7490,11 @@ mod tests {
             files: vec![IndexedFile {
                 references: crate::DefinitionIndex::default(),
                 uri: "file:///w/Swept.kt".to_string(),
-                diagnostics: vec![Diagnostic {
-                    span: krusty::diag::Span::new(0, 3),
-                    editor_span: None,
-                    identity: None,
-                    name: None,
-                    severity: Severity::Error,
-                    kind: DiagnosticKind::Compiler,
-                    msg: "swept boom".to_string(),
-                    file: 0,
-                }],
+                diagnostics: vec![compiler_diagnostic(
+                    Severity::Error,
+                    krusty::diag::Span::new(0, 3),
+                    "swept boom".to_string(),
+                )],
                 text_hash: 1,
                 text: "val x = 1\n".to_string(),
             }],
@@ -7625,16 +7541,11 @@ mod tests {
             files: vec![IndexedFile {
                 references: crate::DefinitionIndex::default(),
                 uri: "file:///w/Open.kt".to_string(),
-                diagnostics: vec![Diagnostic {
-                    span: krusty::diag::Span::new(0, 1),
-                    editor_span: None,
-                    identity: None,
-                    name: None,
-                    severity: Severity::Error,
-                    kind: DiagnosticKind::Compiler,
-                    msg: "stale from disk".to_string(),
-                    file: 0,
-                }],
+                diagnostics: vec![compiler_diagnostic(
+                    Severity::Error,
+                    krusty::diag::Span::new(0, 1),
+                    "stale from disk".to_string(),
+                )],
                 text_hash: 1,
                 text: "fun a() {}\n".to_string(),
             }],
@@ -7665,16 +7576,11 @@ mod tests {
             files: vec![IndexedFile {
                 references: crate::DefinitionIndex::default(),
                 uri: uri.clone(),
-                diagnostics: vec![Diagnostic {
-                    span: krusty::diag::Span::new(0, 1),
-                    editor_span: None,
-                    identity: None,
-                    name: None,
-                    severity: Severity::Error,
-                    kind: DiagnosticKind::Compiler,
-                    msg: "removed diagnostic".to_string(),
-                    file: 0,
-                }],
+                diagnostics: vec![compiler_diagnostic(
+                    Severity::Error,
+                    krusty::diag::Span::new(0, 1),
+                    "removed diagnostic".to_string(),
+                )],
                 text_hash: 1,
                 text: "x\n".to_string(),
             }],
