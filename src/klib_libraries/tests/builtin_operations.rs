@@ -537,6 +537,7 @@ fn only_the_selected_wasm_stdlib_realizes_its_coroutine_start_intrinsics() {
                     .functions(package, &name)
                     .map(|loaded| {
                         super::super::lookup::published_function(
+                            &provider.inventory,
                             &provider.identities,
                             loaded,
                             crate::libraries::CallablePlacement::Package(package),

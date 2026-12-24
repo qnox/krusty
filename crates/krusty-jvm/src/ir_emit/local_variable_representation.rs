@@ -549,9 +549,7 @@ impl Emitter<'_> {
 
     /// Whether `index` is the receiver temporary of a later link of a folded safe-call chain.
     fn is_chained_receiver(&self, index: u32) -> bool {
-        self.safe_call_exit_temporaries
-            .values()
-            .any(|temporaries| temporaries.contains(&index))
+        self.safe_call_chains.is_chained_receiver(index)
     }
 
     /// The holders of one inline lambda invocation's operands, which start `statements`; returns
