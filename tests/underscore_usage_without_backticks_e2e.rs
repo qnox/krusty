@@ -43,3 +43,11 @@ fn a_property_type_vararg_and_function_type_are_not_checked() {
          fun <_> f4(): Int = 0\n",
     );
 }
+
+#[test]
+fn a_longer_underscore_name_is_named_like_a_single_one() {
+    assert_matches_kotlinc(
+        "class Foo<K>\n\
+         fun <__> f(x: __, y: Foo<__>): __ = x\n",
+    );
+}

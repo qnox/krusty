@@ -366,6 +366,9 @@ pub(crate) fn underscore_is_reserved() -> NamedMessage {
     NamedMessage {
         name: names::UNDERSCORE_IS_RESERVED,
         message: "Names _, __, ___, ... are reserved in Kotlin.".to_string(),
+    }
+}
+
 /// `UNDERSCORE_USAGE_WITHOUT_BACKTICKS`: a use of an underscore-only name written without back-ticks.
 pub(crate) fn underscore_usage_without_backticks() -> NamedMessage {
     NamedMessage {
