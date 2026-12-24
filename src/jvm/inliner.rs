@@ -176,6 +176,12 @@ pub fn inline(
     if !node.nodes.iter().any(is_suspend_inline_marker) {
         local_slots::compact(&mut node, &(0..parameters.args_size()).collect());
     }
+    // kotlinc drops an `@InlineOnly` body's line numbers after the pre-splice temporary fold: a
+    // line's label between `astore t` and `aload x; aload t` keeps that temporary in the body.
+    if inline_only {
+        node.nodes
+            .retain(|entry| !matches!(entry, Node::Line { .. }));
+    }
     preparation::remove_fake_variable_initializations(&mut node);
     returns::normalize_local_returns(&mut node)?;
     let constructors =

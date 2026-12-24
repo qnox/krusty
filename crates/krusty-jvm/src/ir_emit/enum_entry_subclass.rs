@@ -142,7 +142,7 @@ pub(super) fn emit_enum_entry_subclass(
         let marker = Ty::obj("kotlin/jvm/internal/DefaultConstructorMarker");
         if !super_defaults.is_empty() {
             mark_entry(&mut ctor);
-            for mask in constructor_default_masks(super_defaults, c.super_ctor_params.len()) {
+            for mask in constructor_default_masks(super_defaults, c.super_ctor_params.len(), 0) {
                 ctor.push_int(mask, e.cw);
                 super_params.push(Ty::Int);
             }
