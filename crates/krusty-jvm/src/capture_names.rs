@@ -47,38 +47,43 @@ pub(super) fn constructor_receiver(
 /// for an argument that is no capture): the field, which is also the constructor's
 /// `-java-parameters` entry, and the constructor's local-variable name.
 ///
-/// kotlinc allocates parameters and fields in the constructor's physical order, in separate
-/// namespaces. A value capture that is only a constructor parameter (a context value read while
-/// the instance is built) takes a parameter name and does not consume the field spelling, so the
-/// next stored value keeps `$c` on its field while its parameter is `$c$1`. A receiver keeps a
-/// disambiguated field spelling even when that receiver has no stored field.
+/// kotlinc allocates parameter and field IR names in the constructor's physical order, in separate
+/// namespaces (`LocalDeclarationsLowering`). A value capture that is only a constructor parameter (a
+/// context value read while the instance is built) takes a parameter name and does not consume the
+/// field spelling, so the next stored value keeps `$c` on its field while its parameter is
+/// `$c$1`. A receiver keeps a disambiguated field spelling even when that receiver has no stored
+/// field, while any capture using kotlinc's receiver constructor-parameter convention keeps the
+/// unnumbered `$receiver` spelling in `LocalVariableTable`.
 pub(super) fn class_captures(ir: &IrFile, class: &IrClass) -> Vec<Option<CaptureNames>> {
     let mut names = class
         .ctor_args
         .iter()
         .map(|argument| {
             let capture = argument.capture.as_ref()?;
-            let names = class_capture(ir, class, capture);
+            let (names, uses_receiver_lvt) = class_capture(ir, class, capture);
             let field = names.field.clone();
             let numbers_field = argument.field_index.is_some() || capture.receiver.is_some();
-            Some((names, numbers_field, field))
+            Some((names, numbers_field, field, uses_receiver_lvt))
         })
         .collect::<Vec<_>>();
     let physical = super::ir_emit::capture_order::physical(ir, class, (0..names.len()).collect());
     let mut parameter_taken = HashSet::default();
     let mut field_taken = HashSet::default();
     for identity in physical {
-        let Some((capture, stored, field)) = names[identity].as_mut() else {
+        let Some((capture, stored, field, uses_receiver_lvt)) = names[identity].as_mut() else {
             continue;
         };
-        capture.parameter = numbered(&capture.parameter, &mut parameter_taken);
+        let parameter_name = numbered(field, &mut parameter_taken);
+        if !*uses_receiver_lvt {
+            capture.parameter = parameter_name;
+        }
         if *stored {
             capture.field = numbered(field, &mut field_taken);
         }
     }
     names
         .into_iter()
-        .map(|entry| entry.map(|(names, _, _)| names))
+        .map(|entry| entry.map(|(names, _, _, _)| names))
         .collect()
 }
 
@@ -94,17 +99,22 @@ fn numbered(base: &str, taken: &mut HashSet<String>) -> String {
     name
 }
 
-/// The names of one capture before numbering: `$a` for a value; a receiver spelled as
+/// The names of one capture before numbering, plus whether its constructor `LocalVariableTable`
+/// slot keeps kotlinc's unnumbered `$receiver` spelling: `$a` for a value; a receiver spelled as
 /// [`receiver_name`] spells it, unless the class is written in a value-class member or
 /// constructor, whose static realizes that receiver as a value (`$arg0`, `$tmp0`).
-fn class_capture(ir: &IrFile, class: &IrClass, capture: &IrConstructorCapture) -> CaptureNames {
+fn class_capture(
+    ir: &IrFile,
+    class: &IrClass,
+    capture: &IrConstructorCapture,
+) -> (CaptureNames, bool) {
     let Some(receiver) = &capture.receiver else {
-        return CaptureNames::value(&capture.source_name, false);
+        return (CaptureNames::value(&capture.source_name, false), false);
     };
     let container = class
         .enclosure
         .and_then(|enclosure| super::lifted_names::enclosure_root(ir, enclosure));
-    receiver_capture(
+    receiver_capture_entry(
         ir,
         std::slice::from_ref(receiver),
         0,
@@ -262,15 +272,27 @@ fn receiver_capture(
     ordinal: usize,
     site: ReceiverSite,
 ) -> CaptureNames {
+    receiver_capture_entry(ir, receivers, ordinal, site).0
+}
+
+fn receiver_capture_entry(
+    ir: &IrFile,
+    receivers: &[IrCapturedReceiver],
+    ordinal: usize,
+    site: ReceiverSite,
+) -> (CaptureNames, bool) {
     let (field, receiver) = realized_receiver(ir, receivers, ordinal, site);
-    CaptureNames {
-        parameter: if receiver {
-            "$receiver".to_string()
-        } else {
-            field.clone()
+    (
+        CaptureNames {
+            parameter: if receiver {
+                "$receiver".to_string()
+            } else {
+                field.clone()
+            },
+            field,
         },
-        field,
-    }
+        receiver,
+    )
 }
 
 /// Receiver `ordinal` of `receivers`, captured by a callable lifted out of `container`.
