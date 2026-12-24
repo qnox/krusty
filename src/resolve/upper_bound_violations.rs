@@ -339,6 +339,36 @@ impl Checker<'_> {
         result
     }
 
+    /// The erased parameter and receiver types of a local function's lifted callable. With type
+    /// parameters the semantic view resolves and checks the same references.
+    pub(super) fn erased_local_signature(
+        &mut self,
+        annotations: &CheckerScope<'_>,
+        erased: &CheckerScope<'_>,
+        function: &crate::ast::FunDecl,
+    ) -> (Vec<Ty>, Option<Ty>) {
+        self.with_physical_view(!function.type_params.is_empty(), |checker| {
+            let params = checker.local_parameter_types(annotations, erased, &function.params);
+            let receiver = function
+                .receiver
+                .as_ref()
+                .map(|receiver| checker.type_ref_ty(erased, receiver));
+            (params, receiver)
+        })
+    }
+
+    /// The erased declared result type of a local function.
+    pub(super) fn erased_local_return(
+        &mut self,
+        erased: &CheckerScope<'_>,
+        function: &crate::ast::FunDecl,
+        written: &TypeRef,
+    ) -> Ty {
+        self.with_physical_view(!function.type_params.is_empty(), |checker| {
+            checker.type_ref_ty(erased, written)
+        })
+    }
+
     /// Run `resolve` with the outermost application of `reference` exempt from the bound check.
     pub(super) fn with_unchecked_outermost_bounds<R>(
         &mut self,
