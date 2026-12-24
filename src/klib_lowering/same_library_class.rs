@@ -436,7 +436,10 @@ fn supertype_application(
             Some(_) => return Err(mismatch("an object repeats one overridden supertype")),
         }
     }
-    found.ok_or_else(|| mismatch("an override's declaring type is not a supertype of the object"))
+    // `Any` is the supertype of every class, declared or not.
+    found
+        .or_else(|| (owner == crate::types::type_name("kotlin/Any")).then(|| Ty::obj_name(owner)))
+        .ok_or_else(|| mismatch("an override's declaring type is not a supertype of the object"))
 }
 
 struct AdmittedInterface {
@@ -2776,6 +2779,23 @@ mod tests {
                 &lookup
             ),
             Err(mismatch("an object repeats one overridden supertype")),
+        );
+    }
+
+    #[test]
+    fn any_is_the_supertype_of_an_object_that_declares_none() {
+        let lookup = |_: Ty, _: TypeName| None;
+        let any = type_name("kotlin/Any");
+        assert_eq!(
+            supertype_application(&[], any, &lookup),
+            Ok(Ty::obj_name(any))
+        );
+        let other = type_name("fixture/Tag");
+        assert_eq!(
+            supertype_application(&[], other, &lookup),
+            Err(mismatch(
+                "an override's declaring type is not a supertype of the object"
+            )),
         );
     }
 
