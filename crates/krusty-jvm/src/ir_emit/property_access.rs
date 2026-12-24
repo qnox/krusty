@@ -411,7 +411,9 @@ impl Emitter<'_> {
         if let Some(mut access) = self.declared_property_read_access(
             operation.owner,
             operation.name,
-            None,
+            operation
+                .declaration
+                .map(|declaration| declaration as usize),
             selected.map(|(name, _)| name.as_str()),
             operation.interface,
             receiver_class,
@@ -1222,6 +1224,7 @@ mod tests {
                 ty: Ty::obj("java/lang/String"),
                 interface: false,
                 operation: None,
+                declaration: None,
             }));
         }
         for prop_name in ["pubPrivSet", "jfVar", "jsVar"] {
