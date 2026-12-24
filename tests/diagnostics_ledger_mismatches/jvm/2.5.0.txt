@@ -2095,7 +2095,6 @@ compiler/testData/diagnostics/tests/fullValueClasses/reservedNames.kt
 compiler/testData/diagnostics/tests/fullValueClasses/smartCastOnPropertyFromOtherModule.kt
 compiler/testData/diagnostics/tests/fullValueClasses/smartCastOnPropertyFromOtherModule_old.kt
 compiler/testData/diagnostics/tests/fullValueClasses/typedEqualsDeclarationCheck.kt
-compiler/testData/diagnostics/tests/fullValueClasses/typedEqualsOperatorModifier.kt
 compiler/testData/diagnostics/tests/fullValueClasses/valueObject.kt
 compiler/testData/diagnostics/tests/fullValueClasses/valueObjectDeclaration.kt
 compiler/testData/diagnostics/tests/fullValueClasses/valueObjectWithoutFeature.kt
@@ -2961,7 +2960,6 @@ compiler/testData/diagnostics/tests/inlineClasses/reservedMembersAndConstructsIn
 compiler/testData/diagnostics/tests/inlineClasses/reservedMethodsInInterfaces.kt
 compiler/testData/diagnostics/tests/inlineClasses/synchronizedForbidden.kt
 compiler/testData/diagnostics/tests/inlineClasses/typedEqualsOperatorDeclarationCheck.kt
-compiler/testData/diagnostics/tests/inlineClasses/typedEqualsOperatorModifierInInlineClass.kt
 compiler/testData/diagnostics/tests/inlineClasses/unsignedLiteralsWithoutArtifactOnClasspath.kt
 compiler/testData/diagnostics/tests/inlineClasses/varargsOnParametersOfInlineClassType.kt
 compiler/testData/diagnostics/tests/inlineDeprecationsOnImplicitCalls.kt
