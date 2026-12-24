@@ -764,6 +764,14 @@ fn source(
             }
             Ok(JsSource::GlobalCall(name.clone()))
         }
+        IrJsExternalOperation::Construct { name } => {
+            if !global_binding(name) {
+                return Err(format!("the global JavaScript binding `{name}`"));
+            }
+            Ok(JsSource::Inline(format!(
+                "(...args) => new {name}(...args)"
+            )))
+        }
         IrJsExternalOperation::Method { name }
             if matches!(
                 parameters.first(),
@@ -858,6 +866,28 @@ mod tests {
         assert_eq!(
             source(&method, &[IrJsExternalType::Reference { nullable: true }]).err(),
             Some("a JavaScript external with invalid operation operands".to_string()),
+        );
+    }
+
+    #[test]
+    fn a_construction_creates_an_instance_of_the_global_class() {
+        let construct = IrJsExternalOperation::Construct {
+            name: "WeakRef".into(),
+        };
+        let Ok(JsSource::Inline(code)) = source(
+            &construct,
+            &[IrJsExternalType::Reference { nullable: false }],
+        ) else {
+            panic!("the external must construct the global class");
+        };
+        assert_eq!(code, "(...args) => new WeakRef(...args)");
+        assert_eq!(
+            source(
+                &IrJsExternalOperation::Construct { name: "x.y".into() },
+                &[],
+            )
+            .err(),
+            Some("the global JavaScript binding `x.y`".to_string()),
         );
     }
 

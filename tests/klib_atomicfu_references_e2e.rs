@@ -61,6 +61,8 @@ const RANGE_VALUE: &str =
     include_str!("box_regressions/multimodule/DependencyBodyReturnsARangeValue.kt");
 const FIELDS: &str = include_str!("box_regressions/multimodule/atomicfuDependencyFields.kt");
 const LOOP: &str = include_str!("box_regressions/multimodule/atomicfuDependencyLoop.kt");
+const DELEGATED: &str =
+    include_str!("box_regressions/multimodule/atomicfuDependencyDelegatedProperty.kt");
 const NESTED: &str = include_str!("box_regressions/multimodule/atomicfuDependencyNestedLambdas.kt");
 const OUTER: &str = include_str!("box_regressions/multimodule/atomicfuDependencyOuterAtomic.kt");
 const PRIVATE_CLASS_INLINE: &str =
@@ -210,6 +212,20 @@ fn a_dependency_constructs_a_private_class_taking_a_private_class() {
     atomicfu_consumer_runs(PRIVATE_CLASS_PARAMETER, &[]);
 }
 
+/// A property delegated to an atomic (`by atomic(...)`) passes itself to the atomic's accessors as
+/// an unbound `KProperty`, which designates no field. The library is built without the plugin, as
+/// ktor's is, and by kotlinc-native; krusty's own plugin lowers the same program as a shared
+/// regression.
+#[test]
+fn a_dependency_property_delegated_to_an_atomic_runs() {
+    unplugged_consumer_runs(DELEGATED, &[]);
+}
+
+#[test]
+fn a_dependency_property_delegated_to_an_atomic_runs_in_an_uninlined_producer() {
+    unplugged_consumer_runs(DELEGATED, &["-Xklib-ir-inliner=disabled"]);
+}
+
 #[test]
 fn a_dependency_body_ending_in_an_inlined_loop_runs() {
     atomicfu_consumer_runs(LOOP, &[]);
@@ -339,6 +355,17 @@ fn a_dependency_adapts_a_bound_reference_over_an_extension_receiver_in_a_plain_r
 /// Produce `program`'s atomicfu library with `producer_arguments`, then compile and run its
 /// consumer against the library's serialized bodies on Native.
 fn atomicfu_consumer_runs(program: &str, producer_arguments: &[&str]) {
+    consumer_runs(program, producer_arguments, true);
+}
+
+/// [`atomicfu_consumer_runs`] for a library its producer builds without the atomicfu compiler
+/// plugin, as a library that only depends on atomicfu's runtime does: its atomics stay
+/// `AtomicRef` objects, and a delegated one keeps its accessor calls.
+fn unplugged_consumer_runs(program: &str, producer_arguments: &[&str]) {
+    consumer_runs(program, producer_arguments, false);
+}
+
+fn consumer_runs(program: &str, producer_arguments: &[&str], plugin_applied: bool) {
     let Some(root) = std::env::var_os("KRUSTY_KOTLIN_NATIVE").map(std::path::PathBuf::from) else {
         assert!(
             std::env::var_os("KRUSTY_REQUIRE_KLIB").is_none(),
@@ -374,8 +401,11 @@ fn atomicfu_consumer_runs(program: &str, producer_arguments: &[&str]) {
     let source = work.join(&library_file);
     std::fs::write(&source, &library).unwrap();
     let library = work.join("counter");
-    let output = std::process::Command::new(root.join("bin/kotlinc-native"))
-        .arg(format!("-Xplugin={}", plugin.display()))
+    let mut producer = std::process::Command::new(root.join("bin/kotlinc-native"));
+    if plugin_applied {
+        producer.arg(format!("-Xplugin={}", plugin.display()));
+    }
+    let output = producer
         .arg("-l")
         .arg(&atomicfu)
         .args(producer_arguments)
@@ -565,4 +595,14 @@ fn an_uninlined_dependency_body_hands_an_inline_lambda_to_a_crossinline_paramete
         INLINE_LAMBDA_TO_CROSSINLINE,
         &["-Xklib-ir-inliner=disabled"],
     );
+}
+
+const LITERAL_OBJECT: &str =
+    include_str!("box_regressions/multimodule/DependencyConstructorLiteralReadsObject.kt");
+
+/// A library constructor initializes a property with an object literal whose member reads a
+/// library object, the library built by kotlinc-native like ktor's pipeline.
+#[test]
+fn a_dependency_constructor_literal_reads_a_library_object() {
+    atomicfu_consumer_runs(LITERAL_OBJECT, &[]);
 }

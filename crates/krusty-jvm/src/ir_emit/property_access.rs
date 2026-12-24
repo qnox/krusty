@@ -6,6 +6,7 @@
 //! bridge the physical result to the property's Kotlin type. Keeping it apart is what lets the
 //! selection be read without the emission underneath it.
 
+use super::null_assertions::PropertyReadRealization;
 use super::*;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -410,7 +411,9 @@ impl Emitter<'_> {
         if let Some(mut access) = self.declared_property_read_access(
             operation.owner,
             operation.name,
-            None,
+            operation
+                .declaration
+                .map(|declaration| declaration as usize),
             selected.map(|(name, _)| name.as_str()),
             operation.interface,
             receiver_class,
@@ -538,6 +541,12 @@ impl Emitter<'_> {
                 if let Some(method) = exported {
                     code.invokestatic(method, 1, slot.words());
                 } else {
+                    if !is_static {
+                        self.record_property_read_realization(
+                            operation.expression,
+                            PropertyReadRealization::Named(name.clone()),
+                        );
+                    }
                     let fref = self.cw.fieldref(&owner, &name, &descriptor);
                     if is_static {
                         code.getstatic(fref, slot.words());
@@ -621,6 +630,10 @@ impl Emitter<'_> {
                 let m = self.cw.methodref(&owner, &name, &descriptor);
                 self.mark_dispatch_line(operation.expression, code);
                 code.invokestatic(m, arguments, words);
+                self.record_property_read_realization(
+                    operation.expression,
+                    PropertyReadRealization::Named(format!("{name}(...)")),
+                );
                 if words == 0 {
                     return;
                 }
@@ -1211,6 +1224,7 @@ mod tests {
                 ty: Ty::obj("java/lang/String"),
                 interface: false,
                 operation: None,
+                declaration: None,
             }));
         }
         for prop_name in ["pubPrivSet", "jfVar", "jsVar"] {
