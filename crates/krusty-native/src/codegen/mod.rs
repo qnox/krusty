@@ -270,7 +270,7 @@ impl Backend for CraneliftBackend {
             number_reads: krusty::backend::number_reads::NumberReads::NonNullAlways,
             target_calls: Some(krusty::backend::target_calls::TargetCalls {
                 realize: ktype_arguments::realize_target_calls,
-                bound_objects: interop_type_of::companions,
+                bound_objects: Some(interop_type_of::companions),
             }),
         })
     }

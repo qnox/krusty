@@ -42,7 +42,8 @@ pub type TargetBoundObjects = fn(&dyn BackendClassifierSource, &[TypeName]) -> V
 #[derive(Clone, Copy)]
 pub struct TargetCalls {
     pub realize: TargetCallRealization,
-    pub bound_objects: TargetBoundObjects,
+    /// Absent where the target's rewritten calls read no object.
+    pub bound_objects: Option<TargetBoundObjects>,
 }
 
 /// Whether `realization` is exactly `kotlinx.cinterop.typeOf`.
