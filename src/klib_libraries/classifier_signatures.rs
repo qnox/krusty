@@ -92,6 +92,7 @@ impl LoadedClassifier {
             is_external: self.is_external,
             primary_constructor: self.primary_constructor.clone(),
             compiled_constructors: self.compiled_constructors.clone(),
+            struct_type: None,
         }
     }
 
