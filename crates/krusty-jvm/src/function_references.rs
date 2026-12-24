@@ -1734,14 +1734,11 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
                 }
         );
         if target.function_adapter
-            && !target.suspend
-            && !target.source_suspend
             && !target.nullable
             && function_target
             // The bound values a fused class stores are the contexts and the receiver.
             && candidate.captures.len() == candidate.bound_contexts as usize
-            && !candidate.declaration_suspend
-            && ir.callable_reference_inline_template(*reference).is_some()
+            && ir.callable_reference_body_template(*reference).is_some()
         {
             fused.insert(*reference as usize, conversion);
         }

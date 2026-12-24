@@ -400,7 +400,6 @@ funInterface/kt79092-sam.kt
 funInterface/nonAbstractMethod.kt
 funInterface/subtypeOfFunctionalTypeToFunInterfaceConversion.kt
 funInterface/suspendFunInterfaceConversionCodegen.kt
-funInterface/suspendFunctionAndFunInterfaceSharedClassSplit.kt
 funInterface/typealiasedFunInterface.kt
 function/localFunction2.kt
 functions/functionExpression/functionExpression.kt
@@ -812,7 +811,6 @@ super/superConstructor/objectExtendsLocalInner.kt
 suspendConversion/chainedFunSuspendConversionForSimpleExpression.kt
 suspendConversion/suspendAndFunConversionInDisabledMode.kt
 suspendConversion/suspendConversionNullableCCE.kt
-suspendConversion/suspendConversionWithFunInterfaces.kt
 syntheticAccessors/inline.kt
 traits/doubleGenericDiamond.kt
 traits/receiverOfIntersectionType.kt
