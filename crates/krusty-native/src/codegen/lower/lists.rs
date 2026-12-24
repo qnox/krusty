@@ -770,7 +770,10 @@ impl BodyLowering<'_, '_, '_> {
         ret: Ty,
     ) -> Option<Result<Option<Value>, Unsupported>> {
         let ty = self.checked_type(receiver)?;
-        if self.file.implements_unwalkable_collection_of(ty) {
+        // An array is an object of the runtime, which walks it itself. A class of this file that
+        // implements a collection without a walkable iterator (an unsigned array's class) stands
+        // behind a receiver typed by the collection interface, never behind an array type.
+        if !ty.non_null().is_array() && self.file.implements_unwalkable_collection_of(ty) {
             return None;
         }
         // A receiver typed by a runtime-known collection type, or by a CLASS OF THIS FILE whose
