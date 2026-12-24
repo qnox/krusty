@@ -1214,3 +1214,23 @@ fn narrowing_a_nullable_intersection_publishes_its_common_supertype() {
     assert_eq!(krusty, expected);
     assert_eq!(errors(&result.reference_stderr), expected);
 }
+
+#[test]
+fn a_function_value_over_a_rigid_type_parameter_is_not_a_concrete_function_type() {
+    let source = "class ConfigBox<T>\n\
+                  fun a(f: (ConfigBox<Int>) -> String): Int = 1\n\
+                  fun <T> t(g: (ConfigBox<T>) -> String): Int = a(g)\n";
+    let result = common::compiler_diagnostics(&[("Main.kt", source)], &[common::stdlib_jar()]);
+    assert_eq!((result.krusty_code, result.reference_code), (1, 1));
+
+    let expected = vec![ObservedError {
+        file: "Main.kt".to_string(),
+        line: 3,
+        column: 49,
+        message: "argument type mismatch: actual type is '(ConfigBox<T (of fun <T> t)>) -> String', but '(ConfigBox<Int>) -> String' was expected.".to_string(),
+    }];
+    let mut krusty = errors(&result.krusty_stderr);
+    krusty.extend(errors(&result.krusty_stdout));
+    assert_eq!(krusty, expected);
+    assert_eq!(errors(&result.reference_stderr), expected);
+}
