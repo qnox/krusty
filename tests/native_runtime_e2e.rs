@@ -974,6 +974,11 @@ fn posix_files_answer_with_glibcs_layouts_and_errno() {
 }
 
 #[test]
+fn posix_formatted_output_writes_what_glibc_writes() {
+    run_driver_everywhere("posix_format");
+}
+
+#[test]
 fn posix_process_calls_cover_the_environment_signals_and_clocks() {
     run_driver_everywhere_building_only_on("posix_process", SIGNAL_ACTIONS_NOT_EMULATED);
 }
