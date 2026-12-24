@@ -517,6 +517,67 @@ fn build_identity(lib: &Path) -> Option<String> {
     byte_dump::cacheable_build_identity(line)
 }
 
+/// How long one run of the provisioning script may take. It downloads and unpacks one archive, so
+/// a run past this is stuck, and a stuck run holds a test (and the runner) until the suite's own
+/// deadline, with nothing to say what it waited for.
+const PROVISIONING_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// `command`'s output, or an error naming what it printed so far if it runs past `limit`.
+fn output_within(
+    command: &mut Command,
+    limit: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    use std::io::Read;
+    use std::process::Stdio;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let mut drain = |stream: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            if let Some(mut stream) = stream {
+                let _ = stream.read_to_end(&mut bytes);
+            }
+            bytes
+        })
+    };
+    let stdout = drain(
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn Read + Send>),
+    );
+    let deadline = std::time::Instant::now() + limit;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            let printed = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                format!("the script ran past {limit:?}; it had printed: {printed}"),
+            ));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    Ok(std::process::Output {
+        status,
+        stdout: stdout.join().unwrap_or_default(),
+        stderr: stderr.join().unwrap_or_default(),
+    })
+}
+
 fn provision_kotlinc(release: &str) -> Option<PathBuf> {
     provision_distribution(&kotlinc_cache_root().join(release), release, None)
 }
@@ -530,7 +591,10 @@ fn provision_distribution(dest: &Path, release: &str, url: Option<&str>) -> Opti
     );
     script.arg(release).arg(dest);
     script.args(url);
-    let provisioned = script.output().ok()?.status.success();
+    let provisioned = output_within(&mut script, PROVISIONING_LIMIT)
+        .ok()?
+        .status
+        .success();
     (provisioned && krusty::toolchain::kotlinc_distribution_complete(&dest.join("kotlinc")))
         .then(|| dest.join("kotlinc/lib/kotlin-compiler.jar"))
 }
@@ -1033,21 +1097,33 @@ mod provisioning_tests {
                     let _ = stream.write_all(&body);
                 }
             });
+            // A provisioner that fails or times out panics before the accept loop is woken below,
+            // and the scope waits for that loop; waking it on unwind lets the failure surface.
+            struct WakeServer<'a>(&'a AtomicUsize, std::net::SocketAddr);
+            impl Drop for WakeServer<'_> {
+                fn drop(&mut self) {
+                    self.0.store(usize::MAX / 2, Ordering::SeqCst);
+                    let _ = std::net::TcpStream::connect(self.1)
+                        .and_then(|mut stream| stream.write_all(b"x"));
+                }
+            }
+            let _wake = WakeServer(&requests, address);
             let provisioners: Vec<_> = (0..4)
                 .map(|_| {
                     scope.spawn(|| {
-                        Command::new(
+                        let mut script = Command::new(
                             Path::new(krusty::toolchain::checkout_root())
                                 .join("scripts/provision-kotlinc.sh"),
-                        )
-                        .args(["9.9.7"])
-                        .arg(&dest)
-                        .arg(&served_url)
-                        .env("PATH", &tools)
-                        .env("NO_PROXY", "127.0.0.1")
-                        .env("no_proxy", "127.0.0.1")
-                        .output()
-                        .expect("run the provisioning script")
+                        );
+                        script
+                            .args(["9.9.7"])
+                            .arg(&dest)
+                            .arg(&served_url)
+                            .env("PATH", &tools)
+                            .env("NO_PROXY", "127.0.0.1")
+                            .env("no_proxy", "127.0.0.1");
+                        super::output_within(&mut script, super::PROVISIONING_LIMIT)
+                            .expect("run the provisioning script")
                     })
                 })
                 .collect();
