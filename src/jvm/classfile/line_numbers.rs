@@ -187,6 +187,9 @@ impl CodeBuilder {
     /// dead-code pass removes the entry.
     pub fn mark_line(&mut self, line: u32) {
         let line = line.min(u32::from(u16::MAX)) as u16;
+        if self.lines.take_skipped_mark(line) {
+            return;
+        }
         let forgotten = self.lines.last_line().is_none();
         let previous = self.line_marks.last().map(|&(_, previous)| previous);
         if !self.lines.mark(line) {
@@ -200,6 +203,14 @@ impl CodeBuilder {
             let pc = self.bytes.len() as u16;
             self.inlined_line_marks.push((pc, line));
         }
+    }
+
+    /// Skip the next mark when it asks for `line`: kotlinc's check block carries one line, so the
+    /// cast of its checked value repeats the line in effect and writes nothing, while the mapper
+    /// keeps the line it last marked. Any other mark first clears the request.
+    pub fn skip_next_mark_of(&mut self, line: u32) {
+        self.lines
+            .skip_next_mark_of(line.min(u32::from(u16::MAX)) as u16);
     }
 
     /// An entry for `line` at the current offset without consulting the mapper: a line the
