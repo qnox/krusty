@@ -36162,7 +36162,9 @@ impl<'a> Checker<'a> {
                 narrowed
             }
             Expr::Throw { operand } => {
-                self.expr(scope, operand); // any reference (a Throwable) — krusty doesn't model the hierarchy
+                // The operand is checked against `Throwable`, as kotlinc does, so a generic call in
+                // it (`throw a()`) infers its type argument from that expectation.
+                self.expr_expected(scope, operand, Ty::obj("kotlin/Throwable"));
                 Ty::Nothing
             }
             Expr::Return { value, label } => {
