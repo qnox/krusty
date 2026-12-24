@@ -1882,6 +1882,7 @@ impl BodyFirChecker<'_> {
                     cond,
                     then_branch,
                     else_branch,
+                    ..
                 } => self.conditional(expression, *cond, *then_branch, *else_branch)?,
                 Expr::Block { stmts, trailing } => {
                     let kind = self.block(expression, stmts, *trailing)?;

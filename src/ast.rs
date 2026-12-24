@@ -243,6 +243,9 @@ pub enum Expr {
         cond: ExprId,
         then_branch: ExprId,
         else_branch: Option<ExprId>,
+        /// kotlinc's syntactic `usedAsExpression`: whether the position the `if` stands in makes
+        /// its value an expression (see `Parser::mark_value_unused`). Independent of types.
+        used_as_expression: bool,
     },
     /// `{ stmts; trailing? }` — block as an expression; trailing expr is its value.
     Block {
@@ -257,6 +260,8 @@ pub enum Expr {
         arms: Vec<WhenArm>,
         /// Span of the `when` token, independent of the expression range.
         keyword_span: Span,
+        /// kotlinc's syntactic `usedAsExpression`; see [`Expr::If::used_as_expression`].
+        used_as_expression: bool,
     },
     /// `receiver::name` or `::name` (top-level) — a callable reference or class literal.
     /// krusty parses these to avoid cascade errors but does not implement them at runtime.
@@ -2395,6 +2400,7 @@ impl File {
                 cond,
                 then_branch,
                 else_branch,
+                ..
             } => fe(*cond) || fe(*then_branch) || else_branch.is_some_and(&mut *fe),
             Expr::Block { stmts, trailing } => {
                 stmts.iter().any(|&s| fs(s)) || trailing.is_some_and(&mut *fe)
@@ -2412,6 +2418,20 @@ impl File {
                             || fe(a.body)
                     })
             }
+        }
+    }
+
+    /// kotlinc's syntactic `usedAsExpression` of an `if` or `when`: whether the position it stands
+    /// in makes its value an expression. Every other expression is never asked.
+    pub fn used_as_expression(&self, expression: ExprId) -> bool {
+        match self.expr(expression) {
+            Expr::If {
+                used_as_expression, ..
+            }
+            | Expr::When {
+                used_as_expression, ..
+            } => *used_as_expression,
+            _ => false,
         }
     }
 
@@ -2949,6 +2969,7 @@ impl File {
                 cond,
                 then_branch,
                 else_branch,
+                ..
             } => {
                 out.push_str("(if ");
                 self.write_expr(*cond, out);

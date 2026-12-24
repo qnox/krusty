@@ -534,6 +534,7 @@ impl Analysis<'_, '_> {
                 cond,
                 then_branch,
                 else_branch,
+                ..
             } => {
                 self.expr(*cond);
                 let condition = self.flow.clone();

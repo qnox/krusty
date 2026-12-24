@@ -1,6 +1,7 @@
 //! `if` expression checking and continuation-flow publication.
 
 use crate::ast::{BinOp, Expr, ExprId};
+use crate::diag::Span;
 use crate::types::Ty;
 
 use super::receiver_flow::CompletedFlow;
@@ -210,6 +211,14 @@ impl Checker<'_> {
                 None => {
                     self.record_flexible_join(e, std::iter::empty(), Ty::Unit, false);
                     self.report_unbound_conditional_branch(scope, then_branch);
+                    if self.file.used_as_expression(e) {
+                        let keyword = self.span(e);
+                        self.diags.error_named(
+                            Span::new(keyword.lo, keyword.lo + 2),
+                            crate::diag::names::INVALID_IF_AS_EXPRESSION,
+                            "'if' must have both main and 'else' branches when used as an expression.",
+                        );
+                    }
                     let (false_reads, false_intersections) =
                         self.implicit_false_edge_state(scope, cond, &locals, &entry_reads);
                     let else_exit = control_flow_join::LocalFlowExit {

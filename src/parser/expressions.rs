@@ -1437,6 +1437,7 @@ impl Parser<'_> {
                 cond,
                 then_branch,
                 else_branch,
+                used_as_expression: true,
             },
             Span::new(start.lo, end.hi),
         )
@@ -1639,6 +1640,7 @@ impl Parser<'_> {
                 subject,
                 arms,
                 keyword_span: start,
+                used_as_expression: true,
             },
             span,
         );

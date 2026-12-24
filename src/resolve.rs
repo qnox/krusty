@@ -36558,6 +36558,7 @@ impl<'a> Checker<'a> {
                 cond,
                 then_branch,
                 else_branch,
+                ..
             } => {
                 return self.expr_inner_if(
                     scope,
@@ -36578,6 +36579,7 @@ impl<'a> Checker<'a> {
                 subject,
                 arms,
                 keyword_span,
+                ..
             } => {
                 return self.expr_inner_when(
                     scope,
@@ -39499,6 +39501,7 @@ impl<'a> Checker<'a> {
                         cond,
                         then_branch,
                         else_branch,
+                        ..
                     } = self.file.expr(level).clone()
                     {
                         if self.normal_completion(then_branch) {

@@ -3,6 +3,7 @@
 //! and only the line-sensitive grammar points consult that (see `parser/line_breaks.rs`).
 
 mod file_headers;
+mod value_use;
 
 use crate::ast::*;
 use crate::diag::{DiagSink, Span};
@@ -978,7 +979,9 @@ impl<'a> Parser<'a> {
             )
         } else {
             self.skip_semicolons();
-            self.parse_branch(false)
+            let body = self.parse_branch(false);
+            self.mark_value_unused(body);
+            body
         }
     }
     // ---- file / decls ----
