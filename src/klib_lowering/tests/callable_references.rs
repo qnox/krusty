@@ -403,11 +403,26 @@ fn private_generic_reference_requires_the_same_invocation_and_reflection_target(
 
     let producer = ProducerDirectory::new();
     let archive = producer.0.join("privateGenericReference.klib");
+    let release = crate::kotlin_version::KotlinVersion::parse("2.0.0").expect("a Kotlin release");
+    let stdlib = crate::toolchain::kotlin_stdlib_klib_for_release(
+        crate::compilation_target::CompilationTarget::WasmJs,
+        release,
+    )
+    .expect("the Kotlin/Wasm JS standard library of the producing release");
     std::fs::write(
         &archive,
-        include_bytes!(
-            "../../../tests/fixtures/klib_legacy_private_generic_reference/privateGenericReference.klib"
-        ),
+        krusty_test_support::fixture_klib::cached_wasm_js_library(
+            "2.0.0",
+            &stdlib,
+            "privateGenericReference",
+            &[(
+                "Producer.kt",
+                include_str!(
+                    "../../../tests/fixtures/klib_legacy_private_generic_reference/Producer.kt"
+                ),
+            )],
+        )
+        .expect("build the Kotlin/Wasm 2.0.0 archive"),
     )
     .unwrap();
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(archive)]).unwrap();

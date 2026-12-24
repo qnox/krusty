@@ -5,10 +5,27 @@ use crate::klib_libraries::{
 use crate::libraries::{KlibDeclarationSignature, KlibDependencyCallable};
 use crate::metadata::id_signature::KlibAccessorIdSignature;
 
+/// The archives of the whole-program fixture `libraries`, built from their sources by the Kotlin/Wasm
+/// compiler that wrote them and kept under `target/cache/fixture-klibs`.
+fn whole_program_archives(
+    libraries: &[krusty_test_support::fixture_klib::ProgramLibrary<'_>],
+) -> std::path::PathBuf {
+    use krusty_test_support::fixture_klib::{cached_wasm_js_program, WHOLE_PROGRAM_RELEASE};
+    let release = crate::kotlin_version::KotlinVersion::parse(WHOLE_PROGRAM_RELEASE)
+        .expect("a Kotlin release");
+    let stdlib = crate::toolchain::kotlin_stdlib_klib_for_release(
+        crate::compilation_target::CompilationTarget::WasmJs,
+        release,
+    )
+    .expect("the Kotlin/Wasm JS standard library of the producing release");
+    cached_wasm_js_program(WHOLE_PROGRAM_RELEASE, &stdlib, libraries)
+        .expect("build the whole-program fixture archives")
+}
+
 #[test]
 fn whole_program_links_unique_accessor_signatures_without_manifest_edges() {
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_whole_program_link");
+    let fixtures =
+        whole_program_archives(&krusty_test_support::fixture_klib::whole_program_link_libraries());
     let inputs = [
         KlibLibraryInput::platform_stdlib(fixtures.join("caller.klib"), KlibStdlibSemantics::Wasm),
         KlibLibraryInput::dependency(fixtures.join("owner.klib")),
@@ -100,8 +117,9 @@ fn a_serialized_fake_override_uses_the_linked_class_and_its_declared_supertype()
     use crate::metadata::id_signature::KlibPublicIdSignature;
     use crate::types::type_name;
 
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_whole_program_inheritance");
+    let fixture = whole_program_archives(
+        &krusty_test_support::fixture_klib::whole_program_inheritance_libraries(),
+    );
     let caller = KlibLibraryInput::dependency(fixture.join("caller.klib"));
     let related_caller = KlibLibraryInput::dependency(fixture.join("caller_with_manifest.klib"));
     let owner = KlibLibraryInput::dependency(fixture.join("owner.klib"));
