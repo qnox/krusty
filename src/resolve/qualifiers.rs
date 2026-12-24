@@ -600,6 +600,7 @@ mod tests {
                 Err(QualifierError::UnresolvedSegment {
                     expression: None,
                     name: "Missing".to_string(),
+                    segment: None,
                 }),
                 index_access,
             ));
