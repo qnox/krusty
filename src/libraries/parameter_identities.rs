@@ -1,8 +1,5 @@
-//! The parameter identities a dependency declaration's physical parameters carry.
-//!
-//! A normalized function or property publishes its identities beside the declaration's physical
-//! parameter list, with any extension receiver at its ABI position, so a backend can name the
-//! parameters of a synthesized accessor without recovering them from a descriptor.
+//! The physical parameter identities a dependency callable or property accessor publishes, each
+//! parallel to its normalized parameter types.
 
 use super::{FunctionInfo, PropKind, PropertyInfo};
 
