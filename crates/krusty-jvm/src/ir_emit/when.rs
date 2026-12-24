@@ -328,7 +328,7 @@ impl Emitter<'_> {
             code.nop();
         }
         // A folded chain's shared null exit is the innermost guard's `null`.
-        let chain_null = self.safe_call_chain_null_results.remove(&null_path);
+        let chain_null = self.safe_call_chains.take_null_result(null_path);
         // Only a plain `null` outcome is replaced; an elvis fused into the guard keeps its fallback.
         let null_arm = chain_null
             .filter(|_| {

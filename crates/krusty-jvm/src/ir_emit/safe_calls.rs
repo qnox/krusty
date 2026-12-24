@@ -13,6 +13,10 @@ pub(super) struct SafeCallChainState {
     /// class: its null test is a constant `false` (kotlinc's `Equals` intrinsic), so no jump is
     /// written for it.
     never_null_guards: HashSet<u32>,
+    /// The `null` of the innermost guard linked into each folded chain's shared null exit.
+    null_results: HashMap<Label, u32>,
+    /// The safe-call blocks nested inside a chain whose outermost block already marked the chain.
+    members: HashSet<u32>,
 }
 
 impl SafeCallChainState {
@@ -39,6 +43,26 @@ impl SafeCallChainState {
 
     pub(super) fn take_never_null_guard(&mut self, guard: u32) -> bool {
         self.never_null_guards.remove(&guard)
+    }
+
+    pub(super) fn record_null_result(&mut self, exit: Label, null_result: u32) {
+        self.null_results.insert(exit, null_result);
+    }
+
+    pub(super) fn take_null_result(&mut self, exit: Label) -> Option<u32> {
+        self.null_results.remove(&exit)
+    }
+
+    pub(super) fn mark_member(&mut self, block: u32) {
+        self.members.insert(block);
+    }
+
+    pub(super) fn mark_members(&mut self, blocks: impl IntoIterator<Item = u32>) {
+        self.members.extend(blocks);
+    }
+
+    pub(super) fn is_member(&self, block: u32) -> bool {
+        self.members.contains(&block)
     }
 }
 
@@ -110,7 +134,7 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) -> bool {
         // A discarded chain keeps its own line rows.
-        self.safe_call_chain_members.insert(expression);
+        self.safe_call_chains.mark_member(expression);
         if let IrExpr::Block {
             value: Some(value), ..
         } = node
@@ -298,8 +322,8 @@ impl Emitter<'_> {
                 label
             }
         };
-        self.safe_call_chain_null_results
-            .insert(label, *null_result);
+        self.safe_call_chains
+            .record_null_result(label, *null_result);
         self.safe_call_null_exits.insert(inner, (label, false));
         // This block's temporary is stored after the inner guard's jump.
         self.safe_call_chains
@@ -312,7 +336,7 @@ impl Emitter<'_> {
     /// own marks, and again at the chain's shared null exit (the `null` of that innermost guard).
     /// This marks the first on entry to the outermost block of a chain of two or more safe calls.
     pub(super) fn mark_safe_call_chain_start(&mut self, block: u32, code: &mut CodeBuilder) {
-        if !self.ir.safe_calls.contains(&block) || self.safe_call_chain_members.contains(&block) {
+        if !self.ir.safe_calls.contains(&block) || self.safe_call_chains.is_member(block) {
             return;
         }
         if self.safe_call_chain_is_elvis_operand(block) {
@@ -330,7 +354,7 @@ impl Emitter<'_> {
         if members.is_empty() {
             return;
         }
-        self.safe_call_chain_members.extend(members);
+        self.safe_call_chains.mark_members(members);
         if let Some(line) = innermost.and_then(|null| self.expression_start_line(null, code)) {
             code.mark_line(line);
         }
@@ -339,7 +363,7 @@ impl Emitter<'_> {
     /// Whether `block` is the innermost link of a folded chain of safe calls, one a longer chain
     /// started at its outermost block.
     pub(super) fn is_innermost_safe_call_chain_member(&self, block: u32) -> bool {
-        self.safe_call_chain_members.contains(&block)
+        self.safe_call_chains.is_member(block)
             && self
                 .safe_call_chain_link(block)
                 .is_some_and(|(_, next)| next.is_none())
@@ -354,7 +378,7 @@ impl Emitter<'_> {
     /// more safe calls: the line kotlinc gives the chain's start.
     pub(super) fn safe_call_chain_start_anchor(&self, block: u32) -> Option<u32> {
         if !self.ir.safe_calls.contains(&block)
-            || self.safe_call_chain_members.contains(&block)
+            || self.safe_call_chains.is_member(block)
             || self.safe_call_chain_is_elvis_operand(block)
         {
             return None;
