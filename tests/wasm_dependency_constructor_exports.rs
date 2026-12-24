@@ -584,7 +584,7 @@ fn run_against_legacy_lexical_override(source: &str, archive: &[u8], name: &str)
 #[test]
 fn wasm_links_an_exact_owner_its_producer_manifest_does_not_list() {
     link_edgeless_fixture(
-        "klib_whole_program_link",
+        crate::fixture_klib_support::wasm_whole_program_link(),
         include_str!("fixtures/klib_whole_program_link/Main.kt"),
         &["owner.klib", "caller.klib"],
     );
@@ -597,18 +597,19 @@ fn wasm_links_an_exact_owner_its_producer_manifest_does_not_list() {
 #[test]
 fn wasm_links_an_inherited_member_through_the_linked_owner_class() {
     link_edgeless_fixture(
-        "klib_whole_program_inheritance",
+        crate::fixture_klib_support::wasm_whole_program_inheritance(),
         include_str!("fixtures/klib_whole_program_inheritance/Main.kt"),
         &["owner.klib", "caller.klib"],
     );
 }
 
-/// Link `source` against the fixture archives `klibs` of `directory`, whose callers list no
+/// Link `source` against the fixture archives `klibs` built from `archives`, whose callers list no
 /// `depends` edge to their owner, and run it on Wasm JS.
-fn link_edgeless_fixture(directory: &str, source: &str, klibs: &[&str]) {
-    let fixtures = std::path::Path::new(krusty::toolchain::checkout_root())
-        .join("tests/fixtures")
-        .join(directory);
+fn link_edgeless_fixture(
+    archives: std::collections::BTreeMap<String, Vec<u8>>,
+    source: &str,
+    klibs: &[&str],
+) {
     let lane = WasmLane {
         target: WasmTarget::Js,
     };
@@ -619,6 +620,7 @@ fn link_edgeless_fixture(directory: &str, source: &str, klibs: &[&str]) {
         .backend(source)
         .expect("the Wasm compiler options")
         .with_entry(Entry::Main);
+    let fixtures = crate::fixture_klib_support::write_archives(&archives);
     let compilation_target = backend.compilation_target();
     let libraries = krusty_wasm::open_program_libraries(
         [KlibLibraryInput::platform_stdlib(
