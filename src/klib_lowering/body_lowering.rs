@@ -890,6 +890,8 @@ pub(super) struct BodyLowering<'a> {
     /// `nested_reads` was computed for this body's statements, so a local absent from it is known
     /// to be captured by no nested declaration.
     frame_values_recorded: bool,
+    /// Whether this body is a closure's own, lowered inside the body that declares it.
+    nested_closure: bool,
 }
 
 impl<'a> BodyLowering<'a> {
@@ -930,6 +932,7 @@ impl<'a> BodyLowering<'a> {
             local_functions: HashMap::default(),
             nested_reads: HashSet::default(),
             frame_values_recorded: false,
+            nested_closure: false,
         })
     }
 
