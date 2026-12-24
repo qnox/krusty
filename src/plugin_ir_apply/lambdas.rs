@@ -150,6 +150,7 @@ impl BodyDecoder<'_, '_> {
                 form: IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
             },
         );
         let segments = vec![self.enclosing_name.clone()];

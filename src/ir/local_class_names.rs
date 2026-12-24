@@ -2757,6 +2757,7 @@ mod tests {
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
             },
         );
@@ -2830,6 +2831,7 @@ mod tests {
                 form: crate::ir::IrLambdaForm::Literal,
                 explicit_suspend: false,
                 restricted_receiver: false,
+                result_spelling: Default::default(),
                 class_provenance: None,
             },
         );

@@ -1356,6 +1356,9 @@ pub struct TypeInfo {
     pub local_decl_types: HashMap<StmtId, Ty>,
     /// Checked implementation facts, keyed by the source lambda expression.
     pub lambda_body_facts: HashMap<ExprId, LambdaBodyFacts>,
+    /// The source attributes (`@ParameterName` of a reflective result) a lambda's checked function
+    /// type keeps, keyed by the lambda expression.
+    pub lambda_result_spellings: HashMap<ExprId, crate::spelling::Spelled>,
     /// Checker-resolved property declaration types, keyed by the declaration span. Property lowering
     /// consumes this exact type; it must not re-resolve an annotation or replace it with the getter/body
     /// expression type, because that can change an overriding accessor's JVM descriptor.
@@ -23126,6 +23129,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         lambda_returns: LambdaReturnScopes::default(),
         local_function_execution: None,
         lambda_body_facts: HashMap::default(),
+        lambda_result_spellings: HashMap::default(),
     };
     if resolved_index.is_none() {
         let (annotations, arguments): (Vec<_>, Vec<_>) =
@@ -23981,6 +23985,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         failed_local_declaration_bindings,
         checked_operator_equals_relations,
         lambda_body_facts,
+        lambda_result_spellings,
         inferred_expression_intersections,
         intersection_override_calls,
         ..
@@ -24152,6 +24157,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         delegated_property_references,
         context_args,
         lambda_body_facts,
+        lambda_result_spellings,
         unpublished_symbols: None,
     };
     let source = checked_symbol_publication::CheckedSource {
@@ -25156,6 +25162,9 @@ struct Checker<'a> {
     /// return, keyed by the lambda expression. A rechecked lambda's committed result overwrites a
     /// probing one. Body state (`take_body_state`) deliberately does not swap this published fact.
     lambda_body_facts: HashMap<ExprId, LambdaBodyFacts>,
+    /// Source attributes of each checked lambda's function type, published like
+    /// [`Self::lambda_body_facts`].
+    lambda_result_spellings: HashMap<ExprId, crate::spelling::Spelled>,
 }
 
 /// What a local class reads from its enclosing scope, split by whether the reference is modelled.

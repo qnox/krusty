@@ -105,6 +105,8 @@ pub(crate) struct SuspendLambdaClass {
     /// Whether the source lambda itself carried the `suspend` modifier, rather than only acquiring
     /// a suspend function type from its expected type.
     pub explicit_suspend: bool,
+    /// The source attributes the lambda's result type keeps, which its metadata records.
+    pub result_spelling: krusty::spelling::Spelled,
 }
 
 /// The suspend functions whose machine is built during emission, with their suspensions: those
