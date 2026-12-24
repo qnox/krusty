@@ -129,6 +129,7 @@ pub(super) fn prepare_inline_template(
     };
     body_statements.push(ir.add_expr(IrExpr::Break {
         label: Some(label.clone()),
+        inline_return: false,
     }));
     let body = ir.add_expr(IrExpr::Block {
         stmts: body_statements,
