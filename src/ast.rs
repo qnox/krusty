@@ -887,8 +887,7 @@ impl FunDecl {
     pub fn is_companion_block_member(&self) -> bool {
         self.flags.has(FdFlags::IS_COMPANION_BLOCK_MEMBER)
     }
-    /// The `external` modifier. krusty does not implement an external body; the modifier is
-    /// recorded because a declaration diagnostic renders it.
+    /// Whether this declaration implements its body through the target's external linkage.
     #[inline]
     pub fn is_external(&self) -> bool {
         self.flags.has(FdFlags::IS_EXTERNAL)

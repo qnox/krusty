@@ -98,9 +98,10 @@ fn body_code(
                     return None;
                 }
                 dependency_initializer = Some(match &**callee {
-                    Callee::Local(initializer)
-                        if ir.dependency_file_initializers.contains(initializer) =>
-                    {
+                    Callee::Local {
+                        function: initializer,
+                        ..
+                    } if ir.dependency_file_initializers.contains(initializer) => {
                         JsDependencyInitializer::Local(*initializer)
                     }
                     Callee::DependencySupportEntry {

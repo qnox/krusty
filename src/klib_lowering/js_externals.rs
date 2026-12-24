@@ -415,17 +415,7 @@ fn function_crossing(
         parameters: components,
         result,
     };
-    let index = callbacks
-        .iter()
-        .position(|existing| *existing == callback)
-        .unwrap_or_else(|| {
-            callbacks.push(callback);
-            callbacks.len() - 1
-        });
-    Ok(IrJsExternalType::Function {
-        nullable: value != ty,
-        callback: index as u32,
-    })
+    Ok(callback.register(callbacks, value != ty))
 }
 
 fn external_global_name(
@@ -478,7 +468,8 @@ fn target_annotation(symbol: &KlibIrSymbol) -> bool {
         && matches!(&symbol.signature, KlibIrSignature::Public(signature)
         if matches!(signature.package().segments(), [first, second, ..]
                 if first == "kotlin" && second == "wasm")
-            || (signature.package().segments() == ["kotlin", "js"]
+            || ((signature.package().segments() == ["kotlin"]
+                || signature.package().segments() == ["kotlin", "js"])
                 && signature.declaration().segments() == ["JsFun", "<init>"]))
 }
 

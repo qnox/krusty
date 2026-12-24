@@ -452,7 +452,7 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
             callee: call_callee,
             dispatch_receiver,
             args,
-        } if let Callee::Local(function) = &**call_callee => {
+        } if let Callee::Local { function, .. } = &**call_callee => {
             let receiver = dispatch_receiver.map_or(String::new(), |receiver| {
                 format!("{}.", render(ir, receiver))
             });
@@ -470,7 +470,10 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
             callee: call_callee,
             dispatch_receiver: None,
             args,
-        } if let Callee::LocalWithDefaults { function, defaults } = &**call_callee => {
+        } if let Callee::LocalWithDefaults {
+            function, defaults, ..
+        } = &**call_callee =>
+        {
             let args = args
                 .iter()
                 .map(|argument| render(ir, *argument))
@@ -485,7 +488,10 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
             callee: call_callee,
             dispatch_receiver: None,
             args,
-        } if let Callee::LocalWithDefaults { function, defaults } = &**call_callee => {
+        } if let Callee::LocalWithDefaults {
+            function, defaults, ..
+        } = &**call_callee =>
+        {
             let args = args
                 .iter()
                 .map(|argument| render(ir, *argument))
@@ -1878,6 +1884,26 @@ pub(super) fn distribution_root() -> Option<PathBuf> {
         panic!("KRUSTY_REQUIRE_KLIB is set but KRUSTY_KOTLIN_NATIVE is not");
     }
     root
+}
+
+/// Compile `source` with the pinned Kotlin/Native producer into the unpacked library `library`.
+/// A producer that fails to run or to compile is a test failure: no producer output is a skip.
+pub(super) fn produce_native_library(
+    root: &std::path::Path,
+    library: &std::path::Path,
+    source: &std::path::Path,
+) {
+    let output = std::process::Command::new(root.join("bin/kotlinc-native"))
+        .args(["-p", "library", "-nopack", "-o"])
+        .arg(library)
+        .arg(source)
+        .output()
+        .expect("run exact Native producer");
+    assert!(
+        output.status.success(),
+        "producer: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// The common stdlib KLIB's declarations and their provider-owned bodies.
