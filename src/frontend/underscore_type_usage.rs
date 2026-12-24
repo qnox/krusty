@@ -2,9 +2,9 @@
 //! with underscores only.
 //!
 //! kotlinc reports the use where a declaration's signature mentions the type parameter: a function's
-//! or constructor's parameter and result types, a type parameter's upper bounds, and a type alias's
+//! or constructor's parameter, receiver and result types, a type parameter's upper bounds, and a type alias's
 //! target. It descends into type arguments but not into a function type's parts, and it does not
-//! check a `vararg` parameter, a property's declared type or an extension receiver. The parser
+//! check a `vararg` parameter or a property's declared type. The parser
 //! records which references were written without back-ticks.
 
 use crate::ast::{ClassDecl, Decl, File, FunDecl, Param, TypeRef};
@@ -76,6 +76,9 @@ fn function_signature(
     report: &mut impl FnMut(&TypeRef, &Scope),
 ) {
     parameters(&function.params, function.context_count, scope, report);
+    if let Some(receiver) = &function.receiver {
+        report(receiver, scope);
+    }
     if let Some(result) = &function.ret {
         report(result, scope);
     }

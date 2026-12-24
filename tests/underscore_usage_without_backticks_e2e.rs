@@ -1,6 +1,6 @@
 //! A type reference written `_` that resolves to a type parameter named `_` is
 //! `UNDERSCORE_USAGE_WITHOUT_BACKTICKS` where a declaration's signature mentions it. A property's
-//! type, an extension receiver, a `vararg` parameter and a function type's parts are not checked.
+//! type, a `vararg` parameter and a function type's parts are not checked.
 //! Every program goes through kotlinc and the complete reports are compared, names included.
 
 use super::common;
@@ -27,18 +27,19 @@ fn a_type_parameter_use_in_a_signature_is_named() {
          fun <_> f4(x: _?) {}\n\
          fun <_> f5(x: List<List<_>>) {}\n\
          fun <_> f6(x: Array<out _>) {}\n\
-         fun <_> f7(x: List<*>, y: _) {}\n",
+         fun <_> f7(x: List<*>, y: _) {}\n\
+         fun <_> List<_>.ext() {}\n",
     );
 }
 
 #[test]
-fn a_property_type_receiver_vararg_and_function_type_are_not_checked() {
+fn a_property_type_vararg_and_function_type_are_not_checked() {
     assert_matches_kotlinc(
         "class C<_> { val x: _? = null }\n\
          typealias Al<_> = (_) -> _\n\
          fun <_> f1(vararg x: _) {}\n\
          fun <_> f2(g: (_) -> Int) {}\n\
          fun <_> f3(): (_) -> Int = TODO()\n\
-         fun <_> List<_>.ext() {}\n",
+         fun <_> f4(): Int = 0\n",
     );
 }
