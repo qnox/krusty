@@ -13277,7 +13277,9 @@ impl<'a> Checker<'a> {
         }
         let stable_reference_val = !is_var
             && bind.is_nullable()
-            && !it.is_nullable()
+            // A flexible initializer stays smart-castable, as in kotlinc: only an upper bound
+            // that is itself nullable (a type parameter, a captured star) keeps the declared `?`.
+            && (!it.upper_bound_admits_null() || matches!(it.kind(), TyKind::PlatformNullable(_)))
             && !matches!(it, Ty::Null | Ty::Error)
             && it != Ty::Nothing
             && bind.non_null().is_reference();
@@ -14702,6 +14704,7 @@ mod tests {
     mod explicit_backing_fields;
     mod function_receiver_variance;
     mod inherited_nested_qualified_signature;
+    mod local_initializer_nullability;
     mod range_membership;
     mod unknown_named_argument;
 
