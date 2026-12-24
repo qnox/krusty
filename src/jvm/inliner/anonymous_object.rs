@@ -580,8 +580,12 @@ pub fn regenerate(
             // A call written in an inline function keeps the `$$forInline` copy beside the machine
             // rebuilt from it: the function's own callers inline it again.
             if keeps_for_inline {
+                let mut kept = unmarked.unwrap_or_else(|| code.clone());
+                if matches!(machine, Some(MachineRebuild::Named { .. })) {
+                    suspend_methods::finish_kept_copy(&mut kept)?;
+                }
                 kept_for_inline = Some(ClassMethod {
-                    code: Some(unmarked.unwrap_or_else(|| code.clone())),
+                    code: Some(kept),
                     signature: None,
                     ..method.clone()
                 });

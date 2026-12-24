@@ -9,7 +9,9 @@
 //! `invoke` returns. The lambda's code goes through the same sorter as the body's, so its locals
 //! share the numbering the body's locals get.
 
-use crate::jvm::bytecode_passes::coroutines::markers::inline_call_marker;
+use crate::jvm::bytecode_passes::coroutines::markers::{
+    inline_call_marker, int_constant, is_suspend_inline_marker, SuspendMarker,
+};
 use crate::jvm::bytecode_passes::descriptors;
 use crate::jvm::method_node::{Category, Insn, LabelId, LocalVariable, MethodNode, Node};
 
@@ -373,7 +375,13 @@ pub fn expand(
     };
     let mut invokes = invokes.into_iter();
     let mut suspend_invokes = Vec::new();
-    for entry in &node.nodes {
+    // The `mark(AFTER_INLINE_SUSPEND)` call that followed an invoke the lambda's body replaced.
+    let mut consumed_marker = 0;
+    for (at, entry) in node.nodes.iter().enumerate() {
+        if consumed_marker > 0 {
+            consumed_marker -= 1;
+            continue;
+        }
         match entry {
             Node::Line { line, start } => {
                 if !context.inline_only {
@@ -417,6 +425,11 @@ pub fn expand(
                                 node: &mut numbered_lambdas[lambda],
                             }),
                         )?;
+                        // The lambda's body is the call's result: kotlinc's `MethodInliner` drops
+                        // the marker that said the result was an inline suspend call's.
+                        if follows_after_inline_suspend_marker(&node.nodes, at) {
+                            consumed_marker = 2;
+                        }
                     }
                 }
             }
@@ -451,6 +464,16 @@ pub fn expand(
         lambda_blocks,
         unmarked,
     })
+}
+
+/// Whether `mark(AFTER_INLINE_SUSPEND)` is the call right after the node at `at`.
+fn follows_after_inline_suspend_marker(nodes: &[Node], at: usize) -> bool {
+    matches!(
+        nodes.get(at + 1..at + 3),
+        Some([push, call])
+            if int_constant(push) == Some(SuspendMarker::AfterInlineSuspend as i32)
+                && is_suspend_inline_marker(call)
+    )
 }
 
 /// A body with its lambdas expanded.

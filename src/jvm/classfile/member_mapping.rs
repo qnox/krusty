@@ -157,6 +157,15 @@ impl ClassWriter {
         }
     }
 
+    /// The class constants the class's own code maps, which nothing else only copied.
+    pub(super) fn mapped_class_names(&self) -> Vec<String> {
+        self.cp
+            .class_names()
+            .into_iter()
+            .filter(|name| self.names_class(name))
+            .collect()
+    }
+
     /// Whether the class's own code, or a declaration, names `internal` as a class constant.
     pub(super) fn names_class(&self, internal: &str) -> bool {
         self.cp

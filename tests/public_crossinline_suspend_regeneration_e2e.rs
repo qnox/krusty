@@ -50,3 +50,46 @@ fn every_call_regenerates_the_objects_of_the_callee_like_kotlinc() {
         byte_identical(&format!("{facade}{suffix}"));
     }
 }
+
+const FLOW_MAP: &str = include_str!("box_regressions/suspendAdaptedCallableReferenceInline.kt");
+const FLOW_MAP_STEM: &str = "suspend_adapted_callable_reference_inline";
+
+#[test]
+fn a_flow_map_over_callable_references_runs() {
+    let jdk = common::jdk_modules();
+    let cp = [common::stdlib_jar(), jdk.clone()];
+    assert_eq!(
+        common::compile_and_run_box(FLOW_MAP, "Main", &cp, Some(jdk.as_path()))
+            .expect("the program must compile and run"),
+        "OK"
+    );
+}
+
+#[test]
+fn a_flow_map_over_callable_references_regenerates_its_objects_like_kotlinc() {
+    let facade = "Suspend_adapted_callable_reference_inlineKt";
+    let classes = [
+        format!("{facade}$map$$inlined$unsafeTransform$1"),
+        format!("{facade}$map$$inlined$unsafeTransform$1$2"),
+        format!("{facade}$map$$inlined$unsafeTransform$1$2$1"),
+        format!("{facade}$topLevelCtor$$inlined$map$1"),
+        format!("{facade}$topLevelCtor$$inlined$map$1$2"),
+        format!("{facade}$topLevelDefaultCtor$$inlined$map$1$2"),
+        "ViewModel".to_string(),
+        "ViewModel$special$$inlined$map$1$2".to_string(),
+        "ViewModel$special$$inlined$map$2$2".to_string(),
+        "ViewModel$special$$inlined$map$3$2".to_string(),
+    ];
+    for class in classes {
+        match common::byte_diff_against_kotlinc_cp(
+            FLOW_MAP_STEM,
+            FLOW_MAP,
+            &class,
+            &[common::stdlib_jar()],
+        ) {
+            None => eprintln!("skip ({class}: reference toolchain unavailable)"),
+            Some(Ok(())) => {}
+            Some(Err(e)) => panic!("{e}"),
+        }
+    }
+}
