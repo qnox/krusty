@@ -38,6 +38,10 @@ pub enum DiagnosticKind {
     /// it, so it is never compared against a kotlinc diagnostic. Reported only through
     /// [`DiagSink::internal_error`], which keeps every such site greppable.
     InternalInvariant,
+    /// An error kotlinc's backend lowering reports for source the frontend accepted
+    /// (`staticCFunction` taking a capturing lambda). Its renderer prints the position and the
+    /// message, then one line for each position the message lists, and no source excerpt.
+    Lowering,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -93,6 +97,9 @@ pub struct Diagnostic {
     /// currently being processed — without it, a multi-file compile renders every error against the
     /// wrong file's source (bogus line numbers, foreign types). Single-file callers leave it 0.
     pub file: u32,
+    /// The positions a [`DiagnosticKind::Lowering`] message lists beneath its first line, each
+    /// with its text; empty for every other diagnostic.
+    pub notes: Vec<(Span, String)>,
 }
 
 /// How a named diagnostic is printed: by kotlinc's plain renderer, or with its name in front, as
@@ -437,6 +444,7 @@ impl DiagSink {
             msg,
             identity: None,
             file: self.current_file,
+            notes: Vec::new(),
         });
     }
 
@@ -467,6 +475,7 @@ impl DiagSink {
             msg: msg.into(),
             identity: None,
             file: self.current_file,
+            notes: Vec::new(),
         });
     }
 
@@ -539,6 +548,31 @@ impl DiagSink {
             msg,
             identity: None,
             file: self.current_file,
+            notes: Vec::new(),
+        });
+    }
+
+    /// Report an error from kotlinc's backend lowering ([`DiagnosticKind::Lowering`]): `msg`, then
+    /// `notes`, each a source position with its text.
+    pub fn lowering_error(
+        &mut self,
+        span: Span,
+        msg: impl Into<String>,
+        notes: Vec<(Span, String)>,
+    ) {
+        if !self.accepts(span) {
+            return;
+        }
+        self.diags.push(Diagnostic {
+            span,
+            editor_span: None,
+            severity: Severity::Error,
+            name: None,
+            kind: DiagnosticKind::Lowering,
+            msg: msg.into(),
+            identity: None,
+            file: self.current_file,
+            notes,
         });
     }
 
@@ -579,6 +613,7 @@ impl DiagSink {
             msg,
             identity,
             file: self.current_file,
+            notes: Vec::new(),
         });
     }
 
@@ -607,6 +642,7 @@ impl DiagSink {
             msg,
             identity: None,
             file: self.current_file,
+            notes: Vec::new(),
         });
     }
 
@@ -731,6 +767,13 @@ fn render_one(d: &Diagnostic, path: &str, src: &str, names: DiagnosticNames) -> 
     let (line, col) = line_col(src, d.span.lo);
     let sev = severity_word(d.severity);
     let mut out = format!("{path}:{line}:{col}: {sev}: {}\n", d.message(names));
+    if d.kind == DiagnosticKind::Lowering {
+        for (span, text) in &d.notes {
+            let (line, col) = line_col(src, span.lo);
+            out.push_str(&format!("    {path}:{line}:{col}: {text}\n"));
+        }
+        return out;
+    }
     out.push_str(&source_excerpt(src, d.span));
     out
 }
