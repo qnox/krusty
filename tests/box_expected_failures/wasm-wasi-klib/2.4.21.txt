@@ -34,7 +34,6 @@ bridges/test5.kt
 callableReference/callableReferenceOfCompanionConst.kt
 callableReference/function/booleanNotIntrinsic.kt
 callableReference/function/local/enumExtendsTrait.kt
-callableReference/generticReferences.kt
 casts/asForConstants.kt
 casts/asToNothing.kt
 casts/kt65197.kt
@@ -46,7 +45,6 @@ constants/kt9532.kt
 coroutines/controlFlow/breakFinally.kt
 coroutines/controlFlow/doWhileStatement.kt
 coroutines/defaultParameterLambdaInSuspend.kt
-coroutines/deserializedSuspendFunctionProperty.kt
 coroutines/featureIntersection/breakWithNonEmptyStack.kt
 coroutines/featureIntersection/suspendInlineSuspendFinally.kt
 coroutines/inlineGenericFunCalledFromSubclass.kt

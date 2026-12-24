@@ -202,7 +202,6 @@ coroutines/controlFlow_finally1.kt
 coroutines/createCoroutinesOnManualInstances.kt
 coroutines/crossInlineWithCapturedOuterReceiver.kt
 coroutines/delegatedSuspendMember.kt
-coroutines/deserializedSuspendFunctionProperty.kt
 coroutines/dispatchResume.kt
 coroutines/emptyCommonConstraintSystemForCoroutineInferenceCall.kt
 coroutines/featureIntersection/callableReference/bigArity.kt
