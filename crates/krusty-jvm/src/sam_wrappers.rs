@@ -482,7 +482,11 @@ fn declare_wrapper(
     let declared = wrapper_slot(
         target,
         &target.declared_parameters,
-        target.declared_result,
+        if crate::override_results::boxes_sam_result(target) {
+            Ty::nullable(target.declared_result)
+        } else {
+            target.declared_result
+        },
         crate::sam_slots::continuation_slot(Some(target.method_target)),
     );
     // kotlinc bridges every erased slot of the override family the wrapper's method does not wear.
