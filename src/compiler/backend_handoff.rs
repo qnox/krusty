@@ -343,7 +343,7 @@ pub(super) fn prepare_common_ir(
         let projection_list = projection_list(provider);
         let reflect_type_of_targets =
             crate::backend::target_calls::reflect_type_of_targets(&file.ir, &file.callables);
-        let ktype_construction = crate::resolve::selected_ktype_construction(provider);
+        let ktype_construction = crate::resolve::ktype_selection::selected_construction(provider);
         (calls.realize)(
             &mut file.ir,
             &crate::backend::target_calls::TargetCallFacts {
@@ -455,7 +455,7 @@ pub(super) fn prepare_common_ir(
 fn projection_list(
     provider: &dyn crate::libraries::SemanticPlatform,
 ) -> Option<crate::ir::IrRuntimeConstruction> {
-    crate::resolve::selected_ktype_projection_list(provider).map(|construction| {
+    crate::resolve::ktype_selection::selected_projection_list(provider).map(|construction| {
         crate::ir::IrRuntimeConstruction {
             classifier: construction.classifier,
             constructor: construction.constructor,

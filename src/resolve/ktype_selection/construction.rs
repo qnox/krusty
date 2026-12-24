@@ -4,9 +4,9 @@
 //! function making the arguments list. Each is found by its exact signature, once per
 //! compilation; a library that lacks one has no selection and the target declines `typeOf`.
 
-use super::for_loop_iteration::RuntimeConstruction;
 use crate::fir::ExternalCallableId;
 use crate::libraries::FnKind;
+use crate::resolve::for_loop_iteration::RuntimeConstruction;
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{type_name, Ty};
 
