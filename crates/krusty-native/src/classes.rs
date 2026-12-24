@@ -95,10 +95,13 @@ fn machine_kind(ty: Ty) -> CKind {
     match ty {
         Ty::Unit => CKind::Void,
         Ty::Boolean => CKind::Scalar("kt_boolean"),
-        Ty::Byte => CKind::Scalar("kt_byte"),
-        Ty::Short => CKind::Scalar("kt_short"),
-        Ty::Int => CKind::Scalar("kt_int"),
-        Ty::Long => CKind::Scalar("kt_long"),
+        // An unsigned integer is a built-in value class that common lowering erases to the signed
+        // machine integer of its width (`machine_carrier`), so it is carried by that scalar and
+        // never as a reference; only its operations differ.
+        Ty::Byte | Ty::UByte => CKind::Scalar("kt_byte"),
+        Ty::Short | Ty::UShort => CKind::Scalar("kt_short"),
+        Ty::Int | Ty::UInt => CKind::Scalar("kt_int"),
+        Ty::Long | Ty::ULong => CKind::Scalar("kt_long"),
         Ty::Char => CKind::Scalar("kt_char"),
         Ty::Float => CKind::Scalar("kt_float"),
         Ty::Double => CKind::Scalar("kt_double"),
@@ -1553,6 +1556,32 @@ mod tests {
             model.slot(record, &SlotKey::Function(unrelated)),
             Some(0),
             "a familiar spelling without the recorded role remains an ordinary overload"
+        );
+    }
+
+    #[test]
+    fn unsigned_fields_lay_out_as_untraced_scalars_of_their_width() {
+        let mut ir = IrFile::default();
+        let mut holder = IrClass::synthetic(krusty::types::type_name("app/Unsigned"));
+        holder.fields = vec![field("u", Ty::UInt), field("l", Ty::ULong)];
+        let class = ir.add_class(holder);
+
+        let layout = build(&ir).expect("layout").layout(class).clone();
+        assert_eq!(layout.fields[0].kind, CKind::Scalar("kt_int"));
+        assert_eq!(layout.fields[1].kind, CKind::Scalar("kt_long"));
+        assert!(layout.reference_offsets.is_empty());
+    }
+
+    #[test]
+    fn an_unsigned_result_and_a_reference_result_are_carried_differently() {
+        let values = ValueClassInventory::default();
+        assert_ne!(
+            representation(&values, Ty::UInt),
+            representation(&values, Ty::obj("kotlin/Comparable")),
+        );
+        assert_eq!(
+            representation(&values, Ty::UInt).0,
+            representation(&values, Ty::Int).0
         );
     }
 

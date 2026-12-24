@@ -65,7 +65,6 @@ coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tailCallToNothing.kt
 coroutines/tryFinallyWithHandleResult.kt
 coroutines/varSpilling/fakeInlinerVariables.kt
-dataClasses/unitComponent.kt
 delegatedProperty/delegateToConstVal.kt
 delegatedProperty/delegatedOverride.kt
 delegatedProperty/genericDelegateUncheckedCast1.kt
@@ -93,7 +92,6 @@ inlineClasses/UIntArraySortExampleGeneric.kt
 inlineClasses/bridgesWhenInlineClassImplementsGenericInterfaceGeneric.kt
 inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunInInlineClassGeneric.kt
 inlineClasses/dnnInValue.kt
-inlineClasses/inlineClassCollection/inlineMutableCollectionBulkAdd.kt
 inlineClasses/toStringCallingPrivateFunGeneric.kt
 innerClass/inheritanceMultipleModules1.kt
 innerClass/multipleModules.kt

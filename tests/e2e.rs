@@ -67,7 +67,8 @@ mod common {
     pub use super::native_klib_consumer_support::{
         klib_tool_output, kotlin_native_cinterop, kotlinc_native_fragment_library,
         kotlinc_native_friend_program_against, kotlinc_native_library,
-        kotlinc_native_program_against, kotlinc_native_program_with_options, LibraryFragment,
+        kotlinc_native_program_against, kotlinc_native_program_in_environment,
+        kotlinc_native_program_with_options, LibraryFragment,
     };
     pub use super::program_files_support::program_file;
     pub use super::reference_box_support::*;
