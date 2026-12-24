@@ -284,6 +284,7 @@ pub(super) fn prepare_common_ir(
     coroutine_runtime: Option<crate::ir::IrCoroutineRuntime>,
     enum_entries_factory: Option<crate::fir::EnumEntriesFactory>,
     represented: &[crate::types::TypeName],
+    numbers: &crate::ir::number_runtime::IrNumberRuntime,
 ) -> Result<(), crate::backend::CommonIrPreparationError> {
     // Resolution selected the coroutine runtime declarations once; a unit whose preparation
     // lowers a suspend function records that saved selection.
@@ -314,8 +315,13 @@ pub(super) fn prepare_common_ir(
         .ir
         .reference
         .has(crate::kotlin_version::Quirk::GenericNumberAssertionChecksExactWrapper);
-    crate::backend::number_reads::realize(&mut file.ir, preparation.number_reads, exact_wrapper)
-        .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
+    crate::backend::number_reads::realize(
+        &mut file.ir,
+        preparation.number_reads,
+        exact_wrapper,
+        numbers,
+    )
+    .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     crate::backend::enums::publish_constants(&mut file.ir, &mut file.dependency_exports);
     let entries_factory = enum_entries_factory.map(|factory| {
         let identity = provider

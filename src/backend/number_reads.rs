@@ -6,6 +6,7 @@
 //! that has no representation of its own for that read realizes it here, as the call resolution
 //! selected on the reference cast to `Number`.
 
+use crate::ir::number_runtime::IrNumberRuntime;
 use crate::ir::{ExprId, IrExpr, IrFile, IrTypeOp, NullCheck};
 use crate::types::Ty;
 
@@ -24,7 +25,12 @@ pub enum NumberReads {
 /// Replace each read of a declaration's erased numeric result with the selected `Number`
 /// conversion called on the reference cast to `Number`. Where the policy leaves a read to the
 /// reproduced exact-wrapper check of kotlinc's target (`exact_wrapper`), the read stays.
-pub fn realize(ir: &mut IrFile, policy: NumberReads, exact_wrapper: bool) -> Result<(), String> {
+pub fn realize(
+    ir: &mut IrFile,
+    policy: NumberReads,
+    exact_wrapper: bool,
+    numbers: &IrNumberRuntime,
+) -> Result<(), String> {
     let (asserted, non_null) = match policy {
         NumberReads::Off => return Ok(()),
         NumberReads::UnderFix => (!exact_wrapper, !exact_wrapper),
@@ -43,7 +49,7 @@ pub fn realize(ir: &mut IrFile, policy: NumberReads, exact_wrapper: bool) -> Res
         }
         // The checker selects every conversion; a missing one is a compiler inconsistency, not a
         // program that keeps the read the fix replaces.
-        let Some(conversion) = ir.range_runtime.numbers.conversion(target).cloned() else {
+        let Some(conversion) = numbers.conversion(target).cloned() else {
             return Err(format!(
                 "no `kotlin.Number` conversion was selected for a read as `{target:?}`"
             ));

@@ -7,7 +7,6 @@ use crate::types::{type_name, Ty};
 /// The orderings range realization may need for this compilation.
 pub(super) fn selected(source: &dyn SymbolSource) -> IrRangeRuntime {
     IrRangeRuntime {
-        numbers: super::number_runtime::selected(source),
         uint_compare: unsigned_compare(source, Ty::UInt),
         ulong_compare: unsigned_compare(source, Ty::ULong),
         comparable_compare_to: comparable_compare_to(source),
