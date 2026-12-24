@@ -465,6 +465,17 @@ pub fn conflicting_overloads<S: AsRef<str>>(
     }
 }
 
+/// `REDECLARATION`: kotlinc's `renderMessage()`, listing each declaration of the group on its own
+/// line.
+pub fn redeclaration<S: AsRef<str>>(declarations: impl IntoIterator<Item = S>) -> String {
+    let mut message = String::from("Conflicting declarations:");
+    for declaration in declarations {
+        message.push('\n');
+        message.push_str(declaration.as_ref());
+    }
+    message
+}
+
 /// `UNSAFE_CALL`: a member that exists only on the non-null type, called on a nullable receiver.
 /// Kotlin 2.5 rewords it.
 pub fn unsafe_call(reference: ReferenceProfile, receiver: &str) -> NamedMessage {
