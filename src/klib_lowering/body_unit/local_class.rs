@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::ir::{IrExpr, IrFile};
+use crate::klib_libraries::FileLocalFunctionKind;
 use crate::metadata::klib_ir::KlibIrSignature;
 
 mod constructors;
@@ -762,6 +763,79 @@ impl<'s> Linker<'_, 's> {
         };
         Ok(crate::metadata::semantic::class_kind(class.base.flags)
             == crate::libraries::TypeKind::Interface)
+    }
+
+    /// A property private to its file, read through its file-local getter: the member of a class
+    /// private to the file, or the top-level property the module declares.
+    pub(super) fn link_declared_file_private_property(
+        &mut self,
+        ir: &mut IrFile,
+        getter: &KlibIrSignature,
+        property: &KlibIrSymbol,
+    ) -> Result<EmittedProperty, KlibBodyDeclineReason> {
+        let &KlibIrSignature::FileLocal { file, slot } = getter else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file whose getter is not file-local",
+            ));
+        };
+        match self
+            .sources
+            .bodies
+            .file_local_function_kind(&self.active_module, file, slot)
+        {
+            FileLocalFunctionKind::TopLevel => {}
+            FileLocalFunctionKind::ClassMember => {
+                return self.link_file_local_member_property(ir, getter, property)
+            }
+            FileLocalFunctionKind::Undeclared => {
+                return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                    "a property private to its file whose getter no library declares",
+                ))
+            }
+        }
+        let identity = match self.file_local_origin(file, slot) {
+            KlibCalleeOrigin::Exact(identity) => identity,
+            KlibCalleeOrigin::Missing => {
+                return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                    "a property private to its file whose getter no library declares",
+                ))
+            }
+            KlibCalleeOrigin::Ambiguous => {
+                return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                    "a property private to its file whose getter several libraries declare",
+                ))
+            }
+        };
+        let Some(name) =
+            self.sources
+                .bodies
+                .top_level_property_name(&identity.module, property, getter)
+        else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file that no single property declares with its getter",
+            ));
+        };
+        let name = Box::<str>::from(name);
+        let linked = self.link_local_function(ir, getter)?;
+        let Callee::Local {
+            function: getter, ..
+        } = linked.callee
+        else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file whose getter is not a function of this unit",
+            ));
+        };
+        if linked.receiver.is_some() || !linked.params.is_empty() {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file whose getter takes a receiver or parameters",
+            ));
+        }
+        Ok(EmittedProperty {
+            name,
+            getter,
+            owner: None,
+            ret: linked.ret,
+        })
     }
 
     /// A property of a class private to its file, read through its file-local getter: the class
