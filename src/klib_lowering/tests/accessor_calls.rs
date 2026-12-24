@@ -369,6 +369,120 @@ fn a_generic_extension_getter_keeps_its_selected_formal_through_body_lowering() 
     assert_eq!(substitutions[0].value, Ty::String);
 }
 
+/// A class model with no hierarchy beyond `Any`, and every parameter invariant.
+struct PlainClasses;
+
+impl crate::assignable::TypeOracle for PlainClasses {
+    fn direct_supertypes(&self, _: Ty) -> Vec<Ty> {
+        Vec::new()
+    }
+
+    fn type_param_variance(&self, _: TypeName, _: usize) -> crate::types::TypeVariance {
+        crate::types::TypeVariance::Invariant
+    }
+}
+
+impl crate::symbol_source::SymbolSource for PlainClasses {
+    fn classifier(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        let mut record = crate::libraries::LibraryType::declaration_header();
+        record.kind = crate::libraries::TypeKind::Class;
+        (internal == type_name("kotlin/Any")).then(|| std::sync::Arc::new(record))
+    }
+}
+
+/// `val <T : Any> Box<T>.twin: Box<T>` read on a `Box<out Any>` captures the projection as a
+/// generic function does: the read binds `T` to the projection, which is how kotlinc types the
+/// source call (`KSerializer<out Any>.nullable` in kotlinx.serialization's own bodies).
+#[test]
+fn a_generic_extension_getter_captures_a_projected_receiver() {
+    let Some(root) = distribution_root() else {
+        return;
+    };
+    let work = ProducerDirectory::new();
+    let source = work.0.join("CapturedReceiver.kt");
+    std::fs::write(
+        &source,
+        "package fixture\nclass Box<T>\nval <T : Any> Box<T>.twin: Box<T> get() = this\nfun read(box: Box<out Any>): Box<out Any> = box.twin\n",
+    )
+    .unwrap();
+    let library = work.0.join("captured-receiver");
+    let output = std::process::Command::new(root.join("bin/kotlinc-native"))
+        .args(["-p", "library", "-nopack", "-o"])
+        .arg(&library)
+        .arg(&source)
+        .output()
+        .expect("run exact captured receiver producer");
+    assert!(
+        output.status.success(),
+        "producer: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let libraries = KlibLibraries::open(&[
+        crate::klib_libraries::KlibLibraryInput::platform_stdlib(
+            root.join("klib/common/stdlib"),
+            crate::klib_libraries::KlibStdlibSemantics::Native,
+        ),
+        crate::klib_libraries::KlibLibraryInput::dependency(library),
+    ])
+    .unwrap();
+    let property_symbols =
+        libraries.symbols(SymbolNamespace::Package(type_name("fixture")), "twin");
+    let [property] = property_symbols.callables.properties() else {
+        panic!("one provider generic extension property")
+    };
+    let getter_id = property.getter.external_identity.expect("exact getter id");
+    let getter = libraries
+        .external_callable(getter_id)
+        .expect("the provider realizes its getter");
+    let selected_getter = getter.klib_body_callable().expect("signed getter");
+    let read_symbols = libraries.symbols(SymbolNamespace::Package(type_name("fixture")), "read");
+    let [read] = read_symbols.callables.functions() else {
+        panic!("one provider read function")
+    };
+    let read_id = read.callable.external_identity.expect("exact read id");
+    let read = libraries
+        .external_callable(read_id)
+        .expect("the provider realizes read");
+    let mut unit = super::super::DependencyBodyUnit::default();
+    let mut externals = crate::fx_hash::HashMap::default();
+    externals.insert(
+        selected_getter.identity().clone(),
+        super::super::EmittedDependencyCallable::new(getter_id, None, None),
+    );
+    unit.lower_function_with_declarations(
+        read.klib_body_callable().expect("signed read"),
+        libraries.declaration_bodies(),
+        &super::super::KlibCalleeFacts::new([selected_getter]).with_type_oracle(&PlainClasses),
+        crate::klib_libraries::KlibIntrinsicFacts::empty(),
+        &externals,
+        &libraries,
+    )
+    .unwrap_or_else(|decline| panic!("captured receiver body: {decline}"));
+    super::validated(unit.ir());
+    let values = unit
+        .ir()
+        .exprs
+        .iter()
+        .filter_map(|expression| match expression {
+            crate::ir::IrExpr::Checked(operation) => match operation.as_ref() {
+                crate::ir::IrCheckedOperation::ExternalPropertyRead { substitutions, .. } => {
+                    Some(substitutions.iter().map(|s| s.value).collect::<Vec<_>>())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        values,
+        [vec![Ty::out_projection(Ty::obj("kotlin/Any"))]],
+        "the read binds the captured projection"
+    );
+}
+
 /// A generic top-level getter no export realizes is emitted by the unit and called as a generic
 /// function of the unit is: the call keeps the getter's declared `T` result and the use reads it
 /// at the access's type argument.
