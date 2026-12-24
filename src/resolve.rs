@@ -38751,6 +38751,8 @@ impl<'a> Checker<'a> {
                     ty
                 } else if let Some(property) = self.imported_associated_property(&n) {
                     self.record_associated_property(Some(e), property, true)
+                } else if let Some(ty) = self.imported_classifier_property(e, &n) {
+                    self.set(e, ty)
                 } else if let Some((implicit_receiver, member)) =
                     implicit_receivers.iter().copied().find_map(|receiver| {
                         self.libraries
