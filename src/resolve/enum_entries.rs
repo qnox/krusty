@@ -1264,6 +1264,52 @@ impl Checker<'_> {
         }
     }
 
+    /// A name an explicit import binds to a property that has no declaration in the import scope:
+    /// a classifier-associated property, or an enum's synthetic classifier property.
+    pub(super) fn imported_property_value(&mut self, expression: ExprId, name: &str) -> Option<Ty> {
+        if let Some(property) = self.imported_associated_property(name) {
+            return Some(self.record_associated_property(Some(expression), property, true));
+        }
+        let ty = self.imported_classifier_property(expression, name)?;
+        Some(self.set(expression, ty))
+    }
+
+    /// `import pkg.SomeEnum.entries` (or an alias of it): the explicit import names the enum's
+    /// synthetic classifier property, which has no declaration of its own for the import scope
+    /// to bind. The import scope has already resolved the owner path and alias to stable
+    /// identities; [`crate::libraries::ImplicitClassifierProperty`] decides what the name is.
+    pub(super) fn imported_classifier_property(
+        &mut self,
+        expression: ExprId,
+        name: &str,
+    ) -> Option<Ty> {
+        let mut targets = self
+            .function_import_scope
+            .explicit_targets(name)
+            .into_iter()
+            .filter_map(|(namespace, declared_name)| {
+                let crate::symbol_source::SymbolNamespace::Classifier(owner) = namespace else {
+                    return None;
+                };
+                self.classifier_property_for_owner(owner, &declared_name)
+            })
+            .collect::<Vec<_>>();
+        if targets.len() != 1 {
+            return None;
+        }
+        let (owner, property) = targets.pop()?;
+        let crate::libraries::ImplicitClassifierProperty::EnumEntries = property.operation;
+        let ty = property.ty;
+        self.expr_lowers.insert(
+            expression,
+            ExprLowering::ClassifierPropertyRead {
+                owner,
+                property: Box::new(property),
+            },
+        );
+        Some(ty)
+    }
+
     /// The synthetic classifier property on the owner the scope tower already selected.
     ///
     /// The prioritized rung carries that owner. `name` is only the lookup spelling;
