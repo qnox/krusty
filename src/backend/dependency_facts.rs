@@ -1429,8 +1429,8 @@ impl CheckedBackendCallables {
                 self.record_sibling_inherited_default_holder(default, provider);
             }
         }
-        identities.sort_unstable();
-        identities.dedup();
+        let mut seen = std::collections::HashSet::new();
+        identities.retain(|&identity| seen.insert(identity));
         let mut callable = |identity| provider.external_callable(identity);
         identities.sort_by_cached_key(|&identity| {
             callable(identity).map_or(
