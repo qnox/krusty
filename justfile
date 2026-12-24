@@ -930,7 +930,10 @@ package TARGET PRODUCT="krusty":
     if [ "$product" = krusty ]; then
         mkdir -p "$staging/platform-libraries"
         for release in $(just supported-kotlin | tr , ' '); do
-            made="$(just platform-libraries "$release" | tail -1)"
+            # Release CI makes them once and hands every host the same directory; elsewhere they
+            # are made here.
+            made="$PWD/target/cache/platform-libraries/$release"
+            [ -d "$made/linux_x64" ] || just platform-libraries "$release" >/dev/null
             mkdir -p "$staging/platform-libraries/$release"
             cp -R "$made/." "$staging/platform-libraries/$release/"
             rm -f "$staging/platform-libraries/$release/.made"
