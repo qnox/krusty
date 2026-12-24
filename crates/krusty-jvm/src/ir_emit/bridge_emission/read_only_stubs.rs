@@ -14,7 +14,7 @@ use super::super::value_class_adapters::{
     emit_value_class_box_adapter, emit_value_class_unbox_adapter,
 };
 use super::super::{
-    box_prim_free, discard, emit_return, load, local_variable_desc, method_descriptor, slot_words,
+    discard, emit_return, load, local_variable_desc, method_descriptor, slot_words,
     unbox_prim_from, ClassWriter, CodeBuilder, EmitEnv, EmitRun, JvmSignatureFormatter,
 };
 use crate::bridge_adaptations::ValueClassAdapter;
@@ -423,7 +423,7 @@ pub(super) fn emit_forwarding<const ACCESS: u16>(
                 value_class.null_preserving,
             );
         } else if result.is_jvm_scalar() {
-            box_prim_free(cw, &mut code, result);
+            super::emit_boxed_scalar_bridge_adapter(cw, &mut code, result, erased_result);
         }
     }
     emit_return(erased_result, &mut code);
