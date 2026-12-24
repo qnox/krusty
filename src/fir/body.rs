@@ -158,6 +158,10 @@ pub enum FirSamMethod {
 pub struct FirPlatformNarrowing {
     /// The checked producer's name; `None` for a value kotlinc cannot name, such as a block's.
     pub message: Option<Box<str>>,
+    /// The Kotlin-declared property whose read is the checked value. kotlinc describes such a read
+    /// by how it is realized (the field, or a synthetic accessor), which only the emitter chooses,
+    /// so the check carries the property instead of a description.
+    pub kotlin_property: Option<Box<str>>,
     /// The consumer the narrowed value reaches.
     pub site: FirPlatformNarrowingSite,
 }
@@ -1273,6 +1277,7 @@ pub enum FirExprKind {
         /// Checker-applied value parameters, including context slots but excluding the extension
         /// receiver and lifted captures. Varargs retain their complete selected array type.
         parameter_types: Box<[ResolvedTy]>,
+        type_arguments: Box<[ResolvedTy]>,
     },
     /// Invocation of an already-typed function value. The callable expression, optional reflection
     /// interface owner (when invoked as e.g. `KProperty0`), and final parameter types are semantic
@@ -1348,6 +1353,7 @@ pub enum FirExprKind {
         /// parameters, bound into the reference exactly as for any other declaration.
         context_arguments: Box<[FirReceiver]>,
         adaptation: Option<Box<FirReferenceAdaptation>>,
+        type_arguments: Box<[ResolvedTy]>,
     },
     /// Reflection value supplied to a checked local delegated-property convention call: the
     /// property, and its `ordinal` among its lexical class's local delegated properties.

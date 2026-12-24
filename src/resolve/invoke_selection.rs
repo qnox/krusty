@@ -582,6 +582,10 @@ impl Checker<'_> {
             })
             .collect::<Vec<_>>();
         if !member_extensions.is_empty() {
+            super::member_extension_instantiation::ResultPreference::retain_preferred(
+                &mut member_extensions,
+                |candidate| candidate.1.result_preference,
+            );
             let mut maximal = member_extension_selection::maximal_member_extensions(
                 self,
                 &member_extensions,

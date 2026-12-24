@@ -410,21 +410,15 @@ void *Kotlin_Worker_getNameInternal(int32_t id) {
    thread wakes it. A job's exception ends the process (`Worker.start`'s default error reporting).
    The worker keeps the name it was started with; with `errorReporting` off a job's exception is
    discarded. */
-static KWorker *kt_worker_claim_unbound(void) {
-    KWorker *oldest = NULL;
-    for (KWorker *worker = kt_workers; worker != NULL; worker = worker->next) {
-        if (worker->started && worker->thread == NULL && !worker->terminated &&
-            (oldest == NULL || worker->id < oldest->id)) {
-            oldest = worker;
-        }
-    }
-    return oldest;
-}
-
-static void kt_worker_thread(KRef unused) {
-    (void)unused;
-    KWorker *worker = kt_worker_claim_unbound();
-    if (worker == NULL) {
+/* The worker a started thread runs is the one that started it: `Kotlin_Worker_startInternal` passes
+   the worker's id as the thread's argument. Two workers started one after the other each get a
+   thread, and which thread the scheduler runs first says nothing about which worker it serves; a
+   thread that took "the oldest worker nobody serves yet" could serve the other worker's queue, and
+   the join of a worker that ended would wait for a thread still parked on a different one. The id
+   is a small integer, not a reference, which the collector reads as a word and finds no object at. */
+static void kt_worker_thread(KRef argument) {
+    KWorker *worker = kt_worker_ever_by_id((int32_t)(uintptr_t)argument);
+    if (worker == NULL || worker->terminated) {
         return;
     }
     worker->thread = kt_running;
@@ -457,7 +451,7 @@ int32_t Kotlin_Worker_startInternal(bool error_reporting, void *name) {
     for (KWorker *ended = kt_workers; ended != NULL; ended = ended->next) {
         kt_worker_reap(ended);
     }
-    worker->handle = kt_thread_start(kt_worker_thread, NULL);
+    worker->handle = kt_thread_start(kt_worker_thread, (KRef)(uintptr_t)worker->id);
     return worker->id;
 }
 
