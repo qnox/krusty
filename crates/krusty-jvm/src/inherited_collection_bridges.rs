@@ -257,9 +257,18 @@ fn synthesize(
     } else if sources.is_empty() {
         dependency_faces.extend(applied_builtin_faces(classpath, start));
     }
-    let source_specifications = bridge_members_of(classpath, source_faces, SlotMapping::Kotlin);
-    let dependency_specifications =
-        bridge_members_of(classpath, dependency_faces, dependency_slots);
+    let source_specifications = bridge_members_of(
+        classpath,
+        source_faces,
+        SlotMapping::Kotlin,
+        jdk_members_are_java(ir),
+    );
+    let dependency_specifications = bridge_members_of(
+        classpath,
+        dependency_faces,
+        dependency_slots,
+        jdk_members_are_java(ir),
+    );
     if source_specifications.is_empty() && dependency_specifications.is_empty() {
         return Ok(BridgeSelection::default());
     }
@@ -281,6 +290,7 @@ fn synthesize(
             classpath,
             source_builtin_faces(ir, classpath, node),
             SlotMapping::Kotlin,
+            jdk_members_are_java(ir),
         );
         for (specification, method) in
             source_members(ir, override_results, node, &node_specifications)?
@@ -504,10 +514,11 @@ fn bridge_members_of(
     classpath: &Classpath,
     faces: Vec<Ty>,
     slots: SlotMapping,
+    jdk_members_are_java: bool,
 ) -> Vec<BridgeMember> {
     let mut specifications = Vec::<BridgeMember>::new();
     for face in faces {
-        for member in builtin_bridge_members(classpath, face, slots) {
+        for member in builtin_bridge_members(classpath, face, slots, jdk_members_are_java) {
             if !specifications.iter().any(|known| {
                 known.physical_name == member.physical_name && known.descriptor == member.descriptor
             }) {
@@ -754,7 +765,12 @@ fn members_of_preceding_interfaces(
             applied_builtin_faces(classpath, *supertype)
         };
         for face in faces {
-            for member in builtin_bridge_members(classpath, face, SlotMapping::Kotlin) {
+            for member in builtin_bridge_members(
+                classpath,
+                face,
+                SlotMapping::Kotlin,
+                jdk_members_are_java(ir),
+            ) {
                 if members.iter().any(|known| {
                     known.physical_name == member.physical_name
                         && known.descriptor == member.descriptor
@@ -1194,6 +1210,15 @@ fn applied_supertypes(info: &ClassInfo, applied: Ty) -> Vec<Ty> {
         .collect()
 }
 
+/// Whether a mutable-only JDK member a Kotlin collection base leaves inherited is the Java
+/// declaration of kotlinc's mapped scope ([`Quirk::MutableOnlyJdkMemberKeepsKotlinSlots`]).
+///
+/// [`Quirk::MutableOnlyJdkMemberKeepsKotlinSlots`]: krusty::kotlin_version::Quirk::MutableOnlyJdkMemberKeepsKotlinSlots
+fn jdk_members_are_java(ir: &IrFile) -> bool {
+    !ir.reference
+        .has(krusty::kotlin_version::Quirk::MutableOnlyJdkMemberKeepsKotlinSlots)
+}
+
 /// How a builtin member's type-parameter slots map onto the inherited JVM member.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SlotMapping {
@@ -1205,6 +1230,7 @@ fn builtin_bridge_members(
     classpath: &Classpath,
     start: Ty,
     slots: SlotMapping,
+    jdk_members_are_java: bool,
 ) -> Vec<BridgeMember> {
     let mut members = Vec::new();
     let mut pending = VecDeque::from([start]);
@@ -1246,8 +1272,12 @@ fn builtin_bridge_members(
             }
             // A mutable-only JDK member the builtin declares (`MutableMap.remove(key, value)`) is a
             // Java declaration in kotlinc's mapped scope: its positions are platform types, boxed
-            // and null-accepting whatever language the superclass is written in.
+            // and null-accepting whatever language the superclass is written in. Kotlin 2.4 still
+            // gives it the Kotlin slots ([`Quirk::MutableOnlyJdkMemberKeepsKotlinSlots`]).
+            //
+            // [`Quirk::MutableOnlyJdkMemberKeepsKotlinSlots`]: krusty::kotlin_version::Quirk::MutableOnlyJdkMemberKeepsKotlinSlots
             let jdk_origin = declaration.platform_dependent
+                && jdk_members_are_java
                 && crate::read_only_collection_stubs::is_mutable_only_jdk_member(
                     krusty::jvm::jvm_class_map::to_jvm_type_name(declaration.declaration_owner),
                     &declaration.physical_name,

@@ -1274,6 +1274,9 @@ pub struct TypeInfo {
     /// Exact function signature of each callable-reference expression, captured before an expected
     /// reflection type changes its nominal type. Consumers never recover arity from a classifier name.
     pub callable_reference_types: HashMap<ExprId, Ty>,
+    /// The function type a member reference on a star-projected receiver is realized with: its
+    /// input positions carry the star's upper bound where the checked type reads `Nothing`.
+    pub callable_reference_realized_types: HashMap<ExprId, Ty>,
     /// References whose value must implement Kotlin's reflection interfaces. This decision is
     /// recorded when the natural/expected reflection type is selected and survives later expected-
     /// function rechecks of the same parser expression.
@@ -3244,16 +3247,6 @@ impl TypeInfo {
         self.expr_types[e.0 as usize].platform_lower_bound()
     }
 
-    pub fn callable_reference_type(&self, e: ExprId) -> Option<Ty> {
-        self.callable_reference_types
-            .get(&e)
-            .copied()
-            .or_else(|| self.ty(e).is_fun().then(|| self.ty(e)))
-    }
-
-    pub fn callable_reference_is_reflective(&self, e: ExprId) -> bool {
-        self.reflective_callable_references.contains(&e)
-    }
     pub fn local_fun(&self, stmt_id: StmtId) -> Option<&LocalFunInfo> {
         match self.stmt_lowers.get(&stmt_id)? {
             StmtLowering::LocalFunction(info) => Some(info.as_ref()),
@@ -23917,6 +23910,8 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         }
     };
     c.approximate_selected_call_results();
+    let callable_reference_realized_types =
+        captured_call_results::approximate_reference_types(c.callable_reference_realized_types());
     let Checker {
         selected_external_members: _,
         receiver_captures: _,
@@ -24101,6 +24096,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         callable_reference_types: captured_call_results::approximate_reference_types(
             callable_reference_types,
         ),
+        callable_reference_realized_types,
         reflective_callable_references,
         exhaustive_whens,
         when_subject_plans,
