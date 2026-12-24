@@ -207,6 +207,41 @@ pub(super) fn bind_formals_from_result(
     }
 }
 
+/// Bind the formals that the operands' own serialized types determine, as kotlinc infers a
+/// type argument it is not given from the arguments the call passes. An operand of another shape
+/// than its declared parameter, or one that names a formal itself, binds nothing; a formal already
+/// bound keeps its binding.
+pub(super) fn bind_formals_from_operands(
+    declared: &[Ty],
+    actual: &[Option<Ty>],
+    formals: &[crate::types::TyParamName],
+    bindings: &mut crate::fx_hash::HashMap<crate::types::TyParamName, Ty>,
+) {
+    for (&declared, actual) in declared.iter().zip(actual) {
+        let Some(actual) = *actual else { continue };
+        let mut operand = crate::fx_hash::HashMap::default();
+        if !bind_formals_from_result(declared, actual, formals, &mut operand) {
+            continue;
+        }
+        for (formal, value) in operand {
+            if !names_a_formal(value, formals) {
+                bindings.entry(formal).or_insert(value);
+            }
+        }
+    }
+}
+
+/// Whether `ty` is, or applies a class to, one of the callee's own `formals`.
+pub(super) fn names_a_formal(ty: Ty, formals: &[crate::types::TyParamName]) -> bool {
+    ty.ty_param_name()
+        .is_some_and(|name| formals.contains(&crate::types::TyParamName::new(name)))
+        || ty
+            .non_null()
+            .type_args()
+            .iter()
+            .any(|&argument| names_a_formal(argument, formals))
+}
+
 /// Whether `ty` is held as a reference on every target: a function type, or a class that is neither
 /// a primitive nor a value class, so its nullable and non-null values share one representation.
 pub(super) fn held_as_reference(source: &dyn crate::symbol_source::SymbolSource, ty: Ty) -> bool {
@@ -231,6 +266,36 @@ mod tests {
         assert!(held_as_reference(&source, action));
         assert!(held_as_reference(&source, Ty::nullable(action)));
         assert!(!held_as_reference(&source, Ty::Int));
+    }
+
+    #[test]
+    fn operands_bind_the_formals_a_result_leaves_free() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let formal = crate::types::TyParamName::new("fixture/S");
+        let s = Ty::ty_param("fixture/S", any);
+        let formals = [formal];
+        let segment = Ty::obj_args("fixture/ChannelSegment", &[Ty::ty_param("fixture/E", any)]);
+        let bind = |declared: &[Ty], actual: &[Option<Ty>]| {
+            let mut bindings = crate::fx_hash::HashMap::default();
+            bind_formals_from_operands(declared, actual, &formals, &mut bindings);
+            bindings.get(&formal).copied()
+        };
+        // `startFrom: S` passed a `ChannelSegment<E>` binds `S` to it, as kotlinc infers it.
+        assert_eq!(
+            bind(&[Ty::Long, s], &[Some(Ty::Long), Some(segment)]),
+            Some(segment)
+        );
+        // An operand without a serialized type, or of another shape, binds nothing.
+        assert_eq!(bind(&[s], &[None]), None);
+        assert_eq!(
+            bind(
+                &[Ty::obj_args("fixture/Box", &[s])],
+                &[Some(Ty::obj("fixture/Other"))]
+            ),
+            None
+        );
+        // An operand that names the formal itself binds nothing.
+        assert_eq!(bind(&[s], &[Some(s)]), None);
     }
 
     #[test]
