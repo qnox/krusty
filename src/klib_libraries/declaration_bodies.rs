@@ -279,6 +279,8 @@ pub(crate) struct EmittedBody {
     /// The calls of the body that name type arguments, for the classes and type parameters they
     /// bind: what the body makes a callee's type parameters.
     pub(crate) typed_calls: Vec<EmittedTypedCall>,
+    /// The declarations the member functions of the local classes the body materializes override.
+    pub(crate) local_class_overridden: Vec<KlibIrSymbol>,
 }
 
 /// A call of an emitted body that names type arguments.
@@ -327,6 +329,7 @@ struct EmittedBodyInventory<'a> {
     superclass_delegations: Vec<&'a KlibIrSymbol>,
     inherited_defaults: Vec<(KlibDependencyCallable, Vec<KlibDependencyCallable>)>,
     inherited_class_bodies: Vec<KlibDependencyCallable>,
+    local_class_overridden: Vec<&'a KlibIrSymbol>,
 }
 
 impl KlibDeclarationBodies {
@@ -2017,6 +2020,11 @@ impl KlibDeclarationBodies {
             super_callables,
             superclass_delegations,
             inherited_defaults: inventory.inherited_defaults,
+            local_class_overridden: inventory
+                .local_class_overridden
+                .into_iter()
+                .cloned()
+                .collect(),
         })
     }
 
@@ -2254,6 +2262,7 @@ impl KlibDeclarationBodies {
         let mut inherited_defaults = Vec::new();
         let mut inherited_class_bodies = Vec::new();
         let mut superclass_delegations = Vec::new();
+        let mut local_class_overridden = Vec::new();
         let (mut next_symbol, mut next_object) = (0, 0);
         loop {
             let local = if let Some(symbol) = symbols.get(next_symbol).copied() {
@@ -2291,6 +2300,18 @@ impl KlibDeclarationBodies {
                         }
                     }
                 }
+                local_class_overridden.extend(
+                    class
+                        .members
+                        .iter()
+                        .filter_map(|member| match member {
+                            KlibIrMember::Function(function) => {
+                                Some(&class_arena.function(*function).overridden)
+                            }
+                            _ => None,
+                        })
+                        .flatten(),
+                );
                 let mut roots = class_arena.class_materialization_roots(class);
                 let delegations = class_arena.class_superclass_delegations(class);
                 delegations.iter().for_each(|delegation| {
@@ -2316,6 +2337,7 @@ impl KlibDeclarationBodies {
             superclass_delegations,
             inherited_defaults,
             inherited_class_bodies,
+            local_class_overridden,
         }
     }
 
