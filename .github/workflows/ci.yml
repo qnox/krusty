@@ -143,6 +143,9 @@ jobs:
       - name: validate Gradle wrappers
         id: gradle_wrappers
         run: scripts/check-gradle-wrappers.sh
+      - name: no unlisted binary files
+        id: binary_files
+        run: scripts/check-binary-files.sh
       # The pin rules live in the script, which scripts/smoke.sh runs too.
       - name: actions are pinned to a commit
         id: action_pins
@@ -189,7 +192,8 @@ jobs:
         if: >-
           failure()
           && (steps.attribution.outcome == 'failure' || steps.intellij_patch.outcome == 'failure'
-          || steps.gradle_wrappers.outcome == 'failure' || steps.action_pins.outcome == 'failure'
+          || steps.gradle_wrappers.outcome == 'failure' || steps.binary_files.outcome == 'failure'
+          || steps.action_pins.outcome == 'failure'
           || steps.jdk_pins.outcome == 'failure' || steps.quirk_table.outcome == 'failure'
           || steps.outcome_lists.outcome == 'failure'
           || steps.lint.outcome == 'failure')
