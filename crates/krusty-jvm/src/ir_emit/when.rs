@@ -621,6 +621,23 @@ impl Emitter<'_> {
             }
             diverges
         } else {
+            // A call's erased result reaches the consumer's type in one cast: kotlinc narrows
+            // it where the branch produces its value, never to the call's own type first.
+            // An `Object` consumer asks for nothing, so the call's own narrowing stays.
+            let consumer_cast = branch_cast
+                .filter(|target| !crate::ir_emit::declaration_types::jvm_is_erased_top(*target))
+                .filter(|_| {
+                matches!(
+                    self.erased_reference_result(body),
+                    Some(super::operand_representation::ErasedResult::Coerced { slot, .. })
+                        if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&slot))
+                ) && !self.diverges(body)
+            });
+            if let Some(target) = consumer_cast {
+                let source = self.emit_consumed_operand(body, code);
+                self.coerce_reference_on_stack(source, target, code);
+                return false;
+            }
             let source =
                 if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))
                     && matches!(
