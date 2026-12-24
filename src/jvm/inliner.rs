@@ -185,6 +185,7 @@ pub fn inline(
         inline_only,
         inline_markers: true,
         keep_unmarked: false,
+        in_inline_function: false,
     };
     let lambda_expansion::Expanded {
         mut node,

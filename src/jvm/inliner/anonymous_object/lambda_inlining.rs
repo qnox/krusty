@@ -186,6 +186,7 @@ pub(super) fn inline_into(
         inline_only: false,
         inline_markers: true,
         keep_unmarked: role.keep_unmarked,
+        in_inline_function: role.in_inline_function,
     };
     let mut method_lines = MethodLines {
         lines,
@@ -230,6 +231,8 @@ pub(super) struct MethodRole {
     /// The same body is kept without the suspend markers around the invokes of function values
     /// the call does not inline.
     pub keep_unmarked: bool,
+    /// The call that regenerates the copy is written in an inline function's own scope.
+    pub in_inline_function: bool,
 }
 
 /// A method with its lambdas inlined.
