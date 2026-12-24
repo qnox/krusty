@@ -39,11 +39,14 @@ use crate::types::{Ty, TypeName};
 mod class_construction;
 pub(super) use class_construction::OUTER_INSTANCE_FIELD;
 mod constructor_linking;
+mod declared_parameters;
+use declared_parameters::{parameter_defaults, parameter_vararg};
 mod default_forwarders;
 use default_forwarders::{parameter_defaults, parameter_vararg};
 mod enum_materialization;
 mod fake_overrides;
 mod file_private_functions;
+mod function_invocation;
 mod host_imports;
 mod inherited_defaults;
 mod js_externals;
@@ -1558,19 +1561,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
     }
 
     fn inherits_function_invocation(&self, callee: &KlibPublicIdSignature, arity: usize) -> bool {
-        // A member some library serializes is a declaration, never an inherited invocation.
-        let signature = KlibDeclarationSignature::Public(callee.clone());
-        matches!(
-            self.sources
-                .bodies
-                .callee_origin(&self.active_module, &signature),
-            KlibCalleeOrigin::Missing
-        ) && self
-            .sources
-            .bodies
-            .inherited_function_classifier_members(&self.active_module, &signature)
-            .iter()
-            .any(|member| super::klib_types::function_invocation_arity(member) == Some(arity))
+        self.inherits_function_supertype_invocation(callee, arity)
     }
 
     fn is_subtype_over(
