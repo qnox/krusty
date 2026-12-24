@@ -397,6 +397,10 @@ impl BodyFirChecker<'_> {
             )?,
             parameter_types: self
                 .published_parameter_types(self.file.expr_span(expression), &selected.sig.params)?,
+            type_arguments: self.published_parameter_types(
+                self.file.expr_span(expression),
+                &selected.type_arguments,
+            )?,
         })
     }
 
@@ -489,6 +493,7 @@ impl BodyFirChecker<'_> {
             }),
             arguments: arguments.into_boxed_slice(),
             parameter_types: self.published_parameter_types(span, &selected.sig.params)?,
+            type_arguments: self.published_parameter_types(span, &selected.type_arguments)?,
         })
     }
 
@@ -563,13 +568,7 @@ impl BodyFirChecker<'_> {
                 // enclosing class field already is that holder, so suppress the ordinary semantic
                 // dereference while publishing this physical closure operand.
                 let kind = if binding.shared_cell {
-                    self.class_storage_read_kind(
-                        ClassCaptureBinding {
-                            shared_cell: false,
-                            ..binding
-                        },
-                        origin,
-                    )?
+                    self.class_storage_holder_read_kind(binding, origin)?
                 } else {
                     use crate::resolve::capture_field_order::{CaptureReadSite, ConstructionRead};
                     let span = match site {
