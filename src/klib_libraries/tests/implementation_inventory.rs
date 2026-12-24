@@ -91,7 +91,13 @@ fn normalized_function(
     placement: CallablePlacement,
     enclosing: &crate::libraries::EnclosingBounds,
 ) -> FunctionInfo {
-    let mut function = published_function(&libraries.identities, loaded, placement, enclosing);
+    let mut function = published_function(
+        &libraries.inventory,
+        &libraries.identities,
+        loaded,
+        placement,
+        enclosing,
+    );
     let realization = libraries
         .external_callable(
             function
@@ -247,6 +253,7 @@ pub(super) fn implementation_inventory(
         }
         for constructor in &loaded.constructors {
             let normalized = super::super::classifier_records::published_constructor(
+                &libraries.inventory,
                 &libraries.identities,
                 classifier,
                 loaded,
