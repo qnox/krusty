@@ -470,8 +470,9 @@ impl SymbolSource for KlibLibraries {
         // The class and its callable signatures link independently. The selected callable's
         // header must be authenticated against the class that serializes it.
         if let Some((owner, class)) = self.inventory.dependency_declaring_class(bound) {
-            realization.klib_body_class_contract =
-                Some(class.body_contract(owner, linked.module.clone()));
+            let mut contract = class.body_contract(owner, linked.module.clone());
+            contract.struct_type = self.inventory.struct_type(class);
+            realization.klib_body_class_contract = Some(contract);
         }
         realization.dependency_callable = Some(linked);
         Some(realization)

@@ -1220,6 +1220,15 @@ fn walk_declared_instances(
     if !walk.objects.insert(class.classifier) {
         return Ok(());
     }
+    if let Some(initialization) = struct_companion_initialization(&class) {
+        walk.pending.extend(
+            initialization
+                .callees
+                .into_iter()
+                .map(|callee| (callee, Some(class.clone()))),
+        );
+        return Ok(());
+    }
     // The class is admitted against its superclass's constructor declaration, which the walk's own
     // facts do not select; every fact read of the admitted class below shares that admission.
     let superclasses = object_superclasses(platform, bodies, &class);
@@ -1573,10 +1582,26 @@ fn declared_instances_initialization(
     callees
         .object_initializations()
         .get_or_derive(class.classifier, callees, |frozen| {
+            if let Some(initialization) = struct_companion_initialization(class) {
+                return Ok(Some(initialization));
+            }
             let superclasses = object_superclasses(platform, bodies, class);
             let facts = with_realized_declarations(frozen.clone(), &superclasses);
             admitted_initialization(bodies, &facts, class)
         })
+}
+
+/// The initialization of an interop struct's generated companion: the `CStructVar.Type`
+/// constructor it delegates to with its size and alignment, which the unit builder synthesizes the
+/// object around, as Kotlin/Native does at link time.
+fn struct_companion_initialization(
+    class: &crate::libraries::KlibBodyClassContract,
+) -> Option<DeclaredInstancesInitialization> {
+    let struct_type = class.struct_type.as_ref()?;
+    Some(DeclaredInstancesInitialization {
+        callees: vec![struct_type.super_constructor.clone()],
+        objects: Vec::new(),
+    })
 }
 
 /// The declarations of the superclass constructors the object `class` delegates to, which its
