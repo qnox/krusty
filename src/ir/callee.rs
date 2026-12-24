@@ -31,7 +31,10 @@ pub struct IrDelegatedForwarder {
 /// The target of an `IrExpr::Call`. `Local` references a function defined in this IR file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Callee {
-    Local(FunId),
+    Local {
+        function: FunId,
+        type_arguments: Box<[Ty]>,
+    },
     /// A static method defined on a class in this IR file. Unlike [`Callee::Local`], whose owner is
     /// the file facade, this carries the declaring class explicitly. The `FunId` keeps the call tied
     /// to the function's semantic parameter/return types through backend ABI transformations.
@@ -63,6 +66,7 @@ pub enum Callee {
     LocalWithDefaults {
         function: FunId,
         defaults: Box<[u32]>,
+        type_arguments: Box<[Ty]>,
     },
     Intrinsic {
         operation: IrIntrinsic,
@@ -318,7 +322,7 @@ pub enum IrSuperCallKind {
 }
 
 /// The member a [`Callee::Virtual`] dispatches to, as the frontend selected it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IrVirtualTarget {
     /// A checker-selected current-module or dependency function.
     Function(crate::fir::ResolvedFunctionOverrideTarget),
@@ -330,20 +334,34 @@ pub enum IrVirtualTarget {
     DelegatedFunction {
         member: crate::fir::ResolvedDelegatedMemberId,
         overridden: crate::fir::ResolvedFunctionOverrideTarget,
+        /// Checked type arguments for the forwarder's own declared type parameters.
+        type_arguments: Box<[crate::types::Ty]>,
     },
     /// The getter of an interface-delegation property forwarder selected for a concrete receiver.
     DelegatedPropertyGetter {
         member: crate::fir::ResolvedDelegatedMemberId,
         overridden: crate::fir::ResolvedPropertyOverrideTarget,
+        /// Checked type arguments for the forwarder's own declared type parameters.
+        type_arguments: Box<[crate::types::Ty]>,
     },
     /// The setter of an interface-delegation property forwarder selected for a concrete receiver.
     DelegatedPropertySetter {
         member: crate::fir::ResolvedDelegatedMemberId,
         overridden: crate::fir::ResolvedPropertyOverrideTarget,
+        /// Checked type arguments for the forwarder's own declared type parameters.
+        type_arguments: Box<[crate::types::Ty]>,
     },
 }
 
 impl Callee {
+    /// A non-generic call to `function` defined in this IR file.
+    pub fn local(function: FunId) -> Self {
+        Self::Local {
+            function,
+            type_arguments: Box::default(),
+        }
+    }
+
     /// A virtual call that a target backend or a compiler plugin builds for its own realization.
     /// It names no frontend selection: the frontend selected no member for it.
     pub fn realized_virtual(
@@ -371,7 +389,7 @@ impl Callee {
     /// own list of local/static and ordinary/default variants.
     pub fn source_function(&self) -> Option<FunId> {
         match self {
-            Callee::Local(function)
+            Callee::Local { function, .. }
             | Callee::LocalWithDefaults { function, .. }
             | Callee::LocalDefault(function)
             | Callee::ClassStatic { function, .. }

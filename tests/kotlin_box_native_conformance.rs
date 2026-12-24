@@ -429,6 +429,19 @@ fn native_library_class_calls_super_of_open_and_final_members_of_its_own_library
 }
 
 #[test]
+fn native_library_body_smart_casts_a_stable_property_after_its_null_test() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodySmartCastsStableProperty.kt");
+    super::box_reference_classes::checked_box(source, "DependencyBodySmartCastsStableProperty")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodySmartCastsStableProperty"),
+        Outcome::Pass,
+        "a library body must read a smart-cast stable property as its non-null type"
+    );
+}
+
+#[test]
 fn native_library_private_class_delegation_leaves_superclass_defaults() {
     let source =
         include_str!("box_regressions/multimodule/DependencyBodyDelegatesToSuperclassDefaults.kt");
@@ -2117,6 +2130,23 @@ fn native_official_dependency_array_factory_with_no_elements_is_empty() {
     );
 }
 
+/// A library body constructs a value class with its defaulted parameter omitted.
+#[test]
+fn native_official_dependency_body_constructs_value_class_with_default() {
+    // PLATFORM-SPECIFIC: `@JvmInline` is optional only on the JVM, and the Native producer
+    // rejects it in platform sources; the portable program is the shared multi-module regression.
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyConstructsValueClassWithDefault.kt"
+    );
+    let stem = "DependencyBodyConstructsValueClassWithDefault";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the whole producer and consumer");
+    compile_native_against_official_producer(
+        &source.replace("OPTIONAL_JVM_INLINE_ANNOTATION", ""),
+        stem,
+    );
+}
+
 /// A library body calls an interface member with only the leading arguments: the call reaches the
 /// member's default entry through the interface.
 #[test]
@@ -2145,6 +2175,15 @@ fn native_official_dependency_loops_over_stepped_range() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyBodyLoopsOverSteppedRange.kt"),
         "DependencyBodyLoopsOverSteppedRange",
+    );
+}
+
+/// A library body returns a range value, so counted-loop preparation leaves its construction.
+#[test]
+fn native_official_dependency_returns_a_range_value() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyReturnsARangeValue.kt"),
+        "DependencyBodyReturnsARangeValue",
     );
 }
 

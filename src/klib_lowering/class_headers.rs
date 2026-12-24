@@ -396,6 +396,9 @@ fn bind_class_parameters<'b>(
                 "the serialized class upper bounds disagree with its provider",
             ));
         }
+        for (&id, &bound) in parameter.supertypes.iter().zip(&bounds) {
+            types.record_bound_classifier(arena, id, bound);
+        }
         if !types.record_bounds(parameters.formals[index], parameters.bounds[index].clone())
             || !types.record_variance(parameters.formals[index], parameters.variances[index])
         {

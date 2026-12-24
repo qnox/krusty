@@ -875,7 +875,7 @@ pub(super) fn linked_member(
 ) -> super::body_lowering::LinkedCallee {
     let declared = &ir.functions[function as usize];
     super::body_lowering::LinkedCallee {
-        callee: crate::ir::Callee::Local(function),
+        callee: crate::ir::Callee::local(function),
         receiver: Some(class.self_type),
         params: declared.params.clone(),
         ret: declared.ret,
@@ -2444,7 +2444,12 @@ fn class_formals(
             return Err(mismatch("a non-public class repeats a type parameter"));
         }
     }
-    for ((&formal, &variance), declared) in formals.iter().zip(&variances).zip(&bounds) {
+    for (((&formal, &variance), declared), parameter) in
+        formals.iter().zip(&variances).zip(&bounds).zip(parameters)
+    {
+        for (&id, &bound) in parameter.supertypes.iter().zip(declared) {
+            types.record_bound_classifier(arena, id, bound);
+        }
         if !types.record_bounds(formal, declared.clone())
             || !types.record_variance(formal, variance)
         {

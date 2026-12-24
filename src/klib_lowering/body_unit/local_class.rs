@@ -100,8 +100,9 @@ impl<'s> Linker<'_, 's> {
             .iter()
             .any(|member| member.header.suspends())
         {
-            self.publish_class_type_parameters(
+            self.publish_continuation_owner(
                 ir,
+                &prepared.key.module,
                 prepared.classifier,
                 prepared.init_header.type_parameters(),
             )?;
@@ -138,6 +139,7 @@ impl<'s> Linker<'_, 's> {
             index: 0,
             receiver,
             args,
+            type_arguments: Box::default(),
         });
         ir.set_logical_type(initialize, Ty::Unit);
         ir.classes[class_id as usize].init_body = Some(initialize);
@@ -175,7 +177,7 @@ impl<'s> Linker<'_, 's> {
         }
         for member in prepared.members {
             let function = declare_function(ir, &member.header);
-            self.publish_continuation_member(ir, function, &member)?;
+            self.publish_member_signature(ir, &prepared.key.module, function, &member)?;
             let declaration = match &member.signature {
                 KlibIrSignature::Public(signature) => {
                     Some(KlibDeclarationSignature::Public(signature.clone()))
@@ -499,12 +501,17 @@ impl<'s> Linker<'_, 's> {
             .iter()
             .any(|member| member.header.suspends())
         {
-            self.publish_class_type_parameters(ir, prepared.classifier, &prepared.types)?;
+            self.publish_continuation_owner(
+                ir,
+                &prepared.key.module,
+                prepared.classifier,
+                &prepared.types,
+            )?;
         }
         ir.record_declared_class_self_type(prepared.classifier, prepared.self_type);
         for member in prepared.members {
             let function = declare_function(ir, &member.header);
-            self.publish_continuation_member(ir, function, &member)?;
+            self.publish_member_signature(ir, &prepared.key.module, function, &member)?;
             ir.classes[class_id as usize].methods.push(function);
             ir.note_class_method(class_id, function);
             self.local_functions.insert(
@@ -572,9 +579,10 @@ impl<'s> Linker<'_, 's> {
 
     /// Publish the generic signature a generated continuation of a member of `class` declares its
     /// frame's formals from. A class that declares no formal has none to publish.
-    pub(super) fn publish_class_type_parameters(
+    pub(super) fn publish_continuation_owner(
         &self,
         ir: &mut IrFile,
+        module: &str,
         class: crate::types::TypeName,
         types: &super::super::klib_types::KlibTypeParameters,
     ) -> Result<(), KlibBodyDeclineReason> {
@@ -590,7 +598,7 @@ impl<'s> Linker<'_, 's> {
             .iter()
             .map(|name| {
                 super::super::function_lowering::continuation_type_parameter(types, name, |bound| {
-                    self.continuation_bound_is_interface(bound)
+                    self.bound_is_interface(module, types, bound)
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -607,13 +615,14 @@ impl<'s> Linker<'_, 's> {
         Ok(())
     }
 
-    fn publish_continuation_member(
+    fn publish_member_signature(
         &self,
         ir: &mut IrFile,
+        module: &str,
         function: FunId,
         member: &super::super::same_library_class::PreparedMember<'_>,
     ) -> Result<(), KlibBodyDeclineReason> {
-        if member.header.suspends() && !member.formals.is_empty() {
+        if !member.formals.is_empty() {
             let types = member.header.type_parameters();
             let type_params = member
                 .formals
@@ -622,7 +631,7 @@ impl<'s> Linker<'_, 's> {
                     super::super::function_lowering::continuation_type_parameter(
                         types,
                         name.as_str(),
-                        |bound| self.continuation_bound_is_interface(bound),
+                        |bound| self.bound_is_interface(module, types, bound),
                     )
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -640,22 +649,39 @@ impl<'s> Linker<'_, 's> {
         Ok(())
     }
 
-    /// Whether the continuation bound `name` is an interface: a declaration fact, answered by the
-    /// calling compilation's published classifier metadata for every bound, whichever library
-    /// declares it.
-    fn continuation_bound_is_interface(
+    pub(super) fn bound_is_interface(
         &self,
+        module: &str,
+        types: &super::super::klib_types::KlibTypeParameters,
         name: TypeName,
     ) -> Result<bool, KlibBodyDeclineReason> {
-        self.sources
-            .declarations
-            .classifier(name)
-            .map(|record| record.is_interface())
-            .ok_or_else(|| {
-                KlibBodyDeclineReason::SignatureMismatch(format!(
-                    "a continuation bound `{name:?}` has no classifier declaration"
-                ))
-            })
+        use crate::klib_libraries::LocatedClass;
+        if let Some(record) = self.sources.declarations.classifier(name) {
+            return Ok(record.is_interface());
+        }
+        let missing = || {
+            KlibBodyDeclineReason::SignatureMismatch(format!(
+                "a type-parameter bound `{name:?}` has no exact serialized class declaration"
+            ))
+        };
+        let bodies = self.sources.bodies;
+        let class = match types.bound_classifier(name).ok_or_else(missing)? {
+            KlibIrSignature::Public(signature) => match bodies.public_class(module, signature) {
+                LocatedClass::One(class) => class,
+                LocatedClass::Missing => return Err(missing()),
+                LocatedClass::Several => {
+                    return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
+                        "multiple libraries serialize type-parameter bound `{name:?}`"
+                    )));
+                }
+            },
+            signature => bodies
+                .module_declared_class(module, signature)
+                .map(|(_, class)| class)
+                .ok_or_else(missing)?,
+        };
+        Ok(crate::metadata::semantic::class_kind(class.base.flags)
+            == crate::libraries::TypeKind::Interface)
     }
 
     pub(super) fn link_local_member(

@@ -126,11 +126,12 @@ pub(super) fn bind(
     // the provider already owns their finite semantic representation.
     for (index, parameter) in function.type_parameters.iter().enumerate() {
         let signature = generic.expect("a nonempty formal list has a selected generic signature");
-        let serialized = parameter
-            .supertypes
-            .iter()
-            .map(|bound| semantic_type(arena, &types, *bound))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut serialized = Vec::with_capacity(parameter.supertypes.len());
+        for &id in &parameter.supertypes {
+            let bound = semantic_type(arena, &types, id)?;
+            types.record_bound_classifier(arena, id, bound);
+            serialized.push(bound);
+        }
         if normalized_bounds(&serialized) != normalized_bounds(&signature.formal_bounds[index]) {
             return Err(mismatch(format!(
                 "type parameter {index} has different serialized and selected upper bounds"
@@ -209,6 +210,7 @@ pub(in super::super) fn own(
         let mut bounds = Vec::with_capacity(parameter.supertypes.len());
         for &id in &parameter.supertypes {
             let bound = semantic_type_in(arena, &types, id, local_class)?;
+            types.record_bound_classifier(arena, id, bound);
             bounds.push(bound);
         }
         if !types.record_bounds(formal, bounds) {
@@ -282,11 +284,12 @@ pub(in super::super) fn file_private_formals(
     // Bind all symbols before reading bounds: forward references and F-bounds are legal.
     let mut bounds = Vec::with_capacity(formals.len());
     for (parameter, &name) in function.type_parameters.iter().zip(&formals) {
-        let declared = parameter
-            .supertypes
-            .iter()
-            .map(|bound| semantic_type(arena, &types, *bound))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut declared = Vec::with_capacity(parameter.supertypes.len());
+        for &id in &parameter.supertypes {
+            let bound = semantic_type(arena, &types, id)?;
+            types.record_bound_classifier(arena, id, bound);
+            declared.push(bound);
+        }
         let declared = normalized_bounds(&declared);
         if !types.record_bounds(
             Ty::ty_param(name, Ty::nullable(Ty::obj("kotlin/Any"))),
