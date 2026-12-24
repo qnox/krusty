@@ -35,9 +35,7 @@ impl Checker<'_> {
         }
         if let Some((formals, expansion)) = self.bare_alias_shape(scope, reference) {
             let class = expansion.non_null();
-            let Some(name) = class.kotlin_class_internal() else {
-                return None;
-            };
+            let name = class.kotlin_class_internal()?;
             let mut seen = Vec::new();
             let parameters_only = class
                 .type_args()
