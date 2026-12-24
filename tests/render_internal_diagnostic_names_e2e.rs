@@ -878,6 +878,22 @@ fun p() = (kotlin).collections.listOf(1)
             arguments: &["-language-version", "2.5"],
             diagnostics: &forbidden,
         },
+        // An anonymous function's grammar takes type parameters and default values; both are rejected
+        // by the checker rather than by a syntax error.
+        Case {
+            file: "AnonymousFunctionParameters.kt",
+            source: "\
+fun main() {
+    val a = fun <T>(x: T): T = x
+    val b = fun(x: Int = 1): Int = x
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "AnonymousFunctionParameters.kt:2:17: error: [TYPE_PARAMETERS_NOT_ALLOWED] Type parameters are prohibited here.",
+                "AnonymousFunctionParameters.kt:3:26: error: [ANONYMOUS_FUNCTION_PARAMETER_WITH_DEFAULT_VALUE] Anonymous functions cannot specify default values for their parameters.",
+            ],
+        },
     ];
 
     let krusty = common::krusty_binary();
