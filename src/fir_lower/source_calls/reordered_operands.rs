@@ -218,7 +218,7 @@ mod tests {
                         callee,
                         dispatch_receiver,
                         args,
-                    } if matches!(&**callee, Callee::Local(id) if *id == target) => {
+                    } if matches!(&**callee, Callee::Local { function, .. } if *function == target) => {
                         Some((stmts.clone(), *dispatch_receiver, args.clone()))
                     }
                     IrExpr::MethodCall {
@@ -226,6 +226,7 @@ mod tests {
                         index,
                         receiver,
                         args,
+                        ..
                     } if ir.classes[*class as usize].methods[*index as usize] == target => Some((
                         stmts.clone(),
                         Some(*receiver),
