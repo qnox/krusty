@@ -5099,38 +5099,23 @@ impl<'a> Emitter<'a> {
         if !recv_ty.is_jvm_scalar() {
             unbox_prim_from(self.cw, code, recv_ty, owner_prim);
         }
+        let delta = if name == "inc" { 1 } else { -1 };
         match owner_prim {
             Ty::Long => {
-                code.push_long(1, self.cw);
-                if name == "inc" {
-                    code.ladd();
-                } else {
-                    code.lsub();
-                }
+                code.push_long(delta as i64, self.cw);
+                code.ladd();
             }
             Ty::Float => {
-                code.push_float(1.0, self.cw);
-                if name == "inc" {
-                    code.fadd();
-                } else {
-                    code.fsub();
-                }
+                code.push_float(delta as f32, self.cw);
+                code.fadd();
             }
             Ty::Double => {
-                code.push_double(1.0, self.cw);
-                if name == "inc" {
-                    code.dadd();
-                } else {
-                    code.dsub();
-                }
+                code.push_double(delta as f64, self.cw);
+                code.dadd();
             }
             _ => {
-                code.push_int(1, self.cw);
-                if name == "inc" {
-                    code.iadd();
-                } else {
-                    code.isub();
-                }
+                code.push_int(delta, self.cw);
+                code.iadd();
             }
         }
         let arithmetic_ty = owner_prim.int_arithmetic_repr();
@@ -6060,5 +6045,50 @@ mod invariant_tests {
             run.inline_bail().as_deref(),
             Some("a coroutine machine with no continuation parameter"),
         );
+    }
+
+    #[test]
+    fn primitive_virtual_dec_adds_negative_one_across_numeric_types() {
+        for (owner, param, desc, expected_add, forbidden_sub) in [
+            ("java/lang/Integer", Ty::Int, "(I)I", 0x60u8, 0x64u8),
+            ("java/lang/Byte", Ty::Byte, "(B)B", 0x60, 0x64),
+            ("java/lang/Long", Ty::Long, "(J)J", 0x61, 0x65),
+            ("java/lang/Float", Ty::Float, "(F)F", 0x62, 0x66),
+            ("java/lang/Double", Ty::Double, "(D)D", 0x63, 0x67),
+        ] {
+            let mut ir = IrFile::default();
+            let recv = ir.add_expr(IrExpr::GetValue(0));
+            let call = ir.add_expr(IrExpr::Call {
+                callee: Box::new(Callee::realized_virtual(
+                    krusty::types::type_name(owner),
+                    "dec".into(),
+                    desc.into(),
+                    None,
+                    false,
+                )),
+                dispatch_receiver: Some(recv),
+                args: Vec::new(),
+            });
+            let ret = ir.add_expr(IrExpr::Return(Some(call)));
+            ir.add_fun(IrFunction {
+                name: "decValue".into(),
+                params: vec![param],
+                ret: param,
+                body: Some(ret),
+                is_static: true,
+                dispatch_receiver: None,
+                param_checks: vec![None],
+            });
+            let classes = emit_for_test(&ir, "TestKt", &EmitRun::default()).expect("emitted class");
+            let (_, bytes) = classes
+                .iter()
+                .find(|(name, _)| name == "TestKt")
+                .expect("facade class");
+            let code = krusty::jvm::classreader::read_method_code(bytes, "decValue", desc)
+                .expect("decValue code")
+                .code;
+            assert!(code.contains(&expected_add), "{owner}: {code:?}");
+            assert!(!code.contains(&forbidden_sub), "{owner}: {code:?}");
+        }
     }
 }

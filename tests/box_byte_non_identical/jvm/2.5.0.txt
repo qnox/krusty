@@ -464,7 +464,6 @@ funInterface/typealiasedFunInterface.kt
 function/localFunction2.kt
 functions/functionExpression/functionExpression.kt
 functions/functionNtoString.kt
-functions/invoke/invoke.kt
 functions/invoke/kt3190.kt
 functions/kt47449.kt
 functions/kt47527.kt
@@ -646,7 +645,6 @@ innerNested/superConstructorCall/objectExtendsClassVararg.kt
 innerNested/superConstructorCall/objectExtendsInnerOfLocalVarargAndDefault.kt
 innerNested/superConstructorCall/objectExtendsInnerOfLocalWithCapture.kt
 innerNested/superConstructorCall/objectOuterDiffersFromInnerOuter.kt
-intrinsics/kt12125_inc_2.kt
 intrinsics/kt8666.kt
 ir/kt52677.kt
 ir/serializationRegressions/anonFakeOverride.kt
@@ -709,7 +707,6 @@ platformTypes/primitives/dec.kt
 platformTypes/primitives/inc.kt
 primitiveTypes/equalityWithObject/intEqualsNullableIntWithSmartCasts.kt
 primitiveTypes/equalityWithObject/whenNullableBoxed.kt
-primitiveTypes/kt756.kt
 properties/backingField/backingFieldAndPropertyWithTheSameName.kt
 properties/backingField/genericSupertypeWithValueClassExplicitBackingField.kt
 properties/backingField/nullableAnySupertypeWithValueClassExplicitBackingField.kt
