@@ -1,4 +1,6 @@
 //! What a serialized function declares about its value parameters.
+//! The value parameters a serialized function declares, in the order its lowered function lists
+//! them: where its vararg sits and which of them a call may leave to a default.
 
 use crate::metadata::klib_ir::tree::KlibIrFunction;
 
