@@ -172,6 +172,19 @@ impl Checker<'_> {
             return self.constructor_result_enhancement(e, constructor);
         }
         let Some(call) = self.resolved_calls.get(&e) else {
+            // A Java getter read as a property produces the getter's result, marked where the
+            // declaration is enhanced not-null, as for the call it stands for. A result over the
+            // receiver's type parameters takes its marks from the receiver, which this read does
+            // not bind.
+            if let Some(super::ExprLowering::MemberPropertyRead {
+                accessor: Some(accessor),
+                ..
+            }) = self.expr_lowers.get(&e)
+            {
+                if accessor.enhanced_result.declared.is_none() {
+                    return accessor.enhanced_result.marks.clone();
+                }
+            }
             return TypeEnhancement::NONE;
         };
         let receiver = self.checked_call_receiver(e).map(|receiver| {
@@ -185,6 +198,42 @@ impl Checker<'_> {
             .then(|| self.resolved_call_arg_slots.get(&e))
             .flatten();
         self.call_result_enhancement(call, receiver, arguments)
+    }
+
+    /// Whether the value passed to `parameter` of the member call `call` is expected at a type
+    /// kotlinc marks `EnhancedNullability`: the parameter is declared as a class type parameter
+    /// that the receiver binds to a marked type argument (`every { javaGetter() } returns value`).
+    /// Such an expected type accepts `null`, so the argument is not guarded.
+    pub(super) fn parameter_expectation_is_enhanced(
+        &self,
+        call: ExprId,
+        member: &crate::libraries::LibraryMember,
+        parameter: usize,
+    ) -> bool {
+        let Some(declared) = member
+            .declared_params
+            .as_deref()
+            .filter(|declared| declared.len() == member.params.len())
+            .and_then(|declared| declared.get(parameter))
+        else {
+            return false;
+        };
+        let TyKind::TyParam(name, _) = declared.kind() else {
+            return false;
+        };
+        let (Some(owner), Some(receiver)) = (member.owner, self.checked_call_receiver(call)) else {
+            return false;
+        };
+        let mut bindings = HashMap::default();
+        self.bind_class_parameters(
+            owner,
+            self.expr_types[receiver.0 as usize],
+            &self.value_enhancement(receiver),
+            &mut bindings,
+        );
+        bindings
+            .get(name.as_str())
+            .is_some_and(|marks| marks.head())
     }
 
     /// The marks of the object the constructor call `e` creates: its classifier's type arguments
