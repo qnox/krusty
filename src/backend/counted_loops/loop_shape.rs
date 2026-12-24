@@ -136,6 +136,7 @@ impl Realizer<'_> {
             let at_last = self.add(IrExpr::primitive_bin_op(IrBinOp::Eq, current, last));
             let leave = self.add(IrExpr::Break {
                 label: Some(label.clone()),
+                inline_return: false,
             });
             let guard = self.add(IrExpr::When {
                 branches: vec![(Some(at_last), leave)],

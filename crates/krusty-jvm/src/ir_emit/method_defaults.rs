@@ -1245,6 +1245,7 @@ mod default_store_tests {
             operand: unit,
             check: NullCheck::Named {
                 message: "v!!".to_string(),
+                kotlin_property: None,
                 site: NullCheckSite::Value,
             },
         });

@@ -48,6 +48,7 @@ impl super::Emitter<'_> {
                     ty,
                     interface,
                     operation,
+                    declaration,
                 } => {
                     let operation_id = operation.unwrap_or(expr);
                     let property = super::PropertyOperation {
@@ -57,6 +58,7 @@ impl super::Emitter<'_> {
                         name,
                         ty,
                         interface: *interface,
+                        declaration: *declaration,
                     };
                     let access = super::access_bridges::protected_property_access(
                         self.run,
