@@ -90,7 +90,6 @@ compiler/testData/diagnostics/tests/SupertypeListChecks.kt
 compiler/testData/diagnostics/tests/SyntaxErrorInTestHighlighting.kt
 compiler/testData/diagnostics/tests/TraitOverrideObjectMethods.kt
 compiler/testData/diagnostics/tests/TraitWithConstructor.kt
-compiler/testData/diagnostics/tests/TypeInference.kt
 compiler/testData/diagnostics/tests/TypeMismatchOnOverrideWithSyntaxErrors.kt
 compiler/testData/diagnostics/tests/Underscore.kt
 compiler/testData/diagnostics/tests/UnderscoreOld.kt
@@ -1293,7 +1292,6 @@ compiler/testData/diagnostics/tests/crvDifferent/overrideDisabledWithFull.kt
 compiler/testData/diagnostics/tests/crvDifferent/overrideFullWithChecker.kt
 compiler/testData/diagnostics/tests/crvDifferent/overrideFullWithDisabledToPropagate.kt
 compiler/testData/diagnostics/tests/crvDifferent/unitOverrides.kt
-compiler/testData/diagnostics/tests/crvDisabled/contractDisabledErrorMessage.kt
 compiler/testData/diagnostics/tests/crvDisabled/oldMustUse.kt
 compiler/testData/diagnostics/tests/crvFull/anonObjects.kt
 compiler/testData/diagnostics/tests/crvFull/basic.kt
@@ -5878,7 +5876,6 @@ compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBa
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldWithJvmField.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldWithNestedSubstitution.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldWithTypeParameter.kt
-compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineAccessors.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineAndEffectiveVisibility.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineInEnumEntry.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineWithAnonymousFunction.kt
@@ -5890,7 +5887,6 @@ compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBa
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineWithAnonymousType.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineWithPublishedApi.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineWithVisibilityFromOverriddenFun.kt
-compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlines.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsWithDelegates.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsWithKMP.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitFieldAndBodylessAccessor.kt
