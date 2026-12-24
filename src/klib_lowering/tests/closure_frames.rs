@@ -435,7 +435,10 @@ fn a_null_test_does_not_narrow_a_shared_cell_inside_its_closure() {
             body.ret(answer),
         ])
     });
-    fixture.lowers_unchecked("a");
+    assert_eq!(
+        fixture.declined("a", &[]),
+        "the KLIB body of `demo.a` (it converts a value implicitly)"
+    );
 }
 
 #[test]

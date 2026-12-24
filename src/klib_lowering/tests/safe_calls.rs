@@ -189,7 +189,10 @@ fn a_selector_reading_its_proven_temporary_without_a_cast_lowers_as_the_cast_one
         )
     );
     assert_eq!(unit.ir().safe_calls.len(), 1);
-    fixture(Defect::SelectorReadsParameter).lowers_unchecked("f");
+    assert_eq!(
+        fixture(Defect::SelectorReadsParameter).declined("f", &[]),
+        "the KLIB body of `demo.f` (it converts a value implicitly)"
+    );
 }
 
 /// A source that declares `kotlin.String` as an ordinary class and `demo.Duration` as a value class.
@@ -296,17 +299,19 @@ fn null_test(body: &mut Body, read: KlibIrExprId) -> KlibIrExprId {
 }
 
 /// kotlinc serializes the smart cast of an immutable local or a parameter to the non-null type as
-/// the bare read where a null test of the value holds. Without one, or where a later assignment
-/// ended the proof of a mutable value, the read is as the producer wrote it, and kotlinc's backends
-/// check no nullability of it: it crosses as the unchecked smart cast.
+/// the bare read, but only where a null test of the value holds. Without one the read has no
+/// proof, and a mutable value has none a later assignment cannot end.
 #[test]
-fn a_nullable_read_with_no_null_proof_passes_as_an_unchecked_smart_cast() {
+fn a_nullable_read_with_no_null_proof_does_not_pass_as_its_smart_cast() {
     let stable = demo(&[("f", &[T::NullableBoolean], T::Boolean)], |_, body| {
         let read = body.param(0);
         let negated = body.builtin(not(), vec![read], None);
         Some(vec![body.ret(negated)])
     });
-    stable.lowers_unchecked("f");
+    assert_eq!(
+        stable.declined("f", &[]),
+        "the KLIB body of `demo.f` (it converts a value implicitly)"
+    );
 
     let mutable = demo(&[("f", &[T::NullableBoolean], T::Boolean)], |_, body| {
         let value = body.param(0);
@@ -341,7 +346,10 @@ fn a_nullable_read_with_no_null_proof_passes_as_an_unchecked_smart_cast() {
         );
         Some(vec![variable, body.ret(guarded)])
     });
-    mutable.lowers_unchecked("f");
+    assert_eq!(
+        mutable.declined("f", &[]),
+        "the KLIB body of `demo.f` (it converts a value implicitly)"
+    );
 }
 
 #[test]
@@ -500,7 +508,10 @@ fn a_null_test_after_a_branch_that_falls_through_proves_nothing() {
             Some(vec![KlibIrStatement::Expression(exit), body.ret(negated)])
         },
     );
-    late.lowers_unchecked("f");
+    assert_eq!(
+        late.declined("f", &[]),
+        "the KLIB body of `demo.f` (it converts a value implicitly)"
+    );
 }
 
 #[test]
@@ -566,7 +577,11 @@ fn a_mutable_loop_guard_expires_after_a_write_before_the_read() {
             let result = body.boolean(false);
             Some(vec![declaration, loop_, body.ret(result)])
         });
-        demo.lowers_unchecked("f");
+        assert_eq!(
+            demo.declined("f", &[]),
+            "the KLIB body of `demo.f` (it converts a value implicitly)",
+            "write in condition: {in_condition}"
+        );
     }
 }
 
@@ -594,7 +609,10 @@ fn an_outer_mutable_guard_cannot_prove_reads_on_a_nested_back_edge() {
             Some(vec![declaration, outer, body.ret(result)])
         },
     );
-    demo.lowers_unchecked("f");
+    assert_eq!(
+        demo.declined("f", &[]),
+        "the KLIB body of `demo.f` (it converts a value implicitly)"
+    );
 }
 
 /// A compiler plugin's `a?.g()` as a discarded statement: the block and its conditional are typed
@@ -657,6 +675,8 @@ fn a_discarded_unit_safe_call_answering_the_unit_object_lowers_as_a_safe_call() 
     assert_eq!(lowered_body(&unit, function), "scope {scope { => ImplicitCoercion<Unit>({temp v1: Boolean? = v0!: Boolean? => exhaustive:Unit? when[Eq(v1, Null) -> Null, else -> ImplicitCoercion<Unit?>(call g(ImplicitCoercion<Boolean>(v1)): Unit)]: Unit?}: Unit?)}: Unit}");
 }
 
+const IMPLICIT_CONVERSION: &str = "the KLIB body of `demo.f` (it converts a value implicitly)";
+
 /// `!a`, a value of the non-null `Boolean`.
 fn negated_parameter(body: &mut Body) -> KlibIrExprId {
     let read = body.param(0);
@@ -682,7 +702,7 @@ fn a_nullable_local_initialized_non_null_is_non_null_where_it_is_read() {
 }
 
 #[test]
-fn a_nullable_local_initialized_nullable_reads_as_an_unchecked_smart_cast() {
+fn a_nullable_local_initialized_nullable_is_not_non_null() {
     let initialized = demo(&[("f", &[T::NullableBoolean], T::Boolean)], |_, body| {
         let init = body.param(0);
         let (declaration, symbol) = body.val(T::NullableBoolean, init);
@@ -690,7 +710,7 @@ fn a_nullable_local_initialized_nullable_reads_as_an_unchecked_smart_cast() {
         let negated = body.builtin(not(), vec![read], None);
         Some(vec![declaration, body.ret(negated)])
     });
-    initialized.lowers_unchecked("f");
+    assert_eq!(initialized.declined("f", &[]), IMPLICIT_CONVERSION);
 }
 
 #[test]
@@ -718,7 +738,7 @@ fn a_nullable_var_assigned_non_null_is_non_null_until_it_is_assigned_again() {
     let function = assigned(false).lower(&mut unit, "f", &[]).unwrap();
     validated(unit.ir());
     assert_eq!(lowered_body(&unit, function), "scope {scope {val v1: Boolean? = Null: Null; v1 = ImplicitCoercion<Boolean?>(negation Eq(v0!: Boolean, Boolean(false)): Boolean): Boolean?: Unit; negation Eq(ImplicitCoercion<Boolean>(v1~: Boolean?): Boolean, Boolean(false)): Boolean; return@Some(0) Boolean(false): Boolean: Nothing}: Nothing}");
-    assigned(true).lowers_unchecked("f");
+    assert_eq!(assigned(true).declined("f", &[]), IMPLICIT_CONVERSION);
 }
 
 /// A proof a nested block enters for a stored non-null value ends with the block, even when a
@@ -747,7 +767,7 @@ fn a_stored_value_proof_does_not_outlive_the_block_that_entered_it() {
             ])
         },
     );
-    demo.lowers_unchecked("f");
+    assert_eq!(demo.declined("f", &[]), IMPLICIT_CONVERSION);
 }
 
 /// `var a = p; if (a != null) { <statements> }` over a `Boolean?` parameter `p`, where the block

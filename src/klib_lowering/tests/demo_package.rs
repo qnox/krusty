@@ -1329,15 +1329,6 @@ impl Demo {
 
     /// The complete decline of lowering `name` with the frozen `callees`, and proof that the unit
     /// was left empty.
-    /// Lowers `name`, which states an unproven nullable use without a cast: the use crosses as the
-    /// unchecked smart cast kotlinc's backends give it.
-    pub(super) fn lowers_unchecked(&self, name: &str) {
-        let mut unit = DependencyBodyUnit::default();
-        self.lower(&mut unit, name, &[])
-            .expect("the body lowers an unproven nullable use as written");
-        validated(unit.ir());
-    }
-
     pub(super) fn declined(&self, name: &str, callees: &[&str]) -> String {
         let mut unit = DependencyBodyUnit::default();
         let decline = self
