@@ -100,6 +100,37 @@ fun box(): String {
 }
 ";
 
+const C_STRING_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import platform.posix.O_RDONLY
+import platform.posix.close
+import platform.posix.open
+import platform.posix.strlen
+
+fun measured(text: String?): Int = strlen(text).toInt()
+
+fun opened(path: String?): Boolean {
+    val descriptor = open(path, O_RDONLY)
+    if (descriptor >= 0) close(descriptor)
+    return descriptor >= 0
+}
+";
+
+const C_STRING_CONSUMER: &str = "\
+import lib.opened
+import lib.measured
+
+fun box(): String {
+    if (measured(\"4242\") != 4) return \"strlen gave ${measured(\"4242\")}\"
+    if (measured(\"\") != 0) return \"strlen of the empty string\"
+    if (measured(\"h\\u00e9\") != 3) return \"strlen of two-byte text gave ${measured(\"h\\u00e9\")}\"
+    if (!opened(\"/dev/null\")) return \"open of /dev/null failed\"
+    return if (opened(\"/nonexistent/krusty\")) \"open of a missing file succeeded\" else \"OK\"
+}
+";
+
 const VARIADIC_PRODUCER: &str = "\
 @file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
 package lib
@@ -1001,6 +1032,15 @@ fn an_official_library_body_reads_errno_through_the_carried_posix_library() {
         ERRNO_PRODUCER,
         ERRNO_CONSUMER,
         "the library body reads errno through krusty's own posix library",
+    );
+}
+
+#[test]
+fn an_official_library_body_passes_strings_to_c_functions() {
+    run_against_official_library_with_carried_posix(
+        C_STRING_PRODUCER,
+        C_STRING_CONSUMER,
+        "the library body passes a String to a fixed and to a variadic C function",
     );
 }
 
