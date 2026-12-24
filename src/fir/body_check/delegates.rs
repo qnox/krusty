@@ -816,6 +816,7 @@ pub(super) fn property_delegate_plan(
         provide_delegate,
         get_value,
         set_value,
+        get_value_is_platform: info.delegate_result_is_platform(delegate),
     })
 }
 

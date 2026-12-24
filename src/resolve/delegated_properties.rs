@@ -1802,6 +1802,12 @@ impl Checker<'_> {
         }
         self.mark_delegate_dispatch_used(scope, delegate, &target);
         self.delegate_getvalue_targets.insert(delegate, *target);
+        if ret.is_platform_nullable()
+            && expected_property
+                .is_some_and(super::platform_value_narrowing::expected_type_rejects_null)
+        {
+            self.delegate_platform_results.insert(delegate);
+        }
         DelegateGetValueAttempt::Complete(Some(ret))
     }
 
