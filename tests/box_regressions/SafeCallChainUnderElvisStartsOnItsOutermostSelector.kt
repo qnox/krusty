@@ -1,10 +1,18 @@
+private fun List<Any>.matching(prefix: String): List<String> {
+    val out = ArrayList<String>()
+    for (item in this) {
+        if (item is String && item.startsWith(prefix)) out.add(item)
+    }
+    return out
+}
+
 class Registry(private val services: Map<String, List<Any>>) {
-    fun <T : Any> serviceFor(
+    fun serviceFor(
         key: String,
-        type: Class<T>,
-    ): T =
+        prefix: String,
+    ): String =
         services[key]
-            ?.filterIsInstance(type)
+            ?.matching(prefix)
             ?.firstOrNull()
             ?: error("No service found for: $key")
 
@@ -34,7 +42,7 @@ class Registry(private val services: Map<String, List<Any>>) {
 
 fun box(): String {
     val registry = Registry(mapOf("a" to listOf<Any>("text", 1), "b" to emptyList()))
-    if (registry.serviceFor("a", String::class.java) != "text") return "service"
+    if (registry.serviceFor("a", "te") != "text") return "service"
     if (registry.hashOf("a") != "text".hashCode()) return "hash"
     if (registry.hashOf("b") != 0) return "hash default"
     if (registry.longest("a") != 4) return "longest"
