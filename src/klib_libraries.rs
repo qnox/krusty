@@ -304,6 +304,19 @@ impl KlibLibraries {
         }
     }
 
+    /// The same declarations, with a derived state of their own: the external identities, symbol
+    /// lookups and provider memos that compilations share start empty, and nothing a compilation
+    /// of `self` derived is visible to compilations of the result. What those compilations emit
+    /// must not depend on which of them ran first, which is what this lets a test pin.
+    pub fn with_isolated_derived_state(&self) -> Self {
+        let table = PerApiTable::default();
+        Self {
+            per: per_api(&table, self.api_version),
+            per_api_table: table,
+            ..self.for_compilation()
+        }
+    }
+
     /// Select which `@SinceKotlin` properties this compilation may call.
     pub fn with_api_version(mut self, api_version: LanguageVersion) -> Self {
         self.api_version = api_version;
