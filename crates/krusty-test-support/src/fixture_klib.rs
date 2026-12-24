@@ -114,30 +114,100 @@ pub struct ProgramLibrary<'a> {
     pub depends: Depends<'a>,
 }
 
-/// The archives of `libraries`, compiled in order by `kotlinc-wasm -nopack` of the distribution at
-/// `lib`, their manifests edited as asked and the result packed with the stored `default/` tree
-/// the compiler leaves, as `zip -0 -r` does. Returns each archive's bytes by its `archive` name.
-pub fn wasm_js_program(
-    lib: &Path,
-    stdlib: &Path,
+/// The compiler a program's libraries are built with.
+#[derive(Clone, Copy)]
+pub enum Producer<'a> {
+    /// `kotlinc-wasm` of the distribution whose `lib/` is `lib`, against the Wasm JS `stdlib`.
+    WasmJs { lib: &'a Path, stdlib: &'a Path },
+    /// `kotlinc-native` of the Kotlin/Native distribution rooted at `root`.
+    Native { root: &'a Path },
+}
+
+impl Producer<'_> {
+    fn command(
+        &self,
+        library: &ProgramLibrary<'_>,
+        source_dir: &Path,
+        work: &Path,
+        paths: &[PathBuf],
+    ) -> Result<Command, String> {
+        let output = work.join(library.archive);
+        let relative_base = format!("-Xklib-relative-path-base={}", source_dir.display());
+        let mut command;
+        match self {
+            Producer::WasmJs { lib, stdlib } => {
+                command = Command::new(lib.with_file_name("bin").join("kotlinc-wasm"));
+                let mut classpath = vec![stdlib.as_os_str().to_owned()];
+                classpath.extend(
+                    library
+                        .compiled_against
+                        .iter()
+                        .map(|earlier| work.join(earlier).into_os_string()),
+                );
+                command
+                    .args(["-Xwasm-target=wasm-js", "-nopack", "-ir-output-name"])
+                    .arg(library.module)
+                    .arg("-ir-output-dir")
+                    .arg(&output)
+                    .arg("-libraries")
+                    .arg(std::env::join_paths(classpath).map_err(|error| error.to_string())?);
+            }
+            Producer::Native { root } => {
+                command = Command::new(root.join("bin/kotlinc-native"));
+                command
+                    .args(["-p", "library", "-nopack", "-module-name"])
+                    .arg(library.module);
+                for earlier in library.compiled_against {
+                    command.arg("-l").arg(work.join(earlier));
+                }
+                command.arg("-o").arg(&output);
+            }
+        }
+        command
+            .current_dir(source_dir)
+            .arg(relative_base)
+            .args(paths);
+        Ok(command)
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Producer::WasmJs { .. } => "kotlinc-wasm",
+            Producer::Native { .. } => "kotlinc-native",
+        }
+    }
+}
+
+/// The archives of `libraries`, compiled in order by `producer` with `-nopack`, their manifests
+/// edited as asked and the result packed with the stored `default/` tree the compiler leaves, as
+/// `zip -0 -r` does. Returns each archive's bytes by its `archive` name.
+pub fn program_libraries(
+    producer: Producer<'_>,
     libraries: &[ProgramLibrary<'_>],
 ) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let _one_at_a_time = PRODUCERS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let work = scratch("program");
-    let result = produce_program(lib, stdlib, libraries, &work);
+    let result = produce_program(producer, libraries, &work);
     let _ = std::fs::remove_dir_all(&work);
     result
 }
 
-fn produce_program(
+/// [`program_libraries`] with `kotlinc-wasm` of the distribution at `lib`.
+pub fn wasm_js_program(
     lib: &Path,
     stdlib: &Path,
     libraries: &[ProgramLibrary<'_>],
+) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    program_libraries(Producer::WasmJs { lib, stdlib }, libraries)
+}
+
+fn produce_program(
+    producer: Producer<'_>,
+    libraries: &[ProgramLibrary<'_>],
     work: &Path,
 ) -> Result<BTreeMap<String, Vec<u8>>, String> {
-    let compiler = lib.with_file_name("bin").join("kotlinc-wasm");
     let mut archives = BTreeMap::new();
     for library in libraries {
         let source_dir = work.join("sources");
@@ -148,32 +218,16 @@ fn produce_program(
             std::fs::write(source_dir.join(file), text).map_err(|error| error.to_string())?;
             paths.push(source_dir.join(file));
         }
-        let mut classpath = vec![stdlib.as_os_str().to_owned()];
-        classpath.extend(
-            library
-                .compiled_against
-                .iter()
-                .map(|earlier| work.join(earlier).into_os_string()),
-        );
-        let result = Command::new(&compiler)
-            .current_dir(&source_dir)
-            .args(["-Xwasm-target=wasm-js", "-nopack", "-ir-output-name"])
-            .arg(library.module)
-            .arg("-ir-output-dir")
-            .arg(&output)
-            .arg("-libraries")
-            .arg(std::env::join_paths(classpath).map_err(|error| error.to_string())?)
-            .arg(format!(
-                "-Xklib-relative-path-base={}",
-                source_dir.display()
-            ))
-            .args(&paths)
+        let result = producer
+            .command(library, &source_dir, work, &paths)?
             .output()
-            .map_err(|error| format!("run kotlinc-wasm: {error}"))?;
+            .map_err(|error| format!("run {}: {error}", producer.name()))?;
         if !result.status.success() {
             return Err(format!(
-                "kotlinc-wasm could not build {}:\n{}",
+                "{} could not build {}:\n{}{}",
+                producer.name(),
                 library.archive,
+                String::from_utf8_lossy(&result.stdout),
                 String::from_utf8_lossy(&result.stderr)
             ));
         }
@@ -268,9 +322,8 @@ fn scratch(kind: &str) -> PathBuf {
     path
 }
 
-/// The Kotlin release whose Kotlin/Wasm compiler builds the whole-program fixtures: the newest
-/// stable reference version `kotlin-versions` lists, the one every Wasm lane reads them with.
-pub fn whole_program_release() -> String {
+/// The stable reference releases `kotlin-versions` lists, as (numbers, text).
+fn stable_releases() -> Vec<(Vec<u32>, String)> {
     let manifest = std::fs::read_to_string(workspace().join("kotlin-versions"))
         .expect("read the kotlin-versions manifest");
     manifest
@@ -285,9 +338,72 @@ pub fn whole_program_release() -> String {
                 .ok()?;
             (numbers.len() == 3).then(|| (numbers, version.to_owned()))
         })
+        .collect()
+}
+
+/// The Kotlin release whose Kotlin/Wasm compiler builds the whole-program fixtures: the newest
+/// stable reference version `kotlin-versions` lists, the one every Wasm lane reads them with.
+pub fn whole_program_release() -> String {
+    stable_releases()
+        .into_iter()
         .max()
         .map(|(_, version)| version)
         .expect("the manifest lists a stable reference version")
+}
+
+/// The oldest supported stable release: the one whose kotlinc-native builds the Native
+/// whole-program fixtures, so every supported kotlinc-native reads them.
+pub fn oldest_release() -> String {
+    stable_releases()
+        .into_iter()
+        .min()
+        .map(|(_, version)| version)
+        .expect("the manifest lists a stable reference version")
+}
+
+/// The root of Kotlin/Native `release`'s distribution, provisioned under
+/// `target/cache/kotlin-native` by `scripts/kotlin-native.sh`, the one writer of that cache.
+/// `None` when it cannot be provisioned.
+pub fn kotlin_native_root(release: &str) -> Option<PathBuf> {
+    let output = Command::new(workspace().join("scripts/kotlin-native.sh"))
+        .arg(release)
+        .arg(workspace().join("target/cache/kotlin-native"))
+        .output()
+        .ok()?;
+    let root = String::from_utf8(output.stdout).ok()?;
+    output
+        .status
+        .success()
+        .then(|| PathBuf::from(root.trim()))
+        .filter(|root| root.is_dir())
+}
+
+/// The libraries of a Native program: the Wasm lists with the caller's manifest edge to the
+/// owner replaced by the one `depends=stdlib` kotlinc-native writes, and without the archives only
+/// the Wasm lane reads.
+fn native_program(libraries: Vec<ProgramLibrary<'static>>) -> Vec<ProgramLibrary<'static>> {
+    libraries
+        .into_iter()
+        .filter(|library| matches!(library.archive, "owner" | "caller"))
+        .map(|library| ProgramLibrary {
+            depends: match library.depends {
+                Depends::Dropped => Depends::Only(&["stdlib"]),
+                other => other,
+            },
+            ..library
+        })
+        .collect()
+}
+
+/// `owner` and `caller` of `tests/fixtures/klib_whole_program_link`, built by kotlinc-native.
+pub fn native_whole_program_link_libraries() -> Vec<ProgramLibrary<'static>> {
+    native_program(whole_program_link_libraries())
+}
+
+/// `owner` and `caller` of `tests/fixtures/klib_whole_program_inheritance`, built by
+/// kotlinc-native.
+pub fn native_whole_program_inheritance_libraries() -> Vec<ProgramLibrary<'static>> {
+    native_program(whole_program_inheritance_libraries())
 }
 
 /// `exact_owner` and `caller` of `tests/fixtures/klib_whole_program_link`, as the archives
