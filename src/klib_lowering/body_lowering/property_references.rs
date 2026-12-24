@@ -31,18 +31,42 @@ impl BodyLowering<'_> {
             _ => unreachable!("reflected accessors belong to a property reference"),
         };
         if let KlibIrSignature::Accessor(signature) = &accessors.getter.signature {
-            if let Some(emitted) = self.linker.link_emitted_property(self.ir, signature)? {
-                if accessors.setter.is_some() {
-                    return unsupported("a reference to a mutable property of an emitted class");
-                }
-                return self.emitted_property_reference(&emitted, &bound, ty);
+            if let Some(emitted) =
+                self.linker
+                    .link_emitted_property(self.ir, signature, &self.types)?
+            {
+                let setter = match accessors.setter {
+                    Some(setter) => {
+                        let KlibIrSignature::Accessor(signature) = &setter.signature else {
+                            return unsupported(
+                                "a property reference through a file-private accessor",
+                            );
+                        };
+                        let Some(written) =
+                            self.linker
+                                .link_emitted_property(self.ir, signature, &self.types)?
+                        else {
+                            return Err(mismatch(
+                                "an emitted property's setter is not emitted with its getter",
+                            ));
+                        };
+                        if written.owner != emitted.owner || written.name != emitted.name {
+                            return Err(mismatch(
+                                "an emitted property's setter belongs to another property",
+                            ));
+                        }
+                        Some(written.getter)
+                    }
+                    None => None,
+                };
+                return self.emitted_property_reference(&emitted, setter, &bound, ty);
             }
         }
         if let Some(emitted) = self.object_property(&accessors.getter.signature) {
             if accessors.setter.is_some() {
                 return unsupported("a reference to a mutable property of an emitted class");
             }
-            return self.emitted_property_reference(&emitted, &bound, ty);
+            return self.emitted_property_reference(&emitted, None, &bound, ty);
         }
         if let (KlibIrSignature::FileLocal { .. }, Some(property)) =
             (&accessors.getter.signature, reflected_property(reference))
@@ -55,7 +79,7 @@ impl BodyLowering<'_> {
             if accessors.setter.is_some() {
                 return unsupported("a reference to a mutable property private to its file");
             }
-            return self.emitted_property_reference(&emitted, &bound, ty);
+            return self.emitted_property_reference(&emitted, None, &bound, ty);
         }
         let getter = self.reflected_accessor(accessors.getter, false)?;
         let setter = accessors
@@ -133,11 +157,13 @@ impl BodyLowering<'_> {
         Ok(self.typed(reference, ty))
     }
 
-    /// The `KProperty` value a reference to a read-only property of an emitted class is: the
-    /// property named by its declared spelling, read by calling the emitted getter.
+    /// The `KProperty` value a reference to a property of an emitted class is: the property
+    /// named by its declared spelling, read by calling the emitted getter and written, when the
+    /// property has a setter, by calling the emitted setter.
     fn emitted_property_reference(
         &mut self,
         emitted: &EmittedProperty,
+        setter: Option<crate::ir::FunId>,
         bound: &[KlibIrExprId],
         ty: Ty,
     ) -> Lowered<ExprId> {
@@ -164,6 +190,7 @@ impl BodyLowering<'_> {
                     reflection_owner: emitted.owner.map(resolved).transpose()?,
                     name: emitted.name.clone(),
                     getter: emitted.getter,
+                    setter,
                     property_type: resolved(emitted.ret)?,
                 },
                 delegated: false,
@@ -171,7 +198,7 @@ impl BodyLowering<'_> {
                 dispatch_receiver: receiver_value,
                 extension_receiver: None,
                 context_arguments: Vec::new(),
-                mutable: false,
+                mutable: setter.is_some(),
                 substitutions: Vec::new(),
                 adaptation: None,
                 function_type: Some(Ty::fun(unbound, emitted.ret)),

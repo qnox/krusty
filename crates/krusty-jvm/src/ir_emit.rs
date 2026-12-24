@@ -4014,9 +4014,8 @@ fn emit_unbox_impl(ir: &IrFile, cw: &mut ClassWriter, vc: &Ty, code: &mut CodeBu
     code.invokevirtual(m, 0, slot_words(u) as i32);
 }
 
-/// The target-neutral identity and selected declaration shape shared by JVM property reads and writes.
-/// Keeping these fields together prevents the two realizers from accepting subtly different owner,
-/// interface, or physical-type inputs as the semantic operation grows more metadata.
+/// The target-neutral identity and declaration shape shared by JVM property reads and writes, kept
+/// together so the two realizers accept the same owner, interface and physical-type inputs.
 struct PropertyOperation<'a> {
     expression: krusty::ir::ExprId,
     receiver: Option<krusty::ir::ExprId>,
@@ -4024,6 +4023,7 @@ struct PropertyOperation<'a> {
     name: &'a str,
     ty: &'a Ty,
     interface: bool,
+    declaration: Option<u32>,
 }
 
 struct Emitter<'a> {
@@ -4104,9 +4104,8 @@ struct Emitter<'a> {
     /// The exact selector currently emitted by a safe-call guard. Its copied inline frame may
     /// need to adapt a value before the selector joins the null arm.
     active_safe_call_selector: Option<safe_calls::ActiveSafeCallSelector>,
-    /// A chain's receiver temporaries declared after its first guard already jumped to the shared
-    /// null exit, by that exit: none of them is assigned on every path into it.
-    safe_call_exit_temporaries: HashMap<Label, Vec<u32>>,
+    /// Folded safe-call chain temporaries and non-null value-class guards across this body.
+    safe_call_chains: safe_calls::SafeCallChainState,
     /// Every `Variable` index → the JVM type of the slot it owns (file-wide); a `value_ty(GetValue)`
     /// fallback for a slot not registered in `slots` (queried before its declaration emits, or after
     /// its block's scope closed — e.g. an inline result temporary a discarded block reads).
@@ -4314,7 +4313,7 @@ impl<'a> Emitter<'a> {
             safe_call_null_exits: HashMap::default(),
             stack_resident_value: None,
             active_safe_call_selector: None,
-            safe_call_exit_temporaries: HashMap::default(),
+            safe_call_chains: safe_calls::SafeCallChainState::default(),
             var_types: collect_body_var_types(ir, roots.iter().copied()),
             value_stores: non_null_operands::ValueStores::collect(ir, &roots),
             checked_parameters: HashSet::default(),
