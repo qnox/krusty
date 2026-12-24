@@ -43,7 +43,7 @@ pub use archives::OpenedKlibLibraries;
 pub use archives::{KlibLibrariesOpenError, KlibLibraryInput, KlibStdlibSemantics};
 pub(crate) use declaration_bodies::{
     member_signature, EmittedBody, EmittedRootsReach, FileLocalFunctionKind, KlibCalleeOrigin,
-    LocatedClass, LocatedMember, LocatedStaticField,
+    LocatedClass, LocatedMember, LocatedStaticField, DEFAULT_PROPERTY_ACCESSOR,
 };
 pub use declaration_bodies::{
     KlibBodyLibrary, KlibDeclarationBodies, KlibDeclarationBodiesError, KlibSignatureLink,

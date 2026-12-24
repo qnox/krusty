@@ -1224,7 +1224,9 @@ fn serialized_identity(
     match role {
         SerializedRole::Context => None,
         SerializedRole::ExtensionReceiver => Some(ResolvedParameterIdentity::ExtensionReceiver),
-        SerializedRole::Value if function.base.origin == DEFAULT_PROPERTY_ACCESSOR => {
+        SerializedRole::Value
+            if function.base.origin == crate::klib_libraries::DEFAULT_PROPERTY_ACCESSOR =>
+        {
             Some(ResolvedParameterIdentity::setter_value(None))
         }
         SerializedRole::Value => Some(ResolvedParameterIdentity::Source(
@@ -1232,9 +1234,6 @@ fn serialized_identity(
         )),
     }
 }
-
-/// The origin a producer records for a property accessor it generates.
-pub(super) const DEFAULT_PROPERTY_ACCESSOR: &str = "DEFAULT_PROPERTY_ACCESSOR";
 
 /// The parameter identities of `selected`, after checking that it describes the serialized
 /// declaration: the same name, parameter list, parameter types and identities, and result.
@@ -1337,7 +1336,7 @@ fn cross_check(
             // value parameter under a placeholder name, though the producer generated the accessor
             // and its serialized declaration says the value has none. The declaration is the
             // authority on a generated accessor, so its unnamed value is the identity.
-            if function.base.origin == DEFAULT_PROPERTY_ACCESSOR
+            if function.base.origin == crate::klib_libraries::DEFAULT_PROPERTY_ACCESSOR
                 && identity == ResolvedParameterIdentity::setter_value(None)
                 && matches!(chosen, ResolvedParameterIdentity::Source(_))
             {
