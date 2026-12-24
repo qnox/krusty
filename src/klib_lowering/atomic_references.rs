@@ -43,11 +43,6 @@ fn designation(ir: &IrFile, mut reference: ExprId) -> Option<(Vec<ExprId>, ExprI
     }
 }
 
-/// Whether `field` is the `Any?` storage atomicfu gives a reference atomic.
-fn is_erased_reference_storage(field: crate::types::Ty) -> bool {
-    field == crate::types::Ty::nullable(crate::types::Ty::obj("kotlin/Any"))
-}
-
 /// Resolve the atomic access `site` to the field its reference designates, in place.
 pub(super) fn resolve(ir: &mut IrFile, site: ExprId) -> Result<(), KlibBodyDeclineReason> {
     let IrExpr::Checked(access) = ir.expr(site) else {
@@ -87,11 +82,12 @@ pub(super) fn resolve(ir: &mut IrFile, site: ExprId) -> Result<(), KlibBodyDecli
         .logical_type(site)
         .ok_or_else(|| mismatch("an atomic field access has no type"))?;
     // An atomicfu helper is shared by the atomics whose erased signatures it fits, so a helper
-    // declared for `Long` can read a reference atomic's `Any?` field. kotlinc-native lowers the
-    // access at the field's storage type and Autoboxing's `useAs` adapts the value to the type
-    // the use declares; the value crosses with the same coercion.
+    // declared for `Long` can read a reference atomic's `Any?` field, and one declared for `Any?`
+    // can read a `Long` field. kotlinc-native lowers the access at the field's storage type and
+    // Autoboxing's `useAs` adapts the value to the type the use declares; the value crosses with
+    // the same coercion.
     let adapted = ty != result;
-    if adapted && !(operation.returns_stored_value() && is_erased_reference_storage(field)) {
+    if adapted && !operation.returns_stored_value() {
         return Err(mismatch(
             "an atomic field access disagrees with its field's storage type",
         ));
