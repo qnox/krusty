@@ -1062,6 +1062,7 @@ fn emit_pass(
         .collect();
     let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
     when_mappings::seed(ir, facade, &contexts, env.run);
+    entries_mappings::seed(ir, facade, &contexts, env.signature_symbols, env.run);
     if matches!(pass, EmissionPass::Discovery) {
         access_bridges::plan_member_bridges(ir, facade, env, opts, &contexts);
     }
