@@ -542,3 +542,36 @@ fn block_result_type_preserves_narrower_trailing_storage_type() {
     assert!(matches!(then_expr.kind, FirExprKind::Block { .. }));
     assert_eq!(then_expr.ty.get(), Ty::Int);
 }
+
+#[test]
+fn destructuring_a_unit_component_call_publishes_coerce_to_unit_conversion() {
+    let (body, _) = checked_function_body(
+        "data class Box<T : Unit>(val value: T)\n\
+         fun consume(box: Box<Unit>): Unit {\n\
+             val (u) = box\n\
+             return u\n\
+         }\n",
+        "consume",
+    );
+    let FirExprKind::Block { statements, .. } =
+        &body.expr(root_expression(&body)).expect("root block").kind
+    else {
+        panic!("function body must be a FIR block")
+    };
+    let FirStatementKind::Destructure { entries, .. } =
+        &body.statement(statements[0]).expect("destructure").kind
+    else {
+        panic!("first statement must be destructure")
+    };
+    let FirDestructureEntry::Binding { ty, conversion, .. } = entries[0] else {
+        panic!("first entry must bind a local")
+    };
+    assert_eq!(ty.get(), Ty::Unit);
+    assert!(matches!(
+        conversion,
+        Some(FirConversion {
+            kind: FirConversionKind::CoerceToUnit,
+            ..
+        })
+    ));
+}
