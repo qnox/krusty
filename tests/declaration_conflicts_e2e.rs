@@ -226,11 +226,31 @@ fn enum_entries_list_the_other_entries_of_their_group() {
     assert_conflicts(
         "enum class E { A, B, A, A }\nclass O<X> { enum class N { C, C } }\n",
         &[
-            (1, 16, "[REDECLARATION] Conflicting declarations:\nenum entry A: E\nenum entry A: E"),
-            (1, 22, "[REDECLARATION] Conflicting declarations:\nenum entry A: E\nenum entry A: E"),
-            (1, 25, "[REDECLARATION] Conflicting declarations:\nenum entry A: E\nenum entry A: E"),
-            (2, 29, "[REDECLARATION] Conflicting declarations:\nenum entry C: O.N"),
-            (2, 32, "[REDECLARATION] Conflicting declarations:\nenum entry C: O.N"),
+            (
+                1,
+                16,
+                "[REDECLARATION] Conflicting declarations:\nenum entry A: E\nenum entry A: E",
+            ),
+            (
+                1,
+                22,
+                "[REDECLARATION] Conflicting declarations:\nenum entry A: E\nenum entry A: E",
+            ),
+            (
+                1,
+                25,
+                "[REDECLARATION] Conflicting declarations:\nenum entry A: E\nenum entry A: E",
+            ),
+            (
+                2,
+                29,
+                "[REDECLARATION] Conflicting declarations:\nenum entry C: O.N",
+            ),
+            (
+                2,
+                32,
+                "[REDECLARATION] Conflicting declarations:\nenum entry C: O.N",
+            ),
         ],
     );
 }
