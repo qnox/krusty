@@ -115,7 +115,7 @@ fn adapted_local_function_reference_becomes_default_call_wrapper() {
             ..
         } if matches!(&**call_callee, crate::ir::Callee::LocalWithDefaults {
                 function,
-                defaults,
+                defaults, ..
             } if *function == join
             && defaults.as_ref() == [1]
             && args.len() == 1))));
@@ -478,7 +478,7 @@ fn vararg_adapted_local_reference_packs_wrapper_parameters() {
             callee: call_callee,
             args,
             ..
-        } if matches!(&**call_callee, crate::ir::Callee::Local(function) if *function == sum
+        } if matches!(&**call_callee, crate::ir::Callee::Local { function, .. } if *function == sum
             && matches!(args.as_slice(), [array]
                 if matches!(ir.expr(*array), IrExpr::Vararg { elements, .. } if elements.len() == 2))))));
     assert!(semantic_references(&ir).iter().any(|reference| {
@@ -1176,7 +1176,7 @@ fn block_trailing_expression_keeps_its_checked_statement_line() {
             else {
                 return None;
             };
-            let Callee::Local(function) = &**call_callee else {
+            let Callee::Local { function, .. } = &**call_callee else {
                 return None;
             };
             (ir.functions[*function as usize].name == "act").then_some(expression as u32)
@@ -1256,7 +1256,7 @@ fn companion_associated_function_body_and_call_have_no_runtime_receiver_slot() {
             callee: call_callee,
             args,
             dispatch_receiver: None,
-        } if matches!(&**call_callee, crate::ir::Callee::Local(function) if *function == echo && args.len() == 1))));
+        } if matches!(&**call_callee, crate::ir::Callee::Local { function, .. } if *function == echo && args.len() == 1))));
 }
 
 #[test]

@@ -523,12 +523,23 @@ fn descriptor_shape(ty: Ty) -> DescriptorShape {
         | TyKind::MutabilityFlexible(bound)
         | TyKind::OutProjection(bound)
         | TyKind::StarProjection(bound)
-        | TyKind::RawProjection(bound) => descriptor_shape(bound),
+        | TyKind::RawProjection(bound) => erased_bound_descriptor_shape(bound),
         // A capture erases to its upper bound, as a type parameter does.
-        TyKind::Captured(_, bounds) => descriptor_shape(bounds.upper),
+        TyKind::Captured(_, bounds) => erased_bound_descriptor_shape(bounds.upper),
         TyKind::InProjection(_) => {
             DescriptorShape::Class(classfile_internal_name_of(crate::types::wk::java_object()))
         }
+    }
+}
+
+/// Erasure of an upper bound or wildcard projection: a non-null `Unit` upper bound still erases to
+/// `Lkotlin/Unit;`, matching `ir_ty_to_jvm`, because JVM descriptors cannot carry `V` on values.
+fn erased_bound_descriptor_shape(bound: Ty) -> DescriptorShape {
+    match descriptor_shape(bound) {
+        DescriptorShape::Primitive(b'V') => {
+            DescriptorShape::Class(classfile_internal_name_of(crate::types::wk::unit()))
+        }
+        shape => shape,
     }
 }
 
@@ -1093,7 +1104,10 @@ mod tests {
         assert_eq!(type_descriptor(Ty::nullable(bounded_uint)), "Lkotlin/UInt;");
 
         let bounded_unit = Ty::ty_param("T", Ty::Unit);
-        assert_eq!(type_descriptor(bounded_unit), "V");
+        let chained_bounded_unit = Ty::ty_param("B", bounded_unit);
+        assert_eq!(type_descriptor(Ty::Unit), "V");
+        assert_eq!(type_descriptor(bounded_unit), "Lkotlin/Unit;");
+        assert_eq!(type_descriptor(chained_bounded_unit), "Lkotlin/Unit;");
         assert_eq!(type_descriptor(Ty::nullable(bounded_unit)), "Lkotlin/Unit;");
 
         assert_eq!(

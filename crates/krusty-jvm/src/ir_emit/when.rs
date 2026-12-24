@@ -615,7 +615,10 @@ impl Emitter<'_> {
                 if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))
                     && matches!(
                         self.erased_reference_result(body),
-                        Some(super::operand_representation::ErasedResult::SharedCell { .. })
+                        Some(
+                            super::operand_representation::ErasedResult::SharedCell { .. }
+                                | super::operand_representation::ErasedResult::SharedCellAssertion,
+                        )
                     )
                 {
                     self.emit_consumed_operand(body, code)
