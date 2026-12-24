@@ -1,12 +1,1035 @@
 use super::{
-    Checker, CheckerScope, ClassSig, ExprLowering, ResolvedConstructor, ResolvedCtorDelegation,
-    ResolvedCtorDelegationTarget, ResolvedEnumEntry,
+    accessor_bodies, backing_field_binding, class_internal, enclosing_enum_entry_context,
+    enum_entry_member_signature, enum_entry_method_owner, lexical_context_receiver,
+    lexical_receiver_declaration, signature_from_resolved_function, type_name,
+    type_name_nested_child, Checker, CheckerModuleSymbols, CheckerScope, ClassCapturePlan,
+    ClassSig, CtorDelegationCall, EnumEntryStorage, ExprLowering, Ns, PlatformNarrowing,
+    ReceiverDeclarationRole, ResolvedConstructor, ResolvedCtorDelegation,
+    ResolvedCtorDelegationTarget, ResolvedEnumEntry, ScopeBinding, ScopeKind, ScopedProperty,
+    SourceConstructorSelection, TParams,
 };
-use crate::ast::ExprId;
+use crate::ast::{
+    AstEnumEntry, ClassDecl, ClassInit, Decl, DeclId, ExprId, FunBody, FunDecl, PropDecl,
+};
 use crate::symbol_resolver::ScopedValue;
 use crate::types::{Ty, TypeName};
 
+pub(super) struct EnumEntryCheckContext<'a> {
+    pub(super) class: &'a ClassDecl,
+    pub(super) declaration: DeclId,
+    pub(super) current_owner: Option<TypeName>,
+    pub(super) default_owned_class: bool,
+    pub(super) class_tparams: &'a TParams,
+    pub(super) class_props: &'a [ScopedProperty],
+    pub(super) method_capture_plan: Option<&'a ClassCapturePlan>,
+    pub(super) method_check_index: &'a mut usize,
+}
+
+/// Enclosing enum entries whose body is currently being checked.
+#[derive(Default)]
+pub(super) struct ActiveEnumEntryReceivers {
+    entries: Vec<(TypeName, u32, (usize, usize))>,
+}
+
+impl ActiveEnumEntryReceivers {
+    fn depth(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn push(&mut self, owner: TypeName, ordinal: u32, receiver_identity: (usize, usize)) {
+        self.entries.push((owner, ordinal, receiver_identity));
+    }
+
+    fn truncate(&mut self, depth: usize) {
+        self.entries.truncate(depth);
+    }
+
+    fn innermost_receiver(&self, owner: TypeName, ordinal: u32) -> Option<(usize, usize)> {
+        self.entries
+            .last()
+            .filter(|&&(entry_owner, entry_ordinal, _)| {
+                entry_owner == owner && entry_ordinal == ordinal
+            })
+            .map(|&(_, _, receiver_identity)| receiver_identity)
+    }
+}
+
+struct EnumEntryMemberSignature<'a> {
+    entry_owner: TypeName,
+    entry_tparams: &'a TParams,
+    source_member: crate::libraries::SourceMember,
+    stable_declaration: Option<crate::fir::DeclarationId>,
+    allow_body_fallback: bool,
+}
+
 impl Checker<'_> {
+    /// Resolve the stable declaration ID for an enum-entry method from the active parser unit,
+    /// or from `resolved_index` when checking without active bindings.
+    fn enum_entry_method_declaration(
+        &self,
+        class: DeclId,
+        entry_index: usize,
+        method_index: usize,
+        method: &FunDecl,
+    ) -> (
+        crate::libraries::SourceMember,
+        Option<crate::fir::DeclarationId>,
+    ) {
+        let source_member = crate::libraries::SourceMember::EnumEntry {
+            file: self.file_index,
+            owner: class.0,
+            entry: entry_index as u32,
+            method: method_index as u32,
+        };
+        let declaration = match self.active_declarations {
+            Some(active) => active.enum_entry_method_declaration(
+                class,
+                u32::try_from(entry_index).expect("too many enum entries"),
+                u32::try_from(method_index).expect("too many enum-entry methods"),
+            ),
+            None => self.resolved_index.and_then(|index| {
+                index.declaration_at(
+                    crate::fir::SourceFileId::from_raw(self.file_index),
+                    method.span,
+                    crate::fir::DeclarationKind::Function,
+                )
+            }),
+        };
+        (source_member, declaration)
+    }
+
+    fn enum_entry_method_signature(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        method: &FunDecl,
+        member: EnumEntryMemberSignature<'_>,
+    ) -> super::Signature {
+        let EnumEntryMemberSignature {
+            entry_owner,
+            entry_tparams,
+            source_member,
+            stable_declaration,
+            allow_body_fallback,
+        } = member;
+        let mut signature = match &self.module {
+            CheckerModuleSymbols::Streamed(source) => {
+                let declaration = stable_declaration
+                    .expect("a streamed enum-entry method must have an active stable declaration");
+                let function = source
+                    .function_for_declaration(declaration, entry_owner, false)
+                    .expect("a streamed enum-entry method must have a finalized callable header");
+                signature_from_resolved_function(&function)
+            }
+            CheckerModuleSymbols::Legacy(_) => {
+                let ret = if let Some(ret) = method.ret.as_ref() {
+                    self.type_ref_ty(scope, ret)
+                } else {
+                    match method.body {
+                        FunBody::Expr(body) if allow_body_fallback => self.expr(scope, body),
+                        FunBody::Expr(_) => {
+                            let declaration = stable_declaration.expect(
+                                "an unselected enum-entry expression-bodied method must have a stable declaration",
+                            );
+                            self.resolved_index
+                                .expect(
+                                    "an unselected enum-entry expression-bodied method requires a finalized signature index",
+                                )
+                                .signature(declaration)
+                                .expect(
+                                    "an unselected enum-entry expression-bodied method must have a finalized signature",
+                                )
+                                .result
+                                .get()
+                        }
+                        FunBody::Block(_) | FunBody::None => Ty::Unit,
+                    }
+                };
+                let CheckerModuleSymbols::Legacy(module) = &self.module else {
+                    unreachable!("checked Legacy arm")
+                };
+                enum_entry_member_signature(
+                    self.file,
+                    method,
+                    ret,
+                    &module.pass_one_symbols().class_names,
+                    entry_tparams,
+                    self.compilation_id,
+                    self.file_index,
+                    source_member,
+                    self.libraries,
+                    self.diags,
+                )
+            }
+        };
+        signature.stable_declaration = stable_declaration;
+        signature.source_member = Some(source_member);
+        signature
+    }
+
+    pub(super) fn declare_enclosing_enum_entry_methods(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        class: &ClassDecl,
+    ) {
+        let Some((owner_declaration, owner, entry_index, entry)) =
+            enclosing_enum_entry_context(self.file, class)
+        else {
+            return;
+        };
+        let receiver = Ty::obj_name(type_name(&class_internal(self.file, &owner.name)));
+        let entry_owner = enum_entry_method_owner::for_entry(
+            receiver
+                .obj_internal()
+                .expect("enum receiver has a classifier"),
+            &entry.name,
+        );
+        let entry_tparams = TParams::default();
+        for (method_index, method) in entry.methods.iter().enumerate() {
+            let (source_member, stable_declaration) = self.enum_entry_method_declaration(
+                owner_declaration,
+                entry_index,
+                method_index,
+                method,
+            );
+            let signature = self.enum_entry_method_signature(
+                scope,
+                method,
+                EnumEntryMemberSignature {
+                    entry_owner,
+                    entry_tparams: &entry_tparams,
+                    source_member,
+                    stable_declaration,
+                    allow_body_fallback: true,
+                },
+            );
+            self.register_lexical_member(scope, &method.name, receiver, entry_owner, signature);
+        }
+    }
+
+    fn enum_entry_method_is_selected(
+        &self,
+        class_decl: DeclId,
+        entry_index: usize,
+        method_index: usize,
+        method: &FunDecl,
+        default_owned_class: bool,
+    ) -> bool {
+        if self.signature_defaults_only {
+            let source_member = crate::libraries::SourceMember::EnumEntry {
+                file: self.file_index,
+                owner: class_decl.0,
+                entry: entry_index as u32,
+                method: method_index as u32,
+            };
+            default_owned_class
+                || self.selected_signature_default_source_member(source_member)
+                || self.selected_signature_default_source_member_container(source_member)
+        } else {
+            self.selected_body_declarations
+                .as_ref()
+                .is_none_or(|selected| selected.contains(&method.span))
+        }
+    }
+
+    fn enum_entry_property_init_is_selected(
+        &self,
+        class_decl: DeclId,
+        entry_index: usize,
+        property_index: usize,
+        property: &PropDecl,
+        default_owned_class: bool,
+    ) -> bool {
+        if self.signature_defaults_only && !default_owned_class {
+            self.selected_signature_default_enum_entry_property_container(
+                class_decl,
+                entry_index,
+                property_index,
+            )
+        } else {
+            (!self.signature_defaults_only || default_owned_class)
+                && self
+                    .selected_body_declarations
+                    .as_ref()
+                    .is_none_or(|selected| selected.contains(&property.span))
+        }
+    }
+
+    fn enum_entry_property_accessor_is_selected(
+        &self,
+        class_decl: DeclId,
+        entry_index: usize,
+        property_index: usize,
+        body: Option<&FunBody>,
+        default_owned_class: bool,
+    ) -> bool {
+        if self.signature_defaults_only && !default_owned_class {
+            body.is_some()
+                && self.selected_signature_default_enum_entry_property_container(
+                    class_decl,
+                    entry_index,
+                    property_index,
+                )
+        } else {
+            (!self.signature_defaults_only || default_owned_class)
+                && body.is_some_and(|body| self.should_check_selected_fun_body(body))
+        }
+    }
+
+    fn enum_entry_initializer_is_selected(
+        &self,
+        class_decl: DeclId,
+        entry_index: usize,
+        step_index: usize,
+        body: ExprId,
+        default_owned_class: bool,
+    ) -> bool {
+        if self.signature_defaults_only && !default_owned_class {
+            self.selected_signature_default_enum_entry_initializer_container(
+                class_decl,
+                entry_index,
+                step_index,
+            )
+        } else {
+            (!self.signature_defaults_only || default_owned_class)
+                && self
+                    .selected_body_declarations
+                    .as_ref()
+                    .is_none_or(|selected| {
+                        self.file
+                            .expr_span(body)
+                            .is_some_and(|span| selected.contains(&span))
+                    })
+        }
+    }
+
+    fn enum_entry_has_selected_work(
+        &self,
+        class_decl: DeclId,
+        entry_index: usize,
+        entry: &AstEnumEntry,
+        default_owned_class: bool,
+    ) -> bool {
+        let entry_selected = (!self.signature_defaults_only || default_owned_class)
+            && self
+                .selected_body_declarations
+                .as_ref()
+                .is_none_or(|selected| selected.contains(&entry.span));
+        if entry_selected {
+            return true;
+        }
+        entry
+            .methods
+            .iter()
+            .enumerate()
+            .any(|(method_index, method)| {
+                self.enum_entry_method_is_selected(
+                    class_decl,
+                    entry_index,
+                    method_index,
+                    method,
+                    default_owned_class,
+                )
+            })
+            || entry
+                .props
+                .iter()
+                .enumerate()
+                .any(|(property_index, property)| {
+                    self.enum_entry_property_init_is_selected(
+                        class_decl,
+                        entry_index,
+                        property_index,
+                        property,
+                        default_owned_class,
+                    ) || self.enum_entry_property_accessor_is_selected(
+                        class_decl,
+                        entry_index,
+                        property_index,
+                        property.getter.as_ref(),
+                        default_owned_class,
+                    ) || self.enum_entry_property_accessor_is_selected(
+                        class_decl,
+                        entry_index,
+                        property_index,
+                        property.setter.as_ref().and_then(|s| s.body.as_ref()),
+                        default_owned_class,
+                    )
+                })
+            || entry
+                .init_order
+                .iter()
+                .enumerate()
+                .any(|(step_index, step)| match step {
+                    ClassInit::Block(body) => self.enum_entry_initializer_is_selected(
+                        class_decl,
+                        entry_index,
+                        step_index,
+                        *body,
+                        default_owned_class,
+                    ),
+                    ClassInit::PropInit(_) => false,
+                })
+    }
+
+    /// Check enum entry bodies (`ENTRY { val y = … ; override fun m() = y }`): each override is
+    /// checked like a method of the enum — `this` is the enum type, the enum's properties AND the
+    /// entry's own body properties are in scope, and the return type comes from the abstract member
+    /// it overrides. Selection gates every entry and member so compacted Pass-1 ASTs and Pass-2
+    /// work units never touch dropped expressions while still checking selected defaults and inline
+    /// members.
+    pub(super) fn check_enum_entry_bodies(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        context: EnumEntryCheckContext<'_>,
+    ) {
+        let EnumEntryCheckContext {
+            class: cl,
+            declaration: d,
+            current_owner,
+            default_owned_class,
+            class_tparams,
+            class_props,
+            method_capture_plan,
+            method_check_index,
+        } = context;
+        for (entry_index, entry) in cl.enum_entries.iter().enumerate() {
+            if entry.methods.is_empty() && entry.props.is_empty() && entry.init_order.is_empty() {
+                continue;
+            }
+            if !self.enum_entry_has_selected_work(d, entry_index, entry, default_owned_class) {
+                *method_check_index += entry.methods.len();
+                continue;
+            }
+            self.with_scoped_capture_identities(|checker| {
+                // Every declaration in the entry body shares the entry subclass's lexical scope and
+                // `this@ENTRY` label. Its semantic receiver is still the enum type: the anonymous
+                // subclass is an emission detail and must not leak into source typing.
+                let entry_scope = scope.child(ScopeKind::Block);
+                let entry_scope = &entry_scope;
+                let nested_prefix = format!("{}.{}.", cl.name, entry.name);
+                for &declaration in &checker.file.decls {
+                    let Decl::Class(nested) = checker.file.decl(declaration) else {
+                        continue;
+                    };
+                    let Some(simple) = nested.name.strip_prefix(&nested_prefix) else {
+                        continue;
+                    };
+                    if !simple.contains('.') {
+                        crate::trace_compiler!(
+                            "resolve",
+                            "entry nested classifier entry={} source={} simple={}",
+                            entry.name,
+                            nested.name,
+                            simple,
+                        );
+                        entry_scope.rebind(
+                            simple,
+                            Ns::Classifier,
+                            ScopeBinding::LocalClass(type_name(&class_internal(
+                                checker.file,
+                                &nested.name,
+                            ))),
+                        );
+                    }
+                }
+                for property in class_props {
+                    checker.declare_scoped_property(entry_scope, property, false);
+                }
+                let label_depth = checker.this_labels.len();
+                let active_entry_depth = checker.active_enum_entry_receivers.depth();
+                if let Some(this_ty) = scope.this_ty() {
+                    checker
+                        .this_labels
+                        .push((entry.name.clone(), this_ty, false, None));
+                }
+                if let (Some(enum_owner), Some(receiver_identity)) = (
+                    current_owner,
+                    entry_scope.innermost_class_receiver_identity(),
+                ) {
+                    checker.active_enum_entry_receivers.push(
+                        enum_owner,
+                        u32::try_from(entry_index).expect("too many enum entries"),
+                        receiver_identity,
+                    );
+                }
+                let entry_receiver = scope
+                    .this_ty()
+                    .expect("an enum entry body has its enum receiver");
+                let entry_owner = type_name_nested_child(
+                    current_owner.expect("enum class must have a source owner"),
+                    &entry.name,
+                );
+                let entry_tparams = class_tparams.clone();
+                for (method_index, method) in entry.methods.iter().enumerate() {
+                    let (source_member, stable_declaration) =
+                        checker.enum_entry_method_declaration(d, entry_index, method_index, method);
+                    let allow_body_fallback = (!checker.signature_defaults_only
+                        || default_owned_class)
+                        && checker.should_check_selected_fun_body(&method.body);
+                    let signature = checker.enum_entry_method_signature(
+                        entry_scope,
+                        method,
+                        EnumEntryMemberSignature {
+                            entry_owner,
+                            entry_tparams: &entry_tparams,
+                            source_member,
+                            stable_declaration,
+                            allow_body_fallback,
+                        },
+                    );
+                    checker.register_lexical_member(
+                        entry_scope,
+                        &method.name,
+                        entry_receiver,
+                        entry_owner,
+                        signature,
+                    );
+                }
+
+                // Type each selected entry-body property's initializer/accessors, and declare every
+                // entry-body property in scope (reading finalized signatures when unselected) so
+                // sibling methods and defaults see the entry's properties without touching dropped AST.
+                let mut entry_props = class_props.to_vec();
+                let entry_selected = (!checker.signature_defaults_only || default_owned_class)
+                    && checker
+                        .selected_body_declarations
+                        .as_ref()
+                        .is_none_or(|selected| selected.contains(&entry.span));
+                for (field, bp) in entry.props.iter().enumerate() {
+                    let Some((entry_decl, prop_decl)) = checker.enum_entry_property_declaration(
+                        d,
+                        entry_index as u32,
+                        field as u32,
+                    ) else {
+                        checker.diags.internal_error(
+                            bp.span,
+                            "enum-entry property has no active declaration",
+                        );
+                        continue;
+                    };
+                    let selected_property = super::EnumEntryProperty {
+                        owner: entry_decl,
+                        sibling: field as u32,
+                    };
+                    let check_init = checker.enum_entry_property_init_is_selected(
+                        d,
+                        entry_index,
+                        field,
+                        bp,
+                        default_owned_class,
+                    );
+                    let check_getter = checker.enum_entry_property_accessor_is_selected(
+                        d,
+                        entry_index,
+                        field,
+                        bp.getter.as_ref(),
+                        default_owned_class,
+                    );
+                    let check_setter = checker.enum_entry_property_accessor_is_selected(
+                        d,
+                        entry_index,
+                        field,
+                        bp.setter.as_ref().and_then(|s| s.body.as_ref()),
+                        default_owned_class,
+                    );
+                    let any_prop_body = check_init || check_getter || check_setter;
+
+                    if !any_prop_body {
+                        if entry_selected {
+                            checker.check_bodyless_property_bounds(entry_scope, bp, prop_decl);
+                        }
+                        let Some(ty) = prop_decl
+                            .and_then(|declaration| checker.resolved_index?.signature(declaration))
+                            .map(|signature| signature.result.get())
+                        else {
+                            continue;
+                        };
+                        checker.declare_enum_entry_property_storage(
+                            entry_scope,
+                            &bp.name,
+                            ty,
+                            bp.is_var,
+                            EnumEntryStorage {
+                                owner: entry_owner,
+                                property: selected_property,
+                            },
+                        );
+                        entry_props.push(ScopedProperty {
+                            name: bp.name.clone(),
+                            ty,
+                            owner_storage_ty: None,
+                            is_var: bp.is_var,
+                            owner: entry_owner,
+                            dispatch_receiver_identity: entry_scope
+                                .innermost_class_receiver_identity(),
+                            class_storage: Some(field as u32),
+                            enum_entry_property: Some((selected_property, bp.span)),
+                            source_visible: true,
+                            source_member: None,
+                            stable_declaration: None,
+                        });
+                        continue;
+                    }
+
+                    let property_scope = entry_scope.child(ScopeKind::Function { receiver: None });
+                    let property_tparams = property_scope
+                        .visible_tparams()
+                        .symbolic_extended_with(&bp.type_params, &bp.type_param_bounds, &|name| {
+                            checker.select_classifier(&property_scope, name).found()
+                        })
+                        .alpha_renamed_declaration(
+                            &bp.type_params,
+                            checker.compilation_id,
+                            checker.file_index,
+                            bp.span.lo,
+                        );
+                    property_scope.declare_property_tparams(bp, &property_tparams);
+                    checker.resolved_declaration_type_parameters.insert(
+                        bp.span.lo,
+                        bp.type_params
+                            .iter()
+                            .map(|source| {
+                                property_tparams
+                                    .bound(source)
+                                    .ty_param_name()
+                                    .unwrap_or(source)
+                                    .to_string()
+                            })
+                            .collect(),
+                    );
+                    checker
+                        .check_declaration_type_parameter_annotations(&property_scope, bp.span.lo);
+                    checker.check_callable_type_parameter_bounds(
+                        &property_scope,
+                        &bp.type_param_bounds,
+                    );
+                    checker.check_duplicate_param_names(
+                        &bp.context_params,
+                        bp.context_params.len(),
+                        bp.span,
+                    );
+
+                    let Some(ty) = (if !check_init {
+                        prop_decl
+                            .and_then(|declaration| checker.resolved_index?.signature(declaration))
+                            .map(|signature| signature.result.get())
+                    } else if let Some(reference) = &bp.ty {
+                        let declared = checker.check_declaration_type(&property_scope, reference);
+                        if let Some(init) = bp.init {
+                            let nominal = checker.expr_declared(&property_scope, init, declared);
+                            let it = checker.recorded_expression_type_for_expected(
+                                &property_scope,
+                                init,
+                                nominal,
+                                declared,
+                            );
+                            let sp = checker.value_diagnostic_span(init, it);
+                            checker.narrow_platform_value(
+                                declared,
+                                init,
+                                PlatformNarrowing::Declaration,
+                            );
+                            checker.expect_assignable(declared, it, sp, "property initializer");
+                            checker.finish_executable_root(init);
+                        }
+                        Some(declared)
+                    } else if let Some(init) = bp.init {
+                        let inferred = checker.expr(&property_scope, init);
+                        checker.finish_executable_root(init);
+                        Some(inferred)
+                    } else if let Some((declaration, index)) = prop_decl.zip(checker.resolved_index)
+                    {
+                        index
+                            .signature(declaration)
+                            .map(|signature| signature.result.get())
+                    } else if let Some(FunBody::Expr(getter)) = &bp.getter {
+                        Some(checker.expr(&property_scope, *getter))
+                    } else {
+                        None
+                    }) else {
+                        continue;
+                    };
+                    checker.declare_enum_entry_property_storage(
+                        entry_scope,
+                        &bp.name,
+                        ty,
+                        bp.is_var,
+                        EnumEntryStorage {
+                            owner: entry_owner,
+                            property: selected_property,
+                        },
+                    );
+                    entry_props.push(ScopedProperty {
+                        name: bp.name.clone(),
+                        ty,
+                        owner_storage_ty: None,
+                        is_var: bp.is_var,
+                        owner: entry_owner,
+                        dispatch_receiver_identity: entry_scope.innermost_class_receiver_identity(),
+                        class_storage: Some(field as u32),
+                        enum_entry_property: Some((selected_property, bp.span)),
+                        source_visible: true,
+                        source_member: None,
+                        stable_declaration: None,
+                    });
+
+                    // Entry-body properties are declarations of the synthetic entry subclass, not
+                    // ordinary enum members. Check their accessors on the entry's lexical receiver
+                    // rung now; the file-level declaration walk has no separate AST declaration to
+                    // revisit. Every transient expression fact produced here is consumed by the
+                    // selected Pass-2 accessor body and never becomes module identity.
+                    let extension_receiver = bp
+                        .receiver
+                        .as_ref()
+                        .map(|receiver| checker.type_ref_ty(&property_scope, receiver));
+                    let previous_extension_receiver = checker.this_extension_receiver;
+                    if let (Some(receiver), Some(reference)) =
+                        (extension_receiver, bp.receiver.as_ref())
+                    {
+                        checker.this_labels.push((
+                            bp.name.clone(),
+                            receiver,
+                            false,
+                            Some(ReceiverDeclarationRole::Extension(reference.span)),
+                        ));
+                        let label_index = checker.this_labels.len() - 1;
+                        checker
+                            .extension_receiver_labels
+                            .push((label_index, reference.span));
+                        checker.this_extension_receiver = Some(reference.span);
+                    }
+                    let context_receivers = bp
+                        .context_params
+                        .iter()
+                        .map(|parameter| {
+                            lexical_context_receiver(
+                                checker.file,
+                                parameter,
+                                checker.type_ref_ty(&property_scope, &parameter.ty),
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    let accessor_scope = property_scope.declaration_function_child_with_context(
+                        extension_receiver,
+                        bp.receiver
+                            .as_ref()
+                            .map(|receiver| lexical_receiver_declaration(checker.file, receiver)),
+                        &context_receivers,
+                    );
+                    for receiver in &context_receivers {
+                        if let Some(name) = receiver.name() {
+                            checker.declare(&accessor_scope, name, receiver.ty, false);
+                            checker.record_context_declaration(&accessor_scope, name, receiver);
+                        }
+                    }
+                    let field_ty =
+                        (bp.receiver.is_none() && bp.context_params.is_empty()).then_some(ty);
+                    if check_getter {
+                        if let Some(getter) = &bp.getter {
+                            let result = accessor_bodies::GetterResult {
+                                ty,
+                                field: field_ty
+                                    .filter(|_| backing_field_binding::getter_declares_field(bp)),
+                                declared: bp.ty.is_some(),
+                                declaration: None,
+                            };
+                            checker.check_getter_body(&accessor_scope, bp, getter, result);
+                        }
+                    }
+                    if check_setter {
+                        if let Some(setter) = &bp.setter {
+                            if let Some(body) = &setter.body {
+                                checker.check_setter_body(
+                                    &accessor_scope,
+                                    bp,
+                                    setter,
+                                    body,
+                                    ty,
+                                    field_ty,
+                                );
+                            }
+                        }
+                    }
+                    if extension_receiver.is_some() {
+                        checker.extension_receiver_labels.pop();
+                        checker.this_labels.pop();
+                    }
+                    checker.this_extension_receiver = previous_extension_receiver;
+                }
+                for (entry_method, bm) in entry.methods.iter().enumerate() {
+                    let (source_member, stable_declaration) =
+                        checker.enum_entry_method_declaration(d, entry_index, entry_method, bm);
+                    let selected = checker.enum_entry_method_is_selected(
+                        d,
+                        entry_index,
+                        entry_method,
+                        bm,
+                        default_owned_class,
+                    );
+                    if !selected {
+                        checker.check_unselected_method_annotation_applications(entry_scope, bm);
+                        checker.check_bodyless_method_bounds(entry_scope, bm, stable_declaration);
+                        *method_check_index += 1;
+                        continue;
+                    }
+                    checker.check_method_in_capture_plan(
+                        entry_scope,
+                        bm,
+                        &entry_props,
+                        method_capture_plan,
+                        *method_check_index,
+                        (source_member, stable_declaration),
+                    );
+                    *method_check_index += 1;
+                }
+                let selected_inits = entry
+                    .init_order
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(step_index, step)| match step {
+                        ClassInit::Block(body)
+                            if checker.enum_entry_initializer_is_selected(
+                                d,
+                                entry_index,
+                                step_index,
+                                *body,
+                                default_owned_class,
+                            ) =>
+                        {
+                            Some(*body)
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                if !selected_inits.is_empty() {
+                    // A deferred entry-body `val` is writable only during the entry subclass's
+                    // initialization. Keep the ordinary entry scope immutable for methods/accessors,
+                    // then shadow just those storage bindings in the init scope with their one-time
+                    // assignment capability.
+                    let entry_init_scope = entry_scope.child(ScopeKind::Block);
+                    for (field, property) in
+                        entry.props.iter().enumerate().filter(|(_, property)| {
+                            !property.is_var
+                                && property.init.is_none()
+                                && (property.getter.is_none() || property.getter_reads_field)
+                                && property.ty.is_some()
+                        })
+                    {
+                        let Some(ty) = entry_props
+                            .iter()
+                            .rev()
+                            .find(|candidate| candidate.name == property.name)
+                            .map(|candidate| candidate.ty)
+                        else {
+                            continue;
+                        };
+                        let Some(selected_property) =
+                            checker.enum_entry_property_for(d, entry_index as u32, field as u32)
+                        else {
+                            checker.diags.internal_error(
+                                property.span,
+                                "enum-entry property has no active declaration",
+                            );
+                            continue;
+                        };
+                        checker.declare_enum_entry_property_storage(
+                            &entry_init_scope,
+                            &property.name,
+                            ty,
+                            true,
+                            EnumEntryStorage {
+                                owner: entry_owner,
+                                property: selected_property,
+                            },
+                        );
+                    }
+                    for body in selected_inits {
+                        checker.check_initializer_block(&entry_init_scope, body);
+                    }
+                }
+                checker
+                    .active_enum_entry_receivers
+                    .truncate(active_entry_depth);
+                checker.this_labels.truncate(label_depth);
+            });
+        }
+    }
+
+    fn enum_entry_constructor_is_selected(
+        &self,
+        entry: &AstEnumEntry,
+        default_owned_class: bool,
+    ) -> bool {
+        if self.signature_defaults_only && !default_owned_class {
+            self.selected_signature_default_enum_entry_args(entry)
+        } else {
+            self.selected_body_declarations
+                .as_ref()
+                .is_none_or(|selected| selected.contains(&entry.span))
+        }
+    }
+
+    /// Check enum entry constructor arguments (e.g. `RED(0xff0000)`) in a static
+    /// classifier-receiver scope (`this` is the nearest companion published by the enum hierarchy).
+    pub(super) fn check_enum_entry_constructors(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        cl: &ClassDecl,
+        d: DeclId,
+        current_owner: Option<TypeName>,
+        default_owned_class: bool,
+    ) {
+        if !cl.is_enum() {
+            return;
+        }
+        let has_selected_entry = cl
+            .enum_entries
+            .iter()
+            .any(|entry| self.enum_entry_constructor_is_selected(entry, default_owned_class));
+        if !has_selected_entry {
+            return;
+        }
+        let static_this = current_owner.and_then(|owner| {
+            crate::symbol_resolver::classifier_companion_instance(
+                &self.fed_source(),
+                Ty::obj_name(owner),
+            )
+        });
+        let entry_scope = scope.singleton_receiver_child(
+            static_this
+                .as_ref()
+                .map(|instance| Ty::obj_name(instance.companion)),
+        );
+        let scope = &entry_scope;
+        let previous_static_this = std::mem::replace(&mut self.static_companion_this, static_this);
+        let streamed_enum_owner = self
+            .active_declarations
+            .zip(self.resolved_index)
+            .and_then(|(active, index)| active.canonical_classifier_declaration(d, index));
+        let enum_signature = streamed_enum_owner.is_none().then(|| {
+            current_owner
+                .and_then(|owner| {
+                    self.module
+                        .legacy_symbols()
+                        .and_then(|symbols| symbols.class_by_type_name(owner))
+                })
+                .expect("checked enum has a collected signature")
+                .clone()
+        });
+        let constructor_candidates = if let Some(owner) = streamed_enum_owner {
+            self.streamed_source_constructor_candidates(scope, owner, Some(cl))
+        } else {
+            self.source_constructor_candidates(
+                scope,
+                Some(cl),
+                enum_signature
+                    .as_ref()
+                    .expect("legacy enum signature must be available"),
+            )
+        };
+        for entry in &cl.enum_entries {
+            if !self.enum_entry_constructor_is_selected(entry, default_owned_class) {
+                continue;
+            }
+            self.with_scoped_capture_identities(|checker| {
+                // Establish non-contextual argument types before selection, exactly as an ordinary
+                // source-constructor call does. Lambdas and callable references remain postponed until
+                // the selected parameter supplies their expected shape.
+                for &argument in &entry.args {
+                    if !checker.file.is_callable_syntax(argument) {
+                        checker.expr(scope, argument);
+                    }
+                }
+                let arguments =
+                    CtorDelegationCall::new(entry.args.clone(), entry.arg_names.clone(), false);
+                let selected = match checker.select_source_constructor(
+                    scope,
+                    &arguments,
+                    &constructor_candidates,
+                    false,
+                ) {
+                    SourceConstructorSelection::Selected { resolved, .. } => {
+                        checker.record_whole_array_delegation_arguments(&arguments, &resolved);
+                        *resolved
+                    }
+                    SourceConstructorSelection::NoMatch { rejected, .. } => {
+                        if !checker.report_single_constructor_argument_mismatches(
+                            scope,
+                            &arguments,
+                            &constructor_candidates,
+                            &rejected,
+                        ) {
+                            checker.diags.error(
+                                entry.span,
+                                format!(
+                                    "none of the constructors of '{}' can be called with the arguments supplied",
+                                    cl.name
+                                ),
+                            );
+                        }
+                        for &argument in &entry.args {
+                            checker.finish_executable_root(argument);
+                        }
+                        return;
+                    }
+                    SourceConstructorSelection::Ambiguous { .. } => {
+                        checker.diags.error(
+                            entry.span,
+                            format!(
+                                "overload resolution ambiguity for enum entry '{}' constructor",
+                                entry.name
+                            ),
+                        );
+                        for &argument in &entry.args {
+                            checker.finish_executable_root(argument);
+                        }
+                        return;
+                    }
+                };
+                for (source_index, (&argument, &expected)) in
+                    entry.args.iter().zip(&selected.argument_types).enumerate()
+                {
+                    let has_receiver = selected
+                        .argument_lambda_receivers
+                        .get(source_index)
+                        .copied()
+                        .unwrap_or(false);
+                    let actual = checker.check_argument_expected(
+                        scope,
+                        argument,
+                        expected,
+                        has_receiver,
+                        None,
+                    );
+                    if !checker.commit_implicit_integer_coercion(
+                        argument,
+                        expected,
+                        selected
+                            .argument_implicit_integer_coercion
+                            .get(source_index)
+                            .copied()
+                            .unwrap_or(false),
+                    ) {
+                        checker.expect_assignable(
+                            expected,
+                            actual,
+                            checker.span(argument),
+                            "enum entry argument",
+                        );
+                    }
+                }
+                checker.record_enum_entry_constructor(
+                    scope,
+                    entry,
+                    streamed_enum_owner,
+                    enum_signature.as_ref(),
+                    selected,
+                );
+            });
+        }
+        self.static_companion_this = previous_static_this;
+    }
+
     /// Finish the checked arguments of an enum `entry` and record the constructor it selects with
     /// its declaration-owned classifier identity.
     /// A deferred header does not erase the identity already bound for that same declaration.
@@ -140,6 +1163,17 @@ impl Checker<'_> {
     pub(super) fn record_enum_entry(&mut self, expression: ExprId, owner: TypeName, name: &str) {
         let ordinal = self.classifier_enum_entry_ordinal(owner, name);
         if let Some(ordinal) = ordinal.and_then(|ordinal| u32::try_from(ordinal).ok()) {
+            if !self.suppress_receiver_capture_accounting {
+                if let Some(receiver_identity) = self
+                    .active_enum_entry_receivers
+                    .innermost_receiver(owner, ordinal)
+                {
+                    self.implicit_receiver_identity_uses.record(
+                        receiver_identity,
+                        super::receiver_uses::ReceiverUseSite::Expression(expression),
+                    );
+                }
+            }
             let declaration = self.resolved_index.and_then(|index| {
                 let classifier = index.classifier_declaration(owner)?;
                 index.owned_declaration(classifier, crate::fir::DeclarationKind::EnumEntry, ordinal)
@@ -251,5 +1285,32 @@ impl Checker<'_> {
             },
         );
         Some(ty)
+    }
+}
+
+/// Publish the compact entry inventory into the transitional module table before any inferred
+/// companion/member signature is solved, so the ordinary shared resolver exposes entries and the
+/// synthetic `values`/`valueOf` callables, whether or not the legacy collector owns the class AST.
+pub(super) fn publish_compact_enum_entries(
+    headers: &crate::fir::StreamedHeaderModule,
+    classifier_types: &crate::fx_hash::HashMap<crate::fir::DeclarationId, TypeName>,
+    table: &mut super::SymbolTable,
+) {
+    for stub in &headers.stubs {
+        if stub.kind != crate::fir::DeclarationKind::EnumEntry {
+            continue;
+        }
+        let spelling = stub
+            .lookup_name
+            .and_then(|name| headers.lookup_names.get(name));
+        let owner = headers
+            .declarations
+            .enclosing_classifier(stub.id, |owner| classifier_types.get(&owner).copied());
+        if let Some((spelling, (declaration, classifier))) = spelling.zip(owner) {
+            table
+                .class_with_declaration_mut(classifier, declaration)
+                .expect("a collected enum declaration")
+                .declare_enum_entry(spelling);
+        }
     }
 }

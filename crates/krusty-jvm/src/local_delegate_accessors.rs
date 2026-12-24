@@ -214,11 +214,11 @@ pub(crate) fn realize(
         let callee = if helper_access.foreign_owner(function).is_some() {
             // A typed prototype participates in ABI transforms but is emitted by its declaration
             // file. The private-static boundary consumes its exact physical owner at emission.
-            Callee::Local(function)
+            Callee::local(function)
         } else {
             realization
                 .owner
-                .map_or(Callee::Local(function), |owner| Callee::ClassStatic {
+                .map_or(Callee::local(function), |owner| Callee::ClassStatic {
                     owner,
                     function,
                 })

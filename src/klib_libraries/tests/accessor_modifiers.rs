@@ -294,6 +294,7 @@ fn each_accessor_publishes_the_propertys_declaration_owned_reified_ordinals() {
                 name: formal.name.clone(),
                 id: formal.id,
                 nullable: false,
+                type_annotations: Box::default(),
             })
             .collect(),
         nullable: false,

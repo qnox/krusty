@@ -965,6 +965,6 @@ mod tests {
         let bindings = actualization_type_bindings(&different, &platform);
         let actualization = crate::fir::actualization(&different, &bindings);
         assert!(actualization.pairs.is_empty());
-        assert_eq!(actualization.incompatible.len(), 1);
+        assert_eq!(actualization.mismatches.incompatible.len(), 1);
     }
 }

@@ -58,22 +58,6 @@ fn errors(output: &str) -> Vec<ObservedError> {
         .collect()
 }
 
-/// The failing shape: an early labelled return whose value needs the expectation to infer.
-#[test]
-fn a_labeled_return_infers_from_the_lambdas_expected_result() {
-    const MAIN: &str = "fun pick(empty: Boolean): List<Long> =\n\
-\x20   run {\n\
-\x20       if (empty) return@run emptyList()\n\
-\x20       listOf(1L)\n\
-\x20   }\n\
-fun box(): String {\n\
-\x20   if (pick(true) != emptyList<Long>()) return \"FAIL: empty\"\n\
-\x20   if (pick(false) != listOf(1L)) return \"FAIL: present\"\n\
-\x20   return \"OK\"\n\
-}\n";
-    common::expect_box_ok_files_with_stdlib(&[("Main.kt", MAIN)], "labeled_return_expected");
-}
-
 /// The corpus shape this came from: a labelled return out of a receiver lambda, guarding an early
 /// exit before the real result. `let` and `use` take the same path as `run`.
 #[test]

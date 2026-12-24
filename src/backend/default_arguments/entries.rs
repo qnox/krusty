@@ -331,9 +331,13 @@ fn build(
         })
         .collect::<Vec<_>>();
     let this = receiver.map(|receiver| read(ir, 0, receiver));
+    let type_arguments = ir.declared_type_arguments(declaration);
     let call = match forward {
         Forward::Static(StaticForm::Local) => IrExpr::Call {
-            callee: Box::new(Callee::Local(declaration)),
+            callee: Box::new(Callee::Local {
+                function: declaration,
+                type_arguments,
+            }),
             dispatch_receiver: None,
             args: arguments,
         },
@@ -346,7 +350,10 @@ fn build(
             args: arguments,
         },
         Forward::Direct => IrExpr::Call {
-            callee: Box::new(Callee::Local(declaration)),
+            callee: Box::new(Callee::Local {
+                function: declaration,
+                type_arguments,
+            }),
             dispatch_receiver: this,
             args: arguments,
         },
@@ -355,6 +362,7 @@ fn build(
             index,
             receiver: this.expect("a member entry takes its receiver"),
             args: arguments.into_iter().map(Some).collect(),
+            type_arguments,
         },
     };
     let call = ir.add_expr(call);

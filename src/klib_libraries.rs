@@ -31,7 +31,7 @@ mod shared_trees;
 mod struct_members;
 mod target_intrinsics;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::language_version::LanguageVersion;
 use crate::metadata::semantic::KotlinPackage;
@@ -445,6 +445,10 @@ impl SymbolSource for KlibLibraries {
         Some(contract)
     }
 
+    fn publishes_klib_class(&self, classifier: crate::types::TypeName) -> bool {
+        self.inventory.class_body_contract(classifier).is_some()
+    }
+
     fn external_callable(
         &self,
         identity: crate::fir::ExternalCallableId,
@@ -488,6 +492,17 @@ impl SymbolSource for KlibLibraries {
 
     fn runtime_export_roots(&self) -> Vec<crate::libraries::KlibDependencyCallable> {
         self.bodies.runtime_exports(&self.runtime_exports)
+    }
+
+    fn klib_overridden_callables(
+        &self,
+        identity: &crate::libraries::KlibDependencyCallable,
+    ) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.bodies
+            .overridden_callables(identity)
+            .into_iter()
+            .map(|overridden| self.bodies.linked(overridden))
+            .collect()
     }
 
     fn is_platform_stdlib_dependency(

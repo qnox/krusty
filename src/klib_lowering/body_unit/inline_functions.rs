@@ -22,7 +22,7 @@ use super::super::function_lowering::{function_header, prepared_inline_header, F
 use super::super::inline_templates::{expansion_modes, modifiers_with_receiver};
 
 /// Whether the serialized `function` is inline: every call of it is expanded, never made.
-fn declares_inline(function: &KlibIrFunction) -> bool {
+pub(super) fn declares_inline(function: &KlibIrFunction) -> bool {
     function.base.flags & crate::metadata::function_flags::IS_INLINE != 0
 }
 
@@ -382,7 +382,7 @@ fn inline_callee(ir: &IrFile, site: ExprId) -> Result<Option<FunId>, KlibBodyDec
         return Ok(None);
     };
     match **callee {
-        Callee::Local(function) | Callee::LocalWithDefaults { function, .. } => {
+        Callee::Local { function, .. } | Callee::LocalWithDefaults { function, .. } => {
             Ok(ir.inline_only_fns.contains(&function).then_some(function))
         }
         _ => Ok(None),
@@ -1004,8 +1004,13 @@ pub(super) fn is_interface(
     linker: &super::Linker<'_, '_>,
     name: TypeName,
 ) -> Result<bool, KlibBodyDeclineReason> {
-    let record = linker.sources.declarations.classifier(name);
-    record.map(|record| record.is_interface()).ok_or_else(|| {
+    let declared = super::super::same_library_class::classifier_is_interface(
+        linker.sources.declarations,
+        linker.sources.bodies,
+        &linker.active_module,
+        name,
+    );
+    declared.ok_or_else(|| {
         KlibBodyDeclineReason::SignatureMismatch(format!(
             "an object literal's supertype {name:?} is not a selected classifier"
         ))

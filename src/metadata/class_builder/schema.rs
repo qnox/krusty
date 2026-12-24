@@ -17,6 +17,17 @@ use crate::metadata::version_requirements::{
 use crate::metadata::{property_flags, protobuf::Pb};
 use crate::types::{Ty, TyKind, TypeName, Visibility};
 
+/// kotlinc's interface-delegation generator substitutes the default `kotlin/Any?` upper bound
+/// onto every unbounded type parameter of a delegated member, so `@Metadata` writes it explicitly
+/// on `MEMBER_KIND_DELEGATION` methods and properties while keeping source declarations omitted.
+fn member_type_parameter_upper_bounds(delegated: bool, bounds: Vec<Ty>) -> Vec<Ty> {
+    if delegated && bounds.is_empty() {
+        vec![Ty::nullable(Ty::obj("kotlin/Any"))]
+    } else {
+        bounds
+    }
+}
+
 /// Append a value parameter's `annotation` records (f7) — one per applied annotation, in DECLARATION
 /// order. `ValueParameter.flags` serializes BEFORE these and already carries `HAS_ANNOTATIONS` from
 /// [`crate::metadata::MetadataAnnotations::declares_annotations`]; when `annotations_in_metadata`
@@ -643,6 +654,7 @@ pub(crate) fn class_message<'a>(
         prop.field_varint(2, st.local(&p.name) as u64); // Property.name = 2
         let ty = return_type(st, &property_type_parameters);
         st.put_type(&mut prop, 3, 9, &ty); // Property.return_type(_id) = 3 / 9
+        let delegated = p.modifiers.member_kind == crate::ir::IrMemberKind::Delegation;
         for (index, parameter) in p.type_params.iter().enumerate() {
             let id = first_own as usize + index;
             let parameter = encode_metadata_type_parameter(
@@ -652,7 +664,10 @@ pub(crate) fn class_message<'a>(
                     name: parameter.name.clone(),
                     reified: false,
                     variance: parameter.variance,
-                    upper_bounds: parameter.bounds.iter().map(|(bound, _)| *bound).collect(),
+                    upper_bounds: member_type_parameter_upper_bounds(
+                        delegated,
+                        parameter.bounds.iter().map(|(bound, _)| *bound).collect(),
+                    ),
                     upper_bound_spellings: p
                         .spellings
                         .type_param_bounds
@@ -664,15 +679,6 @@ pub(crate) fn class_message<'a>(
             )
             .unwrap_or_else(|error| panic!("invalid emitted property type parameter: {error}"));
             prop.repeated_message(4, &parameter);
-        }
-        if let Some(recv) = p.receiver {
-            // Property.receiver_type = 5 — a member EXTENSION property's declared receiver;
-            // its presence is what makes the record an extension.
-            let rt = type_pb_declared(st, recv, &p.spellings.receiver, &property_type_parameters);
-            st.put_type(&mut prop, 5, 10, &rt); // Property.receiver_type(_id) = 5 / 10
-        }
-        if let Some(parameter) = &setter_parameter {
-            prop.field_message(6, parameter); // Property.setter_value_parameter = 6
         }
         let mut context_receiver_ids = Vec::new();
         for (index, (name, kind, ty)) in p.context_params.iter().enumerate() {
@@ -686,15 +692,22 @@ pub(crate) fn class_message<'a>(
             if *kind == crate::types::ContextParameterKind::LegacyReceiver {
                 continue;
             }
-            let name = if *kind == crate::types::ContextParameterKind::Anonymous {
-                "<unused var>"
-            } else {
-                name
-            };
+            let name = crate::metadata::declaration_records::context_parameter_name(*kind, name);
             let mut parameter = Pb::new();
             parameter.field_varint(2, st.local(name) as u64); // ValueParameter.name = 2
             st.put_type(&mut parameter, 3, 5, &ty); // ValueParameter.type(_id) = 3 / 5
             prop.repeated_message(17, &parameter); // Property.context_parameter = 17
+        }
+        // kotlinc interns the context parameters' strings before the extension receiver's while
+        // `Pb::canonical()` preserves ascending protobuf field order when embedding the property.
+        if let Some(recv) = p.receiver {
+            // Property.receiver_type = 5 — a member EXTENSION property's declared receiver;
+            // its presence is what makes the record an extension.
+            let rt = type_pb_declared(st, recv, &p.spellings.receiver, &property_type_parameters);
+            st.put_type(&mut prop, 5, 10, &rt); // Property.receiver_type(_id) = 5 / 10
+        }
+        if let Some(parameter) = &setter_parameter {
+            prop.field_message(6, parameter); // Property.setter_value_parameter = 6
         }
         // Property.context_receiver_type_id = 13, packed.
         prop.field_packed_varints(13, &context_receiver_ids);
@@ -833,6 +846,8 @@ pub(crate) fn class_message<'a>(
             )
         });
         st.put_type(&mut func, 3, 7, &ret); // Function.return_type(_id) = 3 / 7
+        let delegated = (m.flags & crate::metadata::function_flags::MEMBER_KIND_MASK)
+            == crate::metadata::function_flags::MEMBER_KIND_DELEGATION;
         for (index, (name, reified)) in m.type_params.iter().enumerate() {
             let id = first_own as usize + index;
             let parameter = encode_metadata_type_parameter(
@@ -842,7 +857,10 @@ pub(crate) fn class_message<'a>(
                     name: name.clone(),
                     reified: *reified,
                     variance: crate::types::TypeVariance::Invariant,
-                    upper_bounds: m.type_param_bounds.get(index).cloned().unwrap_or_default(),
+                    upper_bounds: member_type_parameter_upper_bounds(
+                        delegated,
+                        m.type_param_bounds.get(index).cloned().unwrap_or_default(),
+                    ),
                     upper_bound_spellings: m
                         .spellings
                         .type_param_bounds
@@ -855,23 +873,28 @@ pub(crate) fn class_message<'a>(
             .unwrap_or_else(|error| panic!("invalid emitted metadata type parameter: {error}"));
             func.repeated_message(4, &parameter);
         }
-        if let Some(recv) = m.receiver {
-            // Function.receiver_type = 5 — a MEMBER EXTENSION's receiver, restored from the
-            // physical `params[0]` realization so consumers see the LOGICAL shape.
-            let rt = crate::metadata::type_encoder::encode_declared_type(
-                st,
-                recv,
-                &m.spellings.receiver,
-                &function_type_parameters,
-            )
-            .unwrap_or_else(|error| {
-                panic!(
-                    "invalid emitted metadata receiver for '{class_internal}.{}': {error}",
-                    m.name
+        // kotlinc interns the context parameters' strings before the extension receiver's while
+        // `Pb::canonical()` preserves ascending protobuf field order when embedding the function.
+        let mut receiver_done = false;
+        let encode_receiver = |st: &mut StringTable<'_>, func: &mut Pb| {
+            if let Some(recv) = m.receiver {
+                // Function.receiver_type = 5 — a MEMBER EXTENSION's receiver, restored from the
+                // physical `params[0]` realization so consumers see the LOGICAL shape.
+                let rt = crate::metadata::type_encoder::encode_declared_type(
+                    st,
+                    recv,
+                    &m.spellings.receiver,
+                    &function_type_parameters,
                 )
-            });
-            st.put_type(&mut func, 5, 8, &rt); // Function.receiver_type(_id) = 5 / 8
-        }
+                .unwrap_or_else(|error| {
+                    panic!(
+                        "invalid emitted metadata receiver for '{class_internal}.{}': {error}",
+                        m.name
+                    )
+                });
+                st.put_type(func, 5, 8, &rt); // Function.receiver_type(_id) = 5 / 8
+            }
+        };
         assert_eq!(
             m.context_parameter_kinds.len(),
             m.context_count,
@@ -879,6 +902,10 @@ pub(crate) fn class_message<'a>(
         );
         let mut context_receiver_ids = Vec::new();
         for (i, (pname, pty)) in m.params.iter().enumerate() {
+            if i == m.context_count && !receiver_done {
+                encode_receiver(st, &mut func);
+                receiver_done = true;
+            }
             let context_kind = m.context_parameter_kinds.get(i);
             if context_kind.is_some() {
                 // Kotlin keeps the type-only compatibility list for named context parameters too.
@@ -907,7 +934,10 @@ pub(crate) fn class_message<'a>(
             if flags != 0 {
                 vp.field_varint(1, flags); // ValueParameter.flags = 1
             }
-            vp.field_varint(2, st.local(pname) as u64);
+            let recorded_name = context_kind.map_or(pname.as_str(), |&kind| {
+                crate::metadata::declaration_records::context_parameter_name(kind, pname)
+            });
+            vp.field_varint(2, st.local(recorded_name) as u64);
             // A `vararg` parameter is SPELLED as its element but RECORDED as the array; see the
             // package-function writer for why the spelling is lifted rather than applied.
             let (declared_ty, declared_spelling) = if m.vararg_index == Some(i) {
@@ -972,6 +1002,9 @@ pub(crate) fn class_message<'a>(
             } else {
                 func.repeated_message(6, &vp); // Function.value_parameter = 6
             }
+        }
+        if !receiver_done {
+            encode_receiver(st, &mut func);
         }
         // Function.context_receiver_type_id = 11, packed.
         func.field_packed_varints(11, &context_receiver_ids);

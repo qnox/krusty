@@ -325,9 +325,11 @@ fn realized_parents(
 ) -> Option<Vec<EnclosingDeclaration>> {
     let mut named = None;
     while let Some(IrEnclosure::Lambda(function)) = enclosure {
-        enclosure = ir.lambda_enclosures.get(&function).copied();
+        enclosure = ir.lambda_written_in(function);
     }
-    if let Some(IrEnclosure::Function(function)) = enclosure {
+    if let Some(IrEnclosure::Function(function) | IrEnclosure::DefaultFunction(function)) =
+        enclosure
+    {
         if let Some((_, site)) = ir.lifted_functions.get(&function) {
             if let Some(written) = site.path.last().and_then(|step| step.name.as_deref()) {
                 named = ir.lifted_names.get(&function).map(|name| (written, name));
@@ -434,7 +436,10 @@ mod tests {
         });
         let callee = add_lambda_fn(&mut ir, "wrap");
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(callee)),
+            callee: Box::new(Callee::Local {
+                function: callee,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![cross_lambda, noinline_lambda],
         });

@@ -22,25 +22,33 @@ enum Defect {
     BareSelectorRead,
     /// The selector reads the nullable parameter itself, not the temporary the null test proved.
     SelectorReadsParameter,
+    /// The block's own type excludes null, though a safe call's result admits it.
+    NonNullResultType,
 }
 
 /// kotlinc's `fun f(a: Boolean?): Boolean? = a?.not()`.
 fn fixture(defect: Defect) -> Demo {
+    fixture_with_snapshot(defect, T::NullableBoolean)
+}
+
+fn fixture_with_snapshot(defect: Defect, snapshot: T) -> Demo {
     demo(
         &[("f", &[T::NullableBoolean], T::NullableBoolean)],
         move |_, body| {
-            let value = body.param(0);
+            let mut value = body.param(0);
+            if snapshot == T::Boolean {
+                value = body.type_operator(KlibIrTypeOperator::ImplicitCast, value, snapshot);
+            }
             let origin = if defect == Defect::SourceVariable {
                 "DEFINED"
             } else {
                 "IR_TEMPORARY_VARIABLE"
             };
-            let (temporary, symbol) =
-                body.variable_with(T::NullableBoolean, Some(value), 0, origin);
+            let (temporary, symbol) = body.variable_with(snapshot, Some(value), 0, origin);
             let read = if defect == Defect::ConditionReadsParameter {
                 body.param(0)
             } else {
-                body.get(&symbol, T::NullableBoolean)
+                body.get(&symbol, snapshot)
             };
             let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
             let condition = body.expr(
@@ -63,11 +71,12 @@ fn fixture(defect: Defect) -> Demo {
             let receiver = if defect == Defect::SelectorReadType {
                 body.get(&symbol, T::NullableString)
             } else {
-                body.get(&symbol, T::NullableBoolean)
+                body.get(&symbol, snapshot)
             };
             let receiver = match defect {
                 Defect::BareSelectorRead => receiver,
                 Defect::SelectorReadsParameter => body.param(0),
+                _ if snapshot == T::Boolean => receiver,
                 _ => body.type_operator(KlibIrTypeOperator::ImplicitCast, receiver, T::Boolean),
             };
             let selector = body.builtin(not(), vec![receiver], None);
@@ -93,8 +102,13 @@ fn fixture(defect: Defect) -> Demo {
                 let extra = body.param(0);
                 statements.insert(1, KlibIrStatement::Expression(extra));
             }
+            let block_type = if defect == Defect::NonNullResultType {
+                T::Boolean
+            } else {
+                T::NullableBoolean
+            };
             let block = body.expr(
-                T::NullableBoolean,
+                block_type,
                 KlibIrExprKind::Block {
                     statements,
                     origin: Some("SAFE_CALL".to_owned()),
@@ -122,6 +136,44 @@ fn a_safe_call_lowers_as_checked_fir_lowers_it() {
     assert_eq!(unit.ir().safe_calls.len(), 1);
 }
 
+/// A legacy producer can preserve the safe-call shape after smart-casting its receiver.
+#[test]
+fn a_non_null_safe_call_snapshot_executes_only_the_selector() {
+    let candidate = fixture_with_snapshot(Defect::None, T::Boolean);
+    let mut unit = DependencyBodyUnit::default();
+    candidate.lower(&mut unit, "f", &[]).unwrap();
+    validated(unit.ir());
+    assert!(unit.ir().safe_calls.is_empty());
+    assert!(unit.ir().null_guards.is_empty());
+    assert_eq!(
+        unit.ir()
+            .exprs
+            .iter()
+            .filter(|expression| matches!(expression, crate::ir::IrExpr::Variable { .. }))
+            .count(),
+        1,
+    );
+
+    for defect in [Defect::ConditionReadsParameter, Defect::NonNullAbsentResult] {
+        assert_eq!(
+            fixture_with_snapshot(defect, T::Boolean).declined("f", &[]),
+            "the KLIB body of `demo.f` (its serialized declaration disagrees with the selected one: a safe-call null proof does not name its exact temporary)",
+            "{defect:?}",
+        );
+    }
+}
+
+#[test]
+fn a_safe_call_block_with_a_non_null_type_is_declined() {
+    for snapshot in [T::NullableBoolean, T::Boolean] {
+        assert_eq!(
+            fixture_with_snapshot(Defect::NonNullResultType, snapshot).declined("f", &[]),
+            "the KLIB body of `demo.f` (its serialized declaration disagrees with the selected one: a safe call has a non-null result type)",
+            "{snapshot:?}",
+        );
+    }
+}
+
 #[test]
 fn a_selector_reading_its_proven_temporary_without_a_cast_lowers_as_the_cast_one_does() {
     let mut unit = DependencyBodyUnit::default();
@@ -141,6 +193,97 @@ fn a_selector_reading_its_proven_temporary_without_a_cast_lowers_as_the_cast_one
         fixture(Defect::SelectorReadsParameter).declined("f", &[]),
         "the KLIB body of `demo.f` (it converts a value implicitly)"
     );
+}
+
+/// A source that declares `kotlin.String` as an ordinary class and `demo.Duration` as a value class.
+struct DeclaredClasses;
+
+impl crate::symbol_source::SymbolSource for DeclaredClasses {
+    fn classifier(
+        &self,
+        internal: crate::types::TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        let mut class = crate::libraries::LibraryType::declaration_header();
+        class.value_underlying = internal
+            .matches("demo/Duration")
+            .then_some(crate::types::Ty::Long);
+        (internal.matches("kotlin/String") || internal.matches("demo/Duration"))
+            .then(|| std::sync::Arc::new(class))
+    }
+}
+
+/// A source that declares no classifier.
+struct UndeclaredClasses;
+
+impl crate::symbol_source::SymbolSource for UndeclaredClasses {}
+
+/// A producer plugin serializes a read of a nullable value of a class held as a reference where the
+/// non-null type is expected with no cast, and kotlinc-native passes the reference on unchecked
+/// (the LLVM IR of `ComposableSingletons$CompositionKt` calls `Composer.shouldExecute` on the loaded
+/// `Composer?`): the bare read lowers as the smart cast does. A primitive keeps declining, because
+/// its nullable and non-null values differ in representation, and so does a classifier the
+/// declarations do not describe.
+#[test]
+fn a_nullable_read_of_a_reference_class_lowers_as_its_smart_cast() {
+    let lowered = |cast: bool| {
+        let demo = demo(&[("f", &[T::NullableString], T::String)], move |_, body| {
+            let value = body.param(0);
+            let (variable, symbol) = body.var(T::NullableString, value);
+            let read = body.get(&symbol, T::NullableString);
+            let read = if cast {
+                body.type_operator(KlibIrTypeOperator::ImplicitCast, read, T::String)
+            } else {
+                read
+            };
+            Some(vec![variable, body.ret(read)])
+        });
+        let mut unit = DependencyBodyUnit::default();
+        let function = unit
+            .lower_function_with_declarations(
+                demo.callable("f"),
+                &demo.bodies,
+                &demo.callees(&[]),
+                crate::klib_libraries::KlibIntrinsicFacts::empty(),
+                &Default::default(),
+                &DeclaredClasses,
+            )
+            .unwrap();
+        validated(unit.ir());
+        lowered_body(&unit, function)
+    };
+    assert_eq!(lowered(false), lowered(true));
+
+    let undeclared = demo(&[("f", &[T::NullableString], T::String)], |_, body| {
+        let value = body.param(0);
+        let (variable, symbol) = body.var(T::NullableString, value);
+        let read = body.get(&symbol, T::NullableString);
+        Some(vec![variable, body.ret(read)])
+    });
+    let primitive = demo(&[("f", &[T::NullableInt], T::Int)], |_, body| {
+        let value = body.param(0);
+        let (variable, symbol) = body.var(T::NullableInt, value);
+        let read = body.get(&symbol, T::NullableInt);
+        Some(vec![variable, body.ret(read)])
+    });
+    for (label, case) in [("undeclared", undeclared), ("primitive", primitive)] {
+        let mut unit = DependencyBodyUnit::default();
+        let decline = unit
+            .lower_function_with_declarations(
+                case.callable("f"),
+                &case.bodies,
+                &case.callees(&[]),
+                crate::klib_libraries::KlibIntrinsicFacts::empty(),
+                &Default::default(),
+                &UndeclaredClasses,
+            )
+            .map(|_| ())
+            .expect_err(label);
+        assert_eq!(
+            decline.to_string(),
+            "the KLIB body of `demo.f` (it converts a value implicitly)",
+            "{label}"
+        );
+    }
 }
 
 /// `a != null`, as kotlinc serializes it: the negation of the `EQEQ` null comparison.

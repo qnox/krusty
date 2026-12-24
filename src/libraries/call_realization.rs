@@ -30,6 +30,7 @@ pub struct DirectCFunction {
     symbol: Box<str>,
     abi: CFunctionAbi,
     variadic: bool,
+    dereferenced: bool,
 }
 
 /// A member accessor of a C struct class an interop library declares. The accessor reads or
@@ -74,7 +75,22 @@ impl DirectCFunction {
             symbol: symbol.into(),
             abi,
             variadic: false,
+            dereferenced: false,
         }
+    }
+
+    /// A C global read by calling the function that returns its address (`*errno_location()`):
+    /// the property's value is what the call's result points to, not the result itself.
+    pub(crate) fn dereferenced(symbol: &str) -> Self {
+        Self {
+            dereferenced: true,
+            ..Self::new(symbol)
+        }
+    }
+
+    /// Whether the value is what the call's result points to rather than the result itself.
+    pub fn is_dereferenced(&self) -> bool {
+        self.dereferenced
     }
 
     /// The C function takes a variable argument list (`...`), which the declaration spells as a
@@ -181,6 +197,7 @@ pub struct KlibBodyCallable<'a> {
     declaration_modifiers: Option<super::KlibBodyDeclarationModifiers>,
     class_contract: Option<&'a super::KlibBodyClassContract>,
     accessor: Option<&'a super::KlibBodyAccessor>,
+    contract: Option<&'a crate::contracts::Contract>,
     /// Exact singleton dispatch receiver selected for this call edge. Common KLIB body lowering
     /// uses its semantic type to validate and consume the serialized receiver; target storage
     /// remains outside this target-free contract.
@@ -216,6 +233,7 @@ pub(crate) struct KlibBodyCallableShape<'a> {
     pub(crate) declaration_modifiers: Option<super::KlibBodyDeclarationModifiers>,
     pub(crate) class_contract: Option<&'a super::KlibBodyClassContract>,
     pub(crate) accessor: Option<&'a super::KlibBodyAccessor>,
+    pub(crate) contract: Option<&'a crate::contracts::Contract>,
 }
 
 impl<'a> KlibBodyCallable<'a> {
@@ -246,6 +264,7 @@ impl<'a> KlibBodyCallable<'a> {
             declaration_modifiers,
             class_contract,
             accessor,
+            contract,
         } = shape;
         Some(Self {
             name,
@@ -267,6 +286,7 @@ impl<'a> KlibBodyCallable<'a> {
             declaration_modifiers,
             class_contract,
             accessor,
+            contract,
             singleton_dispatch: singleton.map(SingletonDispatch::ty),
             singleton_classifier: singleton.map(|dispatch| dispatch.classifier),
             companion_receiver,
@@ -345,6 +365,31 @@ impl<'a> KlibBodyCallable<'a> {
         source.klib_body_class_contract(owner).filter(|class| {
             class.kind == super::TypeKind::Enum && class.module == self.identity.module
         })
+    }
+
+    /// The positions, among a call's receivers and arguments, of the operands the declaration's
+    /// contract promises non-null once a call returns normally. A top-level declaration's operands
+    /// are its extension receiver, if any, then its value parameters; a member's or a
+    /// context-taking declaration's layout is not read from here, so it names none.
+    pub(crate) fn non_null_after_return(self) -> Vec<usize> {
+        use crate::contracts::ParamRef;
+        let extension = match self.kind {
+            ExternalCallableKind::TopLevel => 0,
+            ExternalCallableKind::Extension => 1,
+            _ => return Vec::new(),
+        };
+        if self.context_count != 0 {
+            return Vec::new();
+        }
+        self.contract
+            .map(crate::contracts::Contract::non_null_after_return)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|param| match param {
+                ParamRef::Receiver => (extension == 1).then_some(0),
+                ParamRef::Param(index) => Some(extension + index),
+            })
+            .collect()
     }
 
     pub(crate) fn params(self) -> &'a [Ty] {
@@ -591,6 +636,7 @@ impl ExternalCallableRealization {
                 declaration_modifiers: self.klib_body_declaration_modifiers,
                 class_contract: self.klib_body_class_contract.as_ref(),
                 accessor: self.klib_body_accessor.as_ref(),
+                contract: self.callable.contract.as_deref(),
             },
             singleton,
             self.klib_body_companion_receiver.as_ref(),
@@ -639,9 +685,6 @@ pub struct OverriddenCallRealization {
 pub enum OverriddenCallKind {
     Function,
     PropertyGetter,
-    /// The class's own forwarder of a member it delegates to an interface delegate. Its result is
-    /// the forwarder's declared result, which needs no narrowing back to the selected declaration's.
-    DelegatedForwarder,
 }
 
 #[derive(Clone, Debug)]

@@ -79,6 +79,7 @@ use value_class_results::{boxed_carrier, boxed_on_resume, resumed_box, resumed_c
 mod value_liveness;
 
 use call_operand_realization::append_continuation;
+pub(crate) use call_operand_realization::cps_descriptor;
 use debug_metadata::capture_suspension_lines;
 use get_or_create::build_get_or_create;
 use krusty::backend::coroutines::desugar_value_try;
@@ -3405,7 +3406,7 @@ fn typed_suspension_operands(
             args,
         } => {
             let params: Vec<Ty> = match &**callee {
-                Callee::Local(fid) => {
+                Callee::Local { function: fid, .. } => {
                     dispatch_receiver.is_none().then_some(())?;
                     ir.functions[*fid as usize].params.clone()
                 }
@@ -3476,12 +3477,12 @@ fn typed_suspension_operands(
             index,
             receiver,
             args,
+            ..
         } => {
-            let c = &ir.classes[*class as usize];
-            let f = &ir.functions[*c.methods.get(*index as usize)? as usize];
-            out.push((*receiver, Ty::obj_name(c.fq_name)));
-            let args: Vec<ExprId> = args.iter().copied().collect::<Option<Vec<_>>>()?;
-            zip(&args, &f.params, &mut out)?;
+            let m = *ir.classes[*class as usize].methods.get(*index as usize)? as usize;
+            out.push((*receiver, Ty::obj_name(ir.classes[*class as usize].fq_name)));
+            let args = args.iter().copied().collect::<Option<Vec<_>>>()?;
+            zip(&args, &ir.functions[m].params, &mut out)?;
         }
         _ => return None,
     }

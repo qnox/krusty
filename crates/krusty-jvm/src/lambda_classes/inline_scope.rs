@@ -55,8 +55,9 @@ impl InlineScopes {
             let scope = ir
                 .callable_reference_enclosures
                 .get(&node)
-                .or_else(|| ir.lambda_enclosures.get(impl_fn));
-            if let Some(&scope) = scope {
+                .copied()
+                .or_else(|| ir.lambda_written_in(*impl_fn));
+            if let Some(scope) = scope {
                 lambda_scopes
                     .entry(*impl_fn)
                     .or_default()
@@ -151,6 +152,7 @@ impl InlineScopes {
     ) -> Option<FunId> {
         match scope {
             IrEnclosure::Function(function)
+            | IrEnclosure::DefaultFunction(function)
             | IrEnclosure::VersionWrapper { function, .. }
             | IrEnclosure::Lambda(function) => {
                 if ir.inline_fns.contains(&function) {
@@ -168,6 +170,7 @@ impl InlineScopes {
                 self.inline_owner(ir, class_scope(ir, class)?, visited)
             }
             IrEnclosure::Constructor { class, .. }
+            | IrEnclosure::DefaultConstructor { class, .. }
             | IrEnclosure::ClassInitializer(class)
             | IrEnclosure::Classifier(class) => {
                 self.inline_owner(ir, class_scope(ir, class)?, visited)

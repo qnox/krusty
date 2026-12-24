@@ -37,6 +37,7 @@ mod safe_calls;
 mod sam_conversions;
 mod sam_dispatch;
 mod same_library_class;
+mod serialized_classes;
 mod static_properties;
 mod super_call_roots;
 mod superclass_delegations;
@@ -173,6 +174,7 @@ fn frozen_in_namespaces(
     let mut ir = IrFile::default();
     ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target: *target,
             default_provider: None,
             params: callable_params.clone(),
@@ -259,6 +261,7 @@ fn frozen_floating_hash_code(
     let mut ir = IrFile::default();
     ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
+            delegated_forwarder: None,
             target: *target,
             default_provider: None,
             params: callable_params.clone(),
@@ -448,7 +451,7 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
             callee: call_callee,
             dispatch_receiver,
             args,
-        } if let Callee::Local(function) = &**call_callee => {
+        } if let Callee::Local { function, .. } = &**call_callee => {
             let receiver = dispatch_receiver.map_or(String::new(), |receiver| {
                 format!("{}.", render(ir, receiver))
             });
@@ -466,7 +469,10 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
             callee: call_callee,
             dispatch_receiver: None,
             args,
-        } if let Callee::LocalWithDefaults { function, defaults } = &**call_callee => {
+        } if let Callee::LocalWithDefaults {
+            function, defaults, ..
+        } = &**call_callee =>
+        {
             let args = args
                 .iter()
                 .map(|argument| render(ir, *argument))
@@ -481,7 +487,10 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
             callee: call_callee,
             dispatch_receiver: None,
             args,
-        } if let Callee::LocalWithDefaults { function, defaults } = &**call_callee => {
+        } if let Callee::LocalWithDefaults {
+            function, defaults, ..
+        } = &**call_callee =>
+        {
             let args = args
                 .iter()
                 .map(|argument| render(ir, *argument))

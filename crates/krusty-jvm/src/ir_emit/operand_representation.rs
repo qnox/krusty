@@ -22,10 +22,11 @@ pub(super) enum ErasedResult {
     CopiedSuspension { result: krusty::ir::ExprId },
     /// A block of no statements whose value is a generic call's erased result under its coercion
     /// (a lambda body `{ id(x) }`): kotlinc's block yields that value unmaterialized, so the
-    /// block's consumer narrows it. `result` is that coercion and `slot` the call's.
+    /// block's consumer narrows it. `result` is the block's value and `inner` how that value
+    /// reaches the consumer erased.
     BlockValue {
         result: krusty::ir::ExprId,
-        slot: Ty,
+        inner: ErasedBlockValue,
     },
     /// A mutable captured variable read from `Ref$ObjectRef.element`, whose JVM slot is
     /// `Ljava/lang/Object;`. Consumers materialize it at their own type rather than eagerly
@@ -34,6 +35,18 @@ pub(super) enum ErasedResult {
         holder: krusty::ir::ExprId,
         elem: Ty,
     },
+    /// A virtual call or property read whose fake-override realization widens its return slot.
+    OverriddenCall { key: krusty::ir::ExprId, slot: Ty },
+}
+
+/// The erased classification a block propagates from its value.
+pub(super) enum ErasedBlockValue {
+    /// The value is a call's erased result under its coercion; `slot` is the call's.
+    Coerced { slot: Ty },
+    /// The value is a function value's `invoke`, whose result is `Object`.
+    Invocation,
+    /// The value is an overridden call whose realization widens its return slot.
+    OverriddenCall { key: krusty::ir::ExprId, slot: Ty },
 }
 
 /// How a reference value reaches a consumer's reference type.
@@ -130,10 +143,12 @@ impl Emitter<'_> {
         // still occupies the declaration's erased bound. Let this consumer choose whether that
         // bound needs narrowing; eagerly emitting the coercion can cast `Comparable` to `String`
         // and then back to `Comparable` for a function that returns the bound itself.
+        let mut distributed = false;
         let source = if matches!(
             self.erased_reference_result(expression),
             Some(
-                ErasedResult::Suspension
+                ErasedResult::Invocation
+                    | ErasedResult::Suspension
                     | ErasedResult::CopiedSuspension { .. }
                     | ErasedResult::SharedCell { .. }
             )
@@ -142,13 +157,28 @@ impl Emitter<'_> {
             Some(ErasedResult::Coerced { call, slot })
                 if !jvm_is_erased_top(ir_ty_to_jvm(&slot))
                     || self.retains_declaration_result_slot(expression, call, slot)
+        ) || matches!(
+            self.erased_reference_result(expression),
+            Some(ErasedResult::BlockValue {
+                inner: ErasedBlockValue::Invocation,
+                ..
+            })
+        ) || matches!(
+            self.erased_reference_result(expression),
+            Some(ErasedResult::BlockValue {
+                inner: ErasedBlockValue::Coerced { slot },
+                ..
+            }) if jvm_is_erased_top(ir_ty_to_jvm(&slot)) && ir_ty_to_jvm(&expected).is_reference()
         ) {
             self.emit_consumed_operand(expression, code)
         } else {
-            self.emit_value(expression, code);
+            distributed = self.emit_value_distributing(expression, expected, code);
             self.value_ty(expression)
         };
         let target = ir_ty_to_jvm(&expected);
+        if distributed {
+            return;
+        }
         // A type-parameter local kept in its erased reference slot is read here as the
         // primitive the caller returns. The store boxed into that slot; this is the unbox.
         if source.is_reference() && target.is_jvm_scalar() {
@@ -248,7 +278,14 @@ impl Emitter<'_> {
         }
         match self.erased_reference_result(expression) {
             Some(ErasedResult::Coerced { call, slot }) => {
+                // A call whose overridden declaration's realization erases its result leaves
+                // that slot for this consumer, as kotlinc passes it.
+                let realized = self.erased_override_result(call).is_some();
+                let inserted = realized && self.erased_results.insert(call);
                 self.emit_deferred_coercion(expression, call, code);
+                if inserted {
+                    self.erased_results.remove(&call);
+                }
                 slot
             }
             Some(ErasedResult::Suspension) => {
@@ -261,14 +298,32 @@ impl Emitter<'_> {
                 self.erased_results.remove(&result);
                 Ty::obj("java/lang/Object")
             }
-            Some(ErasedResult::BlockValue { result, slot }) => {
-                self.erased_results.insert(result);
+            Some(ErasedResult::BlockValue { result, inner }) => {
+                let inserted_key = match inner {
+                    ErasedBlockValue::OverriddenCall { key, .. } => key,
+                    ErasedBlockValue::Coerced { .. } | ErasedBlockValue::Invocation => result,
+                };
+                let inserted = self.erased_results.insert(inserted_key);
                 self.emit_value(expression, code);
-                self.erased_results.remove(&result);
-                slot
+                if inserted {
+                    self.erased_results.remove(&inserted_key);
+                }
+                match inner {
+                    ErasedBlockValue::Coerced { slot }
+                    | ErasedBlockValue::OverriddenCall { slot, .. } => slot,
+                    ErasedBlockValue::Invocation => Ty::obj("java/lang/Object"),
+                }
             }
             Some(ErasedResult::SharedCell { holder, elem }) => {
                 self.emit_shared_cell_read(holder, elem, false, code)
+            }
+            Some(ErasedResult::OverriddenCall { key, slot }) => {
+                let inserted = self.erased_results.insert(key);
+                self.emit_value(expression, code);
+                if inserted {
+                    self.erased_results.remove(&key);
+                }
+                slot
             }
             Some(ErasedResult::Invocation) => {
                 // Scoped to this one emission: a copy of the node emitted elsewhere (a `finally`
@@ -352,8 +407,18 @@ impl Emitter<'_> {
             } if stmts.is_empty() => match self.erased_reference_result(*result) {
                 Some(ErasedResult::Coerced { slot, .. }) => Some(ErasedResult::BlockValue {
                     result: *result,
-                    slot,
+                    inner: ErasedBlockValue::Coerced { slot },
                 }),
+                Some(ErasedResult::Invocation) => Some(ErasedResult::BlockValue {
+                    result: *result,
+                    inner: ErasedBlockValue::Invocation,
+                }),
+                Some(ErasedResult::OverriddenCall { key, slot }) => {
+                    Some(ErasedResult::BlockValue {
+                        result: *result,
+                        inner: ErasedBlockValue::OverriddenCall { key, slot },
+                    })
+                }
                 _ => None,
             },
             krusty::ir::IrExpr::TypeOp {
@@ -405,8 +470,8 @@ impl Emitter<'_> {
                 // coercion itself checks. A slot the coercion rebuilds rather than narrows (an
                 // annotation's stored `Class` read as `KClass`) is a representation, not a bound.
                 let slot = self
-                    .ir
-                    .physical_type(*arg)
+                    .erased_override_result(*arg)
+                    .or_else(|| self.ir.physical_type(*arg))
                     .unwrap_or_else(|| self.value_ty(*arg));
                 if !jvm_is_erased_top(ir_ty_to_jvm(&slot))
                     && !inline_producer
@@ -428,7 +493,25 @@ impl Emitter<'_> {
                     elem: *elem,
                 })
             }
-            _ => None,
+            _ => {
+                if self.boxed_call_result(expression).is_none() {
+                    if let Some(slot) = self.erased_override_result(expression) {
+                        if !super::value_emission::is_unit_or_void_result(value)
+                            && narrows(slot, value)
+                        {
+                            let key = match self.ir.expr(expression) {
+                                IrExpr::PropertyRead {
+                                    operation: Some(op),
+                                    ..
+                                } => *op,
+                                _ => expression,
+                            };
+                            return Some(ErasedResult::OverriddenCall { key, slot });
+                        }
+                    }
+                }
+                None
+            }
         }
     }
 
@@ -495,8 +578,15 @@ impl Emitter<'_> {
     /// (`Holder<Int>.get()` read as `Int`). Its value is already the box a reference consumer takes.
     pub(super) fn erased_scalar_result(
         &self,
-        expression: krusty::ir::ExprId,
+        mut expression: krusty::ir::ExprId,
     ) -> Option<(krusty::ir::ExprId, Ty)> {
+        while let Some(inner) = self
+            .ir
+            .negated_operand(expression)
+            .and_then(|neg| self.ir.negated_operand(neg))
+        {
+            expression = inner;
+        }
         let krusty::ir::IrExpr::TypeOp {
             op: krusty::ir::IrTypeOp::ImplicitCoercion,
             arg,
@@ -870,8 +960,14 @@ impl Emitter<'_> {
         if matches!(source.non_null(), Ty::Null | Ty::Nothing) {
             return ReferenceCoercion::Unchanged;
         }
-        // Only a value coming out of erased `Object` is narrowed to a carried type here.
-        if self.is_carried_value(source) || self.is_carried_value(target) {
+        // A carried value-class *source* (such as `Z.box-impl(x)`) stays `Carried` so boxing
+        // directly into a supertype (`IFoo`) emits no extra `checkcast`. A non-primitive-array
+        // value-class *target* (or nullable unsigned wrapper) whose JVM type is a reference names
+        // that box class directly, so narrowing from `Object` or an erased bound (`IFoo`) follows
+        // ordinary reference coercion (`Cast`).
+        if self.is_carried_value(source)
+            || (self.is_carried_value(target) && !self.is_boxed_reference_target(target))
+        {
             return ReferenceCoercion::Carried;
         }
         let (from, to) = (ir_ty_to_jvm(&source), ir_ty_to_jvm(&target));
@@ -888,6 +984,19 @@ impl Emitter<'_> {
         } else {
             ReferenceCoercion::Cast(internal)
         }
+    }
+
+    /// Whether `ty` is a boxed value-class or nullable unsigned wrapper whose erased JVM type
+    /// (`ir_ty_to_jvm`) directly names that box class (excluding primitive-array value classes
+    /// such as `kotlin/UIntArray`, whose erased descriptor is the array carrier `[I`).
+    fn is_boxed_reference_target(&self, ty: Ty) -> bool {
+        if ty.is_nullable() && ty.non_null().is_unsigned() {
+            return true;
+        }
+        ty.non_null().obj_internal().is_some_and(|name| {
+            crate::value_classes::is_boxed_value_class(self.ir, name)
+                && krusty::types::prim_array_element(name).is_none()
+        })
     }
 
     /// A value class or unsigned type (or an array of one) is carried as its underlying value,

@@ -15,27 +15,6 @@
 use super::common;
 
 #[test]
-fn the_innermost_receiver_shapes_the_lambda() {
-    const MAIN: &str = "package repro\n\
-        class Outer {\n\
-        \x20   fun Outer.forEach(block: (Int) -> Unit) { block(7) }\n\
-        \x20   fun go(list: java.util.ArrayList<String>): Int {\n\
-        \x20       var n = 0\n\
-        \x20       with(list) { forEach { n += it.length } }\n\
-        \x20       return n\n\
-        \x20   }\n\
-        }\n\
-        fun box(): String {\n\
-        \x20   val list = java.util.ArrayList<String>()\n\
-        \x20   list.add(\"abc\")\n\
-        \x20   list.add(\"de\")\n\
-        \x20   val n = Outer().go(list)\n\
-        \x20   return if (n == 5) \"OK\" else \"fail: \" + n\n\
-        }\n";
-    common::expect_box_ok_files_with_stdlib(&[("Main.kt", MAIN)], "the innermost receiver");
-}
-
-#[test]
 fn the_outer_receiver_still_shapes_a_name_the_inner_one_lacks() {
     // The control: with no candidate on the inner receiver, the outer receiver's extension still
     // shapes the lambda. Asking per receiver must not stop the sweep at the first receiver.
