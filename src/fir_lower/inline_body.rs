@@ -678,7 +678,7 @@ impl BodyLowering<'_> {
             );
             let marker = self.inline_marker(
                 frame.callee.to_string(),
-                crate::ir::IrDebugLocalProvenance::FunctionFrameMarker,
+                crate::ir::IrDebugLocalProvenance::FunctionFrameMarker { callee: None },
             );
             statements.push(marker);
         }
@@ -1015,6 +1015,7 @@ impl BodyLowering<'_> {
                 let marker = self.inline_marker(
                     frame.callee.to_string(),
                     crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
+                        callee: None,
                         implementation,
                         depth: 0,
                         default_entry: false,
@@ -1777,6 +1778,7 @@ impl BodyLowering<'_> {
         let marker = self.inline_marker(
             frame.callee.to_string(),
             crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
+                callee: None,
                 implementation,
                 depth: 0,
                 default_entry: false,

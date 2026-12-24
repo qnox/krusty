@@ -879,6 +879,7 @@ mod tests {
         ir.set_debug_local_provenance(
             marker,
             IrDebugLocalProvenance::LambdaFrameMarker {
+                callee: None,
                 implementation: 1,
                 depth: 0,
                 default_entry: false,

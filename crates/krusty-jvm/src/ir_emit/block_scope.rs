@@ -1068,7 +1068,7 @@ impl Emitter<'_> {
             matches!(
                 self.ir.debug_local_provenance(statement),
                 Some(
-                    IrDebugLocalProvenance::FunctionFrameMarker
+                    IrDebugLocalProvenance::FunctionFrameMarker { .. }
                         | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                 )
             )
@@ -1139,7 +1139,7 @@ impl Emitter<'_> {
         let opens_frame = matches!(
             self.ir.debug_local_provenance(statement),
             Some(
-                IrDebugLocalProvenance::FunctionFrameMarker
+                IrDebugLocalProvenance::FunctionFrameMarker { .. }
                     | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                     | IrDebugLocalProvenance::DeadDefaultBranch
                     | IrDebugLocalProvenance::DefaultLambdaBranch
@@ -1178,7 +1178,7 @@ impl Emitter<'_> {
             // function's own frame marker stands.
             if matches!(
                 self.ir.debug_local_provenance(statement),
-                Some(IrDebugLocalProvenance::FunctionFrameMarker)
+                Some(IrDebugLocalProvenance::FunctionFrameMarker { .. })
             ) {
                 if let Some(default) = self
                     .copied_frames
@@ -1342,7 +1342,7 @@ impl Emitter<'_> {
             matches!(
                 self.ir.debug_local_provenance(statement),
                 Some(
-                    IrDebugLocalProvenance::FunctionFrameMarker
+                    IrDebugLocalProvenance::FunctionFrameMarker { .. }
                         | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                         | IrDebugLocalProvenance::LambdaFrameMarker { .. }
                 )
@@ -2460,6 +2460,7 @@ mod tests {
         ir.set_debug_local_provenance(
             marker,
             IrDebugLocalProvenance::LambdaFrameMarker {
+                callee: None,
                 implementation: 0,
                 depth: 1,
                 default_entry: false,
@@ -2634,7 +2635,7 @@ impl StackFrameMarker {
             ) | (
                 Self::Function,
                 Some(
-                    IrDebugLocalProvenance::FunctionFrameMarker
+                    IrDebugLocalProvenance::FunctionFrameMarker { .. }
                         | IrDebugLocalProvenance::AccessorFrameMarker { .. }
                 )
             )
