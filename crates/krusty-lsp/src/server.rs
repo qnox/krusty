@@ -4754,6 +4754,7 @@ mod tests {
                             kind: krusty::diag::DiagnosticKind::Compiler,
                             msg: "bad document".to_string(),
                             file: 0,
+                            notes: Vec::new(),
                         }]
                     } else {
                         Vec::new()
@@ -4847,6 +4848,7 @@ mod tests {
                             kind: krusty::diag::DiagnosticKind::Compiler,
                             msg: "bad document".to_string(),
                             file: 0,
+                            notes: Vec::new(),
                         }]
                     } else {
                         Vec::new()

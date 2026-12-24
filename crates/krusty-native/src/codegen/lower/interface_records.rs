@@ -332,10 +332,18 @@ impl FileLowering<'_> {
                         ));
                     };
                     if !members.iter().any(|known| known.identity == identity) {
+                        // A suspend member's carriers end with its continuation, which the
+                        // checked frame's own parameters leave out.
+                        let (parameters, result) =
+                            krusty::backend::class_tables::module_slots::carried(
+                                &frame.parameters,
+                                frame.result,
+                                target.suspend,
+                            );
                         members.push(SamDependencyMember {
                             identity,
-                            parameters: frame.parameters.clone(),
-                            result: frame.result,
+                            parameters: parameters.into_vec(),
+                            result,
                         });
                     }
                 }
@@ -838,8 +846,8 @@ impl FileLowering<'_> {
                 if implemented.iter().any(|(known, _)| *known == identity) {
                     continue;
                 }
-                let interface_number = match edge.implementation {
-                    krusty::fir::ResolvedPropertyOverrideTarget::Module(property) => {
+                let interface_number = match edge.implementation.checked() {
+                    Some(krusty::fir::ResolvedPropertyOverrideTarget::Module(property)) => {
                         let key = if setter {
                             PlanKey::Setter(property)
                         } else {
@@ -847,7 +855,7 @@ impl FileLowering<'_> {
                         };
                         self.slot_plan.interfaces().number(key)
                     }
-                    krusty::fir::ResolvedPropertyOverrideTarget::External(_) => None,
+                    _ => None,
                 };
                 // An interface's table entry cannot convert between carriers; only a class's
                 // accessor, reached through its slot, is bridged.
