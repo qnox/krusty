@@ -94,3 +94,241 @@ int epoll_wait(int fd, void *events, int capacity, int timeout) {
     return (int)kt_posix_result(
         kt_syscall(KT_SYS_EPOLL_PWAIT, fd, (long)events, capacity, timeout, 0, 8));
 }
+
+/* ---- address text: inet_ntop and inet_pton ----------------------------------------------------
+   The C library's presentation forms of an IPv4 or IPv6 address, as glibc writes and reads them:
+   dotted decimal; lowercase hexadecimal groups, the first longest run of two or more zero groups
+   written `::`, an IPv4-mapped or -compatible address ending in dotted decimal. */
+
+#define KT_AF_INET 2
+#define KT_AF_INET6 10
+#define KT_EAFNOSUPPORT 97
+#define KT_ENOSPC 28
+#define KT_INET_ADDRSTRLEN 16
+#define KT_INET6_ADDRSTRLEN 46
+
+/* The dotted decimal of the four bytes `bytes`, with its end NUL, written at `out`; its length
+   without the NUL. */
+static size_t kt_inet4_text(const unsigned char *bytes, char *out) {
+    size_t length = 0;
+    for (int index = 0; index < 4; index++) {
+        unsigned value = bytes[index];
+        if (index != 0) {
+            out[length++] = '.';
+        }
+        if (value >= 100) {
+            out[length++] = (char)('0' + value / 100);
+        }
+        if (value >= 10) {
+            out[length++] = (char)('0' + value / 10 % 10);
+        }
+        out[length++] = (char)('0' + value % 10);
+    }
+    out[length] = '\0';
+    return length;
+}
+
+static size_t kt_inet6_text(const unsigned char *bytes, char *out) {
+    unsigned words[8];
+    for (int index = 0; index < 8; index++) {
+        words[index] = (unsigned)bytes[index * 2] << 8 | bytes[index * 2 + 1];
+    }
+    /* The first longest run of zero groups; one group alone is not abbreviated. */
+    int best_base = -1;
+    int best_length = 0;
+    int run_base = -1;
+    int run_length = 0;
+    for (int index = 0; index < 8; index++) {
+        if (words[index] == 0) {
+            if (run_base == -1) {
+                run_base = index;
+                run_length = 1;
+            } else {
+                run_length++;
+            }
+            if (run_length > best_length) {
+                best_base = run_base;
+                best_length = run_length;
+            }
+        } else {
+            run_base = -1;
+        }
+    }
+    if (best_length < 2) {
+        best_base = -1;
+    }
+    size_t length = 0;
+    for (int index = 0; index < 8; index++) {
+        if (best_base != -1 && index >= best_base && index < best_base + best_length) {
+            if (index == best_base) {
+                out[length++] = ':';
+            }
+            continue;
+        }
+        if (index != 0) {
+            out[length++] = ':';
+        }
+        /* `::a.b.c.d` and `::ffff:a.b.c.d`: the last two groups are an IPv4 address. */
+        if (index == 6 && best_base == 0 &&
+            (best_length == 6 || (best_length == 7 && words[7] != 0x0001) ||
+             (best_length == 5 && words[5] == 0xffff))) {
+            length += kt_inet4_text(bytes + 12, out + length);
+            return length;
+        }
+        int started = 0;
+        for (int shift = 12; shift >= 0; shift -= 4) {
+            unsigned digit = words[index] >> shift & 0xf;
+            if (digit != 0 || started || shift == 0) {
+                out[length++] = (char)(digit < 10 ? '0' + digit : 'a' + digit - 10);
+                started = 1;
+            }
+        }
+    }
+    if (best_base != -1 && best_base + best_length == 8) {
+        out[length++] = ':';
+    }
+    out[length] = '\0';
+    return length;
+}
+
+const char *inet_ntop(int family, const void *source, char *destination, unsigned size) {
+    char text[KT_INET6_ADDRSTRLEN];
+    size_t length;
+    if (family == KT_AF_INET) {
+        length = kt_inet4_text((const unsigned char *)source, text);
+    } else if (family == KT_AF_INET6) {
+        length = kt_inet6_text((const unsigned char *)source, text);
+    } else {
+        *__errno_location() = KT_EAFNOSUPPORT;
+        return NULL;
+    }
+    if (length + 1 > size) {
+        *__errno_location() = KT_ENOSPC;
+        return NULL;
+    }
+    for (size_t index = 0; index <= length; index++) {
+        destination[index] = text[index];
+    }
+    return destination;
+}
+
+/* Four decimal octets without a leading zero, to `out`; the length of the text it read, or 0. */
+static int kt_inet4_parse(const char *text, unsigned char *out) {
+    int octets = 0;
+    int digits = 0;
+    unsigned value = 0;
+    for (const char *cursor = text;; cursor++) {
+        char c = *cursor;
+        if (c >= '0' && c <= '9') {
+            if (digits != 0 && value == 0) {
+                return 0;
+            }
+            value = value * 10 + (unsigned)(c - '0');
+            if (value > 255) {
+                return 0;
+            }
+            digits++;
+        } else if (c == '.' && digits != 0 && octets < 3) {
+            out[octets++] = (unsigned char)value;
+            value = 0;
+            digits = 0;
+        } else if (c == '\0' && digits != 0 && octets == 3) {
+            out[octets] = (unsigned char)value;
+            return 1;
+        } else {
+            return 0;
+        }
+    }
+}
+
+static int kt_inet6_parse(const char *text, unsigned char *out) {
+    unsigned char bytes[16];
+    for (int index = 0; index < 16; index++) {
+        bytes[index] = 0;
+    }
+    int length = 0;
+    int gap = -1;
+    const char *cursor = text;
+    if (*cursor == ':') {
+        if (*++cursor != ':') {
+            return 0;
+        }
+    }
+    const char *group_start = cursor;
+    int digits = 0;
+    unsigned value = 0;
+    for (;; cursor++) {
+        char c = *cursor;
+        int digit = c >= '0' && c <= '9'   ? c - '0'
+                    : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                    : c >= 'A' && c <= 'F' ? c - 'A' + 10
+                                           : -1;
+        if (digit >= 0) {
+            if (digits == 4) {
+                return 0;
+            }
+            value = value << 4 | (unsigned)digit;
+            digits++;
+        } else if (c == ':') {
+            group_start = cursor + 1;
+            if (digits == 0) {
+                if (gap != -1) {
+                    return 0;
+                }
+                gap = length;
+            } else if (cursor[1] == '\0' || length + 2 > 16) {
+                return 0;
+            } else {
+                bytes[length++] = (unsigned char)(value >> 8);
+                bytes[length++] = (unsigned char)value;
+                digits = 0;
+                value = 0;
+            }
+        } else if (c == '.' && length + 4 <= 16 && kt_inet4_parse(group_start, bytes + length)) {
+            length += 4;
+            digits = 0;
+            break;
+        } else if (c == '\0') {
+            break;
+        } else {
+            return 0;
+        }
+    }
+    if (digits != 0) {
+        if (length + 2 > 16) {
+            return 0;
+        }
+        bytes[length++] = (unsigned char)(value >> 8);
+        bytes[length++] = (unsigned char)value;
+    }
+    if (gap != -1) {
+        /* The groups after the gap move to the end of the address. */
+        int tail = length - gap;
+        if (length == 16) {
+            return 0;
+        }
+        for (int index = 1; index <= tail; index++) {
+            bytes[16 - index] = bytes[gap + tail - index];
+            bytes[gap + tail - index] = 0;
+        }
+        length = 16;
+    }
+    if (length != 16) {
+        return 0;
+    }
+    for (int index = 0; index < 16; index++) {
+        out[index] = bytes[index];
+    }
+    return 1;
+}
+
+int inet_pton(int family, const char *source, void *destination) {
+    if (family == KT_AF_INET) {
+        return kt_inet4_parse(source, (unsigned char *)destination);
+    }
+    if (family == KT_AF_INET6) {
+        return kt_inet6_parse(source, (unsigned char *)destination);
+    }
+    *__errno_location() = KT_EAFNOSUPPORT;
+    return -1;
+}
