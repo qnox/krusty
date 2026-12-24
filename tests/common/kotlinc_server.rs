@@ -232,8 +232,8 @@ fn setup_kotlinc_server(java_home: &str, compiler_jar: &Path) -> Option<PathBuf>
     {
         hash = (hash ^ b as u64).wrapping_mul(0x100000001b3);
     }
-    let dir =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("target/kotlinc_server_{hash:016x}"));
+    let dir = Path::new(krusty::toolchain::checkout_root())
+        .join(format!("target/kotlinc_server_{hash:016x}"));
     let class = dir.join("KotlincServer.class");
     if class.is_file() {
         return Some(dir);
@@ -496,13 +496,13 @@ fn compiler_jar_for_release(release: &str) -> Option<PathBuf> {
 }
 
 fn cached_compiler_jar(release: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+    Path::new(krusty::toolchain::checkout_root()).join(format!(
         "target/cache/kotlinc/{release}/kotlinc/lib/kotlin-compiler.jar"
     ))
 }
 
 fn kotlinc_cache_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("target/cache/kotlinc")
+    Path::new(krusty::toolchain::checkout_root()).join("target/cache/kotlinc")
 }
 
 fn distribution_is_complete(release: &str) -> bool {
@@ -525,8 +525,9 @@ fn provision_kotlinc(release: &str) -> Option<PathBuf> {
 /// writer of that cache (the `just kotlinc` recipe calls it too). `url` replaces the release
 /// archive's address.
 fn provision_distribution(dest: &Path, release: &str, url: Option<&str>) -> Option<PathBuf> {
-    let mut script =
-        Command::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/provision-kotlinc.sh"));
+    let mut script = Command::new(
+        Path::new(krusty::toolchain::checkout_root()).join("scripts/provision-kotlinc.sh"),
+    );
     script.arg(release).arg(dest);
     script.args(url);
     let provisioned = script.output().ok()?.status.success();
@@ -1027,7 +1028,7 @@ mod provisioning_tests {
                 .map(|_| {
                     scope.spawn(|| {
                         Command::new(
-                            Path::new(env!("CARGO_MANIFEST_DIR"))
+                            Path::new(krusty::toolchain::checkout_root())
                                 .join("scripts/provision-kotlinc.sh"),
                         )
                         .args(["9.9.7"])
