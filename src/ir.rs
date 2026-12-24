@@ -222,7 +222,7 @@ pub use module_records::{
 };
 pub use null_checks::{NullCheck, NullCheckSite};
 pub use operators::{IrBinOp, IrTypeOp};
-pub use overrides::{IrFunctionOverride, IrPropertyOverride};
+pub use overrides::{IrFunctionOverride, IrPropertyImplementation, IrPropertyOverride};
 pub use package_declarations::{
     IrEntryPoint, IrExternalDeclaration, IrPackageFunction, IrPackageProperty,
     IrPackageTypeParameter, MainEntryParameters,
@@ -565,8 +565,11 @@ pub enum IrExpr {
         inline_return_frame: bool,
     },
     /// `break` — exit the innermost enclosing loop, or the loop carrying `label` (`break@outer`).
+    /// `inline_return` is `true` when lowering built this break to replace a `return` leaving an
+    /// inline-return frame, and `false` for a source loop `break` or synthetic fallthrough exit.
     Break {
         label: Option<String>,
+        inline_return: bool,
     },
     /// Store `value` as the result of the enclosing inline-return frame `frame`, from a lambda body
     /// nested inside it. That body numbers its values separately, so it names the frame, never the
