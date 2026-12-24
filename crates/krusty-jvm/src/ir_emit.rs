@@ -4100,7 +4100,7 @@ struct Emitter<'a> {
     /// The exact selector currently emitted by a safe-call guard. Its copied inline frame may
     /// need to adapt a value before the selector joins the null arm.
     active_safe_call_selector: Option<safe_calls::ActiveSafeCallSelector>,
-    /// Folded safe-call chain temporaries and non-null value-class guards across this body.
+    /// Folded safe-call chain exits, members and value-class guards across this body.
     safe_call_chains: safe_calls::SafeCallChainState,
     /// Every `Variable` index → the JVM type of the slot it owns (file-wide); a `value_ty(GetValue)`
     /// fallback for a slot not registered in `slots` (queried before its declaration emits, or after
