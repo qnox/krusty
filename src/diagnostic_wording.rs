@@ -577,3 +577,13 @@ mod tests {
         );
     }
 }
+
+/// `===`/`!==` on operands kotlinc refuses to compare by identity (`FORBIDDEN_IDENTITY_EQUALS`).
+pub fn forbidden_identity_equals(left: &str, right: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::FORBIDDEN_IDENTITY_EQUALS,
+        message: format!(
+            "identity equality for arguments of types '{left}' and '{right}' is prohibited."
+        ),
+    }
+}

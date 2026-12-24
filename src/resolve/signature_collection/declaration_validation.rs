@@ -130,7 +130,11 @@ pub(in crate::resolve) fn validate_top_level_property_shape(
     }
     let has_value = has_initializer || delegated || getter_has_body;
     if !has_value && !lateinit && !is_abstract && !is_external && !is_expect {
-        diags.error(span, "property must be initialized or be abstract");
+        diags.error_named(
+            span,
+            crate::diag::names::MUST_BE_INITIALIZED,
+            "property must be initialized",
+        );
     }
 }
 
@@ -184,7 +188,11 @@ pub(in crate::resolve) fn validate_member_property_shape(
         && !is_external
         && !is_expect
     {
-        diags.error(span, "property must be initialized or be abstract");
+        diags.error_named(
+            span,
+            crate::diag::names::MUST_BE_INITIALIZED_OR_BE_ABSTRACT,
+            "property must be initialized or be abstract",
+        );
     }
 }
 
