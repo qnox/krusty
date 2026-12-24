@@ -176,6 +176,31 @@ impl Checker<'_> {
         }
     }
 
+    /// The declared type of a smart-cast stable value that is the branch of a conditional whose
+    /// expectation a declaration gave (a return type or an initializer's type): kotlinc reads such
+    /// a branch at its declared type when the expectation accepts it, where a call argument keeps
+    /// the branch's smart cast.
+    pub(super) fn declared_branch_read(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        branch: ExprId,
+        actual: Ty,
+        expected: Ty,
+    ) -> Option<Ty> {
+        let declared_conditional = self.expectation_frames.last().is_some_and(|frame| {
+            frame.is_declared()
+                && matches!(
+                    self.file.expr(frame.expression()),
+                    crate::ast::Expr::If { .. }
+                )
+        });
+        if !declared_conditional || self.unnarrowed_read_path(branch, false).is_none() {
+            return None;
+        }
+        self.record_unnarrowed_argument(scope, branch, actual, expected);
+        self.unnarrowed_dispatch_calls.get(&branch).copied()
+    }
+
     /// The type the value a `return` hands to its function has at that boundary. A smart-cast
     /// stable value is read at its declared type when the function's result type already accepts
     /// it, as a call argument is: kotlinc narrows it only where its consumer needs the narrower
