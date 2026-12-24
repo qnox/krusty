@@ -167,6 +167,12 @@ pub fn inline(
     default_lambda::store_captured_values(&mut node, parameters, lambdas)?;
     try_blocks::move_try_starts_to_their_first_instruction(&mut node)?;
     let mut node = preprocess_node_before_inline(node, parameters)?;
+    // kotlinc drops an `@InlineOnly` body's line numbers after the pre-splice temporary fold: a
+    // line's label between `astore t` and `aload x; aload t` keeps that temporary in the body.
+    if inline_only {
+        node.nodes
+            .retain(|entry| !matches!(entry, Node::Line { .. }));
+    }
     preparation::remove_fake_variable_initializations(&mut node);
     returns::normalize_local_returns(&mut node)?;
     let constructors =
@@ -178,10 +184,12 @@ pub fn inline(
         lambdas,
         inline_only,
         inline_markers: true,
+        keep_unmarked: false,
     };
     let lambda_expansion::Expanded {
         mut node,
         lambda_blocks,
+        ..
     } = lambda_expansion::expand(&node, &context, invokes, &mut *lines, scopes)?;
     preparation::remove_closure_assertions(&mut node)?;
     let mut node = parameters.remap(&node, frame_base)?;

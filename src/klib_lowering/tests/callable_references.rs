@@ -8,6 +8,7 @@ use crate::libraries::ExternalCallableRealization;
 mod bound_extensions;
 mod constructor_references;
 mod private_sealed_class;
+mod smart_cast_generic_value;
 
 struct ProducerDirectory(PathBuf);
 
@@ -119,6 +120,7 @@ fn reference_declarations(
         }
         pending.extend(
             crate::klib_lowering::emitted_body(libraries.declaration_bodies(), &identity)
+                .unwrap()
                 .callables
                 .iter()
                 .cloned(),

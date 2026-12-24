@@ -14,6 +14,71 @@ use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
 pub(crate) const INAPPLICABLE_EAGER_INITIALIZATION: &str =
     "'@EagerInitialization' is only applicable to a top-level property with an initializer.";
 
+/// The platform as the module names of `NO_ACTUAL_FOR_EXPECT` and `AMBIGUOUS_ACTUALS` spell it.
+/// Kotlin 2.5 uses one display name for both Wasm targets.
+fn platform_display(
+    names_origin: bool,
+    target: crate::compilation_target::CompilationTarget,
+) -> &'static str {
+    use crate::compilation_target::CompilationTarget;
+
+    match target {
+        CompilationTarget::Jvm => "JVM",
+        CompilationTarget::Js => "JS",
+        CompilationTarget::Native => "Native",
+        CompilationTarget::WasmJs | CompilationTarget::WasmWasi if names_origin => "Wasm",
+        CompilationTarget::WasmJs => "wasm-js",
+        CompilationTarget::WasmWasi => "wasm-wasi",
+    }
+}
+
+/// An `expect` member named the way kotlinc names it in `AMBIGUOUS_ACTUALS`.
+pub(crate) struct AmbiguousExpectName<'a> {
+    pub(crate) package: Option<crate::types::TypeName>,
+    pub(crate) owner: Option<&'a str>,
+    pub(crate) member: &'a str,
+}
+
+/// `AMBIGUOUS_ACTUALS` from IR actualization. Kotlin 2.5 qualifies the member from its package,
+/// says where the `expect` is declared and lists the modules of the competing `actual`s; 2.4 names
+/// the member alone and the module that declares the `expect`.
+pub(crate) fn ambiguous_actuals(
+    reference: ReferenceProfile,
+    name: &AmbiguousExpectName<'_>,
+    declaration_module: &str,
+    actual_module: &str,
+    target: crate::compilation_target::CompilationTarget,
+) -> String {
+    let names_origin = reference.at_least(KotlinVersion::V2_5_0);
+    let platform = platform_display(names_origin, target);
+    if names_origin {
+        let mut qualified = String::new();
+        if let Some(package) = name
+            .package
+            .filter(|&package| package != crate::types::TypeName::ROOT)
+        {
+            qualified.push_str(&package.render().replace('/', "."));
+            qualified.push('.');
+        }
+        if let Some(owner) = name.owner {
+            qualified.push_str(owner);
+            qualified.push('.');
+        }
+        qualified.push_str(name.member);
+        format!(
+            "The 'expect' declaration '{qualified}' from '<{declaration_module}> for {platform}' \
+             has several compatible 'actual' declarations in module(s): \
+             <{actual_module}> for {platform}."
+        )
+    } else {
+        format!(
+            "The 'expect' declaration '{}' has several compatible 'actual' declarations in \
+             module '<{declaration_module}> for {platform}'.",
+            name.member
+        )
+    }
+}
+
 /// `NO_ACTUAL_FOR_EXPECT` from IR actualization. Kotlin 2.5 qualifies the declaration name,
 /// names the two modules separately, and uses one display name for both Wasm targets.
 pub fn no_actual_for_expect(
@@ -24,17 +89,8 @@ pub fn no_actual_for_expect(
     compilation_module: &str,
     target: crate::compilation_target::CompilationTarget,
 ) -> String {
-    use crate::compilation_target::CompilationTarget;
-
     let names_origin = reference.at_least(KotlinVersion::V2_5_0);
-    let platform = match target {
-        CompilationTarget::Jvm => "JVM",
-        CompilationTarget::Js => "JS",
-        CompilationTarget::Native => "Native",
-        CompilationTarget::WasmJs | CompilationTarget::WasmWasi if names_origin => "Wasm",
-        CompilationTarget::WasmJs => "wasm-js",
-        CompilationTarget::WasmWasi => "wasm-wasi",
-    };
+    let platform = platform_display(names_origin, target);
     if names_origin {
         let name = package
             .filter(|&package| package != crate::types::TypeName::ROOT)
@@ -215,6 +271,19 @@ pub fn unresolved_reference(name: &str) -> NamedMessage {
     }
 }
 
+/// The report for a type reference whose `segment` bound to no classifier: the `_` placeholder is
+/// `PLACEHOLDER_PROJECTION_IN_TYPEREF` (inference has no meaning in a type reference), any other
+/// spelling is `UNRESOLVED_REFERENCE`.
+pub(crate) fn unresolved_type_reference(segment: &str) -> NamedMessage {
+    if segment == "_" {
+        return NamedMessage {
+            name: names::PLACEHOLDER_PROJECTION_IN_TYPEREF,
+            message: "Type argument inference is not supported in type references.".to_string(),
+        };
+    }
+    unresolved_reference(segment)
+}
+
 /// `ARGUMENT_TYPE_MISMATCH`: an argument of type `actual` passed where `expected` is declared.
 pub fn argument_type_mismatch(actual: &str, expected: &str) -> NamedMessage {
     NamedMessage {
@@ -280,6 +349,15 @@ pub(crate) fn return_not_allowed() -> NamedMessage {
     NamedMessage {
         name: names::RETURN_NOT_ALLOWED,
         message: "'return' is prohibited here.".to_string(),
+    }
+}
+
+/// `UNRESOLVED_LABEL`: a `return@label` or `this@label` whose label names no enclosing lambda or
+/// receiver.
+pub(crate) fn unresolved_label() -> NamedMessage {
+    NamedMessage {
+        name: names::UNRESOLVED_LABEL,
+        message: "Unresolved label.".to_string(),
     }
 }
 
@@ -385,6 +463,17 @@ pub fn conflicting_overloads<S: AsRef<str>>(
         name: names::CONFLICTING_OVERLOADS,
         message,
     }
+}
+
+/// `REDECLARATION`: kotlinc's `renderMessage()`, listing each declaration of the group on its own
+/// line.
+pub fn redeclaration<S: AsRef<str>>(declarations: impl IntoIterator<Item = S>) -> String {
+    let mut message = String::from("Conflicting declarations:");
+    for declaration in declarations {
+        message.push('\n');
+        message.push_str(declaration.as_ref());
+    }
+    message
 }
 
 /// `UNSAFE_CALL`: a member that exists only on the non-null type, called on a nullable receiver.

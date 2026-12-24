@@ -92,4 +92,47 @@ impl DependencyCallableSignature<'_> {
             && signature.package().segments() == ["kotlinx", "cinterop"]
             && signature.declaration().segments() == ["getPointerSize"]
     }
+
+    /// The declared shape of `kotlinx.cinterop.staticCFunction(function: FunctionN<…>):
+    /// CPointer<CFunction<FunctionN<…>>>`, which a Kotlin/Native build answers with the address of
+    /// a C-callable entry for `function`. Every arity is its own declaration; each takes exactly
+    /// the one function. The frontend checks the argument by this shape; a target authenticates
+    /// the serialized identity before it realizes the call.
+    pub fn has_static_c_function_shape(self) -> bool {
+        let [function] = self.parameters else {
+            return false;
+        };
+        self.owner == SemanticCallableOwner::Package(type_name("kotlinx/cinterop"))
+            && self.name == "staticCFunction"
+            && self.kind == ExternalCallableKind::TopLevel
+            && !function.is_nullable()
+            && matches!(
+                function.kind(),
+                TyKind::Fun(signature) if !signature.suspend && !signature.has_receiver
+            )
+            && !self.result.is_nullable()
+            && self
+                .result
+                .nominal_classifier()
+                .is_some_and(|class| class.matches("kotlinx/cinterop/CPointer"))
+    }
+
+    /// `kotlinx.cinterop.typeOf<T>(): CVariable.Type`, which a Kotlin/Native build answers with
+    /// the companion object of `T`.
+    pub fn is_cvariable_type_of(self) -> bool {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return false;
+        };
+        self.owner == SemanticCallableOwner::Package(type_name("kotlinx/cinterop"))
+            && self.name == "typeOf"
+            && self.kind == ExternalCallableKind::TopLevel
+            && self.parameters.is_empty()
+            && !self.result.is_nullable()
+            && self
+                .result
+                .nominal_classifier()
+                .is_some_and(|class| class.matches("kotlinx/cinterop/CVariable$Type"))
+            && signature.package().segments() == ["kotlinx", "cinterop"]
+            && signature.declaration().segments() == ["typeOf"]
+    }
 }

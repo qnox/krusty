@@ -339,15 +339,7 @@ impl InnerClasses {
                 declaring.insert(fq_name, owner);
             }
         }
-        let source_orders = ir
-            .classes
-            .iter()
-            .enumerate()
-            .filter_map(|(class_id, class)| {
-                let order = ir.class_source_order(class_id.try_into().expect("packed class id"))?;
-                Some((class.fq_name(), order))
-            })
-            .collect();
+        let source_orders = declaration_source_orders(ir);
         Self {
             specs: specs.into_iter().map(Rc::new).collect(),
             paths: Rc::new(paths),
@@ -388,6 +380,41 @@ impl InnerClasses {
         );
         writer.set_table_orders(self.orders.clone());
     }
+}
+
+/// The visitation order of each class kotlinc registers as a nested declaration, doubled so that a
+/// continuation class has a slot between its neighbours: kotlinc creates a suspend function's
+/// continuation before it generates the function's body, so the continuation is registered ahead
+/// of every class that body declares.
+fn declaration_source_orders(ir: &IrFile) -> HashMap<String, u32> {
+    let mut orders: HashMap<String, u32> = ir
+        .classes
+        .iter()
+        .enumerate()
+        .filter_map(|(class_id, class)| {
+            let order = ir.class_source_order(class_id.try_into().expect("packed class id"))?;
+            Some((class.fq_name(), order * 2 + 1))
+        })
+        .collect();
+    for (&continuation, &function) in &ir.jvm_continuation_functions {
+        let first_declared = ir
+            .classes
+            .iter()
+            .enumerate()
+            .filter(|(_, class)| {
+                class.enclosure == Some(krusty::ir::IrEnclosure::Function(function))
+            })
+            .filter_map(|(class_id, _)| {
+                ir.class_source_order(class_id.try_into().expect("packed class id"))
+            })
+            .min();
+        if let Some(first) = first_declared {
+            orders
+                .entry(ir.classes[continuation as usize].fq_name())
+                .or_insert(first * 2);
+        }
+    }
+    orders
 }
 
 /// Capture-holder rows whose only introduction into a caller is the body of an inline declaration.
@@ -644,13 +671,15 @@ pub(crate) fn declared_by_another_file(ir: &IrFile, class: &krusty::ir::IrClass)
 }
 
 /// Whether `scope` is code of a function `declares` selects, or is nested in one through
-/// enclosing lambdas and classes.
+/// enclosing lambdas and classes. A lambda's implementation function is code of the scope its
+/// literal is written in, so a class declared in a lambda of the function is declared in it.
 pub(crate) fn scope_within(
     ir: &IrFile,
     scope: krusty::ir::IrEnclosure,
     declares: &dyn Fn(krusty::ir::FunId) -> bool,
 ) -> bool {
-    enclosing_function(ir, scope, declares).is_some()
+    crate::ir_emit::enclosure::enclosing_functions_with_literal_code(ir, Some(scope))
+        .any(|(function, _)| declares(function))
 }
 
 /// The function `declares` selects whose code `scope` is, or is nested in.
@@ -659,37 +688,9 @@ fn enclosing_function(
     scope: krusty::ir::IrEnclosure,
     declares: &dyn Fn(krusty::ir::FunId) -> bool,
 ) -> Option<krusty::ir::FunId> {
-    use krusty::ir::IrEnclosure;
-    let function = match scope {
-        IrEnclosure::Function(function) | IrEnclosure::DefaultFunction(function)
-            if !declares(function) =>
-        {
-            // A method of a local, anonymous or lambda class is code of the scope its class is
-            // declared in.
-            let class = ir
-                .classes
-                .iter()
-                .find(|class| class.methods.contains(&function))?;
-            return enclosing_function(ir, class.enclosure?, declares);
-        }
-        IrEnclosure::Function(function)
-        | IrEnclosure::DefaultFunction(function)
-        | IrEnclosure::VersionWrapper { function, .. } => function,
-        IrEnclosure::Lambda(function) => {
-            return enclosing_function(ir, *ir.lambda_enclosures.get(&function)?, declares);
-        }
-        IrEnclosure::ClassInitializer(class)
-        | IrEnclosure::Classifier(class)
-        | IrEnclosure::Constructor { class, .. }
-        | IrEnclosure::DefaultConstructor { class, .. } => {
-            return enclosing_function(ir, ir.classes[class as usize].enclosure?, declares);
-        }
-        IrEnclosure::PropertyAccessor { property, setter } => {
-            crate::ir_emit::property_accessor_function(ir, property, setter)
-        }
-        IrEnclosure::File => return None,
-    };
-    declares(function).then_some(function)
+    crate::ir_emit::enclosure::enclosing_functions(ir, Some(scope))
+        .map(|(function, _)| function)
+        .find(|&function| declares(function))
 }
 
 /// The source name of a named local class: the last segment of its checked naming provenance.
@@ -852,8 +853,8 @@ fn enclosure_reaches_inline(ir: &IrFile, start: Option<krusty::ir::IrEnclosure>)
                 {
                     return true;
                 }
-                if let Some(outer) = ir.lambda_enclosures.get(&function) {
-                    pending.push(Some(*outer));
+                if let Some(outer) = ir.lambda_written_in(function) {
+                    pending.push(Some(outer));
                 }
                 if let Some(owners) = ir.class_method_owners.get(&function) {
                     for &owner in owners {
@@ -1013,6 +1014,7 @@ mod tests {
             captures: vec![krusty::ir::IrLambdaCapture::Value {
                 source_name: "cell".into(),
                 inlined: true,
+                crossinline: false,
             }],
             shared_capture_holders: vec![(0, type_name("kotlin/jvm/internal/Ref$ObjectRef"))],
             captured_receivers: Vec::new(),
@@ -1299,6 +1301,38 @@ mod tests {
             ]
             .map(Rc::new)
         );
+    }
+
+    #[test]
+    fn code_of_a_lambda_implementation_is_within_the_scope_its_literal_is_written_in() {
+        let mut ir = IrFile::default();
+        ir.functions = (0..8).map(|index| function(&format!("f{index}"))).collect();
+        // Function 6 implements a lambda written in function 4; function 7 implements one written
+        // in that lambda.
+        ir.facts_mut(6).written_in = Some(IrEnclosure::Function(4));
+        ir.facts_mut(7).written_in = Some(IrEnclosure::Function(6));
+        let declared_in_four = |function| function == 4;
+
+        assert!(scope_within(
+            &ir,
+            IrEnclosure::Function(6),
+            &declared_in_four
+        ));
+        assert!(scope_within(
+            &ir,
+            IrEnclosure::Function(7),
+            &declared_in_four
+        ));
+        assert!(!scope_within(
+            &ir,
+            IrEnclosure::Function(5),
+            &declared_in_four
+        ));
+        assert!(!scope_within(
+            &ir,
+            IrEnclosure::Function(6),
+            &|function| function == 5
+        ));
     }
 
     #[test]

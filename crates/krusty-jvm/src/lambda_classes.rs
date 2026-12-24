@@ -889,11 +889,20 @@ pub(super) fn realize(
                     // class its original gets, so realizing it here would declare it twice.
                     || (inline_scoped
                         && !fused_in_inline
-                        && (in_crossinline_literals.contains(&fid)
-                            || ir.specialized_functions.contains_key(&fid)))
+                        && (ir.specialized_functions.contains_key(&fid)
+                            // A callee a call site inlines from its compiled body keeps its own
+                            // class for such a lambda, which the call site regenerates; only an
+                            // expanded function's copy reuses the class its original gets.
+                            || (in_crossinline_literals.contains(&fid)
+                                && !inline_scope
+                                    .is_some_and(|scope| compiled_callees.contains(&scope.owner)))))
                     || (!ir.lambda_origins.contains_key(&fid) && !sam_reference)
                     || (modes.sam_conversions == crate::ir_emit::LambdaMode::Indy
                         && !inline_scoped
+                        // kotlinc converts a SAM lambda written in a `crossinline` literal to a
+                        // class, since the object that captures the literal is regenerated at
+                        // each call site and an `invokedynamic` cannot reach the caller's method.
+                        && !in_crossinline_literals.contains(&fid)
                         && !target.suspend
                         && !fun_interface_delegates.contains_key(&fid)
                         && !factory_adaptation::sam_conflict(ir, classifiers, &target)))
@@ -1380,11 +1389,14 @@ fn captures(ir: &IrFile, fid: FunId, body: ExprId, site: &Site) -> Option<Vec<Ca
                 krusty::ir::IrLambdaCapture::ConstructorReceiver { owner, parameter }
             } else {
                 match identity.role {
-                    IrParameterRole::CapturedValue { .. } => krusty::ir::IrLambdaCapture::Value {
-                        source_name: identity.source_name.as_deref()?.into(),
-                        inlined: identity.provenance
-                            == krusty::ir::IrParameterProvenance::InlinedCapture,
-                    },
+                    IrParameterRole::CapturedValue { capture, .. } => {
+                        krusty::ir::IrLambdaCapture::Value {
+                            source_name: identity.source_name.as_deref()?.into(),
+                            inlined: identity.provenance
+                                == krusty::ir::IrParameterProvenance::InlinedCapture,
+                            crossinline: capture.crossinline_parameter.is_some(),
+                        }
+                    }
                     IrParameterRole::CapturedReceiver { ordinal } => {
                         parameter_info.captured_receivers.get(ordinal as usize)?;
                         krusty::ir::IrLambdaCapture::Receiver(ordinal)
@@ -1394,6 +1406,7 @@ fn captures(ir: &IrFile, fid: FunId, body: ExprId, site: &Site) -> Option<Vec<Ca
                     ) => krusty::ir::IrLambdaCapture::Value {
                         source_name: format!("tmp{ordinal}").into(),
                         inlined: false,
+                        crossinline: false,
                     },
                     _ => return None,
                 }

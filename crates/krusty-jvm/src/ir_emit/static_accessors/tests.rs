@@ -162,6 +162,7 @@ fn inline_published_default_bridges_follow_declared_methods_with_owner_debug_inf
             property_realizations: &property_realizations,
             property_reference_realizations: &property_reference_realizations,
             default_call_operands: &default_call_operands,
+            generated_members: &crate::generated_members::GeneratedMembers::default(),
             sam_wrapper_realizations: &sam_wrapper_realizations,
             local_delegate_access: &local_delegate_access,
         },
@@ -242,6 +243,7 @@ fn inline_member_default_call_emits_only_default_accessor_not_plain_member_bridg
         class: class_id,
         index: 0,
         args: vec![None],
+        type_arguments: Box::default(),
     });
     ir.set_source_line(call_foo, 4);
     let bar_ret = ir.add_expr(IrExpr::Return(Some(call_foo)));

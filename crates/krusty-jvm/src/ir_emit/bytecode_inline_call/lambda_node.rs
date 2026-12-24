@@ -431,15 +431,7 @@ impl Emitter<'_> {
     /// `StackValue.coerce` of a lambda body's reference value `carrier` to the reference class
     /// its method declares as `declared`, at the body's return: the carrier the method returns.
     fn cast_lambda_result(&mut self, declared: Ty, carrier: Ty, code: &mut CodeBuilder) -> Ty {
-        let physical = ir_ty_to_jvm(&declared);
-        if carrier.is_jvm_scalar()
-            || physical.is_jvm_scalar()
-            || self.is_value_class_ty(&declared)
-            || type_descriptor(physical) == type_descriptor(carrier)
-        {
-            return carrier;
-        }
-        let Some(internal) = checkcast_internal(physical) else {
+        let Some((internal, physical)) = self.lambda_result_cast(declared, carrier) else {
             return carrier;
         };
         let class = self.cw.class_ref(&internal);
@@ -613,9 +605,10 @@ impl Emitter<'_> {
 
     /// Whether the literal lambda `argument`'s body reaches a declaration only its own class may,
     /// other than through the accessors a `crossinline` literal's body calls: an `invokespecial`,
-    /// or a nested lambda (which may be materialized as a private method). Inlined into a
-    /// regenerated object, kotlinc reaches those through a synthetic accessor and a class of the
-    /// lambda's own, which the port does not generate yet.
+    /// or a nested suspend lambda that stays a method of the caller, which an object regenerated
+    /// into another class could not reach. Inlined into a regenerated object, kotlinc reaches
+    /// those through a synthetic accessor and a class of the lambda's own, which the port does
+    /// not generate yet.
     pub(super) fn lambda_reaches_private_members(
         &self,
         argument: u32,
@@ -642,9 +635,9 @@ impl Emitter<'_> {
                         .extend(self.inlined_literal_arguments(expression, args.iter().copied()));
                     false
                 }
-                // Any other nested lambda may be materialized as a method of the caller, which the
-                // object could not reach and route planning cannot tell from its shape.
-                IrExpr::Lambda { .. } => !inlined.contains(&expression),
+                IrExpr::Lambda { impl_fn, .. } => {
+                    self.ir.suspend_funs.contains(impl_fn) && !inlined.contains(&expression)
+                }
                 _ => false,
             };
             if private {
@@ -836,8 +829,17 @@ impl Emitter<'_> {
             &mut self.operand_lines.omitted_evaluated_result_end,
             omit_end_line,
         );
+        // The body numbers its values after its declared parameters. A suspend lambda's
+        // `$completion` is the physical parameter after them, which no value of the body names, so
+        // it has no entry in the body's value slots and the first local of the body, numbered
+        // where `$completion` stands, does not take its slot.
+        let value_parameters = parameter_slots.len() - usize::from(suspend);
         let result = self.in_lambda_body(LambdaBody::Method, |emitter| {
-            emitter.emit_fn_body_inline(inline_body, &parameter_slots, &mut scratch)
+            emitter.emit_fn_body_inline(
+                inline_body,
+                &parameter_slots[..value_parameters],
+                &mut scratch,
+            )
         });
         self.operand_lines.omitted_evaluated_result_end = caller_omitted_end;
         self.crossinline_lambda_body = caller_crossinline;
@@ -896,14 +898,24 @@ impl Emitter<'_> {
             // The implicit return of a value body carries the line its result ends on, which an
             // inlined call ending the body made the line mapper forget (`{ xs.map { … } }`). A
             // reference's adapter returns on the reference's own line, marked at its start.
+            // The body block's own end is the lambda's `}`. A block inside it that the lowering
+            // built around the returned expression (a `when` with a subject) ends where that
+            // expression does, which its value alone does not record.
             let mut tail = inline_body;
+            let mut expression_end = None;
             while let IrExpr::Block {
                 value: Some(value), ..
             } = self.ir.expr(tail)
             {
                 tail = *value;
+                expression_end = self.ir.end_line(tail).or(expression_end);
             }
-            if let Some(line) = self.ir.end_line(tail).filter(|_| reference_line.is_none()) {
+            if let Some(line) = self
+                .ir
+                .end_line(tail)
+                .or(expression_end)
+                .filter(|_| reference_line.is_none())
+            {
                 self.mark_expression_line(tail, line, &mut scratch);
             }
             self.cast_lambda_result(declared_result, result, &mut scratch)
@@ -1091,6 +1103,12 @@ impl Emitter<'_> {
             .ok_or("an inline lambda's code cannot be read back as a method node")?;
         mark_non_local_returns(&mut node, &scratch.bytes, own_return, &jumps)?;
         let return_type = return_unit_as_void(&mut node, return_type);
+        // A suspend lambda returns its `Unit` as the `Object` its continuation signature declares,
+        // so a join that early returns branch to is that return, not the `void` one a `Unit`
+        // lambda's adapter writes.
+        if unit_return_landing && suspend && return_type == "Ljava/lang/Object;" {
+            load_unit_landing(&mut node);
+        }
         // A branch to the join is a real instruction, and the method must not fall off it.
         // The return this writes is the generated landing: the lambda inliner removes that
         // instruction and leaves the join on its own end label.
@@ -1348,6 +1366,32 @@ fn mark_non_local_returns(
         at += 1;
     }
     Ok(())
+}
+
+/// Turn the after-return join's landing `nop` of a suspend lambda into a return of `Unit`: the
+/// join is that `nop`, which falls off the end of the method.
+fn load_unit_landing(node: &mut MethodNode) {
+    let Some(at) = node
+        .nodes
+        .iter()
+        .rposition(|entry| matches!(entry, Node::Insn(_)))
+    else {
+        return;
+    };
+    if matches!(node.nodes[at], Node::Insn(Insn::Op(0x00))) {
+        node.nodes.splice(
+            at..=at,
+            [
+                Node::Insn(Insn::Field {
+                    op: GETSTATIC,
+                    owner: "kotlin/Unit".to_string(),
+                    name: "INSTANCE".to_string(),
+                    desc: "Lkotlin/Unit;".to_string(),
+                }),
+                Node::Insn(Insn::Op(ARETURN)),
+            ],
+        );
+    }
 }
 
 /// Turn the after-return join's landing `nop` into a `void` return.
