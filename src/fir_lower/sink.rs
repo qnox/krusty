@@ -564,10 +564,56 @@ impl<'a> CommonIrBodySink<'a> {
         let signature = index
             .signature(declaration)
             .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?;
-        let flags = index
+        let header = index
             .declaration_header(declaration)
-            .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?
-            .flags;
+            .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?;
+        let flags = header.flags;
+        let anchor = index
+            .declaration_anchor(declaration)
+            .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?;
+        let (placement_flags, associated_receiver, visibility, published_api_on_property) =
+            if anchor.kind == DeclarationKind::Accessor {
+                let property_declaration = anchor
+                    .owner
+                    .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?;
+                let property_header = index
+                    .declaration_header(property_declaration)
+                    .ok_or(FirFileLoweringFailure::MissingCallable(declaration))?;
+                let associated_receiver = index
+                    .property_for_declaration(property_declaration)
+                    .and_then(|property| index.property(property))
+                    .and_then(|shape| shape.extension_receiver)
+                    .map(|receiver| receiver.get());
+                let visibility = if anchor.sibling == 1 {
+                    header.visibility
+                } else {
+                    property_header.visibility
+                };
+                let published_api_on_property = index
+                    .declaration_annotations(property_declaration)
+                    .contains(&crate::types::wk::published_api());
+                (
+                    property_header.flags,
+                    associated_receiver,
+                    visibility,
+                    published_api_on_property,
+                )
+            } else {
+                (
+                    flags,
+                    callable
+                        .shape
+                        .extension_receiver
+                        .map(|receiver| receiver.get()),
+                    header.visibility,
+                    false,
+                )
+            };
+        let placement = super::companion_blocks::static_placement(
+            placement_flags,
+            associated_receiver,
+            FirFileLoweringFailure::MissingCallable(declaration),
+        )?;
         let value_receiver = index
             .callable_receiver(callable)
             .and_then(crate::fir::DeclaredReceiver::value);
@@ -614,6 +660,31 @@ impl<'a> CommonIrBodySink<'a> {
             is_static: dispatch_receiver.is_none(),
             dispatch_receiver,
         });
+        self.ir.set_method_visibility(function, visibility);
+        if let crate::ir::IrStaticPlacement::CompanionBlock { declaring_class } = placement {
+            self.ir
+                .companion_blocks
+                .place_foreign_function(function, declaring_class);
+        }
+        let published_api = published_api_on_property
+            || index
+                .declaration_annotations(declaration)
+                .contains(&crate::types::wk::published_api());
+        if published_api {
+            self.ir
+                .function_annotations
+                .entry(function)
+                .or_default()
+                .push_metadata_visible(crate::ir::RetainedAnnotation {
+                    retention: crate::types::AnnotationRetention::Binary,
+                    annotation: crate::ir::AppliedAnnotation {
+                        written_order: None,
+                        internal: crate::types::wk::published_api(),
+                        values: Vec::new(),
+                    },
+                    facts: crate::types::AnnotationSemanticFacts::default(),
+                });
+        }
         self.ir.facts_mut(function).source_name = Some(source_name);
         self.ir.inline_fns.insert(function);
         self.ir.inline_only_fns.insert(function);
@@ -1634,6 +1705,7 @@ impl<'a> CommonIrBodySink<'a> {
             .and_then(|root| body.statement(*root))
             .map_or(OriginId::from_raw(0), |statement| statement.origin);
         let expected_result = self.ir.functions[function as usize].ret;
+        let header_line = body.header_line();
         let close_line = body.close_line();
         let lowered = lower_body_with_context(body, index, self.ir, &mut self.lowering_context)
             .map_err(FirFileLoweringFailure::Body)?;
@@ -1738,6 +1810,9 @@ impl<'a> CommonIrBodySink<'a> {
             self.ir.facts_mut(function).continuation_ordinal = Some(ordinal);
         }
         self.ir.functions[function as usize].body = Some(body);
+        if header_line != 0 && self.ir.function_position(function).signature_line.is_none() {
+            self.ir.function_position_mut(function).signature_line = Some(header_line);
+        }
         if close_line != 0 {
             self.ir.function_position_mut(function).close_line = Some(close_line);
         }

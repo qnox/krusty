@@ -22,11 +22,15 @@ pub struct SourceSpans {
     pub modifiers: Vec<(ModifierKeyword, Span)>,
     /// Each annotation application, by its resolved identity.
     pub annotations: Vec<(TypeName, Span)>,
+    /// The identifier that names the declaration, when the declaration has one.
+    pub name: Option<Span>,
 }
 
 /// kotlinc's general positioning strategies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Position {
+    /// The whole range the subject's spans default to.
+    Whole,
     /// The written modifier keyword.
     Modifier(ModifierKeyword),
     /// The application of the annotation with this resolved identity.
@@ -35,6 +39,8 @@ pub enum Position {
     /// JVM clash checks use it: the representation passes locate each clashing declaration
     /// (its signature, or the class name for a signature no declaration owns) as one offset.
     Exact(Span),
+    /// The identifier that names the declaration.
+    DeclarationName,
 }
 
 impl SourceSpans {
@@ -44,11 +50,13 @@ impl SourceSpans {
             default: span,
             modifiers: Vec::new(),
             annotations: Vec::new(),
+            name: None,
         }
     }
 
     pub fn locate(&self, position: Position) -> Span {
         let found = match position {
+            Position::Whole => Some(self.default),
             Position::Modifier(keyword) => self
                 .modifiers
                 .iter()
@@ -58,6 +66,7 @@ impl SourceSpans {
                 .iter()
                 .find_map(|(applied, span)| (*applied == identity).then_some(*span)),
             Position::Exact(span) => Some(span),
+            Position::DeclarationName => self.name,
         };
         found.unwrap_or(self.default)
     }

@@ -641,7 +641,15 @@ impl Checker<'_> {
                 let result = super::conditional_branch::branch_value_expression(self.file, body);
                 self.expect_lambda_value(lambda, result, expected, produced);
                 // The tail is committed to the result position as a labelled `return` is.
-                self.narrow_platform_value(expected, body, super::PlatformNarrowing::Declaration);
+                // A result the call infers from the body is the body's own type, which accepts
+                // what the body produces, a Java value enhanced to not-null included.
+                if !self.lambda_result_is_inferred(lambda) {
+                    self.narrow_platform_value(
+                        expected,
+                        body,
+                        super::PlatformNarrowing::Declaration,
+                    );
+                }
                 // A lambda whose every result is `Unit` (a statement tail such as an assignment or
                 // a declaration, an `else`-less `if`, a `Unit` call) returns `Unit` itself, a
                 // subtype of the expected function type, as kotlinc infers it. Likewise, an
@@ -896,7 +904,8 @@ impl Checker<'_> {
             .statement(statement)
             .map(|label| Span::new(label.lo, label.lo + 1))
             .unwrap_or(self.file.stmt_spans[statement.0 as usize]);
-        self.diags.error(span, "unresolved label.".to_string());
+        self.diags
+            .report_error(span, crate::diagnostic_wording::unresolved_label());
     }
 
     /// Report a `this@label` that names no enclosing receiver. kotlinc words it `unresolved label.`
@@ -905,7 +914,8 @@ impl Checker<'_> {
         let written = self.span(expression);
         let at = written.lo + "this".len() as u32;
         let span = Span::new(at, at + 1 + label.len() as u32);
-        self.diags.error(span, "unresolved label.".to_string());
+        self.diags
+            .report_error(span, crate::diagnostic_wording::unresolved_label());
     }
 
     /// The same in expression position (`x ?: return@Missing`), which reaches the checker through a
@@ -917,7 +927,8 @@ impl Checker<'_> {
             .expression(expression)
             .map(|label| Span::new(label.lo, label.lo + 1))
             .unwrap_or(self.span(expression));
-        self.diags.error(span, "unresolved label.".to_string());
+        self.diags
+            .report_error(span, crate::diagnostic_wording::unresolved_label());
     }
 }
 

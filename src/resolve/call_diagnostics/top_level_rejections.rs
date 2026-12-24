@@ -21,6 +21,7 @@ fn report_inapplicable_callable_candidates(
     checker: &mut Checker<'_>,
 ) -> Option<Ty> {
     let InapplicableTopLevelCall {
+        scope,
         call,
         name,
         args,
@@ -62,6 +63,14 @@ fn report_inapplicable_callable_candidates(
         args
     );
     if let [candidate] = candidates.as_slice() {
+        if checker.report_callable_type_argument_arity(
+            call,
+            name,
+            explicit_type_args.len(),
+            &candidates,
+        ) {
+            return Some(Ty::Error);
+        }
         let context_count = candidate.context_count.min(candidate.callable.params.len());
         let value_signature = candidate.call_sig.suffix(context_count);
         let argument_parameters = call_argument_parameter_indices(
@@ -289,7 +298,7 @@ fn report_inapplicable_callable_candidates(
                     if !candidate
                         .call_sig
                         .parameter_admits(parameter, expected, actual)
-                        || checker.function_value_rejected(argument, expected, actual)
+                        || checker.function_value_rejected(Some(scope), argument, expected, actual)
                     {
                         checker.report_assignability_error(
                             expected,

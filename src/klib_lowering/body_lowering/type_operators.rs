@@ -289,26 +289,13 @@ impl BodyLowering<'_> {
         value: ExprId,
         expected: Ty,
     ) -> Lowered<ExprId> {
-        if self.reads_foreign_type_parameter(id)
-            || self.is_unchecked_nullable_use(value, expected)
-            || self.function_class_used_as_function_type(value, expected)
+        if !self.reads_foreign_type_parameter(id)
+            && !self.function_class_used_as_function_type(value, expected)
+            && !self.nullable_read_of_expected(value, expected)
         {
-            return self.implicit_cast_of(value, expected, expected);
+            return Err(KlibBodyDeclineReason::ImplicitConversion);
         }
-        Err(KlibBodyDeclineReason::ImplicitConversion)
-    }
-
-    /// Whether `value` is a nullable reference used where `expected` is its type, or a supertype
-    /// of it, made non-null. A producer's IR may state such a use without a cast (the Compose
-    /// plugin passes its `Composer?` parameter on as a `Composer`), and kotlinc's backends take it
-    /// as written: they check no nullability of a reference operand and prove none, so the value
-    /// crosses as the unchecked smart cast a proven read gets.
-    fn is_unchecked_nullable_use(&self, value: ExprId, expected: Ty) -> bool {
-        let actual = self.lowered_type(value);
-        actual.is_nullable()
-            && !expected.is_nullable()
-            && actual.is_reference()
-            && (actual.non_null() == expected || self.is_supertype_of(expected, actual.non_null()))
+        self.implicit_cast_of(value, expected, expected)
     }
 
     /// Whether `value` is an instance of a function class used as the function type `expected`
@@ -319,6 +306,18 @@ impl BodyLowering<'_> {
     fn function_class_used_as_function_type(&self, value: ExprId, expected: Ty) -> bool {
         matches!(expected.non_null().kind(), TyKind::Fun(_))
             && self.is_supertype_of(Self::star_projected(expected), self.lowered_type(value))
+    }
+
+    /// Whether `value` is the nullable `expected?` used where `expected` is wanted, of a class held
+    /// as a reference on every target. A producer plugin that rewrites a body (Compose reassigns its
+    /// `$composer` parameter from `startRestartGroup`) serializes the use without a cast;
+    /// kotlinc-native passes the reference on unchecked, so the use reads as a smart cast.
+    fn nullable_read_of_expected(&self, value: ExprId, expected: Ty) -> bool {
+        let actual = self.lowered_type(value);
+        actual.is_nullable()
+            && !expected.is_nullable()
+            && actual.non_null() == expected
+            && self.linker.held_as_reference(expected)
     }
 
     /// Whether the KLIB type of `id` is another declaration's type parameter, which this body
@@ -366,7 +365,10 @@ impl BodyLowering<'_> {
             _ => None,
         };
         let parameters = self.header.type_parameters();
-        self.linker.is_subtype(parameters, target, actual)
+        // Every type is a subtype of `Any?`, and of `Any` once its nullability is dropped: a
+        // type test on a value read at the root type narrows it to any type, a primitive included.
+        (actual.non_null() == Ty::obj_name(crate::types::wk::any()) && !target.is_nullable())
+            || self.linker.is_subtype(parameters, target, actual)
             // Any class can implement an interface besides its own supertypes, so a value of a
             // class type narrows to every interface: `this is CachedNames` on a
             // `SerialDescriptor` smart casts it to the unrelated interface.

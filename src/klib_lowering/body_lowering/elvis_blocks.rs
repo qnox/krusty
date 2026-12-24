@@ -12,6 +12,8 @@ use crate::types::Ty;
 struct ElvisShape {
     temporary: KlibIrVariableId,
     input: Ty,
+    /// The conditional's own type; the block's may only widen it to nullable.
+    result: Ty,
     fallback: KlibIrExprId,
 }
 
@@ -22,6 +24,8 @@ impl BodyLowering<'_> {
         ty: Ty,
     ) -> Lowered<ExprId> {
         let shape = self.elvis_shape(statements, ty)?;
+        let block_type = ty;
+        let ty = shape.result;
         // FIR always snapshots the left value, including a plain immutable parameter. The
         // general compiler-temporary alias optimization is not the Elvis operation.
         let variable = self.unnamed_local(shape.temporary)?;
@@ -58,7 +62,13 @@ impl BodyLowering<'_> {
             stmts: vec![variable],
             value: Some(when),
         });
-        Ok(self.typed(block, ty))
+        let block = self.typed(block, ty);
+        Ok(if block_type == ty {
+            block
+        } else {
+            let widened = self.coercion(block, block_type);
+            self.typed(widened, block_type)
+        })
     }
 
     fn elvis_shape(&self, statements: &[KlibIrStatement], ty: Ty) -> Lowered<ElvisShape> {
@@ -91,7 +101,11 @@ impl BodyLowering<'_> {
         let [absent, present] = branches.as_slice() else {
             return Err(mismatch("an Elvis conditional does not have two branches"));
         };
-        if self.ty(expression, "Elvis conditional")? != ty
+        // The conditional is the block's value, so it may be narrower than the block: an Elvis
+        // whose fallback is non-null is a non-null conditional inside a block the expected type
+        // makes nullable.
+        let conditional_type = self.ty(expression, "Elvis conditional")?;
+        if (conditional_type != ty && Ty::nullable(conditional_type) != ty)
             || self.ty(self.arena.expr(present.condition), "Elvis else condition")? != Ty::Boolean
             || !matches!(
                 self.arena.expr(present.condition).kind,
@@ -125,6 +139,7 @@ impl BodyLowering<'_> {
         Ok(ElvisShape {
             temporary,
             input,
+            result: conditional_type,
             fallback: absent.result,
         })
     }

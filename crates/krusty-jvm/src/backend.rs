@@ -103,6 +103,9 @@ pub(crate) struct BackendPassFacts {
     /// The `-jvm-default` mode, which decides the forwarders (and their bridges) a class writes for
     /// the interface defaults it inherits.
     jvm_default: crate::ir_emit::JvmDefaultMode,
+    /// The functions the JVM lowered compiler-generated members into, which emission writes with
+    /// the ordinary method emission.
+    generated_members: crate::generated_members::GeneratedMembers,
 }
 
 /// THE post-lowering, pre-emit JVM pass pipeline — the single definition every consumer (the real
@@ -369,6 +372,7 @@ fn run_backend_passes_after_plugins(
     // An abstract class's materialized builtin members precede bridge derivation: their final
     // bridges are ones a subclass inherits rather than declares.
     let abstract_overrides = crate::abstract_builtin_overrides::select(ir, classpath, classifiers)?;
+    let dispatch_classifiers = crate::checked_classifiers::CheckedClassifiers::new(ir, classifiers);
     crate::bridges::derive_bridges(
         ir,
         callables,
@@ -378,6 +382,7 @@ fn run_backend_passes_after_plugins(
         &crate::bridges::SuperclassSources {
             classpath,
             module: classifiers.module(),
+            classifiers: &dispatch_classifiers,
             abstract_overrides: &abstract_overrides,
             module_name,
         },
@@ -558,7 +563,7 @@ fn run_backend_passes_after_plugins(
     // value-class and internal-member naming have fixed the accessor's final JVM ABI.
     facts
         .property_reference_realizations
-        .finalize_delegated_getter_signatures(ir);
+        .finalize_delegated_getter_signatures(ir, &facts.override_results);
     // A specialized suspend lambda is already a real class when suspend lowering completes, but
     // its JVM name depends on the caller's final placement and lifted spelling. Realize that name
     // only now and keep the coroutine-emission facts keyed by the same physical identity.
@@ -599,6 +604,9 @@ fn run_backend_passes_after_plugins(
         &facts.override_results,
     )
     .map_err(|missing| SkipReason::MemberDispatch(missing.0))?;
+    // Every member's physical signature and name is final now: lower the members the JVM generates
+    // into IR functions, which emission writes like source ones.
+    facts.generated_members = crate::generated_members::GeneratedMembers::lower(ir);
     // Every type the emitter will test or cast against is final now: carry each referenced
     // classifier's checked role into the IR, where type operations read it.
     ir.publish_classifier_roles(classifiers);
@@ -1300,10 +1308,12 @@ impl JvmBackend {
                 source_member_annotations,
                 dependency_callables: &dependency_callables,
                 property_realizations: &pass_facts.property_realizations,
+                super_accessors: &pass_facts.super_accessors,
                 property_reference_realizations: &pass_facts.property_reference_realizations,
                 default_call_operands: &pass_facts.default_call_operands,
                 sam_wrapper_realizations: &pass_facts.sam_wrapper_realizations,
                 local_delegate_access: &pass_facts.local_delegate_access,
+                generated_members: &pass_facts.generated_members,
             },
             &emit_opts,
             &run,
@@ -2475,13 +2485,7 @@ mod tests {
             ),
             (
                 "complete_enabled(",
-                &[
-                    "src/plugins/mod.rs",
-                    // A KLIB target has no JVM pass pipeline: its common preparation realizes the
-                    // plugins at the handoff.
-                    "src/compiler/backend_handoff.rs",
-                    "crates/krusty-jvm/src/backend.rs",
-                ],
+                &["src/plugins/mod.rs", "crates/krusty-jvm/src/backend.rs"],
             ),
             (
                 "derive_bridges(",
@@ -2594,7 +2598,7 @@ mod tests {
 
         let add_suspend_call = |ir: &mut IrFile| {
             let call = ir.add_expr(krusty::ir::IrExpr::Call {
-                callee: Box::new(krusty::ir::Callee::Local(target)),
+                callee: Box::new(krusty::ir::Callee::local(target)),
                 dispatch_receiver: None,
                 args: Vec::new(),
             });

@@ -651,6 +651,7 @@ fn realize_expressions(
                 ty: semantic_ret,
                 interface: false,
                 operation: Some(expression),
+                declaration: None,
             };
             continue;
         }
@@ -706,6 +707,7 @@ fn realize_expressions(
                         ty: semantic_ret,
                         interface: false,
                         operation,
+                        declaration: None,
                     };
                 }
                 ExternalCallableKind::InstanceFieldWrite if arguments.len() == 1 => {
@@ -1129,6 +1131,19 @@ fn realize_expressions(
             } => super::annotation_constructions::construction_interface(ir, *receiver),
             _ => None,
         };
+        // kotlinc's `hashCode` intrinsic maps the receiver expression's own type: a primitive
+        // calls the static wrapper method, a reference (a platform `Int!`, an erased generic
+        // result) calls `Object.hashCode`. The receiver's representation decides both.
+        let boxed_hash_receiver = match &ir.exprs[index] {
+            IrExpr::Call {
+                dispatch_receiver: Some(receiver),
+                ..
+            } if semantic_role == Some(krusty::types::SemanticCallRole::KotlinAnyHashCode) => {
+                boxed_scalar_receiver(ir, *receiver)
+            }
+            _ => None,
+        }
+        .map(|produced| as_wrapper_reference(ir, produced));
         let forwarder = delegated_forwarder
             .as_deref()
             .map(|bound| {
@@ -1148,6 +1163,7 @@ fn realize_expressions(
         };
         let mut physical_result = polymorphic_result.unwrap_or(callable.physical_ret);
         let mut inline_member_dispatch = None;
+        let mut is_intrinsic_call = false;
         let selected_intrinsic = match callable.compiler_intrinsic {
             Some(krusty::libraries::CompilerIntrinsic::StringPlus) => {
                 unreachable!("a String.plus call is realized as a concatenation above")
@@ -1340,7 +1356,7 @@ fn realize_expressions(
                 // `KClass<T>.java` is kotlinc's `JavaClassProperty` intrinsic, which marks its line
                 // before its receiver.
                 if is_java_class_property(&callable.physical_owner, &physical_name, &descriptor) {
-                    default_call_operands.record_intrinsic_call(expression);
+                    is_intrinsic_call = true;
                 }
                 **callee = Callee::Static {
                     owner: callable.physical_owner,
@@ -1387,6 +1403,17 @@ fn realize_expressions(
                             descriptor,
                             inline: callable.inline,
                         };
+                    } else if let Some(produced) =
+                        boxed_hash_receiver.filter(|_| {
+                            semantic_role
+                                == Some(krusty::types::SemanticCallRole::KotlinAnyHashCode)
+                                && ir.ext_call_source_receiver.get(&expression).is_some_and(
+                                    |source| source.non_null().scalar_value_repr().is_some(),
+                                )
+                        })
+                    {
+                        *dispatch_receiver = Some(produced);
+                        **callee = object_hash_code(physical_name.clone(), descriptor, selected);
                     } else if let Some((owner, descriptor)) = (semantic_role
                         == Some(krusty::types::SemanticCallRole::KotlinAnyHashCode))
                     .then(|| ir.ext_call_source_receiver.get(&expression).copied())
@@ -1415,6 +1442,10 @@ fn realize_expressions(
                         // attaches typed intrinsic realizations to `get`/`set`/`size`, so another
                         // selected array dispatch without this helper is invalid backend input.
                         // A value class over an array (an unsigned array) is a class of its own.
+                        //
+                        // `Array.iterator()` is kotlinc's `ArrayIterator` intrinsic, which marks its
+                        // line before its receiver.
+                        is_intrinsic_call = true;
                         let helper = array_member_helper(
                             classpath,
                             &physical_name,
@@ -1458,6 +1489,14 @@ fn realize_expressions(
                             }
                             None => descriptor.clone(),
                         };
+                        if is_array_clone(
+                            &dispatch_classifiers,
+                            &callable,
+                            &physical_name,
+                            &dispatched_descriptor,
+                        ) {
+                            is_intrinsic_call = true;
+                        }
                         let dispatch = Callee::Virtual {
                             owner,
                             name: physical_name.clone(),
@@ -1487,7 +1526,7 @@ fn realize_expressions(
                     if krusty::jvm::jvm_libraries::unsigned_intrinsics::realizes_jdk_unsigned_operation(
                         &callable,
                     ) {
-                        default_call_operands.record_intrinsic_call(expression);
+                        is_intrinsic_call = true;
                     }
                     if pass_receiver {
                         args.insert(0, dispatch_receiver.take().ok_or(target)?);
@@ -1593,6 +1632,18 @@ fn realize_expressions(
                 ) => {
                     let receiver = ir.ext_call_source_receiver.get(&expression).copied();
                     *callee = match receiver.and_then(primitive_hash_code) {
+                        _ if boxed_hash_receiver.is_some()
+                            && receiver.is_some_and(|source| {
+                                source.non_null().scalar_value_repr().is_some()
+                            }) =>
+                        {
+                            *dispatch_receiver = boxed_hash_receiver;
+                            Box::new(object_hash_code(
+                                physical_name.clone(),
+                                descriptor,
+                                selected,
+                            ))
+                        }
                         Some((owner, descriptor)) => {
                             args.insert(0, dispatch_receiver.take().ok_or(target)?);
                             Box::new(Callee::Static {
@@ -1700,6 +1751,9 @@ fn realize_expressions(
         )?;
         let call_index = wrap_discarded_dispatch_receiver(ir, index, discarded_dispatch_receiver);
         let realized_call = bridge_external_result(ir, call_index, physical_result, semantic_ret);
+        if is_intrinsic_call {
+            default_call_operands.record_intrinsic_call(realized_call);
+        }
         if polymorphic_result.is_some_and(|result| {
             krusty::jvm::names::type_descriptor(result)
                 == krusty::jvm::names::type_descriptor(krusty::types::Ty::obj_name(
@@ -1825,6 +1879,66 @@ fn appended_physical_parameters(
         }
     }
     Ok(source.iter().chain(appended).copied().collect())
+}
+
+/// The reference `Object.hashCode` is called on. An enhanced result (`ArrayList<Int>.get`) is the
+/// erased slot the call left, which kotlinc casts to the wrapper first; a platform value already
+/// is the wrapper.
+fn as_wrapper_reference(ir: &mut IrFile, produced: krusty::ir::ExprId) -> krusty::ir::ExprId {
+    if !ir.is_enhanced_value(produced) {
+        return produced;
+    }
+    let Some(scalar) = ir.logical_type(produced).map(|ty| ty.non_null()) else {
+        return produced;
+    };
+    let Some(wrapper) = krusty::jvm::jvm_class_map::wrapper_type_name(scalar) else {
+        return produced;
+    };
+    let wrapper = krusty::types::Ty::obj_name(wrapper);
+    let cast = ir.add_expr(IrExpr::type_op(
+        krusty::ir::IrTypeOp::Cast,
+        produced,
+        wrapper,
+    ));
+    ir.set_logical_type(cast, wrapper);
+    cast
+}
+
+/// The producer of a scalar `hashCode` receiver when its own type is a platform (or enhanced)
+/// scalar: the conversions to the declared scalar above it only unbox, and kotlinc reads the
+/// producer's own type, so the boxed reference dispatches through `Object.hashCode`.
+fn boxed_scalar_receiver(ir: &IrFile, receiver: krusty::ir::ExprId) -> Option<krusty::ir::ExprId> {
+    let mut produced = receiver;
+    while let IrExpr::TypeOp {
+        op: krusty::ir::IrTypeOp::ImplicitCoercion,
+        arg,
+        ..
+    } = &ir.exprs[produced as usize]
+    {
+        produced = *arg;
+    }
+    (ir.is_enhanced_value(produced)
+        || ir
+            .logical_type(produced)
+            .is_some_and(|ty| ty.is_platform_nullable()))
+    .then_some(produced)
+}
+
+/// The `Object.hashCode` call a scalar `hashCode` on a boxed receiver is.
+fn object_hash_code(
+    name: String,
+    descriptor: String,
+    selected: krusty::ir::IrVirtualTarget,
+) -> Callee {
+    Callee::Virtual {
+        owner: krusty::types::wk::java_object(),
+        name,
+        descriptor,
+        params: None,
+        interface: false,
+        module_target: None,
+        target: Some(selected),
+    }
 }
 
 fn primitive_hash_code(receiver: krusty::types::Ty) -> Option<(krusty::types::TypeName, String)> {
@@ -2208,10 +2322,33 @@ fn align_inline_modifiers(
 
 /// Whether the selected physical callee is the standard library's `KClass<T>.java` getter,
 /// kotlinc's `JavaClassProperty` intrinsic.
-fn is_java_class_property(owner: &krusty::types::TypeName, name: &str, descriptor: &str) -> bool {
+pub(crate) fn is_java_class_property(
+    owner: &krusty::types::TypeName,
+    name: &str,
+    descriptor: &str,
+) -> bool {
     *owner == krusty::types::type_name("kotlin/jvm/JvmClassMappingKt")
         && name == "getJavaClass"
         && descriptor == "(Lkotlin/reflect/KClass;)Ljava/lang/Class;"
+}
+
+/// Whether the selected member is `Array.clone()` / `IntArray.clone()` / …, kotlinc's `Clone`
+/// intrinsic (`Object.clone()` on a non-value-class array).
+fn is_array_clone(
+    classifiers: &crate::member_dispatch::CheckedDispatchClassifiers<'_>,
+    callable: &krusty::backend::BackendCallableFact,
+    name: &str,
+    descriptor: &str,
+) -> bool {
+    let Some(krusty::types::SemanticCallableOwner::Classifier(array)) = callable.declaration_owner
+    else {
+        return false;
+    };
+    krusty::types::Ty::obj_name(array).is_array()
+        && !crate::member_dispatch::is_value_class(classifiers, array)
+        && callable.physical_owner == krusty::types::wk::java_object()
+        && name == "clone"
+        && descriptor == "()Ljava/lang/Object;"
 }
 
 /// Publish the type the selected declaration gives its physical continuation parameter, which the
@@ -2457,5 +2594,152 @@ mod tests {
         );
 
         assert_eq!(ir.call_declared_params.get(&call), Some(&prerecorded));
+    }
+
+    #[test]
+    fn array_clone_is_detected_only_for_non_value_class_arrays_calling_object_clone() {
+        use krusty::backend::{
+            BackendCallableFact, BackendClassifierFact, BackendClassifierSource,
+        };
+        use krusty::fx_hash::HashMap;
+        use krusty::libraries::{
+            ClassifierAccess, ExternalCallableKind, MemberRealization, TypeKind,
+        };
+        use krusty::types::SemanticCallableOwner;
+        use std::sync::Arc;
+
+        #[derive(Default)]
+        struct ClassifierMap(HashMap<krusty::types::TypeName, Arc<BackendClassifierFact>>);
+
+        impl BackendClassifierSource for ClassifierMap {
+            fn classifier(
+                &self,
+                classifier: krusty::types::TypeName,
+            ) -> Option<Arc<BackendClassifierFact>> {
+                self.0.get(&classifier).cloned()
+            }
+        }
+
+        let mut facts = ClassifierMap::default();
+        let object = krusty::types::wk::java_object();
+        let uint_array = krusty::types::type_name("kotlin/UIntArray");
+        facts.0.insert(
+            uint_array,
+            Arc::new(BackendClassifierFact {
+                klib_identity: None,
+                runtime_exception: None,
+                declaration_name: None,
+                access: ClassifierAccess::Public,
+                is_kotlin: true,
+                mapped_builtin: false,
+                source: false,
+                outer_instance: None,
+                kind: TypeKind::Class,
+                is_abstract: false,
+                is_extensible: false,
+                supertypes: Box::new([object]),
+                annotations: Box::new([]),
+                own_type_parameter_count: 0,
+                type_param_variances: Box::new([]),
+                value_underlying: Some(Ty::obj("kotlin/IntArray")),
+                value_declaration: None,
+                role: None,
+                companion: None,
+                enum_entries_accessor: None,
+                creator_field_type: None,
+                annotation_constructor: None,
+            }),
+        );
+
+        let ir = IrFile::default();
+        let classifiers = crate::member_dispatch::CheckedDispatchClassifiers::new(&ir, &facts);
+
+        let fact = |owner: &str, physical_owner| BackendCallableFact {
+            name: "clone".into(),
+            physical_name: None,
+            reflection_name: None,
+            physical_owner,
+            visibility: krusty::types::Visibility::Public,
+            declaration_owner: Some(SemanticCallableOwner::Classifier(krusty::types::type_name(
+                owner,
+            ))),
+            singleton_dispatch: None,
+            kind: ExternalCallableKind::Member,
+            owner_is_interface: false,
+            compiler_intrinsic: None,
+            semantic_role: None,
+            overridden_declarations: Box::new([]),
+            overridden_interface_slots: Box::new([]),
+            builtin_implementations: Box::new([]),
+            member_realization: MemberRealization::Dispatch,
+            params: Vec::new(),
+            physical_params: Vec::new(),
+            parameter_identities: Box::new([]),
+            physical_parameter_plan: None,
+            ret: Ty::obj("kotlin/Any"),
+            physical_ret: Ty::obj("kotlin/Any"),
+            descriptor: "()Ljava/lang/Object;".into(),
+            inline: InlineKind::None,
+            source_receiver: None,
+            context_count: 0,
+            declared_params: None,
+            declared_ret: None,
+            inline_modifiers: Box::new([]),
+            default_realization: None,
+            nonvirtual_realization: None,
+            overridden_call_realizations: Box::new([]),
+            generic_sig: None,
+            reified_type_parameter_ordinals: Box::new([]),
+            declaration_signature: None,
+            dependency_callable: None,
+            direct_c_function: None,
+            struct_member: None,
+            klib_body_companion_receiver: None,
+            klib_body_type_parameters: Box::new([]),
+            klib_body_declaration_modifiers: None,
+            klib_body_class_contract: None,
+            klib_body_accessor: None,
+            klib_body_vararg_index: None,
+            klib_body_parameter_defaults: None,
+            declares_parameter_defaults: false,
+            default_parameters: Default::default(),
+            composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
+            target_scheme: None,
+            annotations: Box::new([]),
+            signature_polymorphic: false,
+            contract: None,
+        };
+
+        assert!(super::is_array_clone(
+            &classifiers,
+            &fact("kotlin/IntArray", object),
+            "clone",
+            "()Ljava/lang/Object;"
+        ));
+        assert!(super::is_array_clone(
+            &classifiers,
+            &fact("kotlin/Array", object),
+            "clone",
+            "()Ljava/lang/Object;"
+        ));
+        assert!(!super::is_array_clone(
+            &classifiers,
+            &fact("kotlin/Cloneable", object),
+            "clone",
+            "()Ljava/lang/Object;"
+        ));
+        assert!(!super::is_array_clone(
+            &classifiers,
+            &fact("kotlin/UIntArray", uint_array),
+            "clone",
+            "()Ljava/lang/Object;"
+        ));
+        assert!(!super::is_array_clone(
+            &classifiers,
+            &fact("kotlin/IntArray", object),
+            "hashCode",
+            "()I"
+        ));
     }
 }

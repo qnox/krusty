@@ -21,6 +21,7 @@ use krusty::compilation_target::CompilationTarget;
 mod dependency_intrinsics;
 #[cfg(feature = "test-support")]
 mod driver_entries;
+mod interop_type_of;
 #[cfg(feature = "test-support")]
 pub use driver_entries::DriverEntry;
 mod lower;
@@ -265,6 +266,10 @@ impl Backend for CraneliftBackend {
             counted_loops: COUNTED_LOOPS,
             enums: krusty::backend::enums::Contract::KotlinNative,
             property_reference_values: false,
+            target_calls: Some(krusty::backend::target_calls::TargetCalls {
+                realize: interop_type_of::realize,
+                bound_objects: interop_type_of::companions,
+            }),
         })
     }
 
@@ -273,6 +278,10 @@ impl Backend for CraneliftBackend {
     }
 
     fn realizes_bodyless_dependency_support(&self) -> bool {
+        true
+    }
+
+    fn adds_members_to_realized_classes(&self) -> bool {
         true
     }
 
@@ -296,6 +305,9 @@ impl Backend for CraneliftBackend {
             || declaration.native_c_integer_conversion().is_some()
             || declaration.native_memory_access().is_some()
             || declaration.is_native_pointer_size()
+            // The common preparation replaces each bound call by its companion; the stdlib body
+            // only throws, so no unit emits it.
+            || declaration.is_cvariable_type_of()
     }
 
     fn realizes_dependency_getter(

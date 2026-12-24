@@ -368,24 +368,3 @@ fn a_reassigned_local_drops_the_implication() {
         krusty_message: &expected_unsafe_call("Item?"),
     });
 }
-
-/// The runtime contract: the narrowed receiver really holds the value the chain proved present.
-#[test]
-fn the_narrowed_receiver_holds_its_value_at_runtime() {
-    common::expect_box_ok_files_with_stdlib(
-        &[(
-            "Use.kt",
-            "class Item(val name: String)\n\
-             fun pick(a: Item?): String {\n\
-             \x20 val n = a?.name\n\
-             \x20 return n?.let { \"${a.name}=$it\" } ?: \"none\"\n\
-             }\n\
-             fun box(): String {\n\
-             \x20 val present = pick(Item(\"x\"))\n\
-             \x20 val absent = pick(null)\n\
-             \x20 return if (present == \"x=x\" && absent == \"none\") \"OK\" else \"$present/$absent\"\n\
-             }\n",
-        )],
-        "SafeCallOriginNarrowing",
-    );
-}

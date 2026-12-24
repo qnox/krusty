@@ -431,15 +431,7 @@ impl Emitter<'_> {
     /// `StackValue.coerce` of a lambda body's reference value `carrier` to the reference class
     /// its method declares as `declared`, at the body's return: the carrier the method returns.
     fn cast_lambda_result(&mut self, declared: Ty, carrier: Ty, code: &mut CodeBuilder) -> Ty {
-        let physical = ir_ty_to_jvm(&declared);
-        if carrier.is_jvm_scalar()
-            || physical.is_jvm_scalar()
-            || self.is_value_class_ty(&declared)
-            || type_descriptor(physical) == type_descriptor(carrier)
-        {
-            return carrier;
-        }
-        let Some(internal) = checkcast_internal(physical) else {
+        let Some((internal, physical)) = self.lambda_result_cast(declared, carrier) else {
             return carrier;
         };
         let class = self.cw.class_ref(&internal);
@@ -612,10 +604,9 @@ impl Emitter<'_> {
     }
 
     /// Whether the literal lambda `argument`'s body reaches a declaration only its own class may,
-    /// other than through the accessors a `crossinline` literal's body calls: an `invokespecial`,
-    /// or a nested lambda (which may be materialized as a private method). Inlined into a
-    /// regenerated object, kotlinc reaches those through a synthetic accessor and a class of the
-    /// lambda's own, which the port does not generate yet.
+    /// other than through the accessors a `crossinline` literal's body calls: an `invokespecial`.
+    /// Inlined into a regenerated object, kotlinc reaches it through a synthetic accessor, which
+    /// the port does not generate yet.
     pub(super) fn lambda_reaches_private_members(
         &self,
         argument: u32,
@@ -623,31 +614,14 @@ impl Emitter<'_> {
         let (lambda, _) = self.literal_lambda(argument)?;
         let mut pending = vec![lambda.inline_body];
         let mut seen = HashSet::default();
-        // The literals an inline call written in the body inlines: their bodies are code of the
-        // body itself, never a method of their own.
-        let mut inlined = HashSet::default();
         while let Some(expression) = pending.pop() {
             if !seen.insert(expression) {
                 continue;
             }
-            let private = match self.ir.expr(expression) {
-                IrExpr::Call { callee, args, .. } => {
-                    inlined.extend(
-                        self.inlined_literal_arguments(expression, args.iter().copied().map(Some)),
-                    );
-                    matches!(&**callee, Callee::Special { .. })
-                }
-                IrExpr::MethodCall { args, .. } => {
-                    inlined
-                        .extend(self.inlined_literal_arguments(expression, args.iter().copied()));
-                    false
-                }
-                // Any other nested lambda may be materialized as a method of the caller, which the
-                // object could not reach and route planning cannot tell from its shape.
-                IrExpr::Lambda { .. } => !inlined.contains(&expression),
-                _ => false,
-            };
-            if private {
+            if matches!(
+                self.ir.expr(expression),
+                IrExpr::Call { callee, .. } if matches!(&**callee, Callee::Special { .. })
+            ) {
                 return Ok(true);
             }
             krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
@@ -655,24 +629,6 @@ impl Emitter<'_> {
             });
         }
         Ok(false)
-    }
-
-    /// The literal lambdas among `args`, the operands of the call `call`, that it passes to inline
-    /// parameters (`is_inline_parameter`).
-    fn inlined_literal_arguments(
-        &self,
-        call: ExprId,
-        args: impl Iterator<Item = Option<ExprId>>,
-    ) -> Vec<ExprId> {
-        args.enumerate()
-            .filter_map(|(parameter, argument)| {
-                let argument = argument?;
-                (matches!(self.ir.expr(argument), IrExpr::Lambda { .. })
-                    && crate::inline_parameters::is_inline_parameter(self.ir, call, parameter)
-                        == Some(true))
-                .then_some(argument)
-            })
-            .collect()
     }
 
     /// Whether every value the lambda `argument` captures can be bound: kotlinc binds a captured
@@ -896,14 +852,24 @@ impl Emitter<'_> {
             // The implicit return of a value body carries the line its result ends on, which an
             // inlined call ending the body made the line mapper forget (`{ xs.map { … } }`). A
             // reference's adapter returns on the reference's own line, marked at its start.
+            // The body block's own end is the lambda's `}`. A block inside it that the lowering
+            // built around the returned expression (a `when` with a subject) ends where that
+            // expression does, which its value alone does not record.
             let mut tail = inline_body;
+            let mut expression_end = None;
             while let IrExpr::Block {
                 value: Some(value), ..
             } = self.ir.expr(tail)
             {
                 tail = *value;
+                expression_end = self.ir.end_line(tail).or(expression_end);
             }
-            if let Some(line) = self.ir.end_line(tail).filter(|_| reference_line.is_none()) {
+            if let Some(line) = self
+                .ir
+                .end_line(tail)
+                .or(expression_end)
+                .filter(|_| reference_line.is_none())
+            {
                 self.mark_expression_line(tail, line, &mut scratch);
             }
             self.cast_lambda_result(declared_result, result, &mut scratch)

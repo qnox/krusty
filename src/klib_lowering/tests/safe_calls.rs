@@ -192,6 +192,97 @@ fn a_selector_reading_its_proven_temporary_without_a_cast_lowers_as_the_cast_one
     fixture(Defect::SelectorReadsParameter).lowers_unchecked("f");
 }
 
+/// A source that declares `kotlin.String` as an ordinary class and `demo.Duration` as a value class.
+struct DeclaredClasses;
+
+impl crate::symbol_source::SymbolSource for DeclaredClasses {
+    fn classifier(
+        &self,
+        internal: crate::types::TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        let mut class = crate::libraries::LibraryType::declaration_header();
+        class.value_underlying = internal
+            .matches("demo/Duration")
+            .then_some(crate::types::Ty::Long);
+        (internal.matches("kotlin/String") || internal.matches("demo/Duration"))
+            .then(|| std::sync::Arc::new(class))
+    }
+}
+
+/// A source that declares no classifier.
+struct UndeclaredClasses;
+
+impl crate::symbol_source::SymbolSource for UndeclaredClasses {}
+
+/// A producer plugin serializes a read of a nullable value of a class held as a reference where the
+/// non-null type is expected with no cast, and kotlinc-native passes the reference on unchecked
+/// (the LLVM IR of `ComposableSingletons$CompositionKt` calls `Composer.shouldExecute` on the loaded
+/// `Composer?`): the bare read lowers as the smart cast does. A primitive keeps declining, because
+/// its nullable and non-null values differ in representation, and so does a classifier the
+/// declarations do not describe.
+#[test]
+fn a_nullable_read_of_a_reference_class_lowers_as_its_smart_cast() {
+    let lowered = |cast: bool| {
+        let demo = demo(&[("f", &[T::NullableString], T::String)], move |_, body| {
+            let value = body.param(0);
+            let (variable, symbol) = body.var(T::NullableString, value);
+            let read = body.get(&symbol, T::NullableString);
+            let read = if cast {
+                body.type_operator(KlibIrTypeOperator::ImplicitCast, read, T::String)
+            } else {
+                read
+            };
+            Some(vec![variable, body.ret(read)])
+        });
+        let mut unit = DependencyBodyUnit::default();
+        let function = unit
+            .lower_function_with_declarations(
+                demo.callable("f"),
+                &demo.bodies,
+                &demo.callees(&[]),
+                crate::klib_libraries::KlibIntrinsicFacts::empty(),
+                &Default::default(),
+                &DeclaredClasses,
+            )
+            .unwrap();
+        validated(unit.ir());
+        lowered_body(&unit, function)
+    };
+    assert_eq!(lowered(false), lowered(true));
+
+    let undeclared = demo(&[("f", &[T::NullableString], T::String)], |_, body| {
+        let value = body.param(0);
+        let (variable, symbol) = body.var(T::NullableString, value);
+        let read = body.get(&symbol, T::NullableString);
+        Some(vec![variable, body.ret(read)])
+    });
+    let primitive = demo(&[("f", &[T::NullableInt], T::Int)], |_, body| {
+        let value = body.param(0);
+        let (variable, symbol) = body.var(T::NullableInt, value);
+        let read = body.get(&symbol, T::NullableInt);
+        Some(vec![variable, body.ret(read)])
+    });
+    for (label, case) in [("undeclared", undeclared), ("primitive", primitive)] {
+        let mut unit = DependencyBodyUnit::default();
+        let decline = unit
+            .lower_function_with_declarations(
+                case.callable("f"),
+                &case.bodies,
+                &case.callees(&[]),
+                crate::klib_libraries::KlibIntrinsicFacts::empty(),
+                &Default::default(),
+                &UndeclaredClasses,
+            )
+            .map(|_| ())
+            .expect_err(label);
+        assert_eq!(
+            decline.to_string(),
+            "the KLIB body of `demo.f` (it converts a value implicitly)",
+            "{label}"
+        );
+    }
+}
+
 /// `a != null`, as kotlinc serializes it: the negation of the `EQEQ` null comparison.
 fn non_null_test(body: &mut Body) -> KlibIrExprId {
     let read = body.param(0);
@@ -657,4 +748,51 @@ fn a_stored_value_proof_does_not_outlive_the_block_that_entered_it() {
         },
     );
     demo.lowers_unchecked("f");
+}
+
+/// `var a = p; if (a != null) { <statements> }` over a `Boolean?` parameter `p`, where the block
+/// reads `a` as `!a` and stores `null` to it in the order `read_first` gives.
+fn mutable_guard_with_a_store(read_first: bool) -> Demo {
+    demo(
+        &[("f", &[T::NullableBoolean], T::Boolean)],
+        move |_, body| {
+            let input = body.param(0);
+            let (declaration, symbol) = body.var(T::NullableBoolean, input);
+            let guarded = body.get(&symbol, T::NullableBoolean);
+            let is_null = null_test(body, guarded);
+            let is_not_null = body.builtin(not(), vec![is_null], None);
+            let read = body.get(&symbol, T::NullableBoolean);
+            let narrowed = body.builtin(not(), vec![read], None);
+            let discarded = KlibIrStatement::Expression(body.coerced(narrowed));
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let store = body.set(&symbol, null);
+            let statements = if read_first {
+                vec![discarded, store]
+            } else {
+                vec![store, discarded]
+            };
+            let present = body.block(statements, T::Unit);
+            let absent = body.block(Vec::new(), T::Unit);
+            let guard = body.when_("IF", vec![(is_not_null, present)], absent, T::Unit);
+            let result = body.boolean(false);
+            Some(vec![
+                declaration,
+                KlibIrStatement::Expression(guard),
+                body.ret(result),
+            ])
+        },
+    )
+}
+
+#[test]
+fn a_mutable_local_stays_proven_in_a_branch_until_its_first_store() {
+    let mut unit = DependencyBodyUnit::default();
+    mutable_guard_with_a_store(true)
+        .lower(&mut unit, "f", &[])
+        .expect("the read comes before the store");
+    validated(unit.ir());
+    assert_eq!(
+        mutable_guard_with_a_store(false).declined("f", &[]),
+        "the KLIB body of `demo.f` (it converts a value implicitly)"
+    );
 }
