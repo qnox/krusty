@@ -600,6 +600,7 @@ impl MergedPackage {
             is_expect: class.expect,
             is_external: class.is_external,
             primary_constructor: class.primary_constructor.clone(),
+            struct_type: None,
         })
     }
 

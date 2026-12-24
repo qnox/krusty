@@ -12,7 +12,9 @@ use std::ops::Range;
 use super::super::instruction_graph::InstructionGraph;
 use super::null_check_folds::analysis_within_limit;
 use super::shapes::{is_terminator, var_op, Kind, VarOp};
-use crate::jvm::method_node::{LabelId, MethodNode, Node};
+use crate::jvm::method_node::{Insn, LabelId, MethodNode, Node};
+
+const INVOKESTATIC: u8 = 0xb8;
 
 /// A local's value at a program point: which temporary stores it may hold. A dirty value names its
 /// stores by an index into [`DirtySets`], which keeps a state a plain array to copy and compare.
@@ -105,6 +107,18 @@ fn join_into(
         changed |= sets.absorb(held, incoming);
     }
     changed
+}
+
+/// Whether the handler's first instruction is followed, two instructions later, by a reified
+/// operation marker: kotlinc's `resolveCatchStoreInstruction` then takes the `astore` after the
+/// marker for the catch store, which this analysis does not model.
+fn hides_catch_store(graph: &InstructionGraph<'_>, first: usize, n: usize) -> bool {
+    first + 2 < n
+        && matches!(
+            graph.insn(first + 2),
+            Insn::Method { op: INVOKESTATIC, owner, name, .. }
+                if owner == "kotlin/jvm/internal/Intrinsics" && name == "reifiedOperationMarker"
+        )
 }
 
 /// Every temporary store of `method` with the loads that read it, by instruction number, in store
@@ -207,18 +221,20 @@ pub(super) fn analyze(
     // A handler's catch store, and the stores right before a protected range, are not temporaries.
     // The upstream pass also recognizes a catch store hidden behind reified-operation marker calls.
     // Those calls have no typed representation here, so decline the whole rewrite instead of
-    // guessing which later `astore` owns the exception.
+    // guessing which later `astore` owns the exception. A handler that starts with anything else
+    // has no catch store to protect.
     for block in &method.try_catch_blocks {
-        let catch_store = graph.at_label(block.handler);
-        if catch_store >= n
-            || !matches!(
-                var_op(graph.insn(catch_store)),
+        let first = graph.at_label(block.handler);
+        if first < n
+            && matches!(
+                var_op(graph.insn(first)),
                 Some(VarOp::Store(Kind::Reference, _))
             )
         {
+            candidate[first] = false;
+        } else if hides_catch_store(&graph, first, n) {
             return None;
         }
-        candidate[catch_store] = false;
         let mut index = graph.at_label(block.start);
         while let Some(previous) = index.checked_sub(1) {
             if !matches!(var_op(graph.insn(previous)), Some(VarOp::Store(..))) {

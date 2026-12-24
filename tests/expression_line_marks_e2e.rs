@@ -980,3 +980,23 @@ fn a_for_loop_closing_an_inlined_lambda_returns_to_its_own_line() {
 
 const NULLABLE_LET_FOR_LOOP_LINES: &str =
     include_str!("box_regressions/nullableLetForLoopLines.kt");
+
+/// A literal piece of a multi-line template is a constant at its own offsets: it marks the line its
+/// text starts on, and the append that follows goes back to the template's line.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn a_template_literal_piece_marks_the_line_its_text_starts_on() {
+    let source = MULTILINE_TEMPLATE_LITERAL_LINE;
+    common::byte_diff_against_kotlinc_cp(
+        "MultilineTemplateLiteralLine",
+        source,
+        "MultilineTemplateLiteralLineKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("the reference kotlinc is provisioned")
+    .unwrap_or_else(|why| panic!("{why}"));
+    common::expect_box_same_as_kotlinc(source, "MultilineTemplateLiteralLineBox");
+}
+
+const MULTILINE_TEMPLATE_LITERAL_LINE: &str =
+    include_str!("box_regressions/multilineTemplateLiteralLine.kt");
