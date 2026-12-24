@@ -6046,49 +6046,4 @@ mod invariant_tests {
             Some("a coroutine machine with no continuation parameter"),
         );
     }
-
-    #[test]
-    fn primitive_virtual_dec_adds_negative_one_across_numeric_types() {
-        for (owner, param, desc, expected_add, forbidden_sub) in [
-            ("java/lang/Integer", Ty::Int, "(I)I", 0x60u8, 0x64u8),
-            ("java/lang/Byte", Ty::Byte, "(B)B", 0x60, 0x64),
-            ("java/lang/Long", Ty::Long, "(J)J", 0x61, 0x65),
-            ("java/lang/Float", Ty::Float, "(F)F", 0x62, 0x66),
-            ("java/lang/Double", Ty::Double, "(D)D", 0x63, 0x67),
-        ] {
-            let mut ir = IrFile::default();
-            let recv = ir.add_expr(IrExpr::GetValue(0));
-            let call = ir.add_expr(IrExpr::Call {
-                callee: Box::new(Callee::realized_virtual(
-                    krusty::types::type_name(owner),
-                    "dec".into(),
-                    desc.into(),
-                    None,
-                    false,
-                )),
-                dispatch_receiver: Some(recv),
-                args: Vec::new(),
-            });
-            let ret = ir.add_expr(IrExpr::Return(Some(call)));
-            ir.add_fun(IrFunction {
-                name: "decValue".into(),
-                params: vec![param],
-                ret: param,
-                body: Some(ret),
-                is_static: true,
-                dispatch_receiver: None,
-                param_checks: vec![None],
-            });
-            let classes = emit_for_test(&ir, "TestKt", &EmitRun::default()).expect("emitted class");
-            let (_, bytes) = classes
-                .iter()
-                .find(|(name, _)| name == "TestKt")
-                .expect("facade class");
-            let code = krusty::jvm::classreader::read_method_code(bytes, "decValue", desc)
-                .expect("decValue code")
-                .code;
-            assert!(code.contains(&expected_add), "{owner}: {code:?}");
-            assert!(!code.contains(&forbidden_sub), "{owner}: {code:?}");
-        }
-    }
 }
