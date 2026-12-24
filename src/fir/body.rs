@@ -331,6 +331,9 @@ pub enum FirIntrinsic {
     /// it, named by inline specialization the same way.
     EnumEntries {
         classifier: ResolvedTy,
+        /// The selected standard-library declaration, which a library body that holds this
+        /// operation is serialized as a call of.
+        inline_dependency: Option<ExternalCallableId>,
     },
 }
 

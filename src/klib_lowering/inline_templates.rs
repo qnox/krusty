@@ -716,7 +716,7 @@ impl CallLinker for TemplateCalls<'_, '_> {
             KlibReferenceOrigin::Exact(binding) => binding,
             KlibReferenceOrigin::Ambiguous | KlibReferenceOrigin::Missing => return Ok(None),
         };
-        let Some((_target, realization)) = self
+        let Some((target, realization)) = self
             .callees
             .source
             .external_callable_by_dependency(&binding.declaration)
@@ -732,7 +732,12 @@ impl CallLinker for TemplateCalls<'_, '_> {
                     .to_owned(),
             ));
         }
-        super::enum_reflection::authenticate(callable)
+        Ok(
+            super::enum_reflection::authenticate(callable)?.map(|mut call| {
+                call.identity = Some(target);
+                call
+            }),
+        )
     }
 
     fn unintercepted_suspension(

@@ -1760,10 +1760,12 @@ pub(super) fn lower_fir_intrinsic(operation: &crate::fir::FirIntrinsic) -> crate
             classifier: classifier.get(),
             inline_dependency: *inline_dependency,
         },
-        crate::fir::FirIntrinsic::EnumEntries { classifier } => {
-            crate::ir::IrIntrinsic::EnumEntries {
-                classifier: classifier.get(),
-            }
-        }
+        crate::fir::FirIntrinsic::EnumEntries {
+            classifier,
+            inline_dependency,
+        } => crate::ir::IrIntrinsic::EnumEntries {
+            classifier: classifier.get(),
+            inline_dependency: *inline_dependency,
+        },
     }
 }

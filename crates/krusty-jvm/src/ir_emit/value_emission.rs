@@ -924,7 +924,7 @@ impl super::Emitter<'_> {
                         self.mark_reified_enum_call_site(e, *classifier, code);
                         self.emit_enum_values(*classifier, code);
                     }
-                    krusty::ir::IrIntrinsic::EnumEntries { classifier } => {
+                    krusty::ir::IrIntrinsic::EnumEntries { classifier, .. } => {
                         self.mark_reified_enum_call_site(e, *classifier, code);
                         self.emit_enum_entries(*classifier, code);
                     }

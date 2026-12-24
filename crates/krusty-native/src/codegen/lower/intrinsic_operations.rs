@@ -200,7 +200,7 @@ impl BodyLowering<'_, '_, '_> {
             // The shared enum lowering realized `enumEntries<E>()` for every enum this file
             // declares. One still standing here names an enum another file declares, or a reified
             // parameter inline specialization did not replace.
-            IrIntrinsic::EnumEntries { classifier } => Err(declined!(
+            IrIntrinsic::EnumEntries { classifier, .. } => Err(declined!(
                 "`enumEntries` of `{classifier:?}`, which this file does not declare"
             )),
             other => Err(declined!("the `{other:?}` intrinsic")),

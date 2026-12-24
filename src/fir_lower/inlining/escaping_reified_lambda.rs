@@ -487,7 +487,7 @@ fn enum_entries_classifiers(ir: &crate::ir::IrFile, function: u32) -> Vec<Ty> {
         } = ir.expr(expression)
         {
             if let crate::ir::Callee::Intrinsic {
-                operation: crate::ir::IrIntrinsic::EnumEntries { classifier },
+                operation: crate::ir::IrIntrinsic::EnumEntries { classifier, .. },
                 ..
             } = &**call_callee
             {
