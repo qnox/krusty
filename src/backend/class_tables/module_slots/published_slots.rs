@@ -81,7 +81,7 @@ fn overridden_any_slot(classes: &[&ModuleClass], key: PlanKey) -> Option<u32> {
         .iter()
         .flat_map(|class| class.function_overrides.iter())
         .filter(|edge| edge.implementation == ResolvedFunctionOverrideTarget::External(callable))
-        .find_map(|edge| any_slot(edge.overridden_role))
+        .find_map(|edge| edge.any_member.map(AnyMember::slot))
 }
 
 /// The slot a published member occupies that the dependency declaration `key` is overridden by,

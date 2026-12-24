@@ -1546,6 +1546,11 @@ KRef kt_program_arguments(void);
    or NULL at the end of input. A last line with no terminator is still a line. */
 KRef kt_read_line(void);
 
+/* `kotlin.native.Platform`'s two process facts: how many processors the process may use, and the
+   KOTLIN_NATIVE_AVAILABLE_PROCESSORS override (NULL where unset). */
+kt_int kt_platform_available_processors(void);
+KRef kt_platform_available_processors_env(void);
+
 /* `readln()`: the same line, raising `ReadAfterEOFException` where `kt_read_line` answers NULL. */
 KRef kt_read_line_or_throw(void);
 

@@ -296,6 +296,24 @@ impl TypeOracle for CovariantLists {
     }
 }
 
+impl crate::symbol_source::SymbolSource for CovariantLists {
+    fn classifier(
+        &self,
+        internal: TypeName,
+    ) -> Option<std::sync::Arc<crate::libraries::LibraryType>> {
+        let mut record = crate::libraries::LibraryType::declaration_header();
+        if internal == type_name("kotlin/CharSequence") {
+            record.kind = crate::libraries::TypeKind::Interface;
+            Some(std::sync::Arc::new(record))
+        } else if internal == type_name("kotlin/Any") {
+            record.kind = crate::libraries::TypeKind::Class;
+            Some(std::sync::Arc::new(record))
+        } else {
+            None
+        }
+    }
+}
+
 #[test]
 fn a_call_typed_as_a_wider_application_of_its_result_declines() {
     // No projection is captured: `names(a)` answers `List<String>`, and the body types the call
@@ -378,7 +396,14 @@ fn lower_two_input(
     let facts = demo
         .callees(&[name, callee])
         .with_type_oracle(&CovariantLists);
-    unit.lower_function(demo.callable(name), &demo.bodies, &facts)
+    unit.lower_function_with_declarations(
+        demo.callable(name),
+        &demo.bodies,
+        &facts,
+        crate::klib_libraries::KlibIntrinsicFacts::empty(),
+        &crate::fx_hash::HashMap::default(),
+        &CovariantLists,
+    )
 }
 
 #[test]
