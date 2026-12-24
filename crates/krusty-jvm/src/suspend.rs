@@ -44,6 +44,7 @@ pub(crate) mod cps;
 pub(crate) use cps::{EmitTimeMachines, SuspendLambdaClass, TransformedMachine};
 mod debug_metadata;
 mod finally_linearization;
+mod function_continuation_bindings;
 use finally_linearization::{
     linearize_finally_returns, linearize_suspending_finally, separate_catches_from_finally,
 };
@@ -587,9 +588,17 @@ pub(crate) fn lower_suspend(
             // resolves it to `$completion`) allocates exactly the slots the emitting pass will.
             let b = body.expect("a spliced-inline suspension implies a body");
             let mut recorded = Vec::new();
+            let bound = function_continuation_bindings::bound_continuation_slots(
+                ir,
+                b,
+                &spliced_suspensions,
+            );
             for &call in &spliced_suspensions {
                 let resumed_box = boxed_on_resume(ir, call, &suspend_set);
-                let cont = ir.add_expr(IrExpr::CurrentContinuation);
+                let cont = match bound.get(&call) {
+                    Some(&slot) => ir.add_expr(IrExpr::GetValue(slot)),
+                    None => ir.add_expr(IrExpr::CurrentContinuation),
+                };
                 if !append_continuation(ir, call, cont, outputs.default_call_operands) {
                     return false;
                 }
