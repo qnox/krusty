@@ -15,6 +15,10 @@ pub(super) struct UnshapedLambdas {
     lambdas: crate::fx_hash::HashMap<ExprId, LambdaShapeCoverage>,
     arguments: crate::fx_hash::HashSet<ExprId>,
     formals: crate::fx_hash::HashMap<ExprId, (ExprId, String)>,
+    /// Lambda arguments whose declared parameter returns a bare type variable: the call's
+    /// inference gives that variable the body's own type, so the body is never committed to a
+    /// declared non-null result.
+    inferred_results: crate::fx_hash::HashSet<ExprId>,
 }
 
 /// How much of a lambda's parameter list the function shape it was analysed under gave types to.
@@ -243,6 +247,24 @@ impl Checker<'_> {
                 .formals
                 .insert(argument, (call, name.to_string()));
         }
+    }
+
+    /// Note, before the body is checked, that a lambda argument's declared parameter returns a
+    /// bare type variable of the callee.
+    pub(super) fn record_inferred_lambda_result(&mut self, argument: ExprId, declared: Ty) {
+        if !matches!(self.file.expr(argument), Expr::Lambda { .. }) {
+            return;
+        }
+        if let TyKind::Fun(signature) = declared.non_null().kind() {
+            if matches!(signature.ret.kind(), TyKind::TyParam(..) | TyKind::Var(..)) {
+                self.unshaped_lambdas.inferred_results.insert(argument);
+            }
+        }
+    }
+
+    /// Whether the lambda argument's declared parameter returns a type variable the call infers.
+    pub(super) fn lambda_result_is_inferred(&self, argument: ExprId) -> bool {
+        self.unshaped_lambdas.inferred_results.contains(&argument)
     }
 
     /// The declared parameter of a lambda argument whose selection left it no function shape. A

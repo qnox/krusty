@@ -449,7 +449,7 @@ fn inline_template_dependencies(ir: &IrFile, root: krusty::ir::ExprId) -> Vec<u3
 
 fn local_callee_function(callee: &krusty::ir::Callee) -> Option<u32> {
     match callee {
-        krusty::ir::Callee::Local(function)
+        krusty::ir::Callee::Local { function, .. }
         | krusty::ir::Callee::LocalDefault(function)
         | krusty::ir::Callee::LocalWithDefaults { function, .. }
         | krusty::ir::Callee::ClassStatic { function, .. }
@@ -1292,7 +1292,7 @@ impl Walk<'_> {
             IrExpr::Call {
                 callee: call_callee,
                 ..
-            } if let Callee::Local(function) = &**call_callee
+            } if let Callee::Local { function, .. } = &**call_callee
                 && self.helper_access.foreign_owner(*function).is_none() =>
             {
                 self.local_function_owner(*function)

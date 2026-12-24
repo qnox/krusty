@@ -714,6 +714,11 @@ impl<'a> Checker<'a> {
                         super::capture_field_order::CaptureReadSite::Expr(site),
                         selected.statement,
                     );
+                    let type_arguments =
+                        super::local_call_applicability::bound_local_type_arguments(
+                            &selected.signature,
+                            &selected.bindings,
+                        );
                     return Some(SelectedOperator {
                         ret,
                         call: ResolvedCall::LocalFunction(Box::new(ResolvedLocalFunctionCall {
@@ -722,6 +727,7 @@ impl<'a> Checker<'a> {
                             provided_arg_count: arg_exprs.len(),
                             context_args: selected.context_args,
                             receiver: None,
+                            type_arguments,
                         })),
                         type_arguments: OperatorTypeArguments::Local(generic),
                     });
@@ -1416,6 +1422,10 @@ impl Checker<'_> {
                         selected.statement,
                     );
                 }
+                let type_arguments = super::local_call_applicability::bound_local_type_arguments(
+                    &selected.signature,
+                    &selected.bindings,
+                );
                 return Ok(Some(ResolvedOperatorCall::new(
                     ResolvedCall::LocalFunction(Box::new(ResolvedLocalFunctionCall {
                         stmt_id: selected.statement,
@@ -1423,6 +1433,7 @@ impl Checker<'_> {
                         provided_arg_count: 0,
                         context_args: selected.context_args,
                         receiver: None,
+                        type_arguments,
                     })),
                     generic,
                 )));

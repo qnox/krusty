@@ -316,6 +316,30 @@ impl Emitter<'_> {
         }
     }
 
+    /// The slot a default lambda's parameter shares with the operand it stores again inside the
+    /// lambda's frame: kotlinc loads and stores the one local (`aload_2; astore_2`), the frame
+    /// naming it. The declaration reads exactly the value whose slot it takes.
+    fn default_lambda_parameter_slot(
+        &self,
+        declaration: ExprId,
+        initializer: Option<ExprId>,
+        slot_ty: Ty,
+    ) -> Option<u16> {
+        if !matches!(
+            self.ir.debug_local_provenance(declaration),
+            Some(IrDebugLocalProvenance::DefaultLambdaParameter { .. })
+        ) {
+            return None;
+        }
+        let IrExpr::GetValue(stored) = self.ir.expr(initializer?) else {
+            return None;
+        };
+        self.slots
+            .get(stored)
+            .filter(|(_, existing)| *existing == slot_ty)
+            .map(|(slot, _)| *slot)
+    }
+
     pub(super) fn emit_local_variable(
         &mut self,
         declaration: ExprId,
@@ -383,7 +407,8 @@ impl Emitter<'_> {
             .filter(|(_, existing)| {
                 *existing == slot_ty || (is_reference(*existing) && is_reference(slot_ty))
             })
-            .map(|(slot, _)| slot);
+            .map(|(slot, _)| slot)
+            .or_else(|| self.default_lambda_parameter_slot(declaration, initializer, slot_ty));
         // Reserve source declarations and argument-order holders before evaluating the initializer.
         // kotlinc's frame does the same, so an initializer's temporary occupies the next slot
         // rather than the variable's. An expanded callable's formal binding instead starts after
@@ -524,9 +549,7 @@ impl Emitter<'_> {
 
     /// Whether `index` is the receiver temporary of a later link of a folded safe-call chain.
     fn is_chained_receiver(&self, index: u32) -> bool {
-        self.safe_call_exit_temporaries
-            .values()
-            .any(|temporaries| temporaries.contains(&index))
+        self.safe_call_chains.is_chained_receiver(index)
     }
 
     /// The holders of one inline lambda invocation's operands, which start `statements`; returns

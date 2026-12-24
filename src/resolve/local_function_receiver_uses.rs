@@ -120,12 +120,14 @@ impl Checker<'_> {
         e: ExprId,
         stmt_id: StmtId,
         bound_receiver: bool,
+        type_arguments: Box<[Ty]>,
     ) {
         self.expr_lowers.insert(
             e,
             ExprLowering::LocalFunction {
                 stmt_id,
                 bound_receiver,
+                type_arguments,
             },
         );
         self.record_local_function_receiver_uses_at(

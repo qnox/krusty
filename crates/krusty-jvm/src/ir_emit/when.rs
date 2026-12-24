@@ -210,7 +210,13 @@ impl Emitter<'_> {
         let null_path = exit.map_or_else(|| code.new_label(), |(label, _)| label);
         // A guard folded to a constant `null` receiver jumps unconditionally: the selector is dead
         // and is not laid down, as `emit_when` treats a constant-false arm.
-        let always_null = self.emit_cond_branch(guard, null_path, true, code);
+        let always_null = if self.safe_call_chains.take_never_null_guard(expression) {
+            // `x == null` on a non-null value class: the operand is evaluated and dropped.
+            self.emit_discarded_comparison(guard, code);
+            false
+        } else {
+            self.emit_cond_branch(guard, null_path, true, code)
+        };
         let emit_arm = |emitter: &mut Self,
                         arm: u32,
                         after_diverging: bool,
@@ -292,25 +298,27 @@ impl Emitter<'_> {
                 });
         let selector_diverges = always_null || emit_arm(self, selector, false, code);
         self.active_safe_call_selector = enclosing_safe_call_selector;
+        if !selector_diverges
+            && (self.inside_condition || matches!(exit, Some((_, false))))
+            && crate::line_numbers::realizes_inlined_call(self.ir, selector_boundary)
+        {
+            // In a condition or safe-call chain, execution after an inlined selector resumes
+            // on the caller's line at the jump or outer null check, after the inline frame's
+            // provisional resumption nop.
+            let line = code.line_marks().last().map(|&(_, line)| line);
+            if let Some(line) = line {
+                code.resume_inlined_line_after_trailing_nop(line);
+            }
+        }
         if matches!(exit, Some((_, false))) {
             return;
         }
         if !selector_diverges {
-            if self.inside_condition
-                && crate::line_numbers::realizes_inlined_call(self.ir, selector_boundary)
-            {
-                // In a condition the safe-call join resumes on the caller's line. Keep that
-                // mark at the jump, after the inline frame's provisional resumption nop.
-                let line = code.line_marks().last().map(|&(_, line)| line);
-                if let Some(line) = line {
-                    code.resume_inlined_line_after_trailing_nop(line);
-                }
-            }
             code.goto(emission.end);
         }
         self.bind(null_path, code);
         // A chain's inner guards jumped here before its later receiver temporaries were stored.
-        if let Some(temporaries) = self.safe_call_exit_temporaries.remove(&null_path) {
+        if let Some(temporaries) = self.safe_call_chains.take_exit_temporaries(null_path) {
             self.unassigned_values.extend(temporaries);
         }
         code.restore_stack(&emission.entry_stack);
@@ -598,7 +606,10 @@ impl Emitter<'_> {
                 if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))
                     && matches!(
                         self.erased_reference_result(body),
-                        Some(super::operand_representation::ErasedResult::SharedCell { .. })
+                        Some(
+                            super::operand_representation::ErasedResult::SharedCell { .. }
+                                | super::operand_representation::ErasedResult::SharedCellAssertion,
+                        )
                     )
                 {
                     self.emit_consumed_operand(body, code)

@@ -2051,7 +2051,7 @@ impl Checker<'_> {
                                 if !call_sig.parameter_admits(parameter, expected, actual) {
                                     return None;
                                 }
-                                score += self.member_argument_score(expected, actual)?;
+                                score += self.member_argument_score(None, expected, actual)?;
                             }
                             Some(CallCandidateScore {
                                 rank: (score, std::cmp::Reverse(0), !call_sig.vararg),
