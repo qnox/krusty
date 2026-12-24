@@ -676,6 +676,19 @@ fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
 }
 
 #[test]
+fn native_library_private_class_of_secondary_constructors_only_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/dependencyPrivateSecondaryOnlyConstructors.kt");
+    super::box_reference_classes::checked_box(source, "DependencyPrivateSecondaryOnlyConstructors")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyPrivateSecondaryOnlyConstructors"),
+        Outcome::Pass,
+        "each secondary constructor of a private class must delegate to the superclass and run its initializers"
+    );
+}
+
+#[test]
 fn native_library_interface_private_member_called_by_a_default_runs() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyInterfacePrivateMemberCalledByDefault.kt"
