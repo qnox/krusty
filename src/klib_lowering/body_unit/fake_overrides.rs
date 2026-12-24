@@ -34,14 +34,29 @@ pub(super) fn inherited_local_member(
     resolve_inherited_local_member(linker.sources.bodies, &linker.active_module, callee)
 }
 
-/// The member the file-local `callee` of the active module is a fake override of, as the call of
-/// that member it links to, or `None` when `callee` is no fake override.
+/// The member the `callee` of the active module is a fake override of, as the call of that member
+/// it links to, or `None` when `callee` is no fake override. A fake override of a member of a
+/// class private to its file is named by the identity it would have in a public class, which no
+/// function serializes; it links to the declaration it inherits when that one is private to the
+/// library too, and to the provider member a public superclass declares when the walk from its
+/// public-form id finds one.
 pub(super) fn inherited_member(linker: &Linker<'_, '_>, callee: &KlibIrSignature) -> Inherited {
-    let &KlibIrSignature::FileLocal { file, slot } = callee else {
-        return Ok(None);
+    let signature = match callee {
+        &KlibIrSignature::FileLocal { file, slot } => {
+            KlibDeclarationSignature::FileLocal { file, slot }
+        }
+        KlibIrSignature::Public(member) if !linker.links_privately(callee) => {
+            KlibDeclarationSignature::Public(member.clone())
+        }
+        KlibIrSignature::Accessor(member) if !linker.links_privately(callee) => {
+            KlibDeclarationSignature::Accessor(member.clone())
+        }
+        KlibIrSignature::Public(_)
+        | KlibIrSignature::Accessor(_)
+        | KlibIrSignature::TypeParameter { .. } => return Ok(None),
     };
-    let signature = KlibDeclarationSignature::FileLocal { file, slot };
-    match linker
+    let is_file_local = matches!(signature, KlibDeclarationSignature::FileLocal { .. });
+    let inherited = match linker
         .sources
         .bodies
         .linked_origin(&linker.active_module, &signature)
@@ -49,21 +64,27 @@ pub(super) fn inherited_member(linker: &Linker<'_, '_>, callee: &KlibIrSignature
         KlibCalleeOrigin::Exact(KlibDependencyCallable {
             declaration: KlibDeclarationSignature::Public(member),
             ..
-        }) => Ok(Some(KlibIrSignature::Public(member))),
+        }) => KlibIrSignature::Public(member),
         KlibCalleeOrigin::Exact(KlibDependencyCallable {
             declaration: KlibDeclarationSignature::Accessor(member),
             ..
-        }) => Ok(Some(KlibIrSignature::Accessor(member))),
+        }) => KlibIrSignature::Accessor(member),
         // A member a class private to its file inherits from a public superclass: the fake
         // override has no serialized declaration, and the walk from its public-form id finds the
         // provider member.
-        KlibCalleeOrigin::Missing => linker
-            .sources
-            .bodies
-            .module_inherited_public_member(&linker.active_module, callee)
-            .map_err(|detail| KlibBodyDeclineReason::SignatureMismatch(detail.to_owned())),
-        KlibCalleeOrigin::Exact(_) | KlibCalleeOrigin::Ambiguous => Ok(None),
-    }
+        KlibCalleeOrigin::Missing => {
+            return linker
+                .sources
+                .bodies
+                .module_inherited_public_member(&linker.active_module, callee)
+                .map_err(|detail| KlibBodyDeclineReason::SignatureMismatch(detail.to_owned()))
+        }
+        KlibCalleeOrigin::Exact(_) | KlibCalleeOrigin::Ambiguous => return Ok(None),
+    };
+    Ok(
+        (is_file_local || (&inherited != callee && linker.links_privately(&inherited)))
+            .then_some(inherited),
+    )
 }
 
 /// What the emitted body of `identity` reaches: its serialized edges, with a call of a fake
