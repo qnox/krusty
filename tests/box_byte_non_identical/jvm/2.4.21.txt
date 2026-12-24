@@ -36,7 +36,6 @@ assert/alwaysEnable.kt
 basics/k42000_1.kt
 basics/k42000_crossmodule.kt
 basics/spread_operator_0.kt
-basics/unchecked_cast6.kt
 bce/bceCases.kt
 bce/delegatedProperty.kt
 bce/forEachIndexedTest.kt
@@ -365,7 +364,6 @@ delegation/hiddenSuperOverrideIn1.0.kt
 delegation/ifWithCallableReferenceInLazy.kt
 delegation/kt30102_comparable.kt
 delegation/smartCastedDelegation.kt
-destructuringDeclInLambdaParam/withIndexed.kt
 devirtualization/anonymousObject.kt
 diagnostics/functions/tailRecursion/checkStackDepth.kt
 diagnostics/functions/tailRecursion/kt47084_lambdaInDefaultArgument.kt
@@ -645,7 +643,6 @@ localClasses/kt45383.kt
 localClasses/localClassCaptureExtensionReceiver.kt
 localClasses/localDataClass.kt
 localClasses/nameWithWhitespace.kt
-lower/forLoopsLowering/progressions.kt
 multiplatform/k2/annotations/expectAnnotationCallInLibrary.kt
 multiplatform/k2/annotations/optionalExpectation.kt
 multiplatform/k2/annotations/optionalExpectationAnnotation.kt
@@ -750,7 +747,6 @@ regressions/intersectionArgumentFixedByInvariantSibling.kt
 regressions/invisibleJavaFieldYieldsToExtensionProperty.kt
 regressions/knownPrimaryConstructorRoles.kt
 regressions/kt10143.kt
-regressions/kt15196.kt
 regressions/kt2470.kt
 regressions/kt344.kt
 regressions/kt47279.kt
@@ -872,7 +868,6 @@ typealias/typeAliasInAnonymousObjectType.kt
 unit/kt4265.kt
 unitConversion/unitConversionWithKotlinSam.kt
 unitConversion/unitConversionWithSamSubtype.kt
-unsignedTypes/forEachIndexedInListOfUInts.kt
 unsignedTypes/implicitIntegerCoercionNamedArg.kt
 unsignedTypes/implicitIntegerCoercionOverloadResolutionAmbiguity.kt
 unsignedTypes/inUnsignedRange.kt
