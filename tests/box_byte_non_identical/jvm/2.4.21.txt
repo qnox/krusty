@@ -124,7 +124,6 @@ classes/kt633.kt
 classes/kt723.kt
 classes/nestedInitBlocksWithLambda.kt
 classes/typedDelegation.kt
-closures/captureExtensionReceiver.kt
 closures/captureInSuperConstructorCall/constructorParameterAndLocalCapturedInLambdaInLocalClass.kt
 closures/captureInSuperConstructorCall/localCapturedInAnonymousObjectInLocalClass2.kt
 closures/captureInSuperConstructorCall/localCapturedInLambdaInInnerClassInLocalClass.kt
@@ -587,13 +586,10 @@ lambda/lambda_kt49360_withFlow.kt
 lateinit/innerIsInitialized.kt
 localClass/localFunctionInLocalClass.kt
 localClasses/closureWithSelfInstantiation.kt
-localClasses/inLocalExtensionFunction.kt
-localClasses/inLocalExtensionProperty.kt
 localClasses/kt10835.kt
 localClasses/kt10835a.kt
 localClasses/kt2700.kt
 localClasses/kt45383.kt
-localClasses/localClassCaptureExtensionReceiver.kt
 localClasses/localDataClass.kt
 localClasses/nameWithWhitespace.kt
 lower/forLoopsLowering/progressions.kt
