@@ -410,7 +410,6 @@ fullValueClasses/crossModuleRepresentationBridges.kt
 fullValueClasses/inapplicableTypes.kt
 fullValueClasses/kt70461.kt
 funInterface/castFromAny.kt
-funInterface/contravariantIntersectionTypeWithNonTrivialCommonSupertype.kt
 funInterface/funInterfaceTypealias.kt
 funInterface/funInterfaceWithSuspendMethod.kt
 funInterface/inlinedSamWrapper.kt
@@ -686,9 +685,6 @@ reflection/types/typeArguments.kt
 reflection/types/useSiteVariance.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
 regressions/InlineObjectInSuspendLambda.kt
-regressions/LambdaResultIntersectionArgument.kt
-regressions/LocalIntersectionArgument.kt
-regressions/LocalIntersectionListOf.kt
 regressions/NullFunctionValueSuspendConversion.kt
 regressions/NullableFunctionValueSuspendConversion.kt
 regressions/ReceiverLifetimeContrast.kt
