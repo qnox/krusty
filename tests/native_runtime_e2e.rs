@@ -984,6 +984,11 @@ fn posix_sockets_and_epoll_serve_a_loopback_connection() {
 }
 
 #[test]
+fn posix_address_text_is_written_and_read_as_glibc_does() {
+    run_driver_everywhere("posix_inet");
+}
+
+#[test]
 fn posix_threads_keep_their_own_errno_and_share_mutexes() {
     run_driver_everywhere_building_only_on("posix_threads", SIGNAL_ACTIONS_NOT_EMULATED);
 }
