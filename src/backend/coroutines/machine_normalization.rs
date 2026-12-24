@@ -179,7 +179,10 @@ mod tests {
             param_checks: Vec::new(),
         });
         let suspend = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(leaf)),
+            callee: Box::new(Callee::Local {
+                function: leaf,
+                type_arguments: Box::new([]),
+            }),
             dispatch_receiver: None,
             args: Vec::new(),
         });
