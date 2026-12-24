@@ -9,8 +9,7 @@
 //! a class literal naming an `object` as its argument. The stdlib body is not emitted.
 
 use krusty::backend::DependencyCallableSignature;
-use krusty::ir::AnnoValue;
-use krusty::types::{wk, Ty, TypeName};
+use krusty::types::{wk, Ty};
 
 use super::*;
 use crate::class_tokens::AssociatedObject;
@@ -47,7 +46,15 @@ impl Body<'_> {
             {
                 continue;
             }
-            for (key, object) in self.associated_objects_of(class) {
+            let declared = krusty::backend::associated_objects::associated_objects_of(
+                self.ir,
+                self.classifiers,
+                class,
+            );
+            for (key, object) in declared {
+                let object = object.obj_internal().ok_or_else(|| {
+                    format!("an associated object that is not a class (`{object:?}`)")
+                })?;
                 let owner = self.type_info(self.ir.classes[class as usize].fq_name)?;
                 let key = self.type_info(key)?;
                 let getter = self.singleton_getter(object)?;
@@ -57,31 +64,5 @@ impl Body<'_> {
             }
         }
         Ok(())
-    }
-
-    /// The `(annotation class, object class)` pairs a class's annotations associate with it, in
-    /// declaration order: an application of an `@AssociatedObjectKey` annotation whose argument
-    /// is a class literal.
-    fn associated_objects_of(&self, class: ClassId) -> Vec<(TypeName, TypeName)> {
-        self.ir.classes[class as usize]
-            .applied_annotations
-            .applications()
-            .filter(|application| {
-                self.classifiers
-                    .classifier(application.internal)
-                    .is_some_and(|annotation| {
-                        annotation
-                            .annotations
-                            .iter()
-                            .any(|meta| meta.annotation == wk::associated_object_key())
-                    })
-            })
-            .filter_map(|application| match application.values.as_slice() {
-                [(_, AnnoValue::Class(object))] => object
-                    .obj_internal()
-                    .map(|object| (application.internal, object)),
-                _ => None,
-            })
-            .collect()
     }
 }

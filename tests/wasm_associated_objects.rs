@@ -4,12 +4,9 @@
 //! PLATFORM-SPECIFIC: `@AssociatedObjectKey` does not exist on the JVM, so this program cannot
 //! join the shared `tests/box_regressions` inventory; the Wasm lanes run it here.
 
-use super::{focused_wasm_lane_available, WasmLane, DECLINE_PREFIX};
-use crate::box_lane::{self, Lane, Outcome};
-use krusty::kotlin_version::KotlinVersion;
+use super::super::{focused_wasm_lane_available, WasmLane};
+use crate::box_lane::{Lane, Outcome};
 use krusty_wasm::WasmTarget;
-
-const RELEASE: KotlinVersion = KotlinVersion::V2_5_0;
 
 const PROGRAM: &str = r#"
 // WITH_STDLIB
@@ -58,12 +55,6 @@ fun box(): String {
 #[test]
 fn a_class_answers_the_object_associated_under_each_key_on_both_wasm_hosts() {
     let stem = "wasmAssociatedObjects";
-    let mut features = krusty::features::LangFeatures::for_release(
-        RELEASE,
-        krusty::language_version::LanguageVersion::default_for(RELEASE),
-        krusty::language_version::LanguageVersion::default_for(RELEASE),
-    );
-    features.apply_source_directives(PROGRAM);
     for target in WasmTarget::ALL {
         let lane = WasmLane { target };
         assert!(
@@ -71,21 +62,13 @@ fn a_class_answers_the_object_associated_under_each_key_on_both_wasm_hosts() {
             "{stem} requires its {} lane",
             target.name()
         );
-        let backend = lane.backend(PROGRAM).expect("the Wasm backend options");
-        let program = box_lane::compile_with_features(
-            &[(stem.to_string(), PROGRAM.to_string())],
-            PROGRAM,
-            lane.test_target(),
-            &backend,
-            "box",
-            DECLINE_PREFIX,
-            &features,
-        )
-        .unwrap_or_else(|outcome| {
-            panic!("{stem} on {}: {outcome:?}", target.name());
-        });
         assert_eq!(
-            lane.run_artifacts(&std::env::temp_dir(), stem, "single", PROGRAM, program),
+            lane.compile_and_run(
+                &std::env::temp_dir(),
+                stem,
+                &[(format!("{stem}.kt"), PROGRAM.to_owned())],
+                PROGRAM,
+            ),
             Outcome::Pass,
             "{stem} on {}",
             target.name()
