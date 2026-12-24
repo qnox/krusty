@@ -1349,6 +1349,29 @@ fn wasm_library_references_a_suspend_member_another_library_overrides() {
     }
 }
 
+/// A library call of a generic member that a file-private class inherits from a public class.
+#[test]
+fn wasm_library_calls_a_generic_member_inherited_through_a_private_class_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyCallsAGenericMemberInheritedThroughAPrivateClass.kt"
+    );
+    let stem = "DependencyCallsAGenericMemberInheritedThroughAPrivateClass";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a generic member inherited through a private class on {}",
+            target.name()
+        );
+    }
+}
+
 /// A library body converts a function-typed value to a suspend function type.
 #[test]
 fn wasm_library_dependency_body_converts_a_function_value_to_suspend_runs() {

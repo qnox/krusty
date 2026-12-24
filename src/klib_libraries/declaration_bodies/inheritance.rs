@@ -28,6 +28,43 @@ enum ClassScope {
 }
 
 impl KlibDeclarationBodies {
+    /// The public member the file-local fake override `signature` of `module` stands for: a
+    /// member a class private to its file inherits from a public superclass, which is a call of
+    /// that provider member. `Ok(None)` when `signature` is no fake override, inherits no single
+    /// declaration, or inherits one the library keeps private to its file. A walk that cannot
+    /// read the hierarchy is an error, not one of those answers.
+    pub(crate) fn module_inherited_public_member(
+        &self,
+        module: &str,
+        signature: &KlibIrSignature,
+    ) -> Result<Option<KlibIrSignature>, &'static str> {
+        let Some(&library) = self.modules.get(module) else {
+            return Ok(None);
+        };
+        // The fake override's id is the one it would have in a public class.
+        let Some(identity) = self.libraries[library].file_private_identity(signature) else {
+            return Ok(None);
+        };
+        let Ok(inherited) = <[KlibDependencyCallable; 1]>::try_from(
+            self.overridden_declarations(module, &identity)?,
+        ) else {
+            return Ok(None);
+        };
+        let [inherited] = inherited;
+        let KlibCalleeOrigin::Exact(_) =
+            self.callee_origin(&inherited.module, &inherited.declaration)
+        else {
+            return Ok(None);
+        };
+        Ok(match inherited.declaration {
+            KlibDeclarationSignature::Public(public) => Some(KlibIrSignature::Public(public)),
+            KlibDeclarationSignature::Accessor(accessor) => {
+                Some(KlibIrSignature::Accessor(accessor))
+            }
+            KlibDeclarationSignature::FileLocal { .. } => None,
+        })
+    }
+
     /// The one serialized declaration the fake override `declaration` inherits. Of several
     /// inherited declarations, only one with a body is the implementation it inherits; more than
     /// one is ambiguous. When none has a body, the fake override is abstract and stands for the
