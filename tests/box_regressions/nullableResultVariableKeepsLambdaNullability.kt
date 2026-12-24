@@ -36,6 +36,7 @@ class Manager(private val parent: Manager?, private val present: Boolean) {
 }
 
 fun box(): String {
+    if (!gateWorks()) return "pass with value"
     val chain = Manager(Manager(null, true), false)
     if (chain.viaElvis("a")?.key != "a") return "elvis"
     if (chain.viaReturn("b")?.key != "b") return "return"
@@ -46,3 +47,13 @@ fun box(): String {
     if (Manager(null, true).viaList("g")[0]?.key != "g") return "list"
     return "OK"
 }
+
+class Gate {
+    inline fun <T> pass(value: T, action: () -> T?): T? = if (value == null) null else action()
+    fun choose(stop: Boolean): String? = pass("OK") {
+        if (stop) return null
+        "OK"
+    }
+}
+
+fun gateWorks(): Boolean = Gate().choose(true) == null && Gate().choose(false) == "OK"

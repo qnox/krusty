@@ -2222,6 +2222,18 @@ fn formal_is_lambda_result(signature: &GenericSig, formal: &str) -> bool {
         })
 }
 
+/// [`formal_is_lambda_result`] for a variable no other value parameter mentions: `pass(value: T,
+/// action: () -> T?)` takes `T` from `value` as well, so the expectation's non-null half stays its
+/// solution there and the lambda is not the variable's only evidence.
+fn formal_has_only_lambda_evidence(signature: &GenericSig, formal: &str) -> bool {
+    let formals = [crate::types::TyParamName::new(formal)];
+    formal_is_lambda_result(signature, formal)
+        && !signature.params.iter().any(|ty| {
+            !matches!(ty.non_null().kind(), TyKind::Fun(_))
+                && crate::types::ty_mentions_param(*ty, &formals)
+        })
+}
+
 /// `X?` expected as `A?` bounds `X` by `A?` from above (`X <: A?`), not `X = A`. Wherever the
 /// declared result and the expectation meet at a nullable lambda-result variable, in the result
 /// itself or in a type argument (`Pair<X?, Int>`), the variable keeps the expectation's null half
@@ -2235,7 +2247,7 @@ fn keep_expected_null_halves(
     match (declared.kind(), expected.kind()) {
         (TyKind::Nullable(declared_inner), TyKind::Nullable(expected_inner)) => {
             if let TyKind::TyParam(name, _) | TyKind::Var(name, _) = declared_inner.kind() {
-                if formal_is_lambda_result(signature, name.as_str())
+                if formal_has_only_lambda_evidence(signature, name.as_str())
                     && bindings.get(name.as_str()).copied() == Some(expected.non_null())
                 {
                     bindings.insert(name, expected);
