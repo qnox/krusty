@@ -1730,6 +1730,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
             if let Some(record) = super::same_library_class::declared_override(
                 identity,
                 self.sources.declarations,
+                self.sources.bodies,
                 supertypes,
                 property,
                 &|sub, owner| self.applied_supertype(sub, owner),
