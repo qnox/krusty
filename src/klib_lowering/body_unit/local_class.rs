@@ -1,6 +1,7 @@
 //! Installing a same-library class into the unit that lowers its bodies, and linking calls of
 //! the members it installs.
 
+use super::super::function_type_invoke::{FunctionTypeInvoke, InvokeImplementation};
 use super::*;
 use crate::ir::{IrExpr, IrFile};
 use crate::metadata::klib_ir::KlibIrSignature;
@@ -300,6 +301,7 @@ impl<'s> Linker<'_, 's> {
                 ir,
                 prepared.classifier,
                 function,
+                member.function,
                 &member.overrides,
                 self.sources.externals,
                 self.sources.declarations,
@@ -573,6 +575,7 @@ impl<'s> Linker<'_, 's> {
                 ir,
                 prepared.classifier,
                 function,
+                member.function,
                 &member.overrides,
                 self.sources.externals,
                 self.sources.declarations,
@@ -965,17 +968,39 @@ fn publish_overrides(
     ir: &mut IrFile,
     owner: crate::types::TypeName,
     function: crate::ir::FunId,
+    klib_function: &KlibIrFunction,
     overrides: &[super::super::same_library_class::MemberOverride],
     externals: &HashMap<KlibDependencyCallable, EmittedDependencyCallable>,
     declarations: &dyn crate::symbol_source::SymbolSource,
 ) -> Result<(), KlibBodyDeclineReason> {
-    if overrides.is_empty() {
-        return Ok(());
-    }
     let implementation = &ir.functions[function as usize];
     let implementation_parameters = implementation.params.clone();
     let implementation_result = implementation.ret;
     let name = implementation.name.clone();
+    let suspend = ir.suspend_funs.contains(&function);
+    let parameter_identities = (0..implementation_parameters.len())
+        .map(|ordinal| crate::fir::ResolvedParameterIdentity::Unnamed {
+            ordinal: u32::try_from(ordinal).expect("a parameter ordinal fits u32"),
+        })
+        .collect::<Vec<_>>();
+    for symbol in &klib_function.overridden {
+        let Some(invoke) = FunctionTypeInvoke::of(declarations, symbol)? else {
+            continue;
+        };
+        invoke.publish(
+            ir,
+            InvokeImplementation {
+                implementation: None,
+                function: Some(function),
+                owner,
+                name: &name,
+                parameters: &implementation_parameters,
+                parameter_identities: &parameter_identities,
+                result: implementation_result,
+                suspend,
+            },
+        )?;
+    }
     for edge in overrides {
         let external = registered_override_handle(&edge.identity, externals, declarations)?;
         if edge.declared_parameters.len() != implementation_parameters.len()
