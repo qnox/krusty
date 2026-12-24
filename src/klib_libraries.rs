@@ -9,6 +9,7 @@
 //! selection candidates is lazy and memoized per lookup key. [`KlibDeclarationBodies`] answers the
 //! other half of that join: the decoded IR body serialized under a published signature.
 
+mod annotation_construction_defaults;
 mod archives;
 mod builtin_realizations;
 mod classifier_records;
@@ -122,9 +123,15 @@ impl KlibLibraries {
                     .inventory
                     .dependency_declaring_class(identity)
                     .map_or(&package, |(_, class)| class.type_parameters.enclosing());
-                lookup::published_function(&self.identities, loaded, placement, enclosing)
-                    .callable
-                    .external_identity?
+                lookup::published_function(
+                    &self.inventory,
+                    &self.identities,
+                    loaded,
+                    placement,
+                    enclosing,
+                )
+                .callable
+                .external_identity?
             } else if let Some((placement, loaded, classifier)) =
                 self.inventory.dependency_property(identity)
             {
@@ -148,6 +155,7 @@ impl KlibLibraries {
                 self.inventory.dependency_constructor(identity)
             {
                 classifier_records::published_constructor(
+                    &self.inventory,
                     &self.identities,
                     owner,
                     classifier,
