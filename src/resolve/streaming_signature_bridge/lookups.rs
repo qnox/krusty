@@ -513,6 +513,20 @@ impl ProductionSignatureSemantics<'_> {
                 },
             ));
         }
+        if reference.is_bare_runtime_operand() && reference.targs.is_empty() && !formals.is_empty()
+        {
+            // `value as Alias`: the alias denotes the classifier its expansion applies, and the
+            // operand supplies that classifier's arguments (`resolve_runtime_type_operand`).
+            let raw = expansion
+                .non_null()
+                .kotlin_class_internal()
+                .map(Ty::obj_name)?;
+            return Some(if expansion.is_nullable() || reference.nullable() {
+                Ty::nullable(raw)
+            } else {
+                raw
+            });
+        }
         if reference.is_class_literal_lhs() && !reference.targs.is_empty() {
             // The checker reports these arguments (`class_literal_type_arguments`) regardless of
             // whether their count fits. An exact-arity useless application still contributes its

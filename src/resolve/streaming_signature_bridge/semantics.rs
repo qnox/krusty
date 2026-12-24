@@ -672,6 +672,51 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         self.evaluate_written_type_application(graph, expression, evaluate_argument)
     }
 
+    fn resolve_runtime_type_operand(
+        &self,
+        scope: crate::fir::SignatureScope,
+        origin: crate::fir::OriginId,
+        syntax: crate::fir::HeaderTypeId,
+        operand: crate::fir::ResolvedTy,
+        graph: &crate::fir::SignatureGraph,
+    ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
+        let mut reference = graph.transient_type_ref(syntax).ok_or_else(Self::failure)?;
+        reference.flags = reference.flags.with_bare_runtime_operand(true);
+        let site = SelectedTypeSite::graph(graph.written_type_id(syntax), origin);
+        let written =
+            self.resolve_signature_type_reference_at(scope, scope, &reference, true, Some(site))?;
+        self.record_type_spelling_projection(Some(site), written);
+        if !self.project_graph_type_spelling_sites(graph, syntax, written) {
+            return Err(Self::failure());
+        }
+        // A classifier written without arguments that declares some is bare: the operand's type
+        // determines them, by the rule the body checker applies to the same written type.
+        let class = written.non_null();
+        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+        let source = self.source_over(&module);
+        let applied = match class.kotlin_class_internal() {
+            Some(name)
+                if class.type_args().is_empty()
+                    && self
+                        .with_resolver(scope, |resolver| resolver.classifier(name))
+                        .is_ok_and(|shape| !shape.type_params.is_empty()) =>
+            {
+                let proven = crate::symbol_resolver::apply_subtype_arguments_from_supertype(
+                    &source,
+                    class,
+                    operand.get().approximate_captures().non_null(),
+                );
+                if written.is_nullable() {
+                    Ty::nullable(proven)
+                } else {
+                    proven
+                }
+            }
+            _ => written,
+        };
+        crate::fir::ResolvedTy::new(applied).map_err(|_| Self::failure())
+    }
+
     fn resolve_contextual_type(
         &self,
         scope: crate::fir::SignatureScope,

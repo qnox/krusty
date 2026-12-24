@@ -2317,6 +2317,16 @@ impl SignatureSemantics for TestSignatureSemantics {
     ) -> Result<ResolvedTy, DiagnosticId> {
         self.resolve_type(scope, origin, syntax, graph)
     }
+    fn resolve_runtime_type_operand(
+        &self,
+        scope: SignatureScope,
+        origin: OriginId,
+        syntax: HeaderTypeId,
+        _operand: ResolvedTy,
+        graph: &SignatureGraph,
+    ) -> Result<ResolvedTy, DiagnosticId> {
+        self.resolve_type(scope, origin, syntax, graph)
+    }
     fn select_value(
         &self,
         _scope: SignatureScope,

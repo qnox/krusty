@@ -677,6 +677,17 @@ pub trait SignatureSemantics:
         graph: &SignatureGraph,
     ) -> Result<ResolvedTy, DiagnosticId>;
 
+    /// Resolve the type written on the right of `as`: a bare generic classifier (or a generic
+    /// alias of one) takes the arguments `operand` proves.
+    fn resolve_runtime_type_operand(
+        &self,
+        scope: SignatureScope,
+        origin: OriginId,
+        syntax: HeaderTypeId,
+        operand: ResolvedTy,
+        graph: &SignatureGraph,
+    ) -> Result<ResolvedTy, DiagnosticId>;
+
     fn select_value(
         &self,
         scope: SignatureScope,

@@ -1649,6 +1649,21 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                         );
                         semantics.resolve_contextual_type(scope, origin, syntax, expected, graph)
                     }
+                    SigExpr::RuntimeTypeOperand {
+                        operand,
+                        syntax,
+                        scope,
+                        origin,
+                    } => {
+                        let operand = evaluate_expression(
+                            semantics, owner, operand, graph, demand, memo, computing,
+                        )?;
+                        let scope = graph
+                            .scope(scope)
+                            .expect("a runtime type operand must retain its declaration scope");
+                        semantics
+                            .resolve_runtime_type_operand(scope, origin, syntax, operand, graph)
+                    }
                     SigExpr::Value(selection) => {
                         let selection = graph
                             .value_selection(selection)

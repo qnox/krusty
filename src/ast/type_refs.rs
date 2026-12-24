@@ -124,6 +124,9 @@ impl TrFlags {
     // the class-literal checker is their diagnostic authority because kotlinc judges them by its
     // own rule rather than as an ordinary type's arity.
     const CLASS_LITERAL_LHS: u16 = 1 << 11;
+    // The type written on the right of `as`, resolved for its classifier alone: a bare generic
+    // alias denotes the classifier its expansion applies, whose arguments come from the operand.
+    const BARE_RUNTIME_OPERAND: u16 = 1 << 12;
 
     #[inline]
     const fn with(mut self, mask: u16, on: bool) -> Self {
@@ -187,6 +190,10 @@ impl TrFlags {
     pub const fn with_class_literal_lhs(self, on: bool) -> Self {
         self.with(Self::CLASS_LITERAL_LHS, on)
     }
+    #[inline]
+    pub const fn with_bare_runtime_operand(self, on: bool) -> Self {
+        self.with(Self::BARE_RUNTIME_OPERAND, on)
+    }
 }
 
 impl TypeRef {
@@ -203,6 +210,10 @@ impl TypeRef {
         }
     }
 
+    #[inline]
+    pub(crate) fn is_bare_runtime_operand(&self) -> bool {
+        self.flags.has(TrFlags::BARE_RUNTIME_OPERAND)
+    }
     #[inline]
     pub(crate) fn is_class_literal_lhs(&self) -> bool {
         self.flags.has(TrFlags::CLASS_LITERAL_LHS)
