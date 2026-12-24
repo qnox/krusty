@@ -937,6 +937,18 @@ Performance-relevant harness state:
   tests are one process of 1.3 GiB. A 16 GiB host that is otherwise idle keeps one job per CPU; a
   sandbox whose memory other builds share gets fewer jobs instead of the kernel's OOM kill. An
   explicit `CARGO_BUILD_JOBS` is kept.
+- `scripts/smoke.sh` holds a machine-wide advisory lock (`flock` on
+  `${XDG_RUNTIME_DIR:-/tmp}/krusty-build.lock`, or `KRUSTY_BUILD_LOCK`) around each of its heavy cargo
+  runs (the test binaries, the CLI, the clippy baseline; `scripts/build-lock.sh`), so smoke runs that
+  share a machine build one after another instead of together: the job bound above looks at free
+  memory only when a build starts, and two builds that start while memory looks free are both killed.
+  A run that has to wait prints `smoke: waiting for another build ...`. The lock is on a file
+  descriptor, so the kernel drops it when its holder dies; it is held around a build, never across a
+  run, so conformance lanes are not queued behind another run's build. The wait is the length of the
+  build in front: minutes after a cold build, seconds after a warm incremental one, and a run that only
+  needs a warm rebuild still waits for a cold one ahead of it. `KRUSTY_SMOKE_NO_BUILD_LOCK=1` skips
+  the lock; a host without `flock` builds unlocked after a note. `run-tests.sh` and the dev loops do
+  not take it.
 - Directory classpath entries are shipped into the box runner's per-request classloader, so lib
   static state is fresh per `box()` call and runner JVMs are shared across tests.
 
