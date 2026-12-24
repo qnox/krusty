@@ -503,6 +503,20 @@ retries, and fails when one cannot be fetched. A test process fetches a missing 
 shared download budget, so a slow transfer there starves every later case; the conformance rows run
 this script first, with a cache keyed by the descriptors.
 
+`scripts/smoke.sh` runs `scripts/smoke-provision.sh` after building the test binaries and before the
+lib tests, because a few lib tests read downloads they do not provision themselves and an empty cache
+(a fresh checkout, or a sandbox restarted with its caches gone) made them fail like a real regression.
+It runs the script above, then the krusty lib test binary's ignored
+`toolchain::tests::provision_lib_test_downloads`, which resolves the coroutines runtime and the target
+stdlib KLIBs through the same `crate::toolchain` functions the tests call, so the coordinates live in
+one place. Cached artifacts are skipped, so a warm cache prints nothing. A download that fails prints
+`smoke: environment: could not download <artifact> (<reason>); lib tests that need it will fail` and
+smoke keeps going: the lib tests that do not need it still run, a test that does fails with its own
+message, and a failing lib run after such a line ends with an `environment` summary line, so a missing
+download is not mistaken for a test failure. `KRUSTY_SMOKE_PROVISION=0` skips the step and
+`KRUSTY_SMOKE_PROVISION_TIMEOUT_SECONDS` (default 3600) bounds each of its two sources.
+`just smoke-provision-tests` covers it offline.
+
 ## CLI Corpus Ratchet
 
 `kotlin_cli_jvm_conformance` (in the `conformance` binary) runs Kotlin's own command-line test
