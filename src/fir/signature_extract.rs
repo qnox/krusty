@@ -789,14 +789,23 @@ impl SignatureConstraintExtractor {
         {
             return Ok(self.compact_type(ty, scope, origin));
         }
+        let compact = self.compact_type(ty, scope, origin);
+        // Only a plainly written classifier or alias can be bare; anything compact capture
+        // expanded into a template keeps its own expression.
+        let Some(SigExpr::Type {
+            syntax,
+            scope: type_scope,
+            origin: type_origin,
+        }) = self.graph.expr(compact)
+        else {
+            return Ok(compact);
+        };
         let operand = self.expression(file, operand, scope, origin)?;
-        let syntax = self.graph.add_type_syntax(&written);
-        let origin = origin(ty.span);
         Ok(self.graph.add_expr(SigExpr::RuntimeTypeOperand {
             operand,
             syntax,
-            scope,
-            origin,
+            scope: type_scope,
+            origin: type_origin,
         }))
     }
 

@@ -2651,7 +2651,9 @@ fn result_abbreviation<S: SignatureSemantics>(
                 expression: SigExprId,
             ) -> Option<ResolvedTypeAbbreviation> {
                 match graph.expr(expression)? {
-                    SigExpr::Type { origin, .. } => semantics.type_result_abbreviation(origin),
+                    SigExpr::Type { origin, .. } | SigExpr::RuntimeTypeOperand { origin, .. } => {
+                        semantics.type_result_abbreviation(origin)
+                    }
                     SigExpr::Nullable(base)
                     | SigExpr::NonNullable(base)
                     | SigExpr::NotNullOperator(base) => {
@@ -2666,7 +2668,7 @@ fn result_abbreviation<S: SignatureSemantics>(
         }
         // A written type is the value of an `as` cast: its type carries the alias it was spelled
         // through.
-        SigExpr::Type { origin, .. } => {
+        SigExpr::Type { origin, .. } | SigExpr::RuntimeTypeOperand { origin, .. } => {
             let root = semantics.type_result_abbreviation(origin);
             // A written application's arguments are expressions of their own, and one spelled
             // through an alias abbreviates its place in the result (`List<Handler>`). An alias use
@@ -2746,7 +2748,9 @@ fn type_argument_abbreviation<S: SignatureSemantics>(
     argument: SigExprId,
 ) -> Option<ResolvedTypeAbbreviation> {
     match graph.expr(argument)? {
-        SigExpr::Type { origin, .. } => semantics.type_result_abbreviation(origin),
+        SigExpr::Type { origin, .. } | SigExpr::RuntimeTypeOperand { origin, .. } => {
+            semantics.type_result_abbreviation(origin)
+        }
         _ => None,
     }
 }
