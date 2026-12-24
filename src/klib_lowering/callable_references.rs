@@ -4,7 +4,7 @@ use crate::libraries::function_classifiers;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrExpr, KlibIrExprId, KlibIrExprKind,
     KlibIrFunctionId, KlibIrMemberAccess, KlibIrNullability, KlibIrParameter, KlibIrStatement,
-    KlibIrType,
+    KlibIrType, KlibIrTypeOperator,
 };
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbolKind};
 use crate::types::{Ty, TyKind};
@@ -230,9 +230,19 @@ pub(super) fn declaration_reference<'a>(
     })
 }
 
+/// Whether `value` reads `parameter`. Kotlin 2.4 serializes the bound receiver of an inherited
+/// function invocation as an implicit upcast of the parameter read to the function supertype; the
+/// cast changes only the static type, never the value, so it still reads the parameter.
 fn reads_parameter(arena: &KlibIrArena, value: KlibIrExprId, parameter: &KlibIrParameter) -> bool {
-    matches!(&arena.expr(value).kind,
-        KlibIrExprKind::GetValue { symbol, .. } if symbol == &parameter.base.symbol)
+    match &arena.expr(value).kind {
+        KlibIrExprKind::GetValue { symbol, .. } => symbol == &parameter.base.symbol,
+        KlibIrExprKind::TypeOperator {
+            operator: KlibIrTypeOperator::ImplicitCast,
+            argument,
+            ..
+        } => reads_parameter(arena, *argument, parameter),
+        _ => false,
+    }
 }
 
 /// The declared function supertype of one exact reflective application. Nominal reflective
