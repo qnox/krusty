@@ -371,7 +371,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         }),
         Quirk::JvmCompanionExtensionUseFromDependencyFailsToLower => Some(Defect {
             fixed_on: &[],
-            source: include_str!("kotlinc_defects/companionExtensionsFromDependency.kt"),
+            source: include_str!("box_regressions/multimodule/companionExtensionsFromDependency.kt"),
             java: &[],
             separate_fragments: false,
             with_defect: Outcome::Rejected,
@@ -2097,8 +2097,8 @@ fn a_dependencys_companion_extension_fails_in_the_jvm_lowering_until_fixed() {
     let quirk = Quirk::JvmCompanionExtensionUseFromDependencyFailsToLower;
     let fix = format!("-Xfix-kotlinc-defects={}", quirk.name());
     for source in [
-        include_str!("kotlinc_defects/companionExtensionsFromDependency.kt"),
-        include_str!("kotlinc_defects/companionExtensionVersionOverloadsFromDependency.kt"),
+        include_str!("box_regressions/multimodule/companionExtensionsFromDependency.kt"),
+        include_str!("box_regressions/multimodule/CompanionExtensionVersionOverloadsAcrossModules.kt"),
     ] {
         let case = Defect {
             source,

@@ -1,3 +1,5 @@
+// KOTLINC_VERSION: [2.5.0,)
+// kotlinc before 2.5 fails in IR lowering on this program, so it cannot be the oracle.
 // LANGUAGE: +CompanionBlocks +CompanionExtensions
 // A dependency's written `companion fun/val/var C.name` is named through `C` once its package
 // brings it into scope: an explicit import of the name, or a star import of the package.
