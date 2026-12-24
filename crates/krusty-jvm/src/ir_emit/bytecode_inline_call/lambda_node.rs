@@ -431,15 +431,7 @@ impl Emitter<'_> {
     /// `StackValue.coerce` of a lambda body's reference value `carrier` to the reference class
     /// its method declares as `declared`, at the body's return: the carrier the method returns.
     fn cast_lambda_result(&mut self, declared: Ty, carrier: Ty, code: &mut CodeBuilder) -> Ty {
-        let physical = ir_ty_to_jvm(&declared);
-        if carrier.is_jvm_scalar()
-            || physical.is_jvm_scalar()
-            || self.is_value_class_ty(&declared)
-            || type_descriptor(physical) == type_descriptor(carrier)
-        {
-            return carrier;
-        }
-        let Some(internal) = checkcast_internal(physical) else {
+        let Some((internal, physical)) = self.lambda_result_cast(declared, carrier) else {
             return carrier;
         };
         let class = self.cw.class_ref(&internal);
