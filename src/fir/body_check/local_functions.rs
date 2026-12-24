@@ -397,6 +397,10 @@ impl BodyFirChecker<'_> {
             )?,
             parameter_types: self
                 .published_parameter_types(self.file.expr_span(expression), &selected.sig.params)?,
+            type_arguments: self.published_parameter_types(
+                self.file.expr_span(expression),
+                &selected.type_arguments,
+            )?,
         })
     }
 
@@ -489,6 +493,7 @@ impl BodyFirChecker<'_> {
             }),
             arguments: arguments.into_boxed_slice(),
             parameter_types: self.published_parameter_types(span, &selected.sig.params)?,
+            type_arguments: self.published_parameter_types(span, &selected.type_arguments)?,
         })
     }
 

@@ -61,7 +61,7 @@ mod initializer;
 mod tests;
 mod uses;
 
-pub(super) use uses::emitted_use_roots;
+pub use uses::emitted_use_roots;
 
 use crate::fx_hash::HashMap;
 use crate::ir::{Callee, ClassId, FunId, IrClass, IrExpr, IrFile};
@@ -356,7 +356,7 @@ pub fn withdraw_unread_entries(
         for (classifier, getter) in getters {
             let called = ir.exprs.iter().any(|node| {
                 matches!(node, IrExpr::Call { callee, .. }
-                    if matches!(&**callee, Callee::Local(function) if *function == getter))
+                    if matches!(&**callee, Callee::Local { function, .. } if *function == getter))
             });
             if read.contains(&classifier) || called {
                 continue;

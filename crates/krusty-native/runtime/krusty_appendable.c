@@ -22,8 +22,8 @@ KRef kt_string_builder_append_range(KRef self, KRef value, KRef start_index, KRe
     kt_int end = kt_unbox_int(end_index);
     /* `text` stays live in this local across every allocation below. */
     KRef text = value != NULL ? value : kt_string_utf8("null", 4);
-    kt_boolean walked = text->header.type->walk_length != NULL;
-    kt_int length = walked ? text->header.type->walk_length(text) : kt_string_length(text);
+    kt_boolean walked = KT_WALK(text->header.type, walk_length) != NULL;
+    kt_int length = walked ? KT_WALK(text->header.type, walk_length)(text) : kt_string_length(text);
     if (kt_pending_exception() != NULL) {
         return self;
     }
@@ -42,7 +42,7 @@ KRef kt_string_builder_append_range(KRef self, KRef value, KRef start_index, KRe
         return kt_string_builder_append(self, kt_string_substring(text, start, end));
     }
     for (kt_int index = start; index < end; index++) {
-        kt_char unit = text->header.type->walk_char_at(text, index);
+        kt_char unit = KT_WALK(text->header.type, walk_char_at)(text, index);
         if (kt_pending_exception() != NULL) {
             return self;
         }

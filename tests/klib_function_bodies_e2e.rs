@@ -392,6 +392,40 @@ fn kotlinc_reads_as_it_writes(program: &str, name: &str, shaped: &[&str]) {
     std::fs::remove_dir_all(work).expect("remove the dump directory");
 }
 
+/// kotlinc-native rejects a `$` in a class name, so no reference library exists to compare with:
+/// a class named with a literal dollar is written under that complete name wherever its identity
+/// appears, a member's `<this>` type included.
+#[test]
+fn a_class_named_with_a_literal_dollar_keeps_its_name_in_a_members_receiver_type() {
+    let source = "package lib\n\nclass `Owner$Literal` {\n    fun size(): Int = 1\n}\n";
+    let work = scratch("krusty-literal-dollar-receiver");
+    let library = write_library(&work, &[("Lib.kt".to_owned(), source.to_owned())]);
+    let dump = dump_ir(&library);
+    let declarations = dump
+        .lines()
+        .map(str::trim_start)
+        .filter(|line| {
+            [
+                "CLASS ",
+                "FUN name:size",
+                "VALUE_PARAMETER kind:DispatchReceiver",
+            ]
+            .iter()
+            .any(|kind| line.starts_with(kind))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        declarations,
+        [
+            "CLASS CLASS name:Owner$Literal signature:lib/Owner$Literal|[0] modality:FINAL visibility:public superTypes:[kotlin.Any]",
+            "FUN name:size signature:lib/Owner$Literal.size|[0] visibility:public modality:FINAL returnType:kotlin.Int",
+            "VALUE_PARAMETER kind:DispatchReceiver name:<this> index:0 type:lib.Owner$Literal",
+        ],
+        "the whole krusty dump:\n{dump}"
+    );
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
 #[test]
 fn kotlinc_reads_krusty_written_function_bodies_as_it_writes_them() {
     kotlinc_reads_as_it_writes(PROGRAM, "function-bodies", &KOTLINC_SHAPED);
@@ -1078,4 +1112,50 @@ fn kotlinc_reads_krusty_written_suspend_function_bodies_as_it_writes_them() {
 #[test]
 fn kotlinc_native_runs_a_program_against_krusty_written_suspend_functions() {
     kotlinc_native_runs(SUSPEND_FUNCTIONS, "suspend-functions");
+}
+
+#[test]
+fn kotlinc_reads_krusty_written_local_generic_calls_as_it_writes_them() {
+    let program = include_str!("box_regressions/multimodule/libraryLocalGenericCalls.kt");
+    let (library_files, _) = program_sources(program);
+    let work = scratch("krusty-local-generic-calls-dump");
+    let krusty_library = write_library(&work, &library_files);
+    let kotlinc_library = kotlinc_library(&work, &library_files);
+    let normalize = |dump: String| {
+        let mut normalized = dump
+            .replace("origin=IMPLICIT_ARGUMENT", "origin=null")
+            .lines()
+            .map(
+                |line| match line.split_once("inlinedFunctionFileEntry: FILE_ENTRY path:") {
+                    Some((prefix, path)) => {
+                        let file = path.rsplit('/').next().unwrap_or(path);
+                        format!("{prefix}inlinedFunctionFileEntry: FILE_ENTRY path:{file}")
+                    }
+                    None => line.to_owned(),
+                },
+            )
+            .collect::<Vec<_>>()
+            .join("\n");
+        if dump.ends_with('\n') {
+            normalized.push('\n');
+        }
+        normalized
+    };
+    assert_eq!(
+        dump_inlinable(&krusty_library),
+        normalize(dump_inlinable(&kotlinc_library)),
+    );
+    assert_eq!(
+        dump_ir(&krusty_library),
+        normalize(dump_ir(&kotlinc_library)),
+    );
+    std::fs::remove_dir_all(work).expect("remove the dump directory");
+}
+
+#[test]
+fn kotlinc_native_runs_a_program_against_krusty_written_local_generic_calls() {
+    kotlinc_native_runs(
+        include_str!("box_regressions/multimodule/libraryLocalGenericCalls.kt"),
+        "local-generic-calls",
+    );
 }

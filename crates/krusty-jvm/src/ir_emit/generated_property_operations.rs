@@ -20,8 +20,9 @@ impl Emitter<'_> {
             self.emit_value(value, code);
             let method = krusty::jvm::array_representation::arrays_hash_code(self.cw, ty);
             code.invokestatic(method, 1, 1);
-        } else if ty.non_null().is_jvm_scalar() && !ty.is_nullable() {
-            let scalar = ty.non_null();
+        } else if let Some(scalar) = Some(krusty::jvm::physical_type::ir_ty_to_jvm(&ty))
+            .filter(|physical| physical.is_jvm_scalar() && !physical.is_nullable())
+        {
             self.emit_value(value, code);
             let (owner, descriptor) = match scalar {
                 Ty::Int => ("java/lang/Integer", "(I)I"),
@@ -129,21 +130,43 @@ impl Emitter<'_> {
     }
 }
 
+fn runtime_hash_type(ty: Ty) -> Ty {
+    let mut current = ty.non_null();
+    loop {
+        current = match current.kind() {
+            TyKind::Nullable(inner)
+            | TyKind::PlatformNullable(inner)
+            | TyKind::DefinitelyNotNull(inner)
+            | TyKind::TyParam(_, inner)
+            | TyKind::MutabilityFlexible(inner)
+            | TyKind::OutProjection(inner)
+            | TyKind::StarProjection(inner)
+            | TyKind::RawProjection(inner) => inner,
+            TyKind::Captured(_, bounds) => bounds.upper,
+            TyKind::Intersection(parts) => {
+                krusty::jvm::physical_type::intersection_jvm_carrier(parts)
+            }
+            _ => return current,
+        };
+    }
+}
+
 /// JVM dispatch owner for a generated property's reference `hashCode` call. Common IR carries only
 /// the declared Kotlin type; interface dispatch and boxed scalar ownership are representation facts
 /// derived here by the backend. `None` means the classfile seeder can use its primitive/array rule.
 fn generated_property_hash_owner(ir: &IrFile, bodies: &dyn MethodBodies, ty: Ty) -> Option<String> {
-    if ty.is_array() || (ty.non_null().is_jvm_scalar() && !ty.is_nullable()) {
+    let physical = krusty::jvm::physical_type::ir_ty_to_jvm(&ty);
+    if ty.is_array() || (physical.is_jvm_scalar() && !physical.is_nullable()) {
         return None;
     }
-    let runtime_ty = ty.non_null();
+    let runtime_ty = runtime_hash_type(ty);
     let semantic_owner = runtime_ty.obj_internal();
     if let Some(owner) = semantic_owner {
         if crate::value_classes::is_boxed_value_class(ir, owner) {
             return Some(owner.render());
         }
     }
-    let mut owner = if ty.is_nullable() && ty.non_null().is_jvm_scalar() {
+    let mut owner = if runtime_ty.is_jvm_scalar() {
         "java/lang/Object".to_owned()
     } else {
         krusty::jvm::names::instanceof_internal_name(runtime_ty)
@@ -227,5 +250,45 @@ mod tests {
             Some("java/lang/Object")
         );
         assert_eq!(*bodies.seen.borrow(), vec![interface, class]);
+    }
+
+    #[test]
+    fn generated_hash_owner_follows_erased_type_parameter_bounds() {
+        let interface = type_name("sample/Interface");
+        let class = type_name("sample/Class");
+        let bodies = IdentityBodies {
+            seen: RefCell::new(Vec::new()),
+            interface,
+        };
+        let ir = IrFile::default();
+
+        assert_eq!(
+            generated_property_hash_owner(&ir, &bodies, Ty::ty_param("T", Ty::Unit)).as_deref(),
+            Some("kotlin/Unit")
+        );
+        assert_eq!(
+            generated_property_hash_owner(&ir, &bodies, Ty::ty_param("T", Ty::nullable(Ty::Unit)))
+                .as_deref(),
+            Some("kotlin/Unit")
+        );
+        assert_eq!(
+            generated_property_hash_owner(&ir, &bodies, Ty::ty_param("T", Ty::Int)),
+            None
+        );
+        assert_eq!(
+            generated_property_hash_owner(&ir, &bodies, Ty::ty_param("T", Ty::nullable(Ty::Int)))
+                .as_deref(),
+            Some("java/lang/Object")
+        );
+        assert_eq!(
+            generated_property_hash_owner(&ir, &bodies, Ty::ty_param("T", Ty::obj_name(interface)))
+                .as_deref(),
+            Some("java/lang/Object")
+        );
+        assert_eq!(
+            generated_property_hash_owner(&ir, &bodies, Ty::ty_param("T", Ty::obj_name(class)))
+                .as_deref(),
+            Some("sample/Class")
+        );
     }
 }

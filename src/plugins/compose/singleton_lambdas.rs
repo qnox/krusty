@@ -196,12 +196,7 @@ fn creating_getter(
     };
     let current = field(ir);
     let null = ir.add_expr(IrExpr::Const(IrConst::Null));
-    let empty = ir.add_expr(IrExpr::PrimitiveBinOp {
-        op: IrBinOp::RefEq,
-        lhs: current,
-        rhs: null,
-        zero_divisor: None,
-    });
+    let empty = ir.add_expr(IrExpr::primitive_bin_op(IrBinOp::RefEq, current, null));
     let create = ir.add_when(vec![(Some(empty), store)], Ty::Unit);
     let created = field(ir);
     let returned = ir.add_expr(IrExpr::Return(Some(created)));

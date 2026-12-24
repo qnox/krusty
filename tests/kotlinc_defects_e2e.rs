@@ -1019,6 +1019,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::ScriptUsesExperimentalTemplate
         | Quirk::AtomicfuAllowsAtomicValueParameters
         | Quirk::LambdaResultCommitsToExpectedBound
+        | Quirk::MutableOnlyJdkMemberKeepsKotlinSlots
         | Quirk::JvmMandatoryOptimizationUsesInlineCopyName
         | Quirk::JvmCallableReferenceAdapterReturnHasSourceLine
         | Quirk::JvmPrivateInlineScopePublishesGeneratedClass

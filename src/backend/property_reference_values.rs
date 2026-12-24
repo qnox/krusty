@@ -490,7 +490,7 @@ fn read_shape(
             ..
         } => Some(ReadShape {
             dispatch: None,
-            receiver: Some(reflection_owner.get()),
+            receiver: reflection_owner.as_ref().map(|owner| owner.get()),
             contexts: Vec::new(),
             extension: false,
             ty: property_type.get(),
@@ -546,7 +546,7 @@ fn read(
     if let FirPropertyReferenceTarget::Emitted { getter, .. } = &reference.target {
         // The emitted getter, called on the instance the adapter's receiver operand names.
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(crate::ir::Callee::Local(*getter)),
+            callee: Box::new(crate::ir::Callee::local(*getter)),
             dispatch_receiver: receivers.dispatch,
             args: Vec::new(),
         });
