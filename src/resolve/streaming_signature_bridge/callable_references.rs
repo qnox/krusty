@@ -73,14 +73,11 @@ impl ProductionSignatureSemantics<'_> {
             selected.is_extension(),
             selected.callable.suspend,
         );
-        let published = if contexts > 0 {
-            self.table
-                .libraries
-                .function_reference_type(function)
-                .unwrap_or(function)
-        } else {
-            function
-        };
+        let published = self
+            .table
+            .libraries
+            .function_reference_type(function)
+            .unwrap_or(function);
         crate::fir::ResolvedTy::new(published).map_err(|_| Self::failure())
     }
 

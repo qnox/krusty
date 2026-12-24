@@ -2200,8 +2200,19 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             let candidates = self.with_resolver(scope, |resolver| {
                 Some(resolver.accessible_top_level_candidates(spelling))
             })?;
-            return self
-                .select_receiverless_function_reference(scope, candidates, expected, demand);
+            let selected =
+                self.select_receiverless_function_reference(scope, candidates, expected, demand)?;
+            // A reference expected as `KFunctionN<..>` is that reflective type, not a plain
+            // function value; only a function-typed expectation keeps the function shape.
+            if expected_ty.get().non_null().is_fun() {
+                return Ok(selected);
+            }
+            let published = self
+                .table
+                .libraries
+                .function_reference_type(selected.get())
+                .unwrap_or(selected.get());
+            return crate::fir::ResolvedTy::new(published).map_err(|_| Self::failure());
         }
         // A receiver-less property reference (`::x`) is selected from the same import-scope
         // property candidates as an ordinary value read. Its reflective result type depends on the
