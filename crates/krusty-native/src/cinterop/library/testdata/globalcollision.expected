@@ -1,0 +1,106 @@
+default/
+default/linkdata/
+=== default/linkdata/module
+module_name: <globalcollision>
+package: globalcollision
+default/linkdata/package_globalcollision/
+=== default/linkdata/package_globalcollision/0_globalcollision.knm
+package {
+  package_fq_name: globalcollision
+}
+class {
+  flags: 7
+  fq_name: globalcollision/S
+  companion_object_name: Companion
+  supertype: kotlinx/cinterop/CStructVar
+  nested_class_name: Companion
+  constructor {
+    value_parameter {
+      name: rawPtr
+      type: kotlin/native/internal/NativePtr /* = ^kotlinx/cinterop/NativePtr */
+    }
+  }
+  property {
+    name: x
+    return_type: kotlin/Int
+    setter_value_parameter {
+      name: value
+      type: kotlin/Int
+    }
+    getter_flags: 199
+    setter_flags: 199
+    flags: 1798
+    getter_annotation: @kotlinx/cinterop/internal/CStruct.MemberAt(offset = long(0))
+    setter_annotation: @kotlinx/cinterop/internal/CStruct.MemberAt(offset = long(0))
+  }
+  annotation: @kotlinx/cinterop/internal/CStruct(spelling = string("struct  { int x; }"))
+  annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+}
+class {
+  flags: 391
+  fq_name: globalcollision/S.Companion
+  supertype: kotlinx/cinterop/CStructVar.Type
+  constructor {
+    flags: 2
+  }
+  annotation: @kotlinx/cinterop/internal/CStruct.VarType(size = long(4), align = int(4))
+  annotation: @kotlin/Deprecated(message = string("Use sizeOf<T>() or alignOf<T>() instead."), replaceWith = annotation(@kotlin/ReplaceWith(imports = array(), expression = string(""))), level = enum(kotlin/DeprecationLevel .WARNING))
+}
+is_empty: 0
+fq_name: globalcollision
+class_name: globalcollision/S, globalcollision/S.Companion
+=== default/linkdata/package_globalcollision/1_globalcollision.knm
+package {
+  property {
+    name: S_
+    return_type: kotlin/Int
+    setter_value_parameter {
+      name: value
+      type: kotlin/Int
+    }
+    getter_flags: 199
+    setter_flags: 199
+    flags: 1799
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    getter_annotation: @kotlinx/cinterop/internal/CGlobalAccess(name = string("S"))
+    setter_annotation: @kotlinx/cinterop/internal/CGlobalAccess(name = string("S"))
+  }
+  property {
+    name: S__
+    return_type: kotlin/Int
+    setter_value_parameter {
+      name: value
+      type: kotlin/Int
+    }
+    getter_flags: 199
+    setter_flags: 199
+    flags: 1799
+    annotation: @kotlinx/cinterop/ExperimentalForeignApi()
+    getter_annotation: @kotlinx/cinterop/internal/CGlobalAccess(name = string("S_"))
+    setter_annotation: @kotlinx/cinterop/internal/CGlobalAccess(name = string("S_"))
+  }
+  package_fq_name: globalcollision
+}
+is_empty: 0
+fq_name: globalcollision
+=== default/manifest
+abi_version=2.4.0
+builtins_platform=NATIVE
+compiler_version=2.4.21
+depends=stdlib
+exportForwardDeclarations=
+headers=globalcollision.h
+includedForwardDeclarations=
+includedHeaders=66c0d1ca5b382b1cf3b4f886d2980aa1634f19ebe571747458343a64cbc82d11 builtins
+interop=true
+ir_provider=kotlin.native.cinterop
+ir_signature_versions=1,2
+metadata_version=2.4.0
+native_targets=linux_x64
+package=globalcollision
+unique_name=globalcollision
+default/resources/
+default/targets/
+default/targets/linux_x64/
+default/targets/linux_x64/included/
+default/targets/linux_x64/native/

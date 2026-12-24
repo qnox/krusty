@@ -67,7 +67,10 @@ impl Emitter<'_> {
                 .filter(|&frame| frame >= first_body_frame)
                 .map(|frame| (frame, start)),
         );
+        self.enter_finally_local_gap(finalizer, first_body_frame);
         self.emit_finalizer_copy(finalizer, code);
+        let finalizer_end = code.bytes.len();
+        self.leave_finally_local_gap(finalizer, first_body_frame, start, finalizer_end);
         let survives = if self.discarding_diverges(finalizer) {
             // kotlinc still inlines the outer finalizers behind a diverging one, as dead code its
             // optimizer then deletes. The regions those copies split stay split, at the offset the
@@ -183,8 +186,14 @@ impl Emitter<'_> {
         let deferred_line = fallthrough_line
             .or_else(|| value.and_then(|value| self.ir.source_line(value)))
             .filter(|_| after_frame_nop);
+        // The coroutine transformer removes the closing line kotlinc writes ahead of a join that
+        // only a branch reaches, when the code falling into that mark ended on a suspension
+        // point that never returns.
+        let line_removed = code.just_joined_after_never_returning_call();
         if let Some(line) = fallthrough_line.filter(|_| !after_frame_nop) {
-            code.mark_line(line);
+            if !line_removed {
+                code.mark_line(line);
+            }
             code.nop();
         }
         let Some(value) = value else {

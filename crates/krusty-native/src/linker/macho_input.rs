@@ -77,6 +77,28 @@ pub(super) fn visit_runtime_symbols(
     Ok(())
 }
 
+/// Every global symbol the object defines weakly: the defaults a program overrides by defining the
+/// symbol itself.
+pub(super) fn visit_runtime_weak_symbols(
+    bytes: &[u8],
+    mut visit: impl FnMut(&str),
+) -> Result<(), MachError> {
+    use object::{ObjectSymbol, SymbolSection};
+
+    let file = read_file(bytes)?;
+    for symbol in file.symbols() {
+        if symbol.is_global()
+            && symbol.is_weak()
+            && matches!(symbol.section(), SymbolSection::Section(_))
+        {
+            if let Some(name) = symbol.name().map_err(MachError::Read)?.strip_prefix('_') {
+                visit(name);
+            }
+        }
+    }
+    Ok(())
+}
+
 impl<'data> MachInput<'data> {
     pub(super) fn parse(bytes: &'data [u8]) -> Result<Self, MachError> {
         use object::ObjectSymbol;

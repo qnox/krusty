@@ -223,6 +223,8 @@ fn equals(builtins: &IrBuiltinOperators, class: &ValueClass<'_>) -> Option<Prepa
             ty: any,
             default: None,
             vararg_element: None,
+            inline_modifier: crate::types::InlineParameterModifier::None,
+            assignable: false,
             annotations: Vec::new(),
         }],
         EQUALS_FLAGS,

@@ -56,9 +56,15 @@ impl Checker<'_> {
         capture_bindings: &mut Vec<Option<u32>>,
     ) {
         debug_assert_eq!(captures.len(), capture_bindings.len());
-        let expressions = self.local_class_dependency_expressions(class);
+        let (expressions, statements) = self.local_class_dependency_sites(class);
         self.extend_selected_context_binding_captures(scope, class, captures, capture_bindings);
-        self.extend_selected_callable_captures(scope, &expressions, captures, capture_bindings);
+        self.extend_selected_callable_captures(
+            scope,
+            &expressions,
+            &statements,
+            captures,
+            capture_bindings,
+        );
         self.extend_selected_constructor_captures(
             scope,
             declaration,
@@ -90,7 +96,7 @@ impl Checker<'_> {
     ) {
         let mut bindings = Self::local_capture_binding_identities(captures);
         if let Decl::Class(class) = self.file.decl(declaration) {
-            let expressions = self.local_class_dependency_expressions(class);
+            let (expressions, _) = self.local_class_dependency_sites(class);
             self.extend_selected_context_binding_captures(scope, class, captures, &mut bindings);
             self.extend_selected_constructor_captures(
                 scope,
@@ -194,8 +200,13 @@ impl Checker<'_> {
         capture_bindings.push(binding);
     }
 
-    fn local_class_dependency_expressions(&self, class: &ClassDecl) -> Vec<ExprId> {
-        fn visit(file: &File, expression: ExprId, expressions: &mut Vec<ExprId>) {
+    fn local_class_dependency_sites(&self, class: &ClassDecl) -> (Vec<ExprId>, Vec<StmtId>) {
+        fn visit(
+            file: &File,
+            expression: ExprId,
+            expressions: &mut Vec<ExprId>,
+            visited_statements: &mut Vec<StmtId>,
+        ) {
             expressions.push(expression);
             let mut children = Vec::new();
             let mut statements = Vec::new();
@@ -211,21 +222,23 @@ impl Checker<'_> {
                 },
             );
             for child in children {
-                visit(file, child, expressions);
+                visit(file, child, expressions, visited_statements);
             }
             for statement in statements {
+                visited_statements.push(statement);
                 file.any_child_stmt(statement, &mut |child| {
-                    visit(file, child, expressions);
+                    visit(file, child, expressions, visited_statements);
                     false
                 });
             }
         }
 
         let mut expressions = Vec::new();
+        let mut statements = Vec::new();
         for root in local_class_capture_expressions(class) {
-            visit(self.file, root, &mut expressions);
+            visit(self.file, root, &mut expressions, &mut statements);
         }
-        expressions
+        (expressions, statements)
     }
 
     /// A member that passes an enclosing binding as an implicit context argument or receiver reads
@@ -280,23 +293,24 @@ impl Checker<'_> {
         &self,
         scope: &CheckerScope<'_>,
         expressions: &[ExprId],
+        statements: &[StmtId],
         captures: &mut Vec<AnonymousObjectCapture>,
         capture_bindings: &mut Vec<Option<u32>>,
     ) {
+        let local_operator_callables =
+            super::capture_field_order::SelectedLocalOperatorCallables::from_checker(self);
         let mut selected = expressions
             .iter()
-            .filter_map(|expression| {
-                self.resolved_calls
-                    .get(expression)
-                    .and_then(|call| match call {
-                        ResolvedCall::LocalFunction(call) => Some(call.stmt_id),
-                        _ => None,
-                    })
-                    .or_else(|| match self.expr_lowers.get(expression) {
-                        Some(ExprLowering::LocalFunction { stmt_id, .. }) => Some(*stmt_id),
-                        _ => None,
-                    })
+            .flat_map(|expression| {
+                local_operator_callables.expr_local_callables(
+                    &self.resolved_calls,
+                    &self.expr_lowers,
+                    *expression,
+                )
             })
+            .chain(statements.iter().flat_map(|statement| {
+                local_operator_callables.stmt_local_callables(&self.stmt_lowers, *statement)
+            }))
             .collect::<Vec<_>>();
         selected.sort_by_key(|statement| statement.0);
         selected.dedup();
@@ -444,7 +458,7 @@ impl Checker<'_> {
                 continue;
             }
             let Some(wanted) = required.logical_identity(owner) else {
-                self.diags.error(
+                self.diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     "required capture has no selected logical identity",
                 );
@@ -523,7 +537,7 @@ impl Checker<'_> {
                 AnonymousObjectCaptureSource::EnclosingInstance { .. }
                 | AnonymousObjectCaptureSource::ImplicitReceiver { .. } => {
                     let Some(role) = required.receiver_role else {
-                        self.diags.error(
+                        self.diags.internal_error(
                             crate::diag::Span::new(0, 0),
                             "required receiver capture has no declaration role",
                         );
@@ -538,7 +552,7 @@ impl Checker<'_> {
                         continue;
                     };
                     if selected.next().is_some() {
-                        self.diags.error(
+                        self.diags.internal_error(
                             crate::diag::Span::new(0, 0),
                             "required receiver capture has ambiguous declaration roles",
                         );
@@ -579,7 +593,7 @@ impl Checker<'_> {
             };
             required.lexical_shadow_depth = lexical_shadow_depth;
             let Some(required) = required.forwarded_from(owner, source) else {
-                self.diags.error(
+                self.diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     "required capture has no selected logical identity",
                 );

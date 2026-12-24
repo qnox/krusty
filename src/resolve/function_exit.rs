@@ -48,7 +48,7 @@ impl Checker<'_> {
                 );
             }
             FunBody::Block(body) => {
-                self.check_block_body(scope, *body, self.ret_ty);
+                self.check_block_body(scope, *body, self.ret_ty, function.ret.is_some());
             }
             FunBody::None => {}
         }
@@ -61,15 +61,28 @@ impl Checker<'_> {
 
     /// Checks a function's block body, then reports a block that can reach its end where `result`
     /// needs a value.
-    pub(super) fn check_block_body(&mut self, scope: &CheckerScope<'_>, body: ExprId, result: Ty) {
+    pub(super) fn check_block_body(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        body: ExprId,
+        result: Ty,
+        written: bool,
+    ) {
         let _ = self.expr_statement(scope, body);
-        self.report_missing_return(result, body);
+        self.report_missing_return(result, written, body);
     }
 
     /// A block body that can reach its end where `result` needs a value: kotlinc reports it at the
-    /// body's closing brace.
-    pub(super) fn report_missing_return(&mut self, result: Ty, body: ExprId) {
-        if matches!(result, Ty::Unit | Ty::Nothing | Ty::Error) || self.body_terminates(body) {
+    /// body's closing brace. A result that is `Error` needs a value only when it is the type the
+    /// declaration wrote and could not resolve: kotlinc still requires the `return`. An inherited or
+    /// inferred `Error` result is a cascade of an earlier report.
+    pub(super) fn report_missing_return(&mut self, result: Ty, written: bool, body: ExprId) {
+        let needs_no_value = match result {
+            Ty::Unit | Ty::Nothing => true,
+            Ty::Error => !written,
+            _ => false,
+        };
+        if needs_no_value || self.body_terminates(body) {
             return;
         }
         let end = self.span(body).hi;

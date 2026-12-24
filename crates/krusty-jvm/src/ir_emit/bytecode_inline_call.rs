@@ -656,10 +656,13 @@ impl Emitter<'_> {
     /// call has handed its slots back, and the inlined body reuses them as kotlinc's does.
     fn inline_splice_base(&self, frame_size: u16) -> u16 {
         self.temporaries
-            .live()
+            .live_to_clear()
             .into_iter()
             .map(|(slot, ty)| slot + slot_words(ty))
-            .fold(frame_size, u16::max)
+            .fold(
+                frame_size + self.inside_folded_elvis_safe_call.unwrap_or(0),
+                u16::max,
+            )
     }
 
     /// Inline `target`, a call without literal lambda arguments its body invokes, through the
@@ -786,11 +789,6 @@ impl Emitter<'_> {
         let supplies = self
             .parameter_supplies(call, &physical, callee, &declared)
             .ok_or("a function-typed argument has no published crossinline/noinline modifier")?;
-        let callee_suspends = self.ir.suspend_calls.contains_key(&call_expression)
-            || self
-                .ir
-                .compiled_inline_call(call_expression)
-                .is_some_and(|function| self.ir.suspend_funs.contains(&function));
         let mut lambdas = Vec::new();
         let mut captured = Vec::new();
         let mut captures = Vec::new();
@@ -819,8 +817,7 @@ impl Emitter<'_> {
                     )
                 })
                 .ok_or("an inlined lambda's parameter published no modifier")?;
-            let argument =
-                self.inline_lambda_node(argument, target.name, callee_suspends, crossinline)?;
+            let argument = self.inline_lambda_node(argument, target.name, crossinline)?;
             let start = captured.len();
             for &(capture, ty) in &argument.captures {
                 captured.push(Parameter {
@@ -1182,10 +1179,11 @@ impl Emitter<'_> {
             lines
                 .emitter
                 .call_objects(call_expression, target.name, lambda_lines.clone());
-        let (classifiers, run, owner) = (
+        let (classifiers, run, owner, keep_finally_markers) = (
             lines.emitter.classifiers,
             lines.emitter.run,
             lines.emitter.owner.clone(),
+            lines.emitter.finally_markers,
         );
         let mut enum_entries = entries_mappings::CallEnumEntries {
             classifiers,
@@ -1205,6 +1203,7 @@ impl Emitter<'_> {
                 objects: &mut objects,
                 enum_entries: &mut enum_entries,
                 scopes: scopes.as_mut(),
+                keep_finally_markers,
             },
         );
         self.inline_scopes = scopes;
@@ -1265,6 +1264,7 @@ impl Emitter<'_> {
         // kotlinc's `markLineNumberAfterInlineIfNeeded`: inside a condition the caller's line is
         // marked again for the jump that follows; elsewhere it is forgotten, so the next mark of
         // any line is written.
+        let restores_line = self.restores_line_after_inline();
         // KotlinNothingValueExceptionLowering gives the synthetic throw the call's offsets.
         // An inlined Nothing body can make the throw unreachable while its line still survives.
         if let Some(line) = call_mark.filter(|_| {
@@ -1272,9 +1272,9 @@ impl Emitter<'_> {
                 && !code.can_fall_through()
                 && self.value_ty(call_expression) == Ty::Nothing
         }) {
-            code.line_after_inlined_bottom(self.inside_condition, line);
+            code.line_after_inlined_bottom(restores_line, line);
         } else {
-            code.line_after_inline(self.inside_condition);
+            code.line_after_inline(restores_line);
         }
 
         for lease in leases {
@@ -1756,6 +1756,7 @@ impl Emitter<'_> {
                     code.restore_stack_with_widths(&baseline_snapshot, suffix);
                 }
             };
+        let prev_kept_dead_lines = code.set_kept_dead_lines(true);
         for (at, node) in inlined.nodes.iter().enumerate() {
             match node {
                 Node::Label(label) => {
@@ -1772,6 +1773,7 @@ impl Emitter<'_> {
                         None => code.bind(caller),
                     }
                     bound_at[label.index()] = Some(code.bytes.len());
+                    code.mark_unnamed_label();
                 }
                 Node::Line { line, start } => code.copy_inlined_line(*line, labels[start.index()]),
                 Node::Insn(_) if is_before_inline_marker(node) => {
@@ -1841,10 +1843,11 @@ impl Emitter<'_> {
                     if let Insn::Iinc { slot, .. } = insn {
                         top_local = top_local.max(slot + 1);
                     }
-                    // In a method the coroutine transformer owns, a suspension's `mark` stays
-                    // the stand-in instruction it was read from, without interning
-                    // `InlineMarker`. Any other machine reads the marker call itself.
-                    if self.transformer_owns_method() && is_inline_marker(node, Some("mark")) {
+                    // In a method the local coroutine transformer will rewrite, a suspension's `mark`
+                    // stays the stand-in instruction it was read from, without interning
+                    // `InlineMarker`. A body kept for inlining keeps the real call for the caller.
+                    if self.uses_suspend_marker_stand_ins() && is_inline_marker(node, Some("mark"))
+                    {
                         code.suspend_marker_call();
                         continue;
                     }
@@ -1856,6 +1859,7 @@ impl Emitter<'_> {
                 }
             }
         }
+        code.set_kept_dead_lines(prev_kept_dead_lines);
         code.ensure_locals(top_local);
         if !self.record_locals {
             return;
@@ -2192,6 +2196,8 @@ mod tests {
             defining_class: "Test".to_string(),
             dependency_source_map: None,
             bootstrap_methods: Vec::new(),
+            jumps_after_line: Vec::new(),
+            dead_lines: Vec::new(),
         }
     }
 

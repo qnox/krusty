@@ -111,26 +111,42 @@ impl Checker<'_> {
     /// `Function1`, `(Any) -> Any`, and a source `() -> T` erases the same way. The two match on
     /// arity and suspend-ness; parameters are accepted contravariantly and the result covariantly,
     /// and a component that is the erased top or mentions a type parameter is left to inference.
-    pub(super) fn erased_function_param_fits(&self, expected: Ty, actual: Ty) -> bool {
-        self.function_shape_fits(expected, actual, true)
+    pub(super) fn erased_function_param_fits(
+        &self,
+        scope: Option<&CheckerScope<'_>>,
+        expected: Ty,
+        actual: Ty,
+    ) -> bool {
+        self.function_shape_fits(scope, expected, actual, true)
     }
 
     /// [`Self::erased_function_param_fits`] for a generic constructor's function-typed parameter,
     /// where either side may be nullable.
-    pub(super) fn generic_function_constructor_arg_fits(&self, expected: Ty, actual: Ty) -> bool {
+    pub(super) fn generic_function_constructor_arg_fits(
+        &self,
+        scope: Option<&CheckerScope<'_>>,
+        expected: Ty,
+        actual: Ty,
+    ) -> bool {
         if actual == Ty::Null {
             return expected.is_nullable();
         }
         if actual.is_nullable() && !expected.is_nullable() {
             return false;
         }
-        self.erased_function_param_fits(expected.non_null(), actual.non_null())
+        self.erased_function_param_fits(scope, expected.non_null(), actual.non_null())
     }
 
     /// The shape comparison. Unit conversion of the value's own result applies only `at_argument`:
     /// it is an argument-boundary conversion, so a function type nested in a parameter or result
     /// compares by subtyping alone (`(() -> Unit) -> Unit` does not reach `(() -> String) -> Unit`).
-    fn function_shape_fits(&self, expected: Ty, actual: Ty, at_argument: bool) -> bool {
+    fn function_shape_fits(
+        &self,
+        scope: Option<&CheckerScope<'_>>,
+        expected: Ty,
+        actual: Ty,
+        at_argument: bool,
+    ) -> bool {
         let (TyKind::Fun(expected), TyKind::Fun(actual)) = (expected.kind(), actual.kind()) else {
             return false;
         };
@@ -142,17 +158,22 @@ impl Checker<'_> {
                 .params
                 .iter()
                 .zip(&actual.params)
-                .all(|(expected, actual)| self.function_component_accepts(*actual, *expected))
+                .all(|(expected, actual)| self.function_component_accepts(scope, *actual, *expected))
             // Lambdas and callable references are normalized before this comparison. A stored
             // `() -> String` value reaches `() -> Unit` only through the language's unit conversion.
-            && (self.function_component_accepts(expected.ret, actual.ret)
+            && (self.function_component_accepts(scope, expected.ret, actual.ret)
                 || at_argument && self.unit_conversion_admits_result(expected.ret))
     }
 
     /// Whether one component of a function type, `supertype`, accepts `subtype`. A component typed
     /// by the `null` literal is `Nothing?`. A nested function type compares by shape again, so its own
     /// erased or generic components stay open to inference.
-    fn function_component_accepts(&self, supertype: Ty, subtype: Ty) -> bool {
+    fn function_component_accepts(
+        &self,
+        scope: Option<&CheckerScope<'_>>,
+        supertype: Ty,
+        subtype: Ty,
+    ) -> bool {
         let supertype = if supertype == Ty::Null {
             Ty::nullable(Ty::Nothing)
         } else {
@@ -160,10 +181,13 @@ impl Checker<'_> {
         };
         if supertype == subtype
             || supertype.is_erased_top()
-            || supertype.mentions_ty_param()
-            || subtype.mentions_ty_param()
+            || supertype == Ty::Error
+            || subtype == Ty::Error
+            || supertype.mentions_pending()
+            || subtype.mentions_pending()
             || self.postponed_call_mentions(supertype)
             || self.postponed_call_mentions(subtype)
+            || !self.component_types_are_fixed(scope, supertype, subtype)
         {
             return true;
         }
@@ -172,7 +196,26 @@ impl Checker<'_> {
         }
         crate::assignable::is_assignable(&crate::assignable::TyCtx::new(), self, subtype, supertype)
             || (!subtype.is_nullable() || supertype.is_nullable())
-                && self.function_shape_fits(supertype.non_null(), subtype.non_null(), false)
+                && self.function_shape_fits(scope, supertype.non_null(), subtype.non_null(), false)
+    }
+
+    /// Whether a function-type component pair is judged by subtyping. A component free of type
+    /// parameters is. One that mentions a parameter is judged only when `scope` shows an enclosing
+    /// declaration fixes every parameter either side mentions: such a parameter is a real type
+    /// (`(ConfigBox<T>) -> String` is no `(ConfigBox<Int>) -> String`), whereas the callee's own
+    /// variables stay with inference.
+    fn component_types_are_fixed(
+        &self,
+        scope: Option<&CheckerScope<'_>>,
+        supertype: Ty,
+        subtype: Ty,
+    ) -> bool {
+        let mentions_parameter = supertype.mentions_ty_param() || subtype.mentions_ty_param();
+        !mentions_parameter
+            || scope.is_some_and(|scope| {
+                Self::type_is_lexically_fixed(scope, supertype)
+                    && Self::type_is_lexically_fixed(scope, subtype)
+            })
     }
 
     /// Whether the function value `argument` is inapplicable to a function-typed parameter. The
@@ -181,6 +224,7 @@ impl Checker<'_> {
     /// callable reference is not a value here: its own adaptation owns its diagnostics.
     pub(super) fn function_value_rejected(
         &self,
+        scope: Option<&CheckerScope<'_>>,
         argument: ExprId,
         expected: Ty,
         actual: Ty,
@@ -188,7 +232,9 @@ impl Checker<'_> {
         !matches!(self.file.expr(argument), Expr::CallableRef { .. })
             && expected.non_null().is_fun()
             && actual.non_null().is_fun()
-            && self.member_argument_score(expected, actual).is_none()
+            && self
+                .member_argument_score(scope, expected, actual)
+                .is_none()
     }
 
     /// The type a rejected function value is reported as: suspend conversion applies before the
@@ -277,6 +323,46 @@ impl Checker<'_> {
             })
     }
 
+    /// Whether a function value of type `actual` is rejected where `expected` is required at a
+    /// `context` boundary: its parameters (contravariant) or result (covariant) do not fit, or it
+    /// reaches `expected` only through a conversion that boundary does not admit. `(Int) -> Int?`
+    /// is not a `(String) -> String?`. A type that still names an unsolved variable, a type
+    /// parameter, or an error is decided where it is solved, and a call argument is related where
+    /// the call is resolved, against the formals it solves.
+    pub(super) fn function_value_is_rejected(
+        &self,
+        context: &str,
+        expected: Ty,
+        actual: Ty,
+        expected_sig: &FnSig,
+        actual_sig: &FnSig,
+    ) -> bool {
+        let settled = |ty: Ty| {
+            !ty.mentions_ty_param()
+                && !ty.mentions_type_variable()
+                && !ty.mentions_pending()
+                && !ty.mentions_error()
+        };
+        // A result is coerced to `Unit` where `Unit` is expected: the operand's own result is then
+        // no part of the relation (`function_value_needs_conversion` decides where that coercion
+        // is not allowed).
+        let related = if expected_sig.ret == Ty::Unit {
+            actual_sig.with_components(actual_sig.params.to_vec(), expected_sig.ret)
+        } else {
+            actual
+        };
+        let mismatched = !is_call_argument_context(context)
+            && settled(expected)
+            && settled(actual)
+            && !crate::assignable::is_assignable(
+                &crate::assignable::TyCtx::new(),
+                self,
+                related,
+                expected,
+            );
+        mismatched || self.function_value_needs_conversion(context, expected_sig, actual_sig)
+    }
+
     /// Whether a function value of shape `actual` reaches `expected` at a `context` boundary only
     /// through a function-value conversion, which only a call argument admits: a regular value
     /// where a `suspend` function is expected (or the reverse, which never converts), or a value
@@ -287,7 +373,7 @@ impl Checker<'_> {
         expected: &FnSig,
         actual: &FnSig,
     ) -> bool {
-        if matches!(context, "argument" | "generic argument") {
+        if is_call_argument_context(context) {
             return false;
         }
         let converts_result = expected.ret == Ty::Unit
@@ -297,4 +383,9 @@ impl Checker<'_> {
             && !actual.ret.mentions_pending();
         expected.suspend != actual.suspend || converts_result
     }
+}
+
+/// Whether a value is checked as a call argument, which is related where the call is resolved.
+fn is_call_argument_context(context: &str) -> bool {
+    matches!(context, "argument" | "generic argument")
 }

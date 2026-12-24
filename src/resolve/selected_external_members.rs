@@ -401,7 +401,14 @@ impl SelectsExternalMembers for ExprLowering {
                 property.selected_external_members(record);
                 kind.selected_external_members(record);
             }
-            Self::PluginExpression(plan) => plan.synthesized.selected_external_members(record),
+            Self::PluginExpression(plan) => match plan.as_ref() {
+                crate::plugins::PluginExpressionPlan::Operation(plan) => {
+                    plan.synthesized.selected_external_members(record)
+                }
+                crate::plugins::PluginExpressionPlan::Synthesized(operand) => {
+                    operand.selected_external_members(record)
+                }
+            },
             Self::ConstructorCaptures(_)
             | Self::BuiltinUnaryCall { .. }
             | Self::RuntimeTypeTest { .. }
@@ -499,6 +506,9 @@ impl SelectsExternalMembers for IteratorProtocolTarget {
         self.iterator.selected_external_members(record);
         self.has_next.selected_external_members(record);
         self.next.selected_external_members(record);
+        if let Some(receiver_next) = &self.receiver_next {
+            receiver_next.selected_external_members(record);
+        }
     }
 }
 

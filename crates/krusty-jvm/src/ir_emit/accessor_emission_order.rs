@@ -10,11 +10,12 @@
 
 use super::{
     class_ctor_jvm_tys, constructor_accessors, constructor_defaults, emit_method,
-    has_ctor_marker_accessor, marker_accessor_emitted_last, static_accessors, ClassWriter, EmitEnv,
-    MethodSlot, StaticOwner,
+    marker_accessor_emitted_last, static_accessors, ClassWriter, EmitEnv, MethodSlot, StaticOwner,
 };
 use krusty::ir::{FunId, IrClass, IrFile};
 use krusty::types::Visibility;
+
+use super::storage_kind::companion_of_interface;
 
 /// A serializable cache's public `…$cp` accessor when it follows a primary's marker accessor
 /// instead of the cache's factories: a hidden value-class primary's, or a sealed class's private
@@ -28,6 +29,15 @@ pub(super) fn deferred_cache_accessor(ir: &IrFile, class: &IrClass) -> Option<Fu
         ir.serialization_cache_methods.contains(&function)
             && ir.method_visibility(function) != Visibility::Private
     })
+}
+
+pub(super) fn has_ctor_marker_accessor(ir: &IrFile, class: &IrClass) -> bool {
+    // An INTERFACE's companion self-constructs in its own `<clinit>` (no cross-class construction),
+    // so kotlinc emits no marker ctor for it.
+    class.has_primary_ctor
+        && (class.is_sealed
+            || (class.is_companion && !companion_of_interface(ir, class))
+            || ir.has_value_param_ctor(&class.fq_name()))
 }
 
 fn hidden_primary_marker(ir: &IrFile, class: &IrClass) -> bool {
@@ -48,6 +58,7 @@ pub(super) fn emit(
     if class.is_sealed {
         super::jvm_overloads::emit_marker_accessors(ir, class, fq_name, writer, env);
     }
+    super::access_bridges::emit_function_reference_bridges(ir, class, facade, writer, env);
     let marker_accessor = hidden_primary_marker(ir, class);
     let companion_marker = class.is_companion && marker_accessor;
     if companion_marker {

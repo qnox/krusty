@@ -133,6 +133,7 @@ pub(super) fn build_continuation_class(
     // correct placeholders, exactly as kotlinc passes `iconst_0`/`aconst_null`.
     let mut reentry_args: Vec<ExprId> = params.iter().map(|t| zero_value(ir, t)).collect();
     reentry_args.push(this_as_cont);
+    let reentry_type_arguments = ir.declared_type_arguments(outer_fid);
     let call_outer = match (receiver.map(|(owner, _)| owner), static_owner) {
         (None, Some(owner)) => ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::ClassStatic {
@@ -143,7 +144,10 @@ pub(super) fn build_continuation_class(
             args: reentry_args,
         }),
         (None, None) => ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(outer_fid)),
+            callee: Box::new(Callee::Local {
+                function: outer_fid,
+                type_arguments: reentry_type_arguments,
+            }),
             dispatch_receiver: None,
             args: reentry_args,
         }),
@@ -194,6 +198,7 @@ pub(super) fn build_continuation_class(
                     index: midx as u32,
                     receiver: recv,
                     args: reentry_args.into_iter().map(Some).collect(),
+                    type_arguments: reentry_type_arguments,
                 })
             } else {
                 // A suspend DEFAULT method lives on an interface: the re-entry call must be an
@@ -334,6 +339,7 @@ pub(super) fn build_continuation_class(
         type_params: Vec::new(),
         captured_type_params: Vec::new(),
         supertypes: vec![],
+        interfaces_before_superclass: 0,
         properties: Vec::new(),
         fields,
         ctor_param_count: 0,
@@ -352,6 +358,7 @@ pub(super) fn build_continuation_class(
         is_sealed: false,
         sealed_subclasses: Default::default(),
         is_abstract: false,
+        has_unimplemented_abstract_members: false,
         is_open: false,
         superclass: krusty::types::type_name(CONTINUATION_IMPL),
         super_arg_prelude: Vec::new(),
@@ -402,4 +409,162 @@ pub(super) fn build_continuation_class(
         }
     }
     Some(class)
+}
+
+/// Give suspend function `fid` its CPS signature: a trailing `Continuation` parameter and an erased
+/// `Object` return. Returns the continuation parameter's value-index (`params + (this ? 1 : 0)`).
+pub(super) fn adopt_cps_signature(ir: &mut IrFile, fid: u32) -> u32 {
+    // Keep the declared signature before it is consumed — the class's `@Metadata` and the method's
+    // generic `Signature` both describe the function as Kotlin declared it.
+    {
+        let f = &ir.functions[fid as usize];
+        let declared = (f.params.clone(), f.ret);
+        ir.suspend_declared_sigs.insert(fid, declared);
+    }
+    // CPS signature: append the continuation parameter, erase the return to Object.
+    let f = &mut ir.functions[fid as usize];
+    f.params.push(continuation_ty());
+    f.param_checks.push(None);
+    f.ret = object_ty();
+    // Preserve the synthesized continuation's ROLE in the physical parameter contract. The JVM
+    // debug boundary formats it `$completion`; Kotlin metadata describes the declared function
+    // and therefore reads only the leading declaration identities.
+    if let Some(info) = ir.function_facts.get_mut(fid).params.as_mut() {
+        info.identities
+            .push(krusty::ir::IrParameterIdentity::generated(
+                krusty::ir::IrGeneratedParameterRole::Continuation,
+                None,
+            ));
+    }
+    // kotlinc emits NO `checkNotNullParameter` on a suspend fn: the state-machine RE-ENTRY call
+    // (`foo(null, continuation)`) passes null for every value parameter (the real values live in
+    // the continuation's spill fields), so an entry null-check would throw on resume.
+    for chk in f.param_checks.iter_mut() {
+        *chk = None;
+    }
+    let f = &ir.functions[fid as usize];
+    f.params.len() as u32 - 1 + u32::from(!f.is_static)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use krusty::ir::{IrFunction, IrGenericSig, IrTypeParameter};
+    use krusty::types::{type_name, TypeVariance, Visibility};
+
+    fn type_param(semantic_name: &str) -> IrTypeParameter {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        IrTypeParameter {
+            name: "T".to_owned(),
+            semantic_name: semantic_name.to_owned(),
+            bounds: vec![(any, false)],
+            variance: TypeVariance::Invariant,
+            reified: false,
+            captured_from_enclosing: false,
+            erased_upper_bound: Some(any),
+        }
+    }
+
+    fn contains_local_reentry(ir: &IrFile, target: u32, expected: Ty) -> bool {
+        ir.exprs.iter().any(|expr| {
+            matches!(
+                expr,
+                IrExpr::Call { callee, .. }
+                    if matches!(&**callee, Callee::Local { function, type_arguments }
+                        if *function == target && type_arguments.as_ref() == [expected])
+            )
+        })
+    }
+
+    fn contains_member_reentry(ir: &IrFile, expected: Ty) -> bool {
+        ir.exprs.iter().any(|expr| {
+            matches!(
+                expr,
+                IrExpr::MethodCall { type_arguments, .. } if type_arguments.as_ref() == [expected]
+            )
+        })
+    }
+
+    #[test]
+    fn generic_continuation_reentries_record_declared_type_arguments() {
+        let mut ir = IrFile::default();
+        let top_param = type_param("top::T");
+        let top_formal = top_param.ty();
+        let top = ir.add_fun(IrFunction {
+            name: "suspendTop".to_owned(),
+            params: vec![top_formal, continuation_ty()],
+            ret: object_ty(),
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        ir.signatures.insert(
+            top,
+            IrGenericSig {
+                type_params: vec![top_param],
+                params: vec![top_formal],
+                ret: Some(Ty::Unit),
+                supers: Vec::new(),
+            },
+        );
+        let mut suspended_top = SuspendedResultReturns::default();
+        assert!(build_continuation_class(
+            &mut ir,
+            "SampleKt$suspendTop$1",
+            &SpillLayout::default(),
+            &mut suspended_top,
+            ContinuationOwner {
+                function: top,
+                receiver: None,
+                static_owner: None,
+                params: &[top_formal],
+            },
+        )
+        .is_some());
+        assert!(contains_local_reentry(&ir, top, top_formal));
+
+        let owner = type_name("sample/SuspendHost");
+        let member_param = type_param("Host.priv::T");
+        let member_formal = member_param.ty();
+        let member = ir.add_fun(IrFunction {
+            name: "suspendPrivate".to_owned(),
+            params: vec![member_formal, continuation_ty()],
+            ret: object_ty(),
+            body: None,
+            is_static: false,
+            dispatch_receiver: Some(owner),
+            param_checks: Vec::new(),
+        });
+        ir.set_method_visibility(member, Visibility::Private);
+        ir.signatures.insert(
+            member,
+            IrGenericSig {
+                type_params: vec![member_param],
+                params: vec![member_formal],
+                ret: Some(Ty::Unit),
+                supers: Vec::new(),
+            },
+        );
+        let mut class = krusty::ir::test_support::blank_class("sample/SuspendHost");
+        class.methods.push(member);
+        let class_id = ir.add_generated_class(class);
+        ir.note_class_method(class_id, member);
+        let mut suspended_member = SuspendedResultReturns::default();
+        assert!(build_continuation_class(
+            &mut ir,
+            "sample/SuspendHost$suspendPrivate$1",
+            &SpillLayout::default(),
+            &mut suspended_member,
+            ContinuationOwner {
+                function: member,
+                receiver: Some(owner),
+                static_owner: None,
+                params: &[member_formal],
+            },
+        )
+        .is_some());
+        assert!(contains_member_reentry(&ir, member_formal));
+        assert_eq!(ir.validate_semantic_contracts(), Ok(()));
+    }
 }

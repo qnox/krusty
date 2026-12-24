@@ -48,8 +48,10 @@ mod tests;
 
 use crate::jvm::method_node::{Insn, MethodNode, Node, ShapeError};
 use crate::jvm::{
+    bytecode_passes::coroutines::markers::is_suspend_inline_marker,
     bytecode_passes::fix_stack::{fix_stack, FixStackError},
     bytecode_passes::insn_list::EditableMethod,
+    bytecode_passes::local_slots,
     bytecode_passes::temporaries,
 };
 
@@ -65,7 +67,7 @@ pub use default_lambda::load as load_default_lambda;
 pub use default_masks::{expand as expand_default_masks, DefaultMasks, ExtractedDefaultLambda};
 pub use functional_arguments::{keeps_lambda_as_value, lambda_placements};
 pub use inline_scopes::InlineScopes;
-pub use lambda_expansion::{Lambda, SourceLines};
+pub use lambda_expansion::{Lambda, SourceLines, ValueClassCoercion};
 pub use name_generator::ClassNameGenerators;
 pub use object_regeneration::{AnonymousObjects, ObjectLambda, RegeneratedObject};
 pub use parameters::{Binding, Parameter, Parameters};
@@ -127,6 +129,9 @@ pub struct InliningContext<'a> {
     pub enum_entries: &'a mut dyn crate::jvm::reified_arguments::EnumEntriesReads,
     /// The caller method's scope numbering, under `-Xuse-inline-scopes-numbers`.
     pub scopes: Option<&'a mut InlineScopes>,
+    /// Keep spliced `InlineMarker.finallyStart`/`finallyEnd` markers when inlining into an `inline`
+    /// caller, so a downstream inliner can copy those `finally` blocks ahead of non-local returns.
+    pub keep_finally_markers: bool,
 }
 
 /// Rewrite `callee` into the code that replaces a call to it: kotlinc's `MethodInliner.doInline`
@@ -152,6 +157,7 @@ pub fn inline(
         objects,
         enum_entries,
         mut scopes,
+        keep_finally_markers,
     } = call;
     let mut node = callee.clone();
     reified::specialize(&mut node, reified_arguments, enum_entries)?;
@@ -163,6 +169,19 @@ pub fn inline(
     default_lambda::store_captured_values(&mut node, parameters, lambdas)?;
     try_blocks::move_try_starts_to_their_first_instruction(&mut node)?;
     let mut node = preprocess_node_before_inline(node, parameters)?;
+    // kotlinc's `TemporaryVariablesEliminationTransformer` ends with `removeUnusedLocalVariables`,
+    // so the splice numbers the called body's slots, and the ones it hands the lambdas, from the
+    // compacted body. The parameters and the captured values keep their slots, and a body with
+    // suspend inline markers is left untouched.
+    if !node.nodes.iter().any(is_suspend_inline_marker) {
+        local_slots::compact(&mut node, &(0..parameters.args_size()).collect());
+    }
+    // kotlinc drops an `@InlineOnly` body's line numbers after the pre-splice temporary fold: a
+    // line's label between `astore t` and `aload x; aload t` keeps that temporary in the body.
+    if inline_only {
+        node.nodes
+            .retain(|entry| !matches!(entry, Node::Line { .. }));
+    }
     preparation::remove_fake_variable_initializations(&mut node);
     returns::normalize_local_returns(&mut node)?;
     let constructors =
@@ -185,9 +204,11 @@ pub fn inline(
     node.nodes.push(Node::Label(end));
     finally_blocks::inline_finally_blocks(&mut node, lambda_blocks)?;
     returns::process_returns(&mut node, end);
-    // The declaration retains finally markers for an inliner; the finished caller never executes
-    // them as ordinary runtime calls.
-    finally_markers::remove(&mut node)?;
+    // The declaration retains finally markers for an inliner; an `inline` caller keeps spliced
+    // markers for its own downstream callers, while a non-inline caller never executes them.
+    if !keep_finally_markers {
+        finally_markers::remove(&mut node)?;
+    }
     if let Some(markers) = numbered_markers {
         inline_scopes::map_call_site_lines(&mut node, &markers, |line| lines.map(line));
     }

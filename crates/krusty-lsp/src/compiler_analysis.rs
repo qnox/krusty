@@ -265,6 +265,8 @@ fn diagnostic_key(diagnostic: &Diagnostic) -> DiagnosticKey {
             DiagnosticKind::ValReassignment => 3,
             DiagnosticKind::Actualization => 4,
             DiagnosticKind::PluginRefusal => 5,
+            DiagnosticKind::InternalInvariant => 6,
+            DiagnosticKind::Lowering => 7,
         },
     )
 }
@@ -286,6 +288,7 @@ fn with_ide_inspections(
                 kind: DiagnosticKind::Inspection,
                 msg: BOOLEAN_EXPRESSION_SIMPLIFICATION.to_string(),
                 file: diagnostic.file,
+                notes: Vec::new(),
             });
         }
         result.push(diagnostic);
@@ -360,6 +363,7 @@ fn add_unused_extension_receiver_inspection(
         kind: DiagnosticKind::Inspection,
         msg: UNUSED_EXTENSION_RECEIVER.to_string(),
         file: 0,
+        notes: Vec::new(),
     });
 }
 
@@ -391,6 +395,7 @@ fn add_unused_extension_property_inspection(
         kind: DiagnosticKind::Inspection,
         msg: UNUSED_EXTENSION_RECEIVER.to_string(),
         file: 0,
+        notes: Vec::new(),
     });
 }
 
@@ -639,13 +644,13 @@ mod tests {
                 (at(5, 5), mismatch),
                 (
                     at(2, 12),
-                    "too many arguments for 'fun hostAction(): Unit'."
+                    "Too many arguments for 'fun hostAction(): Unit'."
                 ),
                 (at(3, 23), mismatch),
                 (at(3, 1), "Unresolved reference 'hostNamed'."),
                 (
                     at(4, 13),
-                    "too many arguments for 'fun localAction(): Unit'."
+                    "Too many arguments for 'fun localAction(): Unit'."
                 ),
             ]
         );
@@ -989,7 +994,7 @@ mod tests {
         let diagnostic = analysis.files[0]
             .diagnostics
             .iter()
-            .find(|diagnostic| diagnostic.msg == "no parameter with name 'unknown' found.")
+            .find(|diagnostic| diagnostic.msg == "No parameter with name 'unknown' found.")
             .expect("unknown named-argument diagnostic");
         assert_eq!(
             &source[diagnostic.span.lo as usize..diagnostic.span.hi as usize],
@@ -1005,7 +1010,7 @@ mod tests {
         let diagnostic = analysis.files[0]
             .diagnostics
             .iter()
-            .find(|diagnostic| diagnostic.msg == "argument already passed for this parameter.")
+            .find(|diagnostic| diagnostic.msg == "Argument already passed for this parameter.")
             .expect("duplicate named-argument diagnostic");
         let duplicate = source.rfind("a = 2").expect("duplicate named argument") as u32;
         assert_eq!(

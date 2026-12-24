@@ -33,6 +33,10 @@
 //! identity, and the syntax it is found in is not the syntax the classifier itself is found in —
 //! and they live in [`members`].
 
+mod ambiguous;
+mod ir_incompatibility;
+pub(super) use ambiguous::{report as report_ambiguous_actuals, ModuleNames};
+pub(super) use ir_incompatibility::report_incompatible_classifiers;
 mod candidates;
 mod expected;
 mod members;
@@ -222,34 +226,57 @@ pub(super) fn report_unmarked_implementations(
         let Some(source) = files.get(file as usize) else {
             continue;
         };
-        // A file declaration answers through the positional record; a type ALIAS rides a list of
-        // its own, and the inventory interns it at its position in that list.
-        let name = slots
-            .get(file as usize)
-            .and_then(|slots| slots.get(&declaration))
-            .and_then(|slot| source.decls.get(*slot))
-            .map(|parsed| match source.decl(*parsed) {
-                Decl::Fun(function) => function.name_span,
-                Decl::Property(property) => property.name_span,
-                Decl::Class(class) => class.name_span,
-            })
-            .or_else(|| {
-                (anchor.kind == crate::fir::DeclarationKind::TypeAlias)
-                    .then(|| {
-                        source
-                            .type_alias_decls
-                            .get(anchor.sibling as usize)
-                            .map(|alias| alias.name_span)
-                    })
-                    .flatten()
-            });
+        // A file declaration answers through the positional record.
+        let declaration_slot = |declaration| {
+            slots
+                .get(file as usize)
+                .and_then(|slots| slots.get(&declaration))
+                .and_then(|slot| source.decls.get(*slot))
+        };
+        let name = if anchor.kind == crate::fir::DeclarationKind::Constructor {
+            // A constructor has no name: kotlinc points at its signature, or at the whole
+            // declaration of a secondary one.
+            anchor
+                .owner
+                .and_then(declaration_slot)
+                .and_then(|parsed| match source.decl(*parsed) {
+                    Decl::Class(class) => match anchor.sibling {
+                        0 => class.primary_constructor_signature_span,
+                        sibling => class
+                            .secondary_ctors
+                            .get(sibling as usize - 1)
+                            .map(|constructor| constructor.declaration_span),
+                    },
+                    _ => None,
+                })
+        } else {
+            declaration_slot(declaration)
+                .map(|parsed| match source.decl(*parsed) {
+                    Decl::Fun(function) => function.name_span,
+                    Decl::Property(property) => property.name_span,
+                    Decl::Class(class) => class.name_span,
+                })
+                // A type ALIAS rides a list of its own, and the inventory interns it at its
+                // position in that list.
+                .or_else(|| {
+                    (anchor.kind == crate::fir::DeclarationKind::TypeAlias)
+                        .then(|| {
+                            source
+                                .type_alias_decls
+                                .get(anchor.sibling as usize)
+                                .map(|alias| alias.name_span)
+                        })
+                        .flatten()
+                })
+        };
         let Some(name) = name else {
             continue;
         };
         diags.set_file(file);
-        diags.error(
+        diags.error_named(
             name,
-            "declaration must be marked with 'actual'.".to_string(),
+            crate::diag::names::ACTUAL_MISSING,
+            "Declaration must be marked with 'actual'.".to_string(),
         );
     }
 }
@@ -773,11 +800,12 @@ pub(super) fn report_unactualized_members(
             (subject, _) => subject,
         };
         match subject {
-            Ok(rendered) => diags.error(
+            Ok(rendered) => diags.error_named(
                 actual.name,
+                crate::diag::names::NO_ACTUAL_CLASS_MEMBER_FOR_EXPECTED_CLASS,
                 crate::diagnostic_wording::no_actual_class_members(&rendered, &listing),
             ),
-            Err(unreachable) => diags.error(
+            Err(unreachable) => diags.internal_error(
                 actual.name,
                 format!("internal error: this actual declaration {unreachable}"),
             ),
@@ -825,14 +853,12 @@ pub(super) fn report(
                 }
             }) {
             Ok(None) => {}
-            Ok(Some(rendered)) if type_parameter_count_expect(stable, counterparts).is_some() => {
+            Ok(Some(rendered))
+                if type_parameter_mismatch_expect(stable, counterparts).is_some() =>
+            {
                 match actual.incompatible_classifier(&rendered, counterparts) {
-                    Ok(message) => diags.error_named(
-                        actual.name,
-                        crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_CLASS_TYPE_PARAMETER_COUNT,
-                        message,
-                    ),
-                    Err(unreachable) => diags.error(
+                    Ok((name, message)) => diags.error_named(actual.name, name, message),
+                    Err(unreachable) => diags.internal_error(
                         actual.name,
                         format!("internal error: this actual declaration {unreachable}"),
                     ),
@@ -843,17 +869,18 @@ pub(super) fn report(
                     candidates::expect_listing(stable, counterparts.rejected, counterparts.written)
                 });
                 match listing {
-                    Ok(listing) => diags.error(
+                    Ok(listing) => diags.error_named(
                         actual.name,
+                        crate::diag::names::ACTUAL_WITHOUT_EXPECT,
                         crate::diagnostic_wording::actual_without_expect(&rendered, &listing),
                     ),
-                    Err(unreachable) => diags.error(
+                    Err(unreachable) => diags.internal_error(
                         actual.name,
                         format!("internal error: this actual declaration {unreachable}"),
                     ),
                 }
             }
-            Err(unreachable) => diags.error(
+            Err(unreachable) => diags.internal_error(
                 actual.name,
                 format!("internal error: this actual declaration {unreachable}"),
             ),
@@ -867,7 +894,7 @@ pub(super) fn report(
         // it, so none of them answers for an `expect` it was never measured against.
         if let (Target::Classifier { members, .. }, None) = (
             &actual.target,
-            type_parameter_count_expect(stable, counterparts),
+            type_parameter_mismatch_expect(stable, counterparts),
         ) {
             report_members(
                 members,
@@ -881,12 +908,12 @@ pub(super) fn report(
     }
 }
 
-/// The `expect` classifier this `actual` disagrees with on its number of type parameters.
-fn type_parameter_count_expect(
+/// The `expect` classifier this `actual` disagrees with on its type parameters.
+fn type_parameter_mismatch_expect(
     stable: Option<crate::fir::DeclarationId>,
     counterparts: &Counterparts<'_>,
 ) -> Option<crate::fir::DeclarationId> {
-    candidates::type_parameter_count_counterpart(stable?, counterparts.rejected)
+    candidates::type_parameter_counterpart(stable?, counterparts.rejected).map(|(expect, _)| expect)
 }
 
 impl UnmatchedActual {
@@ -896,13 +923,23 @@ impl UnmatchedActual {
         &self,
         actual: &str,
         counterparts: &Counterparts<'_>,
-    ) -> Result<String, &'static str> {
-        let expect = self
+    ) -> Result<(crate::diag::DiagnosticName, String), &'static str> {
+        let (expect, mismatch) = self
             .declaration
             .and_then(|stable| {
-                candidates::type_parameter_count_counterpart(stable, counterparts.rejected)
+                candidates::type_parameter_counterpart(stable, counterparts.rejected)
             })
             .ok_or("has no incompatible counterpart")?;
+        let (name, reason) = match mismatch {
+            crate::fir::ShapeMismatch::TypeParameterVariance => (
+                crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_TYPE_PARAMETER_VARIANCE,
+                "declaration-site variances of type parameters are different",
+            ),
+            _ => (
+                crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_CLASS_TYPE_PARAMETER_COUNT,
+                crate::diagnostic_wording::CLASS_TYPE_PARAMETER_COUNT_REASON,
+            ),
+        };
         let written = counterparts
             .expect_classifiers
             .get(&expect)
@@ -924,10 +961,9 @@ impl UnmatchedActual {
             written.name,
             header.formals,
         );
-        Ok(crate::diagnostic_wording::expect_actual_incompatible(
-            &expect,
-            actual,
-            "the number of type parameters is different",
+        Ok((
+            name,
+            crate::diagnostic_wording::expect_actual_incompatible(&expect, actual, reason),
         ))
     }
 

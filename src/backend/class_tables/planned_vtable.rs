@@ -194,7 +194,7 @@ pub(super) fn planned_class_table(
                 _ => Slot::DeclaredBridge {
                     parameters: parameters.clone(),
                     result,
-                    target_slot,
+                    target_slot: Some(target_slot),
                     target: function(target)?,
                 },
             },
@@ -289,6 +289,12 @@ pub(super) fn planned_class_table(
     for &fid in &class.methods {
         let function = &ir.functions[fid as usize];
         if function.dispatch_receiver.is_none() || function.is_static {
+            continue;
+        }
+        // An earlier unit owns the class's tables, which hold none of the members this unit adds
+        // to its final class: they are called directly.
+        if super::members::is_added_to_a_final_earlier_unit_class(class) {
+            direct_methods.insert(fid);
             continue;
         }
         let key = function_key(ir, id, fid);

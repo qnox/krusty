@@ -105,6 +105,22 @@ pub(super) fn visit_runtime_symbols(
     Ok(())
 }
 
+/// Every global symbol the object defines weakly: the defaults a program overrides by defining the
+/// symbol itself. COFF spells a weak definition as a weak external aliasing its default body.
+pub(super) fn visit_runtime_weak_symbols(
+    bytes: &[u8],
+    mut visit: impl FnMut(&str),
+) -> Result<(), CoffError> {
+    let file = read_file(bytes)?;
+    for symbol in file.symbols() {
+        let raw = symbol.coff_symbol();
+        if raw.has_aux_weak_external() && weak_alias(&file, symbol.index())?.is_some() {
+            visit(symbol.name()?);
+        }
+    }
+    Ok(())
+}
+
 impl<'data> CoffInput<'data> {
     pub(super) fn parse(bytes: &'data [u8]) -> Result<Self, CoffError> {
         let file = read_file(bytes)?;

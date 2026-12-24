@@ -187,6 +187,10 @@ static inline void kt_sys_futex_wait_micros(uint32_t *word, uint32_t expected, i
     WaitOnAddress(word, &expected, sizeof(expected), milliseconds);
 }
 
+static inline void kt_sys_futex_wait(uint32_t *word, uint32_t expected) {
+    kt_sys_futex_wait_micros(word, expected, -1);
+}
+
 static inline void kt_sys_futex_wake(uint32_t *word, int count) {
     if (count == 1)
         WakeByAddressSingle(word);

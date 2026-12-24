@@ -176,7 +176,8 @@ pub(super) fn realize(
                 FirPropertyReferenceTarget::Module(target) => Some(*target),
                 FirPropertyReferenceTarget::SpecializedModule { .. }
                 | FirPropertyReferenceTarget::Classifier { .. }
-                | FirPropertyReferenceTarget::External { .. } => {
+                | FirPropertyReferenceTarget::External { .. }
+                | FirPropertyReferenceTarget::Emitted { .. } => {
                     return Err(PropertyReferenceRealizationTarget::Invalid);
                 }
             }
@@ -222,6 +223,12 @@ pub(super) fn realize(
                         caller: reference_owner,
                         dispatch: None,
                         object_static: object_static_accessors(ir, target),
+                        boxed_getter_return:
+                            crate::override_results::boxed_property_override_result(
+                                ir, callables, target,
+                            )
+                            .map_err(|_| PropertyReferenceRealizationTarget::Module(target))?
+                            .map(Ty::nullable),
                     },
                 )?
             }
@@ -266,6 +273,12 @@ pub(super) fn realize(
                         )
                         .map_err(|()| PropertyReferenceRealizationTarget::Module(property))?,
                         object_static: object_static_accessors(ir, property),
+                        boxed_getter_return:
+                            crate::override_results::boxed_property_override_result(
+                                ir, callables, property,
+                            )
+                            .map_err(|_| failure)?
+                            .map(Ty::nullable),
                     },
                 )?;
                 realization.module_suffix_getter &= !written_getter;
@@ -277,6 +290,10 @@ pub(super) fn realize(
                 property,
                 property_type,
             } => classifier_property(owner, property, property_type.get()),
+            // Only a KLIB body lowering records an emitted property, and no JVM unit lowers one.
+            FirPropertyReferenceTarget::Emitted { .. } => {
+                return Err(PropertyReferenceRealizationTarget::Invalid);
+            }
             FirPropertyReferenceTarget::External {
                 reflection_owner,
                 getter,
@@ -995,6 +1012,9 @@ struct ModulePropertySite {
     dispatch: Option<ReferencedMemberDispatch>,
     /// The named object whose static accessors the reference calls, per side.
     object_static: ObjectStaticAccessors,
+    /// Wrapper return type when the target property's scalar getter overrides a reference-returning
+    /// slot, computed once before realization builds descriptors.
+    boxed_getter_return: Option<Ty>,
 }
 
 /// The classifier an instance property reference was written on, and whether calls through it
@@ -1171,30 +1191,6 @@ fn module_property(
         parameters.extend(value);
         parameters
     };
-    let object_static = site.object_static;
-    let getter_descriptor = if access_bridge {
-        Some(krusty::jvm::names::method_descriptor(
-            &[Ty::obj_name(owner)],
-            property.ty,
-        ))
-    } else if property.extension_receiver.is_some()
-        || !contexts.is_empty()
-        || object_static.getter.is_some()
-    {
-        Some(krusty::jvm::names::method_descriptor(
-            &accessor_parameters(None),
-            property.ty,
-        ))
-    } else {
-        None
-    };
-    let reflection_getter = access_bridge.then(|| {
-        let params = property.extension_receiver.into_iter().collect::<Vec<_>>();
-        (
-            declared_getter_name.clone(),
-            krusty::jvm::names::method_descriptor(&params, property.ty),
-        )
-    });
     // `@JvmField` makes the declaration's storage its JVM surface. A compile-time constant instead
     // returns its semantic payload directly, matching kotlinc without choosing a field owner.
     let field = (getter_constant.is_none() && !access_bridge)
@@ -1208,6 +1204,35 @@ fn module_property(
         });
     let getter_field = field.clone();
     let setter_field = reference_mutable.then_some(field).flatten();
+    let object_static = site.object_static;
+    let boxed_getter_ret = (getter_constant.is_none() && getter_field.is_none() && !access_bridge)
+        .then_some(site.boxed_getter_return)
+        .flatten();
+    let getter_ret = boxed_getter_ret.unwrap_or(property.ty);
+    let getter_descriptor = if access_bridge {
+        Some(krusty::jvm::names::method_descriptor(
+            &[Ty::obj_name(owner)],
+            property.ty,
+        ))
+    } else if boxed_getter_ret.is_some()
+        || property.extension_receiver.is_some()
+        || !contexts.is_empty()
+        || object_static.getter.is_some()
+    {
+        Some(krusty::jvm::names::method_descriptor(
+            &accessor_parameters(None),
+            getter_ret,
+        ))
+    } else {
+        None
+    };
+    let reflection_getter = access_bridge.then(|| {
+        let params = property.extension_receiver.into_iter().collect::<Vec<_>>();
+        (
+            declared_getter_name.clone(),
+            krusty::jvm::names::method_descriptor(&params, getter_ret),
+        )
+    });
     let setter_descriptor = if access_bridge && reference_mutable {
         Some(krusty::jvm::names::method_descriptor(
             &[Ty::obj_name(owner), property.ty],
@@ -1271,9 +1296,9 @@ fn module_property(
             module_suffix_getter: super::internal_names::module_getter_is_mangled(property),
             module_suffix_setter: reference_mutable
                 && super::internal_names::module_setter_is_mangled(property),
-            // The accessor's physical return is the property's own type: this module writes no
-            // descriptor of its own for one, and the synthesized ones above are built from it.
-            physical_getter_ret: getter_descriptor.is_some().then_some(property.ty),
+            // The accessor's physical return is the property's own type (or its wrapper when
+            // overriding a reference slot): synthesized and boxed-override descriptors match it.
+            physical_getter_ret: getter_descriptor.is_some().then_some(getter_ret),
             physical_setter_value,
             getter_constant,
             getter_field,

@@ -3,6 +3,12 @@
 use super::inlining::LambdaParameterBinding;
 use super::{BodyLowering, FirLoweringFailure};
 
+pub(super) struct ArrayInitializerInput {
+    pub(super) value: crate::ir::ExprId,
+    pub(super) ty: crate::types::Ty,
+    pub(super) direct_inlined: bool,
+}
+
 impl BodyLowering<'_> {
     pub(super) fn array_literal(
         &mut self,
@@ -38,6 +44,7 @@ impl BodyLowering<'_> {
         let size = self.expression_with_conversion(size, size_conversion)?;
         let initializer = initializer
             .map(|initializer| {
+                let direct_inlined = self.direct_inlined_lambdas.contains(&initializer);
                 let initializer_type = self
                     .body
                     .expr(initializer)
@@ -45,7 +52,11 @@ impl BodyLowering<'_> {
                     .ty
                     .get();
                 let value = self.expression(initializer)?;
-                Ok::<_, FirLoweringFailure>((value, initializer_type))
+                Ok::<_, FirLoweringFailure>(ArrayInitializerInput {
+                    value,
+                    ty: initializer_type,
+                    direct_inlined,
+                })
             })
             .transpose()?;
 
@@ -73,12 +84,17 @@ impl BodyLowering<'_> {
         array_type: crate::fir::ResolvedTy,
         element_type: crate::fir::ResolvedTy,
         size: crate::ir::ExprId,
-        initializer: Option<(crate::ir::ExprId, crate::types::Ty)>,
+        initializer: Option<ArrayInitializerInput>,
     ) -> Result<crate::ir::ExprId, FirLoweringFailure> {
         use crate::ir::{Callee, IrBinOp, IrConst, IrExpr, IrIntrinsic};
         use crate::types::Ty;
 
-        let Some((initializer, initializer_ty)) = initializer else {
+        let Some(ArrayInitializerInput {
+            value: initializer,
+            ty: initializer_ty,
+            direct_inlined,
+        }) = initializer
+        else {
             return Ok(self.ir.add_expr(IrExpr::NewArray {
                 array_type: array_type.get(),
                 size,
@@ -109,49 +125,55 @@ impl BodyLowering<'_> {
             named: false,
         }));
 
-        let initializer = match self.ir.expr(initializer).clone() {
-            IrExpr::Lambda {
+        let initializer = if direct_inlined {
+            let IrExpr::Lambda {
                 impl_fn,
                 arity,
                 captures,
-                sam,
+                sam: None,
                 inline_body: Some(inline_body),
-            } => {
-                let capture_types = self
-                    .ir
-                    .functions
-                    .get(impl_fn as usize)
-                    .and_then(|function| function.params.get(..captures.len()))
-                    .map(<[Ty]>::to_vec)
-                    .ok_or(FirLoweringFailure::UnsupportedIntrinsicCall)?;
-                // kotlinc's lambda reads its captured values in place. A capture that is not a
-                // plain value read still has to be evaluated once, before the loop.
-                let captures = captures
-                    .into_iter()
-                    .zip(capture_types)
-                    .map(|(capture, ty)| {
-                        if matches!(self.ir.expr(capture), IrExpr::GetValue(_)) {
-                            capture
-                        } else {
-                            let slot = self.hold_operand(capture, ty, &mut statements);
-                            self.ir.add_expr(IrExpr::GetValue(slot))
-                        }
-                    })
-                    .collect();
-                self.ir.exprs[initializer as usize] = IrExpr::Lambda {
-                    impl_fn,
-                    arity,
-                    captures,
-                    sam,
-                    inline_body: Some(inline_body),
-                };
-                ArrayInitializer::Inline(initializer)
+            } = self.ir.expr(initializer).clone()
+            else {
+                return Err(FirLoweringFailure::UnsupportedIntrinsicCall);
+            };
+            let capture_types = self
+                .ir
+                .functions
+                .get(impl_fn as usize)
+                .and_then(|function| function.params.get(..captures.len()))
+                .map(<[Ty]>::to_vec)
+                .ok_or(FirLoweringFailure::UnsupportedIntrinsicCall)?;
+            // kotlinc's lambda reads its captured values in place. A capture that is not a
+            // plain value read still has to be evaluated once, before the loop.
+            let captures = captures
+                .into_iter()
+                .zip(capture_types)
+                .map(|(capture, ty)| {
+                    if matches!(self.ir.expr(capture), IrExpr::GetValue(_)) {
+                        capture
+                    } else {
+                        let slot = self.hold_operand(capture, ty, &mut statements);
+                        self.ir.add_expr(IrExpr::GetValue(slot))
+                    }
+                })
+                .collect();
+            self.ir.exprs[initializer as usize] = IrExpr::Lambda {
+                impl_fn,
+                arity,
+                captures,
+                sam: None,
+                inline_body: Some(inline_body),
+            };
+            ArrayInitializer::Inline {
+                lambda: initializer,
+                implementation: impl_fn,
             }
-            _ => ArrayInitializer::Invoked(self.reusable_operand(
+        } else {
+            ArrayInitializer::Invoked(self.reusable_operand(
                 initializer,
                 initializer_ty,
                 &mut statements,
-            )),
+            ))
         };
 
         let index = self.ir.add_expr(IrExpr::GetValue(index_slot));
@@ -167,9 +189,12 @@ impl BodyLowering<'_> {
             init: Some(index),
             named: false,
         });
-        let (function, inline) = match &initializer {
-            ArrayInitializer::Inline(lambda) => (*lambda, true),
-            ArrayInitializer::Invoked(operand) => (self.read_operand(operand), false),
+        let (function, inlined_implementation) = match &initializer {
+            ArrayInitializer::Inline {
+                lambda,
+                implementation,
+            } => (*lambda, Some(*implementation)),
+            ArrayInitializer::Invoked(operand) => (self.read_operand(operand), None),
         };
         let argument = self.ir.add_expr(IrExpr::GetValue(element_index_slot));
         let value = self.ir.add_expr(IrExpr::InvokeFunction {
@@ -177,10 +202,12 @@ impl BodyLowering<'_> {
             args: vec![argument],
             params: vec![Ty::Int],
             ret: element_type.get(),
+            owner: None,
         });
-        if inline {
+        if let Some(implementation) = inlined_implementation {
             self.splice_inline_lambda(value, LambdaParameterBinding::Remapped)
                 .ok_or(FirLoweringFailure::UnsupportedIntrinsicCall)?;
+            self.ir.flatten_inlined_immediate_lambda(implementation);
         }
         let array = self.ir.add_expr(IrExpr::GetValue(array_slot));
         let element = self.ir.add_expr(IrExpr::GetValue(element_index_slot));
@@ -263,7 +290,10 @@ impl BodyLowering<'_> {
 
 enum ArrayInitializer {
     /// A lambda spliced into the loop.
-    Inline(crate::ir::ExprId),
+    Inline {
+        lambda: crate::ir::ExprId,
+        implementation: crate::ir::FunId,
+    },
     /// A function value invoked for every element.
     Invoked(ReusableOperand),
 }

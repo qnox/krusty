@@ -13,7 +13,8 @@ use super::scope::PathRoot;
 use super::CheckerScope;
 use super::{
     AnonymousObjectCapture, AnonymousObjectCaptureSource, ExprLowering, Local,
-    ReceiverFnValueOrigin, ResolvedCall, SelectedContextSources, Ty,
+    ReceiverFnValueOrigin, ResolvedCall, ResolvedContextArgument, SelectedContextSources,
+    StmtLowering, Ty,
 };
 use crate::ast::{
     ClassDecl, ClassInit, CtorDelegation, Decl, DeclId, Expr, ExprId, FunBody, FunDecl, Stmt,
@@ -21,6 +22,23 @@ use crate::ast::{
 };
 use crate::diag::Span;
 use crate::fx_hash::{HashMap, HashSet};
+
+/// Whether `delegate` is a non-contextual callable reference (`by receiver::property`).
+///
+/// Such a delegate is copied into the generated member accessors, so the captures it names cannot
+/// stay constructor-parameter-only. A contextual reference instead keeps a `$delegate` field
+/// initialized in `<init>`. The resolver's capture layout and the body checker both ask this one
+/// question so that they agree on where a captured value is read.
+pub(crate) fn is_property_reference_delegate(
+    file: &crate::ast::File,
+    context_args: &HashMap<ExprId, Vec<ResolvedContextArgument>>,
+    delegate: ExprId,
+) -> bool {
+    matches!(file.expr(delegate), Expr::CallableRef { .. })
+        && !context_args
+            .get(&delegate)
+            .is_some_and(|args| !args.is_empty())
+}
 
 /// Reconcile `selected` with the fields a previous check `established`. Returns the capture list
 /// and, for each established field, its new ordinal (`None` when the capture was dropped).
@@ -65,7 +83,26 @@ pub(super) fn reconcile(
     (selected, field_remap)
 }
 
-fn same_capture(capture: &AnonymousObjectCapture, exact: &AnonymousObjectCapture) -> bool {
+/// Map each entry of `original` to its matching ordinal in `selected` (`None` if dropped).
+pub(super) fn field_remap(
+    original: &[AnonymousObjectCapture],
+    selected: &[AnonymousObjectCapture],
+) -> Vec<Option<u32>> {
+    original
+        .iter()
+        .map(|exact| {
+            selected
+                .iter()
+                .position(|capture| same_capture(capture, exact))
+                .and_then(|position| u32::try_from(position).ok())
+        })
+        .collect()
+}
+
+pub(super) fn same_capture(
+    capture: &AnonymousObjectCapture,
+    exact: &AnonymousObjectCapture,
+) -> bool {
     capture.enum_entry_storage == exact.enum_entry_storage
         && match (capture.source, exact.source) {
             (
@@ -174,43 +211,115 @@ pub(super) fn order_receivers_by_first_use(
 /// outer instance's storage). A data class's generated `copy` constructs the class again from its
 /// storage, so its captures all keep fields. A shared cell keeps its field as well; keeping one in
 /// its parameter alone is not modelled yet.
+pub(super) struct AnonymousCaptureFinalization<'a> {
+    pub(super) declaration: DeclId,
+    pub(super) construction: ExprId,
+    pub(super) candidates: &'a [super::AnonymousCaptureCandidate],
+    pub(super) established: Option<&'a [AnonymousObjectCapture]>,
+    pub(super) postponed: bool,
+    pub(super) forwarded: &'a super::receiver_uses::ReceiverUseSites,
+}
+
+fn has_undetermined_candidate(candidates: &[super::AnonymousCaptureCandidate]) -> bool {
+    let undetermined = |ty: Ty| ty.mentions_pending() || ty.mentions_type_variable();
+    candidates.iter().any(|candidate| {
+        undetermined(candidate.ty) || candidate.delegate_storage.is_some_and(undetermined)
+    })
+}
+
 impl super::Checker<'_> {
+    pub(super) fn record_provisional_anonymous_captures(
+        &mut self,
+        declaration: DeclId,
+        construction: ExprId,
+        candidates: &[super::AnonymousCaptureCandidate],
+    ) -> Option<Vec<AnonymousObjectCapture>> {
+        let established = self
+            .discovered_anonymous_captures
+            .get(&declaration)
+            .cloned();
+        let local_operator_callables = SelectedLocalOperatorCallables::from_checker(self);
+        super::anonymous_object_capture::record_anonymous_construction_captures(
+            self.file,
+            super::anonymous_object_capture::AnonymousCaptureRecording {
+                construction,
+                lexical_scope: &self.anonymous_lexical_scope,
+                candidates,
+                established: established.as_deref(),
+                preserve_missing: true,
+                selected_local_callables:
+                    super::anonymous_object_capture::SelectedLocalCallableCaptures {
+                        calls: &self.resolved_calls,
+                        expressions: &self.expr_lowers,
+                        statements: &self.stmt_lowers,
+                        local_operator_callables: &local_operator_callables,
+                        constructor_arguments:
+                            super::capture_storage::ConstructorArgumentUses::Candidates,
+                        forwarded: None,
+                    },
+            },
+            &mut self.discovered_anonymous_captures,
+        );
+        established
+    }
+
     /// Finalize the selected anonymous prefix before publishing its checked lifetime demands.
     pub(super) fn finish_anonymous_capture_layout(
         &mut self,
         scope: &CheckerScope<'_>,
-        declaration: DeclId,
-        construction: ExprId,
-        candidates: &[super::AnonymousCaptureCandidate],
-        provisional: bool,
-        forwarded: &super::receiver_uses::ReceiverUseSites,
+        finalization: AnonymousCaptureFinalization<'_>,
     ) -> bool {
+        let AnonymousCaptureFinalization {
+            declaration,
+            construction,
+            candidates,
+            established,
+            postponed,
+            forwarded,
+        } = finalization;
         let Some(owner) = self.body_class_storage_owner(declaration) else {
             return false;
         };
+        let provisional = postponed || has_undetermined_candidate(candidates);
+        if !provisional {
+            self.finalized_anonymous_captures.insert(declaration);
+        }
         let original = self
             .discovered_anonymous_captures
             .get(&declaration)
             .cloned()
             .unwrap_or_default();
-        let fields = super::anonymous_object_capture::record_anonymous_construction_captures(
+        let local_operator_callables = SelectedLocalOperatorCallables::from_checker(self);
+        super::anonymous_object_capture::record_anonymous_construction_captures(
             self.file,
-            construction,
-            &self.anonymous_lexical_scope,
-            candidates,
-            provisional,
-            super::anonymous_object_capture::SelectedLocalCallableCaptures {
-                calls: &self.resolved_calls,
-                expressions: &self.expr_lowers,
-                statements: &self.stmt_lowers,
-                constructor_arguments: super::capture_storage::ConstructorArgumentUses::Checked {
-                    expressions: &self.expr_lowers,
-                    types: &self.expr_types,
-                    delegations: &self.resolved_primary_ctor_delegations,
-                },
-                forwarded: Some(forwarded),
+            super::anonymous_object_capture::AnonymousCaptureRecording {
+                construction,
+                lexical_scope: &self.anonymous_lexical_scope,
+                candidates,
+                established,
+                preserve_missing: provisional,
+                selected_local_callables:
+                    super::anonymous_object_capture::SelectedLocalCallableCaptures {
+                        calls: &self.resolved_calls,
+                        expressions: &self.expr_lowers,
+                        statements: &self.stmt_lowers,
+                        local_operator_callables: &local_operator_callables,
+                        constructor_arguments:
+                            super::capture_storage::ConstructorArgumentUses::Checked {
+                                expressions: &self.expr_lowers,
+                                types: &self.expr_types,
+                                delegations: &self.resolved_primary_ctor_delegations,
+                            },
+                        forwarded: Some(forwarded),
+                    },
             },
             &mut self.discovered_anonymous_captures,
+        );
+        let fields = field_remap(
+            &original,
+            self.discovered_anonymous_captures
+                .get(&declaration)
+                .map_or(&[], Vec::as_slice),
         );
         // Descendants were checked against provisional fields. Rewrite their selected sources
         // through the finalized permutation instead of replaying the nested class bodies.
@@ -261,7 +370,7 @@ impl super::Checker<'_> {
             .map_or(&[][..], Vec::as_slice);
         let Some(owner) = self.body_class_storage_owner(declaration) else {
             self.diags
-                .error(class.span, "class storage has no checked classifier owner");
+                .internal_error(class.span, "class storage has no checked classifier owner");
             return;
         };
         let mut uses = FirstUses::for_class(
@@ -310,13 +419,13 @@ impl super::Checker<'_> {
             .collect::<Vec<_>>();
         let Some(owner) = self.body_class_storage_owner(declaration) else {
             self.diags
-                .error(class.span, "class storage has no checked classifier owner");
+                .internal_error(class.span, "class storage has no checked classifier owner");
             return;
         };
         let mut uses = FirstUses::for_class(self, scope, None, (owner, class), captures, &bindings);
         uses.collect(Closure::Class(class, Some(declaration)));
         if let Some(unordered) = uses.unordered.take() {
-            self.diags.error(
+            self.diags.internal_error(
                 class.span,
                 format!("internal error: anonymous class: {unordered}"),
             );
@@ -394,8 +503,9 @@ impl super::Checker<'_> {
             context_uses,
             receiver_expression_uses: HashMap::default(),
             delegate_reads: HashMap::default(),
+            local_operator_callables: SelectedLocalOperatorCallables::from_checker(self),
             unordered: None,
-            construction: false,
+            use_site: CaptureUseSite::Body,
             stored: HashSet::default(),
             construction_reads: Vec::new(),
         };
@@ -558,6 +668,155 @@ pub(super) struct ClassCaptureUses {
     function_orders: HashMap<StmtId, Result<Box<[u32]>, UnorderedCapture>>,
 }
 
+/// Where a local class or closure read occurs in checked code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CaptureReadSite {
+    Expr(ExprId),
+    Stmt(StmtId),
+}
+
+/// A capture read whose value comes from the enclosing class's constructor parameter rather than
+/// instance storage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ConstructionRead {
+    Expr(ExprId),
+    LocalCallable {
+        site: CaptureReadSite,
+        callable: StmtId,
+    },
+}
+
+/// Selected local operator, destructuring, and compound-assignment functions grouped by source site.
+pub(super) struct SelectedLocalOperatorCallables {
+    expr_operators: HashMap<ExprId, Vec<StmtId>>,
+    stmt_destructures: HashMap<StmtId, Vec<StmtId>>,
+    stmt_operators: HashMap<StmtId, Vec<StmtId>>,
+}
+
+impl SelectedLocalOperatorCallables {
+    pub(super) fn from_checker(checker: &super::Checker<'_>) -> Self {
+        if checker.resolved_operator_calls.is_empty()
+            && checker.resolved_destructure_components.is_empty()
+            && checker.resolved_stmt_operator_calls.is_empty()
+        {
+            return Self {
+                expr_operators: HashMap::default(),
+                stmt_destructures: HashMap::default(),
+                stmt_operators: HashMap::default(),
+            };
+        }
+        let mut expr_grouped: HashMap<ExprId, Vec<(u8, StmtId)>> = HashMap::default();
+        for (&(expr, op), selected) in checker.resolved_operator_calls.iter() {
+            if let ResolvedCall::LocalFunction(call) = selected.call.as_ref() {
+                expr_grouped
+                    .entry(expr)
+                    .or_default()
+                    .push((op as u8, call.stmt_id));
+            }
+        }
+        let mut stmt_destructures_grouped: HashMap<StmtId, Vec<(usize, StmtId)>> =
+            HashMap::default();
+        for (&(stmt, index), target) in checker.resolved_destructure_components.iter() {
+            if let ResolvedCall::LocalFunction(call) = target.call.as_ref() {
+                stmt_destructures_grouped
+                    .entry(stmt)
+                    .or_default()
+                    .push((index, call.stmt_id));
+            }
+        }
+        let mut stmt_operators_grouped: HashMap<StmtId, Vec<(u8, StmtId)>> = HashMap::default();
+        for (&(stmt, op), selected) in checker.resolved_stmt_operator_calls.iter() {
+            if let ResolvedCall::LocalFunction(call) = selected.call.as_ref() {
+                stmt_operators_grouped
+                    .entry(stmt)
+                    .or_default()
+                    .push((op as u8, call.stmt_id));
+            }
+        }
+        fn finalize<K: Eq + std::hash::Hash, O: Ord>(
+            grouped: HashMap<K, Vec<(O, StmtId)>>,
+        ) -> HashMap<K, Vec<StmtId>> {
+            grouped
+                .into_iter()
+                .map(|(k, mut entries)| {
+                    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1 .0.cmp(&b.1 .0)));
+                    let mut out = Vec::with_capacity(entries.len());
+                    for (_, stmt) in entries {
+                        if !out.contains(&stmt) {
+                            out.push(stmt);
+                        }
+                    }
+                    (k, out)
+                })
+                .collect()
+        }
+        Self {
+            expr_operators: finalize(expr_grouped),
+            stmt_destructures: finalize(stmt_destructures_grouped),
+            stmt_operators: finalize(stmt_operators_grouped),
+        }
+    }
+
+    pub(super) fn expr_local_callables(
+        &self,
+        calls: &HashMap<ExprId, ResolvedCall>,
+        expressions: &HashMap<ExprId, ExprLowering>,
+        expression: ExprId,
+    ) -> Vec<StmtId> {
+        let mut out = Vec::new();
+        if let Some(
+            ExprLowering::LocalFunction { stmt_id, .. }
+            | ExprLowering::AdaptedLocalFunctionRef { stmt_id, .. },
+        ) = expressions.get(&expression)
+        {
+            out.push(*stmt_id);
+        }
+        if let Some(ResolvedCall::LocalFunction(call)) = calls.get(&expression) {
+            if !out.contains(&call.stmt_id) {
+                out.push(call.stmt_id);
+            }
+        }
+        if let Some(operators) = self.expr_operators.get(&expression) {
+            for &stmt_id in operators {
+                if !out.contains(&stmt_id) {
+                    out.push(stmt_id);
+                }
+            }
+        }
+        out
+    }
+
+    pub(super) fn stmt_local_callables(
+        &self,
+        statements: &HashMap<StmtId, StmtLowering>,
+        statement: StmtId,
+    ) -> Vec<StmtId> {
+        let mut out = Vec::new();
+        if let Some(destructures) = self.stmt_destructures.get(&statement) {
+            for &stmt_id in destructures {
+                if !out.contains(&stmt_id) {
+                    out.push(stmt_id);
+                }
+            }
+        }
+        if let Some(operators) = self.stmt_operators.get(&statement) {
+            for &stmt_id in operators {
+                if !out.contains(&stmt_id) {
+                    out.push(stmt_id);
+                }
+            }
+        }
+        if let Some(StmtLowering::PlusAssign(target)) = statements.get(&statement) {
+            if let ResolvedCall::LocalFunction(call) = target.call.as_ref() {
+                if !out.contains(&call.stmt_id) {
+                    out.push(call.stmt_id);
+                }
+            }
+        }
+        out
+    }
+}
+
 /// The constructor order and storage of each checked local class's captures, by local classifier.
 #[derive(Default)]
 pub struct LocalClassCaptureLayouts {
@@ -565,16 +824,16 @@ pub struct LocalClassCaptureLayouts {
     pub orders: HashMap<DeclId, Box<[u32]>>,
     /// By capture field, whether code that runs after construction uses it, so it needs a field.
     pub stored: HashMap<DeclId, Box<[bool]>>,
-    /// Capture reads that run while their class is constructed, which read the constructor
-    /// parameter.
-    pub construction_reads: HashSet<ExprId>,
+    /// Reads that take a captured value from the constructor parameter, either directly or
+    /// through a lambda or local callable invoked in the constructor.
+    pub construction_reads: HashSet<ConstructionRead>,
 }
 
 /// A local function's captured value that no recorded use places. Every capture is a read, write,
 /// implicit context argument or included declaration the checker recorded, so this is an internal
 /// error; only a class that includes the function needs the order, and it reports this rather than
 /// placing the value by name.
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct UnorderedCapture {
     function: String,
     /// `None` when the function's order was never recorded at all.
@@ -611,8 +870,8 @@ enum StorageUse {
 }
 
 fn first_use_order(captures: &[AnonymousObjectCapture], uses: &[u32]) -> Option<Box<[u32]>> {
-    // Value captures and the implicit receivers this walk actually met share one order. An
-    // enclosing instance, and a receiver the walk did not meet, stays in its field.
+    // Value captures and the receivers this walk actually met, an enclosing instance among them,
+    // share one order. A receiver the walk did not meet stays in its field.
     let movable = captures
         .iter()
         .enumerate()
@@ -621,6 +880,7 @@ fn first_use_order(captures: &[AnonymousObjectCapture], uses: &[u32]) -> Option<
                 || (matches!(
                     capture.source,
                     AnonymousObjectCaptureSource::ImplicitReceiver { .. }
+                        | AnonymousObjectCaptureSource::EnclosingInstance { .. }
                 ) && uses.iter().any(|used| *used as usize == *field))
         })
         .map(|(field, _)| field)
@@ -663,7 +923,6 @@ fn stored_captures(
             class.is_data
                 || !constructor_value
                 || capture.storage_ty.is_some()
-                || capture.shared_cell
                 || stored.contains(&field)
         })
         .collect()
@@ -693,8 +952,17 @@ enum Closure<'w> {
     Callable(Vec<ExprId>),
     /// Constructor code of the local class: its direct reads are construction reads.
     Construction(Vec<ExprId>, CaptureReadNamespace),
+    /// A lambda whose lexical values come from the constructor that creates it.
+    ConstructorLambda(ExprId, CaptureReadNamespace),
     /// A local function or classifier, included where it is used.
     Included(Inclusion),
+    /// A local superclass whose constructor receives this class's constructor-prefix parameters
+    /// directly, without reading backing fields of this class.
+    Superclass(DeclId),
+    /// A local function referenced or called in constructor code: its captures follow the
+    /// enclosing closure's own reads, and unshared value captures come from the constructor
+    /// parameters rather than storage fields.
+    ConstructorLocalFunction(StmtId, CaptureReadSite),
     /// Dispatch receiver of a local delegated-property accessor. The accessor is a local
     /// function: its captures follow the enclosing closure's own reads, as kotlinc's do.
     DelegateDispatch(u32),
@@ -716,6 +984,13 @@ enum Owner {
 enum CaptureReadNamespace {
     OwnStorage,
     ConstructionStorage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CaptureUseSite {
+    Body,
+    Constructor,
+    ConstructorLambda,
 }
 
 /// The captures (local class fields or local function captures) in the order kotlinc's closure
@@ -750,13 +1025,13 @@ struct FirstUses<'w, 'c> {
     /// Local delegated-property reads in this class, and the dispatch-receiver capture the
     /// accessor passes.
     delegate_reads: HashMap<ExprId, u32>,
+    local_operator_callables: SelectedLocalOperatorCallables,
     /// An included local function whose captures have no complete first-use order.
     unordered: Option<UnorderedCapture>,
-    /// Whether the walk is in the local class's own constructor code, outside any nested closure.
-    construction: bool,
+    use_site: CaptureUseSite,
     /// Fields some use other than a construction read names.
     stored: HashSet<u32>,
-    construction_reads: Vec<ExprId>,
+    construction_reads: Vec<ConstructionRead>,
 }
 
 /// One closure: what it reads itself, then what it includes, by source position, then the local
@@ -862,6 +1137,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             .context_argument_captures(&local_class_capture_expressions(class), &captured_flows);
         let receiver_expression_uses = receiver_expression_uses(checker, scope, captures);
         let delegate_reads = delegated_dispatch_reads(checker.file, checker, class, captures);
+        let local_operator_callables = SelectedLocalOperatorCallables::from_checker(checker);
         Self {
             checker,
             statement,
@@ -878,8 +1154,9 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             context_uses,
             receiver_expression_uses,
             delegate_reads,
+            local_operator_callables,
             unordered: None,
-            construction: false,
+            use_site: CaptureUseSite::Body,
             stored: HashSet::default(),
             construction_reads: Vec::new(),
         }
@@ -901,11 +1178,17 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             }
             Closure::Construction(roots, namespace) => {
                 self.read_namespace = namespace;
-                self.construction = true;
+                self.use_site = CaptureUseSite::Constructor;
                 for root in roots {
                     self.expression(root, &mut closure_uses);
                 }
-                self.construction = false;
+                self.use_site = CaptureUseSite::Body;
+            }
+            Closure::ConstructorLambda(body, namespace) => {
+                self.read_namespace = namespace;
+                self.use_site = CaptureUseSite::ConstructorLambda;
+                self.expression(body, &mut closure_uses);
+                self.use_site = CaptureUseSite::Body;
             }
             Closure::Included(inclusion) => {
                 if !self.included.insert(inclusion) {
@@ -919,6 +1202,12 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                         self.classifier(declaration, &mut closure_uses);
                     }
                 }
+            }
+            Closure::ConstructorLocalFunction(statement, site) => {
+                self.constructor_local_function(statement, site, &mut closure_uses);
+            }
+            Closure::Superclass(superclass) => {
+                self.superclass_captures(superclass, &mut closure_uses);
             }
             Closure::DelegateDispatch(field) => self.stored_use(field, &mut closure_uses),
         }
@@ -989,7 +1278,11 @@ impl<'w, 'c> FirstUses<'w, 'c> {
     ) {
         // Only the local class itself is under construction: an inner class's code reads this
         // class's storage through its outer instance.
-        self.construction = declaration.is_some();
+        self.use_site = if declaration.is_some() {
+            CaptureUseSite::Constructor
+        } else {
+            CaptureUseSite::Body
+        };
         if let Some(declaration) = declaration {
             self.inner_classes = self
                 .statement
@@ -1034,14 +1327,31 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             match step {
                 ClassInit::PropInit(index) => {
                     let property = &class.body_props[*index];
-                    for expression in property.init.into_iter().chain(property.delegate) {
-                        self.expression(expression, uses);
+                    if let Some(init) = property.init {
+                        self.expression(init, uses);
+                    }
+                    if let Some(delegate) = property.delegate {
+                        // Non-contextual property-reference delegates (`by x::p`) are lowered into
+                        // member accessors, so captures they name must stay stored. Contextual
+                        // property-reference delegates keep a `$delegate` field initialized in
+                        // `<init>`, so their captures stay construction-only.
+                        let callable_ref_delegate = is_property_reference_delegate(
+                            self.checker.file,
+                            &self.checker.context_args,
+                            delegate,
+                        );
+                        let previous = self.use_site;
+                        if callable_ref_delegate {
+                            self.use_site = CaptureUseSite::Body;
+                        }
+                        self.expression(delegate, uses);
+                        self.use_site = previous;
                     }
                 }
                 ClassInit::Block(body) => self.expression(*body, uses),
             }
         }
-        self.construction = false;
+        self.use_site = CaptureUseSite::Body;
         // The primary constructor is the class's first declaration. Its superclass constructor
         // call includes a local superclass.
         let primary = class
@@ -1069,8 +1379,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             self.checker
                 .local_superclass_declaration(declaration, class)
         }) {
-            uses.nested
-                .push((0, Closure::Included(Inclusion::Classifier(superclass))));
+            uses.nested.push((0, Closure::Superclass(superclass)));
         }
         for method in &class.methods {
             let roots = callable_roots(&method.params, &method.body);
@@ -1131,25 +1440,79 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             }
             return;
         }
-        match checker.class_capture_uses.function_orders.get(&statement) {
-            Some(Ok(order)) => {
-                for identity in order {
-                    if let Some(field) = self.captured_binding(*identity) {
-                        self.stored_use(field, uses);
-                    }
-                }
+        let fields = match self.external_local_function_order(statement, function) {
+            Ok((fields, _)) => fields,
+            Err(unordered) => {
+                self.unordered.get_or_insert(unordered);
+                return;
             }
-            Some(Err(unordered)) => {
-                self.unordered.get_or_insert_with(|| unordered.clone());
+        };
+        for field in fields {
+            self.stored_use(field, uses);
+        }
+    }
+
+    /// A local function referenced or called in constructor code: each unshared value it carries
+    /// from this class comes from the constructor parameter at `site`, so it is a
+    /// construction read rather than a use of storage.
+    fn constructor_local_function(
+        &mut self,
+        statement: StmtId,
+        site: CaptureReadSite,
+        uses: &mut ClosureUses<'w>,
+    ) {
+        let checker = self.checker;
+        let Stmt::LocalFun(function) = checker.file.stmt(statement) else {
+            return;
+        };
+        if matches!(self.owner, Owner::Class)
+            && self.inside_class(checker.file.stmt_spans[statement.0 as usize])
+        {
+            if self.included.insert(Inclusion::LocalFunction(statement)) {
+                self.local_function(statement, uses);
             }
-            // Not yet checked: nothing records its order, so it is reported like a missing use.
-            None => {
-                self.unordered.get_or_insert_with(|| UnorderedCapture {
-                    function: function.name.clone(),
-                    capture: None,
-                });
+            return;
+        }
+        let (fields, order_len) = match self.external_local_function_order(statement, function) {
+            Ok(order) => order,
+            Err(unordered) => {
+                self.unordered.get_or_insert(unordered);
+                return;
+            }
+        };
+        let all_owned_and_unshared = fields.len() == order_len
+            && fields.iter().all(|field| {
+                self.captures
+                    .get(*field as usize)
+                    .is_some_and(|capture| capture.storage_ty.is_none() && !capture.shared_cell)
+            });
+        if all_owned_and_unshared {
+            if !fields.is_empty() {
+                self.construction_reads
+                    .push(ConstructionRead::LocalCallable {
+                        site,
+                        callable: statement,
+                    });
+            }
+            uses.direct.extend(fields);
+        } else {
+            for field in fields {
+                self.stored_use(field, uses);
             }
         }
+    }
+
+    fn external_local_function_order(
+        &self,
+        statement: StmtId,
+        function: &FunDecl,
+    ) -> Result<(Vec<u32>, usize), UnorderedCapture> {
+        external_local_function_order_for_bindings(
+            &self.checker.class_capture_uses.function_orders,
+            self.bindings,
+            statement,
+            function,
+        )
     }
 
     /// An included classifier: every value it carries from this class is a use of storage.
@@ -1157,6 +1520,15 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         for field in self.carried_fields(declaration, uses) {
             self.stored_use(field, uses);
         }
+    }
+
+    /// Captures forwarded to a local superclass constructor. Both primary and secondary `super(...)`
+    /// delegations forward this class's constructor-prefix parameters directly, without reading a
+    /// backing field on this class. Leave `self.included` untouched so a separate construction of
+    /// `superclass` inside a member body still marks its captures as stored.
+    fn superclass_captures(&mut self, declaration: DeclId, uses: &mut ClosureUses<'w>) {
+        let carried = self.carried_fields(declaration, uses);
+        uses.direct.extend(carried);
     }
 
     /// An anonymous object constructed in this class's constructor code. Each value it carries
@@ -1185,7 +1557,8 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             return;
         }
         if !carried.is_empty() {
-            self.construction_reads.push(construction);
+            self.construction_reads
+                .push(ConstructionRead::Expr(construction));
         }
         uses.direct.extend(carried);
     }
@@ -1222,6 +1595,13 @@ impl<'w, 'c> FirstUses<'w, 'c> {
                 let inner = self.inner_classes.contains(&declaration);
                 if inner {
                     self.class(class, None, uses);
+                    if let Some(superclass) = self
+                        .checker
+                        .local_superclass_declaration(declaration, class)
+                    {
+                        uses.nested
+                            .push((0, Closure::Included(Inclusion::Classifier(superclass))));
+                    }
                 }
                 return Vec::new();
             }
@@ -1334,7 +1714,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         if let Some(&object) = file.anonymous_object_classes.get(&expression) {
             // A forwarded super-constructor argument runs at the construction site, which binds it
             // as the object's argument, not as a read of this class's constructor parameter.
-            let construction = std::mem::replace(&mut self.construction, false);
+            let use_site = std::mem::replace(&mut self.use_site, CaptureUseSite::Body);
             for &argument in checker
                 .discovered_anonymous_super_forwards
                 .get(&object)
@@ -1343,7 +1723,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             {
                 self.expression(argument, uses);
             }
-            self.construction = construction;
+            self.use_site = use_site;
             // Interface delegates execute at this enclosing site too. Preserve its construction
             // lifetime: an initializer can use its parameter, while a later method needs storage.
             if let Decl::Class(class) = file.decl(object) {
@@ -1353,7 +1733,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             }
             // An object constructed in constructor code takes the values it captures from this
             // class's constructor parameters, as kotlinc's constructor code does.
-            if self.construction {
+            if self.use_site == CaptureUseSite::Constructor {
                 self.constructed_classifier(object, expression, uses);
                 return;
             }
@@ -1387,13 +1767,14 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         if let Some(read) = read {
             match (self.storage_use(read), read) {
                 (Some(field), _)
-                    if self.construction
+                    if self.use_site != CaptureUseSite::Body
                         && self
                             .captures
                             .get(field as usize)
                             .is_some_and(|capture| capture.storage_ty.is_none()) =>
                 {
-                    self.construction_reads.push(expression);
+                    self.construction_reads
+                        .push(ConstructionRead::Expr(expression));
                     uses.direct.push(field);
                 }
                 (Some(field), _) => self.stored_use(field, uses),
@@ -1404,7 +1785,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         // constructor code it reads the constructor parameter, like a direct read of the name.
         let context = self.context_uses.get(&expression).cloned();
         for capture in context.into_iter().flatten() {
-            if self.construction {
+            if self.use_site == CaptureUseSite::Constructor {
                 uses.direct.push(capture);
             } else {
                 self.stored_use(capture, uses);
@@ -1412,7 +1793,7 @@ impl<'w, 'c> FirstUses<'w, 'c> {
         }
         let receivers = self.receiver_expression_uses.get(&expression).cloned();
         for capture in receivers.into_iter().flatten() {
-            if self.construction {
+            if self.use_site == CaptureUseSite::Constructor {
                 uses.direct.push(capture);
             } else {
                 self.stored_use(capture, uses);
@@ -1422,19 +1803,17 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             uses.nested
                 .push((position, Closure::DelegateDispatch(field)));
         }
-        let function = match checker.expr_lowers.get(&expression) {
-            Some(
-                ExprLowering::LocalFunction { stmt_id, .. }
-                | ExprLowering::AdaptedLocalFunctionRef { stmt_id, .. },
-            ) => Some(*stmt_id),
-            _ => match checker.resolved_calls.get(&expression) {
-                Some(ResolvedCall::LocalFunction(call)) => Some(call.stmt_id),
-                _ => None,
-            },
-        };
-        if let Some(function) = function {
-            let function = Closure::Included(Inclusion::LocalFunction(function));
-            uses.nested.push((position, function));
+        for function in self.local_operator_callables.expr_local_callables(
+            &checker.resolved_calls,
+            &checker.expr_lowers,
+            expression,
+        ) {
+            let nested = if self.use_site != CaptureUseSite::Body {
+                Closure::ConstructorLocalFunction(function, CaptureReadSite::Expr(expression))
+            } else {
+                Closure::Included(Inclusion::LocalFunction(function))
+            };
+            uses.nested.push((position, nested));
         }
         if let Some(classifier) = checker
             .resolved_constructors
@@ -1445,7 +1824,13 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             uses.nested.push((position, classifier));
         }
         if let Expr::Lambda { body, .. } = file.expr(expression) {
-            uses.nested.push((position, Closure::Callable(vec![*body])));
+            let lambda = match self.use_site {
+                CaptureUseSite::Body => Closure::Callable(vec![*body]),
+                CaptureUseSite::Constructor | CaptureUseSite::ConstructorLambda => {
+                    Closure::ConstructorLambda(*body, self.read_namespace)
+                }
+            };
+            uses.nested.push((position, lambda));
             return;
         }
         // The child walk takes two closures at once, so they share the list through a `RefCell`.
@@ -1491,7 +1876,28 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             .get(&statement)
             .and_then(|written| self.storage_use(*written))
         {
-            self.stored_use(field, uses);
+            if self.use_site != CaptureUseSite::Body
+                && self
+                    .captures
+                    .get(field as usize)
+                    .is_some_and(|capture| capture.shared_cell && capture.storage_ty.is_none())
+            {
+                uses.direct.push(field);
+            } else {
+                self.stored_use(field, uses);
+            }
+        }
+        let position = checker.file.stmt_spans[statement.0 as usize].lo;
+        for function in self
+            .local_operator_callables
+            .stmt_local_callables(&checker.stmt_lowers, statement)
+        {
+            let nested = if self.use_site != CaptureUseSite::Body {
+                Closure::ConstructorLocalFunction(function, CaptureReadSite::Stmt(statement))
+            } else {
+                Closure::Included(Inclusion::LocalFunction(function))
+            };
+            uses.nested.push((position, nested));
         }
         let mut children = Vec::new();
         checker.file.any_child_stmt(statement, &mut |child| {
@@ -1513,6 +1919,30 @@ fn receiver_expression_uses(
     captures: &[AnonymousObjectCapture],
 ) -> HashMap<ExprId, Vec<u32>> {
     let mut uses: HashMap<ExprId, Vec<u32>> = HashMap::default();
+    // A class receiver has no scope-level declaration role: the enclosing instance a body reads is
+    // the capture whose role names the classifier the checker selected for that read.
+    for (&expression, selection) in &checker.implicit_receiver_selections {
+        let Some(classifier) = selection.classifier else {
+            continue;
+        };
+        let Some(field) = captures.iter().position(|capture| {
+            matches!(
+                capture.source,
+                AnonymousObjectCaptureSource::EnclosingInstance { .. }
+            ) && matches!(
+                capture.receiver_role,
+                Some(super::ReceiverDeclarationRole::EnclosingClass(owner))
+                    if checker.resolved_index.and_then(|index| index.classifier_declaration(owner))
+                        == Some(classifier)
+            )
+        }) else {
+            continue;
+        };
+        let Ok(field) = u32::try_from(field) else {
+            continue;
+        };
+        uses.entry(expression).or_default().push(field);
+    }
     for (&expression, &identity) in &checker.implicit_receiver_identities {
         let Some(role) = scope.implicit_receiver_role(identity) else {
             continue;
@@ -1660,4 +2090,82 @@ fn delegate_dispatch_capture(
 ) -> bool {
     declaration.is_some_and(|declaration| capture.receiver_role == Some(declaration))
         || capture.receiver.as_ref() == Some(role)
+}
+
+fn external_local_function_order_for_bindings(
+    function_orders: &HashMap<StmtId, Result<Box<[u32]>, UnorderedCapture>>,
+    bindings: &[Option<u32>],
+    statement: StmtId,
+    function: &FunDecl,
+) -> Result<(Vec<u32>, usize), UnorderedCapture> {
+    match function_orders.get(&statement) {
+        Some(Ok(order)) => {
+            let fields = order
+                .iter()
+                .filter_map(|identity| {
+                    let field = bindings
+                        .iter()
+                        .position(|binding| *binding == Some(*identity))?;
+                    u32::try_from(field).ok()
+                })
+                .collect();
+            Ok((fields, order.len()))
+        }
+        Some(Err(unordered)) => Err(unordered.clone()),
+        // Not yet checked: nothing records its order, so it is reported like a missing use.
+        None => Err(UnorderedCapture {
+            function: function.name.clone(),
+            capture: None,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::LangFeatures;
+    use crate::frontend::parse_source;
+
+    #[test]
+    fn external_local_function_order_propagates_unordered_and_missing_orders() {
+        let mut diags = crate::diag::DiagSink::new();
+        let file = parse_source(
+            "fun f() { fun helper() {} }",
+            &LangFeatures::new(),
+            &mut diags,
+        );
+        assert!(!diags.has_errors(), "{:#?}", diags.diags);
+        let (statement, function) = (0..file.stmt_arena.len())
+            .map(|raw| StmtId(raw as u32))
+            .find_map(|id| match file.stmt(id) {
+                Stmt::LocalFun(function) => Some((id, function)),
+                _ => None,
+            })
+            .expect("source has local function");
+
+        let mut orders = HashMap::default();
+        assert_eq!(
+            external_local_function_order_for_bindings(&orders, &[Some(7)], statement, function),
+            Err(UnorderedCapture {
+                function: "helper".to_string(),
+                capture: None,
+            })
+        );
+
+        let recorded_error = UnorderedCapture {
+            function: "helper".to_string(),
+            capture: Some("x".to_string()),
+        };
+        orders.insert(statement, Err(recorded_error.clone()));
+        assert_eq!(
+            external_local_function_order_for_bindings(&orders, &[Some(7)], statement, function),
+            Err(recorded_error)
+        );
+
+        orders.insert(statement, Ok(vec![9, 7].into_boxed_slice()));
+        assert_eq!(
+            external_local_function_order_for_bindings(&orders, &[Some(7)], statement, function),
+            Ok((vec![0], 2))
+        );
+    }
 }

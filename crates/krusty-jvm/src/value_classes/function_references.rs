@@ -29,7 +29,7 @@ pub(super) fn realize(
                         let occurrence =
                             super::member_names::value_class_bound_occurrence(field.ty, under);
                         super::bridge_parameters::carried_value_class(&occurrence, under).map(
-                            |value_class| krusty::ir::DelegateBoundValueClass {
+                            |value_class| krusty::ir::lambda_classes::DelegateBoundValueClass {
                                 value_class,
                                 nullable: occurrence.is_nullable(),
                             },

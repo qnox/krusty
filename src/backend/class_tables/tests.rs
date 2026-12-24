@@ -1,5 +1,6 @@
 use super::fixtures::{
-    add_method, class, field, function, record_external_interface_override, record_override,
+    add_method, class, field, function, record_any_override, record_external_interface_override,
+    record_override,
 };
 use super::*;
 use crate::ir::IrFile;
@@ -43,6 +44,47 @@ fn a_root_table_is_kotlin_any_by_role() {
     );
     assert_eq!(tables.table(point).superclass, None);
     assert_eq!(tables.table(point).first_field, 0);
+}
+
+#[test]
+fn an_override_of_an_any_member_takes_its_fixed_slot_from_the_declared_signature_alone() {
+    let mut ir = IrFile::default();
+    let point = class(&mut ir, "Point", "kotlin/Any", 0);
+    let to_string = add_method(
+        &mut ir,
+        point,
+        function("toString", "Point", vec![], Ty::String, false),
+    );
+    let equals = add_method(
+        &mut ir,
+        point,
+        function(
+            "equals",
+            "Point",
+            vec![Ty::nullable(Ty::obj_name(crate::types::wk::any()))],
+            Ty::Boolean,
+            false,
+        ),
+    );
+    let unrelated = add_method(
+        &mut ir,
+        point,
+        function("hashCode", "Point", vec![], Ty::Long, false),
+    );
+    record_any_override(&mut ir, point, to_string, vec![], Ty::String);
+    record_any_override(
+        &mut ir,
+        point,
+        equals,
+        vec![Ty::nullable(Ty::obj_name(crate::types::wk::any()))],
+        Ty::Boolean,
+    );
+    // A declaration whose declared result is not `hashCode`'s `Int` is no `kotlin.Any` member.
+    record_any_override(&mut ir, point, unrelated, vec![], Ty::Long);
+    let tables = tables(&ir).expect("tables");
+    assert_eq!(tables.slot(point, &SlotKey::Function(equals)), Some(0));
+    assert_eq!(tables.slot(point, &SlotKey::Function(to_string)), Some(2));
+    assert_ne!(tables.slot(point, &SlotKey::Function(unrelated)), Some(1));
 }
 
 #[test]
@@ -328,6 +370,23 @@ fn an_installed_interface_extending_another_installed_one_is_refused() {
 }
 
 #[test]
+fn an_installed_interface_extending_an_installed_one_without_members_is_numbered() {
+    let mut ir = IrFile::default();
+    let (_, _) = installed_interface(&mut ir, "Base", &[]);
+    let (derived, members) = installed_interface(&mut ir, "Derived", &["take"]);
+    ir.classes[derived as usize]
+        .interfaces
+        .push_name(crate::types::type_name("Base"));
+    let numbered = tables(&ir).expect("a base without members shares no number");
+    assert_eq!(
+        numbered
+            .numbers
+            .number(super::module_slots::PlanKey::Installed(members[0])),
+        Some(0)
+    );
+}
+
+#[test]
 fn a_value_classs_own_member_that_overrides_nothing_takes_no_table_slot() {
     // Every support unit that emits some of a value class's members must lay its table out
     // alike, so a member no one overrides is called directly and carries no slot.
@@ -373,4 +432,74 @@ fn a_value_classs_member_implementing_a_dependency_interface_keeps_its_slot() {
     assert_eq!(vtable.len(), 4);
     assert_eq!(vtable[3], Slot::Function(implemented));
     assert!(!vtable.contains(&Slot::Function(own)));
+}
+
+#[test]
+fn an_inline_only_member_has_no_implementation_for_a_table_slot_to_name() {
+    // A dependency inline member keeps its body as the template each call expands, and no target
+    // emits a function for it, so its table entry is the abstract one rather than a function.
+    let mut ir = IrFile::default();
+    let queue = class(&mut ir, "Queue", "kotlin/Any", 0);
+    let emitted = add_method(
+        &mut ir,
+        queue,
+        function("size", "Queue", vec![], Ty::Int, false),
+    );
+    let inline = add_method(
+        &mut ir,
+        queue,
+        function("withState", "Queue", vec![], Ty::Int, false),
+    );
+    ir.inline_only_fns.insert(inline);
+    let table = tables(&ir).expect("tables");
+    let vtable = &table.table(queue).vtable;
+    assert!(vtable.contains(&Slot::Function(emitted)));
+    assert!(vtable.contains(&Slot::Abstract));
+    assert!(!vtable.contains(&Slot::Function(inline)));
+}
+
+#[test]
+fn an_inline_only_member_of_an_open_class_is_never_dispatched_through_a_slot() {
+    // Inline members are final: a call expands the body, whatever the modality of the class.
+    let mut ir = IrFile::default();
+    let queue = class(&mut ir, "Queue", "kotlin/Any", 0);
+    let emitted = add_method(
+        &mut ir,
+        queue,
+        function("size", "Queue", vec![], Ty::Int, false),
+    );
+    let inline = add_method(
+        &mut ir,
+        queue,
+        function("withState", "Queue", vec![], Ty::Int, false),
+    );
+    ir.inline_only_fns.insert(inline);
+    assert_eq!(ir.overridable_method(emitted), Some((queue, 0)));
+    assert_eq!(ir.overridable_method(inline), None);
+}
+
+#[test]
+fn an_inline_only_member_that_overrides_keeps_the_slot_it_overrides() {
+    // An inline member may override (kotlinc accepts `override inline`). Its entry must not become
+    // an abstract slot a call through the supertype would reach: it keeps naming the function, so
+    // the missing body is declined where it is needed.
+    let mut ir = IrFile::default();
+    let base = class(&mut ir, "Base", "kotlin/Any", 0);
+    let declared = add_method(
+        &mut ir,
+        base,
+        function("withState", "Base", vec![], Ty::Int, false),
+    );
+    let derived = class(&mut ir, "Derived", "Base", 1);
+    let inline = add_method(
+        &mut ir,
+        derived,
+        function("withState", "Derived", vec![], Ty::Int, false),
+    );
+    record_override(&mut ir, derived, inline, declared);
+    ir.inline_only_fns.insert(inline);
+    let table = tables(&ir).expect("tables");
+    let vtable = &table.table(derived).vtable;
+    assert!(vtable.contains(&Slot::Function(inline)));
+    assert!(!vtable.contains(&Slot::Function(declared)));
 }

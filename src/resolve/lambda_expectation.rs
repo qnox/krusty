@@ -200,6 +200,7 @@ pub(super) fn module_member_lambda_shape(
                 })
                 .or_else(|| member.params.get(parameter).copied())
                 .map(|shape| packed_vararg_element(shape, packed))
+                .map(|expected| lambda_function_expectation(source, expected))
         })
         .collect();
     let mut shape = MemberLambdaShape {
@@ -317,6 +318,20 @@ pub(super) fn module_member_lambda_shape(
     Some(shape)
 }
 
+/// The expectation a lambda argument is shaped against: a functional interface parameter expects
+/// the function type of its abstract method, result included, as a function-typed one does, so
+/// the postponed lambda frame reads one shape for both. Any other expectation stays as it is.
+fn lambda_function_expectation(source: &dyn SymbolSource, expected: Ty) -> Ty {
+    if expected.non_null().is_fun() {
+        return expected;
+    }
+    match crate::symbol_resolver::function_shape(source, expected) {
+        Some(function) if expected.is_nullable() => Ty::nullable(function),
+        Some(function) => function,
+        None => expected,
+    }
+}
+
 /// Declared parameter types of a generic member plan, in source-argument order.
 ///
 /// A missing parameter is an invariant failure. The ordinary lambda path is a different rule, and
@@ -383,6 +398,9 @@ pub(super) struct FunctionalArgumentExpectation {
     /// remains open until this call's inference solves it. Other type parameters belong to an
     /// enclosing declaration and are fixed inside the body being checked.
     callee_formals: Vec<crate::types::TyParamName>,
+    /// The result is only bounded by the call's expected type: its variable was solved by that
+    /// bound alone, so the body sees it as a hint and the call keeps the variable open.
+    pub(super) result_bounded: bool,
 }
 
 impl FunctionalArgumentExpectation {
@@ -451,6 +469,7 @@ pub(super) fn functional_argument_expectation(
                     sam_conversion: false,
                     inlined,
                     callee_formals,
+                    result_bounded: false,
                 })
             }
             _ if has_receiver => {
@@ -486,6 +505,7 @@ pub(super) fn functional_argument_expectation(
                     sam_conversion: false,
                     inlined,
                     callee_formals,
+                    result_bounded: false,
                 })
             }
             _ => {
@@ -501,6 +521,7 @@ pub(super) fn functional_argument_expectation(
                         sam_conversion: false,
                         inlined,
                         callee_formals,
+                        result_bounded: false,
                     });
                 }
                 let sam = crate::symbol_resolver::semantic_sam_signature(sam_source, target)?;
@@ -520,6 +541,7 @@ pub(super) fn functional_argument_expectation(
                     sam_conversion: true,
                     inlined,
                     callee_formals,
+                    result_bounded: false,
                 })
             }
         }
@@ -543,6 +565,7 @@ mod tests {
                 .iter()
                 .map(|formal| crate::types::TyParamName::new(formal))
                 .collect(),
+            result_bounded: false,
         }
     }
 

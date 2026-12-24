@@ -249,7 +249,7 @@ impl Emitter<'_> {
             .filter(|&read| self.boxed_scalar_reads.insert(read))
             .collect::<Vec<_>>();
         let mut index = 0usize;
-        self.emit_operands_adapted(None, &ops, code, |this, source, code| {
+        self.emit_operands_at_slots(None, &ops, physical, code, |this, source, code| {
             let parameter_index = index;
             let target = physical[index];
             index += 1;
@@ -269,13 +269,31 @@ impl Emitter<'_> {
                             .get(argument_index)
                             .copied()
                     });
-                if source.is_jvm_scalar() && ir_ty_to_jvm(&target).is_reference() {
-                    this.box_scalar_as_reference(source, source, target, code);
+                let target_jvm = ir_ty_to_jvm(&target);
+                // `source` is already the verifier-visible stack type; only a `Nothing` operand has
+                // none, and its declared JVM type is `Void`. Erasing any other source again would
+                // turn a value-class box into its carrier.
+                let source_jvm = if source == Ty::Nothing {
+                    krusty::jvm::method_descriptors::jvm_declared_ty(&source)
                 } else {
-                    this.coerce_declared_reference(source, declared, target, code);
+                    source
+                };
+                if source_jvm.is_jvm_scalar() && target_jvm.is_reference() {
+                    this.box_scalar_as_reference(source_jvm, source_jvm, target, code);
+                } else if source_jvm.is_reference() && target_jvm.is_jvm_scalar() && !code.is_dead()
+                {
+                    this.adapt_physical_operand(
+                        source_jvm,
+                        declared.unwrap_or(target),
+                        declared,
+                        target,
+                        code,
+                    );
+                } else {
+                    this.coerce_declared_reference(source_jvm, declared, target, code);
                 }
             }
-        });
+        })?;
         for read in boxed_reads {
             self.boxed_scalar_reads.remove(&read);
         }
@@ -498,10 +516,25 @@ impl Emitter<'_> {
                 let bound_view = this
                     .bound_receiver_slot(operand, krusty::types::type_name(owner))
                     .is_some();
+                // An enum-entry subclass is realized physically on `this` / `this$0` / captures,
+                // while virtual calls naming the declaring enum class expect a `checkcast` to that
+                // enum (unlike `invokespecial` super calls, which keep the concrete `this`).
+                let is_special = matches!(
+                    this.ir.expr(call_expression),
+                    krusty::ir::IrExpr::Call { callee, .. }
+                        if matches!(&**callee, krusty::ir::Callee::Special { .. })
+                );
+                let enum_entry_receiver = !is_special
+                    && source
+                        .non_null()
+                        .obj_internal()
+                        .and_then(|name| this.ir.class_id_by_name(name))
+                        .is_some_and(|class| this.ir.classes[class as usize].is_enum_entry);
                 let target = if !callable_reference
                     && !annotation_implementation
                     && !erased_bound
                     && !bound_view
+                    && !enum_entry_receiver
                     && source.is_reference()
                     && !super::jvm_is_erased_top(super::ir_ty_to_jvm(&source))
                 {
@@ -591,7 +624,7 @@ mod tests {
             param_checks: vec![],
         });
         let mismatched_call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(callee)),
+            callee: Box::new(Callee::local(callee)),
             dispatch_receiver: None,
             args: vec![],
         });

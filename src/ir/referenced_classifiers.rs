@@ -122,11 +122,16 @@ pub fn referenced_classifier_names(ir: &IrFile) -> Vec<TypeName> {
                 collect_classifier_names(*type_operand, &mut out)
             }
             IrExpr::Variable { ty, .. } => collect_classifier_names(*ty, &mut out),
-            IrExpr::InvokeFunction { params, ret, .. } => {
+            IrExpr::InvokeFunction {
+                params, ret, owner, ..
+            } => {
                 params
                     .iter()
                     .for_each(|ty| collect_classifier_names(*ty, &mut out));
                 collect_classifier_names(*ret, &mut out);
+                if let Some(owner) = owner {
+                    out.push(*owner);
+                }
             }
             IrExpr::PropertyRead { owner, ty, .. } | IrExpr::PropertyWrite { owner, ty, .. } => {
                 out.push(*owner);
@@ -160,6 +165,21 @@ pub fn referenced_classifier_names(ir: &IrFile) -> Vec<TypeName> {
                     .iter()
                     .for_each(|ty| collect_classifier_names(*ty, &mut out));
                 collect_classifier_names(*ret, &mut out);
+            }
+            IrExpr::Call {
+                callee: call_callee,
+                ..
+            } if let Callee::Local { type_arguments, .. }
+            | Callee::LocalWithDefaults { type_arguments, .. } = &**call_callee =>
+            {
+                type_arguments
+                    .iter()
+                    .for_each(|ty| collect_classifier_names(*ty, &mut out));
+            }
+            IrExpr::MethodCall { type_arguments, .. } => {
+                type_arguments
+                    .iter()
+                    .for_each(|ty| collect_classifier_names(*ty, &mut out));
             }
             IrExpr::Call {
                 callee: call_callee,

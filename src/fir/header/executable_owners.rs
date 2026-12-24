@@ -5,6 +5,7 @@
 //! anchor that declaration's own stub interns, so both sides name one declaration.
 
 use super::*;
+use crate::ast::AstEnumEntry;
 
 fn anonymous_property_owner(
     file: &File,
@@ -113,6 +114,324 @@ fn property_contains_anonymous(file: &File, property: &PropDecl, anonymous: Span
             .any(contains)
 }
 
+struct OwnerSearchContext<'a> {
+    file: &'a File,
+    source: SourceFileId,
+    classifier_ids: &'a crate::fx_hash::HashMap<DeclId, DeclarationId>,
+    local: Span,
+}
+
+pub(super) fn intern_enum_entry_anchor(
+    source: SourceFileId,
+    ids: &mut DeclarationIds,
+    class_id: DeclarationId,
+    entries: &[AstEnumEntry],
+    entry_index: usize,
+) -> DeclarationId {
+    // Intern every entry in source order so `owned_declarations(class_id)` preserves entry
+    // ordinals even when a classifier inside a later entry is anchored before the enum's stubs.
+    let mut selected = None;
+    for (sibling, entry) in entries.iter().enumerate() {
+        let id = ids.intern(DeclarationAnchor {
+            source,
+            range: entry.span,
+            owner: Some(class_id),
+            kind: DeclarationKind::EnumEntry,
+            sibling: u32::try_from(sibling).expect("too many enum entries"),
+        });
+        if sibling == entry_index {
+            selected = Some(id);
+        }
+    }
+    selected.expect("enum entry index must exist in enclosing class")
+}
+
+impl OwnerSearchContext<'_> {
+    fn contains(&self, outer: Span) -> bool {
+        outer.lo <= self.local.lo && self.local.hi <= outer.hi
+    }
+
+    fn resolve_classifier(
+        &self,
+        ids: &mut DeclarationIds,
+        candidate: DeclId,
+    ) -> Option<DeclarationId> {
+        self.classifier_ids
+            .get(&candidate)
+            .copied()
+            .or_else(|| classifier_identity(self.file, self.source, ids, candidate))
+    }
+
+    fn enum_entry_anchor(
+        &self,
+        ids: &mut DeclarationIds,
+        class_id: DeclarationId,
+        entries: &[AstEnumEntry],
+        entry_index: usize,
+    ) -> DeclarationId {
+        intern_enum_entry_anchor(self.source, ids, class_id, entries, entry_index)
+    }
+}
+
+fn collect_class_property_owners(
+    ctx: &OwnerSearchContext<'_>,
+    ids: &mut DeclarationIds,
+    candidate: DeclId,
+    class: &ClassDecl,
+    out: &mut Vec<(u32, DeclarationId)>,
+) {
+    let has_body_match = class
+        .body_props
+        .iter()
+        .any(|property| property_contains_anonymous(ctx.file, property, ctx.local));
+    let matching_entries = class
+        .enum_entries
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            entry
+                .props
+                .iter()
+                .any(|property| property_contains_anonymous(ctx.file, property, ctx.local))
+        })
+        .collect::<Vec<_>>();
+    if !has_body_match && matching_entries.is_empty() {
+        return;
+    }
+    let Some(class_id) = ctx.resolve_classifier(ids, candidate) else {
+        return;
+    };
+    if has_body_match {
+        for (property_sibling, property) in class.body_props.iter().enumerate() {
+            if let Some(found) = anonymous_property_owner(
+                ctx.file,
+                ctx.source,
+                ids,
+                property,
+                Some(class_id),
+                u32::try_from(property_sibling).expect("too many class properties"),
+                ctx.local,
+            ) {
+                out.push(found);
+            }
+        }
+    }
+    for (entry_index, entry) in matching_entries {
+        let entry_id = ctx.enum_entry_anchor(ids, class_id, &class.enum_entries, entry_index);
+        for (property_sibling, property) in entry.props.iter().enumerate() {
+            if let Some(found) = anonymous_property_owner(
+                ctx.file,
+                ctx.source,
+                ids,
+                property,
+                Some(entry_id),
+                u32::try_from(property_sibling).expect("too many enum-entry properties"),
+                ctx.local,
+            ) {
+                out.push(found);
+            }
+        }
+    }
+}
+
+fn collect_enum_entry_executable_owners(
+    ctx: &OwnerSearchContext<'_>,
+    ids: &mut DeclarationIds,
+    class_id: DeclarationId,
+    entries: &[AstEnumEntry],
+    entry_index: usize,
+    entry: &AstEnumEntry,
+    out: &mut Vec<(u32, DeclarationId)>,
+) {
+    let methods = entry
+        .methods
+        .iter()
+        .enumerate()
+        .filter(|(_, method)| ctx.contains(method.span))
+        .collect::<Vec<_>>();
+    let initializers = entry
+        .init_order
+        .iter()
+        .enumerate()
+        .filter_map(|(order, step)| match step {
+            ClassInit::Block(block) => Some((order, ctx.file.expr_span(*block)?)),
+            ClassInit::PropInit(_) => None,
+        })
+        .filter(|(_, range)| ctx.contains(*range))
+        .collect::<Vec<_>>();
+    let args = entry
+        .args
+        .iter()
+        .filter_map(|arg| ctx.file.expr_span(*arg))
+        .filter(|range| ctx.contains(*range))
+        .collect::<Vec<_>>();
+    if methods.is_empty() && initializers.is_empty() && args.is_empty() {
+        return;
+    }
+    for range in args {
+        out.push((range.hi - range.lo, class_id));
+    }
+    if methods.is_empty() && initializers.is_empty() {
+        return;
+    }
+    let entry_id = ctx.enum_entry_anchor(ids, class_id, entries, entry_index);
+    for (order, range) in initializers {
+        out.push((
+            range.hi - range.lo,
+            ids.intern(DeclarationAnchor {
+                source: ctx.source,
+                range,
+                owner: Some(entry_id),
+                kind: DeclarationKind::Initializer,
+                sibling: u32::try_from(order).expect("too many enum-entry initializers"),
+            }),
+        ));
+    }
+    for (method_sibling, method) in methods {
+        out.push((
+            method.span.hi - method.span.lo,
+            ids.intern(DeclarationAnchor {
+                source: ctx.source,
+                range: method.span,
+                owner: Some(entry_id),
+                kind: DeclarationKind::Function,
+                sibling: u32::try_from(method_sibling).expect("too many enum-entry methods"),
+            }),
+        ));
+    }
+}
+
+fn collect_class_executable_owners(
+    ctx: &OwnerSearchContext<'_>,
+    ids: &mut DeclarationIds,
+    candidate: DeclId,
+    class: &ClassDecl,
+    out: &mut Vec<(u32, DeclarationId)>,
+) {
+    let containing_methods = class
+        .methods
+        .iter()
+        .enumerate()
+        .filter(|(_, function)| ctx.contains(function.span))
+        .collect::<Vec<_>>();
+    // An `init` block is an executable of its own: the stub inventory interns it with
+    // the block's range and its position in the class's initialization order.
+    let containing_initializers = class
+        .init_order
+        .iter()
+        .enumerate()
+        .filter_map(|(order, step)| match step {
+            ClassInit::Block(block) => Some((order, ctx.file.expr_span(*block)?)),
+            ClassInit::PropInit(_) => None,
+        })
+        .filter(|(_, range)| ctx.contains(*range))
+        .collect::<Vec<_>>();
+    let containing_secondary_ctors = class
+        .secondary_ctors
+        .iter()
+        .enumerate()
+        .filter(|(_, constructor)| ctx.contains(constructor.span))
+        .collect::<Vec<_>>();
+    let header_expr_ranges = class
+        .props
+        .iter()
+        .filter_map(|property| property.default)
+        .chain(class.base_args.iter().copied())
+        .chain(class.interface_delegations.iter().map(|d| d.value))
+        .filter_map(|expr| ctx.file.expr_span(expr))
+        .filter(|range| ctx.contains(*range))
+        .collect::<Vec<_>>();
+    let has_enum_entry_match = class.enum_entries.iter().any(|entry| {
+        entry.methods.iter().any(|method| ctx.contains(method.span))
+            || entry.init_order.iter().any(|step| match step {
+                ClassInit::Block(block) => ctx
+                    .file
+                    .expr_span(*block)
+                    .is_some_and(|range| ctx.contains(range)),
+                ClassInit::PropInit(_) => false,
+            })
+            || entry.args.iter().any(|arg| {
+                ctx.file
+                    .expr_span(*arg)
+                    .is_some_and(|range| ctx.contains(range))
+            })
+    });
+    if containing_methods.is_empty()
+        && containing_initializers.is_empty()
+        && containing_secondary_ctors.is_empty()
+        && header_expr_ranges.is_empty()
+        && !has_enum_entry_match
+    {
+        return;
+    }
+    let Some(class_id) = ctx.resolve_classifier(ids, candidate) else {
+        return;
+    };
+    for (order, range) in containing_initializers {
+        out.push((
+            range.hi - range.lo,
+            ids.intern(DeclarationAnchor {
+                source: ctx.source,
+                range,
+                owner: Some(class_id),
+                kind: DeclarationKind::Initializer,
+                sibling: u32::try_from(order).expect("too many class initializers"),
+            }),
+        ));
+    }
+    for (method_sibling, function) in containing_methods {
+        out.push((
+            function.span.hi - function.span.lo,
+            ids.intern(DeclarationAnchor {
+                source: ctx.source,
+                range: function.span,
+                owner: Some(class_id),
+                kind: DeclarationKind::Function,
+                sibling: u32::try_from(method_sibling).expect("too many class methods"),
+            }),
+        ));
+    }
+    for (ctor_index, constructor) in containing_secondary_ctors {
+        out.push((
+            constructor.span.hi - constructor.span.lo,
+            ids.intern(DeclarationAnchor {
+                source: ctx.source,
+                range: constructor.span,
+                owner: Some(class_id),
+                kind: DeclarationKind::Constructor,
+                sibling: u32::try_from(ctor_index + 1).expect("too many secondary constructors"),
+            }),
+        ));
+    }
+    let header_owner = if class.primary_ctor_annotations.is_some() && !class.is_interface() {
+        ids.intern(DeclarationAnchor {
+            source: ctx.source,
+            range: class.span,
+            owner: Some(class_id),
+            kind: DeclarationKind::Constructor,
+            sibling: 0,
+        })
+    } else {
+        class_id
+    };
+    for range in header_expr_ranges {
+        out.push((range.hi - range.lo, header_owner));
+    }
+    if has_enum_entry_match {
+        for (entry_index, entry) in class.enum_entries.iter().enumerate() {
+            collect_enum_entry_executable_owners(
+                ctx,
+                ids,
+                class_id,
+                &class.enum_entries,
+                entry_index,
+                entry,
+                out,
+            );
+        }
+    }
+}
+
 pub(super) fn local_executable_owner(
     file: &File,
     source: SourceFileId,
@@ -123,6 +442,12 @@ pub(super) fn local_executable_owner(
     let local = match file.decl(declaration) {
         Decl::Class(class) => class.span,
         Decl::Fun(_) | Decl::Property(_) => return None,
+    };
+    let ctx = OwnerSearchContext {
+        file,
+        source,
+        classifier_ids,
+        local,
     };
     let mut property_candidates = Vec::new();
     for (sibling, candidate) in file.decls.iter().copied().enumerate() {
@@ -141,33 +466,13 @@ pub(super) fn local_executable_owner(
                 }
             }
             Decl::Class(class) => {
-                if !class
-                    .body_props
-                    .iter()
-                    .any(|property| property_contains_anonymous(file, property, local))
-                {
-                    continue;
-                }
-                let class_id = classifier_ids
-                    .get(&candidate)
-                    .copied()
-                    .or_else(|| classifier_identity(file, source, ids, candidate));
-                let Some(class_id) = class_id else {
-                    continue;
-                };
-                for (property_sibling, property) in class.body_props.iter().enumerate() {
-                    if let Some(candidate) = anonymous_property_owner(
-                        file,
-                        source,
-                        ids,
-                        property,
-                        Some(class_id),
-                        u32::try_from(property_sibling).expect("too many class properties"),
-                        local,
-                    ) {
-                        property_candidates.push(candidate);
-                    }
-                }
+                collect_class_property_owners(
+                    &ctx,
+                    ids,
+                    candidate,
+                    class,
+                    &mut property_candidates,
+                );
             }
             Decl::Fun(_) => {}
         }
@@ -179,11 +484,10 @@ pub(super) fn local_executable_owner(
         return Some(owner);
     }
 
-    let contains = |outer: Span| outer.lo <= local.lo && local.hi <= outer.hi;
     let mut function_candidates = Vec::new();
     for (sibling, candidate) in file.decls.iter().copied().enumerate() {
         match file.decl(candidate) {
-            Decl::Fun(function) if contains(function.span) => {
+            Decl::Fun(function) if ctx.contains(function.span) => {
                 function_candidates.push((
                     function.span.hi - function.span.lo,
                     ids.intern(DeclarationAnchor {
@@ -196,58 +500,13 @@ pub(super) fn local_executable_owner(
                 ));
             }
             Decl::Class(class) => {
-                let containing_methods = class
-                    .methods
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, function)| contains(function.span))
-                    .collect::<Vec<_>>();
-                // An `init` block is an executable of its own: the stub inventory interns it with
-                // the block's range and its position in the class's initialization order.
-                let containing_initializers = class
-                    .init_order
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(order, step)| match step {
-                        ClassInit::Block(block) => Some((order, file.expr_span(*block)?)),
-                        ClassInit::PropInit(_) => None,
-                    })
-                    .filter(|(_, range)| contains(*range))
-                    .collect::<Vec<_>>();
-                if containing_methods.is_empty() && containing_initializers.is_empty() {
-                    continue;
-                }
-                let class_id = classifier_ids
-                    .get(&candidate)
-                    .copied()
-                    .or_else(|| classifier_identity(file, source, ids, candidate));
-                let Some(class_id) = class_id else {
-                    continue;
-                };
-                for (order, range) in containing_initializers {
-                    function_candidates.push((
-                        range.hi - range.lo,
-                        ids.intern(DeclarationAnchor {
-                            source,
-                            range,
-                            owner: Some(class_id),
-                            kind: DeclarationKind::Initializer,
-                            sibling: u32::try_from(order).expect("too many class initializers"),
-                        }),
-                    ));
-                }
-                for (method_sibling, function) in containing_methods {
-                    function_candidates.push((
-                        function.span.hi - function.span.lo,
-                        ids.intern(DeclarationAnchor {
-                            source,
-                            range: function.span,
-                            owner: Some(class_id),
-                            kind: DeclarationKind::Function,
-                            sibling: u32::try_from(method_sibling).expect("too many class methods"),
-                        }),
-                    ));
-                }
+                collect_class_executable_owners(
+                    &ctx,
+                    ids,
+                    candidate,
+                    class,
+                    &mut function_candidates,
+                );
             }
             Decl::Fun(_) | Decl::Property(_) => {}
         }

@@ -186,6 +186,30 @@ impl<'a> StreamedModuleSymbols<'a> {
         })
     }
 
+    /// Apply exact checked source parent types for diagnostics that inspect written inheritance.
+    /// Target and synthetic hierarchy edges need not correspond to a source parent occurrence.
+    pub(crate) fn checked_written_parents(&self, receiver: Ty) -> Option<Vec<Ty>> {
+        let owner = receiver.kotlin_class_internal()?;
+        let declaration = self.index.classifier_in_source(owner, self.source_file)?;
+        let parents = self
+            .index
+            .classifier_header(declaration)?
+            .checked_parents
+            .as_ref()?;
+        let shape = self.stable_classifier(owner)?;
+        let templates = parents
+            .explicit_superclass
+            .into_iter()
+            .chain(parents.supertypes.iter().copied().flatten())
+            .map(|parent| parent.get())
+            .collect::<Vec<_>>();
+        Some(crate::assignable::applied_supertype_templates(
+            &shape.type_parameters,
+            &templates,
+            receiver,
+        ))
+    }
+
     /// The `actual typealias` of the `expect` classifier `internal`, whichever source sees the
     /// alias: a common source types the `expect` classifier as its own, yet every target realizes
     /// what the alias names.
@@ -997,6 +1021,7 @@ impl<'a> StreamedModuleSymbols<'a> {
         function.visibility = header.visibility;
         function.overload_rank = self.index.source_order(declaration).unwrap_or(u32::MAX);
         function.call_sig = call_sig;
+        function.call_sig.only_input_type_formals = self.only_input_type_formals(declaration);
         function.default_values = vec![None; parameter_count];
         function.context_count = context_count;
         function.source_file = self
@@ -1005,6 +1030,21 @@ impl<'a> StreamedModuleSymbols<'a> {
             .map(|anchor| anchor.source.raw());
         function.stable_declaration = Some(declaration);
         Some(function)
+    }
+
+    /// The declaration's type parameters written `@kotlin.internal.OnlyInputTypes`, as the call policy
+    /// every provider exposes.
+    fn only_input_type_formals(&self, declaration: DeclarationId) -> Vec<String> {
+        (0..)
+            .map_while(|ordinal| self.index.type_parameter(declaration, ordinal))
+            .filter(|&parameter| {
+                self.index
+                    .type_parameter_header(parameter)
+                    .is_some_and(|header| header.flags.is_only_input_types())
+            })
+            .filter_map(|parameter| self.index.type_parameter_semantic_name(parameter))
+            .map(str::to_owned)
+            .collect()
     }
 
     fn declaration_formals(
@@ -1291,6 +1331,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             function.generic_sig = generic_sig.clone();
             function.projected_return_hazard = behavior.projected_return_hazard;
             function.call_sig = call_sig.clone();
+            function.call_sig.only_input_type_formals = self.only_input_type_formals(declaration);
             function.default_values = vec![None; parameters.len()];
             function.context_count = context_count;
             function.source_file = self
@@ -1762,6 +1803,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             function.generic_sig = generic_sig;
             function.projected_return_hazard = behavior.projected_return_hazard;
             function.call_sig = call_sig;
+            function.call_sig.only_input_type_formals = self.only_input_type_formals(declaration);
             function.default_values = vec![None; parameters.len()];
             function.context_count = context_count;
             function.source_file = Some(anchor.source.raw());

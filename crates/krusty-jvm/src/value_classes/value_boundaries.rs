@@ -105,7 +105,9 @@ pub(super) fn record_value_boundary(
                 }
             }
         }
-        Repr::Boxed(value_class) if matches!(target, Target::UnboxedX(target_class) if target_class == value_class) =>
+        // An unboxed branch result may still contain a boxed value-class tail. Unbox that tail so
+        // every path entering the merge has the same representation.
+        Repr::Unboxed(value_class) | Repr::Boxed(value_class) if matches!(target, Target::UnboxedX(target_class) if target_class == value_class) =>
         {
             let mut tails = Vec::new();
             value_tails(exprs, value, &mut tails);
@@ -124,7 +126,16 @@ pub(super) fn record_value_boundary(
                         callee: call_callee,
                         ..
                     } if matches!(&**call_callee, Callee::Intrinsic { .. })
-                ) {
+                ) || (parameter.is_nullable()
+                    && matches!(
+                        &exprs[value as usize],
+                        IrExpr::GetValue(slot)
+                            if repr_ctx
+                                .slots
+                                .get(slot)
+                                .is_some_and(|t| t.non_null() == Ty::Nothing)
+                    ))
+                {
                     ops.push((value, BoxOp::unbox(value_class, parameter.is_nullable())));
                 }
             }

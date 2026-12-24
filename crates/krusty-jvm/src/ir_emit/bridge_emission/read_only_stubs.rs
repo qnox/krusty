@@ -10,11 +10,12 @@
 //! follows the stub; an implementation of it gets kotlinc's final special bridge under the JVM
 //! name, `ACC_PUBLIC|ACC_FINAL|ACC_BRIDGE`, and the erased bridge forwards to that.
 
-use super::super::value_class_adapters::emit_value_class_box_adapter;
+use super::super::value_class_adapters::{
+    emit_value_class_box_adapter, emit_value_class_unbox_adapter,
+};
 use super::super::{
-    box_prim_free, discard, emit_return, finish_code_sig, load, local_variable_desc,
-    method_descriptor, slot_words, unbox_prim_from, ClassWriter, CodeBuilder, EmitEnv,
-    JvmSignatureFormatter,
+    discard, emit_return, load, local_variable_desc, method_descriptor, slot_words,
+    unbox_prim_from, ClassWriter, CodeBuilder, EmitEnv, EmitRun, JvmSignatureFormatter,
 };
 use crate::bridge_adaptations::ValueClassAdapter;
 use crate::collection_barriers::BarrierOutcome;
@@ -58,9 +59,9 @@ pub(super) fn emit_stubs(ir: &IrFile, class: &IrClass, cw: &mut ClassWriter, env
             descriptor: &descriptor,
             signature: signature.as_deref(),
         };
-        emit_throwing::<0x0001>(class, cw, &method);
+        emit_throwing::<0x0001>(env.run, class, cw, &method);
         if stub.is_renamed() && stub.bridge.is_some() {
-            emit_stub_bridge(class, cw, &formatter, stub);
+            emit_stub_bridge(env.run, class, cw, &formatter, stub);
         }
     }
 }
@@ -71,6 +72,7 @@ pub(super) fn emit_stubs(ir: &IrFile, class: &IrClass, cw: &mut ClassWriter, env
 /// because kotlinc appends the stubs after every other member.
 pub(super) struct StubBridges<'a> {
     pending: Vec<&'a ReadOnlyStub>,
+    run: &'a EmitRun,
     formatter: JvmSignatureFormatter<'a>,
 }
 
@@ -94,6 +96,7 @@ impl<'a> StubBridges<'a> {
         });
         Self {
             pending,
+            run: env.run,
             formatter: JvmSignatureFormatter::new(ir, env),
         }
     }
@@ -109,24 +112,32 @@ impl<'a> StubBridges<'a> {
             )
             .count();
         for stub in self.pending.drain(..ready) {
-            emit_stub_bridge(class, cw, &self.formatter, stub);
+            emit_stub_bridge(self.run, class, cw, &self.formatter, stub);
         }
     }
 
     /// Emit every bridge not yet emitted.
     pub(super) fn emit_rest(self, class: &IrClass, cw: &mut ClassWriter) {
         for stub in &self.pending {
-            emit_stub_bridge(class, cw, &self.formatter, stub);
+            emit_stub_bridge(self.run, class, cw, &self.formatter, stub);
         }
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct StubHost<'a> {
+    pub(super) run: &'a EmitRun,
+    pub(super) class: &'a IrClass,
+}
+
 fn emit_stub_bridge(
+    run: &EmitRun,
     class: &IrClass,
     cw: &mut ClassWriter,
     formatter: &JvmSignatureFormatter<'_>,
     stub: &ReadOnlyStub,
 ) {
+    let host = StubHost { run, class };
     if let StubBody::Implemented {
         target,
         target_result,
@@ -139,6 +150,7 @@ fn emit_stub_bridge(
             parameters: target,
             result: *target_result,
             result_box: None,
+            parameter_unbox: &[],
         };
         if stub.is_renamed() {
             // kotlinc's special bridge: the implementation under the builtin's JVM name.
@@ -152,7 +164,7 @@ fn emit_stub_bridge(
                     signature: None,
                 };
                 emit_forwarding::<{ 0x0001 | 0x0010 | 0x0040 }>(
-                    class,
+                    host,
                     cw,
                     &target,
                     &special,
@@ -178,12 +190,12 @@ fn emit_stub_bridge(
         };
         let Some(barrier) = stub.barrier else {
             emit_forwarding::<{ 0x0001 | 0x0040 | 0x1000 }>(
-                class, cw, &target, &method, *result, None,
+                host, cw, &target, &method, *result, None,
             );
             return;
         };
         emit_type_safe_special_bridges(
-            class,
+            host,
             cw,
             &target,
             &method,
@@ -215,6 +227,7 @@ fn emit_stub_bridge(
             parameters: &stub.realized.parameters,
             result: stub.realized.result,
             result_box: stub.realized.result_box,
+            parameter_unbox: &[],
         };
         // A stub renamed by its value-class result leaves the declaration's special bridges to
         // kotlinc's bridge lowering, which checks each argument against the stub's own `Any?`.
@@ -228,7 +241,7 @@ fn emit_stub_bridge(
                 .method_positions(&stub.parameters, &stub.signature_result())
                 .filter(|signature| *signature != narrowed);
             emit_type_safe_special_bridges(
-                class,
+                host,
                 cw,
                 &target,
                 &method,
@@ -238,10 +251,10 @@ fn emit_stub_bridge(
             );
             return;
         }
-        emit_forwarding::<{ 0x0001 | 0x0040 | 0x1000 }>(class, cw, &target, &method, *result, None);
+        emit_forwarding::<{ 0x0001 | 0x0040 | 0x1000 }>(host, cw, &target, &method, *result, None);
         return;
     }
-    emit_throwing::<{ 0x0001 | 0x0040 | 0x1000 }>(class, cw, &method);
+    emit_throwing::<{ 0x0001 | 0x0040 | 0x1000 }>(run, class, cw, &method);
 }
 
 /// kotlinc's special bridge of a type-safe declaration is final, not synthetic, and tests each
@@ -250,7 +263,7 @@ fn emit_stub_bridge(
 /// the erased descriptor, then the final bridge at the target's result (`Object remove(Object)`,
 /// then `Integer remove(Object)`), the latter with its generic `signature`, if any.
 fn emit_type_safe_special_bridges(
-    class: &IrClass,
+    host: StubHost<'_>,
     cw: &mut ClassWriter,
     target: &Target<'_>,
     method: &ThrowingMethod<'_>,
@@ -264,7 +277,7 @@ fn emit_type_safe_special_bridges(
         && erased_result.is_reference();
     if !narrower {
         emit_forwarding::<{ 0x0001 | 0x0010 | 0x0040 }>(
-            class,
+            host,
             cw,
             target,
             method,
@@ -274,7 +287,7 @@ fn emit_type_safe_special_bridges(
         return;
     }
     emit_forwarding::<{ 0x0001 | 0x0010 | 0x0040 | 0x1000 }>(
-        class,
+        host,
         cw,
         target,
         method,
@@ -289,7 +302,7 @@ fn emit_type_safe_special_bridges(
             ..*method
         };
         emit_forwarding::<{ 0x0001 | 0x0010 | 0x0040 }>(
-            class,
+            host,
             cw,
             target,
             &special,
@@ -306,21 +319,26 @@ pub(super) struct Target<'a> {
     pub(super) parameters: &'a [Ty],
     pub(super) result: Ty,
     pub(super) result_box: Option<ValueClassAdapter>,
+    /// Parallel to [`Self::parameters`]: unbox this value class from the erased slot into the
+    /// carrier the target declares. Empty when no parameter is a value class.
+    pub(super) parameter_unbox: &'a [Option<ValueClassAdapter>],
 }
 
 /// The bridge of an implemented member: each erased argument is cast or unboxed to the
 /// implementation's physical parameter, the class's member at that descriptor is called, and its
-/// result is discarded for a `void` bridge (a `Nothing` member's `Void`) or boxed back to the
-/// erased result when that is a reference. A type-safe declaration's bridge first tests each
+/// result is discarded for a `void` bridge (a `Nothing` member's `Void`), boxed back to the
+/// erased result when that is a reference, or unboxed when the bridge returns the scalar the
+/// member boxed. A type-safe declaration's bridge first tests each
 /// checked argument against its declared type.
 pub(super) fn emit_forwarding<const ACCESS: u16>(
-    class: &IrClass,
+    host: StubHost<'_>,
     cw: &mut ClassWriter,
     target: &Target<'_>,
     bridge: &ThrowingMethod,
     erased_result: Ty,
     barrier: Option<(StubBarrier, &[Ty])>,
 ) {
+    let StubHost { run, class } = host;
     let targets = target.parameters;
     cw.reserve_method_pool(bridge.name, bridge.descriptor, bridge.signature, &[]);
     let words: u16 = bridge.parameters.iter().map(|ty| slot_words(*ty)).sum();
@@ -332,33 +350,50 @@ pub(super) fn emit_forwarding<const ACCESS: u16>(
                 .iter()
                 .map(|ty| slot_words(*ty))
                 .sum::<u16>();
+            let checked = target
+                .parameter_unbox
+                .get(index)
+                .copied()
+                .flatten()
+                .map(|adapter| Ty::obj_name(adapter.owner))
+                .unwrap_or(targets[index]);
             emit_type_check(
                 cw,
                 &mut code,
                 slot,
                 declared[index],
-                targets[index],
+                checked,
                 barrier.outcome,
             );
         }
     }
     code.aload(0);
     let mut slot = 1u16;
-    for (&erased, &target) in bridge.parameters.iter().zip(targets) {
+    for (index, (&erased, &physical)) in bridge.parameters.iter().zip(targets).enumerate() {
         load(erased, slot, &mut code);
         slot += slot_words(erased);
-        if erased == target {
+        if let Some(adapter) = target.parameter_unbox.get(index).copied().flatten() {
+            emit_value_class_unbox_adapter(
+                cw,
+                &mut code,
+                adapter.owner,
+                physical,
+                adapter.null_preserving,
+            );
+            continue;
+        }
+        if erased == physical {
             continue;
         }
         assert!(
             erased.is_reference(),
             "a read-only collection bridge receives erased reference arguments, got {erased:?}"
         );
-        if target.is_reference() {
-            let cast = cw.class_ref(&krusty::jvm::names::instanceof_internal_name(target));
+        if physical.is_reference() {
+            let cast = cw.class_ref(&krusty::jvm::names::instanceof_internal_name(physical));
             code.checkcast(cast);
         } else {
-            unbox_prim_from(cw, &mut code, erased, target);
+            unbox_prim_from(cw, &mut code, erased, physical);
         }
     }
     let result = target.result;
@@ -370,6 +405,10 @@ pub(super) fn emit_forwarding<const ACCESS: u16>(
         if result != Ty::Unit {
             discard(result, &mut code);
         }
+    } else if result != erased_result && erased_result.is_jvm_scalar() && result.is_reference() {
+        // A renamed bridge returns the scalar its abstract method boxed (`int remove(int)` calls
+        // `Integer removeAt(int)` and unboxes).
+        unbox_prim_from(cw, &mut code, result, erased_result);
     } else if result != erased_result {
         assert!(
             erased_result.is_reference(),
@@ -384,11 +423,11 @@ pub(super) fn emit_forwarding<const ACCESS: u16>(
                 value_class.null_preserving,
             );
         } else if result.is_jvm_scalar() {
-            box_prim_free(cw, &mut code, result);
+            super::emit_boxed_scalar_bridge_adapter(cw, &mut code, result, erased_result);
         }
     }
     emit_return(erased_result, &mut code);
-    finish_code_sig::<ACCESS>(
+    run.finish_code_sig::<ACCESS>(
         cw,
         bridge.name,
         bridge.descriptor,
@@ -485,6 +524,7 @@ pub(super) struct ThrowingMethod<'a> {
 }
 
 fn emit_throwing<const ACCESS: u16>(
+    run: &EmitRun,
     class: &IrClass,
     cw: &mut ClassWriter,
     method: &ThrowingMethod,
@@ -505,7 +545,7 @@ fn emit_throwing<const ACCESS: u16>(
     let constructor = cw.methodref(EXCEPTION, "<init>", "(Ljava/lang/String;)V");
     code.invokespecial(constructor, 1, 0);
     code.athrow();
-    finish_code_sig::<ACCESS>(
+    run.finish_code_sig::<ACCESS>(
         cw,
         method.name,
         method.descriptor,

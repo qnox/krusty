@@ -27,7 +27,7 @@ use super::cps::{
     spliced_suspension_lambda_impls, TransformedMachine, TransformedSuspension,
 };
 use super::cps_returns::{ensure_fallthrough_return, return_tail_calls};
-use super::emission_facts::{ContinuationMetadata, MachineOutputs};
+use super::emission_facts::{ContinuationEnclosingMethod, ContinuationMetadata, MachineOutputs};
 use super::spill_layout::{suspension_points_in_order, SpillLayout};
 use super::{
     adopt_cps_signature, append_continuation, box_returns, build_continuation_class,
@@ -98,9 +98,21 @@ pub(super) fn route(
     // it as a fake one.
     let calls = suspensions
         .iter()
-        .filter(|suspension| !ir.is_unintercepted_suspension(suspension.call));
-    for suspension in calls.collect::<Vec<_>>() {
-        let continuation = ir.add_expr(IrExpr::CurrentContinuation);
+        .filter(|suspension| !ir.is_unintercepted_suspension(suspension.call))
+        .collect::<Vec<_>>();
+    let bound = super::function_continuation_bindings::bound_continuation_slots(
+        ir,
+        body,
+        &calls
+            .iter()
+            .map(|suspension| suspension.call)
+            .collect::<Vec<_>>(),
+    );
+    for suspension in calls {
+        let continuation = match bound.get(&suspension.call) {
+            Some(&slot) => ir.add_expr(IrExpr::GetValue(slot)),
+            None => ir.add_expr(IrExpr::CurrentContinuation),
+        };
         // A generated call that enters its line only where its operands begin (a reference
         // carrier's `invoke`) enters it at the continuation it now reads too.
         if let Some(line) = ir.dispatch_line(suspension.call) {
@@ -115,20 +127,46 @@ pub(super) fn route(
             return Routed::Failed;
         }
     }
-    if let Some(close) = ir.function_position(fid).close_line {
-        let own_result = route.context.orig_rets[fid as usize];
-        let tail_calls: Vec<ExprId> = suspensions
-            .iter()
-            .filter(|suspension| unit_return || suspension.result == own_result)
-            .map(|suspension| suspension.call)
-            .collect();
-        return_tail_calls(ir, body, &tail_calls, unit_return, close);
-    }
+    // The line kotlinc marks a suspend function's tail returns at, by function shape. A block body
+    // falls off its closing brace, which the function records. An expression body has no brace:
+    // the return lowering appends after its expression carries the expression's end line.
+    let tail_return_line = match ir.function_position(fid).close_line {
+        Some(close) => Some(close),
+        None => match ir.expr(body) {
+            IrExpr::Block { stmts, .. } => stmts
+                .last()
+                .and_then(|&last| ir.implicit_return_end_line(last)),
+            _ => None,
+        },
+    };
+    let own_result = route.context.orig_rets[fid as usize];
+    let tail_calls: Vec<ExprId> = suspensions
+        .iter()
+        .filter(|suspension| unit_return || suspension.result == own_result)
+        .map(|suspension| suspension.call)
+        .collect();
+    return_tail_calls(ir, body, &tail_calls, unit_return, tail_return_line);
     if !box_returns(ir, body) {
         return Routed::Failed;
     }
     // kotlinc maps a `Unit` function's implicit return to the body's closing `}`.
     ensure_fallthrough_return(ir, fid, body, unit_return);
+
+    // A function only ever inlined is never called: no continuation class re-enters it, so
+    // leave continuation naming and declaration paths unset.
+    if crate::suspend_inline_functions::keeps_marked_body(ir, fid) {
+        route.machines.record_transformed(
+            fid,
+            TransformedMachine {
+                continuation_class: String::new(),
+                suspensions,
+                lambda: None,
+                fake_continuations,
+                block_continuations,
+            },
+        );
+        return Routed::Taken;
+    }
 
     // A member's continuation nests under its class, a top-level function's under the facade.
     let semantic_owner = ir.functions[fid as usize].dispatch_receiver;
@@ -143,11 +181,6 @@ pub(super) fn route(
         fake_continuations: fake_continuations.clone(),
         block_continuations: block_continuations.clone(),
     };
-    // A function only ever inlined is never called: no continuation class re-enters it.
-    if crate::suspend_inline_functions::keeps_marked_body(ir, fid) {
-        route.machines.record_transformed(fid, machine(suspensions));
-        return Routed::Taken;
-    }
     if build_continuation_class(
         ir,
         &continuation_class,
@@ -168,31 +201,33 @@ pub(super) fn route(
     // overridable member's is the `$suspendImpl` its body moves to, which takes the receiver first.
     let function = &ir.functions[fid as usize];
     let cps_params = super::physical_parameters(ir, fid, &function.params);
-    let (method, method_params, enclosing_function) =
+    let (method, method_params, enclosing_method) =
         match receiver.filter(|_| crate::suspend_impls::moves_to_suspend_impl(ir, fid)) {
-            Some(owner) => (
-                crate::suspend_impls::suspend_impl_name(&name),
-                std::iter::once(Ty::obj_name(owner))
-                    .chain(cps_params)
-                    .collect(),
-                None,
-            ),
-            None => (name, cps_params, Some(fid)),
+            Some(owner) => {
+                let impl_name = crate::suspend_impls::suspend_impl_name(&name);
+                (
+                    impl_name.clone(),
+                    std::iter::once(Ty::obj_name(owner))
+                        .chain(cps_params)
+                        .collect(),
+                    ContinuationEnclosingMethod::Named(impl_name),
+                )
+            }
+            None => (name, cps_params, ContinuationEnclosingMethod::Function(fid)),
         };
     // The arrays the transformer computes replace these when the continuation class is written.
     route.outputs.continuation_metadata.insert(
         krusty::types::type_name(&continuation_class),
         ContinuationMetadata {
-            m: method.clone(),
+            m: method,
             c: owner.replace('/', "."),
             v: 2,
             enclosing_class: owner,
-            enclosing_method: method,
+            enclosing_method,
             enclosing_descriptor: krusty::jvm::method_descriptors::ir_method_desc(
                 &method_params,
                 &function.ret,
             ),
-            enclosing_function,
             ..ContinuationMetadata::default()
         },
     );
@@ -385,7 +420,11 @@ pub(super) fn eligible_points(
 /// `$completion`. kotlinc's inliner finds the fake continuation there, and its transformer puts the
 /// real one in its place.
 fn binds_inline_continuation_operand(ir: &IrFile, declaration: ExprId) -> bool {
-    ir.invocation_operand_bindings.contains(&declaration)
+    (ir.invocation_operand_bindings.contains(&declaration)
+        || matches!(
+            ir.debug_local_provenance(declaration),
+            Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaContinuation { depth: 1.. })
+        ))
         && matches!(
             ir.exprs[declaration as usize],
             IrExpr::Variable { init: Some(init), .. }

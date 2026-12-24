@@ -1,10 +1,10 @@
 //! Generation of a serializer method and its serialized-class write helper.
 
 use super::constructed_standard_serializers::constructed_standard_serializer;
+use super::synthesized_accessor::GetterReference;
 use super::{
     build_field_serializer_instance, class_ty, contextual_serializer_for, declare_runtime_call,
     declared_serializer_of, encode_element_method, is_nullable, property_is_contextual,
-    virtual_iface,
 };
 use crate::ir::{Callee, ClassId, ExprId, IrConst, IrExpr, IrFile};
 use crate::libraries::InlineKind;
@@ -35,10 +35,14 @@ fn record_serialize_lines(
 /// The target descriptor of an overridable property's getter, which `write$Self` must call.
 /// The getter is chosen by the property's modality, so a target that cannot describe its result
 /// is an unsupported representation, never a reason to read the field instead.
-fn overridable_getter_descriptor(ctx: &PluginContext, property: &str, ty: &Ty) -> String {
-    super::ty_descriptor(ctx, ty).unwrap_or_else(|| {
+fn overridable_getter_reference(ctx: &PluginContext, property: &str, ty: &Ty) -> GetterReference {
+    // A target that names the getter by its property spells no descriptor for it.
+    if ctx.property_bound_getters() {
+        return GetterReference::BoundToProperty;
+    }
+    GetterReference::Described(super::ty_descriptor(ctx, ty).unwrap_or_else(|| {
         panic!("the target describes no getter result for overridable serialized property `{property}`")
-    })
+    }))
 }
 
 /// The parameters of a serializable class's `write$Self`: the instance, the composite encoder and
@@ -69,25 +73,13 @@ fn encode_serializable_element(
     output: ExprId,
     args: [ExprId; 4],
 ) -> ExprId {
-    let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(virtual_iface(
-            "kotlinx/serialization/encoding/CompositeEncoder",
-            method,
-            "(Lkotlinx/serialization/descriptors/SerialDescriptor;ILkotlinx/serialization/SerializationStrategy;Ljava/lang/Object;)V",
-        )),
-        dispatch_receiver: Some(output),
-        args: args.to_vec(),
-    });
-    ir.call_declared_params.insert(
-        call,
-        Box::new([
-            class_ty("kotlinx/serialization/descriptors/SerialDescriptor"),
-            Ty::Int,
-            class_ty("kotlinx/serialization/SerializationStrategy"),
-            Ty::nullable(class_ty("kotlin/Any")),
-        ]),
-    );
-    call
+    super::runtime_bindings::SerializationRuntime::of(ir).codec_call(
+        ir,
+        super::runtime_bindings::COMPOSITE_ENCODER,
+        method,
+        output,
+        args.to_vec(),
+    )
 }
 
 /// The elements a class inherits from its serializable superclass, which the superclass's own
@@ -136,7 +128,6 @@ pub(super) struct SerializeBody<'a> {
         super::type_parameter_serializers::TypeParameterSerializers<'a>,
     /// The serialized class's `write$Self`, which `serialize` delegates the element writes to.
     pub(super) write_self: u32,
-    pub(super) write_self_name: String,
     /// The serialized class's `$childSerializers` plan, or `None` when it has no cache.
     pub(super) cache: Option<super::child_serializer_cache::ChildSerializerCachePlan>,
 }
@@ -153,12 +144,10 @@ impl SerializeBody<'_> {
             nested_serializers: nested,
             type_parameter_serializers,
             write_self,
-            write_self_name,
             cache: plan,
         } = self;
         let class_id = foo_id;
         let serialized_name = ir.classes[foo_id as usize].fq_name_id();
-        let class_internal = ir.classes[foo_id as usize].fq_name();
         // kotlinc splits this in two: `serialize` opens the structure and DELEGATES
         // the element writes to the serialized class's own `write$Self` static,
         // which is where they live:
@@ -237,13 +226,13 @@ impl SerializeBody<'_> {
                 .map(|property| (property.name.clone(), property.getter));
             let read = match overridable {
                 Some((name, declared_getter)) => {
-                    let descriptor = overridable_getter_descriptor(ctx, &name, ty);
+                    let reference = overridable_getter_reference(ctx, &name, ty);
                     super::synthesized_accessor::getter(
                         ir,
                         receiver,
                         serialized_name,
                         &name,
-                        descriptor,
+                        reference,
                         (foo_id, field),
                         declared_getter,
                     )
@@ -254,11 +243,10 @@ impl SerializeBody<'_> {
                     index: field,
                 }),
             };
-            // An unsigned value is held as its signed carrier; the read is boxed as the
-            // unsigned type it is.
-            if ty.is_unsigned() {
-                ir.set_logical_type(read, *ty);
-            }
+            // The read has the property's declared type. An unsigned value is held as its signed
+            // carrier and is boxed as the unsigned type it is; a comparison of the read names its
+            // scalar type from this.
+            ir.set_logical_type(read, *ty);
             read
         };
         // The superclass's `write$Self` writes the inherited elements first, from the same object
@@ -445,24 +433,13 @@ impl SerializeBody<'_> {
                     bail = true;
                     break;
                 }
-            } else if let Some((mname, mdesc)) = encode_element_method(ty) {
-                let encode = ir.add_expr(IrExpr::Call {
-                    callee: Box::new(virtual_iface(
-                        "kotlinx/serialization/encoding/CompositeEncoder",
-                        mname,
-                        mdesc,
-                    )),
-                    dispatch_receiver: Some(c),
-                    args: vec![d, idx, v],
-                });
-                declare_runtime_call(
+            } else if let Some((mname, _)) = encode_element_method(ty) {
+                let encode = super::runtime_bindings::SerializationRuntime::of(ir).codec_call(
                     ir,
-                    encode,
-                    &[
-                        class_ty("kotlinx/serialization/descriptors/SerialDescriptor"),
-                        Ty::Int,
-                        *ty,
-                    ],
+                    "kotlinx/serialization/encoding/CompositeEncoder",
+                    mname,
+                    c,
+                    vec![d, idx, v],
                 );
                 stmts.push(encode);
             } else if let Some(inst) = element_serializer(ir, ctx, i, pname, ty) {
@@ -497,22 +474,12 @@ impl SerializeBody<'_> {
                 let cd = ir.add_expr(IrExpr::GetValue(2));
                 let ci = ir.add_expr(IrExpr::Const(IrConst::Int(i as i32)));
                 let cc = ir.add_expr(IrExpr::GetValue(encoder_slot));
-                let should = ir.add_expr(IrExpr::Call {
-                    callee: Box::new(virtual_iface(
-                        "kotlinx/serialization/encoding/CompositeEncoder",
-                        "shouldEncodeElementDefault",
-                        "(Lkotlinx/serialization/descriptors/SerialDescriptor;I)Z",
-                    )),
-                    dispatch_receiver: Some(cc),
-                    args: vec![cd, ci],
-                });
-                declare_runtime_call(
+                let should = super::runtime_bindings::SerializationRuntime::of(ir).codec_call(
                     ir,
-                    should,
-                    &[
-                        class_ty("kotlinx/serialization/descriptors/SerialDescriptor"),
-                        Ty::Int,
-                    ],
+                    "kotlinx/serialization/encoding/CompositeEncoder",
+                    "shouldEncodeElementDefault",
+                    cc,
+                    vec![cd, ci],
                 );
                 // Re-read the property because one IR expression cannot occupy two tree nodes.
                 let cur = read_property(ir, field, ty);
@@ -654,21 +621,12 @@ impl SerializeBody<'_> {
             });
             let enc = ir.add_expr(IrExpr::GetValue(1));
             let dbegin = ir.add_expr(IrExpr::GetValue(3));
-            let begin = ir.add_expr(IrExpr::Call {
-                callee: Box::new(virtual_iface(
-                    "kotlinx/serialization/encoding/Encoder",
-                    "beginStructure",
-                    "(Lkotlinx/serialization/descriptors/SerialDescriptor;)Lkotlinx/serialization/encoding/CompositeEncoder;",
-                )),
-                dispatch_receiver: Some(enc),
-                args: vec![dbegin],
-            });
-            declare_runtime_call(
+            let begin = super::runtime_bindings::SerializationRuntime::of(ir).codec_call(
                 ir,
-                begin,
-                &[class_ty(
-                    "kotlinx/serialization/descriptors/SerialDescriptor",
-                )],
+                "kotlinx/serialization/encoding/Encoder",
+                "beginStructure",
+                enc,
+                vec![dbegin],
             );
             let cvar = ir.add_expr(IrExpr::Variable {
                 index: 4,
@@ -681,16 +639,10 @@ impl SerializeBody<'_> {
             let wdesc = ir.add_expr(IrExpr::GetValue(3));
             let type_serializers = type_parameter_serializers.reads(ir);
             let type_serializer_count = type_serializers.len();
-            let type_serializer_descriptors =
-                "Lkotlinx/serialization/KSerializer;".repeat(type_serializers.len());
             let call_write_self = ir.add_expr(IrExpr::Call {
-                callee: Box::new(Callee::Static {
+                callee: Box::new(Callee::ClassStatic {
                     owner: serialized_name,
-                    name: write_self_name,
-                    descriptor: format!(
-                        "(L{class_internal};Lkotlinx/serialization/encoding/CompositeEncoder;Lkotlinx/serialization/descriptors/SerialDescriptor;{type_serializer_descriptors})V"
-                    ),
-                    inline: InlineKind::None,
+                    function: write_self,
                 }),
                 dispatch_receiver: None,
                 args: [wvalue, woutput, wdesc]
@@ -698,24 +650,16 @@ impl SerializeBody<'_> {
                     .chain(type_serializers)
                     .collect(),
             });
+            ir.set_logical_type(call_write_self, Ty::Unit);
             declare_write_self(ir, call_write_self, serialized_name, type_serializer_count);
             let cend = ir.add_expr(IrExpr::GetValue(4));
             let dend = ir.add_expr(IrExpr::GetValue(3));
-            let end = ir.add_expr(IrExpr::Call {
-                callee: Box::new(virtual_iface(
-                    "kotlinx/serialization/encoding/CompositeEncoder",
-                    "endStructure",
-                    "(Lkotlinx/serialization/descriptors/SerialDescriptor;)V",
-                )),
-                dispatch_receiver: Some(cend),
-                args: vec![dend],
-            });
-            declare_runtime_call(
+            let end = super::runtime_bindings::SerializationRuntime::of(ir).codec_call(
                 ir,
-                end,
-                &[class_ty(
-                    "kotlinx/serialization/descriptors/SerialDescriptor",
-                )],
+                "kotlinx/serialization/encoding/CompositeEncoder",
+                "endStructure",
+                cend,
+                vec![dend],
             );
             record_serialize_lines(ir, foo_id, fid, dvar);
             let body = ir.add_expr(IrExpr::Block {
@@ -741,7 +685,16 @@ mod tests {
     )]
     fn an_overridable_property_without_a_getter_descriptor_is_not_read_from_its_field() {
         // The default context's target describes no type, as an unsupported representation would.
-        overridable_getter_descriptor(&PluginContext::default(), "name", &Ty::String);
+        overridable_getter_reference(&PluginContext::default(), "name", &Ty::String);
+    }
+
+    #[test]
+    fn a_property_bound_target_names_the_getter_by_its_property() {
+        let ctx = PluginContext::default().with_property_bound_getters();
+        assert!(matches!(
+            overridable_getter_reference(&ctx, "name", &Ty::String),
+            GetterReference::BoundToProperty
+        ));
     }
 
     #[test]
@@ -789,7 +742,6 @@ mod tests {
             type_parameter_serializers:
                 super::super::type_parameter_serializers::TypeParameterSerializers::NONE,
             write_self,
-            write_self_name: "write$Self".to_owned(),
             // This fixture's property has no derivable serializer at all, so its class has no
             // cache to plan.
             cache: None,

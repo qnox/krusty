@@ -26,7 +26,7 @@ fn located_diagnostics(sources: &[&str], cp_jars: &[std::path::PathBuf]) -> Vec<
         .collect::<Vec<_>>();
     let mut diags = krusty::diag::DiagSink::new();
     common::on_compiler_thread(|| {
-        let cp = common::cached_classpath(cp_jars, Some(jdk.as_path()));
+        let cp = common::fresh_classpath(cp_jars, Some(jdk.as_path()));
         let platform = Box::new(
             krusty::jvm::jvm_libraries::JvmLibraries::new(cp).expect("JVM provider initialization"),
         );

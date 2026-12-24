@@ -56,7 +56,9 @@ pub(super) fn selected_receiver_type(
     {
         return Err("an enclosing capture class has multiple selected entry owners".into());
     }
-    if entry.superclass != *classifier || semantic != Ty::obj_name(*classifier) {
+    if entry.superclass != *classifier
+        || (semantic != Ty::obj_name(*classifier) && semantic != Ty::obj_name(entry.fq_name_id()))
+    {
         return Err("an enclosing capture disagrees with its selected enum owner".into());
     }
     Ok(Some(Ty::obj_name(entry.fq_name_id())))
@@ -181,6 +183,31 @@ pub(super) fn realize(ir: &mut IrFile) -> Result<(), String> {
         }
     }
 
+    let mut function_slots = Vec::<(usize, usize, Ty)>::new();
+    for (fid, function) in ir.functions.iter().enumerate() {
+        let Some(parameter_info) = ir.facts(fid as u32).params.as_ref() else {
+            continue;
+        };
+        if parameter_info.identities.len() != function.params.len() {
+            return Err(
+                "function parameter identities disagree with physical parameter count".into(),
+            );
+        }
+        for (param_index, identity) in parameter_info.identities.iter().enumerate() {
+            let krusty::ir::IrParameterRole::CapturedReceiver { ordinal } = identity.role else {
+                continue;
+            };
+            let Some(receiver) = parameter_info.captured_receivers.get(ordinal as usize) else {
+                return Err("captured receiver identity has no recorded receiver metadata".into());
+            };
+            if let Some(physical) =
+                selected_receiver_type(ir, receiver, function.params[param_index])?
+            {
+                function_slots.push((fid, param_index, physical));
+            }
+        }
+    }
+
     for class in &mut ir.classes {
         if let Some(slots) = layouts.get(&class.fq_name_id()) {
             for slot in slots {
@@ -225,6 +252,9 @@ pub(super) fn realize(ir: &mut IrFile) -> Result<(), String> {
         if let Some(slots) = layouts.get(internal) {
             retarget(parameters, slots);
         }
+    }
+    for (fid, param_index, physical) in function_slots {
+        ir.functions[fid].params[param_index] = physical;
     }
     Ok(())
 }

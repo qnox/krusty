@@ -15,6 +15,7 @@
 
 mod published_slots;
 
+pub use super::module_classes::DelegatedForwarderKey;
 pub use published_slots::PublishedClassSlots;
 
 use crate::fx_hash::{HashMap, HashSet};
@@ -28,7 +29,6 @@ use crate::fir::{
 use crate::ir::FunId;
 use crate::types::{SemanticCallRole, Ty, TypeName};
 
-use super::members::any_slot;
 use super::{AnyMember, FunctionInvoke, Representation, ThrowableMember, Unsupported};
 
 /// A member's identity in a planned table, the same in every file.
@@ -149,6 +149,7 @@ pub struct ModuleSlotPlan {
     tables: HashMap<TypeName, Result<PlannedTable, Unsupported>>,
     /// What each planned member takes after its dispatch receiver and answers.
     signatures: HashMap<PlanKey, (Box<[Ty]>, Ty)>,
+    delegated_forwarders: HashMap<DelegatedForwarderKey, PlanKey>,
     interfaces: ModuleInterfaces,
 }
 
@@ -280,13 +281,18 @@ impl ModuleSlotPlan {
                 }
             }
         }
+        let mut delegated_forwarders = HashMap::default();
         for (name, class) in classes.iter() {
             for (ordinal, forwarder) in class.forwarders.iter().enumerate() {
+                let key = PlanKey::Forwarder {
+                    class: name,
+                    ordinal: u32::try_from(ordinal).expect("too many forwarders"),
+                };
+                if let Some(source) = forwarder.source {
+                    delegated_forwarders.insert(source, key);
+                }
                 signatures.insert(
-                    PlanKey::Forwarder {
-                        class: name,
-                        ordinal: u32::try_from(ordinal).expect("too many forwarders"),
-                    },
+                    key,
                     carried(&forwarder.parameters, forwarder.result, forwarder.suspend),
                 );
             }
@@ -294,8 +300,14 @@ impl ModuleSlotPlan {
         Self {
             tables: planner.tables,
             signatures,
+            delegated_forwarders,
             interfaces: ModuleInterfaces::build(classes, representation),
         }
+    }
+
+    /// The planned slot key for a checked interface-delegation forwarder.
+    pub fn delegated_forwarder_key(&self, key: DelegatedForwarderKey) -> Option<PlanKey> {
+        self.delegated_forwarders.get(&key).copied()
     }
 
     /// The signature of slot `slot` of `table`, one of this plan's tables; `None` when the slot is
@@ -574,7 +586,7 @@ impl Planner<'_> {
                 }
             }
             // One realizing a redeclared `kotlin.Any` member answers at that member's fixed slot.
-            let fixed = any_slot(forwarder.overridden_role);
+            let fixed = forwarder.any_member.map(AnyMember::slot);
             let slot = place(&mut entries, fixed.or(replaces), PlannedSlot::Member(key));
             slots.insert(key, slot);
         }
@@ -615,7 +627,9 @@ impl Planner<'_> {
             .iter()
             .filter(|edge| edge.implementation == callable)
             .collect::<Vec<_>>();
-        let any_replaces = edges.iter().find_map(|edge| any_slot(edge.overridden_role));
+        let any_replaces = edges
+            .iter()
+            .find_map(|edge| edge.any_member.map(AnyMember::slot));
         let invoke = edges.iter().any(|edge| {
             edge.overridden_role == Some(SemanticCallRole::KotlinFunctionInvoke)
                 && matches!(edge.overridden, ResolvedFunctionOverrideTarget::External(_))

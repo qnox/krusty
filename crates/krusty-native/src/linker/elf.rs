@@ -83,6 +83,24 @@ pub fn runtime_symbols(target: NativeTarget) -> Result<HashSet<String>, ProgramL
     Ok(names)
 }
 
+/// Every global symbol the prebuilt runtime for `target` defines WEAKLY: the defaults a program
+/// overrides by defining the symbol itself. The runtime calls each of them, so the library
+/// function a Kotlin/Native library exports under one name (`@ExportForCppRuntime`) is called by
+/// the runtime although no Kotlin body calls it. Empty when krusty was built without a runtime
+/// for `target`; a runtime object that cannot be read is an error rather than a shorter list.
+pub fn runtime_weak_symbols(target: NativeTarget) -> Result<HashSet<String>, ProgramLinkError> {
+    let mut names = HashSet::default();
+    for (name, bytes) in prebuilt::runtime_objects(target).unwrap_or_default() {
+        let file = parse(&format!("runtime object `{name}`"), bytes, target.arch)?;
+        for symbol in file.symbols() {
+            if symbol.is_weak() && !symbol.is_local() && !symbol.is_undefined() {
+                names.insert(symbol_name(&symbol)?.to_string());
+            }
+        }
+    }
+    Ok(names)
+}
+
 fn parse_error(error: object::Error) -> ProgramLinkError {
     ProgramLinkError::Parse(error.to_string())
 }
