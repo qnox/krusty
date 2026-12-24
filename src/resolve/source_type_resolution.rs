@@ -7,7 +7,7 @@
 use crate::ast::{File, TypeRef};
 use crate::diag::DiagSink;
 use crate::diagnostic_wording::unresolved_type_reference;
-use crate::types::{type_name, FnAnnotation, FnAnnotationSite, Ty, TyKind, TypeName};
+use crate::types::{type_name, FnAnnotation, FnAnnotationSite, Ty, TypeName};
 
 use super::{Checker, CheckerScope, ClassNames, ClassifierBindingError, SymbolTable, TParams};
 
