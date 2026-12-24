@@ -191,7 +191,7 @@ impl Checker<'_> {
             frame.is_declared()
                 && matches!(
                     self.file.expr(frame.expression()),
-                    crate::ast::Expr::If { .. }
+                    crate::ast::Expr::If { .. } | crate::ast::Expr::When { .. }
                 )
         });
         if !declared_conditional || self.unnarrowed_read_path(branch, false).is_none() {
