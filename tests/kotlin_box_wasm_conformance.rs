@@ -1034,6 +1034,14 @@ fn wasm_subclass_and_library_iterator_share_a_primitive_iterator_type() {
 }
 
 #[test]
+fn wasm_generic_member_extension_var_override_stores_the_unboxed_value() {
+    expect_wasm_box(
+        include_str!("box_regressions/memberExtensionVarGenericOverride.kt"),
+        "memberExtensionVarGenericOverride",
+    );
+}
+
+#[test]
 fn wasm_array_list_ensure_capacity_matches_the_jvm() {
     expect_wasm_box(
         include_str!("box_regressions/arrayListEnsureCapacityGrowth.kt"),

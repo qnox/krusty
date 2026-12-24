@@ -624,6 +624,12 @@ fn native_class_member_overriding_an_interface_member_dispatches_virtually() {
 }
 
 #[test]
+fn native_generic_member_extension_var_override_stores_the_unboxed_value() {
+    let source = include_str!("box_regressions/memberExtensionVarGenericOverride.kt");
+    expect_native_klib_box(source, "nativeMemberExtensionVarGenericOverride");
+}
+
+#[test]
 fn native_array_list_ensure_capacity_grows_its_storage() {
     let source = include_str!("box_regressions/arrayListEnsureCapacityGrowth.kt");
     expect_native_klib_box(source, "nativeArrayListEnsureCapacityGrowth");
