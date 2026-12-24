@@ -211,7 +211,6 @@ coroutines/controlFlow_finally1.kt
 coroutines/createCoroutinesOnManualInstances.kt
 coroutines/crossInlineWithCapturedOuterReceiver.kt
 coroutines/deepRecursiveFunction.kt
-coroutines/defaultParameterLambdaInSuspend.kt
 coroutines/delegatedSuspendMember.kt
 coroutines/deserializedSuspendFunctionProperty.kt
 coroutines/dispatchResume.kt
@@ -444,7 +443,6 @@ ieee754/asComparableToDouble_properIeeeComparisons.kt
 increment/classNaryGetSet.kt
 increment/classVarargGetSet.kt
 increment/classVarargGetSetEvaluationOrder.kt
-increment/genericClassWithGetSet.kt
 increment/mutableListElement.kt
 inference/capturedSelfInsideIntersection.kt
 inference/capturedTypesSubstitutionIntoAbbreviation.kt
@@ -718,8 +716,6 @@ regressions/contextArgumentWithinFunctionBound.kt
 regressions/contextParameters/contextualInlinePropertyReferences.kt
 regressions/contextParameters/contextualPropertyReferences.kt
 regressions/contextParameters/contextualReferenceNullableValueClassContext.kt
-regressions/contextParameters/contextualReferenceValueClassContext.kt
-regressions/contextParameters/localFunctionContextReferences.kt
 regressions/crossFileInlineWhenMapping.kt
 regressions/crossinlineReferenceToPrivateFunctionAcrossModules.kt
 regressions/dataClassInRegularFunctionWithTypeParameters.kt

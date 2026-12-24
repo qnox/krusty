@@ -147,6 +147,15 @@ impl Emitter<'_> {
             let unit = Ty::obj("kotlin/Unit");
             self.emit_value_as(part, unit, code);
             unit
+        } else if let Some((arg, part_ty)) = self.sub_int_template_unbox(part) {
+            self.emit_type_operation(
+                part,
+                krusty::ir::IrTypeOp::ImplicitCoercion,
+                arg,
+                Ty::Int,
+                code,
+            );
+            part_ty
         } else {
             self.emit_value(part, code);
             self.value_ty(part)
@@ -240,12 +249,54 @@ impl Emitter<'_> {
         self.append_top(ty, code);
     }
 
+    /// `StringBuilder.append` and `String.valueOf` take `(I)` for `Byte` and `Short`.
+    /// When a template part is an implicit unboxing coercion to `Byte` or `Short` over a
+    /// reference operand (not a conditional distributing into branches), unbox directly to `int`
+    /// (`Number.intValue()I` for erased `Object`/`Number`, or `Byte.byteValue()B` /
+    /// `Short.shortValue()S` for a concrete wrapper), matching kotlinc.
+    fn sub_int_template_unbox(&self, part: u32) -> Option<(u32, Ty)> {
+        let IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = self.ir.expr(part)
+        else {
+            return None;
+        };
+        if !matches!(*type_operand, Ty::Byte | Ty::Short)
+            || self.ir.jvm_storage_coercions.contains(&part)
+        {
+            return None;
+        }
+        if !self.value_ty(*arg).is_reference() {
+            return None;
+        }
+        if self
+            .conditional_distributing_to(*arg, *type_operand)
+            .is_some()
+        {
+            return None;
+        }
+        Some((*arg, *type_operand))
+    }
+
     /// Emit a template part for the slot that consumes it. A smart cast is kotlinc's
     /// `IMPLICIT_CAST`, and a generic result keeps its declaration's erased slot, so either part
     /// reaches that slot unnarrowed and the slot casts it if it must: `append(String)` does,
     /// `valueOf(Object)`, `append(Object)` and an `invokedynamic` argument do not. Answers the
     /// stack type left.
     fn emit_template_part(&mut self, part: u32, code: &mut CodeBuilder) -> Ty {
+        if let Some((arg, part_ty)) = self.sub_int_template_unbox(part) {
+            self.emit_type_operation(
+                part,
+                krusty::ir::IrTypeOp::ImplicitCoercion,
+                arg,
+                Ty::Int,
+                code,
+            );
+            return part_ty;
+        }
         if let Some(operand) = self.consumed_implicit_cast_operand(part) {
             return self.emit_consumed_operand(operand, code);
         }
@@ -530,5 +581,186 @@ fn modified_utf8_len(unit: u16) -> usize {
         1..=0x7f => 1,
         0 | 0x80..=0x7ff => 2,
         _ => 3,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ir_emit::invariant_tests::emit_for_test;
+    use crate::ir_emit::EmitRun;
+    use krusty::ir::{IrConcatForm, IrConst, IrExpr, IrFile, IrFunction, IrTypeOp};
+    use krusty::jvm::classreader::{read_method_code, MethodCode, C};
+    use krusty::types::Ty;
+
+    fn template_with_unbox(
+        source: Ty,
+        op: IrTypeOp,
+        target: Ty,
+        prefix: bool,
+        storage_coercion: bool,
+    ) -> IrFile {
+        let mut ir = IrFile::default();
+        let value = ir.add_expr(IrExpr::GetValue(0));
+        let coerced = ir.add_expr(IrExpr::type_op(op, value, target));
+        if storage_coercion {
+            ir.jvm_storage_coercions.insert(coerced);
+        }
+        let parts = if prefix {
+            let label = ir.add_expr(IrExpr::Const(IrConst::String("x=".into())));
+            vec![label, coerced]
+        } else {
+            vec![coerced]
+        };
+        let concat = ir.add_expr(IrExpr::StringConcat(parts, IrConcatForm::Template));
+        let returned = ir.add_expr(IrExpr::Return(Some(concat)));
+        ir.add_fun(IrFunction {
+            name: "render".into(),
+            params: vec![source],
+            ret: Ty::String,
+            body: Some(returned),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![None],
+        });
+        ir
+    }
+
+    fn invoked_methods(code: &MethodCode) -> Vec<(String, String, String)> {
+        let cp = &code.source_cp;
+        let utf8 = |index: u16| match cp.get(index as usize) {
+            Some(C::Utf8(text)) => Some(text.clone()),
+            _ => None,
+        };
+        let mut methods = Vec::new();
+        for window in code.code.windows(3) {
+            if matches!(window[0], 0xb6..=0xb9) {
+                let index = u16::from_be_bytes([window[1], window[2]]) as usize;
+                if let Some(&C::Methodref(class_idx, nat_idx)) = cp.get(index) {
+                    if let (Some(&C::Class(name_idx)), Some(&C::NameAndType(m_idx, d_idx))) =
+                        (cp.get(class_idx as usize), cp.get(nat_idx as usize))
+                    {
+                        if let (Some(owner), Some(name), Some(desc)) =
+                            (utf8(name_idx), utf8(m_idx), utf8(d_idx))
+                        {
+                            methods.push((owner, name, desc));
+                        }
+                    }
+                }
+            }
+        }
+        methods
+    }
+
+    #[test]
+    fn sub_int_implicit_unbox_in_string_template_uses_number_int_value() {
+        for (target, prefix) in [
+            (Ty::Byte, false),
+            (Ty::Short, false),
+            (Ty::Byte, true),
+            (Ty::Short, true),
+        ] {
+            let ir = template_with_unbox(
+                Ty::obj("java/lang/Object"),
+                IrTypeOp::ImplicitCoercion,
+                target,
+                prefix,
+                false,
+            );
+            let run = EmitRun::default();
+            let classes = emit_for_test(&ir, "TestKt", &run).expect("emitted class");
+            let (_, bytes) = classes
+                .iter()
+                .find(|(name, _)| name == "TestKt")
+                .expect("facade class");
+            let code = read_method_code(bytes, "render", "(Ljava/lang/Object;)Ljava/lang/String;")
+                .expect("render code");
+            let methods = invoked_methods(&code);
+            assert!(
+                methods.contains(&(
+                    "java/lang/Number".to_string(),
+                    "intValue".to_string(),
+                    "()I".to_string(),
+                )),
+                "{target:?} prefix={prefix} should call Number.intValue:()I, got: {methods:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wrapper_cast_non_null_and_storage_coercion_keep_byte_or_short_unbox() {
+        let ir = template_with_unbox(
+            Ty::obj("java/lang/Byte"),
+            IrTypeOp::ImplicitCoercion,
+            Ty::Byte,
+            true,
+            false,
+        );
+        let run = EmitRun::default();
+        let classes = emit_for_test(&ir, "TestKt", &run).expect("emitted class");
+        let (_, bytes) = classes
+            .iter()
+            .find(|(name, _)| name == "TestKt")
+            .expect("facade class");
+        let code = read_method_code(bytes, "render", "(Ljava/lang/Byte;)Ljava/lang/String;")
+            .expect("render code");
+        let methods = invoked_methods(&code);
+        assert!(
+            methods.contains(&(
+                "java/lang/Byte".to_string(),
+                "byteValue".to_string(),
+                "()B".to_string(),
+            )),
+            "concrete Byte wrapper should keep Byte.byteValue:()B, got: {methods:?}"
+        );
+
+        let cast_ir = template_with_unbox(
+            Ty::obj("java/lang/Object"),
+            IrTypeOp::CastNonNull,
+            Ty::Byte,
+            true,
+            false,
+        );
+        let run = EmitRun::default();
+        let classes = emit_for_test(&cast_ir, "TestKt", &run).expect("emitted class");
+        let (_, bytes) = classes
+            .iter()
+            .find(|(name, _)| name == "TestKt")
+            .expect("facade class");
+        let code = read_method_code(bytes, "render", "(Ljava/lang/Object;)Ljava/lang/String;")
+            .expect("render code");
+        let methods = invoked_methods(&code);
+        assert!(
+            methods.contains(&(
+                "java/lang/Byte".to_string(),
+                "byteValue".to_string(),
+                "()B".to_string(),
+            )),
+            "non-null cast should keep Byte.byteValue:()B, got: {methods:?}"
+        );
+
+        let storage_ir = template_with_unbox(
+            Ty::obj("java/lang/Object"),
+            IrTypeOp::ImplicitCoercion,
+            Ty::Short,
+            false,
+            true,
+        );
+        let run = EmitRun::default();
+        let classes = emit_for_test(&storage_ir, "TestKt", &run).expect("emitted class");
+        let (_, bytes) = classes
+            .iter()
+            .find(|(name, _)| name == "TestKt")
+            .expect("facade class");
+        let code = read_method_code(bytes, "render", "(Ljava/lang/Object;)Ljava/lang/String;")
+            .expect("render code");
+        let methods = invoked_methods(&code);
+        assert!(
+            methods.contains(&(
+                "java/lang/Number".to_string(),
+                "shortValue".to_string(),
+                "()S".to_string(),
+            )),
+            "storage coercion should keep Number.shortValue:()S, got: {methods:?}"
+        );
     }
 }
