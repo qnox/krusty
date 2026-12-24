@@ -1504,6 +1504,10 @@ pub struct TypeInfo {
     /// Value receivers that must still be evaluated before an inlined constant member read. Classifier
     /// and package qualifiers are absent: they are names, not runtime expressions.
     pub resolved_constant_receivers: HashMap<ExprId, ExprId>,
+    /// The compile-time constant a name-based destructuring entry reads (`val (c) = Singleton` over a
+    /// `const val`). Like a constant member read it is folded; the destructured value is still
+    /// evaluated once by the declaration.
+    pub resolved_destructure_constants: HashMap<(StmtId, usize), crate::libraries::LibraryConst>,
     /// Selected enum-entry semantic coordinates keyed by member-read expression. The ordinal is
     /// fixed during resolution so later phases never recover an entry identity from source spelling.
     pub resolved_enum_entries: HashMap<ExprId, ResolvedEnumEntry>,
@@ -2469,6 +2473,13 @@ impl TypeInfo {
     /// The library companion constant selected for member-read expression `e`, if any.
     pub fn resolved_constant(&self, e: ExprId) -> Option<crate::libraries::LibraryConst> {
         self.resolved_constants.get(&e).cloned()
+    }
+    pub fn resolved_destructure_constant(
+        &self,
+        s: StmtId,
+        idx: usize,
+    ) -> Option<&crate::libraries::LibraryConst> {
+        self.resolved_destructure_constants.get(&(s, idx))
     }
     pub fn resolved_constant_receiver(&self, e: ExprId) -> Option<ExprId> {
         self.resolved_constant_receivers.get(&e).copied()
@@ -23053,6 +23064,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         constant_integer_coercion_reads: crate::fx_hash::HashSet::default(),
         constant_property_reads: HashMap::default(),
         resolved_constant_receivers: HashMap::default(),
+        resolved_destructure_constants: HashMap::default(),
         resolved_enum_entries: HashMap::default(),
         resolved_call_arg_slots: HashMap::default(),
         resolved_library_default_literals: HashMap::default(),
@@ -23958,6 +23970,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         resolved_super_calls,
         resolved_constants,
         resolved_constant_receivers,
+        resolved_destructure_constants,
         resolved_enum_entries,
         resolved_call_arg_slots,
         resolved_library_default_literals,
@@ -24138,6 +24151,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         resolved_super_calls,
         resolved_constants,
         resolved_constant_receivers,
+        resolved_destructure_constants,
         resolved_enum_entries,
         resolved_call_arg_slots,
         resolved_library_default_literals,
@@ -25007,6 +25021,7 @@ struct Checker<'a> {
     /// lowering; use-site checks still need the declaration the reference names.
     constant_property_reads: HashMap<ExprId, crate::fir::DeclarationId>,
     resolved_constant_receivers: HashMap<ExprId, ExprId>,
+    resolved_destructure_constants: HashMap<(StmtId, usize), crate::libraries::LibraryConst>,
     resolved_enum_entries: HashMap<ExprId, ResolvedEnumEntry>,
     resolved_call_arg_slots: HashMap<ExprId, SelectedArgumentCommitment>,
     /// See [`TypeInfo::resolved_library_default_literals`].

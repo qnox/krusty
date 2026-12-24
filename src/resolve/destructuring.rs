@@ -58,6 +58,15 @@ impl Checker<'_> {
                     });
                 match target {
                     Some(target) => {
+                        // A `const val` is folded as in an ordinary member read.
+                        if let Ok(Some(PropertyReadSelection::Member(selected))) =
+                            self.select_property_read(scope, property_receiver, property_name)
+                        {
+                            if let Some(constant) = selected.compile_time_constant {
+                                self.resolved_destructure_constants
+                                    .insert((s, idx), constant);
+                            }
+                        }
                         let component = target.ret();
                         let t = entry_types
                             .as_ref()
