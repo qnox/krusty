@@ -373,7 +373,6 @@ enum/kt20651_inlineLambda.kt
 enum/kt46605.kt
 enum/kt7257.kt
 enum/kt7257_anonObjectInit.kt
-enum/superCallInEnumLiteral.kt
 evaluate/intrinsicConst/bitwiseOperations.kt
 evaluate/intrinsicConst/companions.kt
 evaluate/intrinsicConst/equals_after.kt
@@ -433,9 +432,6 @@ functions/localFunctions/callBetweenLocalFunctions.kt
 functions/localFunctions/localFunctionVsLocalVariable.kt
 ieee754/asComparableToDouble.kt
 ieee754/asComparableToDouble_properIeeeComparisons.kt
-increment/classNaryGetSet.kt
-increment/classVarargGetSet.kt
-increment/classVarargGetSetEvaluationOrder.kt
 increment/genericClassWithGetSet.kt
 increment/mutableListElement.kt
 inference/capturedSelfInsideIntersection.kt
@@ -446,7 +442,6 @@ inference/earlierReifiedFix.kt
 inference/earlierReifiedFixFlexible.kt
 inference/kt38664.kt
 inference/kt49838.kt
-inference/lastExpressionOfLambdaWithNothingConstraint.kt
 inference/noCoercionToUniForNullableLambdaReturnType.kt
 inference/overrideGenericDefaultMethod.kt
 inference/pcla/callableReferenceAndCoercionToUnit.kt
@@ -595,7 +590,6 @@ inlineClasses/valueClassInValueClass.kt
 inlineEvaluationOrder/for.kt
 inlineStdlib/callableRefToFunInCurrentModule.kt
 innerClass/inCallableReferenceLHSclassReference.kt
-innerClass/qualifiedThis.kt
 innerNested/superConstructorCall/localClassOuterDiffersFromInnerOuter.kt
 innerNested/superConstructorCall/objectExtendsClassVararg.kt
 innerNested/superConstructorCall/objectExtendsInnerOfLocalVarargAndDefault.kt
@@ -650,7 +644,6 @@ operatorConventions/BoundedGenericValueInRangeCheck.kt
 operatorConventions/compareTo/customCompareTo.kt
 operatorConventions/incDecOnObject.kt
 operatorConventions/kt14201_2.kt
-operatorConventions/overloadedSet.kt
 platformTypes/primitives/dec.kt
 platformTypes/primitives/inc.kt
 primitiveTypes/equalityWithObject/intEqualsNullableIntWithSmartCasts.kt
@@ -809,7 +802,6 @@ sam/constructors/sameWrapperClass2.kt
 sam/constructors/suspendSamConstructorAdaptation.kt
 sam/kt64116.kt
 sam/samWithNullableUpperBound.kt
-secondaryConstructors/enums.kt
 secondaryConstructors/localClasses.kt
 smartCasts/implicitMemberReceiver.kt
 smartCasts/kt44932.kt
