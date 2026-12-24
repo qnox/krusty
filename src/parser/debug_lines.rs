@@ -30,18 +30,16 @@ pub(super) fn attach(file: &mut File, src: &str) {
         .iter()
         .map(|&span| span_line_at(span, span.lo))
         .collect();
-    file.template_chunk_lines = file
-        .expr_arena
-        .iter()
-        .flat_map(|expr| match expr {
-            Expr::Template(parts) => parts.as_slice(),
-            _ => &[],
-        })
-        .filter_map(|part| match part {
-            crate::ast::TemplatePart::Str(_, span) => Some((*span, span_line_at(*span, span.lo))),
-            crate::ast::TemplatePart::Expr(_) => None,
-        })
-        .collect();
+    // A template literal piece starts the offsets of its own constant, on the line its text starts.
+    for expr in &mut file.expr_arena {
+        if let Expr::Template(parts) = expr {
+            for part in parts {
+                if let crate::ast::TemplatePart::Str(_, span, line) = part {
+                    *line = span_line_at(*span, span.lo);
+                }
+            }
+        }
+    }
     file.expr_source_lines = file
         .expr_arena
         .iter()

@@ -427,7 +427,7 @@ impl FirBody {
                     .and_then(|span| {
                         expression_lines(file, span)
                             .or_else(|| {
-                                file.template_chunk_lines.get(&span).map(|&line| {
+                                file.template_piece_line_at_span(span).map(|line| {
                                     FirExpressionDebugLines {
                                         start: line,
                                         source: line,

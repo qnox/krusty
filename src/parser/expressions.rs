@@ -1464,7 +1464,7 @@ impl Parser<'_> {
                     } else {
                         unescape_chunk(text)
                     };
-                    parts.push(TemplatePart::Str(piece, chunk_span));
+                    parts.push(TemplatePart::Str(piece, chunk_span, 0));
                     self.bump();
                 }
                 TokenKind::Dollar => {
