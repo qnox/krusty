@@ -58,11 +58,11 @@ fn external_intrinsic_serializer_bytecode_matches_kotlinc() {
     let src = "import dep.Reading
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.modules.EmptySerializersModule
+import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.serializer
 
 object Descriptor {
-    val module = EmptySerializersModule()
+    val module = SerializersModule { }
     val moduleJson: KSerializer<JsonElement> = module.serializer()
     val moduleReading: KSerializer<Reading> = module.serializer()
     val json: KSerializer<JsonElement> = serializer()
