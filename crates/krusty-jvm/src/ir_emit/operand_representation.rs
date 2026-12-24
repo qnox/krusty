@@ -471,6 +471,22 @@ impl Emitter<'_> {
                             .then_some(ErasedResult::OverriddenCall { key, slot });
                     }
                 }
+                // A coercion that keeps the representation of the coercion beneath it (a platform
+                // type's view as its non-null form) changes nothing the JVM sees either.
+                if let IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    type_operand: beneath,
+                    ..
+                } = self.ir.expr(*arg)
+                {
+                    if ir_ty_to_jvm(beneath) == ir_ty_to_jvm(type_operand)
+                        && ir_ty_to_jvm(type_operand).is_reference()
+                    {
+                        if let Some(result) = self.erased_reference_result(*arg) {
+                            return Some(result);
+                        }
+                    }
+                }
                 // Keep the declaration-side erasure until the consumer chooses its physical type.
                 // This is not limited to `Object`: `T : Comparable<T>` arrives as `Comparable`.
                 // A String-only consumer casts that slot once to `String`; a consumer of the bound
