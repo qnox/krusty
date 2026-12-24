@@ -253,7 +253,10 @@ impl ClassWriter {
         // 0 in the place kotlinc's dead-code pass removed its label: it is no row of the code's
         // first instruction, so the node keeps it as a dead line.
         let same_code = code.code == builder.bytes;
-        let (lines, dead_lines) = if same_code && code.dead_lines.is_empty() {
+        let (lines, dead_lines) = if same_code
+            && code.dead_lines.is_empty()
+            && !builder.has_copied_line_starts(code.lines)
+        {
             crate::jvm::method_node::split_dead_lines(code.lines, |index| {
                 builder.revived_dead_line_pc(index)
             })
