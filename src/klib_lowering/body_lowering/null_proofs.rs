@@ -166,7 +166,16 @@ impl BodyLowering<'_> {
     /// The proof a test of `read` gives, when `read` is a read of a stable value: a parameter or
     /// an immutable local, whose narrowing no assignment can end. With `mutable`, a `var` no
     /// nested declaration captures qualifies as well.
-    fn tested_value_proof(&self, read: KlibIrExprId, mutable: bool) -> Option<NullProvenRead> {
+    pub(super) fn tested_value_proof(
+        &self,
+        read: KlibIrExprId,
+        mutable: bool,
+    ) -> Option<NullProvenRead> {
+        if let Some(getter @ NullProvenRead::Getter { .. }) =
+            NullProvenRead::from_read(self.arena, read)
+        {
+            return Some(getter);
+        }
         let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(read).kind else {
             return None;
         };
