@@ -3791,7 +3791,6 @@ compiler/testData/diagnostics/tests/multiplatform/topLevelProperty/expectActualE
 compiler/testData/diagnostics/tests/multiplatform/topLevelProperty/redeclarationBasicCases.kt
 compiler/testData/diagnostics/tests/multiplatform/topLevelProperty/redeclarationBasicCasesHMPP.kt
 compiler/testData/diagnostics/tests/multiplatform/typealias/actualTypealiasClassifierRedeclaration.kt
-compiler/testData/diagnostics/tests/multiplatform/typealias/actualTypealiasToAnyFromInterface.kt
 compiler/testData/diagnostics/tests/multiplatform/typealias/actualTypealiasToAnyFromInterfaceMultiModule.kt
 compiler/testData/diagnostics/tests/multiplatform/typealias/actualTypealiasToAnyFromInterfaceMultiModule_disabled.kt
 compiler/testData/diagnostics/tests/multiplatform/typealias/actualTypealiasToNothing.kt

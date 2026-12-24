@@ -85,6 +85,10 @@ pub(crate) fn expect_actual_ir_incompatibility(
     )
 }
 
+/// Why an `expect` classifier and its `actual` are incompatible when the `actual` leaves some
+/// `expect` member without an implementation.
+pub(crate) const CLASS_SCOPES_REASON: &str = "some 'expect' members have no 'actual' ones";
+
 /// `EXPECT_ACTUAL_IR_MISMATCH`, which kotlinc's IR actualizer reports for an `expect` callable whose
 /// same-named `actual` cannot be its counterpart at all. The text follows the actualizer's own
 /// template, with each declaration rendered as it renders the symbols of `NO_ACTUAL_FOR_EXPECT`.
@@ -101,6 +105,19 @@ pub(crate) fn expect_actual_ir_mismatch(
         render("expect", pair.expect_module),
         render("actual", pair.actual_module),
     )
+}
+
+/// A member's name as the IR actualizer's diagnostics spell it: Kotlin 2.5 qualifies it by its owner
+/// (the package is added where the message names it), Kotlin 2.4 names the member alone.
+pub(crate) fn member_display(
+    reference: ReferenceProfile,
+    owner: Option<&str>,
+    member: &str,
+) -> String {
+    match owner.filter(|_| reference.at_least(KotlinVersion::V2_5_0)) {
+        Some(owner) => format!("{owner}.{member}"),
+        None => member.to_string(),
+    }
 }
 
 /// An `expect` member named the way kotlinc names it in `AMBIGUOUS_ACTUALS`.
