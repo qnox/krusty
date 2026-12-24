@@ -22,7 +22,7 @@ use krusty::fx_hash::HashMap;
 use krusty::backend::class_tables::module_interfaces::ModuleInterfaces;
 use krusty::backend::class_tables::module_slots::{carried, PlanKey};
 use krusty::backend::class_tables::planned_itable::InterfaceEntry;
-use krusty::backend::class_tables::{function_key, Slot, SlotKey};
+use krusty::backend::class_tables::{function_key, Slot};
 use krusty::backend::interface_identity::{member_identity, property_member_identity};
 use krusty::backend::{BackendCallableFact, CheckedBackendCallables, DependencyExportSignatures};
 use krusty::fir::{
@@ -44,7 +44,7 @@ use super::classes::{
     OverrideBridge,
 };
 use super::laid_out_classes::{
-    BridgeRejection, DependencyImplementation, ResultAdapter, SignatureAdapters,
+    BridgeRejection, DependencyImplementation, ParameterAdapter, ResultAdapter, SignatureAdapters,
 };
 use super::lower::library_members::{
     is_abstract_class_member, library_member_identity, library_member_owner,
@@ -729,11 +729,21 @@ impl FileRecorder<'_, '_, '_> {
             match (wide, narrow) {
                 (ValType::Ref { .. }, scalar) if !matches!(scalar, ValType::Ref { .. }) => {
                     let ty = *implemented.0.get(local - 1).ok_or_else(unadapted)?;
-                    adapters.parameters[local] =
-                        Some(self.box_of(ty, *scalar)?.ok_or_else(unadapted)?.adapter());
+                    adapters.parameters[local] = Some(ParameterAdapter::Unbox(
+                        self.box_of(ty, *scalar)?.ok_or_else(unadapted)?.adapter(),
+                    ));
                 }
                 (ValType::Ref { .. }, ValType::Ref { .. }) => {}
                 (left, right) if left == right => {}
+                // The member declares a scalar where the implementation takes a reference (a
+                // `T : Comparable<T>` parameter that the interface narrows to `Int`): the
+                // implementation reads the declared value's box.
+                (scalar, narrow) if *narrow == REFERENCE => {
+                    let ty = *declared.0.get(local - 1).ok_or_else(unadapted)?;
+                    adapters.parameters[local] = Some(ParameterAdapter::Box(
+                        self.box_of(ty, *scalar)?.ok_or_else(unadapted)?.adapter(),
+                    ));
+                }
                 _ => return Err(unadapted()),
             }
         }
@@ -751,7 +761,9 @@ impl FileRecorder<'_, '_, '_> {
                     self.program.runtime.unit_object(self.program.module),
                 ));
             }
-            ([ValType::Ref { .. }], []) if implemented.1 == Ty::Nothing => adapters.diverges = true,
+            // An override returning `Nothing` never returns, so whatever carrier the declared result has
+            // is never produced.
+            ([_], []) if implemented.1 == Ty::Nothing => adapters.diverges = true,
             (declared, implementation) if declared == implementation => {}
             _ => return Err(unadapted()),
         }
@@ -848,7 +860,9 @@ impl FileRecorder<'_, '_, '_> {
                     code.ref_cast(*nullable, *heap);
                 }
                 (ValType::Ref { .. }, _) => {
-                    let unbox = adapters.parameters[local].ok_or_else(unadapted)?;
+                    let Some(ParameterAdapter::Unbox(unbox)) = adapters.parameters[local] else {
+                        return Err(unadapted());
+                    };
                     if let Some(rejected) = adapters.rejection {
                         // A box of another type is not an element either: the bridge answers
                         // its rejection instead of trapping on the cast to this box.
@@ -859,6 +873,16 @@ impl FileRecorder<'_, '_, '_> {
                         code.local_get(local as u32);
                     }
                     unbox.emit_unbox(&mut code);
+                }
+                (scalar, ValType::Ref { .. }) => {
+                    let Some(ParameterAdapter::Box(form)) = adapters.parameters[local] else {
+                        return Err(unadapted());
+                    };
+                    let scratch = form.needs_scratch().then(|| {
+                        locals.push(*scalar);
+                        (signature.0.len() + locals.len() - 1) as u32
+                    });
+                    form.emit_box(&mut code, scratch);
                 }
                 _ => return Err(unadapted()),
             }
@@ -880,11 +904,11 @@ impl FileRecorder<'_, '_, '_> {
                 };
                 let scratch = form.needs_scratch().then(|| {
                     locals.push(*scalar);
-                    signature.0.len() as u32
+                    (signature.0.len() + locals.len() - 1) as u32
                 });
                 form.emit_box(&mut code, scratch);
             }
-            ([ValType::Ref { .. }], []) if adapters.diverges => {
+            ([_], []) if adapters.diverges => {
                 code.unreachable();
             }
             ([wide], []) if *wide == REFERENCE => {
@@ -1399,26 +1423,27 @@ impl FileRecorder<'_, '_, '_> {
         setter: bool,
         numbered: &HashMap<u32, Placed>,
     ) -> Result<Carried, Unsupported> {
-        let interface_number = match edge.implementation {
-            ResolvedPropertyOverrideTarget::Module(property) => {
+        let interface_number = match edge.implementation.checked() {
+            Some(ResolvedPropertyOverrideTarget::Module(property)) => {
                 self.recording.numbers.number(if setter {
                     PlanKey::Setter(property)
                 } else {
                     PlanKey::Getter(property)
                 })
             }
-            ResolvedPropertyOverrideTarget::External(_) => None,
+            _ => None,
         };
         let (placed, slot) = match interface_number {
             Some(number) => (numbered.get(&number).cloned(), None),
             None => {
                 // The slot is the one of the declaration the accessor realizes, which an edge
                 // for each further declaration it overrides shares.
-                let key = if setter {
-                    SlotKey::Setter(edge.implementation)
+                let role = if setter {
+                    krusty::backend::class_tables::AccessorRole::Setter
                 } else {
-                    SlotKey::Getter(edge.implementation)
+                    krusty::backend::class_tables::AccessorRole::Getter
                 };
+                let key = role.key(edge.implementation);
                 match self.classes.tables.slot(owner, &key) {
                     Some(slot) => (Some(self.slot_function(slot)?), Some(slot)),
                     None => (None, None),

@@ -1029,6 +1029,23 @@ pub struct CheckedBackendCallables {
 }
 
 impl CheckedBackendCallables {
+    /// The callables this file holds that `owner` declares, in identity order.
+    pub fn declared_by(
+        &self,
+        owner: TypeName,
+    ) -> impl Iterator<Item = (ExternalCallableId, &BackendCallableFact)> + '_ {
+        let mut declared: Vec<_> = self
+            .callables
+            .iter()
+            .filter(move |(_, callable)| {
+                callable.declaration_owner == Some(SemanticCallableOwner::Classifier(owner))
+            })
+            .map(|(&identity, callable)| (identity, callable))
+            .collect();
+        declared.sort_by_key(|&(identity, _)| identity);
+        declared.into_iter()
+    }
+
     /// The classifiers declaring the member callables this file selected: the classes whose
     /// layout a call of one of them dispatches through.
     pub fn declaring_classifiers(&self) -> impl Iterator<Item = TypeName> + '_ {

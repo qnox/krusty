@@ -161,7 +161,12 @@ fn dependency_identity_carriers(
         }
     }
     for edge in ir.property_overrides.values().flatten() {
-        for target in [edge.implementation, edge.overridden] {
+        for target in edge
+            .implementation
+            .checked()
+            .into_iter()
+            .chain([edge.overridden])
+        {
             if let ResolvedPropertyOverrideTarget::External(accessor) = target {
                 carriers.push(("property override", accessor));
             }

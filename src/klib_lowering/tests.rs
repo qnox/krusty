@@ -1885,6 +1885,26 @@ pub(super) fn distribution_root() -> Option<PathBuf> {
     root
 }
 
+/// Compile `source` with the pinned Kotlin/Native producer into the unpacked library `library`.
+/// A producer that fails to run or to compile is a test failure: no producer output is a skip.
+pub(super) fn produce_native_library(
+    root: &std::path::Path,
+    library: &std::path::Path,
+    source: &std::path::Path,
+) {
+    let output = std::process::Command::new(root.join("bin/kotlinc-native"))
+        .args(["-p", "library", "-nopack", "-o"])
+        .arg(library)
+        .arg(source)
+        .output()
+        .expect("run exact Native producer");
+    assert!(
+        output.status.success(),
+        "producer: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// The common stdlib KLIB's declarations and their provider-owned bodies.
 pub(super) fn stdlib(root: &std::path::Path) -> KlibLibraries {
     let path = root.join("klib/common/stdlib");
