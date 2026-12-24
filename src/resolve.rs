@@ -39423,19 +39423,10 @@ impl<'a> Checker<'a> {
         trailing: Option<ExprId>,
     ) -> Ty {
         let t = {
-            if let Some(candidates) = self.file.incdec_accesses.get(&e).map(|a| &a.operands) {
-                let runtime_operands = candidates
-                    .iter()
-                    .copied()
-                    .filter(|operand| {
-                        !matches!(self.file.expr(*operand), Expr::Name(name) if is_super_qualifier(name))
-                            && matches!(
-                                self.qualifier(scope, QualifierInput::Expression(*operand)),
-                                Ok(ResolvedQualifier::Value)
-                                    | Err(QualifierError::NotANameChain { .. })
-                            )
-                    })
-                    .collect();
+            if let Some(access) = self.file.incdec_accesses.get(&e) {
+                let runtime_operands = incdec_runtime_operands(self.file, access, |operand| {
+                    self.qualifier(scope, QualifierInput::Expression(operand))
+                });
                 self.expr_lowers
                     .insert(e, ExprLowering::IncDecAccessOperands(runtime_operands));
             }
