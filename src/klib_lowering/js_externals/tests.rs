@@ -871,3 +871,32 @@ fn the_constructor_and_methods_of_a_file_private_external_class_authenticate_as_
             .is_none()
     );
 }
+
+#[test]
+fn a_constructor_initializer_reaches_the_file_private_external_class_it_constructs() {
+    let libraries = external_class_fixture();
+    let bodies = libraries.declaration_bodies();
+    let members = class_member_identities(&libraries);
+    let hold = fixture_body(&libraries, "hold");
+    let reached = hold
+        .callables
+        .iter()
+        .flat_map(|callee| {
+            bodies
+                .constructor_initializer_callables(callee, crate::klib_lowering::EMITTED_CALL_FORMS)
+        })
+        .collect::<Vec<_>>();
+    let constructor = members
+        .iter()
+        .find(|(name, _)| name == "<init>")
+        .map(|(_, identity)| identity)
+        .expect("the external class's constructor");
+    assert_eq!(
+        reached
+            .iter()
+            .filter(|callee| *callee == constructor)
+            .count(),
+        2,
+        "both property initializers of Holder construct the external class: {reached:?}"
+    );
+}

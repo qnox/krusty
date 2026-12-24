@@ -1874,14 +1874,7 @@ impl KlibDeclarationBodies {
                     let resolved = inherited(&symbol.signature);
                     declaration_signature(resolved.as_ref().unwrap_or(&symbol.signature))
                 })
-                .filter_map(
-                    |declaration| match self.linked_origin(module, &declaration) {
-                        KlibCalleeOrigin::Exact(callee) => Some(callee),
-                        KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => {
-                            self.external_class_member(module, &declaration)
-                        }
-                    },
-                )
+                .filter_map(|declaration| self.reached_callable(module, &declaration))
                 .collect()
         };
         let mut callables = resolve(&identity.module, inventory.callables, inherited);
@@ -1971,6 +1964,21 @@ impl KlibDeclarationBodies {
             superclass_delegations,
             inherited_defaults: inventory.inherited_defaults,
         })
+    }
+
+    /// The callable a serialized call edge of `module` reaches: the exact producer declaration, or
+    /// the host-implemented member of a class private to its file, which has no producer entry.
+    fn reached_callable(
+        &self,
+        module: &str,
+        declaration: &KlibDeclarationSignature,
+    ) -> Option<KlibDependencyCallable> {
+        match self.linked_origin(module, declaration) {
+            KlibCalleeOrigin::Exact(callee) => Some(callee),
+            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => {
+                self.external_class_member(module, declaration)
+            }
+        }
     }
 
     /// The constructor or method of a class private to its file that the host implements, as the
@@ -2252,12 +2260,7 @@ impl KlibDeclarationBodies {
             .emitted_callable_symbols_from(arena.class_initializer_roots(class), forms)
             .into_iter()
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
+            .filter_map(|declaration| self.reached_callable(&identity.module, &declaration))
             .collect()
     }
 
