@@ -133,6 +133,7 @@ fn external_inline_call_arguments_distinguish_inline_noinline_generic_and_receiv
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             target_scheme: None,
+            companion_extension: false,
         }
     };
 

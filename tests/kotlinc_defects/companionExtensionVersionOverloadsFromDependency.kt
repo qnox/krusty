@@ -1,6 +1,3 @@
-// KOTLINC_VERSION: [2.5.0,)
-// kotlinc before 2.5 fails in IR lowering on a call to a dependency's companion extension, so it
-// cannot be the oracle (see companionExtensionsFromDependency.kt).
 // LANGUAGE: +CompanionBlocks +CompanionExtensions
 
 // MODULE: lib

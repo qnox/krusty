@@ -813,6 +813,7 @@ fn selected_singletons_are_frozen_per_call_edge_not_on_the_provider_base_record(
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             target_scheme: None,
+            companion_extension: false,
         },
     };
 
@@ -1001,6 +1002,7 @@ fn a_plugin_added_dependency_super_call_is_frozen_once() {
         default_parameters: Default::default(),
         composable_parameters: Default::default(),
         target_scheme: None,
+        companion_extension: false,
     };
     let queries = std::cell::Cell::new(0);
     facts

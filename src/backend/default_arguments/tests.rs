@@ -1355,6 +1355,7 @@ impl crate::symbol_source::SymbolSource for SingletonMember {
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             target_scheme: None,
+            companion_extension: false,
         })
     }
 }

@@ -108,6 +108,7 @@ impl ExternalIdentities {
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             target_scheme: None,
+            companion_extension: false,
         });
         self.language_invokes.borrow_mut().insert(owner, identity);
     }
@@ -434,6 +435,7 @@ impl ExternalIdentities {
             default_parameters: body.parameter_defaults.unwrap_or_default(),
             composable_parameters,
             target_scheme: None,
+            companion_extension: false,
         });
         self.by_signature.borrow_mut().insert(key, identity);
     }

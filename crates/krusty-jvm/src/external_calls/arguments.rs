@@ -81,12 +81,18 @@ pub(super) fn copy_call_facts(
 
 #[derive(Debug)]
 pub(crate) enum ExternalRealizationError {
+    /// kotlinc's JVM lowering fails on the selected dependency declaration
+    /// ([`krusty::kotlin_version::Quirk::JvmCompanionExtensionUseFromDependencyFailsToLower`]).
+    KotlincCannotLower,
     Missing(ExternalDependencyTarget),
     Arguments {
         target: ExternalDependencyTarget,
         detail: String,
     },
 }
+
+/// What kotlinc 2.4's JVM lowering reports for a use of a dependency's companion extension.
+pub(crate) const KOTLINC_COMPANION_EXTENSION_FAILURE: &str = "Backend Internal error: Exception during IR lowering of a use of a dependency's companion extension";
 
 impl From<ExternalCallableId> for ExternalRealizationError {
     fn from(target: ExternalCallableId) -> Self {
@@ -103,6 +109,7 @@ impl From<ExternalDependencyTarget> for ExternalRealizationError {
 impl std::fmt::Display for ExternalRealizationError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::KotlincCannotLower => write!(formatter, "{KOTLINC_COMPANION_EXTENSION_FAILURE}"),
             Self::Missing(target) => write!(formatter, "{target}"),
             Self::Arguments { target, detail } => write!(formatter, "{target}: {detail}"),
         }

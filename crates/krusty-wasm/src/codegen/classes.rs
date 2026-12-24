@@ -1926,6 +1926,7 @@ mod tests {
                 default_parameters: Default::default(),
                 composable_parameters: Default::default(),
                 target_scheme: None,
+                companion_extension: false,
             },
         };
         let callables = CheckedBackendCallables::freeze(&ir, &provider).expect("freeze override");
