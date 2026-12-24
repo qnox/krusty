@@ -291,6 +291,7 @@ fn mode_contract() -> KlibBodyClassContract {
         is_expect: false,
         is_external: false,
         primary_constructor: Some(mode_constructor()),
+        primary_constructor_visibility: Some(crate::types::Visibility::Private),
         compiled_constructors: Default::default(),
     }
 }
@@ -495,6 +496,7 @@ fn an_enum_constant_omitting_a_defaulted_parameter_lowers_and_realizes_defaults(
         is_expect: false,
         is_external: false,
         primary_constructor: Some(flag_ctor_sig),
+        primary_constructor_visibility: Some(crate::types::Visibility::Private),
         compiled_constructors: Default::default(),
     };
 
@@ -643,6 +645,7 @@ fn an_enum_constant_omitting_a_parameter_without_default_is_rejected() {
         is_external: false,
         compiled_constructors: Default::default(),
         primary_constructor: Some(flag_ctor_sig),
+        primary_constructor_visibility: Some(crate::types::Visibility::Private),
     };
     let demo = demo_with(
         &[("touch", &[], T::Unit)],
