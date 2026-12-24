@@ -9,11 +9,13 @@
 //! selection candidates is lazy and memoized per lookup key. [`KlibDeclarationBodies`] answers the
 //! other half of that join: the decoded IR body serialized under a published signature.
 
+mod annotation_construction_defaults;
 mod archives;
 mod builtin_realizations;
 mod classifier_records;
 mod classifier_signatures;
 mod collection_roles;
+mod compiled_entries;
 mod declaration_bodies;
 mod declaration_signatures;
 mod direct_c_calls;
@@ -41,8 +43,8 @@ use crate::types::TypeName;
 pub use archives::OpenedKlibLibraries;
 pub use archives::{KlibLibrariesOpenError, KlibLibraryInput, KlibStdlibSemantics};
 pub(crate) use declaration_bodies::{
-    member_signature, EmittedBody, EmittedRootsReach, KlibCalleeOrigin, LocatedClass,
-    LocatedMember, LocatedStaticField, DEFAULT_PROPERTY_ACCESSOR,
+    member_signature, EmittedBody, EmittedRootsReach, EmittedTypeArgument, KlibCalleeOrigin,
+    LocatedClass, LocatedMember, LocatedStaticField, DEFAULT_PROPERTY_ACCESSOR,
 };
 pub use declaration_bodies::{
     KlibBodyLibrary, KlibDeclarationBodies, KlibDeclarationBodiesError, KlibSignatureLink,
@@ -121,9 +123,15 @@ impl KlibLibraries {
                     .inventory
                     .dependency_declaring_class(identity)
                     .map_or(&package, |(_, class)| class.type_parameters.enclosing());
-                lookup::published_function(&self.identities, loaded, placement, enclosing)
-                    .callable
-                    .external_identity?
+                lookup::published_function(
+                    &self.inventory,
+                    &self.identities,
+                    loaded,
+                    placement,
+                    enclosing,
+                )
+                .callable
+                .external_identity?
             } else if let Some((placement, loaded, classifier)) =
                 self.inventory.dependency_property(identity)
             {
@@ -147,6 +155,7 @@ impl KlibLibraries {
                 self.inventory.dependency_constructor(identity)
             {
                 classifier_records::published_constructor(
+                    &self.inventory,
                     &self.identities,
                     owner,
                     classifier,

@@ -50,6 +50,7 @@ impl Checker<'_> {
                             .into_iter()
                             .collect(),
                         annotations: Vec::new(),
+                        name: None,
                     },
                     is_tailrec: method.is_tailrec(),
                     is_open_or_abstract: method.is_open() || method.is_abstract(),
@@ -86,6 +87,7 @@ impl Checker<'_> {
                 default: function.signature_span,
                 modifiers: Vec::new(),
                 annotations,
+                name: None,
             },
             host,
             is_override: function.is_override(),
