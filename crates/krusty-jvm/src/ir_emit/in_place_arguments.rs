@@ -68,7 +68,7 @@ impl EmittedShape for Emitter<'_> {
                 args,
                 ..
             } => match &**callee {
-                Callee::Local(function) | Callee::ClassStatic { function, .. } => {
+                Callee::Local { function, .. } | Callee::ClassStatic { function, .. } => {
                     !self.ir.suspend_funs.contains(function)
                 }
                 Callee::Static {

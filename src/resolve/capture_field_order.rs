@@ -870,8 +870,8 @@ enum StorageUse {
 }
 
 fn first_use_order(captures: &[AnonymousObjectCapture], uses: &[u32]) -> Option<Box<[u32]>> {
-    // Value captures and used implicit/enclosing receivers share one first-use order. A receiver
-    // the walk did not meet stays in its field.
+    // Value captures and the receivers this walk actually met, an enclosing instance among them,
+    // share one order. A receiver the walk did not meet stays in its field.
     let movable = captures
         .iter()
         .enumerate()
@@ -2003,6 +2003,30 @@ fn receiver_expression_uses(
     captures: &[AnonymousObjectCapture],
 ) -> HashMap<ExprId, Vec<u32>> {
     let mut uses: HashMap<ExprId, Vec<u32>> = HashMap::default();
+    // A class receiver has no scope-level declaration role: the enclosing instance a body reads is
+    // the capture whose role names the classifier the checker selected for that read.
+    for (&expression, selection) in &checker.implicit_receiver_selections {
+        let Some(classifier) = selection.classifier else {
+            continue;
+        };
+        let Some(field) = captures.iter().position(|capture| {
+            matches!(
+                capture.source,
+                AnonymousObjectCaptureSource::EnclosingInstance { .. }
+            ) && matches!(
+                capture.receiver_role,
+                Some(super::ReceiverDeclarationRole::EnclosingClass(owner))
+                    if checker.resolved_index.and_then(|index| index.classifier_declaration(owner))
+                        == Some(classifier)
+            )
+        }) else {
+            continue;
+        };
+        let Ok(field) = u32::try_from(field) else {
+            continue;
+        };
+        uses.entry(expression).or_default().push(field);
+    }
     for (&expression, &identity) in &checker.implicit_receiver_identities {
         let Some(role) = scope.implicit_receiver_role(identity).or_else(|| {
             let declaration = checker

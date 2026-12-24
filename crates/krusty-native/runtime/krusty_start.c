@@ -271,6 +271,27 @@ static void kt_line_append(const char *bytes, size_t length) {
     kt_line_length += length;
 }
 
+/* `Platform_getAvailableProcessorsEnv`: the value of KOTLIN_NATIVE_AVAILABLE_PROCESSORS, which the
+   stdlib reads before it asks the system, or null where the variable is not set. */
+KRef kt_platform_available_processors_env(void) {
+    static const char name[] = "KOTLIN_NATIVE_AVAILABLE_PROCESSORS";
+    if (kt_envp == NULL) {
+        return NULL;
+    }
+    for (char **entry = kt_envp; *entry != NULL; entry++) {
+        const char *at = *entry;
+        size_t matched = 0;
+        while (matched < sizeof name - 1 && at[matched] == name[matched]) {
+            matched++;
+        }
+        if (matched == sizeof name - 1 && at[matched] == '=') {
+            const char *value = at + matched + 1;
+            return kt_string_decoded(value, kt_c_length(value));
+        }
+    }
+    return NULL;
+}
+
 KRef kt_read_line(void) {
     kt_line_length = 0;
     bool read_any = false;
