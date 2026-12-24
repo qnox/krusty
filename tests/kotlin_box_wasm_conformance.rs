@@ -2938,6 +2938,9 @@ mod value_class_collection_delegation;
 #[path = "wasm_console_output.rs"]
 mod console_output;
 
+#[path = "wasm_suspend_template_object_frame.rs"]
+mod suspend_template_object_frame;
+
 #[path = "wasm_enclosing_instances.rs"]
 mod enclosing_instances;
 
