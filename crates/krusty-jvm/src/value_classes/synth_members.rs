@@ -84,11 +84,11 @@ pub(super) fn enclose_in_constructor_impls(ir: &mut IrFile, realized: &Synthesiz
             declaration.enclosure = Some(updated);
         }
     }
-    for enclosure in ir
-        .callable_reference_enclosures
-        .values_mut()
-        .chain(ir.lambda_enclosures.values_mut())
-    {
+    for enclosure in ir.callable_reference_enclosures.values_mut().chain(
+        ir.function_facts
+            .iter_mut()
+            .filter_map(|facts| facts.written_in.as_mut()),
+    ) {
         if let Some(updated) = constructor_impl(Some(*enclosure)) {
             *enclosure = updated;
         }
@@ -1353,8 +1353,7 @@ mod tests {
         );
         ir.callable_reference_enclosures
             .insert(3, krusty::ir::IrEnclosure::Lambda(2));
-        ir.lambda_enclosures
-            .insert(2, krusty::ir::IrEnclosure::ClassInitializer(class));
+        ir.facts_mut(2).written_in = Some(krusty::ir::IrEnclosure::ClassInitializer(class));
         let mut realized = SynthesizedValueMembers::default();
         realized.constructor_impls.insert((owner, 0), primary_impl);
         realized
@@ -1368,8 +1367,8 @@ mod tests {
             Some(&krusty::ir::IrEnclosure::Function(secondary_impl))
         );
         assert_eq!(
-            ir.lambda_enclosures.get(&2),
-            Some(&krusty::ir::IrEnclosure::Function(primary_impl))
+            ir.lambda_written_in(2),
+            Some(krusty::ir::IrEnclosure::Function(primary_impl))
         );
         assert_eq!(
             ir.callable_reference_enclosures.get(&3),

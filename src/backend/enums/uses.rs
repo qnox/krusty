@@ -164,7 +164,7 @@ fn rewrite_one(ir: &mut IrFile, realized: &HashMap<TypeName, Realized>, expressi
             let classifier = entries_of(node).expect("matched above");
             match realized.get(&classifier) {
                 Some(enum_class) => IrExpr::Call {
-                    callee: Box::new(Callee::Local(enum_class.entries)),
+                    callee: Box::new(Callee::local(enum_class.entries)),
                     dispatch_receiver: None,
                     args: Vec::new(),
                 },
@@ -178,7 +178,7 @@ fn rewrite_one(ir: &mut IrFile, realized: &HashMap<TypeName, Realized>, expressi
                 return;
             };
             IrExpr::Call {
-                callee: Box::new(Callee::Local(enum_class.values)),
+                callee: Box::new(Callee::local(enum_class.values)),
                 dispatch_receiver: None,
                 args: Vec::new(),
             }
@@ -190,7 +190,7 @@ fn rewrite_one(ir: &mut IrFile, realized: &HashMap<TypeName, Realized>, expressi
                 return;
             };
             IrExpr::Call {
-                callee: Box::new(Callee::Local(enum_class.value_of)),
+                callee: Box::new(Callee::local(enum_class.value_of)),
                 dispatch_receiver: None,
                 args: vec![*arg],
             }

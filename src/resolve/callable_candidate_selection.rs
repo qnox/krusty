@@ -1472,15 +1472,14 @@ impl Checker<'_> {
             );
         }
         // A producer argument its parameter's class cannot be reached from makes the candidate
-        // a misfit, kept only when it is the sole kind: a lone one still reports the mismatch.
-        call_applicability::retain_preferred(&mut applicable, |candidate| {
-            !unreachable_results.contains(&candidate.2)
-        });
-        // kotlinc ranks a candidate that takes a callable reference only by discarding its
-        // result (Unit adaptation) below one that takes the reference as it is.
-        call_applicability::retain_preferred(&mut applicable, |candidate| {
-            !discarded_reference_results.contains(&candidate.2)
-        });
+        // a misfit, and kotlinc ranks a candidate that takes a callable reference only by
+        // discarding its result (Unit adaptation) below one that takes it as it is. Each is kept
+        // only when it is the sole kind: a lone one still reports the mismatch.
+        call_applicability::retain_result_preferred(
+            &mut applicable,
+            |candidate| unreachable_results.contains(&candidate.2),
+            |candidate| discarded_reference_results.contains(&candidate.2),
+        );
         // kotlinc ranks a visibility error below every resolved candidate, on any tower rung: an
         // invisible candidate leaves the call to a visible one and is reported, or silenced by a
         // `@Suppress`, only when nothing visible applies. The invisible candidates then compete as

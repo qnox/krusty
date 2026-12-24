@@ -59,7 +59,9 @@ fn rewrite_of(ir: &IrFile, site: ExprId) -> Option<Rewrite> {
             dispatch_receiver: None,
             args,
         } => match &**callee {
-            Callee::LocalWithDefaults { function, defaults } => Some(Rewrite::Entry {
+            Callee::LocalWithDefaults {
+                function, defaults, ..
+            } => Some(Rewrite::Entry {
                 declaration: *function,
                 form: Some(StaticForm::Local),
                 receiver: None,
@@ -103,7 +105,10 @@ fn rewrite_of(ir: &IrFile, site: ExprId) -> Option<Rewrite> {
         } => {
             // A member of this file that no override can replace (a member of a final class)
             // is called directly: its own entry takes the receiver ahead of the frame.
-            if let Callee::LocalWithDefaults { function, defaults } = &**callee {
+            if let Callee::LocalWithDefaults {
+                function, defaults, ..
+            } = &**callee
+            {
                 ir.functions[*function as usize].dispatch_receiver?;
                 return Some(Rewrite::Entry {
                     declaration: *function,
@@ -166,6 +171,7 @@ fn rewrite_of(ir: &IrFile, site: ExprId) -> Option<Rewrite> {
             index,
             receiver,
             args,
+            ..
         } if args.iter().any(Option::is_none) => {
             let declaration = ir.classes[*class as usize].methods[*index as usize];
             let function = &ir.functions[declaration as usize];
@@ -239,7 +245,7 @@ fn to_entry(
         ir,
         site,
         IrExpr::Call {
-            callee: Box::new(Callee::Local(entry)),
+            callee: Box::new(Callee::local(entry)),
             dispatch_receiver: None,
             args,
         },
