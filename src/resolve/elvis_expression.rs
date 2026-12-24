@@ -47,7 +47,10 @@ impl Checker<'_> {
                 None if lt == Ty::Nothing || self.branch_result_is_open(lhs) => {
                     self.expr(&rhs_scope, rhs)
                 }
-                None => self.expr_expected(&rhs_scope, rhs, lt),
+                // The fallback is typed beside the left's non-null type, as `if` branches are, and
+                // rebound against it below: a lambda result variable stays free to take the
+                // nullable `Info?` that `cached ?: run { lookup() }` joins to.
+                None => self.expr(&rhs_scope, rhs),
             };
             let fixed = self.expectation_fixes_branches(scope, e, conditional_expected);
             let rhs_evidence = self.branch_sibling_type(rhs, rt);
