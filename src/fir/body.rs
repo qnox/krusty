@@ -1699,6 +1699,10 @@ pub struct FirBody {
     equality_bound_guard: Option<FirEqualityBoundGuard>,
     default_values: Vec<FirDefaultValue>,
     captures: Vec<FirCapture>,
+    /// Where the body reads or writes a value of an enclosing body, with what it names (`<this>`
+    /// for an enclosing instance), in source order. A capture is one entry however often it is
+    /// used; kotlinc's `staticCFunction` diagnostic lists every use.
+    capture_uses: Vec<(crate::diag::Span, Box<str>)>,
     capture_declaration_ordinals: Box<[u32]>,
     implicit_receiver_captures: Vec<FirImplicitReceiverCapture>,
     /// The lifted capture parameters' physical order, when it is not the values then the receivers
@@ -1775,6 +1779,7 @@ impl FirBody {
             equality_bound_guard: None,
             default_values: Vec::new(),
             captures: Vec::new(),
+            capture_uses: Vec::new(),
             capture_declaration_ordinals: Box::default(),
             implicit_receiver_captures: Vec::new(),
             capture_parameters: Box::default(),
@@ -2080,6 +2085,15 @@ impl FirBody {
 
     pub fn captures(&self) -> &[FirCapture] {
         &self.captures
+    }
+
+    /// Record one use of a captured value at `span`.
+    pub fn add_capture_use(&mut self, span: crate::diag::Span, name: &str) {
+        self.capture_uses.push((span, name.into()));
+    }
+
+    pub fn capture_uses(&self) -> &[(crate::diag::Span, Box<str>)] {
+        &self.capture_uses
     }
 
     pub fn add_implicit_receiver_capture(&mut self, capture: FirImplicitReceiverCapture) {
