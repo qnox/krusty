@@ -25,7 +25,10 @@ impl Emitter<'_> {
             unreachable!("emit_while is called on a loop");
         };
         let loop_line = self
-            .statement_line
+            .ir
+            .source_line(expression)
+            .filter(|&line| line != 0)
+            .or(self.statement_line)
             .filter(|_| !self.ir.is_positionless(expression));
         let start = code.new_label();
         let cont = code.new_label();
