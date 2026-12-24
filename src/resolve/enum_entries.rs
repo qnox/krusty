@@ -604,9 +604,9 @@ impl Checker<'_> {
                         &bp.type_param_bounds,
                     );
                     checker.check_duplicate_param_names(
+                        &property_scope,
                         &bp.context_params,
                         bp.context_params.len(),
-                        bp.span,
                     );
 
                     let Some(ty) = (if !check_init {

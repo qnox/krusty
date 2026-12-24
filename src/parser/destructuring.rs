@@ -171,6 +171,7 @@ impl Parser<'_> {
 
         let unnamed = self.at(TokenKind::Ident) && self.text() == "_" && !self.escaped_ident();
         let name = self.ident_or_error("variable name");
+        let name_span = self.declaration_name_span;
         if unnamed && !self.syntax.unnamed_local_variables {
             self.file
                 .destructuring
@@ -191,6 +192,7 @@ impl Parser<'_> {
                 Stmt::LocalDelegate {
                     is_var,
                     name,
+                    name_span,
                     ty,
                     delegate,
                     by_span,
@@ -222,6 +224,7 @@ impl Parser<'_> {
             Stmt::Local {
                 is_var: is_var || deferred,
                 name,
+                name_span,
                 ty,
                 init,
             },

@@ -1478,9 +1478,6 @@ impl BodyLowering<'_> {
             })
             .collect::<Result<HashMap<_, _>, FirLoweringFailure>>()?;
         let inline_parameter_values = self.inline_parameter_values.nested(body);
-        if !inline_parameter_values.is_empty() {
-            self.callables_reading_inline_parameters.insert(function);
-        }
         let mut scopes = self.local_callable_scopes.clone();
         scopes.push(HashMap::default());
         let mut nested = BodyLowering::new(
