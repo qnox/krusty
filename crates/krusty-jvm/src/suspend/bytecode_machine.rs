@@ -98,9 +98,21 @@ pub(super) fn route(
     // it as a fake one.
     let calls = suspensions
         .iter()
-        .filter(|suspension| !ir.is_unintercepted_suspension(suspension.call));
-    for suspension in calls.collect::<Vec<_>>() {
-        let continuation = ir.add_expr(IrExpr::CurrentContinuation);
+        .filter(|suspension| !ir.is_unintercepted_suspension(suspension.call))
+        .collect::<Vec<_>>();
+    let bound = super::function_continuation_bindings::bound_continuation_slots(
+        ir,
+        body,
+        &calls
+            .iter()
+            .map(|suspension| suspension.call)
+            .collect::<Vec<_>>(),
+    );
+    for suspension in calls {
+        let continuation = match bound.get(&suspension.call) {
+            Some(&slot) => ir.add_expr(IrExpr::GetValue(slot)),
+            None => ir.add_expr(IrExpr::CurrentContinuation),
+        };
         // A generated call that enters its line only where its operands begin (a reference
         // carrier's `invoke`) enters it at the continuation it now reads too.
         if let Some(line) = ir.dispatch_line(suspension.call) {
@@ -406,7 +418,11 @@ pub(super) fn eligible_points(
 /// `$completion`. kotlinc's inliner finds the fake continuation there, and its transformer puts the
 /// real one in its place.
 fn binds_inline_continuation_operand(ir: &IrFile, declaration: ExprId) -> bool {
-    ir.invocation_operand_bindings.contains(&declaration)
+    (ir.invocation_operand_bindings.contains(&declaration)
+        || matches!(
+            ir.debug_local_provenance(declaration),
+            Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaContinuation { depth: 1.. })
+        ))
         && matches!(
             ir.exprs[declaration as usize],
             IrExpr::Variable { init: Some(init), .. }

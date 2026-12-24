@@ -4736,7 +4736,6 @@ compiler/testData/diagnostics/tests/smartCasts/kt2865.kt
 compiler/testData/diagnostics/tests/smartCasts/kt30826.kt
 compiler/testData/diagnostics/tests/smartCasts/kt3224.kt
 compiler/testData/diagnostics/tests/smartCasts/kt32358_2.kt
-compiler/testData/diagnostics/tests/smartCasts/kt32358_3.kt
 compiler/testData/diagnostics/tests/smartCasts/kt39000.kt
 compiler/testData/diagnostics/tests/smartCasts/kt45814.kt
 compiler/testData/diagnostics/tests/smartCasts/kt50875.kt

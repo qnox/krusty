@@ -175,6 +175,9 @@ pub struct Options {
     /// `-Xno-receiver-assertions`: omit those assertions where the platform value is the receiver
     /// of an extension call.
     pub no_receiver_assertions: bool,
+    /// `-Xno-new-java-annotation-targets`: omit Java 8 `ElementType.TYPE_USE` and
+    /// `ElementType.TYPE_PARAMETER` from synthesized `@java.lang.annotation.Target` mirrors.
+    pub no_new_java_annotation_targets: bool,
     /// `-jvm-target <v>`: the emitted class-file major version (kotlinc maps `1.8`→52, `9`→53, …,
     /// `25`→69). `None` keeps krusty's default (Java 8 / major 52), which runs on the test JDK.
     pub jvm_target_major: Option<u16>,
@@ -288,6 +291,7 @@ impl Default for Options {
             no_param_assertions: false,
             no_call_assertions: false,
             no_receiver_assertions: false,
+            no_new_java_annotation_targets: false,
             plugins: PluginConfig::default(),
             explicit_api: None,
             explicit_return_types: None,
@@ -777,6 +781,7 @@ impl Options {
             .with_when_expressions(self.when_expressions)
             .with_inline_scopes_numbers(self.inline_scopes_numbers)
             .with_param_assertions(!self.no_param_assertions)
+            .with_new_java_annotation_targets(!self.no_new_java_annotation_targets)
             .with_call_assertions(!self.no_call_assertions)
             .with_receiver_assertions(!self.no_receiver_assertions)
             .with_annotations_in_metadata(
@@ -955,6 +960,7 @@ Common options (kotlinc-compatible):
                         (legacy -Xjvm-default=all | all-compatibility)
   -Xno-param-assertions omit JVM entry guards for non-null parameters
   -Xno-call-assertions  omit JVM assertions on platform-typed call results
+  -Xno-new-java-annotation-targets omit Java 8 TYPE_USE/TYPE_PARAMETER target mirrors
   -Xlambdas=indy|class  emit lambdas through LambdaMetafactory, or as kotlin.jvm.internal.Lambda
                         classes
   -Xsam-conversions=indy|class emit SAM conversions through LambdaMetafactory or as classes
@@ -1174,6 +1180,20 @@ mod tests {
         assert!(!default.no_param_assertions);
         assert!(!default.no_call_assertions);
         assert!(!default.no_receiver_assertions);
+        assert!(!default.no_new_java_annotation_targets);
+
+        let no_java8_targets = parse_args(&["-Xno-new-java-annotation-targets", "x.kt"]);
+        assert!(no_java8_targets.no_new_java_annotation_targets);
+        assert!(
+            no_java8_targets.errors.is_empty(),
+            "{:?}",
+            no_java8_targets.errors
+        );
+        assert!(
+            no_java8_targets.ignored.is_empty(),
+            "{:?}",
+            no_java8_targets.ignored
+        );
     }
 
     /// `-Xconsistent-data-class-copy-visibility` is genuinely modeled (a `LangFeatures` toggle the

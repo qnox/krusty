@@ -642,6 +642,9 @@ pub struct JvmBackend {
     /// Whether to emit that guard on a platform value that reaches an extension receiver
     /// (`-Xno-receiver-assertions` clears this).
     receiver_assertions: bool,
+    /// Mirror `TYPE` / `TYPE_PARAMETER` targets into `@java.lang.annotation.Target` when JDK 8+
+    /// is available (`-Xno-new-java-annotation-targets` clears this).
+    new_java_annotation_targets: bool,
     /// An explicit `@kotlin.Metadata` and `.kotlin_module` version. Otherwise the checked source
     /// language sets the version.
     metadata_version: Option<[i32; 3]>,
@@ -669,6 +672,7 @@ impl JvmBackend {
             param_assertions: true,
             call_assertions: true,
             receiver_assertions: true,
+            new_java_annotation_targets: true,
             metadata_version: None,
             annotations_in_metadata: true,
             pre_release_metadata: false,
@@ -724,6 +728,13 @@ impl JvmBackend {
     /// extension call's receiver.
     pub fn with_receiver_assertions(mut self, enabled: bool) -> JvmBackend {
         self.receiver_assertions = enabled;
+        self
+    }
+
+    /// `-Xno-new-java-annotation-targets` passes `false`: omit `ElementType.TYPE_USE` and
+    /// `ElementType.TYPE_PARAMETER` from synthesized `@java.lang.annotation.Target` mirrors.
+    pub fn with_new_java_annotation_targets(mut self, enabled: bool) -> JvmBackend {
+        self.new_java_annotation_targets = enabled;
         self
     }
 
@@ -801,6 +812,7 @@ pub fn shipping_emit_options(
     // path branch. Accept both separators because Kotlin testdata names are logical source paths and
     // are not guaranteed to use the host platform's separator.
     let source_stem = stem.rsplit(['/', '\\']).next().unwrap_or(stem);
+    let new_java_annotation_targets = cp.class_exists("java/lang/invoke/LambdaMetafactory");
     crate::ir_emit::EmitOptions {
         class_major,
         enable_preview: false,
@@ -830,6 +842,7 @@ pub fn shipping_emit_options(
         // `-Xno-param-assertions` is applied by the caller (`with_param_assertions`); the shipping
         // default emits the guards, as kotlinc does.
         param_assertions: true,
+        new_java_annotation_targets,
         inner_class_resolver: Some(classpath_inner_class_resolver(cp)),
         value_classes: std::rc::Rc::default(),
         // The emitted file's reference profile replaces it (`emit_all_with_class_meta_impl`).
@@ -1270,18 +1283,22 @@ impl JvmBackend {
             module_name,
             self.class_major,
             self.cp.clone(),
-        )
-        .with_enable_preview(self.enable_preview)
-        .with_jvm_default(self.jvm_default)
-        .with_lambda_modes(self.lambda_modes)
-        .with_string_concat(self.string_concat)
-        .with_when_expressions(self.when_expressions)
-        .with_inline_scopes_numbers(self.inline_scopes_numbers)
-        .with_param_assertions(self.param_assertions)
-        .with_metadata_version(Some(self.metadata_stamp(state).version))
-        .with_annotations_in_metadata(self.annotations_in_metadata)
-        .with_pre_release_metadata(self.pre_release_metadata)
-        .with_java_parameters(self.java_parameters);
+        );
+        let new_java_annotation_targets =
+            emit_opts.new_java_annotation_targets && self.new_java_annotation_targets;
+        emit_opts = emit_opts
+            .with_enable_preview(self.enable_preview)
+            .with_jvm_default(self.jvm_default)
+            .with_lambda_modes(self.lambda_modes)
+            .with_string_concat(self.string_concat)
+            .with_when_expressions(self.when_expressions)
+            .with_inline_scopes_numbers(self.inline_scopes_numbers)
+            .with_param_assertions(self.param_assertions)
+            .with_new_java_annotation_targets(new_java_annotation_targets)
+            .with_metadata_version(Some(self.metadata_stamp(state).version))
+            .with_annotations_in_metadata(self.annotations_in_metadata)
+            .with_pre_release_metadata(self.pre_release_metadata)
+            .with_java_parameters(self.java_parameters);
         emit_opts.inner_class_resolver = Some(inner_class_resolver);
         emit_opts.multifile_facade = multifile_facade.clone();
         emit_opts.plugins = std::rc::Rc::new(native_plugins.host(module_name));
@@ -2485,13 +2502,7 @@ mod tests {
             ),
             (
                 "complete_enabled(",
-                &[
-                    "src/plugins/mod.rs",
-                    // A KLIB target has no JVM pass pipeline: its common preparation realizes the
-                    // plugins at the handoff.
-                    "src/compiler/backend_handoff.rs",
-                    "crates/krusty-jvm/src/backend.rs",
-                ],
+                &["src/plugins/mod.rs", "crates/krusty-jvm/src/backend.rs"],
             ),
             (
                 "derive_bridges(",
