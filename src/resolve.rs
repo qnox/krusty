@@ -38636,6 +38636,9 @@ impl<'a> Checker<'a> {
                 if let Some(ty) = self.read_imported_enum_entry(e, &n) {
                     return self.set(e, ty);
                 }
+                if let Some(ty) = self.imported_classifier_property(e, &n) {
+                    return ty;
+                }
                 if self
                     .demand_rejects
                     .is_some_and(|rejects| rejects(&n, self.span(e)))
@@ -38749,8 +38752,8 @@ impl<'a> Checker<'a> {
                     self.classifier_name_value(scope, e, &n, expected, &mut qualifier_without_value)
                 {
                     ty
-                } else if let Some(ty) = self.imported_property_value(e, &n) {
-                    ty
+                } else if let Some(property) = self.imported_associated_property(&n) {
+                    self.record_associated_property(Some(e), property, true)
                 } else if let Some((implicit_receiver, member)) =
                     implicit_receivers.iter().copied().find_map(|receiver| {
                         self.libraries
