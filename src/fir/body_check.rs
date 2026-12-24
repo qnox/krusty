@@ -1670,10 +1670,9 @@ impl BodyFirChecker<'_> {
                                     self.concatenation_operand(*source, value)
                                 }
                             }
-                            TemplatePart::Str(value) => {
-                                let origin = self
-                                    .origins
-                                    .synthetic(cause, SyntheticOriginKind::StringTemplateLiteral);
+                            TemplatePart::Str(value, chunk) => {
+                                // kotlinc builds the constant at its text's own offsets.
+                                let origin = self.origins.source(self.source, *chunk);
                                 self.body.add_expr(FirExpr {
                                     origin,
                                     ty: ResolvedTy::new(Ty::String)

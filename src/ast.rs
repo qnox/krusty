@@ -321,7 +321,9 @@ impl WhenCondition {
 
 #[derive(Clone, Debug)]
 pub enum TemplatePart {
-    Str(KtString),
+    /// A literal piece and the span of its text, which starts the offsets kotlinc gives its
+    /// constant.
+    Str(KtString, Span),
     Expr(ExprId),
 }
 
@@ -1741,6 +1743,8 @@ pub struct File {
     /// 1-based source line of each expression's start (parallel to `expr_spans`; 0 = unknown).
     /// Filled by the parser post-pass for the `LineNumberTable`.
     pub expr_lines: Vec<u32>,
+    /// 1-based start line of each string-template literal piece, by the span of its text.
+    pub template_chunk_lines: crate::fx_hash::HashMap<Span, u32>,
     /// 1-based source line of each expression's syntactic anchor. Member access and calls use the
     /// selector name; other expressions use their start. Parallel to `expr_spans`.
     pub expr_source_lines: Vec<u32>,
@@ -2892,7 +2896,7 @@ impl File {
                 out.push_str("(template");
                 for p in parts {
                     match p {
-                        TemplatePart::Str(s) => out.push_str(&format!(" {s:?}")),
+                        TemplatePart::Str(s, _) => out.push_str(&format!(" {s:?}")),
                         TemplatePart::Expr(e) => {
                             out.push(' ');
                             self.write_expr(*e, out);

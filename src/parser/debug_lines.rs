@@ -30,6 +30,18 @@ pub(super) fn attach(file: &mut File, src: &str) {
         .iter()
         .map(|&span| span_line_at(span, span.lo))
         .collect();
+    file.template_chunk_lines = file
+        .expr_arena
+        .iter()
+        .flat_map(|expr| match expr {
+            Expr::Template(parts) => parts.as_slice(),
+            _ => &[],
+        })
+        .filter_map(|part| match part {
+            crate::ast::TemplatePart::Str(_, span) => Some((*span, span_line_at(*span, span.lo))),
+            crate::ast::TemplatePart::Expr(_) => None,
+        })
+        .collect();
     file.expr_source_lines = file
         .expr_arena
         .iter()

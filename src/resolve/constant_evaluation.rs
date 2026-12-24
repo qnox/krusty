@@ -464,7 +464,7 @@ impl<'a> Evaluator<'a> {
                 let mut output = KtStringBuf::new();
                 for part in parts {
                     match part {
-                        TemplatePart::Str(value) => output.push_kt(value),
+                        TemplatePart::Str(value, _) => output.push_kt(value),
                         TemplatePart::Expr(value) => {
                             let value = self.evaluate(*value, None)?;
                             push_constant_string(&value, &mut output)?;

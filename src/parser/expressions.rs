@@ -1457,13 +1457,14 @@ impl Parser<'_> {
         loop {
             match self.kind() {
                 TokenKind::StrChunk => {
+                    let chunk_span = self.tok().span;
                     let text = self.text();
                     let piece = if raw {
                         super::raw_string_value(text)
                     } else {
                         unescape_chunk(text)
                     };
-                    parts.push(TemplatePart::Str(piece));
+                    parts.push(TemplatePart::Str(piece, chunk_span));
                     self.bump();
                 }
                 TokenKind::Dollar => {
