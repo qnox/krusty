@@ -119,7 +119,6 @@ classes/comanionObjectFieldVsClassField.kt
 classes/kt1247.kt
 classes/kt2224.kt
 classes/kt471.kt
-classes/kt496.kt
 classes/kt5347.kt
 classes/kt633.kt
 classes/kt723.kt
@@ -201,7 +200,6 @@ coroutines/beginWithException.kt
 coroutines/beginWithExceptionNoHandleException.kt
 coroutines/bridges/interfaceGenericDefault.kt
 coroutines/captureMutableLocalVariableInsideCoroutineBlock.kt
-coroutines/controlFlow/breakFinally.kt
 coroutines/controlFlow/doWhileWithInline.kt
 coroutines/controlFlow/forWithStep.kt
 coroutines/controlFlow/labeledWhile.kt
@@ -299,7 +297,6 @@ coroutines/suspendFunctionAsCoroutine/superCallInterface.kt
 coroutines/suspendInlineReference.kt
 coroutines/suspendLambdaInInterface.kt
 coroutines/suspendTwoProblematicExpressionsInOneCoroutine.kt
-coroutines/suspendWhileContinueInsideElvisWithFinally.kt
 coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tailCallOptimizations/inlineWithoutStateMachine.kt
 coroutines/tailCallOptimizations/innerObjectRetransformation.kt
@@ -861,7 +858,6 @@ syntheticAccessors/accessorForPrivatePropertyReference.kt
 syntheticAccessors/inline.kt
 traits/doubleGenericDiamond.kt
 traits/receiverOfIntersectionType.kt
-try/finally9.kt
 try/returnsDifferentTypes.kt
 typeErasure/funWithTypeParameterContextParameterAndExtensionReceiverInsideClass.kt
 typeErasure/outerClassWithTypeParameterAndChainOfInnerClassesWithTypeParameters.kt

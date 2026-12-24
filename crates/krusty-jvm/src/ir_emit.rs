@@ -4719,8 +4719,11 @@ impl<'a> Emitter<'a> {
                 unreachable!("checked operation passed jvm_can_emit without a JVM realization")
             }
             IrExpr::While { .. } => self.emit_while(e, code),
-            IrExpr::Break { label } => self.emit_loop_transfer(e, &label, true, code),
-            IrExpr::Continue { label } => self.emit_loop_transfer(e, &label, false, code),
+            IrExpr::Break {
+                label,
+                inline_return,
+            } => self.emit_loop_transfer(e, &label, true, inline_return, code),
+            IrExpr::Continue { label } => self.emit_loop_transfer(e, &label, false, false, code),
             other => {
                 self.emit_discarding_node(e, &other, code);
             }

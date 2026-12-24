@@ -168,7 +168,10 @@ fn a_different_owner_or_incomplete_constructor_frame_declines() {
 fn finally_preflight_finds_every_control_transfer_before_emission() {
     for transfer in [
         IrExpr::Return(None),
-        IrExpr::Break { label: None },
+        IrExpr::Break {
+            label: None,
+            inline_return: false,
+        },
         IrExpr::Continue {
             label: Some("outer".into()),
         },
