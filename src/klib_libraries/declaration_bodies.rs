@@ -1966,18 +1966,20 @@ impl KlibDeclarationBodies {
         })
     }
 
-    /// The callable a serialized call edge of `module` reaches: the exact producer declaration, or
-    /// the host-implemented member of a class private to its file, which has no producer entry.
+    /// The callable a serialized call edge of `module` reaches. A member of an external class
+    /// private to its file is the host's operation, not a linked body: its declaring class
+    /// classifies it before any lookup. Every other edge is the exact producer declaration.
     fn reached_callable(
         &self,
         module: &str,
         declaration: &KlibDeclarationSignature,
     ) -> Option<KlibDependencyCallable> {
+        if let Some(member) = self.external_class_member(module, declaration) {
+            return Some(member);
+        }
         match self.linked_origin(module, declaration) {
             KlibCalleeOrigin::Exact(callee) => Some(callee),
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => {
-                self.external_class_member(module, declaration)
-            }
+            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
         }
     }
 
