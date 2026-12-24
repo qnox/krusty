@@ -55,6 +55,7 @@ pub(super) mod inline_functions;
 mod local_class;
 mod member_accessors;
 mod metadata_functions;
+mod outside_members;
 mod pending_bodies;
 use pending_bodies::{lower_pending_body, PendingBody, PendingInitialization};
 mod private_members;
@@ -1417,14 +1418,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         ir: &mut IrFile,
         callee: &KlibIrSignature,
     ) -> Result<Option<LinkedCallee>, KlibBodyDeclineReason> {
-        let &KlibIrSignature::FileLocal { file, slot } = callee else {
-            return Ok(None);
-        };
-        let identity = KlibDependencyCallable {
-            module: self.active_module.clone(),
-            declaration: KlibDeclarationSignature::FileLocal { file, slot },
-        };
-        Ok(self.js_external(ir, &identity))
+        Ok(self.file_local_js_external(ir, callee))
     }
 
     fn link_local_constructor(
@@ -1461,12 +1455,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
             return self.link_local_member(ir, callee);
         };
         let signature = KlibDeclarationSignature::FileLocal { file, slot };
-        // A method of an external class private to this file is the host's operation.
-        let external = KlibDependencyCallable {
-            module: self.active_module.clone(),
-            declaration: signature.clone(),
-        };
-        if let Some(linked) = self.js_external(ir, &external) {
+        if let Some(linked) = self.file_local_js_external(ir, callee) {
             return Ok(linked);
         }
         // A top-level function private to its file is the declaration of its own tree; every
@@ -2297,70 +2286,6 @@ impl<'s> Linker<'_, 's> {
             vararg: parameter_vararg(declaration),
             edge: self.external_member_edge(identity)?,
         })
-    }
-
-    /// The header of `declaration`, a callable realized outside this unit (by the target, by its
-    /// provider, or by an earlier unit), with the formals of its class. A member of a generic
-    /// class is read at its class's type arguments, which the call binds from its dispatch
-    /// receiver.
-    fn outside_member_header(
-        &self,
-        selected: Option<KlibBodyCallable<'s>>,
-        purpose: HeaderPurpose,
-        arena: &'s KlibIrArena,
-        declaration: &'s KlibIrFunction,
-    ) -> Result<(FunctionHeader, Vec<String>), KlibBodyDeclineReason> {
-        let class = match selected {
-            Some(selected)
-                if selected
-                    .class_contract()
-                    .is_some_and(|class| !class.parameters.formals.is_empty()) =>
-            {
-                Some(super::class_headers::authenticate(
-                    selected,
-                    self.sources.bodies,
-                )?)
-            }
-            _ => None,
-        };
-        match class {
-            Some(class) => {
-                super::class_headers::authenticate_receiver(
-                    class.contract,
-                    class.arena,
-                    class.function,
-                )?;
-                let header = super::function_lowering::raw_function_header_with_class(
-                    selected,
-                    purpose,
-                    class.arena,
-                    class.function,
-                    class.types,
-                )?;
-                Ok((header, class.formals))
-            }
-            None => Ok((
-                raw_function_header(selected, purpose, arena, declaration)?,
-                Vec::new(),
-            )),
-        }
-    }
-
-    /// The facts a call of the member `identity`, which a target realizes, carries, as the
-    /// unit's closure froze them from the member hierarchy.
-    fn external_member_edge(
-        &self,
-        identity: &KlibDependencyCallable,
-    ) -> Result<super::CallEdge, KlibBodyDeclineReason> {
-        self.sources
-            .callees
-            .member_edge(identity)
-            .cloned()
-            .ok_or_else(|| {
-                KlibBodyDeclineReason::SignatureMismatch(
-                    "a member realized outside the unit has no frozen call edge".to_owned(),
-                )
-            })
     }
 
     /// The exact declaration of the `indices` getter a loop calls, which dependency preparation

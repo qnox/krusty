@@ -26,6 +26,7 @@ use crate::types::{type_name_child, TypeName};
 mod body_facts;
 mod direct_member_slots;
 mod inheritance;
+mod js_external_members;
 mod signature_links;
 mod stock_only;
 pub(crate) use inheritance::member_signature;
@@ -1874,7 +1875,7 @@ impl KlibDeclarationBodies {
                     let resolved = inherited(&symbol.signature);
                     declaration_signature(resolved.as_ref().unwrap_or(&symbol.signature))
                 })
-                .filter_map(|declaration| self.reached_callable(module, &declaration))
+                .filter_map(|declaration| self.host_or_linked_callee(module, &declaration))
                 .collect()
         };
         let mut callables = resolve(&identity.module, inventory.callables, inherited);
@@ -1963,50 +1964,6 @@ impl KlibDeclarationBodies {
             super_callables,
             superclass_delegations,
             inherited_defaults: inventory.inherited_defaults,
-        })
-    }
-
-    /// The callable a serialized call edge of `module` reaches. A member of an external class
-    /// private to its file is the host's operation, not a linked body: its declaring class
-    /// classifies it before any lookup. Every other edge is the exact producer declaration.
-    fn reached_callable(
-        &self,
-        module: &str,
-        declaration: &KlibDeclarationSignature,
-    ) -> Option<KlibDependencyCallable> {
-        if let Some(member) = self.external_class_member(module, declaration) {
-            return Some(member);
-        }
-        match self.linked_origin(module, declaration) {
-            KlibCalleeOrigin::Exact(callee) => Some(callee),
-            KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-        }
-    }
-
-    /// The constructor or method of a class private to its file that the host implements, as the
-    /// member `declaration` names in `module`'s own serialization. Such a class is never
-    /// materialized: its members are the operations a body calls.
-    fn external_class_member(
-        &self,
-        module: &str,
-        declaration: &KlibDeclarationSignature,
-    ) -> Option<KlibDependencyCallable> {
-        let KlibDeclarationSignature::FileLocal { .. } = declaration else {
-            return None;
-        };
-        if !self.is_wasm_js_module(module) {
-            return None;
-        }
-        let signature = ir_signature(declaration);
-        let (arena, class) = self.module_class_declaring(module, &signature)?;
-        (crate::metadata::semantic::class_is_external(class.base.flags)
-            && class.members.iter().any(|member| {
-                matches!(member, KlibIrMember::Function(id)
-                    if arena.function(*id).base.symbol.signature == signature)
-            }))
-        .then(|| KlibDependencyCallable {
-            module: module.to_owned(),
-            declaration: declaration.clone(),
         })
     }
 
@@ -2138,7 +2095,7 @@ impl KlibDeclarationBodies {
             .callables
             .into_iter()
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(|declaration| self.reached_callable(module, &declaration))
+            .filter_map(|declaration| self.host_or_linked_callee(module, &declaration))
             .collect()
     }
 
@@ -2257,7 +2214,7 @@ impl KlibDeclarationBodies {
             .emitted_callable_symbols_from(arena.class_initializer_roots(class), forms)
             .into_iter()
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(|declaration| self.reached_callable(&identity.module, &declaration))
+            .filter_map(|declaration| self.host_or_linked_callee(&identity.module, &declaration))
             .collect()
     }
 
