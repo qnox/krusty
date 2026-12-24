@@ -10,12 +10,15 @@ use crate::metadata::klib_ir::tree::{KlibIrCatch, KlibIrExprId};
 use crate::types::Ty;
 
 impl BodyLowering<'_> {
+    /// `leaves` is a `try` typed `Unit` by its KLIB whose block and every `catch` leave the
+    /// function, which checked FIR types `Nothing`; its branches stay statements of the KLIB's type.
     pub(super) fn try_expression(
         &mut self,
         body: KlibIrExprId,
         catches: &[KlibIrCatch],
         finally: Option<KlibIrExprId>,
         ty: Ty,
+        leaves: bool,
     ) -> Lowered<ExprId> {
         let body = self.try_branch(body, ty)?;
         let catches = catches
@@ -28,7 +31,7 @@ impl BodyLowering<'_> {
             body,
             catches,
             finally,
-            result: ty,
+            result: if leaves { Ty::Nothing } else { ty },
         }))
     }
 

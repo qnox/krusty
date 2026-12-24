@@ -6,6 +6,7 @@
 //! bridge the physical result to the property's Kotlin type. Keeping it apart is what lets the
 //! selection be read without the emission underneath it.
 
+use super::null_assertions::PropertyReadRealization;
 use super::*;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -249,13 +250,22 @@ impl Emitter<'_> {
     ) {
         if takes_receiver {
             self.emit_value(receiver, code);
+            let receiver_ty = self.value_ty(receiver);
+            let enum_entry_receiver = receiver_ty
+                .non_null()
+                .obj_internal()
+                .and_then(|name| self.ir.class_id_by_name(name))
+                .is_some_and(|class| self.ir.classes[class as usize].is_enum_entry);
             let bound_slot = expected
                 .non_null()
                 .obj_internal()
                 .and_then(|owner| self.bound_receiver_slot(receiver, owner));
             match bound_slot {
-                Some(slot) => self.coerce_reference_on_stack(self.value_ty(receiver), slot, code),
-                None => self.narrow_on_stack(self.value_ty(receiver), *expected, code),
+                Some(slot) => self.coerce_reference_on_stack(receiver_ty, slot, code),
+                None if enum_entry_receiver => {
+                    self.coerce_reference_on_stack(receiver_ty, *expected, code)
+                }
+                None => self.narrow_on_stack(receiver_ty, *expected, code),
             }
             return;
         }
@@ -529,6 +539,12 @@ impl Emitter<'_> {
                 if let Some(method) = exported {
                     code.invokestatic(method, 1, slot.words());
                 } else {
+                    if !is_static {
+                        self.record_property_read_realization(
+                            operation.expression,
+                            PropertyReadRealization::Named(name.clone()),
+                        );
+                    }
                     let fref = self.cw.fieldref(&owner, &name, &descriptor);
                     if is_static {
                         code.getstatic(fref, slot.words());
@@ -612,6 +628,10 @@ impl Emitter<'_> {
                 let m = self.cw.methodref(&owner, &name, &descriptor);
                 self.mark_dispatch_line(operation.expression, code);
                 code.invokestatic(m, arguments, words);
+                self.record_property_read_realization(
+                    operation.expression,
+                    PropertyReadRealization::Named(format!("{name}(...)")),
+                );
                 if words == 0 {
                     return;
                 }

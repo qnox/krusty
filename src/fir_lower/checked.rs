@@ -1099,12 +1099,21 @@ impl BodyLowering<'_> {
                     (
                         crate::fir::FirClassifierCallable::ArrayConstructor { element },
                         [size, initializer],
-                    ) => self.array_construction_from_values(
-                        *result,
-                        *element,
-                        *size,
-                        Some((*initializer, parameters[1].get())),
-                    ),
+                    ) => {
+                        let direct_inlined =
+                            super::shared_cells::array_constructor_direct_lambda(self.body, call)
+                                .is_some();
+                        self.array_construction_from_values(
+                            *result,
+                            *element,
+                            *size,
+                            Some(super::arrays::ArrayInitializerInput {
+                                value: *initializer,
+                                ty: parameters[1].get(),
+                                direct_inlined,
+                            }),
+                        )
+                    }
                     _ => Err(FirLoweringFailure::UnsupportedIntrinsicCall),
                 }
             }
@@ -1399,7 +1408,12 @@ impl BodyLowering<'_> {
         delegated_forwarder: Option<crate::fir::ResolvedDelegatedMemberId>,
     ) -> Result<ExprId, FirLoweringFailure> {
         if let Some(forwarder_id) = delegated_forwarder {
-            return self.checked_delegated_property_access(forwarder_id, receivers, None);
+            return self.checked_delegated_property_access(
+                forwarder_id,
+                receivers,
+                None,
+                substitutions,
+            );
         }
         let CheckedPropertyReceivers {
             dispatch_receiver,
@@ -1492,6 +1506,7 @@ impl BodyLowering<'_> {
                 forwarder_id,
                 receivers,
                 Some((value, conversion)),
+                substitutions,
             );
         }
         let CheckedPropertyReceivers {

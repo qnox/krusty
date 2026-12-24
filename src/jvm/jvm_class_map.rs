@@ -72,7 +72,11 @@ pub fn class_mapper_lite_descriptor(classifier: TypeName) -> String {
             && !function.is_suspend()
             && function.arity() <= super::names::MAX_NUMBERED_FUNCTION_ARITY
     });
-    let internal = if let Some(jvm) = type_name_to_jvm_builtin_internal(classifier) {
+    let internal = if let Some(jvm) = type_name_to_jvm_builtin_internal(classifier).filter(|_| {
+        !builtin_ids()
+            .class_mapper_lite_unmapped
+            .contains(&classifier)
+    }) {
         jvm.to_owned()
     } else if let Some(function) = function {
         match function.is_reflective() {
@@ -449,6 +453,10 @@ struct ErasureGroup {
     /// For a collection group, which Kotlin collection it maps and the index into `kotlin_names`
     /// where the mutable face's spellings begin (the read-only face's spellings come first).
     collection: Option<(CollectionKind, usize)>,
+    /// kotlinc's `ClassMapperLite` has no entry for this group's Kotlin names (`JavaToKotlinClassMap`
+    /// maps them, a metadata reader's descriptor reconstruction does not), so a reader rebuilds
+    /// their class id verbatim.
+    unmapped_by_class_mapper_lite: bool,
 }
 
 impl ErasureGroup {
@@ -464,6 +472,7 @@ impl ErasureGroup {
             maps_java_source_to_kotlin: true,
             java_serializable: false,
             collection: None,
+            unmapped_by_class_mapper_lite: false,
         }
     }
 
@@ -480,6 +489,7 @@ impl ErasureGroup {
             maps_java_source_to_kotlin: true,
             java_serializable: false,
             collection: Some((kind, mutable_from)),
+            unmapped_by_class_mapper_lite: false,
         }
     }
 
@@ -495,11 +505,17 @@ impl ErasureGroup {
             maps_java_source_to_kotlin: false,
             java_serializable: false,
             collection: None,
+            unmapped_by_class_mapper_lite: false,
         }
     }
 
     const fn java_serializable(mut self) -> Self {
         self.java_serializable = true;
+        self
+    }
+
+    const fn unmapped_by_class_mapper_lite(mut self) -> Self {
+        self.unmapped_by_class_mapper_lite = true;
         self
     }
 }
@@ -633,37 +649,44 @@ const ERASURE_GROUPS: &[ErasureGroup] = &[
         &["kotlin/concurrent/atomics/AtomicInt"],
         "java/util/concurrent/atomic/AtomicInteger",
         BuiltinScopeProvenance::KotlinDeclaration,
-    ),
+    )
+    .unmapped_by_class_mapper_lite(),
     ErasureGroup::erasure_only(
         &["kotlin/concurrent/atomics/AtomicLong"],
         "java/util/concurrent/atomic/AtomicLong",
         BuiltinScopeProvenance::KotlinDeclaration,
-    ),
+    )
+    .unmapped_by_class_mapper_lite(),
     ErasureGroup::erasure_only(
         &["kotlin/concurrent/atomics/AtomicBoolean"],
         "java/util/concurrent/atomic/AtomicBoolean",
         BuiltinScopeProvenance::KotlinDeclaration,
-    ),
+    )
+    .unmapped_by_class_mapper_lite(),
     ErasureGroup::erasure_only(
         &["kotlin/concurrent/atomics/AtomicReference"],
         "java/util/concurrent/atomic/AtomicReference",
         BuiltinScopeProvenance::KotlinDeclaration,
-    ),
+    )
+    .unmapped_by_class_mapper_lite(),
     ErasureGroup::erasure_only(
         &["kotlin/concurrent/atomics/AtomicIntArray"],
         "java/util/concurrent/atomic/AtomicIntegerArray",
         BuiltinScopeProvenance::KotlinDeclaration,
-    ),
+    )
+    .unmapped_by_class_mapper_lite(),
     ErasureGroup::erasure_only(
         &["kotlin/concurrent/atomics/AtomicLongArray"],
         "java/util/concurrent/atomic/AtomicLongArray",
         BuiltinScopeProvenance::KotlinDeclaration,
-    ),
+    )
+    .unmapped_by_class_mapper_lite(),
     ErasureGroup::erasure_only(
         &["kotlin/concurrent/atomics/AtomicArray"],
         "java/util/concurrent/atomic/AtomicReferenceArray",
         BuiltinScopeProvenance::KotlinDeclaration,
-    ),
+    )
+    .unmapped_by_class_mapper_lite(),
 ];
 
 /// Id-keyed views of the curated builtin tables, interned once. Hot resolution paths compare
@@ -693,6 +716,8 @@ struct BuiltinIds {
     /// Erasure groups whose JVM realization implements `java.io.Serializable`.
     java_serializable_groups: u32,
     one_way_groups: u32,
+    /// Kotlin names of groups `ClassMapperLite` leaves unmapped.
+    class_mapper_lite_unmapped: FxHashSet<TypeName>,
     coll_to_kotlin: FxHashMap<TypeName, TypeName>,
     coll_to_kotlin_mutable: FxHashMap<TypeName, TypeName>,
     wrapper_prim: FxHashMap<TypeName, &'static str>,
@@ -723,6 +748,7 @@ fn builtin_ids() -> &'static BuiltinIds {
         let mut explicit_jvm_spellings = FxHashSet::default();
         let mut java_serializable_groups = 0u32;
         let mut one_way_groups = 0u32;
+        let mut class_mapper_lite_unmapped = FxHashSet::default();
         let mut coll_to_kotlin = FxHashMap::default();
         let mut coll_to_kotlin_mutable = FxHashMap::default();
         let mut with_members = FxHashMap::default();
@@ -736,6 +762,7 @@ fn builtin_ids() -> &'static BuiltinIds {
                 maps_java_source_to_kotlin,
                 java_serializable,
                 collection,
+                unmapped_by_class_mapper_lite,
             } = mapping;
             if let Some((kind, mutable_from)) = collection {
                 for (index, kotlin_name) in kotlin_names.iter().enumerate() {
@@ -772,6 +799,9 @@ fn builtin_ids() -> &'static BuiltinIds {
             }
             for kotlin_name in *kotlin_names {
                 let id = tn(kotlin_name);
+                if *unmapped_by_class_mapper_lite {
+                    class_mapper_lite_unmapped.insert(id);
+                }
                 erasure_group.insert(id, g);
                 jvm_builtin.insert(id, (*jvm_name, jvm_id));
             }
@@ -859,6 +889,7 @@ fn builtin_ids() -> &'static BuiltinIds {
             explicit_jvm_spellings,
             java_serializable_groups,
             one_way_groups,
+            class_mapper_lite_unmapped,
             coll_to_kotlin,
             coll_to_kotlin_mutable,
             wrapper_prim,
@@ -1149,16 +1180,34 @@ pub fn wrapper_type_name(t: Ty) -> Option<TypeName> {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_boxed_primitive_classifier, is_kotlin_collection_type_name, is_mapped_collection_face,
+        class_mapper_lite_descriptor, is_boxed_primitive_classifier,
+        is_kotlin_collection_type_name, is_mapped_collection_face,
         jvm_collection_to_kotlin_type_name, jvm_to_kotlin_builtin_metadata_declarations,
         jvm_to_kotlin_builtin_metadata_name, kotlin_prim_to_wrapper,
         mapped_builtin_has_authoritative_kotlin_scope, mapped_builtin_is_java_serializable,
         mapped_collection, maps_to_distinct_jvm_internal, platform_flexible_upper_bound,
         to_jvm_classfile_type_name, to_jvm_internal, to_jvm_type_name, to_kotlin_internal,
-        to_kotlin_source_type_name, to_kotlin_type_name, wrapper_internal,
-        wrapper_to_kotlin_prim_name, wrapper_type_name,
+        to_kotlin_source_type_name, to_kotlin_type_name, type_name_to_jvm_builtin_internal,
+        wrapper_internal, wrapper_to_kotlin_prim_name, wrapper_type_name,
     };
     use crate::types::{type_name, CollectionKind, MappedCollection, Ty};
+
+    #[test]
+    fn class_mapper_lite_keeps_the_class_id_of_a_java_to_kotlin_only_mapping() {
+        assert_eq!(
+            class_mapper_lite_descriptor(type_name("kotlin/concurrent/atomics/AtomicReference")),
+            "Lkotlin/concurrent/atomics/AtomicReference;"
+        );
+        assert_eq!(
+            class_mapper_lite_descriptor(type_name("kotlin/collections/List")),
+            "Ljava/util/List;"
+        );
+        assert_eq!(
+            type_name_to_jvm_builtin_internal(type_name("kotlin/concurrent/atomics/AtomicInt")),
+            Some("java/util/concurrent/atomic/AtomicInteger"),
+            "the emitter still erases the Kotlin atomic to its Java class"
+        );
+    }
 
     /// Each collection group maps its read-only spellings to the read-only face and the rest to
     /// the mutable one; the platform interface is not a Kotlin collection face.

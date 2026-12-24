@@ -35,6 +35,9 @@ pub(super) enum ErasedResult {
         holder: krusty::ir::ExprId,
         elem: Ty,
     },
+    /// A null assertion directly over a shared cell read, leaving the checked `Ref$ObjectRef.element`
+    /// in its `Ljava/lang/Object;` slot so consumers narrow it once to their own target.
+    SharedCellAssertion,
     /// A virtual call or property read whose fake-override realization widens its return slot.
     OverriddenCall { key: krusty::ir::ExprId, slot: Ty },
 }
@@ -151,6 +154,7 @@ impl Emitter<'_> {
                     | ErasedResult::Suspension
                     | ErasedResult::CopiedSuspension { .. }
                     | ErasedResult::SharedCell { .. }
+                    | ErasedResult::SharedCellAssertion
             )
         ) || matches!(
             self.erased_reference_result(expression),
@@ -163,6 +167,12 @@ impl Emitter<'_> {
                 inner: ErasedBlockValue::Invocation,
                 ..
             })
+        ) || matches!(
+            self.erased_reference_result(expression),
+            Some(ErasedResult::BlockValue {
+                inner: ErasedBlockValue::Coerced { slot },
+                ..
+            }) if jvm_is_erased_top(ir_ty_to_jvm(&slot)) && ir_ty_to_jvm(&expected).is_reference()
         ) {
             self.emit_consumed_operand(expression, code)
         } else {
@@ -272,7 +282,14 @@ impl Emitter<'_> {
         }
         match self.erased_reference_result(expression) {
             Some(ErasedResult::Coerced { call, slot }) => {
+                // A call whose overridden declaration's realization erases its result leaves
+                // that slot for this consumer, as kotlinc passes it.
+                let realized = self.erased_override_result(call).is_some();
+                let inserted = realized && self.erased_results.insert(call);
                 self.emit_deferred_coercion(expression, call, code);
+                if inserted {
+                    self.erased_results.remove(&call);
+                }
                 slot
             }
             Some(ErasedResult::Suspension) => {
@@ -303,6 +320,14 @@ impl Emitter<'_> {
             }
             Some(ErasedResult::SharedCell { holder, elem }) => {
                 self.emit_shared_cell_read(holder, elem, false, code)
+            }
+            Some(ErasedResult::SharedCellAssertion) => {
+                let inserted = self.erased_results.insert(expression);
+                self.emit_value(expression, code);
+                if inserted {
+                    self.erased_results.remove(&expression);
+                }
+                Ty::obj("java/lang/Object")
             }
             Some(ErasedResult::OverriddenCall { key, slot }) => {
                 let inserted = self.erased_results.insert(key);
@@ -457,8 +482,8 @@ impl Emitter<'_> {
                 // coercion itself checks. A slot the coercion rebuilds rather than narrows (an
                 // annotation's stored `Class` read as `KClass`) is a representation, not a bound.
                 let slot = self
-                    .ir
-                    .physical_type(*arg)
+                    .erased_override_result(*arg)
+                    .or_else(|| self.ir.physical_type(*arg))
                     .unwrap_or_else(|| self.value_ty(*arg));
                 if !jvm_is_erased_top(ir_ty_to_jvm(&slot))
                     && !inline_producer
@@ -479,6 +504,14 @@ impl Emitter<'_> {
                     holder: *holder,
                     elem: *elem,
                 })
+            }
+            krusty::ir::IrExpr::NotNullAssert { operand, .. }
+                if matches!(
+                    self.ir.expr(*operand),
+                    krusty::ir::IrExpr::RefGet { elem, .. } if narrows_object(*elem)
+                ) =>
+            {
+                Some(ErasedResult::SharedCellAssertion)
             }
             _ => {
                 if self.boxed_call_result(expression).is_none() {

@@ -64,6 +64,7 @@ mod local_increments;
 mod operator_containment;
 mod outer_values;
 mod session;
+mod static_c_function;
 #[cfg(test)]
 mod substitution_tests;
 pub use session::BodyCheckSession;
@@ -1561,14 +1562,12 @@ impl BodyFirChecker<'_> {
                                 enclosing_depth,
                                 binding,
                             } => {
-                                let origin = self.expression_origin(expression)?;
-                                self.body.add_capture(FirCapture {
-                                    origin,
+                                self.capture_outer_read(
+                                    expression,
                                     enclosing_depth,
-                                    source: FirCaptureSource::Value(binding.value),
-                                    ty: binding.ty,
-                                    shared_cell: false,
-                                });
+                                    binding,
+                                    name,
+                                )?;
                                 return self.checked_storage_read_with_declared_type(
                                     expression,
                                     binding.ty,
@@ -1737,6 +1736,11 @@ impl BodyFirChecker<'_> {
                                 .as_deref()
                                 .cloned()
                                 .map(|names| self.body.add_cast_parameter_names(names)),
+                            narrowed_operand: self
+                                .info
+                                .unnarrowed_dispatch_calls
+                                .contains_key(operand)
+                                .then(|| self.info.semantic_ty(*operand)),
                         },
                         _ => FirCastPlan::default(),
                     };
@@ -1747,7 +1751,10 @@ impl BodyFirChecker<'_> {
                             FirTypeOperation::Cast(plan)
                         },
                         operand: self.expression(*operand)?,
-                        target: self.resolved_type(ty.span, target)?,
+                        target: self.resolved_type(
+                            ty.span,
+                            self.cast_target_with_inferred_arguments(expression, target),
+                        )?,
                     }
                 }
                 Expr::Unary { op, operand } => {
@@ -2477,13 +2484,13 @@ impl BodyFirChecker<'_> {
                             enclosing_depth,
                             binding,
                         } => {
-                            self.body.add_capture(FirCapture {
+                            self.capture_outer_write(
+                                statement,
                                 origin,
                                 enclosing_depth,
-                                source: FirCaptureSource::Value(binding.value),
-                                ty: binding.ty,
-                                shared_cell: true,
-                            });
+                                binding,
+                                name,
+                            );
                             let checked = self.expression(*value)?;
                             let cause = self.expression_origin(*value)?;
                             FirExprKind::CapturedValueWrite {
