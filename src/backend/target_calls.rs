@@ -41,8 +41,8 @@ pub type TargetBoundObjects = fn(&dyn BackendClassifierSource, &[TypeName]) -> V
 /// the dependency closure roots, with the hierarchy of each, for a library body that makes the
 /// call. A body's serialized inventory cannot name them because only the rewrite introduces them.
 pub type TargetAddedConstructors = fn(
-    &dyn SemanticPlatform,
     &crate::libraries::ExternalCallableRealization,
+    Option<&crate::ir::IrRuntimeConstruction>,
 ) -> Vec<ExternalCallableId>;
 
 /// What a target does with the calls it realizes itself: the rewrite of an emitted file's IR, the
