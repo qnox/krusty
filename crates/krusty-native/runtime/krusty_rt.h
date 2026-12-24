@@ -168,6 +168,20 @@ _Static_assert(offsetof(KType, reference_context_offsets) == 176, "KType.referen
 _Static_assert(offsetof(KType, reference_context_count) == 184, "KType.reference_context_count moved");
 _Static_assert(offsetof(KType, nominal) == 188, "KType.nominal moved");
 _Static_assert(sizeof(KType) == 192, "KType changed size");
+
+/* The walk member `field` of `type`, or of the nearest superclass that has one. A class of the
+   program inherits the walk thunks of the class it extends, which dispatch VIRTUALLY on a slot
+   every subclass table shares (see `KType::walk_iterator`), so a subclass of a library class is
+   walked through its own `iterator()` or `get()` without a thunk of its own. NULL when no class
+   up the chain has one. Identity is the `super` chain, never a name. */
+#define KT_WALK(type, field)                                                                       \
+    ({                                                                                             \
+        const KType *kt_walk_type_ = (type);                                                       \
+        while (kt_walk_type_ != NULL && kt_walk_type_->field == NULL) {                            \
+            kt_walk_type_ = kt_walk_type_->super;                                                  \
+        }                                                                                          \
+        kt_walk_type_ == NULL ? NULL : kt_walk_type_->field;                                       \
+    })
 _Static_assert(offsetof(KMapMembers, entries) == 56, "KMapMembers.entries moved");
 
 /* What a descriptor publishes about its class's names, in `KType.class_names`.
@@ -1378,6 +1392,7 @@ kt_int    kt_number_to_int(KRef value);
 kt_long   kt_number_to_long(KRef value);
 kt_float  kt_number_to_float(KRef value);
 kt_double kt_number_to_double(KRef value);
+kt_char   kt_number_to_char(KRef value);
 
 /* `toString` on each of the four, reading the bits as the value they stand for. */
 KRef kt_ubyte_to_string(kt_byte value);
@@ -1530,6 +1545,11 @@ KRef kt_program_arguments(void);
 /* `readLine()` and `readlnOrNull()`: the next line of standard input without its `\n` or `\r\n`,
    or NULL at the end of input. A last line with no terminator is still a line. */
 KRef kt_read_line(void);
+
+/* `kotlin.native.Platform`'s two process facts: how many processors the process may use, and the
+   KOTLIN_NATIVE_AVAILABLE_PROCESSORS override (NULL where unset). */
+kt_int kt_platform_available_processors(void);
+KRef kt_platform_available_processors_env(void);
 
 /* `readln()`: the same line, raising `ReadAfterEOFException` where `kt_read_line` answers NULL. */
 KRef kt_read_line_or_throw(void);

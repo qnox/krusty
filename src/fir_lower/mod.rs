@@ -264,7 +264,7 @@ pub(crate) fn lower_body_with_context(
 ) -> Result<LoweredFirBody, FirLoweringFailure> {
     let owner = body.owner();
     ir.source_line_count = ir.source_line_count.max(body.source_line_count());
-    local_callables::record_lifting_sites(&body, index, ir);
+    local_callables::record_lifting_sites(&body, index, ir)?;
     interface_delegation::record_delegate_calls(&body, ir);
     #[cfg(feature = "trace")]
     body_trace::trace_checked_body(&body, index);
@@ -295,7 +295,7 @@ pub(crate) fn lower_body_with_context(
         lowering.constants = constant_evaluation::ConstantEvaluation::for_const_initializer();
     }
     let root_is_default = body.is_default_fragment();
-    lowering.expansion_enclosure = root_enclosure(index, lowering.ir, declaration);
+    lowering.expansion_enclosure = root_enclosure(index, lowering.ir, declaration)?;
     lowering.allows_empty_inline_caller_name = matches!(
         lowering.expansion_enclosure,
         Some(
@@ -504,6 +504,10 @@ struct BodyLowering<'a> {
     /// `Unit`: its implementation returns nothing, as the interface method does, rather than the
     /// `Unit` value a function type's `invoke` returns.
     unit_method_lambda: Option<FirExprId>,
+    /// Unnamed compiler temporaries whose constant initializers fold into their reads.
+    folded_constant_temporaries: HashMap<crate::fir::LocalValueId, ExprId>,
+    /// Statement identities of those folded temporaries, omitted from their enclosing block.
+    folded_temporary_statements: HashSet<FirStatementId>,
 }
 
 /// The block a body's executable root evaluates, through the implicit conversions checking put on
@@ -571,15 +575,17 @@ fn is_declared_when_subject_block(
 }
 
 /// The declaration whose executable scope owns a root body or default-argument fragment.
-fn root_enclosure(
+pub(super) fn root_enclosure(
     index: &ResolvedModuleIndex,
     ir: &IrFile,
     declaration: crate::fir::DeclarationId,
-) -> Option<crate::ir::IrEnclosure> {
+) -> Result<Option<crate::ir::IrEnclosure>, FirLoweringFailure> {
     use crate::fir::DeclarationKind;
     let classifier = || initialized_class(index, ir, declaration);
-    let anchor = index.declaration_anchor(declaration)?;
-    match anchor.kind {
+    let Some(anchor) = index.declaration_anchor(declaration) else {
+        return Ok(None);
+    };
+    Ok(match anchor.kind {
         DeclarationKind::Function => index
             .callable_for_declaration(declaration)
             .and_then(|callable| ir.checked_callable_functions.get(&callable.id))
@@ -590,8 +596,12 @@ fn root_enclosure(
             }),
         ),
         DeclarationKind::Accessor => {
-            let property_declaration = anchor.owner?;
-            let property = index.property_for_declaration(property_declaration)?;
+            let Some(property_declaration) = anchor.owner else {
+                return Ok(None);
+            };
+            let Some(property) = index.property_for_declaration(property_declaration) else {
+                return Ok(None);
+            };
             match anchor.sibling {
                 0 => Some(crate::ir::IrEnclosure::PropertyAccessor {
                     property,
@@ -604,13 +614,30 @@ fn root_enclosure(
                 _ => None,
             }
         }
-        DeclarationKind::Constructor => Some(crate::ir::IrEnclosure::Constructor {
-            class: classifier()?,
-            ordinal: anchor.sibling,
-        }),
+        DeclarationKind::Constructor => {
+            classifier().map(|class| crate::ir::IrEnclosure::Constructor {
+                class,
+                ordinal: anchor.sibling,
+            })
+        }
         DeclarationKind::Initializer => classifier().map(crate::ir::IrEnclosure::ClassInitializer),
+        DeclarationKind::EnumEntry => {
+            if index.enum_entry_has_body(declaration) {
+                let class = ir
+                    .checked_enum_entry_classes
+                    .get(&declaration)
+                    .copied()
+                    .ok_or(FirLoweringFailure::MissingEnumEntryClass(declaration))?;
+                Some(crate::ir::IrEnclosure::ClassInitializer(class))
+            } else {
+                anchor
+                    .owner
+                    .and_then(|owner| initialized_class(index, ir, owner))
+                    .map(crate::ir::IrEnclosure::Classifier)
+            }
+        }
         _ => None,
-    }
+    })
 }
 
 fn default_enclosure(enclosure: Option<crate::ir::IrEnclosure>) -> Option<crate::ir::IrEnclosure> {
@@ -866,6 +893,8 @@ impl<'a> BodyLowering<'a> {
             operand_bound_calls: HashMap::default(),
             first_expression,
             unit_method_lambda: None,
+            folded_constant_temporaries: HashMap::default(),
+            folded_temporary_statements: HashSet::default(),
         }
     }
 

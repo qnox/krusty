@@ -1,6 +1,8 @@
 // TARGET_BACKEND: JVM, NATIVE, WASM_JS
 // WITH_STDLIB
 // WITH_COMPOSE
+// PLATFORM-SPECIFIC: WASM_WASI is not a target: the Compose runtime publishes no wasm-wasi KLIB, so no
+// program on that lane can link it.
 package screens
 
 import androidx.compose.runtime.AbstractApplier

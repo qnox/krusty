@@ -1018,6 +1018,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         Quirk::ParcelizeCreatorIsLastDeclaration
         | Quirk::ScriptUsesExperimentalTemplate
         | Quirk::AtomicfuAllowsAtomicValueParameters
+        | Quirk::MutableOnlyJdkMemberKeepsKotlinSlots
         | Quirk::JvmMandatoryOptimizationUsesInlineCopyName
         | Quirk::JvmCallableReferenceAdapterReturnHasSourceLine
         | Quirk::JvmPrivateInlineScopePublishesGeneratedClass
