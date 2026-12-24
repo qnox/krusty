@@ -345,15 +345,16 @@ impl<'a> BodyLowering<'a> {
         // by the object's initialization.
         let mut stored = Vec::new();
         for member in &class.members {
-            let KlibIrMember::Property(property) = member else {
-                continue;
-            };
-            let Some(field) = &property.backing_field else {
-                continue;
+            let (field, is_final) = match member {
+                KlibIrMember::Property(property) => match &property.backing_field {
+                    Some(field) => (field, property.setter.is_none()),
+                    None => continue,
+                },
+                KlibIrMember::Field(field) => (field, true),
+                _ => continue,
             };
             let ty = self.semantic(field.ty)?;
             let index = u32::try_from(declared.fields.len()).expect("a field index fits u32");
-            let is_final = property.setter.is_none();
             declared
                 .fields
                 .push(IrField::new(field.name.clone(), ty).with_is_final(is_final));
@@ -681,6 +682,8 @@ impl<'a> BodyLowering<'a> {
                 KlibIrMember::Class(_) => {
                     return unsupported("a nested class in an object literal")
                 }
+                // The field an interface delegation (`object : I by value`) keeps its delegate in.
+                KlibIrMember::Field(field) if is_delegate_field(field) => {}
                 KlibIrMember::Field(_) => return unsupported("an object literal field"),
                 KlibIrMember::EnumEntry(_) => return unsupported("an object literal enum entry"),
                 KlibIrMember::TypeAlias(_) => {
@@ -872,6 +875,11 @@ impl<'a> BodyLowering<'a> {
                             self.arena
                                 .lexical_references_in_body(self.arena.function(*accessor)),
                         )?;
+                    }
+                }
+                KlibIrMember::Field(field) => {
+                    if let Some(initializer) = field.initializer {
+                        add_captures(self.arena.lexical_references_in_expression(initializer))?;
                     }
                 }
                 KlibIrMember::AnonymousInitializer { statements, .. } => {
@@ -1398,15 +1406,17 @@ impl<'a> BodyLowering<'a> {
         let mut steps = Vec::new();
         for member in &class.members {
             let field = match member {
-                KlibIrMember::Property(property) => property.backing_field.as_ref().map(|field| {
-                    stored
-                        .iter()
-                        .position(|(stored, ..)| stored.base.symbol == field.base.symbol)
-                        .map(|position| (position as u32, field))
-                        .ok_or_else(|| mismatch("an object literal property has no storage"))
-                }),
+                KlibIrMember::Property(property) => property.backing_field.as_ref(),
+                KlibIrMember::Field(field) => Some(field),
                 _ => None,
             }
+            .map(|field| {
+                stored
+                    .iter()
+                    .position(|(stored, ..)| stored.base.symbol == field.base.symbol)
+                    .map(|position| (position as u32, field))
+                    .ok_or_else(|| mismatch("an object literal field has no storage"))
+            })
             .transpose()?;
             record_initializer(member, field, &mut steps)?;
         }
@@ -1643,6 +1653,11 @@ struct MemberFrame<'a> {
 /// `open` or `abstract` one (an `override` not marked `final` included) dispatches, and only when it
 /// overrides a property of a supertype the unit does not materialize; an accessor of a class the
 /// unit materializes is overridden as that class's method, so the property itself stays final.
+/// Whether `field` is the field of an interface delegation.
+fn is_delegate_field(field: &KlibIrField) -> bool {
+    field.base.origin == "DELEGATE"
+}
+
 fn property_declaration(
     name: &str,
     flags: u64,
