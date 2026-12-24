@@ -14,6 +14,16 @@ use std::sync::Mutex;
 /// the same release must not race.
 static PRODUCERS: Mutex<()> = Mutex::new(());
 
+/// Where cached fixture archives are kept: `fixture-klibs` under `KRUSTY_DEPS_CACHE` when it is
+/// set (CI restores and saves that directory between runs, so a fixture is compiled once and not
+/// in every job), else under the workspace's `target/cache`.
+fn fixture_cache() -> PathBuf {
+    match std::env::var_os("KRUSTY_DEPS_CACHE") {
+        Some(root) if !root.is_empty() => PathBuf::from(root).join("fixture-klibs"),
+        _ => workspace().join("target/cache/fixture-klibs"),
+    }
+}
+
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -72,7 +82,7 @@ pub fn wasm_js_library(
     result
 }
 
-/// [`wasm_js_library`] kept under `target/cache/fixture-klibs`, named by a hash of the release,
+/// [`wasm_js_library`] kept under the fixture cache, named by a hash of the release,
 /// the library name and its sources, for a caller with no recording of its own (the library's
 /// unit tests). The compiler starts once per distinct input.
 pub fn cached_wasm_js_library(
@@ -88,7 +98,7 @@ pub fn cached_wasm_js_library(
     for (file, text) in sources {
         identity.push_str(&format!("|{file}={text}"));
     }
-    let directory = workspace().join("target/cache/fixture-klibs");
+    let directory = fixture_cache();
     let cached = directory.join(format!("{:016x}.klib", fnv1a(identity.as_bytes())));
     if let Ok(bytes) = std::fs::read(&cached) {
         return Ok(bytes);
