@@ -846,8 +846,8 @@ impl FileLowering<'_> {
                 if implemented.iter().any(|(known, _)| *known == identity) {
                     continue;
                 }
-                let interface_number = match edge.implementation {
-                    krusty::fir::ResolvedPropertyOverrideTarget::Module(property) => {
+                let interface_number = match edge.implementation.checked() {
+                    Some(krusty::fir::ResolvedPropertyOverrideTarget::Module(property)) => {
                         let key = if setter {
                             PlanKey::Setter(property)
                         } else {
@@ -855,7 +855,7 @@ impl FileLowering<'_> {
                         };
                         self.slot_plan.interfaces().number(key)
                     }
-                    krusty::fir::ResolvedPropertyOverrideTarget::External(_) => None,
+                    _ => None,
                 };
                 // An interface's table entry cannot convert between carriers; only a class's
                 // accessor, reached through its slot, is bridged.
