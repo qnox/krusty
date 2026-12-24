@@ -196,7 +196,6 @@ controlStructures/breakContinueInExpressions/inlinedBreakContinue/lambdaPassedTo
 controlStructures/forInArray/forInDoubleArrayWithUpcast.kt
 controlStructures/forInArray/forInInlineClassArrayWithUpcast.kt
 controlStructures/kt2416.kt
-controlStructures/kt42455.kt
 controlStructures/tryCatchInExpressions/nonLocalReturnInTryFinally.kt
 controlStructures/tryCatchInExpressions/splitTry.kt
 controlflow/for_loops_array_nullable.kt
