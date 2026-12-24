@@ -87,8 +87,16 @@ impl super::Checker<'_> {
         scope: &CheckerScope<'_>,
         ctx_types: &[Ty],
     ) -> Option<Vec<ResolvedContextArgument>> {
+        self.context_argument_values(scope, ctx_types).ok()
+    }
+
+    /// [`Self::select_context_arguments`] naming the first context parameter no scope value fills.
+    pub(super) fn context_argument_values(
+        &self,
+        scope: &CheckerScope<'_>,
+        ctx_types: &[Ty],
+    ) -> Result<Vec<ResolvedContextArgument>, MissingContextParameter> {
         self.select_context_arguments_with_types(scope, ctx_types)
-            .ok()
             .map(|arguments| {
                 arguments
                     .into_iter()

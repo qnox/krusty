@@ -63,10 +63,12 @@ impl Checker<'_> {
                             selection,
                         ));
                     }
-                    Err(PropertyReadAmbiguity::MissingContext) => {
-                        self.diags.error(
+                    Err(PropertyReadAmbiguity::MissingContext(missing, names)) => {
+                        self.diags.report_error(
                             self.span(expression),
-                            format!("No context argument for '{name}' found."),
+                            crate::diagnostic_wording::no_context_argument(
+                                &missing.display(&names),
+                            ),
                         );
                         return Some(Ty::Error);
                     }

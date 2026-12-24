@@ -361,6 +361,15 @@ pub(crate) fn unresolved_label() -> NamedMessage {
     }
 }
 
+/// `NO_CONTEXT_ARGUMENT`: a call or property access whose context parameter has no argument in
+/// scope. `parameter` is the parameter as kotlinc renders it (`c: String`).
+pub(crate) fn no_context_argument(parameter: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::NO_CONTEXT_ARGUMENT,
+        message: format!("No context argument for '{parameter}' found."),
+    }
+}
+
 /// `CANNOT_CHECK_FOR_ERASED`: a runtime type test whose target's arguments the operand's type does
 /// not prove.
 pub(crate) fn cannot_check_for_erased(rendered: &str) -> NamedMessage {

@@ -333,11 +333,15 @@ impl Checker<'_> {
                     );
                     return;
                 }
-                Some(Err(_)) => {
-                    self.diags.error(
+                Some(Err(PropertyReadAmbiguity::MissingContext(missing, names))) => {
+                    self.diags.report_error(
                         target_span,
-                        format!("No context argument for '{}' found.", site.name),
+                        crate::diagnostic_wording::no_context_argument(&missing.display(&names)),
                     );
+                    return;
+                }
+                Some(Err(other)) => {
+                    self.report_property_read_ambiguity(target_span, site.name, other);
                     return;
                 }
             };
@@ -452,19 +456,23 @@ impl Checker<'_> {
         let context_args = if property.context_count == 0 {
             Vec::new()
         } else {
-            let Some(context_args) = property
+            let context_types = property
                 .getter
                 .params
                 .get(..property.context_count)
-                .and_then(|context_types| self.select_context_arguments(scope, context_types))
-            else {
-                self.diags.error(
-                    target_span,
-                    format!("No context argument for '{}' found.", site.name),
-                );
-                return;
-            };
-            context_args
+                .expect("a property's context parameters are leading getter parameters");
+            match self.context_argument_values(scope, context_types) {
+                Ok(context_args) => context_args,
+                Err(missing) => {
+                    self.diags.report_error(
+                        target_span,
+                        crate::diagnostic_wording::no_context_argument(
+                            &missing.display(&property.context_param_names),
+                        ),
+                    );
+                    return;
+                }
+            }
         };
         self.stmt_lowers.insert(
             site.stmt,
@@ -510,21 +518,22 @@ impl Checker<'_> {
                 .setter
                 .as_ref()
                 .expect("a non-deferred writable property has a setter");
-            let Some(context_types) = setter.params.get(..property.context_count) else {
-                self.diags.error(
-                    target_span,
-                    format!("No context argument for '{name}' found."),
-                );
-                return;
-            };
-            let Some(context_args) = self.select_context_arguments(scope, context_types) else {
-                self.diags.error(
-                    target_span,
-                    format!("No context argument for '{name}' found."),
-                );
-                return;
-            };
-            context_args
+            let context_types = setter
+                .params
+                .get(..property.context_count)
+                .expect("a property's context parameters are leading setter parameters");
+            match self.context_argument_values(scope, context_types) {
+                Ok(context_args) => context_args,
+                Err(missing) => {
+                    self.diags.report_error(
+                        target_span,
+                        crate::diagnostic_wording::no_context_argument(
+                            &missing.display(&property.context_param_names),
+                        ),
+                    );
+                    return;
+                }
+            }
         };
         if property.setter_visibility != Visibility::Public
             && !self.receiver_callable_accessible(

@@ -632,8 +632,8 @@ impl Checker<'_> {
             return Ok(None);
         }
         let context_args = self
-            .select_context_arguments(scope, &local.context_params)
-            .ok_or(PropertyReadAmbiguity::MissingContext)?;
+            .context_argument_values(scope, &local.context_params)
+            .map_err(|missing| PropertyReadAmbiguity::MissingContext(missing, Vec::new()))?;
         let mut property = self
             .resolver()
             .select_member_property_applicable_where(receiver.non_null(), name, |property| {

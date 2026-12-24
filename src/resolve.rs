@@ -5265,12 +5265,9 @@ impl<'a> Checker<'a> {
         let property = match selection {
             TopLevelPropertySelection::Selected(property) => property,
             TopLevelPropertySelection::MissingContext(missing, names) => {
-                self.diags.error(
+                self.diags.report_error(
                     self.member_name_span(expression, name),
-                    format!(
-                        "no context argument for '{}' found.",
-                        missing.display(&names)
-                    ),
+                    crate::diagnostic_wording::no_context_argument(&missing.display(&names)),
                 );
                 return Some(Ty::Error);
             }
@@ -13469,12 +13466,9 @@ impl<'a> Checker<'a> {
                     target_span,
                     format!("overload resolution ambiguity for property '{name}'"),
                 ),
-                PropertyWriteSelection::MissingContext(missing, names) => self.diags.error(
+                PropertyWriteSelection::MissingContext(missing, names) => self.diags.report_error(
                     target_span,
-                    format!(
-                        "No context argument for '{}' found.",
-                        missing.display(&names)
-                    ),
+                    crate::diagnostic_wording::no_context_argument(&missing.display(&names)),
                 ),
                 PropertyWriteSelection::AccessorAmbiguous(candidates) => {
                     self.report_accessor_ambiguity(target_span, candidates)
@@ -13790,10 +13784,14 @@ impl<'a> Checker<'a> {
                             target_span,
                             format!("overload resolution ambiguity for property '{name}'"),
                         ),
-                        PropertyWriteSelection::MissingContext(..) => self.diags.error(
-                            target_span,
-                            format!("No context argument for '{name}' found."),
-                        ),
+                        PropertyWriteSelection::MissingContext(missing, names) => {
+                            self.diags.report_error(
+                                target_span,
+                                crate::diagnostic_wording::no_context_argument(
+                                    &missing.display(&names),
+                                ),
+                            )
+                        }
                         PropertyWriteSelection::AccessorAmbiguous(candidates) => {
                             self.report_accessor_ambiguity(target_span, candidates)
                         }
@@ -33138,9 +33136,9 @@ impl<'a> Checker<'a> {
     }
 
     fn report_missing_context(&mut self, call: ExprId, callable: String) -> Ty {
-        self.diags.error(
+        self.diags.report_error(
             self.call_callee_name_span(call),
-            format!("No context argument for '{callable}' found."),
+            crate::diagnostic_wording::no_context_argument(&callable),
         );
         Ty::Error
     }
@@ -33151,12 +33149,9 @@ impl<'a> Checker<'a> {
         missing: MissingContextParameter,
         names: &[String],
     ) -> Ty {
-        self.diags.error(
+        self.diags.report_error(
             self.call_callee_name_span(call),
-            format!(
-                "no context argument for '{}' found.",
-                missing.display(names)
-            ),
+            crate::diagnostic_wording::no_context_argument(&missing.display(names)),
         );
         Ty::Error
     }
@@ -37460,10 +37455,14 @@ impl<'a> Checker<'a> {
                                 self.span(target),
                                 format!("overload resolution ambiguity for property '{name}'"),
                             ),
-                            PropertyWriteSelection::MissingContext(..) => self.diags.error(
-                                self.span(target),
-                                format!("No context argument for '{name}' found."),
-                            ),
+                            PropertyWriteSelection::MissingContext(missing, names) => {
+                                self.diags.report_error(
+                                    self.span(target),
+                                    crate::diagnostic_wording::no_context_argument(
+                                        &missing.display(&names),
+                                    ),
+                                )
+                            }
                             PropertyWriteSelection::AccessorAmbiguous(candidates) => {
                                 self.report_accessor_ambiguity(self.span(target), candidates)
                             }
@@ -38639,11 +38638,10 @@ impl<'a> Checker<'a> {
                             Ty::Error
                         }
                         TopLevelPropertySelection::MissingContext(missing, names) => {
-                            self.diags.error(
+                            self.diags.report_error(
                                 self.span(e),
-                                format!(
-                                    "no context argument for '{}' found.",
-                                    missing.display(&names)
+                                crate::diagnostic_wording::no_context_argument(
+                                    &missing.display(&names),
                                 ),
                             );
                             Ty::Error

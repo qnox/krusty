@@ -307,9 +307,9 @@ impl Checker<'_> {
                 ty
             }
             Err(missing) => {
-                self.diags.error(
+                self.diags.report_error(
                     self.reference_context_span(e),
-                    format!("no context argument for '{}' found.", missing.display(&[])),
+                    crate::diagnostic_wording::no_context_argument(&missing.display(&[])),
                 );
                 self.set(e, Ty::Error);
                 Ty::Error

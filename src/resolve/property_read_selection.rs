@@ -39,7 +39,7 @@ pub(super) struct PropertyReadMemberSelection {
 pub(super) enum PropertyReadAmbiguity {
     MemberExtension,
     Extension,
-    MissingContext,
+    MissingContext(super::MissingContextParameter, Vec<String>),
     /// A checked body-local property whose declaration the module provider does not publish: an
     /// overlay and provider disagreement, never a missing context value.
     UnpublishedLocalProperty,
@@ -417,10 +417,17 @@ impl Checker<'_> {
                             .getter
                             .params
                             .get(..declaration.context_count)
-                            .ok_or(PropertyReadAmbiguity::MissingContext)?;
+                            .expect(
+                                "a property's context parameters are leading getter parameters",
+                            );
                         let context_args = self
-                            .select_context_arguments(scope, context_types)
-                            .ok_or(PropertyReadAmbiguity::MissingContext)?;
+                            .context_argument_values(scope, context_types)
+                            .map_err(|missing| {
+                                PropertyReadAmbiguity::MissingContext(
+                                    missing,
+                                    declaration.context_param_names.clone(),
+                                )
+                            })?;
                         let mut getter = crate::symbol_resolver::ResolvedMember::from_callable(
                             receiver,
                             declaration.getter.clone(),
@@ -557,9 +564,14 @@ impl Checker<'_> {
                     .getter
                     .params
                     .get(..property.context_count)
-                    .ok_or(PropertyReadAmbiguity::MissingContext)?;
-                self.select_context_arguments(scope, context_types)
-                    .ok_or(PropertyReadAmbiguity::MissingContext)?
+                    .expect("a property's context parameters are leading getter parameters");
+                self.context_argument_values(scope, context_types)
+                    .map_err(|missing| {
+                        PropertyReadAmbiguity::MissingContext(
+                            missing,
+                            property.context_param_names.clone(),
+                        )
+                    })?
             };
             let extension = PropertyReadSelection::Extension(
                 Box::new(ResolvedPropertyAccess {
@@ -715,9 +727,10 @@ impl Checker<'_> {
                 span,
                 format!("overload resolution ambiguity for extension property '{name}'"),
             ),
-            PropertyReadAmbiguity::MissingContext => self
-                .diags
-                .error(span, format!("No context argument for '{name}' found.")),
+            PropertyReadAmbiguity::MissingContext(missing, names) => self.diags.report_error(
+                span,
+                crate::diagnostic_wording::no_context_argument(&missing.display(&names)),
+            ),
             PropertyReadAmbiguity::UnpublishedLocalProperty => self.diags.error(
                 span,
                 super::body_local_property_selection::unpublished_local_property_message(name),

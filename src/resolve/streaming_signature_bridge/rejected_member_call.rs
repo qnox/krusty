@@ -746,10 +746,10 @@ impl ProductionSignatureSemantics<'_> {
         self.record_source_diagnostic(
             scope.owner,
             origin,
-            format!(
-                "no context argument for '{name}: {}' found.",
+            crate::diagnostic_wording::no_context_argument(&format!(
+                "{name}: {}",
                 ty.source_name()
-            ),
+            )),
         )
     }
 
