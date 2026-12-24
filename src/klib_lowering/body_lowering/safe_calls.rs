@@ -4,7 +4,7 @@
 use super::{mismatch, BodyLowering, Lowered};
 use crate::ir::{ExprId, IrBinOp, IrConst, IrExpr, IrTypeOp};
 use crate::metadata::klib_ir::tree::{KlibIrExpr, KlibIrExprId, KlibIrExprKind, KlibIrStatement};
-use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSymbolKind};
+use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbolKind};
 use crate::types::Ty;
 
 /// A read whose non-null proof is in scope where it is lowered.
@@ -26,16 +26,49 @@ pub(super) enum NullProvenRead {
         field: crate::metadata::klib_ir::KlibIrSymbol,
         receiver: crate::metadata::klib_ir::KlibIrSymbol,
     },
+    /// A property read through its getter on a value, inside the code a `null` test of the same
+    /// read guards. kotlinc serializes the smart cast of a stable property to a non-null type as
+    /// the bare getter call, so the narrowing is, as for a value, a fact of the surrounding
+    /// control flow; only a property it proved stable is read without a cast where the type
+    /// has to be non-null.
+    Getter {
+        accessor: crate::metadata::klib_ir::KlibIrSymbol,
+        receiver: crate::metadata::klib_ir::KlibIrSymbol,
+    },
 }
 
 impl NullProvenRead {
     /// The proof a `read` names, when it is a field read on a value or a read of a value.
-    fn from_read(
+    pub(super) fn from_read(
         arena: &crate::metadata::klib_ir::tree::KlibIrArena,
         read: KlibIrExprId,
     ) -> Option<Self> {
         if let KlibIrExprKind::GetValue { symbol, .. } = &arena.expr(read).kind {
             return Some(Self::Value(symbol.clone()));
+        }
+        if let KlibIrExprKind::Call {
+            access,
+            super_qualifier: None,
+        } = &arena.expr(read).kind
+        {
+            if access.origin.as_deref() != Some("GET_PROPERTY")
+                || access.symbol.kind != KlibIrSymbolKind::Function
+                || !matches!(access.symbol.signature, KlibIrSignature::Accessor(_))
+                || !access.type_arguments.is_empty()
+            {
+                return None;
+            }
+            let operands = super::calls::arguments(access);
+            let [Some(receiver)] = operands.as_slice() else {
+                return None;
+            };
+            let KlibIrExprKind::GetValue { symbol, .. } = &arena.expr(*receiver).kind else {
+                return None;
+            };
+            return Some(Self::Getter {
+                accessor: access.symbol.clone(),
+                receiver: symbol.clone(),
+            });
         }
         let KlibIrExprKind::GetField {
             symbol,

@@ -298,6 +298,11 @@ fn builtin_serializers() -> &'static [BuiltinSerializer] {
                 "kotlinx/serialization/internal/InstantSerializer",
                 true,
             ),
+            (
+                "kotlin/time/Duration",
+                "kotlinx/serialization/internal/DurationSerializer",
+                true,
+            ),
         ]
         .into_iter()
         .map(

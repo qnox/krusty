@@ -128,6 +128,7 @@ pub(super) fn declared_symbols(
                 .functions(package, name)
                 .map(|loaded| {
                     published_function(
+                        inventory,
                         identities,
                         loaded,
                         CallablePlacement::Package(package),
@@ -185,6 +186,7 @@ fn package_companion_extensions(
         .companion_functions(package, name)
         .map(|(classifier, extension)| {
             published_function(
+                inventory,
                 identities,
                 &extension.loaded,
                 extension.placement(classifier),
@@ -251,6 +253,7 @@ fn realization_kind(placement: CallablePlacement, extension: bool) -> ExternalCa
 
 /// Normalize one loaded function at `placement` and give it its declaration's identity.
 pub(super) fn published_function(
+    inventory: &PackageInventory,
     identities: &ExternalIdentities,
     loaded: &LoadedFunction,
     placement: CallablePlacement,
@@ -263,7 +266,11 @@ pub(super) fn published_function(
         &loaded.type_parameters,
         enclosing,
     );
-    function.default_values = loaded.defaults.get();
+    function.default_values = super::annotation_construction_defaults::published_defaults(
+        inventory,
+        identities,
+        &loaded.defaults,
+    );
     // Over every logical parameter, context parameters first, as the callee's parameter index
     // counts them.
     let composable = crate::types::type_name(crate::libraries::COMPOSABLE_ANNOTATION);

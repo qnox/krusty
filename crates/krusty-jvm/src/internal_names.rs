@@ -350,6 +350,7 @@ fn declares_mangled_member(ir: &IrFile, function: FunId, facade: TypeName) -> bo
     let foreign_member = ir.foreign_inline_templates.contains(&function)
         && ir.functions[function as usize]
             .dispatch_receiver
+            .or_else(|| ir.companion_blocks.foreign_declaring_class(function))
             .is_some_and(|class| class != facade);
     foreign_member
         || ir
@@ -1231,7 +1232,62 @@ fn sibling_member_is_mangled(
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize_module_name;
+    use super::{declares_mangled_member, sanitize_module_name};
+    use krusty::ir::{
+        AppliedAnnotation, DeclarationAnnotations, IrFile, IrFunction, RetainedAnnotation,
+    };
+    use krusty::types::{
+        type_name, wk, AnnotationRetention, AnnotationSemanticFacts, Ty, Visibility,
+    };
+
+    fn add_foreign_template(ir: &mut IrFile, name: &str, visibility: Visibility) -> u32 {
+        let fid = ir.add_fun(IrFunction {
+            name: name.into(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        ir.foreign_inline_templates.insert(fid);
+        ir.set_method_visibility(fid, visibility);
+        fid
+    }
+
+    #[test]
+    fn foreign_companion_block_internal_template_is_mangled_unless_published_api() {
+        let mut ir = IrFile::default();
+        let facade = type_name("MainKt");
+        let owner = type_name("secrets/Secrets");
+
+        let companion_internal = add_foreign_template(&mut ir, "readSecret", Visibility::Internal);
+        ir.companion_blocks
+            .place_foreign_function(companion_internal, owner);
+
+        let top_level_internal = add_foreign_template(&mut ir, "topHelper", Visibility::Internal);
+
+        let companion_published =
+            add_foreign_template(&mut ir, "publishedSecret", Visibility::Internal);
+        ir.companion_blocks
+            .place_foreign_function(companion_published, owner);
+        ir.function_annotations.insert(
+            companion_published,
+            DeclarationAnnotations::new(vec![RetainedAnnotation {
+                retention: AnnotationRetention::Binary,
+                annotation: AppliedAnnotation {
+                    written_order: None,
+                    internal: wk::published_api(),
+                    values: Vec::new(),
+                },
+                facts: AnnotationSemanticFacts::default(),
+            }]),
+        );
+
+        assert!(declares_mangled_member(&ir, companion_internal, facade));
+        assert!(!declares_mangled_member(&ir, top_level_internal, facade));
+        assert!(!declares_mangled_member(&ir, companion_published, facade));
+    }
 
     #[test]
     fn module_suffix_keeps_letters_and_replaces_the_rest() {

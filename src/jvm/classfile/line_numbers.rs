@@ -287,7 +287,23 @@ impl CodeBuilder {
         if self.bytes.len() <= u16::MAX as usize {
             let pc = self.bytes.len() as u16;
             self.dead_line.revive(&mut self.line_marks, pc);
+            self.dead_line.joined_at = Some(self.bytes.len());
+            self.dead_line.joined_after_never_returning =
+                std::mem::take(&mut self.dead_line.never_returning_run);
         }
+    }
+
+    /// The code being written ends on a call that never returns: the dead run that follows it
+    /// started right after that call.
+    pub fn note_never_returning_call(&mut self) {
+        self.dead_line.never_returning_run = true;
+    }
+
+    /// Whether reachable code resumes right here, nothing was emitted since, and the dead run it
+    /// resumes after started right after a call that never returns.
+    pub fn just_joined_after_never_returning_call(&self) -> bool {
+        self.dead_line.joined_at == Some(self.bytes.len())
+            && self.dead_line.joined_after_never_returning
     }
 
     /// Whether label `index`, bound at `pc`, was bound after that offset's first line entry, so
@@ -536,6 +552,13 @@ pub(super) struct DeadLine {
     /// Resumption offset `(line_marks_index, resume_pc)` for every revived dead line still in
     /// `line_marks`.
     revived_pcs: Vec<(usize, u16)>,
+    /// The offset reachable code last resumed at after dead code, until an instruction follows.
+    joined_at: Option<usize>,
+    /// The code being written ended on a call that never returns, and no dead code has been
+    /// resumed since.
+    never_returning_run: bool,
+    /// The dead run that ended at `joined_at` started right after a call that never returns.
+    joined_after_never_returning: bool,
 }
 
 impl DeadLine {
