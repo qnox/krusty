@@ -17,7 +17,7 @@ pub enum IrEnclosure {
     /// A suspend lambda's body. Whether the lambda is a scope of its own is the backend's: one it
     /// realizes as a class of its own encloses what the body declares, and otherwise the body's
     /// declarations belong to the scope the lambda is written in (see
-    /// [`super::IrFile::lambda_enclosures`]).
+    /// [`super::FunctionFacts::written_in`]).
     Lambda(FunId),
     /// A source property accessor. The common IR keeps the property identity and accessor role;
     /// each backend resolves that pair through its finalized property realization.

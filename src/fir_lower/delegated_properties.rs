@@ -1087,11 +1087,19 @@ pub(super) fn delegated_call_with_dispatch(
                     ))? as u32;
                 let mut arguments = arguments;
                 arguments.insert(callable.shape.context_parameter_count as usize, receiver);
+                let type_arguments = super::source_calls::checked_local_call_type_arguments(
+                    ir,
+                    index,
+                    function,
+                    &call.substitutions,
+                )
+                .map_err(FirFileLoweringFailure::Body)?;
                 let expression = ir.add_expr(IrExpr::MethodCall {
                     class,
                     index: method,
                     receiver: dispatch,
                     args: arguments.into_iter().map(Some).collect(),
+                    type_arguments,
                 });
                 let mut selected_parameters = call
                     .parameters
@@ -1125,11 +1133,20 @@ pub(super) fn delegated_call_with_dispatch(
                             .ok_or(FirFileLoweringFailure::MissingCallable(
                                 callable.declaration,
                             ))? as u32;
+                        let type_arguments =
+                            super::source_calls::checked_local_call_type_arguments(
+                                ir,
+                                index,
+                                function,
+                                &call.substitutions,
+                            )
+                            .map_err(FirFileLoweringFailure::Body)?;
                         let expression = ir.add_expr(IrExpr::MethodCall {
                             class,
                             index: method,
                             receiver,
                             args: arguments.into_iter().map(Some).collect(),
+                            type_arguments,
                         });
                         record_delegated_member_access(
                             ir,
@@ -1238,7 +1255,16 @@ pub(super) fn delegated_call_with_dispatch(
             let function = ir.checked_callable_functions.get(target).copied();
             let declared_parameters = parameters.clone().into_boxed_slice();
             let callee = match function {
-                Some(function) => Callee::Local(function),
+                Some(function) => Callee::Local {
+                    function,
+                    type_arguments: super::source_calls::checked_local_call_type_arguments(
+                        ir,
+                        index,
+                        function,
+                        &call.substitutions,
+                    )
+                    .map_err(FirFileLoweringFailure::Body)?,
+                },
                 None => Callee::Module {
                     target: *target,
                     name: index

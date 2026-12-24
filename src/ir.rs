@@ -228,7 +228,8 @@ pub use null_checks::{NullCheck, NullCheckSite};
 pub use operators::{IrBinOp, IrTypeOp};
 pub use overrides::{IrFunctionOverride, IrPropertyOverride};
 pub use package_declarations::{
-    IrEntryPoint, IrPackageFunction, IrPackageProperty, IrPackageTypeParameter, MainEntryParameters,
+    IrEntryPoint, IrExternalDeclaration, IrPackageFunction, IrPackageProperty,
+    IrPackageTypeParameter, MainEntryParameters,
 };
 pub use progression::{IrProgressionSource, IrRuntimeConstruction, IrRuntimeFunction};
 pub use properties::{
@@ -734,15 +735,14 @@ pub enum IrExpr {
         /// outer receiver or local-class captures. Default ordinals begin after this prefix.
         default_prefix_count: u32,
     },
-    /// A virtual call to a class instance method `methods[index]` of `class` on `receiver`. `args[i] =
-    /// None` means parameter `i` is omitted and takes its default (`p.copy(y=5)`, `f(a)` of `f(a, b=…)`);
-    /// the meaning is backend-agnostic — the JVM realizes omitted args via the `$default` stub + mask,
-    /// another backend may fill them inline. All-`Some` is an ordinary full call.
+    /// A virtual call to a class method `methods[index]` of `class` on `receiver`; `args[i] = None`
+    /// takes parameter `i`'s default, and `type_arguments` records the call's checked arguments.
     MethodCall {
         class: ClassId,
         index: u32,
         receiver: ExprId,
         args: Vec<Option<ExprId>>,
+        type_arguments: Box<[Ty]>,
     },
     /// Read a checked enum entry constant; `self_receiver` preserves a direct enclosing receiver.
     EnumEntry {
@@ -1588,8 +1588,6 @@ pub struct IrFile {
     /// by expression id. A target that realizes one as a class of its own records that class's
     /// enclosure.
     pub callable_reference_enclosures: crate::fx_hash::HashMap<u32, IrEnclosure>,
-    /// The scope each [`IrEnclosure::Lambda`] lambda is written in, by the lambda's function.
-    pub lambda_enclosures: crate::fx_hash::HashMap<FunId, IrEnclosure>,
     /// Every lifting site the file's bodies declare (see [`crate::fir::FirLiftingSite`]), by
     /// sequence and source position: the step's source name, and whether it is lifted at all.
     pub lifting_sequences:
@@ -2000,7 +1998,7 @@ pub struct IrFile {
     pub(crate) enum_initializers: crate::fx_hash::HashMap<ClassId, FunId>,
     /// Bodyless dependency functions the target imports from its host ([`IrHostImport`]).
     pub host_imports: crate::fx_hash::HashMap<FunId, IrHostImport>,
-    /// JavaScript host implementations of dependency declarations.
+    /// JavaScript host implementations of checked source and dependency declarations.
     pub js_externals: crate::fx_hash::HashMap<FunId, IrJsExternal>,
     /// Compiler-generated functions that guard and run dependency files' top-level initialization.
     pub dependency_file_initializers: crate::fx_hash::HashSet<FunId>,

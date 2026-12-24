@@ -1008,6 +1008,7 @@ pub enum FirExprKind {
         /// Checker-applied value parameters, including context slots but excluding the extension
         /// receiver and lifted captures. Varargs retain their complete selected array type.
         parameter_types: Box<[ResolvedTy]>,
+        type_arguments: Box<[ResolvedTy]>,
     },
     /// Invocation of an already-typed function value. The callable expression, optional reflection
     /// interface owner (when invoked as e.g. `KProperty0`), and final parameter types are semantic
@@ -1083,6 +1084,7 @@ pub enum FirExprKind {
         /// parameters, bound into the reference exactly as for any other declaration.
         context_arguments: Box<[FirReceiver]>,
         adaptation: Option<Box<FirReferenceAdaptation>>,
+        type_arguments: Box<[ResolvedTy]>,
     },
     /// Reflection value supplied to a checked local delegated-property convention call: the
     /// property, and its `ordinal` among its lexical class's local delegated properties.

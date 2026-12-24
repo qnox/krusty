@@ -635,7 +635,7 @@ mod tests {
             param_checks: vec![],
         });
         let mismatched_call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(callee)),
+            callee: Box::new(Callee::local(callee)),
             dispatch_receiver: None,
             args: vec![],
         });
