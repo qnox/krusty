@@ -11,7 +11,8 @@ use super::analysis::{analyze_liveness_with_graph, ControlFlowGraph, VariableLiv
 use super::insn_list::EditableMethod;
 use super::optimization_limits::fits_optimization;
 use crate::jvm::inliner::local_sorter::{instruction_slot, local_width, Sorter};
-use crate::jvm::method_node::{InlineLocalRange, Insn, LabelId, MethodNode, Node};
+
+use crate::jvm::method_node::{InlineLocalRange, Insn, LabelId, LocalVariable, MethodNode, Node};
 
 struct Positions {
     labels: Vec<usize>,
@@ -243,7 +244,163 @@ pub(crate) fn sort_scoped_locals(method: &mut MethodNode) -> bool {
 /// Lay out spliced inline-body locals as kotlinc's `LocalVariablesSorter` sees them after
 /// `preprocessNodeBeforeInline`, before `OptimizationMethodVisitor` transforms temporaries.
 pub(crate) fn sort_scoped_locals_before_optimization(method: &mut MethodNode) -> bool {
-    sort_scoped_locals_with_mode(method, true)
+    let preprocessed =
+        std::env::var_os("KRUSTY_NO_FOLD").is_none() && preprocess_spliced_bodies(method);
+    sort_scoped_locals_with_mode(method, true) || preprocessed
+}
+
+/// `items` with the ones `is_inside` selects replaced by their counterpart in `replacement`
+/// (the entry that `same` pairs with it), each standing where the original stood: a debug table
+/// lists entries in declaration order, which a body's neighbours outside it share. Entries the
+/// replacement adds follow the last one replaced; one it lacks is dropped.
+fn replace_in_place<T>(
+    items: Vec<T>,
+    is_inside: impl Fn(&T) -> bool,
+    same: impl Fn(&T, &T) -> bool,
+    mut replacement: Vec<T>,
+) -> Vec<T> {
+    let last_inside = items.iter().rposition(&is_inside);
+    let mut out = Vec::with_capacity(items.len());
+    for (at, item) in items.into_iter().enumerate() {
+        if !is_inside(&item) {
+            out.push(item);
+        } else if let Some(found) = replacement.iter().position(|new| same(&item, new)) {
+            out.push(replacement.remove(found));
+        }
+        if Some(at) == last_inside {
+            out.append(&mut replacement);
+        }
+    }
+    out.append(&mut replacement);
+    out
+}
+
+/// kotlinc preprocesses an inlined body as a node of its own (`preprocessNodeBeforeInline`) and
+/// only then splices it, so the body's temporaries are folded before the caller's own pass sees
+/// them. A structurally spliced body is folded here the same way: as a standalone method over
+/// its range, with the caller's locals below the range's first local left alone. The range's
+/// labels stay. A body the analysis does not model, or a rewrite that would drop a label a table
+/// outside the body still names, is left as it is.
+fn preprocess_spliced_bodies(method: &mut MethodNode) -> bool {
+    let ranges = method.inline_local_ranges.clone();
+    let mut changed = false;
+    for scope in ranges {
+        let positions = Positions::new(method);
+        let nodes = positions.nodes(scope.start, scope.end);
+        if nodes.start >= nodes.end || nodes.end >= method.nodes.len() {
+            continue;
+        }
+        let region = nodes.start..nodes.end + 1;
+        let inside: BTreeSet<LabelId> = method.nodes[region.clone()]
+            .iter()
+            .filter_map(|node| match node {
+                Node::Label(label) => Some(*label),
+                _ => None,
+            })
+            .collect();
+        let mut body = method.clone();
+        body.inline_local_ranges.clear();
+        body.marker_ends.clear();
+        body.dead_arrival_labels.clear();
+        body.nodes = method.nodes[region.clone()].to_vec();
+        body.try_catch_blocks = method
+            .try_catch_blocks
+            .iter()
+            .filter(|block| {
+                inside.contains(&block.start)
+                    && inside.contains(&block.end)
+                    && inside.contains(&block.handler)
+            })
+            .cloned()
+            .collect();
+        body.local_variables = method
+            .local_variables
+            .iter()
+            .filter(|local| inside.contains(&local.start) && inside.contains(&local.end))
+            .cloned()
+            .collect();
+        // A jump that leaves the region has no target in the standalone copy.
+        let jumps_out = body.nodes.iter().any(|node| match node {
+            Node::Insn(insn) => insn
+                .jump_targets()
+                .into_iter()
+                .any(|label| !inside.contains(&label)),
+            Node::Line { .. } | Node::Label(_) => false,
+        });
+        if jumps_out {
+            continue;
+        }
+        // A variable that starts in the body and ends after it still keeps a `nop` at its start.
+        // It joins the standalone copy with the body's end for that, and does not come back.
+        let kept_open: Vec<_> = method
+            .local_variables
+            .iter()
+            .filter(|local| inside.contains(&local.start) && !inside.contains(&local.end))
+            .cloned()
+            .collect();
+        body.local_variables
+            .extend(kept_open.iter().cloned().map(|local| LocalVariable {
+                end: scope.end,
+                ..local
+            }));
+        let before = body.nodes.clone();
+        super::temporaries::eliminate_spliced_body(&mut body, &(0..scope.first_local));
+        if body.nodes == before {
+            continue;
+        }
+        body.local_variables.retain(|local| {
+            !kept_open.iter().any(|open| {
+                open.name == local.name && open.desc == local.desc && open.start == local.start
+            })
+        });
+        let mut folded = method.clone();
+        folded.nodes.splice(region, body.nodes);
+        // Entries of the standalone copy replace the originals it was built from, where the
+        // first of them stood.
+        folded.local_variables = replace_in_place(
+            std::mem::take(&mut folded.local_variables),
+            |local| inside.contains(&local.start) && inside.contains(&local.end),
+            |old, new| old.name == new.name && old.desc == new.desc,
+            body.local_variables,
+        );
+        folded.try_catch_blocks = replace_in_place(
+            std::mem::take(&mut folded.try_catch_blocks),
+            |block| {
+                inside.contains(&block.start)
+                    && inside.contains(&block.end)
+                    && inside.contains(&block.handler)
+            },
+            |old, new| old.start == new.start && old.handler == new.handler,
+            body.try_catch_blocks,
+        );
+        let defined: BTreeSet<LabelId> = folded
+            .nodes
+            .iter()
+            .filter_map(|node| match node {
+                Node::Label(label) => Some(*label),
+                _ => None,
+            })
+            .collect();
+        let named_elsewhere = folded
+            .referenced_labels()
+            .into_iter()
+            .chain(
+                folded
+                    .inline_local_ranges
+                    .iter()
+                    .flat_map(|range| [range.start, range.end]),
+            )
+            .chain(folded.marker_ends.iter().copied())
+            .chain(folded.dead_arrival_labels.iter().copied());
+        if named_elsewhere
+            .into_iter()
+            .all(|label| defined.contains(&label))
+        {
+            *method = folded;
+            changed = true;
+        }
+    }
+    changed
 }
 
 /// FixStack has materialized its reservations. Preserve the editable node identities, including
