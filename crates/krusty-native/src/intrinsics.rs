@@ -2042,6 +2042,7 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
     {
         return match (signature.name, signature.params) {
             ("set", [_]) => Some("kt_list_iterator_set"),
+            ("add", [_]) => Some("kt_list_iterator_add"),
             _ => None,
         };
     }
