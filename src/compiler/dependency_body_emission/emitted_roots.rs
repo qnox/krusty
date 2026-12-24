@@ -253,6 +253,23 @@ pub(super) fn declarations(
         if !visited.insert(identity.clone()) {
             continue;
         }
+        // A constructor or member of an external class private to its file is the host's own: it
+        // is called as the JavaScript operation it names, and its class is never materialized.
+        if capabilities.target_imports_js_externals && !externals.contains_key(&identity) {
+            if let Some(contract) =
+                crate::klib_lowering::js_externals::authenticate_file_private_class_member(
+                    platform, bodies, &identity,
+                )
+                .map_err(|reason| {
+                    format!(
+                        "an invalid KLIB JavaScript external declaration {identity:?}: {reason:?}"
+                    )
+                })?
+            {
+                js_externals.insert(identity, contract);
+                continue;
+            }
+        }
         // A private member of a materialized class has no provider declaration; the member calling it
         // authenticates its class, and it is emitted as that member is. So has an internal member,
         // or a member of an internal class, which a body of its library calls from any class or
