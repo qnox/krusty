@@ -138,6 +138,25 @@ pub(in crate::resolve) fn validate_top_level_property_shape(
     }
 }
 
+/// How a member property obtains its value, as the shape check needs it.
+#[derive(Clone, Copy)]
+pub(in crate::resolve) struct MemberPropertyValue {
+    pub(in crate::resolve) getter_declared: bool,
+    pub(in crate::resolve) getter_has_body: bool,
+    pub(in crate::resolve) setter_has_body: bool,
+    pub(in crate::resolve) has_initializer: bool,
+    pub(in crate::resolve) delegated: bool,
+}
+
+/// The modifiers that excuse a member property from having a value.
+#[derive(Clone, Copy)]
+pub(in crate::resolve) struct MemberPropertyModifiers {
+    pub(in crate::resolve) lateinit: bool,
+    pub(in crate::resolve) is_abstract: bool,
+    pub(in crate::resolve) is_external: bool,
+    pub(in crate::resolve) is_expect: bool,
+}
+
 pub(in crate::resolve) fn validate_member_property(
     property: &PropDecl,
     owner_is_interface: bool,
@@ -146,53 +165,64 @@ pub(in crate::resolve) fn validate_member_property(
     validate_member_property_shape(
         property.span,
         owner_is_interface,
-        property.getter_declared,
-        property.getter.is_some(),
-        property.init.is_some(),
-        property.delegate.is_some(),
-        property.is_lateinit,
-        property.is_abstract,
-        property.is_external,
-        property.is_expect,
+        MemberPropertyValue {
+            getter_declared: property.getter_declared,
+            getter_has_body: property.getter.is_some(),
+            setter_has_body: property
+                .setter
+                .as_ref()
+                .is_some_and(|setter| setter.body.is_some()),
+            has_initializer: property.init.is_some(),
+            delegated: property.delegate.is_some(),
+        },
+        MemberPropertyModifiers {
+            lateinit: property.is_lateinit,
+            is_abstract: property.is_abstract,
+            is_external: property.is_external,
+            is_expect: property.is_expect,
+        },
         diags,
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(in crate::resolve) fn validate_member_property_shape(
     span: Span,
     owner_is_interface: bool,
-    getter_declared: bool,
-    getter_has_body: bool,
-    has_initializer: bool,
-    delegated: bool,
-    lateinit: bool,
-    is_abstract: bool,
-    is_external: bool,
-    is_expect: bool,
+    value: MemberPropertyValue,
+    modifiers: MemberPropertyModifiers,
     diags: &mut DiagSink,
 ) {
-    if owner_is_interface && has_initializer {
+    if owner_is_interface && value.has_initializer {
         diags.error(span, "property initializers are not allowed in interfaces");
     }
     // A written default getter supplies no value of its own. Unlike an entirely accessor-less
     // member, it cannot be a deferred constructor assignment. Keep this distinction in the AST and
     // diagnose it here; general definite assignment remains the constructor-flow checker's job.
-    if getter_declared
-        && !getter_has_body
-        && !has_initializer
-        && !delegated
+    if value.getter_declared
+        && !value.getter_has_body
+        && !value.has_initializer
+        && !value.delegated
         && !owner_is_interface
-        && !lateinit
-        && !is_abstract
-        && !is_external
-        && !is_expect
+        && !modifiers.lateinit
+        && !modifiers.is_abstract
+        && !modifiers.is_external
+        && !modifiers.is_expect
     {
-        diags.error_named(
-            span,
-            crate::diag::names::MUST_BE_INITIALIZED_OR_BE_ABSTRACT,
-            "property must be initialized or be abstract",
-        );
+        // kotlinc suggests making the property abstract only when its accessors are the default
+        // ones; a written setter body already commits the property to a backing field.
+        if value.setter_has_body {
+            diags.error_named(
+                span,
+                crate::diag::names::MUST_BE_INITIALIZED,
+                "property must be initialized",
+            );
+        } else {
+            diags.error_named(
+                span,
+                crate::diag::names::MUST_BE_INITIALIZED_OR_BE_ABSTRACT,
+                "property must be initialized or be abstract",
+            );
+        }
     }
 }
 

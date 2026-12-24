@@ -11,7 +11,9 @@
 //! members, constructors — once each shape's signature construction takes an explicit context
 //! instead of reaching for those locals. Do not add another declaration shape to it in place.
 
-use super::declaration_validation::BODYLESS_PROPERTY_DECLARATION;
+use super::declaration_validation::{
+    MemberPropertyModifiers, MemberPropertyValue, BODYLESS_PROPERTY_DECLARATION,
+};
 use super::*;
 use crate::fir::DeclarationFlags;
 use crate::resolve::class_signature::stored_in;
@@ -1956,14 +1958,22 @@ pub(in crate::resolve) fn collect_signatures_with_cp_impl(
                             validate_member_property_shape(
                                 property_header.span,
                                 owner_is_interface,
-                                property_header.getter_declared,
-                                flags.has(crate::fir::DeclarationFlags::CUSTOM_GETTER),
-                                flags.has(crate::fir::DeclarationFlags::HAS_INITIALIZER),
-                                flags.has(crate::fir::DeclarationFlags::DELEGATED),
-                                flags.has(crate::fir::DeclarationFlags::LATEINIT),
-                                flags.has(crate::fir::DeclarationFlags::ABSTRACT),
-                                flags.has(crate::fir::DeclarationFlags::EXTERNAL),
-                                flags.has(crate::fir::DeclarationFlags::EXPECT),
+                                MemberPropertyValue {
+                                    getter_declared: property_header.getter_declared,
+                                    getter_has_body: flags
+                                        .has(crate::fir::DeclarationFlags::CUSTOM_GETTER),
+                                    setter_has_body: flags
+                                        .has(crate::fir::DeclarationFlags::SETTER_HAS_BODY),
+                                    has_initializer: flags
+                                        .has(crate::fir::DeclarationFlags::HAS_INITIALIZER),
+                                    delegated: flags.has(crate::fir::DeclarationFlags::DELEGATED),
+                                },
+                                MemberPropertyModifiers {
+                                    lateinit: flags.has(crate::fir::DeclarationFlags::LATEINIT),
+                                    is_abstract: flags.has(crate::fir::DeclarationFlags::ABSTRACT),
+                                    is_external: flags.has(crate::fir::DeclarationFlags::EXTERNAL),
+                                    is_expect: flags.has(crate::fir::DeclarationFlags::EXPECT),
+                                },
                                 diags,
                             );
                             validate_context_property_shape(
