@@ -71,7 +71,11 @@ impl FlexibleValue {
     /// This fact with the parameter names `spelling` records on the arguments of `ty`, the checked
     /// type of the value that owns them.
     fn with_parameter_names(self, ty: Ty, spelling: &Spelled) -> Self {
-        if spelling.args.iter().all(|argument| argument.parameter_name.is_none()) {
+        if spelling
+            .args
+            .iter()
+            .all(|argument| argument.parameter_name.is_none())
+        {
             return self;
         }
         let mut fact = if matches!(self.shape, FlexibleShape::None) {
@@ -158,11 +162,12 @@ impl FlexibleValue {
                 (None, None)
             };
         FlexibleValue {
-            parameter_name: if self.parameter_name == other.parameter_name {
-                self.parameter_name.clone()
-            } else {
-                None
-            },
+            // kotlinc keeps the first candidate's name when every candidate carries one, and none
+            // when a candidate (a declared type) lacks it.
+            parameter_name: self
+                .parameter_name
+                .clone()
+                .filter(|_| other.parameter_name.is_some()),
             source: if self.source == other.source {
                 self.source
             } else {
@@ -237,7 +242,10 @@ impl FlexibleValue {
             _ => preferred_interval(self, other),
         };
         FlexibleValue {
-            parameter_name: self.parameter_name.clone().or_else(|| other.parameter_name.clone()),
+            parameter_name: self
+                .parameter_name
+                .clone()
+                .or_else(|| other.parameter_name.clone()),
             source: match (&self.shape, &other.shape) {
                 (FlexibleShape::None, _) => other.source.or(self.source),
                 (_, FlexibleShape::None) => self.source.or(other.source),
