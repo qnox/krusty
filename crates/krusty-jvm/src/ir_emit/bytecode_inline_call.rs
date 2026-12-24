@@ -817,7 +817,13 @@ impl Emitter<'_> {
                     )
                 })
                 .ok_or("an inlined lambda's parameter published no modifier")?;
-            let argument = self.inline_lambda_node(argument, target.name, crossinline)?;
+            let erased_by_callee = index
+                .checked_sub(leading_non_argument_operands)
+                .is_some_and(|parameter| {
+                    self.lambda_result_erased_by_callee(call_expression, parameter)
+                });
+            let argument =
+                self.inline_lambda_node(argument, target.name, crossinline, erased_by_callee)?;
             let start = captured.len();
             for &(capture, ty) in &argument.captures {
                 captured.push(Parameter {
