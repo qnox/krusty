@@ -1854,6 +1854,16 @@ fn native_official_dependency_adapted_function_references_run() {
     );
 }
 
+/// A library body references public generic functions: unbound, bound to a receiver, and through
+/// the expected type of a standard-library call.
+#[test]
+fn native_official_dependency_references_public_generic_functions_run() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyReferencesPublicGenericFunction.kt"),
+        "DependencyReferencesPublicGenericFunction",
+    );
+}
+
 /// A library member returns `setOf` of an anonymous object as a set of its supertype.
 #[test]
 fn native_official_dependency_returns_a_set_of_an_anonymous_object_runs() {

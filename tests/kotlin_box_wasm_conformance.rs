@@ -1937,6 +1937,27 @@ fn wasm_library_adapted_function_references_run() {
 }
 
 #[test]
+fn wasm_library_references_public_generic_functions_run() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyReferencesPublicGenericFunction.kt");
+    let stem = "DependencyReferencesPublicGenericFunction";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the public generic function references");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "public generic function references on {}",
+            target.name()
+        );
+    }
+}
+
+#[test]
 fn wasm_library_unbound_reference_to_an_extension_function_runs() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyReferencesExtensionFunctionAsReflectiveType.kt"
