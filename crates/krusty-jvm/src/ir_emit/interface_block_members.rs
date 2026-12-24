@@ -118,7 +118,7 @@ pub(super) struct DefaultAccessors {
 
 impl DefaultAccessors {
     pub(super) fn new(ir: &IrFile, c: &IrClass) -> Self {
-        let accessors = source_ordered_members(ir, c, None)
+        let accessors = source_ordered_members(ir, c, None, None)
             .into_iter()
             .filter_map(|member| match member {
                 SourceOrderedMember::StaticDefaultAccessor(index, accessor) => {
