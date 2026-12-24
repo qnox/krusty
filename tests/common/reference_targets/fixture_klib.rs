@@ -179,7 +179,10 @@ fn run_program_producers(
             .arg(&output)
             .arg("-libraries")
             .arg(std::env::join_paths(classpath).expect("join the KLIB paths"))
-            .arg(format!("-Xklib-relative-path-base={}", source_dir.display()))
+            .arg(format!(
+                "-Xklib-relative-path-base={}",
+                source_dir.display()
+            ))
             .args(&paths)
             .output()
             .expect("run kotlinc-wasm");
@@ -233,12 +236,99 @@ fn stored_archive(root: &Path) -> Vec<u8> {
     let mut files = Vec::new();
     collect(&root.join("default"), "default", &mut files);
     let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Stored);
+    let options =
+        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
     for (name, path) in files {
         writer.start_file(name, options).expect("start a ZIP entry");
         std::io::Write::write_all(&mut writer, &std::fs::read(path).expect("read an entry"))
             .expect("write a ZIP entry");
     }
-    writer.finish().expect("finish the ZIP archive").into_inner()
+    writer
+        .finish()
+        .expect("finish the ZIP archive")
+        .into_inner()
+}
+
+/// The Kotlin release whose Kotlin/Wasm compiler wrote the whole-program fixtures.
+const WHOLE_PROGRAM_RELEASE: &str = "2.5.0";
+
+/// `exact_owner` and `caller` of `tests/fixtures/klib_whole_program_link`, as the archives
+/// `owner.klib` and `caller.klib`. The caller's manifest lists no edge to the owner.
+pub fn wasm_whole_program_link() -> BTreeMap<String, Vec<u8>> {
+    wasm_js_program_klibs(
+        WHOLE_PROGRAM_RELEASE,
+        &[
+            ProgramLibrary {
+                archive: "owner",
+                module: "exact_owner",
+                sources: &[(
+                    "Producer.kt",
+                    include_str!("../../fixtures/klib_whole_program_link/Producer.kt"),
+                )],
+                compiled_against: &[],
+                depends: Depends::Written,
+            },
+            ProgramLibrary {
+                archive: "caller",
+                module: "caller",
+                sources: &[(
+                    "Caller.kt",
+                    include_str!("../../fixtures/klib_whole_program_link/Caller.kt"),
+                )],
+                compiled_against: &["owner"],
+                depends: Depends::Dropped,
+            },
+        ],
+    )
+}
+
+/// The four archives of `tests/fixtures/klib_whole_program_inheritance`: `owner`, `alternate`,
+/// `caller` (no edge to the owner) and `caller_with_manifest` (the same caller listing the owner).
+pub fn wasm_whole_program_inheritance() -> BTreeMap<String, Vec<u8>> {
+    let owner = include_str!("../../fixtures/klib_whole_program_inheritance/Owner.kt");
+    let alternative = include_str!("../../fixtures/klib_whole_program_inheritance/Alternative.kt");
+    let caller = include_str!("../../fixtures/klib_whole_program_inheritance/Caller.kt");
+    wasm_js_program_klibs(
+        WHOLE_PROGRAM_RELEASE,
+        &[
+            ProgramLibrary {
+                archive: "owner",
+                module: "inherited_owner",
+                sources: &[("Owner.kt", owner)],
+                compiled_against: &[],
+                depends: Depends::Written,
+            },
+            ProgramLibrary {
+                archive: "alternate",
+                module: "inherited_alternate",
+                sources: &[("Alternative.kt", alternative)],
+                compiled_against: &[],
+                depends: Depends::Written,
+            },
+            ProgramLibrary {
+                archive: "caller",
+                module: "inherited_caller",
+                sources: &[("Caller.kt", caller)],
+                compiled_against: &["owner"],
+                depends: Depends::Dropped,
+            },
+            ProgramLibrary {
+                archive: "caller_with_manifest",
+                module: "inherited_caller",
+                sources: &[("Caller.kt", caller)],
+                compiled_against: &["owner"],
+                depends: Depends::Only(&["inherited_owner"]),
+            },
+        ],
+    )
+}
+
+/// Write `archives` as `<name>.klib` files in a new scratch directory and return it.
+pub fn write_archives(archives: &BTreeMap<String, Vec<u8>>) -> std::path::PathBuf {
+    let directory = crate::common::scratch_dir().expect("allocate a fixture KLIB directory");
+    for (name, bytes) in archives {
+        std::fs::write(directory.join(format!("{name}.klib")), bytes)
+            .expect("write a fixture KLIB");
+    }
+    directory
 }
