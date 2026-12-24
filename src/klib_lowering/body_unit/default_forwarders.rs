@@ -62,6 +62,20 @@ impl<'s> Linker<'_, 's> {
         };
         let function = declare_function(ir, &header);
         ir.facts_mut(function).forwards_receiver = true;
+        // The forwarder declares the type parameters of the member it forwards to, which a call of
+        // it binds as it binds the member's own.
+        if !declaration.type_parameters.is_empty() {
+            super::super::function_lowering::sign_type_parameters(
+                ir,
+                function,
+                declaration,
+                &header,
+                selected,
+                &mut |name| {
+                    self.bound_is_interface(&identity.module, header.type_parameters(), name)
+                },
+            )?;
+        }
         let ret = header.ret();
         let mut operands = header
             .params()
