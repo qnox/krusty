@@ -546,15 +546,10 @@ compiler/testData/diagnostics/tests/cast/StableTypeForUselessCast.kt
 compiler/testData/diagnostics/tests/cast/UselessSafeCast.kt
 compiler/testData/diagnostics/tests/cast/WhenErasedDisallowFromAny.kt
 compiler/testData/diagnostics/tests/cast/bare/AsNestedBare.kt
-compiler/testData/diagnostics/tests/cast/bare/AsNullableNotEnough.kt
 compiler/testData/diagnostics/tests/cast/bare/ErrorsInSubstitution.kt
 compiler/testData/diagnostics/tests/cast/bare/FromErrorType.kt
-compiler/testData/diagnostics/tests/cast/bare/NullableAsNotEnough.kt
-compiler/testData/diagnostics/tests/cast/bare/NullableAsNullableNotEnough.kt
 compiler/testData/diagnostics/tests/cast/bare/RedundantNullable.kt
-compiler/testData/diagnostics/tests/cast/bare/UnrelatedAs.kt
 compiler/testData/diagnostics/tests/cast/bare/UnrelatedColon.kt
-compiler/testData/diagnostics/tests/cast/bare/UnrelatedIs.kt
 compiler/testData/diagnostics/tests/cast/checkCastToNullableType.kt
 compiler/testData/diagnostics/tests/cast/classVsClassIsCheck.kt
 compiler/testData/diagnostics/tests/cast/classVsClassIsCheckAndIntersectionType.kt

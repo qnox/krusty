@@ -182,10 +182,12 @@ use candidate_display::{
     ambiguous_classifier_message, classifier_access_display_from_shape,
     inaccessible_classifier_message,
 };
+mod bare_type_arguments;
 mod capture_analysis;
 pub(crate) mod capture_field_order;
 mod capture_storage;
 mod cast_erasure;
+use bare_type_arguments::BareType;
 mod cast_narrowing;
 mod catch_flow;
 mod checked_symbol_publication;
@@ -29996,21 +29998,28 @@ impl<'a> Checker<'a> {
     /// star projection, while fixed components of the expansion remain exact. This is deliberately
     /// separate from [`Self::type_ref_ty`], because an omitted argument in a declaration type is
     /// still an arity error.
+    /// The formals and expansion of the generic alias `reference` names without arguments.
+    fn bare_alias_shape(
+        &self,
+        scope: &CheckerScope<'_>,
+        reference: &TypeRef,
+    ) -> Option<(Vec<String>, Ty)> {
+        (reference.targs.is_empty() && reference.arg.is_none() && reference.fun_params.is_empty())
+            .then(|| {
+                scope
+                    .type_alias(&reference.name)
+                    .map(|alias| (alias.formals, alias.expansion))
+                    .or_else(|| {
+                        self.scoped_source_alias_identity(scope, &reference.name)
+                            .and_then(|identity| self.source_alias_expansion(identity))
+                    })
+                    .filter(|(formals, _)| !formals.is_empty())
+            })
+            .flatten()
+    }
+
     fn runtime_type_ref_ty(&mut self, scope: &CheckerScope<'_>, reference: &TypeRef) -> Ty {
-        let bare_alias = (reference.targs.is_empty()
-            && reference.arg.is_none()
-            && reference.fun_params.is_empty())
-        .then(|| {
-            scope
-                .type_alias(&reference.name)
-                .map(|alias| (alias.formals, alias.expansion))
-                .or_else(|| {
-                    self.scoped_source_alias_identity(scope, &reference.name)
-                        .and_then(|identity| self.source_alias_expansion(identity))
-                })
-                .filter(|(formals, _)| !formals.is_empty())
-        })
-        .flatten();
+        let bare_alias = self.bare_alias_shape(scope, reference);
         let Some((formals, expansion)) = bare_alias else {
             return self.with_bare_outermost_type(reference, |checker| {
                 checker.type_ref_ty(scope, reference)
@@ -37133,6 +37142,19 @@ impl<'a> Checker<'a> {
             // unresolved reference.
             if !tt.contains_error() || function_shape.is_some() {
                 let operand_ty = self.type_test_operand_ty(scope, operand, ot);
+                if let Some(bare) = self.bare_type_reference(scope, &ty, tt) {
+                    let rejected = match bare {
+                        Ok(bare) => self
+                            .bare_type_application(operand_ty, bare.classifier)
+                            .is_none()
+                            .then_some(bare.classifier),
+                        Err(classifier) => Some(classifier),
+                    };
+                    if let Some(classifier) = rejected {
+                        self.report_no_type_arguments_on_rhs(&ty, classifier);
+                        return Ty::Error;
+                    }
+                }
                 let reified_target =
                     tt.non_null().is_ty_param() && scope.reified_tparam(&ty.name).is_some();
                 let erased = self.is_cast_erased(operand_ty, tt, reified_target);
@@ -37262,6 +37284,24 @@ impl<'a> Checker<'a> {
             // Cast validity and its result type are source semantics. Boxing, unboxing and a JVM
             // `checkcast` sequence are emission choices; a backend that cannot realize a valid cast
             // must fail in lowering instead of making the frontend reject Kotlin (`42 as T`).
+            let tt = match self.bare_type_reference(scope, &ty, tt) {
+                None => tt,
+                Some(Ok(bare))
+                    if self
+                        .bare_type_application(operand_ty, bare.classifier)
+                        .is_some() =>
+                {
+                    if bare.nullable {
+                        Ty::nullable(bare.classifier)
+                    } else {
+                        bare.classifier
+                    }
+                }
+                Some(Ok(BareType { classifier, .. })) | Some(Err(classifier)) => {
+                    self.report_no_type_arguments_on_rhs(&ty, classifier);
+                    return Ty::Error;
+                }
+            };
             // A safe cast `x as? T` has type `T?` — `null` on a runtime mismatch. For a primitive `T`
             // (`as? Int`) that nullable form is the boxed wrapper (`Int?`). A plain `x as T` keeps `T`.
             let tt = self.record_runtime_cast(scope, e, operand, operand_ty, tt, nullable);

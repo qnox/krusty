@@ -361,6 +361,22 @@ pub(crate) fn unresolved_label() -> NamedMessage {
     }
 }
 
+/// `NO_TYPE_ARGUMENTS_ON_RHS`: a bare generic type on the right of `is` or `as` whose arguments the
+/// operand's type does not give. `starred` is the type applied to star projections.
+pub(crate) fn no_type_arguments_on_rhs(count: usize, starred: &str) -> NamedMessage {
+    let expected = if count == 1 {
+        "One type argument".to_string()
+    } else {
+        format!("{count} type arguments")
+    };
+    NamedMessage {
+        name: names::NO_TYPE_ARGUMENTS_ON_RHS,
+        message: format!(
+            "{expected} expected. Use '{starred}' if you do not intend to pass type arguments."
+        ),
+    }
+}
+
 /// `CANNOT_CHECK_FOR_ERASED`: a runtime type test whose target's arguments the operand's type does
 /// not prove.
 pub(crate) fn cannot_check_for_erased(rendered: &str) -> NamedMessage {
