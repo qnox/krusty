@@ -576,6 +576,9 @@ impl BodyFirChecker<'_> {
 
         if let Some(source) = self.enclosing_storage_receiver_source(owner) {
             let receiver_ty = self.receiver_instance_type(Some(owner), ty, span)?;
+            if let Some(span) = span {
+                self.body.add_capture_use(span, "<this>");
+            }
             self.body
                 .add_implicit_receiver_capture(FirImplicitReceiverCapture {
                     origin,
@@ -801,6 +804,9 @@ impl BodyFirChecker<'_> {
                 selected_ty,
                 span,
             )?;
+            if let Some(span) = span {
+                self.body.add_capture_use(span, "<this>");
+            }
             self.body
                 .add_implicit_receiver_capture(FirImplicitReceiverCapture {
                     origin,
@@ -997,6 +1003,9 @@ impl BodyFirChecker<'_> {
                 .classifier,
         ))
         .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
+        if let Some(span) = span {
+            self.body.add_capture_use(span, "<this>");
+        }
         self.body
             .add_implicit_receiver_capture(FirImplicitReceiverCapture {
                 origin,
@@ -3064,6 +3073,7 @@ impl BodyFirChecker<'_> {
                 lhs: field,
                 rhs: null,
                 zero_divisor: None,
+                source_operator: false,
             });
         }
         let selected = self

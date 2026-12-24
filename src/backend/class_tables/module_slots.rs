@@ -29,7 +29,6 @@ use crate::fir::{
 use crate::ir::FunId;
 use crate::types::{SemanticCallRole, Ty, TypeName};
 
-use super::members::any_slot;
 use super::{AnyMember, FunctionInvoke, Representation, ThrowableMember, Unsupported};
 
 /// A member's identity in a planned table, the same in every file.
@@ -587,7 +586,7 @@ impl Planner<'_> {
                 }
             }
             // One realizing a redeclared `kotlin.Any` member answers at that member's fixed slot.
-            let fixed = any_slot(forwarder.overridden_role);
+            let fixed = forwarder.any_member.map(AnyMember::slot);
             let slot = place(&mut entries, fixed.or(replaces), PlannedSlot::Member(key));
             slots.insert(key, slot);
         }
@@ -628,7 +627,9 @@ impl Planner<'_> {
             .iter()
             .filter(|edge| edge.implementation == callable)
             .collect::<Vec<_>>();
-        let any_replaces = edges.iter().find_map(|edge| any_slot(edge.overridden_role));
+        let any_replaces = edges
+            .iter()
+            .find_map(|edge| edge.any_member.map(AnyMember::slot));
         let invoke = edges.iter().any(|edge| {
             edge.overridden_role == Some(SemanticCallRole::KotlinFunctionInvoke)
                 && matches!(edge.overridden, ResolvedFunctionOverrideTarget::External(_))

@@ -19,6 +19,10 @@ pub enum BodyCheckFailureKind {
     /// A selected `typeOf` operand reaches a cycle through a non-reified type parameter's bounds,
     /// while the source file has not enabled `JvmSupportRecursiveTypeOf`.
     RecursiveTypeOf(Box<str>),
+    /// `kotlinx.cinterop.staticCFunction` was given something other than an unbound, non-capturing
+    /// function or lambda. Holds each use of what a lambda captures with the name it spells (the
+    /// positions kotlinc lists); a written non-literal argument lists none.
+    StaticCFunctionCaptures(Box<[(crate::diag::Span, Box<str>)]>),
     UnsupportedCallShape,
     /// The resolver selected a function-value conversion the naming walk did not name.
     UnnamedFunctionValueConversion,
