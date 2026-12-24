@@ -2029,7 +2029,13 @@ fn captures_star_projection(actual: Ty, expected: Ty, site: CaptureSite<'_>) -> 
         } else {
             have.is_in_projection() && alone_in_declaration
         };
-        if !capturable || !site.formals.contains(&name) || *want != bound {
+        // A construction typed `Holder<out Any>` reads the class parameter through that
+        // projection, which places the capture at its bound all the same.
+        let placed = match want.kind() {
+            crate::types::TyKind::OutProjection(inner) => inner,
+            _ => *want,
+        };
+        if !capturable || !site.formals.contains(&name) || placed != bound {
             return false;
         }
         captured = true;

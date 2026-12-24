@@ -266,6 +266,7 @@ fn diagnostic_key(diagnostic: &Diagnostic) -> DiagnosticKey {
             DiagnosticKind::Actualization => 4,
             DiagnosticKind::PluginRefusal => 5,
             DiagnosticKind::InternalInvariant => 6,
+            DiagnosticKind::Lowering => 7,
         },
     )
 }
@@ -287,6 +288,7 @@ fn with_ide_inspections(
                 kind: DiagnosticKind::Inspection,
                 msg: BOOLEAN_EXPRESSION_SIMPLIFICATION.to_string(),
                 file: diagnostic.file,
+                notes: Vec::new(),
             });
         }
         result.push(diagnostic);
@@ -361,6 +363,7 @@ fn add_unused_extension_receiver_inspection(
         kind: DiagnosticKind::Inspection,
         msg: UNUSED_EXTENSION_RECEIVER.to_string(),
         file: 0,
+        notes: Vec::new(),
     });
 }
 
@@ -392,6 +395,7 @@ fn add_unused_extension_property_inspection(
         kind: DiagnosticKind::Inspection,
         msg: UNUSED_EXTENSION_RECEIVER.to_string(),
         file: 0,
+        notes: Vec::new(),
     });
 }
 
