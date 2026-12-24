@@ -109,12 +109,11 @@ fn data_property_fields(
     Ok(properties.into_iter().map(|(_, field)| field).collect())
 }
 
-/// Whether a data-class property's declared type admits `null`: true for any nullable type or
-/// bare type-parameter occurrence whose declared bounds admit `null` (including a multi-bound
-/// parameter `where T : Marker<*>, T : Any?` whose first written bound is non-null). A
-/// definitely-non-null occurrence (`T & Any`, where `T`'s first declared bound admits `null`
-/// yet the occurrence tightened it to non-null) and a parameter whose bounds all exclude
-/// `null` (`T : Any`, `T : Box<J>`, `U : T & Any`) return `false`.
+/// Whether a data-class property's value can be `null` at run time, which decides whether its
+/// generated members guard it. Its own type decides first. A bare type-parameter occurrence is
+/// then nullable when any declared bound is, in either order ([`Ty::any_declared_bound_admits_null`],
+/// kotlinc's `IrType.isNullable`), unless the occurrence itself tightened the parameter: a
+/// definitely-non-null `T & Any` is a non-null type whose parameter's first bound admits `null`.
 fn field_admits_null(ir: &IrFile, class: ClassId, field: &crate::ir::IrField) -> bool {
     if field.ty.upper_bound_admits_null() {
         return true;
@@ -122,15 +121,16 @@ fn field_admits_null(ir: &IrFile, class: ClassId, field: &crate::ir::IrField) ->
     let Some(parameter) = field.type_param.as_deref() else {
         return false;
     };
-    let mut bounds = ir.classes[class as usize]
+    let declared = ir.classes[class as usize]
         .type_param_bounds
         .iter()
         .filter(|(name, _)| name == parameter)
-        .map(|(_, bound)| *bound);
-    let Some(first) = bounds.next() else {
-        return false;
-    };
-    !first.upper_bound_admits_null() && bounds.any(|bound| bound.upper_bound_admits_null())
+        .map(|(_, bound)| *bound)
+        .collect::<Vec<_>>();
+    let tightened = declared
+        .first()
+        .is_none_or(|first| first.upper_bound_admits_null());
+    !tightened && Ty::any_declared_bound_admits_null(declared)
 }
 
 #[derive(Clone)]

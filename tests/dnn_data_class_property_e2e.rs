@@ -3,16 +3,7 @@
 
 use super::common;
 
-const SOURCE: &str = "data class DnnProperty<T>(val data: T & Any)\n\
-                      data class DnnBound<T, U : T & Any>(val x: U, val y: T & Any)\n\
-                      data class DnnExplicitBound<T : CharSequence?, U : T & Any, V : U>(\n\
-                          val x: U,\n\
-                          val y: V,\n\
-                          val z: T & Any,\n\
-                      )\n\
-                      data class DnnMultiBound<T>(val x: T & Any) where T : CharSequence?, T : Runnable?\n\
-                      fun <T, U : T & Any> idDnn(x: U): U = x\n\
-                      fun <T : CharSequence?, U : T & Any> idDnnBound(x: U): U = x\n";
+const SOURCE: &str = include_str!("box_regressions/dataClassDefinitelyNonNullBounds.kt");
 
 #[test]
 fn dnn_data_class_properties_and_bounds_match_kotlinc() {
@@ -21,6 +12,9 @@ fn dnn_data_class_properties_and_bounds_match_kotlinc() {
         "DnnBound",
         "DnnExplicitBound",
         "DnnMultiBound",
+        "NonNullFirst",
+        "NonNullSecond",
+        "NullableBoth",
         "DnnDataClassPropertyKt",
     ] {
         common::byte_diff_against_kotlinc_cp(
