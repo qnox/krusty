@@ -231,7 +231,7 @@ impl Emitter<'_> {
     }
 
     /// The suspend call `expression` is, or evaluates under casts of its result.
-    fn suspend_call_under_result_casts(&self, expression: ExprId) -> Option<ExprId> {
+    pub(super) fn suspend_call_under_result_casts(&self, expression: ExprId) -> Option<ExprId> {
         let mut current = expression;
         while let IrExpr::TypeOp {
             op: IrTypeOp::Cast | IrTypeOp::CastNonNull | IrTypeOp::ImplicitCoercion,
