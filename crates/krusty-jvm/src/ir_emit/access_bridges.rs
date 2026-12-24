@@ -564,7 +564,7 @@ fn protected_property_parameter_names(
 ///
 /// Both emission passes read the same IR and the bridges depend on neither dead nor rescued
 /// lambdas, so they are planned once before the first pass. The static accessors do depend on which
-/// lambda implementations are emitted, so [`static_accessors::replan`] runs on every pass.
+/// lambda implementations are emitted, so [`static_accessors::select_for_pass`] runs on every pass.
 pub(super) fn plan_member_bridges(
     ir: &IrFile,
     facade: &str,
