@@ -1234,6 +1234,7 @@ fn hoist_expr(
             ty,
             interface,
             operation,
+            declaration,
         } => {
             let nr = receiver.map(|receiver| {
                 hoist_expr(ir, receiver, suspend_set, typing, value_types, prelude)
@@ -1245,6 +1246,7 @@ fn hoist_expr(
                 ty,
                 interface,
                 operation,
+                declaration,
             };
             e
         }
