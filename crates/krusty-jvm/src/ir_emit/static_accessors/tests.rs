@@ -138,6 +138,20 @@ fn inline_published_default_bridges_follow_declared_methods_with_owner_debug_inf
     let local_delegate_access = crate::local_delegate_accessors::HelperAccess::default();
     let dependency_callables = krusty::backend::CheckedBackendCallables::default();
 
+    let generated_members = crate::generated_members::GeneratedMembers::default();
+    let signature_symbols = crate::ir_emit::metadata_name_tests::DeclarationNames(&ir);
+    let access_plan = crate::ir_emit::AccessPlan::compute(
+        &ir,
+        "DefaultBridgeFacadeKt",
+        Default::default(),
+        &crate::ir_emit::AccessPlanFacts {
+            signature_symbols: &signature_symbols,
+            property_realizations: &property_realizations,
+            property_reference_realizations: &property_reference_realizations,
+            local_delegate_access: &local_delegate_access,
+            generated_members: &generated_members,
+        },
+    );
     let run = EmitRun::default();
     let classes = crate::ir_emit::emit_all_with_checked_classifiers(
         &ir,
@@ -156,13 +170,14 @@ fn inline_published_default_bridges_follow_declared_methods_with_owner_debug_inf
                 collection_method_entry_barriers: &collection_method_entry_barriers,
                 collection_members: &collection_members,
             },
-            signature_symbols: &crate::ir_emit::metadata_name_tests::DeclarationNames(&ir),
+            signature_symbols: &signature_symbols,
             source_member_annotations: &Default::default(),
             dependency_callables: &dependency_callables,
             property_realizations: &property_realizations,
             property_reference_realizations: &property_reference_realizations,
             default_call_operands: &default_call_operands,
-            generated_members: &crate::generated_members::GeneratedMembers::default(),
+            generated_members: &generated_members,
+            access_plan: &access_plan,
             sam_wrapper_realizations: &sam_wrapper_realizations,
             local_delegate_access: &local_delegate_access,
         },
