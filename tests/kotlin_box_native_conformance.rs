@@ -624,23 +624,6 @@ fn native_class_member_overriding_an_interface_member_dispatches_virtually() {
 }
 
 #[test]
-fn native_library_class_calls_super_of_a_member_of_a_private_superclass() {
-    let source = include_str!(
-        "box_regressions/multimodule/DependencyBodySuperCallsMemberOfPrivateSuperclass.kt"
-    );
-    super::box_reference_classes::checked_box(
-        source,
-        "DependencyBodySuperCallsMemberOfPrivateSuperclass",
-    )
-    .expect("pinned kotlinc must run the exact KLIB module graph");
-    assert_eq!(
-        run_native_abi_case(source, "DependencyBodySuperCallsMemberOfPrivateSuperclass"),
-        Outcome::Pass,
-        "a library class must call a member of its private superclass through super"
-    );
-}
-
-#[test]
 fn native_array_list_ensure_capacity_grows_its_storage() {
     let source = include_str!("box_regressions/arrayListEnsureCapacityGrowth.kt");
     expect_native_klib_box(source, "nativeArrayListEnsureCapacityGrowth");
@@ -664,6 +647,23 @@ fn native_ensure_capacity_on_a_built_array_list_does_not_check_mutability() {
          \x20   return if (built.size == 1 && built[0] == 1) \"OK\" else \"content ${built.size}\"\n\
          }\n";
     expect_native_only_box(source, "nativeEnsureCapacityOnBuiltList");
+}
+
+#[test]
+fn native_library_class_calls_super_of_a_member_of_a_private_superclass() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodySuperCallsMemberOfPrivateSuperclass.kt"
+    );
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodySuperCallsMemberOfPrivateSuperclass",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodySuperCallsMemberOfPrivateSuperclass"),
+        Outcome::Pass,
+        "a library class must call a member of its private superclass through super"
+    );
 }
 
 #[test]
@@ -742,6 +742,16 @@ fn native_library_object_literal_reads_a_lazy_delegated_property() {
 }
 
 #[test]
+fn native_official_dependency_interface_default_calls_a_private_member_in_a_lambda_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyInterfaceDefaultCallsAPrivateMemberInALambda.kt"
+        ),
+        "DependencyInterfaceDefaultCallsAPrivateMemberInALambda",
+    );
+}
+
+#[test]
 fn native_library_body_calls_a_member_of_a_file_private_sealed_class() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyCallsMemberOfFilePrivateSealedClass.kt"
@@ -755,16 +765,6 @@ fn native_library_body_calls_a_member_of_a_file_private_sealed_class() {
         run_native_abi_case(source, "DependencyBodyCallsMemberOfFilePrivateSealedClass"),
         Outcome::Pass,
         "a private class's constructor must reach the dependency superclass constructor"
-    );
-}
-
-#[test]
-fn native_official_dependency_interface_default_calls_a_private_member_in_a_lambda_runs() {
-    run_native_against_official_producer(
-        include_str!(
-            "box_regressions/multimodule/DependencyInterfaceDefaultCallsAPrivateMemberInALambda.kt"
-        ),
-        "DependencyInterfaceDefaultCallsAPrivateMemberInALambda",
     );
 }
 

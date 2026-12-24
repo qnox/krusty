@@ -27,6 +27,7 @@ mod body_facts;
 mod callee_reach;
 mod direct_member_slots;
 mod inheritance;
+mod js_external_members;
 mod signature_links;
 mod stock_only;
 pub(crate) use inheritance::member_signature;
@@ -1880,7 +1881,7 @@ impl KlibDeclarationBodies {
                     let resolved = inherited(&symbol.signature);
                     declaration_signature(resolved.as_ref().unwrap_or(&symbol.signature))
                 })
-                .filter_map(|declaration| self.reached_callee(module, &declaration))
+                .filter_map(|declaration| self.host_or_linked_callee(module, &declaration))
                 .collect()
         };
         let mut callables = resolve(&identity.module, inventory.callables, inherited);
