@@ -76,9 +76,19 @@ impl IrJsExternalType {
 /// The operation the JavaScript host implements for an external Kotlin declaration.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IrJsExternalOperation {
-    GlobalGet { name: String },
-    GlobalCall { name: String },
-    Method { name: String },
+    GlobalGet {
+        name: String,
+    },
+    GlobalCall {
+        name: String,
+    },
+    /// `new Name(...arguments)` of a global JavaScript class; the result is the new instance.
+    Construct {
+        name: String,
+    },
+    Method {
+        name: String,
+    },
 }
 
 /// The JavaScript operation implemented by a generated static function. A member's receiver
