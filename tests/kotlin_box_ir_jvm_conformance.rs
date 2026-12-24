@@ -1246,6 +1246,11 @@ fn compose_generic_class_members_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_lambda_local_sharing_a_slot_with_an_owner_local_is_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("lambdaLocalSharingASlotWithAnOwnerLocal");
+}
+
+#[test]
 fn compose_generic_field_stability_is_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("genericFieldStability");
 }
