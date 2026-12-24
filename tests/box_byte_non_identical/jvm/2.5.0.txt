@@ -12,8 +12,6 @@ annotations/instances/inInlineFunction.kt
 annotations/instances/multimoduleTypeParams.kt
 annotations/instances/repeatableInstantiation.kt
 annotations/instances/varargInAnnotationParameterInstantiation.kt
-annotations/recursiveAnnotationWithVarargAndDefaultValue.kt
-annotations/recursiveAnnotationWithVarargAndWithoutDefaultValue.kt
 annotations/selfReferentialAnnotation.kt
 argumentOrder/capturedInExtension.kt
 argumentOrder/extension.kt
@@ -160,7 +158,6 @@ compileKotlinAgainstKotlin/internalSetterOverridden.kt
 compileKotlinAgainstKotlin/jvm8/defaults/interop/enableAgainstNoCompatibility.kt
 compileKotlinAgainstKotlin/jvm8/defaults/interop/likeSpecialization.kt
 compileKotlinAgainstKotlin/jvm8/defaults/interop/newAndOldSchemes2Compatibility.kt
-compileKotlinAgainstKotlin/unsignedTypesInAnnotations.kt
 contextParameters/callableReferences/contextual/boundContextArguments.kt
 contextParameters/callableReferences/contextual/equality.kt
 contextParameters/callableReferences/contextual/fakeOverride.kt
@@ -377,10 +374,8 @@ evaluate/intrinsicConst/companions.kt
 evaluate/intrinsicConst/equals_after.kt
 evaluate/intrinsicConst/kCallableNameWithSideEffect.kt
 evaluate/serialization/annotationOnFakeOverride.kt
-evaluate/serialization/annotationOnTypeOnFakeOverride.kt
 evaluate/serialization/annotationSerialization.kt
 evaluate/serialization/intrinsicConst.kt
-evaluate/serialization/nestedTypeAnnotation.kt
 evaluate/serialization/typeAnnotation.kt
 evaluate/ubyteOperations.kt
 evaluate/uintOperations.kt
