@@ -1,3 +1,7 @@
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: the line count feeds the JVM source map and the continuation's debug metadata;
+// Native and Wasm have neither, and a suspending call through a default argument is not what this
+// program is about.
 // A default value an interface declares in a long file leaves the line count of the implementing
 // file alone, so the inlined suspension point there resumes on that file's own line.
 // FILE: api.kt
