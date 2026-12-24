@@ -270,9 +270,23 @@ impl KlibDeclarationBodies {
         };
         let mut overridden = Vec::new();
         for symbol in &declaration.overridden {
-            let signature = member_signature(&symbol.signature)
-                .ok_or("an override names a declaration that is not a member")?;
-            for found in self.overridden_closure(&identity.module, &signature)? {
+            // An overridden declaration private to its file has no member signature; it is
+            // joined by its file-local identity and closed over what it overrides in turn.
+            let closure = match member_signature(&symbol.signature) {
+                Some(signature) => self.overridden_closure(&identity.module, &signature)?,
+                None => {
+                    const NOT_A_MEMBER: &str =
+                        "an override names a declaration that is not a member";
+                    let file_local =
+                        member_keys::member_identity(self, &identity.module, &symbol.signature)?
+                            .filter(|file_local| self.function(file_local).is_some())
+                            .ok_or(NOT_A_MEMBER)?;
+                    let mut found = vec![file_local];
+                    self.extend_overridden_closure(&mut found)?;
+                    found
+                }
+            };
+            for found in closure {
                 if !overridden.contains(&found) {
                     overridden.push(found);
                 }
