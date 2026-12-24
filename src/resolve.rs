@@ -1532,9 +1532,6 @@ pub struct TypeInfo {
     /// SEMANTIC narrowing only; which expression shapes carry a runtime guard, and what its failure
     /// says, is lowering's decision (a call result names its callee, a plain value read has no name).
     pub platform_narrowings: HashMap<ExprId, PlatformNarrowing>,
-    /// Delegate expressions whose selected `getValue` result is a platform value read into a
-    /// property that rejects null: kotlinc checks that result where the getter returns it.
-    pub delegate_platform_results: crate::fx_hash::HashSet<ExprId>,
     /// Calls whose value carries kotlinc's `EnhancedNullability` (see `enhanced_values`).
     pub enhanced_values: crate::fx_hash::HashSet<ExprId>,
     /// The calls each interface delegation's forwarders make on the delegate value, keyed by that
@@ -2493,9 +2490,6 @@ impl TypeInfo {
     }
     pub fn delegate_getvalue(&self, delegate: ExprId) -> Option<&DelegateGetValueTarget> {
         self.delegate_getvalue_targets.get(&delegate)
-    }
-    pub fn delegate_result_is_platform(&self, delegate: ExprId) -> bool {
-        self.delegate_platform_results.contains(&delegate)
     }
     pub fn delegate_setvalue(&self, delegate: ExprId) -> Option<&DelegateGetValueTarget> {
         self.delegate_setvalue_targets.get(&delegate)
@@ -23080,7 +23074,6 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         resolved_library_default_literals: HashMap::default(),
         resolved_whole_array_vararg_args: crate::fx_hash::HashSet::default(),
         platform_narrowings: HashMap::default(),
-        delegate_platform_results: Default::default(),
         enhanced_locals: Default::default(),
         flexible_values: Default::default(),
         interface_delegate_calls: selected_external_members::SelectionTable::new(
@@ -23984,7 +23977,6 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         resolved_library_default_literals,
         resolved_whole_array_vararg_args,
         platform_narrowings,
-        delegate_platform_results,
         interface_delegate_calls,
         synthetic_ext_calls,
         delegate_getvalue_targets,
@@ -24164,7 +24156,6 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         resolved_library_default_literals,
         resolved_whole_array_vararg_args,
         platform_narrowings,
-        delegate_platform_results,
         enhanced_values,
         interface_delegate_calls,
         synthetic_ext_calls,
@@ -25035,8 +25026,6 @@ struct Checker<'a> {
     resolved_whole_array_vararg_args: crate::fx_hash::HashSet<ExprId>,
     /// See [`TypeInfo::platform_narrowings`].
     platform_narrowings: HashMap<ExprId, PlatformNarrowing>,
-    /// See [`TypeInfo::delegate_platform_results`].
-    delegate_platform_results: crate::fx_hash::HashSet<ExprId>,
     enhanced_locals: enhanced_values::EnhancedLocals,
     flexible_values: declaration_publication::FlexibleValues,
     /// See [`TypeInfo::interface_delegate_calls`].
