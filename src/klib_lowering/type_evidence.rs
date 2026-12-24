@@ -158,21 +158,31 @@ fn without_restated_variance(classes: &dyn TypeOracle, ty: Ty, flow: Flow) -> Ty
     }
 }
 
-/// Whether `ty` is held as a reference on every target: a class that is neither a primitive nor a
-/// value class, so its nullable and non-null values share one representation.
+/// Whether `ty` is held as a reference on every target: a function type, or a class that is neither
+/// a primitive nor a value class, so its nullable and non-null values share one representation.
 pub(super) fn held_as_reference(source: &dyn crate::symbol_source::SymbolSource, ty: Ty) -> bool {
     let ty = ty.non_null();
-    ty.obj_internal().is_some()
-        && ty.scalar_value_repr().is_none()
-        && ty
-            .obj_internal()
-            .and_then(|name| source.classifier(name))
-            .is_some_and(|class| class.value_underlying.is_none())
+    ty.is_fun()
+        || ty.obj_internal().is_some()
+            && ty.scalar_value_repr().is_none()
+            && ty
+                .obj_internal()
+                .and_then(|name| source.classifier(name))
+                .is_some_and(|class| class.value_underlying.is_none())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_function_value_is_held_as_a_reference_nullable_or_not() {
+        let action = Ty::fun(vec![Ty::obj("kotlin/Any")], Ty::Unit);
+        let source = crate::libraries::EmptySymbolSource;
+        assert!(held_as_reference(&source, action));
+        assert!(held_as_reference(&source, Ty::nullable(action)));
+        assert!(!held_as_reference(&source, Ty::Int));
+    }
 
     #[test]
     fn projected_results_read_stars_only_in_authenticated_covariant_slots() {
