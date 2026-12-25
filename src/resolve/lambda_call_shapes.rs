@@ -1478,7 +1478,8 @@ impl Checker<'_> {
         vararg_index: Option<usize>,
         (parameter_indices, args): (Option<&[usize]>, &[ExprId]),
     ) -> crate::symbol_resolver::GSigBinds {
-        crate::symbol_resolver::infer_generic_call_bindings(
+        crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+            &self.fed_source(),
             signature,
             partial.iter().enumerate().filter_map(|(argument, actual)| {
                 let actual = (*actual)?;
