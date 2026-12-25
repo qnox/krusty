@@ -17,6 +17,7 @@ mod annotation_values;
 mod anonymous_functions;
 mod class_recovery;
 mod comment_binding;
+pub(crate) use comment_binding::skip_trivia;
 mod companion_declarations;
 mod constructors;
 mod context_clause;

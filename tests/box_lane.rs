@@ -343,7 +343,9 @@ fn directive_plugins(
         classpath: &[],
         module_name: "box",
         codegen_host: false,
-        module_ir_host: true,
+        // The Power-Assert cases are krusty's rewrite's; its plugin jar's own run under a host is
+        // `plugin_host_compiler_e2e`'s.
+        module_ir_host: !config.configures(POWER_ASSERT_PLUGIN_ID),
         reproduced_releases: &reproduced_releases,
     });
     let errors = resolved

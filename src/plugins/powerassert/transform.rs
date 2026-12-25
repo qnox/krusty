@@ -6,6 +6,7 @@
 use crate::ir::{
     Callee, ExprId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrFile, IrFunction, IrTypeOp,
 };
+use crate::parser::skip_trivia;
 use crate::plugins::PluginSourceView;
 use crate::types::Ty;
 
@@ -88,9 +89,7 @@ impl Extraction<'_, '_> {
                 source_operator,
                 ..
             } => {
-                if let (IrExpr::Const(IrConst::Boolean(false)), IrBinOp::Eq) =
-                    (&self.ir.exprs[rhs as usize], op)
-                {
+                if self.ir.negations.contains(&expression) {
                     // `!x`, drawn under the `!`.
                     self.extract(lhs)?;
                     Draw::At(self.start(expression)?)
@@ -229,12 +228,17 @@ impl Extraction<'_, '_> {
                 .ok_or("an operand without a source position")
         };
         let (from, to) = (span(lhs)?.hi as usize, span(rhs)?.lo as usize);
-        self.source
-            .text
-            .get(from..to)
-            .and_then(|between| between.find(token))
-            .map(|found| (from + found) as u32)
-            .ok_or("an operator that is not written between its operands")
+        // Only closing parentheses and comments can be written before it.
+        let text = self.source.text.as_bytes();
+        let mut at = from;
+        while at < to {
+            at = skip_trivia(text, at);
+            if text[at..].starts_with(token.as_bytes()) {
+                return Ok(at as u32);
+            }
+            at += 1;
+        }
+        Err("an operator that is not written between its operands")
     }
 
     fn type_of(&self, expression: ExprId) -> Result<Ty, &'static str> {

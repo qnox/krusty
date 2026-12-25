@@ -33,6 +33,9 @@ fun box(): String {
                 a ==
                     b)
         },
+        message { require((a != b) == false) },
+        message { require((a) /* == */ == b) },
+        message { require(a /* + /* nested */ + */ + 1 == 3) },
     )
     val expected = listOf(
         "\nrequire(a == b)\n        | |  |\n        | |  2\n        | false\n        1\n",
@@ -44,6 +47,9 @@ fun box(): String {
         "\nrequire(b.toString().length == 4)\n        | |          |      |\n        | |          |      false\n        | |          1\n        | 2\n        2\n",
         "\nrequire(-a == b)\n        || |  |\n        || |  2\n        || false\n        |1\n        -1\n",
         "\nrequire(\n    a ==\n    | |\n    | false\n    1\n\n        b)\n        |\n        2\n",
+        "\nrequire((a != b) == false)\n         | |  |  |\n         | |  |  false\n         | |  2\n         | true\n         1\n",
+        "\nrequire((a) /* == */ == b)\n         |           |  |\n         |           |  2\n         |           false\n         1\n",
+        "\nrequire(a /* + /* nested */ + */ + 1 == 3)\n        |                        |   |\n        |                        |   false\n        |                        2\n        1\n",
     )
     return if (actual == expected) "OK" else "FAIL: " + actual.joinToString("§")
 }
