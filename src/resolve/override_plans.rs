@@ -400,35 +400,8 @@ pub(super) fn dependency_declaration_signature(
     source: &dyn SymbolSource,
     identity: crate::fir::ExternalCallableId,
 ) -> (Box<[Ty]>, Ty) {
-    realized_dependency_declaration_signature(source, identity)
+    crate::symbol_source::realized_declaration_signature(source, identity)
         .expect("the provider that assigned a dependency identity answers for it")
-}
-
-/// [`dependency_declaration_signature`], or `None` when the provider cannot realize `identity`.
-fn realized_dependency_declaration_signature(
-    source: &dyn SymbolSource,
-    identity: crate::fir::ExternalCallableId,
-) -> Option<(Box<[Ty]>, Ty)> {
-    let realization = source.external_callable(identity)?;
-    let callable = &realization.callable;
-    let parameters = callable
-        .declared_params
-        .clone()
-        .or_else(|| {
-            callable.generic_sig.as_ref().map(|signature| {
-                if realization.kind == crate::libraries::ExternalCallableKind::Extension {
-                    signature.parameters_with_receiver(callable.context_count)
-                } else {
-                    signature.params.clone().into_boxed_slice()
-                }
-            })
-        })
-        .unwrap_or_else(|| callable.params.clone().into_boxed_slice());
-    let result = callable
-        .declared_ret
-        .or_else(|| callable.generic_sig.as_ref().map(|signature| signature.ret))
-        .unwrap_or(callable.ret);
-    Some((parameters, result))
 }
 
 /// The overridden declaration's own parameters and result, before any substitution. A backend
@@ -455,7 +428,7 @@ fn realized_overridden_declaration_signature(
             declared.ret.apply(declared.callable.ret),
         ),
         ResolvedFunctionOverrideTarget::External(identity) => {
-            realized_dependency_declaration_signature(source, identity)?
+            crate::symbol_source::realized_declaration_signature(source, identity)?
         }
     };
     Some((
@@ -1469,7 +1442,11 @@ fn function_override_plans(
             resolved_signature,
             signature.is_suspend(),
         );
-        if signature.is_override() {
+        let may_override = signature.is_override()
+            || index
+                .declaration_header(declaration)
+                .is_some_and(|header| header.flags.has(DeclarationFlags::COMPILER_GENERATED));
+        if may_override {
             append_function_override_edges(
                 index,
                 source,
@@ -1677,7 +1654,10 @@ pub(crate) fn publish_checked_local_override_plans(
                         let Some(member) = index.declaration_header(declaration) else {
                             continue;
                         };
-                        if !member.flags.has(DeclarationFlags::OVERRIDE) {
+                        let may_override = member.flags.has(DeclarationFlags::OVERRIDE)
+                            || (member.kind == crate::fir::DeclarationKind::Function
+                                && member.flags.has(DeclarationFlags::COMPILER_GENERATED));
+                        if !may_override {
                             continue;
                         }
                         let Some(name) = index.declaration_name(declaration) else {
@@ -1941,18 +1921,26 @@ fn default_supertype_orders(
     orders
 }
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct DefaultSupplier {
+    depth: u32,
+    direct_immediate: bool,
+    owner: TypeName,
+    defaults: Vec<bool>,
+    provider: ResolvedFunctionOverrideTarget,
+}
+
 /// Choose one inherited default provider, or report that the clash is ambiguous.
 ///
-/// Immediate supertypes conflict only when distinct providers both default the same parameter
-/// slot. Disjoint defaults contribute one combined omission bitmap, but the expression provider is
-/// still the declaration found first in a left-to-right depth-first walk. A default visible only
-/// through an intermediate classifier uses that same order even when a later supertype declares a
-/// nearer default (`KT-36188`).
+/// Immediate supertypes conflict only when distinct providers both directly declare defaults for
+/// the same parameter slot. Disjoint defaults contribute one combined omission bitmap, but the
+/// expression provider is still the declaration found first in a left-to-right depth-first walk. A
+/// default visible only through an intermediate classifier uses that same order even when a later
+/// supertype declares a nearer default (`KT-36188`).
 fn inherited_default_from_suppliers(
-    preorders: &HashMap<TypeName, HashMap<TypeName, u32>>,
-    edges: &[&ResolvedFunctionOverride],
+    order: Option<&HashMap<TypeName, u32>>,
     saw_ambiguous: bool,
-    suppliers: Vec<(u32, TypeName, Vec<bool>, ResolvedFunctionOverrideTarget)>,
+    suppliers: Vec<DefaultSupplier>,
 ) -> InheritedDefaultState {
     if saw_ambiguous || suppliers.is_empty() {
         return if saw_ambiguous {
@@ -1963,38 +1951,39 @@ fn inherited_default_from_suppliers(
     }
     let immediate = suppliers
         .iter()
-        .filter(|(depth, _, _, _)| *depth == 1)
+        .filter(|supplier| supplier.direct_immediate)
         .collect::<Vec<_>>();
-    for (index, (_, _, defaults, provider)) in immediate.iter().enumerate() {
-        for (_, _, other_defaults, other_provider) in &immediate[index + 1..] {
-            if provider != other_provider
-                && defaults.iter().enumerate().any(|(parameter, left)| {
-                    *left && other_defaults.get(parameter).copied().unwrap_or(false)
-                })
+    for (index, supplier) in immediate.iter().enumerate() {
+        for other in &immediate[index + 1..] {
+            if supplier.provider != other.provider
+                && supplier
+                    .defaults
+                    .iter()
+                    .enumerate()
+                    .any(|(parameter, left)| {
+                        *left && other.defaults.get(parameter).copied().unwrap_or(false)
+                    })
             {
                 return InheritedDefaultState::Ambiguous;
             }
         }
     }
-    let order = edges
-        .first()
-        .and_then(|edge| preorders.get(&edge.implementation_owner));
-    let (_, _, _, provider) = suppliers
+    let provider = suppliers
         .iter()
-        .min_by_key(|(depth, owner, _, _)| {
+        .min_by_key(|supplier| {
             (
                 order
-                    .and_then(|order| order.get(owner).copied())
+                    .and_then(|order| order.get(&supplier.owner).copied())
                     .unwrap_or(u32::MAX),
-                *depth,
+                supplier.depth,
             )
         })
-        .expect("at least one inherited default");
-    let provider = *provider;
+        .expect("at least one inherited default")
+        .provider;
     let mut defaults = Vec::new();
-    for (_, _, supplier_defaults, _) in suppliers {
-        defaults.resize(defaults.len().max(supplier_defaults.len()), false);
-        for (target, supplied) in defaults.iter_mut().zip(supplier_defaults) {
+    for supplier in suppliers {
+        defaults.resize(defaults.len().max(supplier.defaults.len()), false);
+        for (target, supplied) in defaults.iter_mut().zip(supplier.defaults) {
             *target |= supplied;
         }
     }
@@ -2085,7 +2074,13 @@ fn publish_inherited_function_defaults(
                 };
                 match state {
                     InheritedDefaultState::Unique(defaults, provider) => {
-                        suppliers.push((edge.depth, edge.overridden_owner, defaults, provider));
+                        suppliers.push(DefaultSupplier {
+                            depth: edge.depth,
+                            direct_immediate: edge.depth == 1 && edge.overridden == provider,
+                            owner: edge.overridden_owner,
+                            defaults,
+                            provider,
+                        });
                     }
                     InheritedDefaultState::Ambiguous => saw_ambiguous = true,
                     InheritedDefaultState::Absent => {}
@@ -2094,8 +2089,10 @@ fn publish_inherited_function_defaults(
             if unresolved {
                 continue;
             }
-            let state =
-                inherited_default_from_suppliers(preorders, &edges, saw_ambiguous, suppliers);
+            let order = edges
+                .first()
+                .and_then(|edge| preorders.get(&edge.implementation_owner));
+            let state = inherited_default_from_suppliers(order, saw_ambiguous, suppliers);
             additions.push((implementation, state));
         }
         if additions.is_empty() {
@@ -2292,5 +2289,130 @@ mod selection_identity_tests {
         assert_eq!(selected(&[(0, Some(1)), (0, Some(1))]), Some((0, Some(1))));
         assert_eq!(selected(&[(0, Some(1)), (1, None)]), Some((0, Some(1))));
         assert_eq!(selected(&[]), None);
+    }
+}
+
+#[cfg(test)]
+mod inherited_default_tests {
+    use super::{inherited_default_from_suppliers, DefaultSupplier, InheritedDefaultState};
+    use crate::fir::{CallableId, ResolvedFunctionOverrideTarget};
+    use crate::fx_hash::HashMap;
+    use crate::types::type_name;
+
+    fn target(raw: u32) -> ResolvedFunctionOverrideTarget {
+        ResolvedFunctionOverrideTarget::Module(CallableId::from_raw(raw))
+    }
+
+    #[test]
+    fn direct_immediate_clash_remains_ambiguous() {
+        let a = type_name("test/A");
+        let b = type_name("test/B");
+        let order = HashMap::from_iter([(a, 1), (b, 2)]);
+        let state = inherited_default_from_suppliers(
+            Some(&order),
+            false,
+            vec![
+                DefaultSupplier {
+                    depth: 1,
+                    direct_immediate: true,
+                    owner: a,
+                    defaults: vec![true],
+                    provider: target(1),
+                },
+                DefaultSupplier {
+                    depth: 1,
+                    direct_immediate: true,
+                    owner: b,
+                    defaults: vec![true],
+                    provider: target(2),
+                },
+            ],
+        );
+        assert_eq!(state, InheritedDefaultState::Ambiguous);
+    }
+
+    #[test]
+    fn intermediate_override_plus_direct_supertype_prefers_leftmost_preorder() {
+        let a = type_name("test/A");
+        let b2 = type_name("test/B2");
+        let left_b2 = HashMap::from_iter([(b2, 1), (a, 3)]);
+        let state_b2_first = inherited_default_from_suppliers(
+            Some(&left_b2),
+            false,
+            vec![
+                DefaultSupplier {
+                    depth: 1,
+                    direct_immediate: false,
+                    owner: b2,
+                    defaults: vec![true],
+                    provider: target(2),
+                },
+                DefaultSupplier {
+                    depth: 1,
+                    direct_immediate: true,
+                    owner: a,
+                    defaults: vec![true],
+                    provider: target(1),
+                },
+            ],
+        );
+        assert_eq!(
+            state_b2_first,
+            InheritedDefaultState::Unique(vec![true], target(2))
+        );
+
+        let left_a = HashMap::from_iter([(a, 1), (b2, 2)]);
+        let state_a_first = inherited_default_from_suppliers(
+            Some(&left_a),
+            false,
+            vec![
+                DefaultSupplier {
+                    depth: 1,
+                    direct_immediate: false,
+                    owner: b2,
+                    defaults: vec![true],
+                    provider: target(2),
+                },
+                DefaultSupplier {
+                    depth: 1,
+                    direct_immediate: true,
+                    owner: a,
+                    defaults: vec![true],
+                    provider: target(1),
+                },
+            ],
+        );
+        assert_eq!(
+            state_a_first,
+            InheritedDefaultState::Unique(vec![true], target(1))
+        );
+    }
+
+    #[test]
+    fn two_intermediate_overrides_prefer_leftmost_preorder() {
+        let a2 = type_name("test/A2");
+        let b2 = type_name("test/B2");
+        let order = HashMap::from_iter([(a2, 1), (b2, 3)]);
+        let state = inherited_default_from_suppliers(
+            Some(&order),
+            false,
+            vec![
+                DefaultSupplier {
+                    depth: 1,
+                    direct_immediate: false,
+                    owner: b2,
+                    defaults: vec![true],
+                    provider: target(2),
+                },
+                DefaultSupplier {
+                    depth: 1,
+                    direct_immediate: false,
+                    owner: a2,
+                    defaults: vec![true],
+                    provider: target(1),
+                },
+            ],
+        );
+        assert_eq!(state, InheritedDefaultState::Unique(vec![true], target(1)));
     }
 }

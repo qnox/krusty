@@ -578,6 +578,7 @@ fn hoist_stmt(
                     });
                     let leave = ir.add_expr(IrExpr::Break {
                         label: label.clone(),
+                        inline_return: false,
                     });
                     let test = ir.add_expr(IrExpr::When {
                         branches: vec![(Some(value), proceed), (None, leave)],
@@ -1233,6 +1234,7 @@ fn hoist_expr(
             ty,
             interface,
             operation,
+            declaration,
         } => {
             let nr = receiver.map(|receiver| {
                 hoist_expr(ir, receiver, suspend_set, typing, value_types, prelude)
@@ -1244,6 +1246,7 @@ fn hoist_expr(
                 ty,
                 interface,
                 operation,
+                declaration,
             };
             e
         }
@@ -1914,7 +1917,10 @@ mod tests {
             let func_expr = ir.add_expr(IrExpr::Const(IrConst::Null));
             ir.set_logical_type(func_expr, Ty::nullable(Ty::obj_name(suspend_fn2)));
             let prior_effect = ir.add_expr(IrExpr::Call {
-                callee: Box::new(crate::ir::Callee::Local(effect_fn)),
+                callee: Box::new(crate::ir::Callee::Local {
+                    function: effect_fn,
+                    type_arguments: Box::default(),
+                }),
                 dispatch_receiver: None,
                 args: Vec::new(),
             });

@@ -57,9 +57,10 @@ pub(super) fn splice_inline_property_accessors(
 }
 
 pub(super) fn publish_reified_anonymous_accessors(
+    index: &crate::fir::ResolvedModuleIndex,
     ir: &mut crate::ir::IrFile,
 ) -> Result<(), super::FirFileLoweringFailure> {
-    escaping_anonymous::publish_accessors(ir).map_err(super::FirFileLoweringFailure::Body)
+    escaping_anonymous::publish_accessors(index, ir).map_err(super::FirFileLoweringFailure::Body)
 }
 
 /// What one physical operand position of an inline expansion fills.
@@ -1367,6 +1368,7 @@ impl BodyLowering<'_> {
         }
         let fallthrough = self.ir.add_expr(IrExpr::Break {
             label: Some(label.clone()),
+            inline_return: false,
         });
         let loop_body = self.ir.add_expr(IrExpr::Block {
             stmts: vec![cloned_root, fallthrough],

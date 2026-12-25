@@ -8,6 +8,7 @@
 //! construction of it passes the values it captures and its constructor's arguments.
 
 use super::super::class_initialization::record_initializer;
+use super::super::function_type_invoke::InvokeImplementation;
 use super::{mismatch, unsupported, BodyLowering, KlibBodyDeclineReason, Lowered};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{
@@ -119,7 +120,7 @@ impl ObjectMember {
     /// The call shape of the member, as of any function this unit lowers.
     pub(super) fn linked(&self) -> super::LinkedCallee {
         super::LinkedCallee {
-            callee: crate::ir::Callee::Local(self.fun),
+            callee: crate::ir::Callee::local(self.fun),
             receiver: Some(Ty::obj_name(self.owner)),
             params: self.params.clone(),
             ret: self.ret,
@@ -739,7 +740,7 @@ impl<'a> BodyLowering<'a> {
             .ok_or_else(|| mismatch("an object literal delegates to a class it does not extend"))?;
         let operands =
             self.constructor_operands(access, 0, ty, super::ConstructorRole::Delegation)?;
-        if operands.declaration.classifier != superclass || operands.local_access.is_some() {
+        if operands.declaration.classifier != superclass || operands.local_target.is_some() {
             return Err(mismatch(
                 "an object literal delegates to another class than its superclass",
             ));
@@ -1045,6 +1046,8 @@ impl<'a> BodyLowering<'a> {
                 ));
             };
             if name == crate::types::wk::any() {
+                // The serialized root type is evidence for overrides of its members.
+                supertypes.push(ty);
                 continue;
             }
             if self.linker.is_interface(name)? {
@@ -1163,11 +1166,13 @@ impl<'a> BodyLowering<'a> {
                         }
                         None => None,
                     };
+                    let property_ordinal =
+                        self.ir.classes[class_id as usize].properties.len() as u32;
                     let dispatched = self.record_property_override(
                         &name,
                         &getter,
                         fun,
-                        owner,
+                        (owner, property_ordinal),
                         &supertypes,
                         ret,
                     )?;
@@ -1461,6 +1466,23 @@ impl<'a> BodyLowering<'a> {
                 }
             }
         }
+        let suspend = self.ir.suspend_funs.contains(&fun);
+        for symbol in &function.overridden {
+            self.linker.publish_function_type_invoke(
+                self.ir,
+                symbol,
+                InvokeImplementation {
+                    implementation: None,
+                    function: Some(fun),
+                    owner,
+                    name: &function.name,
+                    parameters: params,
+                    parameter_identities: &[],
+                    result: ret,
+                    suspend,
+                },
+            )?;
+        }
         for record in records {
             let target = ResolvedFunctionOverrideTarget::External(
                 self.linker.external_override(&record.identity)?,
@@ -1544,15 +1566,14 @@ impl<'a> BodyLowering<'a> {
         name: &str,
         getter: &KlibIrFunction,
         fun: FunId,
-        owner: TypeName,
+        (owner, property): (TypeName, u32),
         supertypes: &ObjectSupertypes,
         ty: Ty,
     ) -> Lowered<bool> {
         use crate::fir::ResolvedPropertyOverrideTarget;
         let mut dispatched = false;
-        // The getter realizes one declaration, the first it overrides; each declaration a fake
-        // override stands for is an edge it overrides.
-        let mut realized = None;
+        // The getter is the implementation of every edge it overrides; each declaration a fake
+        // override stands for is one edge.
         let mut records = Vec::new();
         for symbol in &getter.overridden {
             for record in self.linker.dependency_overrides(
@@ -1580,13 +1601,15 @@ impl<'a> BodyLowering<'a> {
                 continue;
             }
             let target = ResolvedPropertyOverrideTarget::External(external);
-            let realized = *realized.get_or_insert(target);
             self.ir
                 .property_overrides
                 .entry(owner)
                 .or_default()
                 .push(IrPropertyOverride {
-                    implementation: realized,
+                    implementation: crate::ir::IrPropertyImplementation::Lexical {
+                        owner,
+                        property,
+                    },
                     implementation_getter: Some(fun),
                     implementation_setter: None,
                     implementation_owner: owner,

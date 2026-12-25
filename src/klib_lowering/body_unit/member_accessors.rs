@@ -31,6 +31,9 @@ impl<'s> Linker<'_, 's> {
         if let Some(linked) = self.private_class_member(ir, &identity)? {
             return Ok(LinkedAccessorCall::Function(Box::new(linked)));
         }
+        if let Some(linked) = self.private_interface_member(ir, &identity)? {
+            return Ok(LinkedAccessorCall::Function(Box::new(linked)));
+        }
         if let Some(linked) = self.top_level_accessor(ir, &identity)? {
             return Ok(LinkedAccessorCall::Function(Box::new(linked)));
         }
@@ -192,4 +195,11 @@ impl<'s> Linker<'_, 's> {
         self.value_member(ir, identity, selected, arena, declaration)
             .map(Some)
     }
+}
+
+/// Whether `declaration` is an abstract member: a dispatch slot its class declares, with no body.
+pub(super) fn is_abstract_member(declaration: &KlibIrFunction) -> bool {
+    declaration.body.is_none()
+        && crate::metadata::semantic::declaration_modality(declaration.base.flags)
+            == crate::metadata::semantic::KotlinModality::Abstract
 }

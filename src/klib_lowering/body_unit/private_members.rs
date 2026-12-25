@@ -70,6 +70,91 @@ impl<'u, 's> Linker<'u, 's> {
                 function
             }
         };
+        self.private_member_callee(ir, identity, function, declaration, class_formals)
+    }
+
+    /// A call of a private member of the interface whose default member is being lowered. No
+    /// provider records a private member, and only its interface calls it, so it is emitted as a
+    /// function of the implementing instance, typed as the interface, as the defaults that call it
+    /// are.
+    pub(super) fn private_interface_member(
+        &mut self,
+        ir: &mut IrFile,
+        identity: &KlibDependencyCallable,
+    ) -> Result<Option<LinkedCallee>, KlibBodyDeclineReason> {
+        if self.sources.callees.get(identity).is_some() {
+            return Ok(None);
+        }
+        let Some((_, declaration)) = self.sources.bodies.function(identity) else {
+            return Ok(None);
+        };
+        if declaration.dispatch_receiver.is_none()
+            || crate::metadata::semantic::declaration_visibility(declaration.base.flags)
+                != crate::types::Visibility::Private
+        {
+            return Ok(None);
+        }
+        // The owner's kind decides whether a private member is a class member or an interface
+        // member. A class member takes the class path; once the owner is an interface, a member
+        // that cannot be authenticated as one the unit emits is declined here, not left to a
+        // later path that would decline with an unrelated message.
+        let class = match self.sources.bodies.member_owner(identity) {
+            crate::klib_libraries::LocatedMember::One { class, .. } => class,
+            crate::klib_libraries::LocatedMember::Missing => {
+                return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
+                    "a private member whose owner no library serializes",
+                ));
+            }
+            crate::klib_libraries::LocatedMember::Several => {
+                return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
+                    "a private member several libraries declare",
+                ));
+            }
+        };
+        if crate::metadata::semantic::class_kind(class.base.flags)
+            != crate::libraries::TypeKind::Interface
+        {
+            return Ok(None);
+        }
+        let contract = match &class.base.symbol.signature {
+            crate::metadata::klib_ir::KlibIrSignature::Public(signature) => {
+                super::super::object_classifier(signature)
+                    .and_then(|classifier| self.sources.callees.private_member_class(classifier))
+                    .filter(|contract| contract.emits_default_members())
+            }
+            _ => None,
+        }
+        .ok_or(KlibBodyDeclineReason::UnsupportedDeclaration(
+            "a private member of an interface no support unit emits",
+        ))?;
+        let (arena, declaration, header, class_formals) =
+            private_class_member_header(contract, identity, self.sources.bodies)?;
+        self.private_members.entry(identity.clone()).or_default();
+        let function = match self.functions.get(identity) {
+            Some(&function) => function,
+            None => self.queue(
+                ir,
+                identity,
+                None,
+                arena,
+                declaration,
+                BodyHeader {
+                    header,
+                    value_member: None,
+                },
+            )?,
+        };
+        self.private_member_callee(ir, identity, function, declaration, class_formals)
+    }
+
+    fn private_member_callee(
+        &self,
+        ir: &IrFile,
+        identity: &KlibDependencyCallable,
+        function: crate::ir::FunId,
+        declaration: &KlibIrFunction,
+        class_formals: Vec<String>,
+    ) -> Result<Option<LinkedCallee>, KlibBodyDeclineReason> {
         let declared = &ir.functions[function as usize];
         let formals = &self.private_members[identity];
         let (Some(receiver), params) = (
@@ -81,7 +166,7 @@ impl<'u, 's> Linker<'u, 's> {
             ));
         };
         Ok(Some(LinkedCallee {
-            callee: Callee::Local(function),
+            callee: Callee::local(function),
             receiver: Some(receiver),
             params: params.to_vec(),
             ret: declared.ret,
@@ -141,6 +226,11 @@ impl<'u, 's> Linker<'u, 's> {
         else {
             return Ok(None);
         };
+        if crate::metadata::semantic::class_kind(class.base.flags)
+            == crate::libraries::TypeKind::Interface
+        {
+            return Ok(None);
+        }
         let crate::metadata::klib_ir::KlibIrSignature::Public(signature) =
             &class.base.symbol.signature
         else {
@@ -215,7 +305,7 @@ pub(super) fn private_member_reference(
     identity: &KlibDependencyCallable,
     call: LinkedCallee,
 ) -> Result<LinkedCallableReference, KlibBodyDeclineReason> {
-    let (Callee::Local(function), Some(receiver)) = (&call.callee, call.receiver) else {
+    let (Callee::Local { function, .. }, Some(receiver)) = (&call.callee, call.receiver) else {
         return Err(KlibBodyDeclineReason::SignatureMismatch(
             "a private member reference reaches no emitted member".to_owned(),
         ));
@@ -237,4 +327,13 @@ pub(super) fn private_member_reference(
         extension_receiver_parameter: None,
         call,
     })
+}
+
+/// Record `function` as a method of the materialized `class`, once. A member no class table
+/// numbers (a final or private one) still belongs to its class, so a call of it runs it directly.
+pub(super) fn register_class_method(ir: &mut IrFile, class: crate::ir::ClassId, function: FunId) {
+    if !ir.classes[class as usize].methods.contains(&function) {
+        ir.classes[class as usize].methods.push(function);
+        ir.note_class_method(class, function);
+    }
 }

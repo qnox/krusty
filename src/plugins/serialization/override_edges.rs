@@ -102,7 +102,10 @@ pub(super) fn publish(
         .entry(serializer)
         .or_default()
         .push(IrPropertyOverride {
-            implementation: crate::ir::ResolvedPropertyOverrideTarget::External(descriptor.target),
+            implementation: (crate::ir::ResolvedPropertyOverrideTarget::External(
+                descriptor.target,
+            ))
+            .into(),
             implementation_getter: Some(members.descriptor),
             implementation_setter: None,
             implementation_owner: serializer,

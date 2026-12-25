@@ -30,6 +30,7 @@ mod enum_classes;
 mod for_loops;
 mod foreign_type_parameters;
 mod function_lowering;
+mod function_type_invoke;
 mod indices_bounds;
 mod inline_templates;
 mod intercepted_continuation;
@@ -47,6 +48,7 @@ mod program_redeclarations;
 mod property_references;
 mod receiver_members;
 mod same_library_class;
+mod same_library_secondary;
 mod serialized_class_contract;
 mod site_containers;
 #[cfg(test)]
@@ -66,6 +68,7 @@ pub(crate) use class_initialization::{
     InheritedDefault,
 };
 pub(crate) use closure_forms::emitted_closure_function;
+pub(crate) use function_type_invoke::invoke_target as function_type_invoke_target;
 pub(crate) use indices_bounds::bound_member as indices_bound_member;
 pub(crate) use intercepted_continuation::expansion_member;
 pub(crate) use lateinit_initialization::authenticate as is_lateinit_initialization;
