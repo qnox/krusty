@@ -17,6 +17,7 @@ use super::decline::KlibBodyDeclineReason;
 use super::klib_types::{classifier_name, semantic_type, semantic_type_in, KlibTypeParameters};
 use crate::fir::ResolvedParameterIdentity;
 use crate::ir::{FnParamInfo, FunId, IrFile, IrFunction, IrParameterIdentity};
+use crate::klib_libraries::KlibDeclarationBodies;
 use crate::libraries::KlibBodyCallable;
 use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrExprId, KlibIrFunction, KlibIrParameter, KlibIrTypeId,
@@ -288,6 +289,7 @@ pub(super) fn prepared_inline_header(
     selected: KlibBodyCallable<'_>,
     formals: &[Ty],
     classifiers: &dyn crate::symbol_source::SymbolSource,
+    main_bodies: &KlibDeclarationBodies,
     arena: &KlibIrArena,
     function: &KlibIrFunction,
 ) -> Result<FunctionHeader, KlibBodyDeclineReason> {
@@ -307,6 +309,14 @@ pub(super) fn prepared_inline_header(
             "a companion extension",
         ));
     }
+    let compiled = compiled_function_header(selected, main_bodies)?;
+    let declared = compiled
+        .as_ref()
+        .map_or_else(|| selected.params(), FunctionHeader::params);
+    let mut identities = selected.parameter_identities().to_vec();
+    if let Some(compiled) = selected.compiled_parameters() {
+        identities.extend(compiled.appended_identities());
+    }
     // Kotlin's prepared copy of a member declares the dispatch receiver as its leading value
     // parameter, ahead of the selected declaration's parameters; a copy may instead keep it in
     // its own slot.
@@ -314,7 +324,7 @@ pub(super) fn prepared_inline_header(
         && function.dispatch_receiver.is_none()
         && function.context_parameters.is_empty()
         && function.extension_receiver.is_none()
-        && function.regular_parameters.len() == selected.params().len() + 1;
+        && function.regular_parameters.len() == declared.len() + 1;
     let dispatch_receiver = if flattened_dispatch {
         function.regular_parameters.first()
     } else {
@@ -443,8 +453,6 @@ pub(super) fn prepared_inline_header(
         .chain(&function.extension_receiver)
         .chain(regular)
         .collect::<Vec<_>>();
-    let declared = selected.params();
-    let identities = selected.parameter_identities();
     if serialized.len() != declared.len() || identities.len() != declared.len() {
         return Err(mismatch(format!(
             "{} serialized parameters, {} selected parameters with {} identities",
@@ -521,12 +529,29 @@ pub(super) fn prepared_inline_header(
         None => None,
     };
     let first_slot = u32::from(receiver_slot.is_some());
+    let first_regular =
+        function.context_parameters.len() + usize::from(function.extension_receiver.is_some());
     let mut defaults = Vec::with_capacity(serialized.len());
     let mut extension_receiver = false;
     let mut varargs = vararg_parameters::VarargParameters::default();
     for (index, ((parameter, &ty), identity)) in
-        serialized.iter().zip(declared).zip(identities).enumerate()
+        serialized.iter().zip(declared).zip(&identities).enumerate()
     {
+        if let ResolvedParameterIdentity::ProducerValue(name) = identity {
+            if index < first_regular {
+                return Err(mismatch(
+                    "a prepared copy places an appended parameter outside its regular value slots"
+                        .to_owned(),
+                ));
+            }
+            if parameter.base.symbol.kind != KlibIrSymbolKind::ValueParameter
+                || parameter.name != name.as_ref()
+            {
+                return Err(mismatch(
+                    "a prepared copy changes an appended parameter's identity".to_owned(),
+                ));
+            }
+        }
         if let Some(element) = parameter.vararg_element_type {
             varargs.record(
                 index,
@@ -587,6 +612,34 @@ pub(super) fn prepared_inline_header(
         erasures,
         erased_result,
     })
+}
+
+/// Authenticate the main serialized declaration before comparing a prepared copy with its ABI.
+/// A prepared copy is indexed by the exact public producer identity, but its own symbol and types
+/// can be private and erased. The main entry is where the provider's raw ABI proof applies.
+pub(super) fn compiled_function_header(
+    selected: KlibBodyCallable<'_>,
+    bodies: &KlibDeclarationBodies,
+) -> Result<Option<FunctionHeader>, KlibBodyDeclineReason> {
+    if selected.compiled_parameters().is_none() {
+        return Ok(None);
+    }
+    if selected.is_member() {
+        let class = super::class_headers::authenticate(selected, bodies)?;
+        super::class_headers::authenticate_receiver(class.contract, class.arena, class.function)?;
+        return raw_function_header_with_class(
+            Some(selected),
+            HeaderPurpose::External,
+            class.arena,
+            class.function,
+            class.types,
+        )
+        .map(Some);
+    }
+    let (arena, function) = bodies.function(selected.identity()).ok_or_else(|| {
+        mismatch("the compiled function has no main serialized declaration".to_owned())
+    })?;
+    raw_function_header(Some(selected), HeaderPurpose::External, arena, function).map(Some)
 }
 
 /// The erasure kotlinc's prepared copy gives a type parameter with the declared `bounds`, each
@@ -998,12 +1051,23 @@ fn header(
                 crate::libraries::KlibDeclarationSignature::Public(selected),
                 KlibIrSignature::Public(serialized)
             ) if selected == serialized
+        ) || matches!(
+            (signature, &function.base.symbol.signature),
+            (
+                crate::libraries::KlibDeclarationSignature::Accessor(selected),
+                KlibIrSignature::Accessor(serialized)
+            ) if selected == serialized
         );
         if !exact_entry
             || !compiled.authenticates(arena, serialized.iter().map(|(_, parameter)| *parameter))
         {
             return Err(mismatch(
                 "the serialized parameters disagree with the provider's compiled entry".to_owned(),
+            ));
+        }
+        if !compiled.authenticates_result(arena, function) {
+            return Err(mismatch(
+                "the serialized result disagrees with the provider's compiled entry".to_owned(),
             ));
         }
         compiled.declared_count()
@@ -1159,7 +1223,9 @@ fn serialized_identity(
     match role {
         SerializedRole::Context => None,
         SerializedRole::ExtensionReceiver => Some(ResolvedParameterIdentity::ExtensionReceiver),
-        SerializedRole::Value if function.base.origin == DEFAULT_PROPERTY_ACCESSOR => {
+        SerializedRole::Value
+            if function.base.origin == crate::klib_libraries::DEFAULT_PROPERTY_ACCESSOR =>
+        {
             Some(ResolvedParameterIdentity::setter_value(None))
         }
         SerializedRole::Value => Some(ResolvedParameterIdentity::Source(
@@ -1167,9 +1233,6 @@ fn serialized_identity(
         )),
     }
 }
-
-/// The origin a producer records for a property accessor it generates.
-pub(super) const DEFAULT_PROPERTY_ACCESSOR: &str = "DEFAULT_PROPERTY_ACCESSOR";
 
 /// The parameter identities of `selected`, after checking that it describes the serialized
 /// declaration: the same name, parameter list, parameter types and identities, and result.
@@ -1257,7 +1320,9 @@ fn cross_check(
         }
         let selected_index = index - usize::from(receiver_index.is_some_and(|slot| index > slot));
         let chosen = &selected.params()[selected_index];
-        if selected.compiled_parameters().is_none()
+        if !selected
+            .compiled_parameters()
+            .is_some_and(|compiled| compiled.rewrites_parameter(index))
             && !same_type_ignoring_type_use_annotations(*ty, *chosen)
         {
             return Err(mismatch(format!(
@@ -1270,7 +1335,7 @@ fn cross_check(
             // value parameter under a placeholder name, though the producer generated the accessor
             // and its serialized declaration says the value has none. The declaration is the
             // authority on a generated accessor, so its unnamed value is the identity.
-            if function.base.origin == DEFAULT_PROPERTY_ACCESSOR
+            if function.base.origin == crate::klib_libraries::DEFAULT_PROPERTY_ACCESSOR
                 && identity == ResolvedParameterIdentity::setter_value(None)
                 && matches!(chosen, ResolvedParameterIdentity::Source(_))
             {
@@ -1283,7 +1348,11 @@ fn cross_check(
         }
         checked.push(chosen.clone());
     }
-    if !same_type_ignoring_type_use_annotations(ret, selected.ret()) {
+    if !selected
+        .compiled_parameters()
+        .is_some_and(crate::libraries::KlibCompiledFunctionParameters::rewrites_result)
+        && !same_type_ignoring_type_use_annotations(ret, selected.ret())
+    {
         return Err(mismatch(format!(
             "the result is {ret:?} serialized and {:?} selected",
             selected.ret()

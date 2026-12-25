@@ -14,6 +14,19 @@ impl Parser<'_> {
     pub(super) fn parse_anon_fun(&mut self, context_params: Vec<Param>) -> ExprId {
         let start = self.tok().span;
         self.bump(); // 'fun'
+                     // kotlinc parses a type-parameter list here and then rejects it; the parameters still
+                     // scope over the signature and body.
+        let (type_parameters, type_parameter_span) =
+            self.parse_optional_type_parameter_list(start.lo);
+        let lexical_type_params =
+            self.push_lexical_type_params(&type_parameters.0, &type_parameters.3);
+        if let Some(span) = type_parameter_span {
+            self.diags.error_named(
+                span,
+                crate::diag::names::TYPE_PARAMETERS_NOT_ALLOWED,
+                "Type parameters are prohibited here.",
+            );
+        }
         let grouped_receiver = self.at(TokenKind::LParen)
             && self
                 .token_after_paren_group(self.i)
@@ -72,6 +85,15 @@ impl Parser<'_> {
             } else {
                 None
             };
+            if self.eat(TokenKind::Eq) {
+                self.skip_semicolons();
+                let default = self.parse_expr();
+                self.diags.error_named(
+                    self.file.expr_spans[default.0 as usize],
+                    crate::diag::names::ANONYMOUS_FUNCTION_PARAMETER_WITH_DEFAULT_VALUE,
+                    "Anonymous functions cannot specify default values for their parameters.",
+                );
+            }
             params.push(name);
             param_spans.push(parameter_span);
             param_types.push(ty);
@@ -104,6 +126,7 @@ impl Parser<'_> {
         } else {
             self.parse_block_expr(false)
         };
+        self.pop_lexical_type_params(lexical_type_params);
         let end = self.file.expr_spans[body.0 as usize];
         self.function_spans.push(Span::new(start.lo, end.hi));
         let lam = self
