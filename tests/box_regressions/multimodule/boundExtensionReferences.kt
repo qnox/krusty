@@ -38,6 +38,20 @@ fun boundReferenceThenGenericLocalFunction(prefix: String): (String) -> String {
     return local(saved)
 }
 
+fun boundReferenceThenDefaultedLocalFunction(prefix: String): (String) -> String {
+    val saved = prefix::boundReferenceAppend
+    fun local(value: String = "") = value
+    local()
+    return saved
+}
+
+fun <T> separated(items: List<T>, separator: String): String {
+    fun <R> List<R>.joinFrom(depth: Int): String =
+        if (isEmpty()) "" else first().toString() + (if (size > 1) separator else "") +
+            drop(1).joinFrom(depth + 1)
+    return items.joinFrom(0)
+}
+
 fun localClassUsedFromProperties(value: String): String {
     class Stored {
         fun read(): String = value
@@ -135,6 +149,9 @@ fun box(): String {
         return "primitive receiver invocation/evaluation"
     if (boundReferenceThenLocalClass("O")("K") != "OK") return "local class after a reference"
     if (boundReferenceThenLocalFunction("O")("K") != "OK") return "local function after a reference"
+    if (boundReferenceThenGenericLocalFunction("O")("K") != "OK") return "generic local function after a reference"
+    if (separated(listOf("a", "b", "c"), "-") != "a-b-c" || separated(listOf(1, 2), "+") != "1+2")
+        return "recursive generic local extension function"
     if (localClassUsedFromProperties("K") != "KKK!") return "local constructor capture in a property"
     if (localClassDeclaredInMember("OK") != "OK") return "local class nested in a member"
     if (namedLocalClassifier()::class.simpleName != "Named") return "local classifier name"

@@ -180,6 +180,7 @@ fn assert_bound_lowering(libraries: &KlibLibraries) {
             "boundReferenceThenLocalClass",
             "boundReferenceThenLocalFunction",
             "boundReferenceThenGenericLocalFunction",
+            "boundReferenceThenDefaultedLocalFunction",
         ],
     );
     let externals = reference_externals(libraries, &declarations);
@@ -193,6 +194,7 @@ fn assert_bound_lowering(libraries: &KlibLibraries) {
         ("inlineMakeComputedBoundReference", target, true),
         ("boundReferenceThenLocalClass", target, false),
         ("boundReferenceThenLocalFunction", target, false),
+        ("boundReferenceThenGenericLocalFunction", target, false),
     ] {
         let (_, declaration) = selected(libraries, name);
         let callable = declaration.klib_body_callable().unwrap();
@@ -227,7 +229,7 @@ fn assert_bound_lowering(libraries: &KlibLibraries) {
             assert_bound_reference(&prepared, expected);
         }
     }
-    let (_, declaration) = selected(libraries, "boundReferenceThenGenericLocalFunction");
+    let (_, declaration) = selected(libraries, "boundReferenceThenDefaultedLocalFunction");
     let callable = declaration.klib_body_callable().unwrap();
     let mut unit = DependencyBodyUnit::default();
     let decline = unit
@@ -241,7 +243,9 @@ fn assert_bound_lowering(libraries: &KlibLibraries) {
         .unwrap_err();
     assert_eq!(
         decline.reason(),
-        &KlibBodyDeclineReason::UnsupportedOperation("a generic local function")
+        &KlibBodyDeclineReason::UnsupportedOperation(
+            "a local function parameter with a default value"
+        )
     );
     crate::klib_lowering::tests::demo_package::assert_unit_is_empty(&unit);
     assert!(unit.ir().callable_reference_adapter_results.is_empty());

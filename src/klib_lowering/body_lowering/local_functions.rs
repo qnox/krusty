@@ -5,7 +5,9 @@
 //! before its value parameters. Each call of it, in the declaring body or in a closure, local
 //! function or local class member nested in it, passes those values from the caller's frame.
 
-use super::super::function_lowering::{declare_function, local_function_header};
+use super::super::function_lowering::{
+    declare_function, local_function_header, sign_type_parameters,
+};
 use super::{unsupported, BodyLowering, KlibBodyDeclineReason, Lowered, LoweredFunction};
 use crate::ir::{ExprId, FunId, IrCapturingCallable, IrExpr};
 use crate::metadata::klib_ir::tree::{KlibIrBody, KlibIrFunctionId};
@@ -26,6 +28,8 @@ pub(super) struct LocalFunction {
     pub(super) params: Vec<Ty>,
     pub(super) ret: Ty,
     pub(super) context_count: usize,
+    /// Its own type parameters, in declaration order.
+    pub(super) formals: Vec<crate::types::TyParamName>,
 }
 
 impl LocalFunction {
@@ -41,9 +45,6 @@ impl<'a> BodyLowering<'a> {
     pub(super) fn local_function_statement(&mut self, id: KlibIrFunctionId) -> Lowered<ExprId> {
         let arena = self.arena;
         let function = arena.function(id);
-        if !function.type_parameters.is_empty() {
-            return unsupported("a generic local function");
-        }
         let parameters = function
             .context_parameters
             .iter()
@@ -72,6 +73,16 @@ impl<'a> BodyLowering<'a> {
             function,
             &|signature| self.linker.local_class(signature),
         )?;
+        // Its own type parameters are formals no provider records: it binds fresh ones with its
+        // declared bounds, over the enclosing body's.
+        if !function.type_parameters.is_empty() {
+            types = super::super::function_lowering::own_type_parameters(
+                function,
+                arena,
+                types,
+                &|signature| self.linker.local_class(signature),
+            )?;
+        }
         let header = local_function_header(arena, function, types, &inputs.captures)?;
         let capture_start =
             function.context_parameters.len() + usize::from(function.extension_receiver.is_some());
@@ -79,6 +90,24 @@ impl<'a> BodyLowering<'a> {
         let implementation = declare_function(self.ir, &header);
         self.ir
             .set_method_visibility(implementation, crate::types::Visibility::Private);
+        sign_type_parameters(
+            self.ir,
+            implementation,
+            function,
+            &header,
+            None,
+            &mut |name| self.linker.is_interface(name),
+        )?;
+        let formals = header
+            .own_formals(function)
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>();
+        if formals.len() != function.type_parameters.len() {
+            return Err(super::mismatch(
+                "a local function's type parameter binds no formal",
+            ));
+        }
         let mut params = header.params().to_vec();
         params.drain(capture_start..capture_start + capture_count);
         let captures = inputs
@@ -97,6 +126,7 @@ impl<'a> BodyLowering<'a> {
                 params,
                 ret: header.result(),
                 context_count: function.context_parameters.len(),
+                formals,
             },
         );
         // A local function's `return` leaves only the local function itself.
