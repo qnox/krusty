@@ -237,7 +237,8 @@ impl Checker<'_> {
     ) -> Ty {
         if matches!(
             deferred.origin,
-            ReceiverFnValueOrigin::ClassStorage(_)
+            ReceiverFnValueOrigin::Local
+                | ReceiverFnValueOrigin::ClassStorage(_)
                 | ReceiverFnValueOrigin::EnumEntryPropertyStorage { .. }
         ) {
             return self.expr_inner_name(scope, site.callee, site.name.to_string(), None);
@@ -615,7 +616,7 @@ impl Checker<'_> {
             let actual = arg_tys[source];
             if signature.parameter_admits(parameter, expected, actual)
                 && self.receiver_is_assignable(actual, expected)
-                && !self.function_value_rejected(args[source], expected, actual)
+                && !self.function_value_rejected(None, args[source], expected, actual)
             {
                 continue;
             }

@@ -39,6 +39,7 @@ pub(super) struct LocalExtensionReferenceCandidate {
     pub(super) adaptation: Option<(Vec<AdaptedRefArgument>, bool)>,
     /// Specialized declaration parameters in the target-slot order used by `adaptation`.
     adaptation_parameters: Vec<Ty>,
+    pub(super) type_arguments: Box<[Ty]>,
 }
 
 enum LocalExtensionReferenceSelection {
@@ -71,16 +72,34 @@ pub(super) fn applicable_local_extension_signature(
     source: &dyn SymbolSource,
     signature: &Signature,
     receiver: Ty,
+    bounds_admit: impl FnMut(Ty, Ty) -> bool,
+    receiver_admits: impl FnMut(Ty, Ty) -> bool,
+) -> Option<Signature> {
+    applicable_local_extension_signature_with_bindings(
+        source,
+        signature,
+        receiver,
+        bounds_admit,
+        receiver_admits,
+    )
+    .map(|(signature, _)| signature)
+}
+
+pub(super) fn applicable_local_extension_signature_with_bindings(
+    source: &dyn SymbolSource,
+    signature: &Signature,
+    receiver: Ty,
     mut bounds_admit: impl FnMut(Ty, Ty) -> bool,
     mut receiver_admits: impl FnMut(Ty, Ty) -> bool,
-) -> Option<Signature> {
+) -> Option<(Signature, GSigBinds)> {
     let Some(generic) = signature
         .generic_sig
         .as_ref()
         .filter(|generic| generic.receiver.is_some())
     else {
         let declared = signature.source_receiver?;
-        return receiver_admits(receiver, declared).then(|| signature.clone());
+        return receiver_admits(receiver, declared)
+            .then(|| (signature.clone(), GSigBinds::default()));
     };
     let mut bindings = GSigBinds::default();
     unify_ty_from_symbols(
@@ -94,7 +113,7 @@ pub(super) fn applicable_local_extension_signature(
     }
     let selected = specialize_local_signature(source, signature, generic, &bindings);
     let declared = selected.source_receiver?;
-    receiver_admits(receiver, declared).then_some(selected)
+    receiver_admits(receiver, declared).then_some((selected, bindings))
 }
 
 impl Checker<'_> {
@@ -321,13 +340,14 @@ impl Checker<'_> {
                     let generic_receiver = declared.generic_sig.as_ref().is_some_and(|generic| {
                         crate::types::ty_mentions_param(receiver_domain, &generic.formals)
                     });
-                    let signature = applicable_local_extension_signature(
-                        &source,
-                        &declared,
-                        receiver,
-                        |actual, bound| self.generic_bound_admits(actual, bound),
-                        |actual, expected| self.receiver_is_assignable(actual, expected),
-                    )?;
+                    let (signature, receiver_bindings) =
+                        applicable_local_extension_signature_with_bindings(
+                            &source,
+                            &declared,
+                            receiver,
+                            |actual, bound| self.generic_bound_admits(actual, bound),
+                            |actual, expected| self.receiver_is_assignable(actual, expected),
+                        )?;
                     let specialized_receiver = signature.source_receiver?;
                     let receiver_rank = receiver_mro.rank(&source, specialized_receiver)?;
                     let context_count = declared.context_count.min(signature.params.len());
@@ -343,7 +363,7 @@ impl Checker<'_> {
                         return None;
                     }
                     let expected_values = expected_values.flatten();
-                    let (value_parameters, ret, call_sig) = match expected {
+                    let (value_parameters, ret, call_sig, type_arguments) = match expected {
                         Some(expected) => {
                             let specialized = self.contextual_local_function_reference_shape(
                                 &declared,
@@ -356,10 +376,19 @@ impl Checker<'_> {
                                 specialized.params,
                                 specialized.ret,
                                 Some(specialized.call_sig),
+                                specialized.type_arguments.into_boxed_slice(),
                             )
                         }
                         // Without an expected shape there is no adaptation to plan.
-                        None => (signature.params.clone(), signature.ret, None),
+                        None => (
+                            signature.params.clone(),
+                            signature.ret,
+                            None,
+                            super::local_call_applicability::bound_local_type_arguments(
+                                &declared,
+                                &receiver_bindings,
+                            ),
+                        ),
                     };
                     let parameters = if leading_receiver_in_expected {
                         let mut parameters = value_parameters.clone();
@@ -408,6 +437,7 @@ impl Checker<'_> {
                         ret,
                         adaptation: adaptation.flatten(),
                         adaptation_parameters: value_parameters,
+                        type_arguments,
                     })
                 })
                 .collect::<Vec<_>>();

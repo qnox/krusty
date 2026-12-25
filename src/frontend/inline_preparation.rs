@@ -35,6 +35,14 @@ impl crate::fir::CheckedBodySink for InlineNestedBodyCollector {
     }
 }
 
+fn sorted_local_inline_owners(
+    local_inline_owners: &crate::fx_hash::HashSet<crate::fir::DeclarationId>,
+) -> Vec<crate::fir::DeclarationId> {
+    let mut owners = local_inline_owners.iter().copied().collect::<Vec<_>>();
+    owners.sort_unstable();
+    owners
+}
+
 fn inline_payload_roots(
     selection: &crate::fir::BodyCheckSelection,
     index: &crate::fir::ResolvedModuleIndex,
@@ -151,6 +159,7 @@ fn first_selected(
 struct DefaultCheckSelection {
     roots: Vec<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
     bodies: Vec<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
+    containers: Vec<crate::fx_hash::HashSet<crate::fir::DeclarationId>>,
 }
 
 fn default_check_selection(
@@ -161,6 +170,7 @@ fn default_check_selection(
 ) -> Result<DefaultCheckSelection, DefaultPreparationFailure> {
     let mut roots = vec![crate::fx_hash::HashSet::default(); source_count];
     let mut bodies = vec![crate::fx_hash::HashSet::default(); source_count];
+    let mut containers = vec![crate::fx_hash::HashSet::default(); source_count];
     for work in providers {
         let Some(provider) = index.declaration_anchor(work.provider) else {
             crate::trace_compiler!(
@@ -209,8 +219,71 @@ fn default_check_selection(
             ));
         };
         selected_roots.insert(root_id);
+
+        let Some(selected_containers) = containers.get_mut(root.source.raw() as usize) else {
+            return Err(DefaultPreparationFailure::at_declaration(
+                work.provider,
+                "a default argument's lexical root is outside the compilation",
+            ));
+        };
+        let mut seen = crate::fx_hash::HashSet::default();
+        let mut reached_root = work.provider == root_id;
+        let mut current = provider.owner;
+        while let Some(declaration) = current {
+            if !seen.insert(declaration) {
+                return Err(DefaultPreparationFailure::at_declaration(
+                    work.provider,
+                    "the owner chain of a default argument is cyclic",
+                ));
+            }
+            let Some(anchor) = index.declaration_anchor(declaration) else {
+                crate::trace_compiler!(
+                    "fir",
+                    "Pass 1 default container has no finalized anchor: {declaration:?}",
+                );
+                return Err(DefaultPreparationFailure::at_declaration(
+                    work.provider,
+                    "a container of a default argument has no finalized anchor",
+                ));
+            };
+            if anchor.source != provider.source {
+                return Err(DefaultPreparationFailure::at_declaration(
+                    work.provider,
+                    "a default argument and its container are declared in different source files",
+                ));
+            }
+            if declaration == root_id {
+                reached_root = true;
+                let non_local_classifier = anchor.kind == crate::fir::DeclarationKind::Classifier
+                    && index.declaration_header(declaration).is_none_or(|header| {
+                        !header.flags.has(crate::fir::DeclarationFlags::LOCAL_CLASS)
+                    });
+                if !non_local_classifier {
+                    selected_containers.insert(declaration);
+                }
+                break;
+            }
+            selected_containers.insert(declaration);
+            current = anchor.owner;
+        }
+        if !reached_root {
+            crate::trace_compiler!(
+                "fir",
+                "Pass 1 default provider {:?} owner chain did not reach lexical root {:?}",
+                work.provider,
+                root_id,
+            );
+            return Err(DefaultPreparationFailure::at_declaration(
+                work.provider,
+                "the owner chain of a default argument does not reach its lexical root",
+            ));
+        }
     }
-    Ok(DefaultCheckSelection { roots, bodies })
+    Ok(DefaultCheckSelection {
+        roots,
+        bodies,
+        containers,
+    })
 }
 
 /// Check every signature-owned default immediately after signature finalization, while the
@@ -507,6 +580,7 @@ fn check_default_source(
             crate::resolve::StableDefaultSelection {
                 roots: &selection.roots[raw_source],
                 defaults: &selection.bodies[raw_source],
+                containers: &selection.containers[raw_source],
             },
             symbols,
             index,
@@ -729,8 +803,19 @@ pub(super) fn from_checked_analysis(
             );
             return None;
         }
+        let enclosing_classifiers =
+            sorted_local_inline_owners(&selection.local_inline_owners[raw_source]);
         if let Err(declarations) = crate::resolve::publish_checked_inline_local_signatures(
-            file, source, symbols, info, &mut index, owners, None,
+            crate::resolve::SourceFileUnit {
+                file,
+                file_index: raw_source as u32,
+            },
+            symbols,
+            info,
+            &mut index,
+            owners,
+            &enclosing_classifiers,
+            None,
         ) {
             crate::trace_compiler!(
                 "fir",
@@ -913,7 +998,10 @@ pub(super) fn streaming(
                         "Pass 1 retained stable bodies source={source:?} bodies={:?}",
                         selection.stable_bodies[raw_source],
                     );
-                    let active_roots = inline_owners[raw_source].iter().copied().collect();
+                    let mut active_roots: crate::fx_hash::HashSet<_> =
+                        inline_owners[raw_source].iter().copied().collect();
+                    active_roots.extend(selection.host_bodies[raw_source].iter().copied());
+                    active_roots.extend(selection.local_inline_owners[raw_source].iter().copied());
                     let active = match crate::fir::ActiveSourceDeclarations::bind_retained_fragments(
                         &files[raw_source],
                         source,
@@ -931,21 +1019,35 @@ pub(super) fn streaming(
                             return (raw_source, None, diags);
                         }
                     };
-                    let info = crate::resolve::check_preinferred_inline_declarations_at_with_index(
-                        crate::resolve::SourceFileUnit {
-                            file: &files[raw_source],
-                            file_index: raw_source as u32,
-                        },
-                        crate::resolve::SpanBodySelection {
-                            declarations: &selection.roots[raw_source],
-                            bodies: &selection.bodies[raw_source],
-                            stable_bodies: &selection.stable_bodies[raw_source],
-                        },
-                        &active,
-                        index,
-                        symbols,
-                        &mut diags,
-                    );
+                    let check_inline = |diags: &mut crate::diag::DiagSink| {
+                        crate::resolve::check_preinferred_inline_declarations_at_with_index(
+                            crate::resolve::SourceFileUnit {
+                                file: &files[raw_source],
+                                file_index: raw_source as u32,
+                            },
+                            crate::resolve::SpanBodySelection {
+                                declarations: &selection.roots[raw_source],
+                                bodies: &selection.bodies[raw_source],
+                                stable_bodies: &selection.stable_bodies[raw_source],
+                                metadata_classifiers: &[],
+                            },
+                            &active,
+                            index,
+                            symbols,
+                            diags,
+                        )
+                    };
+                    let info = if selection.host_bodies[raw_source].is_empty() {
+                        check_inline(&mut diags)
+                    } else {
+                        let mut diagnostic_ranges = inline_owners[raw_source]
+                            .iter()
+                            .filter_map(|&owner| index.declaration_range(owner))
+                            .collect::<Vec<_>>();
+                        diagnostic_ranges.sort_by_key(|range| (range.lo, range.hi));
+                        diagnostic_ranges.dedup();
+                        diags.with_authoritative_ranges(&diagnostic_ranges, check_inline)
+                    };
                     (raw_source, Some((active, info)), diags)
                 },
                 |_, source| checked.push(source),
@@ -969,7 +1071,7 @@ pub(super) fn streaming(
             if let Err(identity) =
                 inline_bodies.record_builtin_implementations(&info.builtin_implementations)
             {
-                diags.error(
+                diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     format!(
                         "internal error: inconsistent builtin implementation facts for external member {identity:?}"
@@ -983,13 +1085,18 @@ pub(super) fn streaming(
                     .checked_parameters
                     .record(source, info.checked_parameter_types(file));
             }
+            let enclosing_classifiers =
+                sorted_local_inline_owners(&selection.local_inline_owners[raw_source]);
             if let Err(declarations) = crate::resolve::publish_checked_inline_local_signatures(
-                file,
-                source,
+                crate::resolve::SourceFileUnit {
+                    file,
+                    file_index: raw_source as u32,
+                },
                 symbols,
                 &info,
                 &mut index,
                 owners,
+                &enclosing_classifiers,
                 Some(&active),
             ) {
                 crate::trace_compiler!(
@@ -1001,7 +1108,7 @@ pub(super) fn streaming(
             if let Err(identity) =
                 record_published_override_facts(&mut inline_bodies, &index, symbols, raw_source)
             {
-                diags.error(
+                diags.internal_error(
                     crate::diag::Span::new(0, 0),
                     format!(
                         "internal error: inconsistent builtin implementation facts for external member {identity:?}"

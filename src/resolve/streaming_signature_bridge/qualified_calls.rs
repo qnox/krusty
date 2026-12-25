@@ -101,7 +101,7 @@ impl ProductionSignatureSemantics<'_> {
             .ok_or_else(Self::failure)?;
         if let Some(source) = selected.source_key {
             if let Some(signature) =
-                self.demanded_source_signature(None, selected.stable_declaration, demand)?
+                self.demanded_source_signature(selected.stable_declaration, demand)?
             {
                 return self.apply_demanded_source_callable(
                     scope,
@@ -139,7 +139,8 @@ impl ProductionSignatureSemantics<'_> {
             return CallExpectationMatch::Absent;
         };
         self.with_qualified_package_resolver(scope, qualifier, |_, resolver| {
-            let argument_names = crate::fir::probe_argument_names(arguments);
+            let argument_names =
+                crate::resolve::signature_call_expectations::probe_argument_names(arguments);
             // Postponed arguments cannot decide applicability yet; the overloads their shape
             // already excludes must not make the remaining one ambiguous.
             let candidates = Self::structurally_applicable_call_candidates(
@@ -172,13 +173,16 @@ impl ProductionSignatureSemantics<'_> {
                     let params = crate::symbol_resolver::specialized_function_params(
                         &selected, &kinds, &type_args,
                     );
-                    let parameters = Self::functional_parameter_shapes(resolver, &selected, params);
-                    crate::fir::postponed_call_expectations(
+                    let (parameters, inlined) =
+                        crate::resolve::signature_call_expectations::functional_parameters_and_inlined(
+                            resolver, &selected, params,
+                        );
+                    crate::resolve::signature_call_expectations::postponed_call_expectations(
                         arguments,
                         &parameters,
                         &selected.call_sig,
+                        &inlined,
                         trailing_lambda,
-                        crate::fir::IntegerLiteralBounds::empty(),
                         refresh_typed_postponed,
                     )
                 });

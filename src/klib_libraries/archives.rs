@@ -503,6 +503,10 @@ impl<'a> OpenedKlibLibraries<'a> {
                                 .chain(
                                     inventory
                                         .struct_member_accessor_signatures(&record.module)
+                                        .chain(
+                                            inventory
+                                                .dereferencing_getter_signatures(&record.module),
+                                        )
                                         .map(KlibIrSignature::Accessor),
                                 ),
                         )
@@ -652,7 +656,7 @@ fn stock_only_declarations(
     Ok(declarations)
 }
 
-fn shared_trees_error(
+pub(super) fn shared_trees_error(
     library: &Path,
     error: super::shared_trees::SharedTreesError,
 ) -> KlibLibrariesOpenError {

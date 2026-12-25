@@ -46,7 +46,7 @@ pub(super) const SUM_IMPLEMENTATION: &str =
 
 /// The C implementation of `krusty_fixture_pointer`: a null argument answers address 4096 and any
 /// other pointer the address one past it, so the result shows which address crossed.
-const POINTER_IMPLEMENTATION: &str = "\
+pub(super) const POINTER_IMPLEMENTATION: &str = "\
 void *krusty_fixture_pointer(void *value) {
     return value == 0 ? (void *)4096 : (void *)((char *)value + 1);
 }
@@ -74,7 +74,8 @@ impl Drop for Scratch {
 }
 
 pub(super) fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native_cinterop/direct_call.klib")
+    Path::new(krusty::toolchain::checkout_root())
+        .join("tests/fixtures/native_cinterop/direct_call.klib")
 }
 
 fn libraries(target: NativeTarget) -> Option<krusty_native::NativeKlibInputs> {
@@ -428,7 +429,7 @@ long long krusty_shared_scale(long long value, int factor) { return value * fact
 const SHARED_LIBRARY: &str = "libkrusty_shared_call.so";
 
 fn shared_fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native_cinterop")
+    Path::new(krusty::toolchain::checkout_root()).join("tests/fixtures/native_cinterop")
 }
 
 /// Build the C implementation of `shared_call.h` as the shared library [`SHARED_LIBRARY`] in

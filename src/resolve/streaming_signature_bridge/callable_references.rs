@@ -73,14 +73,17 @@ impl ProductionSignatureSemantics<'_> {
             selected.is_extension(),
             selected.callable.suspend,
         );
-        let published = if contexts > 0 {
-            self.table
-                .libraries
-                .function_reference_type(function)
-                .unwrap_or(function)
-        } else {
-            function
-        };
+        self.reference_type(function, false)
+    }
+
+    /// A reference's published type: its reflective `KFunctionN<..>`, unless `keep_shape`.
+    fn reference_type(
+        &self,
+        function: Ty,
+        keep_shape: bool,
+    ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
+        let reflective = self.table.libraries.function_reference_type(function);
+        let published = reflective.filter(|_| !keep_shape).unwrap_or(function);
         crate::fir::ResolvedTy::new(published).map_err(|_| Self::failure())
     }
 
@@ -105,7 +108,7 @@ impl ProductionSignatureSemantics<'_> {
         candidates.retain(|candidate| candidate.kind == crate::libraries::FnKind::Extension);
         for candidate in &mut candidates {
             if let Some(signature) =
-                self.demanded_source_signature(None, candidate.stable_declaration, demand)?
+                self.demanded_source_signature(candidate.stable_declaration, demand)?
             {
                 let result = signature.result.get();
                 match candidate.generic_sig.as_mut() {
@@ -157,6 +160,7 @@ impl ProductionSignatureSemantics<'_> {
         candidates: Vec<crate::libraries::FunctionInfo>,
         expected: &'static crate::types::FnSig,
         integer_literal_bounds: &crate::fir::IntegerLiteralBounds,
+        keep_shape: bool,
         demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         let selected = self.applicable_receiverless_reference_types(
@@ -169,7 +173,7 @@ impl ProductionSignatureSemantics<'_> {
         let [selected] = selected.as_slice() else {
             return Err(Self::failure());
         };
-        crate::fir::ResolvedTy::new(*selected).map_err(|_| Self::failure())
+        self.reference_type(*selected, keep_shape)
     }
 
     /// Function types of the receiver-less candidates applicable to `expected`, one entry per
@@ -184,14 +188,11 @@ impl ProductionSignatureSemantics<'_> {
     ) -> Result<Vec<Ty>, crate::fir::DiagnosticId> {
         let mut candidates_with_finalized_signatures = Vec::with_capacity(candidates.len());
         for mut candidate in candidates {
-            let signature = match self.demanded_source_signature(
-                Some(scope),
-                candidate.stable_declaration,
-                demand,
-            )? {
-                Some(signature) => Some(signature),
-                None => self.demanded_member_signature(candidate.stable_declaration, demand)?,
-            };
+            let signature =
+                match self.demanded_source_signature(candidate.stable_declaration, demand)? {
+                    Some(signature) => Some(signature),
+                    None => self.demanded_member_signature(candidate.stable_declaration, demand)?,
+                };
             if let Some(signature) = signature {
                 let parameters = signature
                     .parameters
@@ -794,6 +795,60 @@ impl ProductionSignatureSemantics<'_> {
                 .record_abbreviation(origin, abbreviation);
         }
         Ok(result)
+    }
+
+    pub(super) fn with_scope_subtype<R>(
+        &self,
+        scope: crate::fir::SignatureScope,
+        f: impl FnOnce(&mut dyn FnMut(Ty, Ty) -> bool) -> R,
+    ) -> R {
+        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+        let (source, context) = (self.source_over(&module), crate::assignable::TyCtx::new());
+        let oracle = crate::symbol_resolver::SourceOracle(&source);
+        f(&mut |actual, target| crate::assignable::is_subtype(&context, &oracle, actual, target))
+    }
+
+    pub(super) fn contextual_callable_reference_type(
+        &self,
+        scope: crate::fir::SignatureScope,
+        natural_parameters: &[Ty],
+        result: Ty,
+        expected: Option<crate::fir::ResolvedTy>,
+        reject_incompatible: bool,
+    ) -> Result<Option<crate::fir::ResolvedTy>, crate::fir::DiagnosticId> {
+        let Some(expected) = expected else {
+            return Ok(None);
+        };
+        let incompatible = if reject_incompatible {
+            Err(Self::failure())
+        } else {
+            Ok(None)
+        };
+        let TyKind::Fun(expected) = expected.get().non_null().kind() else {
+            return incompatible;
+        };
+        if !self.with_scope_subtype(scope, |subtype| {
+            reference_selection::is_compatible(
+                natural_parameters,
+                result,
+                false,
+                expected,
+                true,
+                subtype,
+            )
+        }) {
+            return incompatible;
+        }
+        let plan: Vec<_> = (0..natural_parameters.len())
+            .map(AdaptedRefArgument::Value)
+            .collect();
+        let contextual = reference_selection::realize_expected_shape(
+            expected,
+            natural_parameters,
+            result,
+            &plan,
+        );
+        Self::resolved(contextual).map(Some)
     }
 }
 

@@ -17,7 +17,7 @@ use crate::symbol_resolver::{
 
 pub(super) enum CallExpectationMatch {
     Absent,
-    Matched(Result<Box<[Option<crate::fir::CallArgumentExpectation>]>, crate::fir::DiagnosticId>),
+    Matched(Result<Box<[crate::fir::SigCallArgumentExpectation]>, crate::fir::DiagnosticId>),
 }
 
 impl ProductionSignatureSemantics<'_> {
@@ -35,7 +35,7 @@ impl ProductionSignatureSemantics<'_> {
         }) {
             return None;
         }
-        let names = crate::fir::probe_argument_names(arguments);
+        let names = crate::resolve::signature_call_expectations::probe_argument_names(arguments);
         let has_omitted_default = candidates.iter().any(|candidate| {
             candidate.semantic_params().len() > arguments.len()
                 && candidate.call_sig.param_defaults.contains(&true)

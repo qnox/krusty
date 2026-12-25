@@ -19,7 +19,10 @@
 #      touches scripts, the justfile or workflows, the script self-tests (`just lint-tests`);
 #   3. ONE cargo build of every test binary the later steps run, so the compiler is built once;
 #      then the clippy baseline, which waits for the build instead of running beside it (two rustc
-#      processes over the whole workspace exhaust a 16 GB machine);
+#      processes over the whole workspace exhaust a 16 GB machine). Cargo's job count is bounded by
+#      the memory the machine has free when each of these cargo runs starts (see cargo_jobs below),
+#      so a sandbox whose memory several builds share is not OOM-killed; an idle 16 GB, 4-CPU host
+#      still runs 4 jobs;
 #   4. the lib tests of krusty and of the backend crates;
 #   5. the e2e modules (`tests/*_e2e.rs`) this change touches, and those that name a plugin whose
 #      source (`src/plugins/<name>/`) it touches, then the build-tools packaging
@@ -41,8 +44,9 @@
 # Knobs: KRUSTY_SMOKE_BOX_LIMIT (corpus cases sampled per lane, default 150; 0 runs the owned
 # regressions only), KRUSTY_SMOKE_LANES (overrides the selected lanes, e.g. "jvm native wasm-js
 # wasm-wasi"; empty runs none), KRUSTY_SMOKE_VERSIONS (default: newest, then the rest on failure;
-# "all" runs every version, or list versions), KRUSTY_SMOKE_JOBS (parallel jobs, default nproc),
-# KRUSTY_SMOKE_DIAGNOSTICS=1 (always run the diagnostics lane),
+# "all" runs every version, or list versions), KRUSTY_SMOKE_JOBS (parallel jobs, default half the CPUs, fewer on a host with less memory),
+# KRUSTY_SMOKE_REGRESSIONS_TIMEOUT_SECONDS (deadline of the owned-regression run per lane, default
+# 7200), KRUSTY_SMOKE_DIAGNOSTICS=1 (always run the diagnostics lane),
 # KRUSTY_SMOKE_BYTE_IDENTITY=0 (sample the newest version's JVM lane too, skipping the whole-corpus
 # byte-identity run; its deadline is KRUSTY_SMOKE_BYTE_IDENTITY_TIMEOUT_SECONDS, default 3600),
 # KRUSTY_JDK_CACHE (where missing JDK 8, 11, 17, 21 and 25 are downloaded),
@@ -150,6 +154,30 @@ if [ -n "${KRUSTY_SMOKE_PRINT_JVM_SCOPE:-}" ]; then
   exit 0
 fi
 
+# How many rustc processes cargo may run at once: one per CPU, but no more than the memory free
+# right now holds. The footprint is measured: building every test binary this script builds
+# (`cargo test --no-run --profile gate --lib -p krusty -p krusty-native -p krusty-wasm -p
+# krusty-jvm`) on a 4-CPU host peaked at 8.4 GiB of rustc resident memory in total with 4 jobs, so
+# 2048 MiB a job; the reservation covers the lint jobs that run beside the build (rustfmt peaked at
+# 0.7 GiB) and the host. The lib tests, by comparison, are one 1.3 GiB process. The free memory
+# (MemAvailable), not the total, is what counts: in a sandbox the agents' builds and test runs
+# share one memory limit, and the total says nothing about what another build left. An explicit
+# CARGO_BUILD_JOBS is the caller's choice and is kept. Asked again before each heavy cargo run.
+cargo_jobs_per_job_mib=2048
+cargo_jobs_reserved_mib=2048
+user_cargo_jobs="${CARGO_BUILD_JOBS:-}"
+cargo_jobs() {
+  [ -z "$user_cargo_jobs" ] || return 0
+  CARGO_BUILD_JOBS="$(bash scripts/memory-workers.sh --available "$cargo_jobs_per_job_mib" "$cargo_jobs_reserved_mib")"
+  export CARGO_BUILD_JOBS
+}
+# The job count alone, for the scenario test: no checks, no build.
+if [ "${KRUSTY_SMOKE_PRINT_CARGO_JOBS:-}" = 1 ]; then
+  cargo_jobs
+  printf '%s\n' "${CARGO_BUILD_JOBS:-}"
+  exit 0
+fi
+
 step "attribution and outcome lists ($fork..HEAD)"
 bash scripts/check-attribution.sh "$fork..HEAD"
 bash scripts/check-outcome-lists.sh "$fork" HEAD
@@ -249,6 +277,7 @@ for package in "${libs[@]}"; do build+=(-p "$package"); done
 [ -z "$lanes" ] || build+=(--test conformance)
 [ "${#e2e_modules[@]}" = 0 ] || build+=(--test e2e)
 step "building test binaries (${build[*]})"
+cargo_jobs
 artifacts="$(mktemp)"
 cargo test --no-run --profile gate "${build[@]}" --message-format=json \
   | tee >(jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' >&2) \
@@ -269,6 +298,7 @@ binary() { # <target name> <target kind>
 build_cli() {
   [ -z "${KRUSTY_BIN:-}" ] || return 0
   step "building the CLI (beside the test binaries' units)"
+  cargo_jobs
   cargo build --profile gate "${build[@]}" -p krusty-cli --bin krusty
   export KRUSTY_BIN="${CARGO_TARGET_DIR:-$repo_root/target}/gate/krusty"
 }
@@ -280,6 +310,7 @@ finish_lint
 # OOM kill on a 16 GB machine even with one job each. So it runs here, once the build is done and
 # its rustc is gone, not beside it.
 step "clippy baseline on the merge with origin/master (after the build, never beside it)"
+cargo_jobs
 (cd "$merge_dir" && just clippy-baseline-check)
 
 step "lib tests"
@@ -350,10 +381,26 @@ esac
 cores="$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)"
 # Every job is itself multi-threaded and several share one machine, so half the cores run at once
 # and the deadlines are CI's, not the plain gate's two minutes.
-jobs_max="${KRUSTY_SMOKE_JOBS:-$(( cores / 2 > 2 ? cores / 2 : 2 ))}"
+# A conformance job is a test process of 4 to 5.7 GiB resident beside its server JVMs, so the
+# parallel jobs are also bounded by what the host (or its container limit) holds, and never below
+# one: a small host runs the jobs one after another, not into the kernel's OOM kill.
+cpu_jobs=$(( cores / 2 > 2 ? cores / 2 : 2 ))
+memory_jobs="$(bash scripts/memory-workers.sh 6144 2048)"
+jobs_max="${KRUSTY_SMOKE_JOBS:-$(( memory_jobs < cpu_jobs ? memory_jobs : cpu_jobs ))}"
+# Each test process budgets its persistent server JVMs as if it owned the host (the host's memory
+# less the larger of 3.5 GiB and two fifths of it), so parallel jobs share that budget between them.
+if [ -z "${KRUSTY_SERVER_MEMORY_MIB:-}" ]; then
+  total_mib="$(bash scripts/memory-workers.sh --total-mib)"
+  server_mib=$(( total_mib - (total_mib * 2 / 5 > 3584 ? total_mib * 2 / 5 : 3584) ))
+  export KRUSTY_SERVER_MEMORY_MIB=$(( server_mib / jobs_max > 1536 ? server_mib / jobs_max : 1536 ))
+fi
 export KRUSTY_CONFORMANCE_TIMEOUT_SECONDS="${KRUSTY_SMOKE_CONFORMANCE_TIMEOUT_SECONDS:-600}"
 export KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS="${KRUSTY_SMOKE_TARGET_TIMEOUT_SECONDS:-1800}"
 export KRUSTY_TARGET_CONFORMANCE_TIMEOUT_SECONDS="${KRUSTY_SMOKE_TARGET_TIMEOUT_SECONDS:-1800}"
+# The whole owned-regression inventory is run on every lane. On a cold reference cache each
+# regression first runs the target's reference compiler as its oracle (5 to 8 seconds a case), and
+# the 2,384 wasm cases took over an hour on a 4-CPU host, so that run has a deadline of its own.
+regressions_timeout_seconds="${KRUSTY_SMOKE_REGRESSIONS_TIMEOUT_SECONDS:-7200}"
 
 # The JDKs the CLI corpus names (8, 11, 17, 21) and the box runner's 25, downloaded into
 # target/cache/jdks when no installed home provides them (scripts/provision-jdks.sh).
@@ -382,6 +429,7 @@ fi
 # the expected-failure lists over exactly the cases it scanned.
 run_lane() {
   local lane=$1 infix test deadline only
+  local regressions_deadline=$regressions_timeout_seconds
   case "$lane" in
     jvm) infix="" test=kotlin_box_ir_jvm_conformance::kotlin_codegen_box_conformance deadline=$KRUSTY_CONFORMANCE_TIMEOUT_SECONDS ;;
     native) infix=NATIVE_ test=kotlin_box_native_conformance::kotlin_codegen_box_native_conformance deadline=$KRUSTY_NATIVE_CONFORMANCE_TIMEOUT_SECONDS ;;
@@ -407,7 +455,7 @@ run_lane() {
   fi
   if [ "$lane" != native ]; then
     echo "$lane: owned regressions"
-    run_with_deadline "$deadline" env "${require[@]}" "KRUSTY_${infix}BOX_ONLY=/tests/box_regressions/" \
+    run_with_deadline "$regressions_deadline" env "${require[@]}" "KRUSTY_${infix}BOX_ONLY=/tests/box_regressions/" \
       "$bin" --exact "$test" --nocapture
     return
   fi

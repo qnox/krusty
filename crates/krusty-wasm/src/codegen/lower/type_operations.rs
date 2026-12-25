@@ -42,7 +42,7 @@ impl Body<'_> {
                 self.function_cast(arg, null, check)
             }
             IrTypeOp::InstanceOf | IrTypeOp::NotInstanceOf | IrTypeOp::SafeCast => {
-                self.type_test(id, op, arg, type_operand)
+                self.type_test(op, arg, type_operand)
             }
             IrTypeOp::ImplicitCoercion | IrTypeOp::Cast | IrTypeOp::CastNonNull => {
                 self.coercion(id, op, arg, type_operand, null)
@@ -136,26 +136,6 @@ impl Body<'_> {
         let Some(ty) = self.type_of(arg)? else {
             return Ok(None);
         };
-        let mut pending = vec![ty.non_null()];
-        let mut seen = Vec::new();
-        while let Some(current) = pending.pop() {
-            let TyKind::TyParam(name, _) = current.kind() else {
-                continue;
-            };
-            if seen.contains(&name) {
-                continue;
-            }
-            seen.push(name);
-            let Some(declaration) = self.ir.type_parameter_declaration(name) else {
-                continue;
-            };
-            for &(bound, _) in declaration.bounds {
-                if crate::boxes::is_boxed_scalar(bound.non_null()) {
-                    return Ok(Some(bound.non_null()));
-                }
-                pending.push(bound.non_null());
-            }
-        }
-        Ok(None)
+        Ok(crate::boxes::scalar_class_bound(self.ir, ty))
     }
 }

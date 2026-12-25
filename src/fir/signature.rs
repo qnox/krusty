@@ -20,13 +20,13 @@ use super::{
 use demand_resolution::resolve_signature;
 
 mod arena_ranges;
-mod call_argument_expectations;
 mod call_arguments;
 mod call_result_constraints;
 mod cycle_decision;
 mod declaration_type_sites;
 mod demand_resolution;
 mod expressions;
+mod forward_references;
 mod local_type_aliases;
 mod postponed_argument_transaction;
 mod resolved_types;
@@ -34,10 +34,6 @@ mod selected_result_publication;
 mod selections;
 mod signature_state;
 pub use arena_ranges::{CallArgumentRange, OperandRange, SubstitutionRange};
-pub use call_argument_expectations::{
-    function_value_call_expectations, postponed_call_expectations, postponed_expectations,
-    probe_argument_names,
-};
 pub use call_arguments::*;
 pub use call_result_constraints::SignatureCallResultConstraint;
 pub use classifier_headers::ResolvedClassifierHeader;
@@ -45,6 +41,7 @@ pub(crate) use classifier_headers::{written_classifier_parents, DeclaredSupercla
 use declaration_type_sites::DeclarationTypeSites;
 pub use declaration_type_sites::{ExplicitClassifierParents, ExplicitSignatureTypes};
 pub use expressions::*;
+pub use forward_references::{is_eager_top_level_forward_read, DeferredBodyDepth};
 pub(crate) use local_type_aliases::{
     LocalTypeAliasTemplateId, LocalTypeTemplateFlags, LocalTypeTemplateNode,
     LocalTypeTemplateNodeId, LocalTypeTemplateTarget, WrittenTypeApplication,
@@ -590,6 +587,10 @@ pub trait SignatureConstraintEvaluator {
 pub trait SignatureSemantics:
     PostponedArgumentTransaction + SelectedResultPublicationSemantics
 {
+    fn enter_deferred_body(&self, _declaration: DeclarationId) {}
+
+    fn exit_deferred_body(&self, _declaration: DeclarationId) {}
+
     /// Enter/leave an implicit receiver while a scoped compact expression is evaluated. This
     /// covers both receiver-function lambdas and branch-local smart casts of `this`.
     /// Implementations may keep this as a short-lived stack; it is signature-solving state and is
@@ -730,14 +731,14 @@ pub trait SignatureSemantics:
         refresh_typed_postponed: bool,
         expected: Option<ResolvedTy>,
         demand: &mut SignatureDemand<'_>,
-    ) -> Result<Box<[Option<CallArgumentExpectation>]>, DiagnosticId>;
+    ) -> Result<Box<[SigCallArgumentExpectation]>, DiagnosticId>;
 
     fn select_callable_reference(
         &self,
         scope: SignatureScope,
         spelling: &str,
         origin: OriginId,
-        expected: Option<&CallArgumentExpectation>,
+        expected: &SigCallArgumentExpectation,
         demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId>;
 
@@ -748,7 +749,7 @@ pub trait SignatureSemantics:
         origin: OriginId,
         receiver: ResolvedTy,
         unbound: bool,
-        expected: Option<&CallArgumentExpectation>,
+        expected: &SigCallArgumentExpectation,
         demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId>;
 
@@ -847,7 +848,7 @@ pub trait SignatureSemantics:
         refresh_typed_postponed: bool,
         result_constraint: Option<SignatureCallResultConstraint>,
         demand: &mut SignatureDemand<'_>,
-    ) -> Result<Box<[Option<CallArgumentExpectation>]>, DiagnosticId>;
+    ) -> Result<Box<[SigCallArgumentExpectation]>, DiagnosticId>;
 
     fn select_binary(
         &self,
@@ -918,7 +919,7 @@ pub trait SignatureSemantics:
         scope: SignatureScope,
         callee: ResolvedTy,
         arguments: &[SigCallArgumentProbe<'_>],
-    ) -> Result<Box<[Option<CallArgumentExpectation>]>, DiagnosticId>;
+    ) -> Result<Box<[SigCallArgumentExpectation]>, DiagnosticId>;
 
     fn make_function_type(
         &self,
@@ -945,6 +946,16 @@ pub trait SignatureSemantics:
         } else {
             expected
         })
+    }
+
+    /// `expected` with the variables of `declaration`'s builder frame replaced by what the frame
+    /// has collected, when that leaves no variable open.
+    fn solved_scoped_expectation(
+        &self,
+        _declaration: DeclarationId,
+        _expected: ResolvedTy,
+    ) -> Option<ResolvedTy> {
+        None
     }
 
     fn make_contextual_function_type(

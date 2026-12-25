@@ -69,6 +69,7 @@ mod value_selection;
 mod vararg_constructor_property;
 
 use super::classifier_capture_types::*;
+use crate::symbol_resolver::qualified_classifiers::ClassifierRootMode;
 use bound_local_alias_templates::BoundLocalAliasTemplates;
 use implicit_context_candidates::SignatureImplicitReceiver;
 use value_selection::{SelectedEnumEntry, SelectedValue};
@@ -103,6 +104,9 @@ pub(super) struct ProductionSignatureSemantics<'a> {
     source_orders: HashMap<crate::fir::DeclarationId, u32>,
     signature_origins: HashMap<crate::fir::DeclarationId, crate::fir::OriginId>,
     scoped_receivers: RefCell<HashMap<crate::fir::DeclarationId, Vec<SignatureImplicitReceiver>>>,
+    /// Depth of non-inlined deferred bodies (lambdas / function literals) currently entered per
+    /// declaration. Reads inside such bodies are not subject to eager top-level initialization order.
+    deferred_body_depth: RefCell<crate::fir::DeferredBodyDepth>,
     /// The declarations whose context parameter types are being resolved, innermost last.
     context_headers_in_resolution: RefCell<Vec<crate::fir::DeclarationId>>,
     scoped_frames: semantics::scoped_constraint_frames::ScopedConstraintFrames,
@@ -148,6 +152,10 @@ struct ExplicitContextCall {
 impl ProductionSignatureSemantics<'_> {
     fn failure() -> crate::fir::DiagnosticId {
         crate::fir::DiagnosticId::from_raw(0)
+    }
+
+    fn resolved(ty: Ty) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
+        crate::fir::ResolvedTy::new(ty).map_err(|_| Self::failure())
     }
 
     pub(super) fn classifier_signature(
@@ -312,47 +320,6 @@ impl ProductionSignatureSemantics<'_> {
         }
         let owner = self.headers.declarations.anchor(entry)?.owner?;
         self.classifier_types.get(&owner).copied().map(Ty::obj_name)
-    }
-
-    fn contextual_callable_reference_type(
-        &self,
-        scope: crate::fir::SignatureScope,
-        natural_parameters: &[Ty],
-        result: Ty,
-        expected: Option<crate::fir::ResolvedTy>,
-    ) -> Result<Option<crate::fir::ResolvedTy>, crate::fir::DiagnosticId> {
-        let Some(expected) = expected else {
-            return Ok(None);
-        };
-        let TyKind::Fun(expected) = expected.get().non_null().kind() else {
-            return Err(Self::failure());
-        };
-        let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-        let source = self.source_over(&module);
-        let oracle = crate::symbol_resolver::SourceOracle(&source);
-        let context = crate::assignable::TyCtx::new();
-        if !super::callable_reference_selection::is_compatible(
-            natural_parameters,
-            result,
-            false,
-            expected,
-            true,
-            |actual, target| crate::assignable::is_subtype(&context, &oracle, actual, target),
-        ) {
-            return Err(Self::failure());
-        }
-        let plan: Vec<_> = (0..natural_parameters.len())
-            .map(super::callable_reference_selection::AdaptedRefArgument::Value)
-            .collect();
-        let contextual = super::callable_reference_selection::realize_expected_shape(
-            expected,
-            natural_parameters,
-            result,
-            &plan,
-        );
-        crate::fir::ResolvedTy::new(contextual)
-            .map(Some)
-            .map_err(|_| Self::failure())
     }
 
     pub(super) fn declaration_extension_receiver(
@@ -548,17 +515,6 @@ impl ProductionSignatureSemantics<'_> {
         self.record_source_finding_at(owner, (file, span), report.into(), None)
     }
 
-    fn record_unresolved_reference_at(
-        &self,
-        declaration: crate::fir::DeclarationId,
-        source: crate::fir::SourceFileId,
-        span: Span,
-        spelling: &str,
-    ) -> crate::fir::DiagnosticId {
-        let report = crate::diagnostic_wording::unresolved_reference(spelling);
-        self.record_source_finding_at(declaration, (source.raw(), span), report.into(), None)
-    }
-
     fn record_top_level_context_call_failure(
         &self,
         scope: crate::fir::SignatureScope,
@@ -602,7 +558,7 @@ impl ProductionSignatureSemantics<'_> {
                     Some(self.record_source_diagnostic(
                         scope.owner,
                         origin,
-                        format!("no context argument for '{name}: {ty}' found."),
+                        crate::diagnostic_wording::no_context_argument(&format!("{name}: {ty}")),
                     ))
                 };
                 let named = self.record_source_diagnostic(
@@ -660,10 +616,10 @@ impl ProductionSignatureSemantics<'_> {
             return Some(self.record_source_diagnostic(
                 scope.owner,
                 origin,
-                format!(
-                    "no context argument for '{name}: {}' found.",
+                crate::diagnostic_wording::no_context_argument(&format!(
+                    "{name}: {}",
                     ty.source_name()
-                ),
+                )),
             ));
         }
         // A unique same-module declaration may be structurally callable yet fail only its
@@ -761,9 +717,8 @@ impl ProductionSignatureSemantics<'_> {
         declaration: crate::fir::DeclarationId,
         source: crate::fir::SourceFileId,
         span: Span,
-        name: Option<crate::diag::DiagnosticName>,
         identity: crate::diag::DiagnosticIdentity,
-        message: String,
+        finding: impl Into<crate::diag::Finding>,
     ) -> crate::fir::DiagnosticId {
         let file = source.raw();
         let mut diagnostics = self.diagnostics.borrow_mut();
@@ -777,8 +732,7 @@ impl ProductionSignatureSemantics<'_> {
             declaration,
             file,
             span,
-            name,
-            message,
+            finding.into(),
             identity,
         ));
         crate::fir::DiagnosticId::from_raw(diagnostics.len() as u32)
@@ -1430,7 +1384,7 @@ impl ProductionSignatureSemantics<'_> {
         arguments: &[crate::fir::SigCallArgumentProbe<'_>],
         trailing_lambda: bool,
     ) -> Option<crate::libraries::FunctionInfo> {
-        let names = crate::fir::probe_argument_names(arguments);
+        let names = crate::resolve::signature_call_expectations::probe_argument_names(arguments);
         let extra_admitted = |first: usize, extra: usize| {
             Self::same_vararg_element_probe(&arguments[first], &arguments[extra])
         };
@@ -1473,68 +1427,46 @@ impl ProductionSignatureSemantics<'_> {
         }
     }
 
+    pub(super) fn enter_deferred_body(&self, declaration: crate::fir::DeclarationId) {
+        self.deferred_body_depth.borrow_mut().enter(declaration);
+    }
+
+    pub(super) fn exit_deferred_body(&self, declaration: crate::fir::DeclarationId) {
+        self.deferred_body_depth.borrow_mut().exit(declaration);
+    }
+
     fn demanded_source_signature(
         &self,
-        from: Option<crate::fir::SignatureScope>,
         declaration: Option<crate::fir::DeclarationId>,
         demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<Option<crate::fir::ResolvedSignature>, crate::fir::DiagnosticId> {
-        self.demanded_source_signature_at(from, declaration, None, demand)
+        declaration.map_or(Ok(None), |declaration| demand(declaration).map(Some))
     }
 
-    fn demanded_source_signature_at(
+    fn demanded_eager_source_signature(
         &self,
-        from: Option<crate::fir::SignatureScope>,
+        from: crate::fir::SignatureScope,
         declaration: Option<crate::fir::DeclarationId>,
-        origin: Option<crate::fir::OriginId>,
+        origin: crate::fir::OriginId,
         demand: &mut crate::fir::SignatureDemand<'_>,
     ) -> Result<Option<crate::fir::ResolvedSignature>, crate::fir::DiagnosticId> {
         let Some(declaration) = declaration else {
             return Ok(None);
         };
-        if let Some(from) = from {
-            let source_stub = self.headers.stub(from.owner);
-            let target_stub = self.headers.stub(declaration);
-            let eager_forward_reference =
-                source_stub
-                    .zip(target_stub)
-                    .is_some_and(|(source, target)| {
-                        let source_order = self.source_orders.get(&source.id);
-                        let target_order = self.source_orders.get(&target.id);
-                        source.source == target.source
-                            && source_order
-                                .zip(target_order)
-                                .is_some_and(|(source, target)| source < target)
-                            && self
-                                .headers
-                                .declarations
-                                .anchor(source.id)
-                                .is_some_and(|anchor| anchor.owner.is_none())
-                            && matches!(
-                                source.signature_inference,
-                                Some(
-                                    crate::fir::InferredSignatureKind::PropertyInitializer
-                                        | crate::fir::InferredSignatureKind::BackingFieldInitializer
-                                        | crate::fir::InferredSignatureKind::DelegatedProperty
-                                )
-                            )
-                    });
-            if eager_forward_reference {
-                // A same-file eager read is illegal even when the later declaration has a
-                // perfectly valid signature, but it may also be an edge in a recursive inference
-                // cycle. Demand the target first so the solver can classify and mark every member
-                // of such a cycle. Only a successfully resolved target turns this edge into the
-                // ordinary "must be initialized" diagnostic.
-                demand(declaration)?;
-                return Err(origin.map_or_else(Self::failure, |origin| {
-                    self.record_eager_forward_reference(from.owner, declaration, origin)
-                }));
-            }
+        if !self.deferred_body_depth.borrow().is_deferred(from.owner)
+            && crate::fir::is_eager_top_level_forward_read(
+                self.headers,
+                &self.source_orders,
+                from.owner,
+                declaration,
+            )
+        {
+            // A same-file eager read is illegal even when the later declaration has a valid
+            // signature, and may also close a cycle: demand the target first so cycles are
+            // classified uniformly before emitting the "must be initialized" diagnostic.
+            demand(declaration)?;
+            return Err(self.record_eager_forward_reference(from.owner, declaration, origin));
         }
-        // Explicit signatures are already resolved states in the same solver. Demand them through
-        // the stable declaration identity too: provider call shapes may be transitional/erased,
-        // while the published signature preserves captured classifier arguments and every other
-        // source-level semantic type decision.
         demand(declaration).map(Some)
     }
 
@@ -1685,16 +1617,25 @@ impl ProductionSignatureSemantics<'_> {
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
         let (class_super, interface_supers) = self.direct_super_receivers(scope, super_spelling)?;
         if let Some(receiver) = class_super {
-            if let Some(result) =
-                self.selected_member_property_type(scope, receiver, member_spelling, None, demand)?
-            {
+            if let Some(result) = self.selected_member_property_type(
+                scope,
+                receiver,
+                member_spelling,
+                member_property_selection::MemberPropertyOrigin::Probe,
+                demand,
+            )? {
                 return Ok(result);
             }
         }
         let mut selected = None;
         for receiver in interface_supers {
-            let Some(result) =
-                self.selected_member_property_type(scope, receiver, member_spelling, None, demand)?
+            let Some(result) = self.selected_member_property_type(
+                scope,
+                receiver,
+                member_spelling,
+                member_property_selection::MemberPropertyOrigin::Probe,
+                demand,
+            )?
             else {
                 continue;
             };
@@ -2545,46 +2486,7 @@ pub(crate) fn finalized_streamed_signature_index(
             !overloads.is_empty()
         });
     }
-    // Enum entries are declaration headers, not bodies. Publish their compact inventory into the
-    // transitional module table before any inferred companion/member signature is solved, so the
-    // ordinary shared resolver exposes entries and the synthetic `values`/`valueOf` callables. The
-    // legacy collector also fills this table when it owns a full class AST; bounded Pass 1 must not
-    // depend on that implementation accident.
-    for stub in headers
-        .stubs
-        .iter()
-        .filter(|stub| stub.kind == DeclarationKind::EnumEntry)
-    {
-        let Some(spelling) = stub
-            .lookup_name
-            .and_then(|name| headers.lookup_names.get(name))
-        else {
-            continue;
-        };
-        let mut owner = headers
-            .declarations
-            .anchor(stub.id)
-            .and_then(|anchor| anchor.owner);
-        let classifier_declaration = loop {
-            let Some(declaration) = owner else { break None };
-            let Some(anchor) = headers.declarations.anchor(declaration) else {
-                break None;
-            };
-            if anchor.kind == DeclarationKind::Classifier {
-                if let Some(classifier) = classifier_types.get(&declaration).copied() {
-                    break Some((classifier, declaration));
-                }
-            }
-            owner = anchor.owner;
-        };
-        let Some((classifier, declaration)) = classifier_declaration else {
-            continue;
-        };
-        table
-            .class_with_declaration_mut(classifier, declaration)
-            .expect("a collected enum declaration")
-            .declare_enum_entry(spelling);
-    }
+    super::enum_entries::publish_compact_enum_entries(headers, &classifier_types, table);
     let empty_extension_receivers = HashMap::default();
     let empty_classifier_parents = classifier_parents::ParentInventory::default();
     let selected_types = selected_type_facts::SelectedTypeFacts::default();
@@ -2599,6 +2501,7 @@ pub(crate) fn finalized_streamed_signature_index(
         source_orders: HashMap::default(),
         signature_origins: HashMap::default(),
         scoped_receivers: RefCell::new(HashMap::default()),
+        deferred_body_depth: RefCell::default(),
         context_headers_in_resolution: Default::default(),
         scoped_frames: Default::default(),
         stable_functions: stable_function_index::StableFunctionIndex::default(),
@@ -3360,6 +3263,7 @@ pub(crate) fn finalized_streamed_signature_index(
         source_orders,
         signature_origins,
         scoped_receivers: RefCell::new(HashMap::default()),
+        deferred_body_depth: RefCell::default(),
         context_headers_in_resolution: Default::default(),
         scoped_frames: Default::default(),
         stable_functions: stable_function_index::StableFunctionIndex::default(),
@@ -3760,18 +3664,12 @@ pub(crate) fn finalized_streamed_signature_index(
             .filter(|d| source_supertypes.get(d.supertype as usize) != Some(&Ty::Error))
             .map(|delegation| {
                 let interface = *source_supertypes.get(delegation.supertype as usize)?;
-                let source = match delegation.source {
-                    crate::fir::HeaderInterfaceDelegateSource::ConstructorParameter(parameter) => {
-                        crate::fir::ResolvedInterfaceDelegateSource::ConstructorParameter(parameter)
-                    }
-                    crate::fir::HeaderInterfaceDelegateSource::ConstructorProperty(parameter) => {
-                        crate::fir::ResolvedInterfaceDelegateSource::ConstructorProperty(parameter)
-                    }
-                    crate::fir::HeaderInterfaceDelegateSource::ConstructorBodyInitializer => {
-                        crate::fir::ResolvedInterfaceDelegateSource::ConstructorBodyInitializer
-                    }
-                };
-                Some((interface, source))
+                Some(
+                    super::interface_delegation::InterfaceDelegationInput::from_header(
+                        interface,
+                        *delegation,
+                    ),
+                )
             })
             .collect::<Option<Vec<_>>>();
         let Some(interface_delegations) = interface_delegations else {
@@ -3848,6 +3746,12 @@ pub(crate) fn finalized_streamed_signature_index(
             );
             skip_classifier!(stub.id);
         }
+        index.publish_checked_classifier_parents(
+            stub.id,
+            parents.source_superclass,
+            parents.listed_superclass,
+            source_supertypes,
+        );
         if let Some(name) = &classifier.declaration_name {
             index.publish_classifier_declaration_name(stub.id, name.clone());
         }

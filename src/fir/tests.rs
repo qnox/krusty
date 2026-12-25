@@ -2018,6 +2018,7 @@ fn fir_nodes_can_only_embed_publishable_types_and_stable_targets() {
                 conversion: None,
             }]),
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         }),
     });
     let statement = body.add_statement(FirStatement {
@@ -2373,18 +2374,18 @@ impl SignatureSemantics for TestSignatureSemantics {
         _refresh_typed_postponed: bool,
         _expected: Option<ResolvedTy>,
         _demand: &mut SignatureDemand<'_>,
-    ) -> Result<Box<[Option<CallArgumentExpectation>]>, DiagnosticId> {
+    ) -> Result<Box<[SigCallArgumentExpectation]>, DiagnosticId> {
         self.operations
             .borrow_mut()
             .push("call-expectations".into());
-        Ok(vec![None; arguments.len()].into_boxed_slice())
+        Ok(SigCallArgumentExpectation::empty(arguments.len()))
     }
     fn select_callable_reference(
         &self,
         _scope: SignatureScope,
         spelling: &str,
         _origin: OriginId,
-        expected: Option<&CallArgumentExpectation>,
+        expected: &SigCallArgumentExpectation,
         demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId> {
         self.operations
@@ -2393,9 +2394,7 @@ impl SignatureSemantics for TestSignatureSemantics {
         if let Some(d) = self.call_dependency {
             return demand(d).map(|signature| signature.result);
         }
-        expected
-            .map(|e| e.ty)
-            .ok_or_else(|| DiagnosticId::from_raw(2_001))
+        expected.ty.ok_or_else(|| DiagnosticId::from_raw(2_001))
     }
 
     fn select_bound_callable_reference(
@@ -2405,13 +2404,13 @@ impl SignatureSemantics for TestSignatureSemantics {
         _origin: OriginId,
         receiver: ResolvedTy,
         _unbound: bool,
-        expected: Option<&CallArgumentExpectation>,
+        expected: &SigCallArgumentExpectation,
         _demand: &mut SignatureDemand<'_>,
     ) -> Result<ResolvedTy, DiagnosticId> {
         self.operations
             .borrow_mut()
             .push(format!("bound-callable-reference:{spelling}"));
-        Ok(expected.map_or(receiver, |expectation| expectation.ty))
+        Ok(expected.ty.unwrap_or(receiver))
     }
 
     fn select_lateinit_initialized(
@@ -2519,11 +2518,11 @@ impl SignatureSemantics for TestSignatureSemantics {
         _refresh_typed_postponed: bool,
         _result_constraint: Option<SignatureCallResultConstraint>,
         _demand: &mut SignatureDemand<'_>,
-    ) -> Result<Box<[Option<CallArgumentExpectation>]>, DiagnosticId> {
+    ) -> Result<Box<[SigCallArgumentExpectation]>, DiagnosticId> {
         self.operations
             .borrow_mut()
             .push("member-call-expectations".into());
-        Ok(vec![None; arguments.len()].into_boxed_slice())
+        Ok(SigCallArgumentExpectation::empty(arguments.len()))
     }
 
     fn select_binary(
@@ -2558,22 +2557,22 @@ impl SignatureSemantics for TestSignatureSemantics {
         _scope: SignatureScope,
         callee: ResolvedTy,
         arguments: &[SigCallArgumentProbe<'_>],
-    ) -> Result<Box<[Option<CallArgumentExpectation>]>, DiagnosticId> {
+    ) -> Result<Box<[SigCallArgumentExpectation]>, DiagnosticId> {
         self.operations
             .borrow_mut()
             .push("invoke-expectations".into());
         let TyKind::Fun(signature) = callee.get().non_null().kind() else {
-            return Ok(vec![None; arguments.len()].into_boxed_slice());
+            return Ok(SigCallArgumentExpectation::empty(arguments.len()));
         };
         if signature.params.len() != arguments.len() {
-            return Ok(vec![None; arguments.len()].into_boxed_slice());
+            return Ok(SigCallArgumentExpectation::empty(arguments.len()));
         }
         signature
             .params
             .iter()
             .map(|&parameter| {
                 ResolvedTy::new(parameter)
-                    .map(|ty| Some(CallArgumentExpectation::plain(ty)))
+                    .map(|ty| SigCallArgumentExpectation::deferred(Some(ty)))
                     .map_err(|_| DiagnosticId::from_raw(2_004))
             })
             .collect::<Result<Box<[_]>, _>>()

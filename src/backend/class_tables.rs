@@ -242,13 +242,15 @@ pub enum Slot {
     },
     /// The same stand-in as [`Slot::Bridge`] for a base method no file of the module declares, a
     /// dependency class's (`Base<T>.value(input: T)` overridden by `value(input: Int)` in a
-    /// `Derived : Base<Int>`): there is no `FunId` to read the base's signature off, so the entry
-    /// carries the carriers the base declares itself. It forwards by DISPATCH for the same reason.
+    /// `Derived : Base<Int>`) or a module-numbered property default reached through a bridge: there
+    /// is no `FunId` to read the base's signature off, so the entry carries the carriers the base
+    /// declares itself. It forwards by DISPATCH when `target_slot` is `Some`, and calls `target`
+    /// directly when `target_slot` is `None` (the interface default case).
     DeclaredBridge {
         /// The operands, not counting the receiver, and the result as the BASE declares them.
         parameters: Box<[Ty]>,
         result: Ty,
-        target_slot: u32,
+        target_slot: Option<u32>,
         target: FunId,
     },
     /// The stand-in for a function type's `invoke`: `invoke` overriding `kotlin.Function{N}.invoke`,
@@ -329,6 +331,15 @@ pub enum SlotKey {
     /// part of the key because a mutable property owns two independently dispatched members.
     Getter(ResolvedPropertyOverrideTarget),
     Setter(ResolvedPropertyOverrideTarget),
+    /// An accessor of a lexical property declared in common IR.
+    LexicalGetter {
+        owner: TypeName,
+        property: u32,
+    },
+    LexicalSetter {
+        owner: TypeName,
+        property: u32,
+    },
 }
 
 /// A superclass another file of the module laid out, as a file extending it sees it: what its table
@@ -483,7 +494,11 @@ fn member_identities(
         .collect();
     for (key, &slot) in &table.slots {
         let identity = match *key {
-            SlotKey::Any(_) => continue,
+            // Lexical slots are named only within this IR. Their checked aliases are exported
+            // under the overridden declarations' keys below.
+            SlotKey::Any(_) | SlotKey::LexicalGetter { .. } | SlotKey::LexicalSetter { .. } => {
+                continue;
+            }
             SlotKey::Function(function) => match callables.get(&function) {
                 Some(&callable) => PlanKey::Callable(callable),
                 // A support unit emits a dependency member, accessors included, as a method.

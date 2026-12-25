@@ -42,34 +42,6 @@ impl IntegerLiteralBounds {
     }
 }
 
-/// The expectation an enclosing call supplies for one argument slot. Besides its functional/value
-/// type, a callable reference also receives any integer-literal lower bounds constraining the
-/// enclosing call's unbound type parameters.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CallArgumentExpectation {
-    pub ty: ResolvedTy,
-    pub integer_literal_bounds: IntegerLiteralBounds,
-}
-
-impl CallArgumentExpectation {
-    pub fn plain(ty: ResolvedTy) -> Self {
-        Self {
-            ty,
-            integer_literal_bounds: IntegerLiteralBounds::EMPTY,
-        }
-    }
-
-    pub fn with_integer_literal_bounds(
-        ty: ResolvedTy,
-        integer_literal_bounds: IntegerLiteralBounds,
-    ) -> Self {
-        Self {
-            ty,
-            integer_literal_bounds,
-        }
-    }
-}
-
 /// A contextual function literal written as a call argument: the declaration whose body holds it,
 /// and the argument's own source origin, which identifies this literal among that body's others.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -142,38 +114,6 @@ impl<'a> SigCallArgumentProbe<'a> {
         }
     }
 
-    /// The expectation the selected parameter `expected` gives this argument: a nested generic call
-    /// takes its result, a postponed lambda or reference its function shape, and a typed argument
-    /// only when the call refreshes typed arguments.
-    pub fn call_argument_expectation(
-        &self,
-        expected: crate::types::Ty,
-        integer_literal_bounds: &IntegerLiteralBounds,
-        refresh_typed_postponed: bool,
-    ) -> Option<CallArgumentExpectation> {
-        let contextual_call = matches!(self, Self::Typed(argument) if argument.contextual_call);
-        let postponed_reference = matches!(self, Self::PostponedCallableReference { .. });
-        let postponed_callable =
-            postponed_reference || matches!(self, Self::PostponedLambda { .. });
-        if !contextual_call && !postponed_callable && !(refresh_typed_postponed && self.is_typed())
-        {
-            return None;
-        }
-        let ty = (contextual_call || expected.non_null().is_fun())
-            .then(|| ResolvedTy::new(expected).ok())
-            .flatten()?;
-        Some(
-            if postponed_reference && !integer_literal_bounds.is_empty() {
-                CallArgumentExpectation::with_integer_literal_bounds(
-                    ty,
-                    integer_literal_bounds.clone(),
-                )
-            } else {
-                CallArgumentExpectation::plain(ty)
-            },
-        )
-    }
-
     /// Whether this argument was written as a trailing lambda.
     pub fn trailing_lambda(&self) -> bool {
         match self {
@@ -217,11 +157,51 @@ impl<'a> SigCallArgumentProbe<'a> {
     pub fn unshaped<E>(
         arguments: &[Self],
         failure: impl FnOnce() -> E,
-    ) -> Result<Box<[Option<CallArgumentExpectation>]>, E> {
+    ) -> Result<Box<[SigCallArgumentExpectation]>, E> {
         let lambda = |argument: &Self| matches!(argument, Self::PostponedLambda { .. });
         match arguments.iter().any(lambda) {
             true => Err(failure()),
-            false => Ok(vec![None; arguments.len()].into_boxed_slice()),
+            false => Ok(SigCallArgumentExpectation::empty(arguments.len())),
         }
+    }
+}
+
+/// Contextual shape and execution framing supplied to a postponed or nested call argument.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct SigCallArgumentExpectation {
+    pub ty: Option<ResolvedTy>,
+    /// Whether the selected parameter executes the argument eagerly in the caller's frame
+    /// (an `inline` callable parameter that is neither `crossinline` nor `noinline`).
+    pub inline_eager: bool,
+    /// Integer-literal lower bounds that the sibling arguments impose on the enclosing call's open
+    /// formals. Only a postponed callable reference selects against them.
+    pub integer_literal_bounds: IntegerLiteralBounds,
+}
+
+impl SigCallArgumentExpectation {
+    pub fn new(ty: Option<ResolvedTy>, inline_eager: bool) -> Self {
+        Self {
+            ty,
+            inline_eager,
+            integer_literal_bounds: IntegerLiteralBounds::EMPTY,
+        }
+    }
+
+    pub fn deferred(ty: Option<ResolvedTy>) -> Self {
+        Self::new(ty, false)
+    }
+
+    pub fn inlined(ty: Option<ResolvedTy>) -> Self {
+        Self::new(ty, true)
+    }
+
+    /// The same expectation, constraining a callable reference by `bounds`.
+    pub fn with_integer_literal_bounds(mut self, bounds: IntegerLiteralBounds) -> Self {
+        self.integer_literal_bounds = bounds;
+        self
+    }
+
+    pub fn empty(len: usize) -> Box<[Self]> {
+        vec![Self::default(); len].into_boxed_slice()
     }
 }

@@ -12,29 +12,63 @@ use super::super::{
 };
 
 impl super::super::Emitter<'_> {
-    /// The reference slot left by a descriptor-form override before its result narrows.
+    /// The reference slot left by an overridden-call realization before its result narrows.
     pub(in crate::ir_emit) fn erased_override_result(&self, expression: u32) -> Option<Ty> {
-        let IrExpr::Call { callee, .. } = self.ir.expr(expression) else {
-            return None;
-        };
-        let Callee::Virtual {
-            params: None,
-            descriptor,
-            ..
-        } = &**callee
-        else {
-            return None;
+        let (key, declared) = match self.ir.expr(expression) {
+            IrExpr::Call { callee, .. } => match &**callee {
+                Callee::Virtual {
+                    params: None,
+                    descriptor,
+                    ..
+                } => (
+                    expression,
+                    ty_from_descriptor_ret(&self.physical_call_descriptor(expression, descriptor)),
+                ),
+                Callee::Virtual {
+                    params: Some((_, ret_ty)),
+                    ..
+                } => (
+                    expression,
+                    self.physical_call_result(expression, jvm_declared_ty(ret_ty)),
+                ),
+                _ => return None,
+            },
+            IrExpr::MethodCall { class, index, .. } => {
+                let declaration = self.ir.classes.get(*class as usize)?;
+                let function = *declaration.methods.get(*index as usize)?;
+                if self.ir.method_visibility(function).is_private() {
+                    return None;
+                }
+                (
+                    expression,
+                    self.physical_call_result(
+                        expression,
+                        jvm_declared_ty(&self.ir.functions[function as usize].ret),
+                    ),
+                )
+            }
+            IrExpr::PropertyRead {
+                ty,
+                operation: Some(operation),
+                ..
+            } => (
+                *operation,
+                super::super::ir_ty_to_jvm(&krusty::types::stored_value_ty(*ty)),
+            ),
+            _ => return None,
         };
         let has_protected_bridge = self
             .run
             .protected_member_access_bridges
             .borrow()
-            .contains_key(&expression);
-        let realized = self.descriptor_override(expression, has_protected_bridge)?;
+            .contains_key(&key);
+        let realized = self.descriptor_override(key, has_protected_bridge)?;
         let slot = ty_from_descriptor_ret(&realized.descriptor);
-        let declared =
-            ty_from_descriptor_ret(&self.physical_call_descriptor(expression, descriptor));
-        (slot.is_reference() && declared.is_reference() && slot != declared).then_some(slot)
+        (slot.is_reference()
+            && declared.is_reference()
+            && !super::is_unit_or_void_result(declared)
+            && slot != declared)
+            .then_some(slot)
     }
 
     fn descriptor_override(
@@ -146,15 +180,21 @@ impl super::super::Emitter<'_> {
                 bridge.is_some(),
                 self.export_private_calls,
             ) == access_bridges::MemberInvocation::Virtual;
+            let mut invoke_ret = ret;
             let result_narrow = ordinary_virtual
                 .then(|| self.ir.jvm_overridden_call_realizations.get(&e))
                 .flatten()
                 .and_then(|realization| {
-                    let narrow = (realization.descriptor != descriptor && ret.is_reference())
-                        .then(|| krusty::jvm::names::instanceof_internal_name(ret));
+                    let realized_ret = ty_from_descriptor_ret(&realization.descriptor);
+                    invoke_ret = realized_ret;
                     name = realization.physical_name.clone();
                     descriptor = realization.descriptor.clone();
-                    narrow
+                    (realized_ret != ret
+                        && ret.is_reference()
+                        && realized_ret.is_reference()
+                        && !super::is_unit_or_void_result(ret)
+                        && !self.erased_results.contains(&e))
+                    .then(|| krusty::jvm::names::instanceof_internal_name(ret))
                 });
             // A realized overridden signature takes its own parameters: an `Int`
             // argument of `remove(element: Int)` is boxed for `remove(Object)`.
@@ -210,7 +250,7 @@ impl super::super::Emitter<'_> {
                 name: &name,
                 descriptor: &descriptor,
                 parameters: &ptys,
-                result: ret,
+                result: invoke_ret,
                 interface_owner: interface,
                 argument_words: aw,
                 protected: bridge.as_ref(),
@@ -222,15 +262,19 @@ impl super::super::Emitter<'_> {
                 access_bridges::emit_private_member_extension_call(self.cw, code, &call);
                 return;
             }
-            access_bridges::emit_selected_member_call(
+            if let Some(method) = access_bridges::emit_selected_member_call(
                 self.ir,
                 self.run,
                 self.static_owner,
                 self.cw,
                 code,
                 &call,
-            );
-            if let Some(internal) = result_narrow {
+            ) {
+                self.record_callee_inner_descriptor_for(e, method, &descriptor, 0);
+            }
+            if ret == Ty::Unit && invoke_ret != Ty::Unit {
+                super::super::discard(invoke_ret, code);
+            } else if let Some(internal) = result_narrow {
                 let class = self.cw.class_ref(&internal);
                 code.checkcast(class);
             }
@@ -255,33 +299,9 @@ impl super::super::Emitter<'_> {
         let mut realized_result = false;
         if let Some(realization) = self.descriptor_override(e, protected_bridge.is_some()) {
             name = realization.physical_name.clone();
-            realized_result = realization.descriptor != descriptor;
+            realized_result = ty_from_descriptor_ret(&realization.descriptor)
+                != ty_from_descriptor_ret(&descriptor);
             descriptor = realization.descriptor.clone();
-        }
-        // A class that forwards the member to an interface delegate declares it itself, with the
-        // supertype's type arguments applied, and kotlinc calls that declaration.
-        let mut forwarded = false;
-        if protected_bridge.is_none() && !self.ir.jvm_overridden_call_realizations.contains_key(&e)
-        {
-            if let Some(krusty::ir::IrVirtualTarget::Function(target)) = target {
-                let forwarder =
-                    self.value_ty(recv)
-                        .non_null()
-                        .obj_internal()
-                        .and_then(|receiver| {
-                            crate::overridden_calls::delegated_forwarder_realization(
-                                self.ir,
-                                self.override_results,
-                                receiver,
-                                *target,
-                            )
-                        });
-                if let Some(forwarder) = forwarder {
-                    name = forwarder.physical_name;
-                    descriptor = forwarder.descriptor;
-                    forwarded = true;
-                }
-            }
         }
         if self.emit_primitive_inc_dec_virtual(&owner, &name, &descriptor, recv, args, code) {
             return;
@@ -304,6 +324,7 @@ impl super::super::Emitter<'_> {
             }
             let aw: i32 = physical_params.iter().map(|t| slot_words(*t) as i32).sum();
             let m = self.cw.methodref(&outer.render(), &name, &descriptor);
+            self.record_callee_inner_descriptor_for(e, m, &descriptor, 0);
             self.mark_call_start(e, code);
             code.invokestatic(m, aw, slot_words(ret) as i32);
             return;
@@ -323,6 +344,7 @@ impl super::super::Emitter<'_> {
             let initializes_owner = matches!(
                 self.ir.expr(recv),
                 IrExpr::ExternalStaticField { owner: field_owner, .. }
+                    | IrExpr::ExternalStaticInstance { owner: field_owner, .. }
                     if field_owner.matches(&owner)
             );
             if !krusty::ir::expr_runs_no_code(self.ir, recv) && !initializes_owner {
@@ -340,6 +362,7 @@ impl super::super::Emitter<'_> {
             }
             let aw: i32 = physical_params.iter().map(|t| slot_words(*t) as i32).sum();
             let m = self.cw.methodref(&owner, &name, &descriptor);
+            self.record_callee_inner_descriptor_for(e, m, &descriptor, 0);
             self.mark_call_start(e, code);
             code.invokestatic(m, aw, slot_words(ret) as i32);
             return;
@@ -360,6 +383,7 @@ impl super::super::Emitter<'_> {
             }
             let aw: i32 = physical_params.iter().map(|t| slot_words(*t) as i32).sum();
             let m = self.cw.methodref(&owner, &name, &descriptor);
+            self.record_callee_inner_descriptor_for(e, m, &descriptor, 1);
             self.mark_call_start(e, code);
             code.invokestatic(m, aw, slot_words(ret) as i32);
             return;
@@ -418,18 +442,22 @@ impl super::super::Emitter<'_> {
             code.invokestatic(method, aw + 1, slot_words(ret) as i32);
         } else if interface {
             let m = self.cw.interface_methodref(&owner, &name, &descriptor);
+            self.record_callee_inner_descriptor_for(e, m, &descriptor, 0);
             self.mark_call_start(e, code);
             code.invokeinterface(m, aw, slot_words(ret) as i32);
         } else {
             let m = self.cw.methodref(&owner, &name, &descriptor);
+            self.record_callee_inner_descriptor_for(e, m, &descriptor, 0);
             self.mark_call_start(e, code);
             code.invokevirtual(m, aw, slot_words(ret) as i32);
         }
         let widened_ret = ty_from_descriptor_ret(&descriptor);
         let declared_ret = ty_from_descriptor_ret(&declared_descriptor);
-        if declared_ret != widened_ret
-            && !forwarded
+        if declared_ret == Ty::Unit && widened_ret != Ty::Unit {
+            super::super::discard(widened_ret, code);
+        } else if declared_ret != widened_ret
             && declared_ret.is_reference()
+            && !super::is_unit_or_void_result(declared_ret)
             && !(realized_result && self.erased_results.contains(&e))
             && (realized_result
                 || !crate::ir_emit::declaration_types::jvm_is_erased_top(widened_ret))

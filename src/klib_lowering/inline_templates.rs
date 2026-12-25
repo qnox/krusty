@@ -104,6 +104,14 @@ impl TemplateCallees<'_> {
         super::type_evidence::classifier_parameter_bounds(Some(self.hierarchy()), owner, index)
     }
 
+    fn classifier_parameter_variance(
+        &self,
+        owner: crate::types::TypeName,
+        index: usize,
+    ) -> crate::types::TypeVariance {
+        super::type_evidence::classifier_parameter_variance(Some(self.hierarchy()), owner, index)
+    }
+
     fn constructor_bound(
         &self,
         parameters: &super::klib_types::KlibTypeParameters,
@@ -401,7 +409,7 @@ fn lower_constructor(
         function: template,
     };
     let body = BodyLowering::new(arena, lowered, &header, &builtins, ir, &mut calls)?
-        .constructor_template_body(&this, statements)?;
+        .constructor_template_body(&this, statements, |lowering, _| lowering)?;
     ir.functions[template as usize].body = Some(body);
     publish_parameter_defaults(arena, lowered, &header, &builtins, ir, &mut calls, None)?;
     Ok(template)
@@ -804,6 +812,14 @@ impl CallLinker for TemplateCalls<'_, '_> {
         self.callees.classifier_parameter_bounds(owner, index)
     }
 
+    fn classifier_parameter_variance(
+        &self,
+        owner: crate::types::TypeName,
+        index: usize,
+    ) -> crate::types::TypeVariance {
+        self.callees.classifier_parameter_variance(owner, index)
+    }
+
     fn link_constructor(
         &mut self,
         _ir: &mut IrFile,
@@ -867,12 +883,13 @@ impl CallLinker for TemplateCalls<'_, '_> {
             })
     }
 
-    fn dependency_override(
+    fn dependency_overrides(
         &self,
         symbol: &crate::metadata::klib_ir::KlibIrSymbol,
         supertypes: &[crate::types::Ty],
+        declared_supertypes: &[crate::metadata::id_signature::KlibPublicIdSignature],
         property: bool,
-    ) -> Result<Option<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
+    ) -> Result<Vec<super::same_library_class::MemberOverride>, KlibBodyDeclineReason> {
         use crate::metadata::id_signature::KlibDeclarationSignature;
         use crate::metadata::klib_ir::KlibIrSignature;
         let signature = match &symbol.signature {
@@ -881,70 +898,69 @@ impl CallLinker for TemplateCalls<'_, '_> {
                 KlibDeclarationSignature::Accessor(accessor.clone())
             }
             KlibIrSignature::FileLocal { .. } | KlibIrSignature::TypeParameter { .. } => {
-                return Ok(None)
+                return Ok(Vec::new())
             }
         };
-        let binding = match self.callees.references.get(self.module, &signature) {
-            KlibReferenceOrigin::Exact(binding) => binding,
-            KlibReferenceOrigin::Ambiguous => {
-                let KlibDeclarationSignature::Public(callee) = &signature else {
-                    return Err(KlibBodyDeclineReason::SignatureMismatch(
-                        "an object literal overrides an ambiguous accessor".to_owned(),
-                    ));
-                };
-                return Err(KlibBodyDeclineReason::AmbiguousCalleeOrigin(Box::new(
-                    callee.clone(),
-                )));
-            }
-            KlibReferenceOrigin::Missing => {
-                // An override symbol is the declaration itself, not a call. The prepared
-                // reference index only records calls, so a member that this body does not call
-                // is still the declaration the producer published under that signature.
-                match self
-                    .callees
-                    .declarations
-                    .linked_origin(self.module, &signature)
-                {
-                    crate::klib_libraries::KlibCalleeOrigin::Exact(declaration) => {
-                        KlibReferenceBinding {
-                            declaration,
-                            dispatch: None,
-                        }
-                    }
-                    crate::klib_libraries::KlibCalleeOrigin::Missing => return Ok(None),
-                    crate::klib_libraries::KlibCalleeOrigin::Ambiguous => {
-                        let KlibDeclarationSignature::Public(callee) = &signature else {
-                            return Err(KlibBodyDeclineReason::SignatureMismatch(
-                                "an object literal overrides an ambiguous accessor".to_owned(),
-                            ));
-                        };
-                        return Err(KlibBodyDeclineReason::AmbiguousCalleeOrigin(Box::new(
-                            callee.clone(),
-                        )));
-                    }
-                }
-            }
+        let ambiguous = || {
+            let KlibDeclarationSignature::Public(callee) = &signature else {
+                return KlibBodyDeclineReason::SignatureMismatch(
+                    "an object literal overrides an ambiguous accessor".to_owned(),
+                );
+            };
+            KlibBodyDeclineReason::AmbiguousCalleeOrigin(Box::new(callee.clone()))
         };
-        super::same_library_class::declared_override(
-            binding.declaration,
-            self.callees.source,
-            supertypes,
-            property,
-            &|sub, owner| self.applied_supertype(sub, owner),
-        )
+        // An override symbol is the declaration itself, not a call: a declaration the producer
+        // serialized, or a fake override that stands for each declaration its class inherits.
+        // The prepared reference index only records calls, and resolves a fake override it
+        // records to the one declaration that call reaches, so it answers only when the
+        // declarations of the symbol are not found.
+        let mut identities = self
+            .callees
+            .declarations
+            .inherited_declarations(self.module, &signature, declared_supertypes)
+            .map_err(|()| ambiguous())?;
+        match self.callees.references.get(self.module, &signature) {
+            KlibReferenceOrigin::Exact(binding) if !identities.contains(&binding.declaration) => {
+                identities.push(binding.declaration)
+            }
+            KlibReferenceOrigin::Ambiguous => return Err(ambiguous()),
+            _ => {}
+        }
+        let mut overrides = Vec::new();
+        for identity in identities {
+            if let Some(record) = super::same_library_class::declared_override(
+                identity,
+                self.callees.source,
+                supertypes,
+                property,
+                &|sub, owner| self.applied_supertype(sub, owner),
+            )? {
+                overrides.push(record);
+            }
+        }
+        Ok(overrides)
     }
 
     fn is_interface(&self, name: crate::types::TypeName) -> Result<bool, KlibBodyDeclineReason> {
-        match self.callees.source.classifier(name) {
-            Some(record) => Ok(record.is_interface()),
-            None => Err(KlibBodyDeclineReason::SignatureMismatch(format!(
+        let declared = super::same_library_class::classifier_is_interface(
+            self.callees.source,
+            self.bodies,
+            self.module,
+            name,
+        );
+        declared.ok_or_else(|| {
+            KlibBodyDeclineReason::SignatureMismatch(format!(
                 "an object literal's supertype {name:?} is not a selected classifier"
-            ))),
-        }
+            ))
+        })
     }
 
     fn same_erased_upper_bound(&self, operand: Ty, target: Ty) -> bool {
         crate::erased_upper_bound::same_erased_upper_bound(self.callees.source, operand, target)
+    }
+
+    fn held_as_reference(&self, ty: Ty) -> bool {
+        super::type_evidence::held_as_reference(self.callees.source, ty)
     }
 
     fn constructor_bound(&self, parameters: &KlibTypeParameters, argument: Ty, bound: Ty) -> bool {
@@ -1188,6 +1204,7 @@ impl TemplateCalls<'_, '_> {
                     header.linked_signature();
                 LinkedCallee {
                     callee: Callee::External {
+                        delegated_forwarder: None,
                         target,
                         default_provider: None,
                         params: params.to_vec(),
@@ -1207,12 +1224,13 @@ impl TemplateCalls<'_, '_> {
                     type_parameter_bounds: Some(Vec::new()),
                     class_type_parameters: Vec::new(),
                     parameter_defaults: Vec::new(),
+                    vararg: None,
                     edge: Default::default(),
                 }
             }
         };
         if needs_template {
-            linked.callee = Callee::Local(
+            linked.callee = Callee::local(
                 self.dependency_template(ir, identity, &realization)
                     .map_err(callee_declined)?,
             );
@@ -1278,6 +1296,25 @@ impl TemplateCalls<'_, '_> {
     }
 }
 
+fn linked_type_parameter_bounds(
+    declaration: &crate::metadata::klib_ir::tree::KlibIrFunction,
+    realization: &ExternalCallableRealization,
+    formal_count: usize,
+) -> Result<Option<Vec<Vec<Ty>>>, KlibBodyDeclineReason> {
+    if declaration.type_parameters.len() != formal_count {
+        return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
+            "{} serialized type parameters, {} selected",
+            declaration.type_parameters.len(),
+            formal_count
+        )));
+    }
+    Ok(realization
+        .callable
+        .generic_sig
+        .as_ref()
+        .map(|signature| signature.formal_bounds.clone()))
+}
+
 /// A template's call of the generic top-level function or extension `declaration`, by the
 /// provider's identity `target`. Its signature is the provider's, naming the provider's type
 /// parameters `formals`, which each call binds to its type arguments.
@@ -1287,13 +1324,8 @@ fn generic_call(
     realization: &ExternalCallableRealization,
     formals: Vec<crate::types::TyParamName>,
 ) -> Result<LinkedCallee, KlibBodyDeclineReason> {
-    if declaration.type_parameters.len() != formals.len() {
-        return Err(KlibBodyDeclineReason::SignatureMismatch(format!(
-            "{} serialized type parameters, {} selected",
-            declaration.type_parameters.len(),
-            formals.len()
-        )));
-    }
+    let type_parameter_bounds =
+        linked_type_parameter_bounds(declaration, realization, formals.len())?;
     let extension = declaration.extension_receiver.is_some();
     let expected_kind = if extension {
         ExternalCallableKind::Extension
@@ -1316,6 +1348,7 @@ fn generic_call(
     let ret = realization.callable.ret;
     Ok(LinkedCallee {
         callee: Callee::External {
+            delegated_forwarder: None,
             target,
             default_provider: None,
             params: params.clone(),
@@ -1331,13 +1364,10 @@ fn generic_call(
         context_count,
         singleton_dispatch: None,
         type_parameters: formals,
-        type_parameter_bounds: realization
-            .callable
-            .generic_sig
-            .as_ref()
-            .map(|signature| signature.formal_bounds.clone()),
+        type_parameter_bounds,
         class_type_parameters: Vec::new(),
         parameter_defaults: Vec::new(),
+        vararg: None,
         edge: Default::default(),
     })
 }
@@ -1352,10 +1382,10 @@ struct MemberDeclaration<'a> {
 }
 
 /// A template's call of the member `callee`, by the provider's identity `target`. Its signature is
-/// the provider's: the member declares no type parameters or extension receiver, and the
-/// serialized declaration must belong to the class metadata names as its owner. The dispatch
-/// receiver is read at its class's type, applied to the class's own type parameters when the class
-/// is generic.
+/// the provider's: any type parameters of the member follow the provider's generic signature, an
+/// extension receiver remains declined, and the serialized declaration must belong to the class
+/// metadata names as its owner. The dispatch receiver is read at its class's type, applied to the
+/// class's own type parameters when the class is generic.
 fn member_call(
     source: &dyn crate::symbol_source::SymbolSource,
     member: MemberDeclaration<'_>,
@@ -1369,16 +1399,15 @@ fn member_call(
         receiver,
         reference_dispatch,
     } = member;
-    let generic = realization
+    let formals = realization
         .callable
         .generic_sig
         .as_deref()
-        .is_some_and(|generic| !generic.formals.is_empty());
-    if !declaration.type_parameters.is_empty() || generic {
-        return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
-            "type parameters",
-        ));
-    }
+        .map(|generic| generic.formals.clone())
+        .unwrap_or_default();
+    let type_parameter_bounds =
+        linked_type_parameter_bounds(declaration, realization, formals.len())?
+            .or_else(|| Some(Vec::new()));
     if declaration.extension_receiver.is_some() {
         return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
             "a member extension",
@@ -1396,6 +1425,7 @@ fn member_call(
         // has no class-dependent parameter/result positions; keep the referenced receiver itself
         // rather than redoing a hierarchy walk while lowering its call.
         if dispatch.declaring_receiver.obj_internal() != Some(owner)
+            || !formals.is_empty()
             || realization.callable.ret.mentions_ty_param()
             || !realization.callable.params.is_empty()
         {
@@ -1411,6 +1441,7 @@ fn member_call(
     let ret = realization.callable.ret;
     Ok(LinkedCallee {
         callee: Callee::External {
+            delegated_forwarder: None,
             target,
             default_provider: None,
             params: params.clone(),
@@ -1425,10 +1456,11 @@ fn member_call(
         ret,
         context_count: realization.callable.context_count,
         singleton_dispatch: None,
-        type_parameters: Vec::new(),
-        type_parameter_bounds: Some(Vec::new()),
+        type_parameters: formals,
+        type_parameter_bounds,
         class_type_parameters,
         parameter_defaults: Vec::new(),
+        vararg: None,
         edge: Default::default(),
     })
 }

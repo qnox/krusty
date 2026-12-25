@@ -429,9 +429,9 @@ updated entries via `scripts/kotlinc-cache-delta.py`, and queue runs upload incr
 merged into master's caches by `.github/workflows/kotlinc-cache.yml` regardless of job outcome.
 The outer key names only the Kotlin version: a change to how references are planned, invoked, or
 laid out bumps `REF_CACHE_SALT` in `tests/box_reference_classes.rs`, which re-keys every entry,
-while any other harness edit keeps the cache. A read refreshes an entry's `OK`/`REJECTED` marker
-time, and `scripts/kotlinc-cache-delta.py` drops entries unread for a week, so the cache
-tracks the current suite instead of growing with every input it ever compiled. The Native and Wasm
+while any other harness edit keeps the cache. A read refreshes the time of an entry's marker
+(`OK`, or `REJECTED`, `REFUSED` or `JAVAC_REFUSED` for a failure that is the case's own), and
+`scripts/kotlinc-cache-delta.py` drops entries unread for a week, so the cache tracks the current suite instead of growing with every input it ever compiled. The Native and Wasm
 rows keep their own copy (`box-reference-classes-<target>-<version>-…`) for the JVM oracles of their
 focused tests. A row without one starts from the JVM row's cache, and only the entries that row read
 or compiled are pruned/saved or uploaded as deltas. Each entry additionally uses the recorded-byte archive's process-memoized content
@@ -696,8 +696,12 @@ Do not use `--release` for tests. The release build cycle takes longer than it s
 
 The `ci` workflow's `ci-and-conformance` job is the single check for master's ruleset to require.
 It needs the independent `lint` job, the `ci` job that runs the own test suites and the KLIB
-implementation coverage, the `e2e` job, the shared conformance matrix, `build-gradle-plugin`, and
-the whole `gradle` compatibility matrix. Every
+implementation coverage, the `e2e` job, the shared conformance matrix, the whole `gradle`
+compatibility matrix, and the two jobs that fold the short checks: `plugin-host` (the plugin host
+tests, the Gradle and Maven plugin builds and the Analysis API session provider) and `tool-checks`
+(the Build Tools API implementation for every Kotlin version, the Maven verify goal and both Bazel
+lanes). A folded check is a step with its own outcome that never stops the next one, and the gate
+names each outcome and requires every one to be `success`. Every
 supported Kotlin version has distinct JVM, Native and Wasm conformance
 rows. The KLIB decoder, value-class and kotlinc-native oracle tests are ordinary e2e and unit tests
 that the `ci` and `e2e` jobs run against the maximum-version Native distribution, while
@@ -926,6 +930,13 @@ Performance-relevant harness state:
   stops another pool's server that has been idle for five seconds, or waits. A cold run that reaches
   every oracle at once otherwise holds six server JVMs beside the test process.
   `KRUSTY_SERVER_MEMORY_MIB=<n>` sets the budget, `0` removes it.
+- `scripts/smoke.sh` bounds cargo's job count (`CARGO_BUILD_JOBS`) by the memory free when each of
+  its cargo runs starts (`scripts/memory-workers.sh --available`, MemAvailable), at 2048 MiB a job
+  beside a 2048 MiB reservation. The footprint is measured: building every test binary the smoke
+  check runs peaked at 8.4 GiB of rustc resident memory with 4 jobs on a 4-CPU host, while the lib
+  tests are one process of 1.3 GiB. A 16 GiB host that is otherwise idle keeps one job per CPU; a
+  sandbox whose memory other builds share gets fewer jobs instead of the kernel's OOM kill. An
+  explicit `CARGO_BUILD_JOBS` is kept.
 - Directory classpath entries are shipped into the box runner's per-request classloader, so lib
   static state is fresh per `box()` call and runner JVMs are shared across tests.
 

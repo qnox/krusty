@@ -56,6 +56,20 @@ fn mutable_methods() -> &'static [MutableMethod] {
     })
 }
 
+/// Whether the JDK interface `jvm_owner` declares `name` `descriptor` as one of the mutable-only
+/// members kotlinc's mapped scope adds to a mutable builtin (`java.util.Map.remove(Object, Object)`).
+/// Such a member is a Java declaration: its positions are platform types, so a class that inherits
+/// it through a Kotlin superclass sees the Java reference slots (`remove(String, Integer)`).
+pub(crate) fn is_mutable_only_jdk_member(
+    jvm_owner: TypeName,
+    name: &str,
+    descriptor: &str,
+) -> bool {
+    mutable_methods()
+        .iter()
+        .any(|row| row.jvm_owner == jvm_owner && row.name == name && row.descriptor == descriptor)
+}
+
 /// The throwing stubs for the mutable-only JDK members of `face`'s JDK interface, substituted with
 /// the read-only face's type arguments. A member the builtin declaration already declares
 /// (`MutableMap.remove(key, value)`) is one declaration and is left to `builtin`.

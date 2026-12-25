@@ -10,6 +10,14 @@ pub(crate) struct DeclarationDiagnostic {
     pub message: &'static str,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct NamedDeclarationDiagnostic {
+    pub span: Span,
+    pub name: crate::diag::DiagnosticName,
+    pub message: &'static str,
+    pub warning: bool,
+}
+
 /// kotlinc's BOUND_ON_TYPE_ALIAS_PARAMETER_NOT_ALLOWED: a type alias's type parameters take no
 /// upper bound, reported at each bound written.
 pub(crate) fn type_alias_diagnostics(alias: &TypeAliasDecl) -> Vec<DeclarationDiagnostic> {
@@ -122,8 +130,9 @@ pub(crate) fn enum_constructor_diagnostics(class: &ClassDecl) -> Vec<Declaration
         return Vec::new();
     }
     let primary = class
-        .primary_ctor_visibility_span
-        .filter(|_| class.primary_ctor_visibility != Visibility::Private)
+        .primary_ctor_modifiers
+        .visibility_span
+        .filter(|_| class.primary_ctor_modifiers.visibility != Visibility::Private)
         .and(class.primary_constructor_signature_span);
     let secondary = class
         .secondary_ctors
@@ -140,4 +149,127 @@ pub(crate) fn enum_constructor_diagnostics(class: &ClassDecl) -> Vec<Declaration
             message: "constructor must be private in enum class.",
         })
         .collect()
+}
+
+fn inline_keyword_span(prefixes: &crate::ast::DeclarationPrefixes, offset: u32) -> Option<Span> {
+    let prefix = prefixes.at(offset)?;
+    prefixes
+        .keywords(prefix)
+        .iter()
+        .find_map(|&(keyword, span)| {
+            (keyword == crate::ast::ModifierKeyword::Inline).then_some(span)
+        })
+}
+
+/// kotlinc's DECLARATION_CANT_BE_INLINED: a non-private, overridable member function or property
+/// cannot carry `inline` (including interface members and open members of an enum class).
+pub(crate) fn virtual_inline_member_diagnostics(
+    class: &ClassDecl,
+    prefixes: &crate::ast::DeclarationPrefixes,
+) -> Vec<NamedDeclarationDiagnostic> {
+    if class.is_final() && !class.is_enum() {
+        return Vec::new();
+    }
+    const MESSAGE: &str =
+        "'inline' modifier on virtual members is prohibited. Only private or final members can be inlined.";
+    let mut diagnostics = Vec::new();
+    let emit = |span: Span, diagnostics: &mut Vec<NamedDeclarationDiagnostic>| {
+        diagnostics.push(NamedDeclarationDiagnostic {
+            span,
+            name: crate::diag::names::DECLARATION_CANT_BE_INLINED,
+            message: MESSAGE,
+            warning: false,
+        });
+    };
+    for function in &class.methods {
+        if function.is_inline()
+            && function.visibility != Visibility::Private
+            && (class.is_interface()
+                || function.is_open()
+                || function.is_abstract()
+                || (function.is_override() && !function.is_final()))
+        {
+            emit(
+                inline_keyword_span(prefixes, function.span.lo).unwrap_or(function.span),
+                &mut diagnostics,
+            );
+        }
+    }
+    for property in &class.body_props {
+        if property.visibility == Visibility::Private
+            || !(class.is_interface()
+                || property.is_open
+                || property.is_abstract
+                || (property.is_override && !property.is_final))
+        {
+            continue;
+        }
+        if let Some(span) = inline_keyword_span(prefixes, property.span.lo) {
+            emit(span, &mut diagnostics);
+        } else {
+            if let Some(span) = property
+                .getter_span
+                .and_then(|span| inline_keyword_span(prefixes, span.lo))
+            {
+                emit(span, &mut diagnostics);
+            }
+            if let Some(span) = property
+                .setter
+                .as_ref()
+                .filter(|setter| setter.visibility != Some(Visibility::Private))
+                .and_then(|setter| inline_keyword_span(prefixes, setter.span.lo))
+            {
+                emit(span, &mut diagnostics);
+            }
+        }
+    }
+    diagnostics
+}
+
+/// kotlinc's `INLINE_PROPERTY_WITH_BACKING_FIELD_*` and `WRONG_MODIFIER_TARGET` for `inline` on
+/// primary-constructor parameters.
+pub(crate) fn inline_constructor_parameter_diagnostics(
+    class: &ClassDecl,
+    prefixes: &crate::ast::DeclarationPrefixes,
+    prohibit: bool,
+) -> Vec<NamedDeclarationDiagnostic> {
+    let mut diagnostics = Vec::new();
+    for parameter in &class.props {
+        if parameter.is_script_parameter
+            || parameter.declaration_span.lo >= parameter.declaration_span.hi
+        {
+            continue;
+        }
+        let Some(inline_span) = inline_keyword_span(prefixes, parameter.declaration_span.lo)
+            .filter(|span| {
+                span.lo >= parameter.declaration_span.lo && span.hi <= parameter.declaration_span.hi
+            })
+        else {
+            continue;
+        };
+        if prohibit {
+            if parameter.is_property {
+                diagnostics.push(NamedDeclarationDiagnostic {
+                    span: parameter.declaration_span,
+                    name: crate::diag::names::INLINE_PROPERTY_WITH_BACKING_FIELD_DEPRECATION_ERROR,
+                    message: "inline property cannot have a backing field.",
+                    warning: false,
+                });
+            }
+            diagnostics.push(NamedDeclarationDiagnostic {
+                span: inline_span,
+                name: crate::diag::names::WRONG_MODIFIER_TARGET,
+                message: "modifier 'inline' is not applicable to 'value parameter'.",
+                warning: false,
+            });
+        } else if parameter.is_property {
+            diagnostics.push(NamedDeclarationDiagnostic {
+                span: parameter.declaration_span,
+                name: crate::diag::names::INLINE_PROPERTY_WITH_BACKING_FIELD_DEPRECATION_WARNING,
+                message: "inline property cannot have a backing field.",
+                warning: true,
+            });
+        }
+    }
+    diagnostics
 }

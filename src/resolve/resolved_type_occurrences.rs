@@ -1,7 +1,6 @@
 //! Rebinding reparsed declaration annotations to finalized semantic types.
 
 use crate::ast::TypeRef;
-use crate::diag::Span;
 use crate::symbol_source::SymbolSource as _;
 use crate::types::Ty;
 
@@ -80,8 +79,6 @@ impl Checker<'_> {
         callable_bounds: bool,
     ) -> Vec<bool> {
         let diags = &mut *self.diags;
-        let forbid_array_upper_bounds =
-            self.compilation_target == crate::compilation_target::CompilationTarget::Jvm;
         super::cyclic_upper_bounds::report(
             source_names,
             source_bounds.iter().map(|(owner, reference)| {
@@ -96,7 +93,7 @@ impl Checker<'_> {
             written,
             identities,
             !callable_bounds,
-            forbid_array_upper_bounds,
+            super::cyclic_upper_bounds::forbids_array_upper_bounds(self.compilation_target),
             &mut |kind, span, message| {
                 let name = match kind {
                     super::cyclic_upper_bounds::UpperBoundDiagnostic::Cyclic => {
@@ -191,7 +188,7 @@ impl Checker<'_> {
                     checked[ordinal].first().copied().unwrap_or(implicit),
                 )
             })
-            .collect::<crate::fx_hash::HashMap<_, _>>();
+            .collect::<crate::types::TyParamBindings>();
         let corrected = checked
             .iter()
             .map(|bounds| {
@@ -335,14 +332,6 @@ impl Checker<'_> {
             self.resolved_unsafe_variance_occurrences
                 .insert((reference.span.lo, reference.span.hi));
         }
-    }
-
-    /// Publish the superclass occurrence from the classifier header Pass 1 already finalized.
-    /// The detached parser copy is not resolved again: doing so would lose the declaration's
-    /// lexical visibility policy, while editor navigation still needs the selected identity at
-    /// the written source span.
-    pub(super) fn record_finalized_superclass_type(&mut self, span: Span, semantic: Ty) {
-        self.resolved_type_tys.insert((span.lo, span.hi), semantic);
     }
 
     /// Rebind a reparsed value-parameter annotation to the semantic type finalized in Pass 1.
@@ -687,7 +676,7 @@ impl Checker<'_> {
                     stable[ordinal].first().copied().unwrap_or(implicit),
                 ))
             })
-            .collect::<Option<crate::fx_hash::HashMap<_, _>>>()
+            .collect::<Option<crate::types::TyParamBindings>>()
         else {
             return false;
         };

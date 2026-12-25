@@ -12,8 +12,11 @@ use super::*;
 /// deduplicated and ordered by `ElementType` declaration order (kotlinc builds an `EnumSet`). The
 /// projection can be empty — a set of only Kotlin-only targets still mirrors to `value = []`, matching
 /// kotlinc; it is the ABSENCE of `@Target` in the source, not an empty projection, that omits it.
+/// When `include_java8_targets` is false (pre-JDK-8 classpath or `-Xno-new-java-annotation-targets`),
+/// `AnnotationTarget.TYPE` and `AnnotationTarget.TYPE_PARAMETER` drop out before mapping.
 fn java_target_mirror(
     applied: &krusty::ir::DeclarationAnnotations,
+    include_java8_targets: bool,
 ) -> Option<krusty::ir::AppliedAnnotation> {
     let kotlin_target = krusty::types::type_name("kotlin/annotation/Target");
     let declared = applied
@@ -34,7 +37,19 @@ fn java_target_mirror(
                 classifier: owner,
                 name,
                 ..
-            } => krusty::types::KotlinTarget::of_entry(*owner, name)?.java_element_type(),
+            } => {
+                let target = krusty::types::KotlinTarget::of_entry(*owner, name)?;
+                if !include_java8_targets
+                    && matches!(
+                        target,
+                        krusty::types::KotlinTarget::Type
+                            | krusty::types::KotlinTarget::TypeParameter
+                    )
+                {
+                    return None;
+                }
+                target.java_element_type()
+            }
             _ => None,
         })
         .collect();
@@ -76,9 +91,6 @@ pub(super) fn emit_annotation_class(
     // PUBLIC | INTERFACE | ABSTRACT | ANNOTATION
     cw.set_access(class_public_bit(ir, c) | 0x0200 | 0x0400 | 0x2000);
     cw.add_interface("java/lang/annotation/Annotation");
-    // Declared children and the enclosing chain belong in the table even when no element or
-    // executable body refers to them. Share the ordinary classifier inventory and retention rule.
-    env.inner_classes.register(&mut cw);
     let signature_formatter = JvmSignatureFormatter::new(ir, env);
     let element_defaults = ir.annotation_element_defaults.get(&c.fq_name_id());
     for field in &c.fields {
@@ -148,7 +160,10 @@ pub(super) fn emit_annotation_class(
         ));
     }
     if !declares("java/lang/annotation/Target") {
-        mirrors.extend(java_target_mirror(&c.applied_annotations));
+        mirrors.extend(java_target_mirror(
+            &c.applied_annotations,
+            opts.new_java_annotation_targets,
+        ));
     }
     // The source's own `@Retention` is REPLACED IN PLACE by the normalized stamp rather than filtered
     // out and re-appended: the class's `annotation_retention` is the authority for the value, but the
@@ -190,4 +205,79 @@ pub(super) fn emit_annotation_class(
         cw.set_kotlin_metadata(m.k, m.stamp, m.xi, &m.d1, &m.d2);
     }
     cw.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::java_target_mirror;
+
+    fn target_annotations(entries: &[&str]) -> krusty::ir::DeclarationAnnotations {
+        let enum_owner = krusty::types::type_name("kotlin/annotation/AnnotationTarget");
+        let annotation = krusty::ir::AppliedAnnotation {
+            written_order: None,
+            internal: krusty::types::type_name("kotlin/annotation/Target"),
+            values: vec![(
+                "allowedTargets".to_string(),
+                krusty::ir::AnnoValue::Array(
+                    entries
+                        .iter()
+                        .map(|entry| {
+                            krusty::ir::AnnoValue::enum_entry(enum_owner, (*entry).to_string())
+                        })
+                        .collect(),
+                ),
+            )],
+        };
+        krusty::ir::DeclarationAnnotations::new(vec![krusty::ir::RetainedAnnotation {
+            retention: krusty::ir::AnnoRetention::Runtime,
+            annotation,
+            facts: krusty::types::AnnotationSemanticFacts::default(),
+        }])
+    }
+
+    fn element_names(mirror: Option<krusty::ir::AppliedAnnotation>) -> Option<Vec<String>> {
+        let mirror = mirror?;
+        let (_, krusty::ir::AnnoValue::Array(values)) = &mirror.values[0] else {
+            panic!("expected value array");
+        };
+        Some(
+            values
+                .iter()
+                .map(|value| match value {
+                    krusty::ir::AnnoValue::Enum { name, .. } => name.clone(),
+                    other => panic!("unexpected element value: {other:?}"),
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn java_target_mirror_gates_type_use_and_type_parameter() {
+        for (entries, with_java8, without_java8) in [
+            (&["TYPE"][..], vec!["TYPE_USE"], vec![]),
+            (&["TYPE_PARAMETER"][..], vec!["TYPE_PARAMETER"], vec![]),
+            (
+                &["TYPE", "TYPE_PARAMETER", "CLASS", "FUNCTION"][..],
+                vec!["TYPE", "METHOD", "TYPE_PARAMETER", "TYPE_USE"],
+                vec!["TYPE", "METHOD"],
+            ),
+            (&["PROPERTY"][..], vec![], vec![]),
+        ] {
+            let applied = target_annotations(entries);
+            assert_eq!(
+                element_names(java_target_mirror(&applied, true)),
+                Some(with_java8.into_iter().map(str::to_string).collect()),
+                "{entries:?} with Java 8 targets"
+            );
+            assert_eq!(
+                element_names(java_target_mirror(&applied, false)),
+                Some(without_java8.into_iter().map(str::to_string).collect()),
+                "{entries:?} without Java 8 targets"
+            );
+        }
+
+        let absent = krusty::ir::DeclarationAnnotations::default();
+        assert_eq!(java_target_mirror(&absent, true), None);
+        assert_eq!(java_target_mirror(&absent, false), None);
+    }
 }

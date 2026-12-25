@@ -14,6 +14,7 @@ impl Realizer<'_> {
             variable,
             variable_name,
             destructuring_container,
+            variable_ty,
             counter: ty,
             source,
             body,
@@ -27,10 +28,14 @@ impl Realizer<'_> {
         // The guarded do-while steps the induction variable before the body, so the loop variable is
         // a copy of it. The other shapes step after the body and use the induction variable as the
         // loop variable, except over unsigned elements, the element of a `withIndex()` loop, and
-        // destructuring-container loops, which kotlinc always copies.
+        // destructuring-container loops, which kotlinc always copies. A widened/nullable loop
+        // variable also needs its own declaration separate from the unboxed induction counter.
         let steps_first = self.style == CounterLoopStyle::JavaLike && !can_overflow && !java_like;
-        let separate_loop_variable =
-            steps_first || is_unsigned(ty) || with_index.is_some() || destructuring_container;
+        let separate_loop_variable = steps_first
+            || is_unsigned(ty)
+            || with_index.is_some()
+            || destructuring_container
+            || variable_ty != ty;
         let index = with_index
             .as_ref()
             .map(|with_index| self.loop_index(with_index, &header, ty, first_constant));
@@ -95,11 +100,11 @@ impl Realizer<'_> {
                 can_overflow,
             ),
             None if separate_loop_variable => {
-                let current = self.add(IrExpr::GetValue(induction));
+                let current = self.add_checked(IrExpr::GetValue(induction), ty);
                 let declaration = self.loop_variable_declaration(
                     variable,
                     variable_name.as_deref(),
-                    ty,
+                    variable_ty,
                     current,
                     !destructuring_container,
                 );
@@ -119,9 +124,19 @@ impl Realizer<'_> {
             // comparing the loop variable with `last` before stepping, and the entry test guards
             // the whole loop.
             let current = self.add(IrExpr::GetValue(loop_variable));
+            let current = if loop_variable == variable && variable_ty != ty {
+                self.add(IrExpr::type_op(
+                    crate::ir::IrTypeOp::ImplicitCoercion,
+                    current,
+                    ty,
+                ))
+            } else {
+                current
+            };
             let at_last = self.add(IrExpr::primitive_bin_op(IrBinOp::Eq, current, last));
             let leave = self.add(IrExpr::Break {
                 label: Some(label.clone()),
+                inline_return: false,
             });
             let guard = self.add(IrExpr::When {
                 branches: vec![(Some(at_last), leave)],

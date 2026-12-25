@@ -206,6 +206,7 @@ pub(super) fn linearize_finally_returns(ir: &mut IrFile, expression: ExprId, ret
     );
     let leave = ir.add_expr(IrExpr::Break {
         label: Some(label.clone()),
+        inline_return: false,
     });
     let loop_body = ir.add_expr(IrExpr::Block {
         stmts: vec![body, leave],
@@ -276,6 +277,7 @@ fn rewrite_returns_to_pending(
             });
             let leave = ir.add_expr(IrExpr::Break {
                 label: Some(label.to_string()),
+                inline_return: false,
             });
             let stmts = effect
                 .into_iter()

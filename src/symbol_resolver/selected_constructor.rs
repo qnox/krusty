@@ -155,13 +155,15 @@ pub(super) fn complete_constructor_result_bindings(
                     || (declaration.call_sig.vararg_index == Some(parameter_index)
                         && argument.ty().array_elem().is_some()
                         && declared.array_elem().is_some());
-                (!argument.is_omitted_default() && argument.ty() != Ty::Error).then(|| {
-                    (
-                        parameter_index,
-                        argument.inference_type(src, *declared),
-                        whole_array,
-                    )
-                })
+                (argument.contributes_type_to_inference() && argument.ty() != Ty::Error).then(
+                    || {
+                        (
+                            parameter_index,
+                            argument.inference_type(src, *declared),
+                            whole_array,
+                        )
+                    },
+                )
             }),
         declaration.call_sig.vararg_index,
     );
@@ -387,7 +389,7 @@ pub(crate) fn bind_alias_constructor_result(
     }) {
         return None;
     }
-    let result = super::ty_subst_keep_unbound(expansion, &bindings);
+    let result = crate::types::ty_subst_formals(expansion, formals, &bindings);
     let arguments = formals
         .iter()
         .map(|formal| bindings.get(formal.as_str()).copied())

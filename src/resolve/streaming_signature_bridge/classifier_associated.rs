@@ -52,9 +52,11 @@ impl ProductionSignatureSemantics<'_> {
     ) -> CallExpectationMatch {
         let ClassifierCallee(scope, classifier, spelling) = callee;
         let resolved_type_arguments: Vec<_> = type_arguments.iter().map(|a| a.get()).collect();
-        let argument_names = crate::fir::probe_argument_names(arguments);
+        let argument_names =
+            crate::resolve::signature_call_expectations::probe_argument_names(arguments);
         self.with_resolver(scope, |resolver| {
-            let (receiver, raw_candidates) = resolver.classifier_call_candidates(classifier, spelling)?;
+            let (receiver, raw_candidates) =
+                resolver.classifier_call_candidates(classifier, spelling)?;
             let candidates = Self::structurally_applicable_call_candidates(
                 raw_candidates,
                 &argument_names,
@@ -92,37 +94,29 @@ impl ProductionSignatureSemantics<'_> {
                             )?
                         }
                     };
-                    let beside_reference = arguments.iter().any(|arg| {
-                        matches!(
-                            arg,
-                            crate::fir::SigCallArgumentProbe::PostponedCallableReference { .. }
-                        )
-                    });
-                    let parameters = resolver
-                        .contextual_call_parameters(
+                    let (contextual, bounds) =
+                        crate::resolve::signature_call_expectations::contextual_candidate_parameters(
+                            resolver,
                             &selected,
                             &kinds,
                             &resolved_type_arguments,
-                            beside_reference,
-                        )
-                        .unwrap_or_else(|| selected.applied_params().to_vec());
-                    let bounds = if beside_reference {
-                        crate::symbol_resolver::contextual_call_parameters::integer_literal_lower_bounds(
-                            &selected, &kinds,
-                        )
-                    } else {
-                        crate::fir::IntegerLiteralBounds::EMPTY
-                    };
+                            arguments,
+                        );
+                    let parameters = contextual.unwrap_or_else(|| selected.applied_params().to_vec());
                     let parameters = parameters
                         .get(selected.context_count.min(parameters.len())..)
                         .unwrap_or_default()
                         .iter()
                         .copied();
-                    let shapes = Self::functional_parameter_shapes(resolver, &selected, parameters);
-                    crate::fir::postponed_call_expectations(
+                    let (shapes, inlined) =
+                        crate::resolve::signature_call_expectations::functional_parameters_and_inlined(
+                            resolver, &selected, parameters,
+                        );
+                    crate::resolve::signature_call_expectations::postponed_call_expectations_beside(
                         arguments,
                         &shapes,
                         &selected.call_sig,
+                        &inlined,
                         trailing_lambda,
                         &bounds,
                         refresh_typed_postponed,
@@ -181,9 +175,7 @@ impl ProductionSignatureSemantics<'_> {
                 )
                 .map(Some);
         }
-        crate::fir::ResolvedTy::new(member.ret)
-            .map(Some)
-            .map_err(|_| Self::failure())
+        Self::resolved(member.ret).map(Some)
     }
 
     /// The classifier a companion-associated declaration is associated with.
@@ -373,7 +365,7 @@ impl ProductionSignatureSemantics<'_> {
             };
             if let Some(source) = selected.source_key {
                 if let Some(signature) =
-                    self.demanded_source_signature(None, selected.stable_declaration, demand)?
+                    self.demanded_source_signature(selected.stable_declaration, demand)?
                 {
                     let context_count = selected.context_count.min(signature.parameters.len());
                     let parameters = signature.parameters[context_count..]
@@ -505,6 +497,7 @@ impl ProductionSignatureSemantics<'_> {
                     functions,
                     expected,
                     crate::fir::IntegerLiteralBounds::empty(),
+                    true,
                     demand,
                 )
                 .map(Some);
@@ -521,7 +514,7 @@ impl ProductionSignatureSemantics<'_> {
                 return Err(Self::failure());
             };
             let (params, ret) =
-                match self.demanded_source_signature(None, function.stable_declaration, demand)? {
+                match self.demanded_source_signature(function.stable_declaration, demand)? {
                     Some(signature) => (
                         signature
                             .parameters
@@ -559,9 +552,7 @@ impl ProductionSignatureSemantics<'_> {
             .libraries
             .property_reference_type(0, mutable, &[value.result.get()])
             .ok_or_else(Self::failure)?;
-        crate::fir::ResolvedTy::new(reference)
-            .map(Some)
-            .map_err(|_| Self::failure())
+        Self::resolved(reference).map(Some)
     }
 
     /// The nested classifier `Outer.spelling` selects through the ordinary nested-classifier lookup.
@@ -638,11 +629,10 @@ impl ProductionSignatureSemantics<'_> {
                 classifier: property.owner,
                 name: property.name.clone(),
             });
-        let selected =
-            match self.demanded_source_signature(None, property.stable_declaration, demand)? {
-                Some(signature) => SelectedValue::declared(signature),
-                None => SelectedValue::property(&property)?,
-            };
+        let selected = match self.demanded_source_signature(property.stable_declaration, demand)? {
+            Some(signature) => SelectedValue::declared(signature),
+            None => SelectedValue::property(&property)?,
+        };
         Ok(Some(SelectedValue {
             enum_entry,
             ..selected

@@ -109,6 +109,31 @@ impl ProductionSignatureSemantics<'_> {
             return Ok(expected);
         }
         if expected.get().mentions_ty_param() {
+            // The tail is a lower bound of the variables the expectation names, so the builder
+            // frame solves them from the body and the tail together.
+            if let Some(anchor) = self.headers.declarations.anchor(declaration) {
+                let scope = crate::fir::SignatureScope {
+                    owner: declaration,
+                    source: anchor.source,
+                };
+                // A variable of a call inside the tail that nothing has solved yet is not a type
+                // the builder can see; the tail is completed against the frame's solution.
+                let mut unsolved = crate::fx_hash::HashSet::default();
+                crate::types::collect_type_parameters(actual.get(), &mut unsolved);
+                let mut fixed = crate::fx_hash::HashSet::default();
+                self.extend_with_declared_type_parameters(declaration, &mut fixed);
+                let unsolved = unsolved
+                    .into_iter()
+                    .filter(|name| !fixed.contains(name))
+                    .map(crate::types::TyParamName::new)
+                    .collect::<Vec<_>>();
+                self.record_scoped_call_constraints(
+                    scope,
+                    &[expected.get()],
+                    &[actual.get()],
+                    &unsolved,
+                );
+            }
             return Ok(actual);
         }
         let source_file = self
@@ -301,7 +326,6 @@ impl ProductionSignatureSemantics<'_> {
                     scope.owner,
                     scope.source,
                     reference.span,
-                    None,
                     crate::diag::DiagnosticIdentity::classifier_access(reference.span, internal),
                     super::super::inaccessible_classifier_message(&reference.name, &denial),
                 );
@@ -561,7 +585,6 @@ impl ProductionSignatureSemantics<'_> {
                 scope.owner,
                 scope.source,
                 span,
-                None,
                 identity,
                 message,
             );
@@ -870,16 +893,18 @@ impl ProductionSignatureSemantics<'_> {
             }
             // As in `qualified_scoped_classifier_binding`, every lexical owner's inherited
             // classifiers rank before the file and imports.
-            let inherited = || {
+            let mut inherited = || {
                 for &owner in &lexical_owners {
                     match resolver.nested_classifier(Ty::obj_name(owner), first) {
                         crate::symbol_resolver::CandidateSelection::Selected(classifier) => {
-                            let (selected, _) = resolver
+                            let (selected, failed_segment) = resolver
                                 .classifier_path_from_selected_root(classifier, &segments[1..]);
                             if let Some(classifier) = selected {
                                 return crate::symbol_resolver::CandidateSelection::Selected(
                                     classifier,
                                 );
+                            } else if failure.is_none() {
+                                failure = failed_segment;
                             }
                         }
                         crate::symbol_resolver::CandidateSelection::Ambiguous => {
@@ -963,25 +988,10 @@ impl ProductionSignatureSemantics<'_> {
         self.qualified_type_scoped_classifier_binding(scope, spelling, true)
     }
 
-    /// The classifier an expression qualifier `qualifier.member` roots at. A root that several
-    /// star imports supply is still a qualifier when exactly one of them has a companion object.
-    pub(super) fn expression_qualifier_classifier(
-        &self,
-        scope: SignatureScope,
-        qualifier: &str,
-    ) -> Option<crate::types::TypeName> {
-        self.classifier_or_source_alias(scope, qualifier, ClassifierRootMode::ExpressionQualifier)
-    }
-
+    /// The classifier a spelling roots at, or the class an applied source alias expands to. An
+    /// expression qualifier `qualifier.member` roots at a classifier even when several star
+    /// imports supply it, provided exactly one of them has a companion object.
     pub(super) fn qualified_classifier_or_source_alias(
-        &self,
-        scope: SignatureScope,
-        spelling: &str,
-    ) -> Option<crate::types::TypeName> {
-        self.classifier_or_source_alias(scope, spelling, ClassifierRootMode::Type)
-    }
-
-    fn classifier_or_source_alias(
         &self,
         scope: SignatureScope,
         spelling: &str,
@@ -1318,7 +1328,7 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         receiver: Ty,
         call: super::semantics::ReceiverLevelCall<'_, '_>,
-    ) -> Option<Box<[Option<crate::fir::CallArgumentExpectation>]>> {
+    ) -> Option<Box<[crate::fir::SigCallArgumentExpectation]>> {
         let super::semantics::ReceiverLevelCall {
             scope,
             spelling,
@@ -1395,7 +1405,9 @@ impl ProductionSignatureSemantics<'_> {
                     break;
                 }
                 super::super::member_extension_selection::MemberExtensionLambdaShape::Ambiguous => {
-                    return Some(vec![None; arguments.len()].into_boxed_slice());
+                    return Some(crate::fir::SigCallArgumentExpectation::empty(
+                        arguments.len(),
+                    ));
                 }
                 super::super::member_extension_selection::MemberExtensionLambdaShape::Absent => {}
             }
@@ -1407,13 +1419,29 @@ impl ProductionSignatureSemantics<'_> {
             shape.argument_parameters,
         );
         let slots = (0..arguments.len()).map(Some).collect::<Vec<_>>();
-        Some(crate::fir::postponed_expectations(
-            arguments,
-            &slots,
-            &shape.argument_parameters,
-            crate::fir::IntegerLiteralBounds::empty(),
-            refresh_typed_postponed,
-        ))
+        let inlined = (0..arguments.len())
+            .map(|index| {
+                shape.inline
+                    && shape
+                        .boxes_captures
+                        .as_ref()
+                        .and_then(|boxes| boxes.get(index).copied().flatten())
+                        == Some(false)
+                    && shape
+                        .argument_parameters
+                        .get(index)
+                        .is_some_and(|parameter| parameter.is_fun())
+            })
+            .collect::<Vec<_>>();
+        Some(
+            crate::resolve::signature_call_expectations::postponed_expectations(
+                arguments,
+                &slots,
+                &shape.argument_parameters,
+                &inlined,
+                refresh_typed_postponed,
+            ),
+        )
     }
 
     /// Postponed-argument expectations at one qualified receiver rung: ordinary members first,
@@ -1422,9 +1450,9 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         receiver: Ty,
         call: super::semantics::ReceiverLevelCall<'_, '_>,
-    ) -> Result<Option<Box<[Option<crate::fir::CallArgumentExpectation>]>>, crate::fir::DiagnosticId>
+    ) -> Result<Option<Box<[crate::fir::SigCallArgumentExpectation]>>, crate::fir::DiagnosticId>
     {
-        if let Some((parameters, slots)) =
+        if let Some((parameters, slots, inlined)) =
             self.receiver_member_level_expectations(receiver, call)?
         {
             crate::trace_compiler!(
@@ -1432,13 +1460,15 @@ impl ProductionSignatureSemantics<'_> {
                 "member call expectations receiver={receiver:?} spelling={} parameters={parameters:?} slots={slots:?}",
                 call.spelling,
             );
-            return Ok(Some(crate::fir::postponed_expectations(
-                call.arguments,
-                &slots,
-                &parameters,
-                crate::fir::IntegerLiteralBounds::empty(),
-                call.refresh_typed_postponed,
-            )));
+            return Ok(Some(
+                crate::resolve::signature_call_expectations::postponed_expectations(
+                    call.arguments,
+                    &slots,
+                    &parameters,
+                    &inlined,
+                    call.refresh_typed_postponed,
+                ),
+            ));
         }
         Ok(self.member_extension_call_expectations(receiver, call))
     }
@@ -1457,7 +1487,7 @@ impl ProductionSignatureSemantics<'_> {
         refresh_typed_postponed: bool,
         expected: Option<Ty>,
         demand: &mut crate::fir::SignatureDemand<'_>,
-    ) -> Result<Box<[Option<crate::fir::CallArgumentExpectation>]>, crate::fir::DiagnosticId> {
+    ) -> Result<Box<[crate::fir::SigCallArgumentExpectation]>, crate::fir::DiagnosticId> {
         let call = super::semantics::ReceiverLevelCall {
             scope,
             spelling,
@@ -1472,23 +1502,25 @@ impl ProductionSignatureSemantics<'_> {
             .into_iter()
             .chain(self.enclosing_lexical_singleton_receivers(scope))
         {
-            if let Some((parameters, slots)) =
+            if let Some((parameters, slots, inlined)) =
                 self.receiver_member_level_expectations(receiver, call)?
             {
-                return Ok(crate::fir::postponed_expectations(
-                    arguments,
-                    &slots,
-                    &parameters,
-                    crate::fir::IntegerLiteralBounds::empty(),
-                    refresh_typed_postponed,
-                ));
+                return Ok(
+                    crate::resolve::signature_call_expectations::postponed_expectations(
+                        arguments,
+                        &slots,
+                        &parameters,
+                        &inlined,
+                        refresh_typed_postponed,
+                    ),
+                );
             }
             // At each receiver rung, callable-valued properties follow ordinary functions before
             // the tower advances outward. Reuse the property selector and invoke expectation
             // operation used by final call selection so an explicit or lazily inferred member
             // function type can contextualize its arguments without duplicating member lookup.
             if let Some(callee) =
-                self.invoke_callee_property_type(scope, receiver, spelling, demand)?
+                self.invoke_callee_property_type(scope, receiver, spelling, None, demand)?
             {
                 if let Ok(expectations) = self.invoke_argument_expectations_for_refresh(
                     scope,
@@ -1787,9 +1819,6 @@ impl ProductionSignatureSemantics<'_> {
         header_owner: crate::fir::DeclarationId,
         spelling: &str,
     ) -> Option<crate::types::TypeName> {
-        if spelling.contains('.') {
-            return None;
-        }
         let owner = self.classifier_types.get(&header_owner).copied()?;
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
         let source = self.source_over(&module);
@@ -1802,7 +1831,7 @@ impl ProductionSignatureSemantics<'_> {
                 })
                 .collect::<Vec<_>>()
         };
-        match crate::symbol_resolver::inherited_nested_classifier_name(
+        match crate::symbol_resolver::inherited_nested_classifier_path(
             spelling,
             inheriting_supertypes(owner),
             inheriting_supertypes,
@@ -1810,12 +1839,12 @@ impl ProductionSignatureSemantics<'_> {
                 crate::symbol_resolver::inherited_classifier_shape(&source, candidate, owner)
                     .is_some()
             },
+            &source,
         ) {
-            crate::symbol_resolver::InheritedNestedClassifier::Found(classifier) => {
+            crate::symbol_resolver::InheritedNestedClassifierPath::Found(classifier) => {
                 Some(classifier)
             }
-            crate::symbol_resolver::InheritedNestedClassifier::NotFound
-            | crate::symbol_resolver::InheritedNestedClassifier::Ambiguous => None,
+            _ => None,
         }
     }
 

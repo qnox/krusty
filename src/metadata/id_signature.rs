@@ -11,6 +11,7 @@ mod checked_types;
 mod city_hash;
 mod mangling;
 mod metadata_declarations;
+mod signature_tree;
 
 pub(crate) use checked_types::{kotlin_class_path, kotlin_qualified_name};
 pub use mangling::{
@@ -21,11 +22,13 @@ pub use mangling::{
     TypeParameterShape, TypeView,
 };
 pub use metadata_declarations::{
-    constructor_signature, enum_class_member_signatures, member_property_accessor_signature,
-    member_signature, metadata_class_signature, metadata_enum_entry_signature,
-    package_function_signature, package_property_accessor_signature, package_property_signature,
+    compiled_constructor_signature, compiled_function_signature, constructor_signature,
+    enum_class_member_signatures, member_property_accessor_signature, member_signature,
+    metadata_class_signature, metadata_enum_entry_signature, package_function_signature,
+    package_property_accessor_signature, package_property_signature, CompiledSignatureTypes,
     EnumClassMemberSignatures, MetadataAccessor, MetadataClass, MetadataContainer,
 };
+pub use signature_tree::SignatureTree;
 
 /// The signature mask flag kotlinc sets on every declaration a Native interop library serializes
 /// (`IdSignature.Flags.IS_NATIVE_INTEROP_LIBRARY`).
@@ -180,14 +183,11 @@ impl KlibPublicIdSignature {
     /// as metadata. This conversion stays at that serialization boundary and walks the interned
     /// nesting relation; it never renders a name and parses it back for lookup.
     pub(crate) fn classifier(classifier: crate::types::TypeName) -> Self {
-        let mut classes = vec![classifier.nested_segment_ref().to_owned()];
-        let mut outer = classifier;
-        while let Some(parent) = outer.nested_owner() {
-            classes.push(parent.nested_segment_ref().to_owned());
-            outer = parent;
-        }
-        classes.reverse();
-        let package = outer
+        let classes = checked_types::kotlin_class_path(classifier)
+            .into_iter()
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        let package = classifier
             .package()
             .split('/')
             .filter(|segment| !segment.is_empty())
