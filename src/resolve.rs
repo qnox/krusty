@@ -37085,9 +37085,8 @@ impl<'a> Checker<'a> {
                 }
                 crate::symbol_resolver::ClassifierMiss::Ambiguous(candidates) => {
                     let resolver = self.resolver();
-                    let message = ambiguous_classifier_message(candidates, |candidate| {
-                        resolver.classifier(candidate)
-                    });
+                    let message =
+                        ambiguous_classifier_message(candidates, |c| resolver.classifier(c));
                     self.diags.report_error(r.span, message);
                 }
             }
