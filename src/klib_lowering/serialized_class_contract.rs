@@ -65,6 +65,7 @@ pub(crate) fn serialized_class_contract(
         is_expect: false,
         is_external: crate::metadata::semantic::class_is_external(class.base.flags),
         primary_constructor,
+        compiled_constructors: Default::default(),
         struct_type: None,
     })
 }
