@@ -169,7 +169,6 @@ controlStructures/breakContinueInExpressions/inlinedBreakContinue/initializerBlo
 controlStructures/forInArray/forInDoubleArrayWithUpcast.kt
 controlStructures/forInArray/forInInlineClassArrayWithUpcast.kt
 controlStructures/kt2416.kt
-controlStructures/kt42455.kt
 controlStructures/tryCatchInExpressions/nonLocalReturnInTryFinally.kt
 controlStructures/tryCatchInExpressions/splitTry.kt
 controlflow/for_loops_array_nullable.kt
@@ -435,7 +434,6 @@ inline/defaultArgsLateinitLowering.kt
 inline/defaultArgsLowering.kt
 inline/defaultArgsLoweringWithIntraModuleInliner.kt
 inline/getClass.kt
-inline/inline16.kt
 inline/inline21.kt
 inline/inline26.kt
 inline/kt67024.kt
@@ -445,7 +443,6 @@ inline/localObjectReturnedFromWhen.kt
 inline/multipleInheritanceClash.kt
 inline/nestedLabelsInlinedClashingAtFunctionsWithClosure.kt
 inline/privateProperty.kt
-inline/redundantCoercionsCleaner.kt
 inline/severalClosures.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
 inlineArgsInPlace/noinlineParameter.kt
@@ -548,7 +545,6 @@ inlineClasses/unboxParameterOfSuspendLambdaBeforeInvokeGeneric.kt
 inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
 inlineClasses/valueClassInValueClass.kt
 inlineClasses/valueClassInstanceOfNumberAndComparableInInlineFunction.kt
-inlineEvaluationOrder/for.kt
 innerClass/inCallableReferenceLHSclassReference.kt
 innerNested/superConstructorCall/objectExtendsClassVararg.kt
 innerNested/superConstructorCall/objectExtendsInnerOfLocalVarargAndDefault.kt
@@ -622,7 +618,6 @@ ranges/forInIndices/forInArrayListIndices.kt
 ranges/forInIndices/kt43159_GenericArray.kt
 ranges/kt37370.kt
 ranges/kt37370a.kt
-ranges/unsigned/nullableLoopParameter/progressionExpression.kt
 reflection/functions/genericOverriddenFunction.kt
 reflection/kClassCompanion.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithInline.kt
@@ -674,7 +669,6 @@ regressions/invisibleJavaFieldYieldsToExtensionProperty.kt
 regressions/knownPrimaryConstructorRoles.kt
 regressions/kt10143.kt
 regressions/kt15196.kt
-regressions/kt2470.kt
 regressions/kt47279.kt
 regressions/libraryClassInheritedDefaults.kt
 regressions/libraryInterfaceTypeTests.kt
