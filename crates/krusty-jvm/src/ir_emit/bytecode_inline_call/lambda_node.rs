@@ -454,20 +454,6 @@ impl Emitter<'_> {
         carrier
     }
 
-    /// Whether `expression` pushes an instance of a class no source declares (a callable
-    /// reference's own class), whose value has no type of its own to leave uncast.
-    fn pushes_generated_class_instance(&self, expression: ExprId) -> bool {
-        match self.ir.expr(expression) {
-            IrExpr::StaticInstance { ty, .. } => !self.ir.classes[*ty as usize].is_source_declared,
-            IrExpr::New { internal, .. } => self
-                .ir
-                .classes
-                .iter()
-                .any(|class| class.fq_name == *internal && !class.is_source_declared),
-            _ => false,
-        }
-    }
-
     /// `StackValue.coerce` of a lambda body's reference value `carrier` to the reference class
     /// its method declares as `declared`, at the body's return: the carrier the method returns.
     fn cast_lambda_result(&mut self, declared: Ty, carrier: Ty, code: &mut CodeBuilder) -> Ty {
@@ -986,10 +972,10 @@ impl Emitter<'_> {
             {
                 self.mark_expression_line(tail, line, &mut scratch);
             }
-            // A callable reference pushes an instance of a class the compiler generated, which
-            // kotlinc coerces to the reference's type at the expression, inside the lambda,
-            // whatever the callee erases its result to.
-            if result_erased_by_callee && !self.pushes_generated_class_instance(tail) {
+            // A body that ends in an inlined call leaves the callee's erased result to the cast
+            // after that call's frame closes (its `nop`s come first); any other body is cast to
+            // its declared result inside the lambda, ahead of its own closing `nop`.
+            if result_erased_by_callee && scratch.line_forgotten() {
                 result
             } else {
                 self.cast_lambda_result(declared_result, result, &mut scratch)
