@@ -618,6 +618,7 @@ reflection/types/innerGenericArguments.kt
 reflection/types/typeArguments.kt
 reflection/types/useSiteVariance.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
+regressions/LambdaResultIntersectionArgument.kt
 regressions/NullableFunctionValueSuspendConversion.kt
 regressions/ReceiverLifetimeContrast.kt
 regressions/anonymousInterfaceDelegateOperands.kt
