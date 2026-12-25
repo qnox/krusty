@@ -233,13 +233,12 @@ pub(super) fn transform(ir: &mut IrFile) {
         let declaration = &mut ir.functions[taker.function as usize];
         for &(index, _) in &taker.parameters {
             if let TyKind::Fun(signature) = declaration.params[index + receiver].kind() {
-                declaration.params[index + receiver] =
-                    runtime::composable_function(&signature.params);
+                declaration.params[index + receiver] = runtime::composable_function_of(signature);
             }
         }
         if taker.returns_lambda {
             if let TyKind::Fun(signature) = declaration.ret.kind() {
-                declaration.ret = runtime::composable_function(&signature.params);
+                declaration.ret = runtime::composable_function_of(signature);
             }
         }
         ir.plugin_extended_signatures.insert(taker.function);
@@ -363,6 +362,8 @@ fn add_composer_parameters(ir: &mut IrFile, facts: &RestartableFunction) {
         .facts_mut(function)
         .params
         .get_or_insert_with(Default::default);
+    // `$composer` is a variable of the function whether or not it has a body that assigns it.
+    parameters.assignable.push(parameters.identities.len());
     parameters
         .identities
         .push(IrParameterIdentity::producer_value("$composer"));
@@ -917,6 +918,7 @@ fn intrinsic_remember(
                 .collect();
         }
     }
+    // Keep the checked application result of remember with the rebound cache substitutions.
     ir.copy_types(site.call, cache);
     // kotlinc builds the expansion and its markers at the call's offsets.
     ir.copy_position(site.call, cache);
@@ -1017,10 +1019,17 @@ fn pass_composer_to_member(
     *args = physical;
 }
 
+/// The type a parameter has once the plugin ran. A defaulted reference parameter is nullable, since
+/// a call that omits it passes `null` in its place (`ComposerParamTransformer`).
 fn physical_type(parameter: &TrackedParameter) -> Ty {
-    match (parameter.lambda, parameter.ty.kind()) {
-        (Some(_), TyKind::Fun(signature)) => runtime::composable_function(&signature.params),
+    let ty = match (parameter.lambda, parameter.ty.kind()) {
+        (Some(_), TyKind::Fun(signature)) => runtime::composable_function_of(signature),
         _ => parameter.ty,
+    };
+    if parameter.default.is_some() && placeholder(parameter.ty) == IrConst::Null {
+        Ty::nullable(ty)
+    } else {
+        ty
     }
 }
 
@@ -1272,12 +1281,12 @@ fn changed_argument(
                 forwarded.extend(stable_reads(ir, stability, slot));
             }
             ArgumentState::Forwarded(parent) => {
-                let dirty = caller
-                    .dirty_int(parent / SLOTS_PER_INT as u32)
-                    .expect("a caller that passes on a parameter reads it");
+                // A traced result function forwards the mask it received, with no group that
+                // computes its own `$dirty`.
+                let changed = caller.decided(parent / SLOTS_PER_INT as u32);
                 let parent = parent % SLOTS_PER_INT as u32;
                 let mask = ir.add_expr(IrExpr::Const(IrConst::Int(bits_for_slot(SLOT_MASK, slot))));
-                let bits = ir.add_expr(IrExpr::GetValue(dirty));
+                let bits = ir.add_expr(IrExpr::GetValue(changed));
                 let shifted = match slot.cmp(&parent) {
                     std::cmp::Ordering::Equal => bits,
                     order => {
@@ -1437,6 +1446,7 @@ fn dirty_preamble(
                     origin: crate::ir::IrWhenOrigin::Synthesized,
                 });
                 ir.whens.exhaustive.insert(when, Ty::Boolean);
+                ir.set_logical_type(when, Ty::Boolean);
                 when
             }
         };
@@ -1458,11 +1468,7 @@ fn dirty_preamble(
         };
         let different = ir.add_expr(IrExpr::Const(IrConst::Int(bits_for_slot(DIFFERENT, slot))));
         let same = ir.add_expr(IrExpr::Const(IrConst::Int(bits_for_slot(SAME, slot))));
-        let state = ir.add_expr(IrExpr::When {
-            branches: vec![(Some(compared), different), (None, same)],
-            origin: crate::ir::IrWhenOrigin::Synthesized,
-        });
-        ir.whens.exhaustive.insert(state, Ty::Int);
+        let state = state_bits(ir, compared, different, same);
         let update = or_into(ir, dirty, state);
         let compare = match (parameter.default, slots.default) {
             // A constant default is static: an omitted argument needs no comparison.
@@ -1496,6 +1502,17 @@ fn dirty_preamble(
         };
         statements.push(compare);
     }
+}
+
+/// `if (compared) different else same`: the state bits an argument contributes to `$dirty`.
+fn state_bits(ir: &mut IrFile, compared: ExprId, different: ExprId, same: ExprId) -> ExprId {
+    let state = ir.add_expr(IrExpr::When {
+        branches: vec![(Some(compared), different), (None, same)],
+        origin: crate::ir::IrWhenOrigin::Synthesized,
+    });
+    ir.whens.exhaustive.insert(state, Ty::Int);
+    ir.set_logical_type(state, Ty::Int);
+    state
 }
 
 /// `$dirty = $dirty or bits`
@@ -1691,6 +1708,7 @@ fn short_circuit_and(ir: &mut IrFile, left: ExprId, right: ExprId) -> ExprId {
         origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     ir.whens.exhaustive.insert(and, Ty::Boolean);
+    ir.set_logical_type(and, Ty::Boolean);
     ir.short_circuits.insert(and, IrShortCircuitKind::And);
     and
 }
@@ -1703,6 +1721,7 @@ fn short_circuit_or(ir: &mut IrFile, left: ExprId, right: ExprId) -> ExprId {
         origin: crate::ir::IrWhenOrigin::Synthesized,
     });
     ir.whens.exhaustive.insert(or, Ty::Boolean);
+    ir.set_logical_type(or, Ty::Boolean);
     ir.short_circuits.insert(or, IrShortCircuitKind::Or);
     or
 }
@@ -2041,6 +2060,7 @@ fn recompose_lambda(
             args,
         }),
     };
+    ir.set_logical_type(restart, ir.functions[function as usize].ret);
     let unit = ir.add_expr(IrExpr::UnitInstance);
     let result = ir.add_expr(IrExpr::Return(Some(unit)));
     let body = ir.add_expr(IrExpr::Block {
@@ -2109,6 +2129,8 @@ fn recompose_lambda(
         sam: None,
         inline_body: None,
     });
+    // The function value has updateScope's logical signature; its implementation returns boxed Unit.
+    ir.set_logical_type(lambda, runtime.update_scope.params[0]);
     ir.note_synthesized_lambda(lambda);
     let (sequence, source_order) = facts
         .lifting
@@ -2181,7 +2203,9 @@ fn composer_arity(values: usize) -> u8 {
 mod tests {
     use super::*;
     use crate::fir::ExternalCallableId;
+    use crate::ir::IrLiftingSequence;
     use crate::ir::{IrClass, IrGenericSig, IrTypeParameter};
+    use crate::plugins::runtime_declarations::record_requirements;
     use crate::plugins::runtime_declarations::BoundRuntimeFunction;
 
     fn dummy_bound() -> BoundRuntimeFunction {
@@ -2250,6 +2274,21 @@ mod tests {
             ret: Some(Ty::Unit),
             supers: Vec::new(),
         }
+    }
+
+    #[test]
+    fn the_conditions_and_state_bits_a_group_builds_are_typed_expressions() {
+        let mut ir = IrFile::default();
+        let left = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        let right = ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+        let and = short_circuit_and(&mut ir, left, right);
+        let or = short_circuit_or(&mut ir, left, right);
+        let different = ir.add_expr(IrExpr::Const(IrConst::Int(4)));
+        let same = ir.add_expr(IrExpr::Const(IrConst::Int(2)));
+        let state = state_bits(&mut ir, left, different, same);
+        assert_eq!(ir.checked_type(and), Some(Ty::Boolean));
+        assert_eq!(ir.checked_type(or), Some(Ty::Boolean));
+        assert_eq!(ir.checked_type(state), Some(Ty::Int));
     }
 
     #[test]
@@ -2469,5 +2508,79 @@ mod tests {
             } if type_arguments.as_ref() == [formal_ty]
         ));
         assert_eq!(ir.validate_semantic_contracts(), Ok(()));
+    }
+
+    #[test]
+    fn recompose_lambda_publishes_its_function_type_and_restart_result() {
+        let mut ir = IrFile::default();
+        let function = ir.add_fun(IrFunction {
+            name: "Content".into(),
+            params: vec![Ty::nullable(runtime::composer()), Ty::Int],
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![None; 2],
+        });
+        let facts = RestartableFunction {
+            function,
+            restartable: true,
+            replace_group: false,
+            bodiless: false,
+            key: 0,
+            offsets: (0, 0),
+            source_information: None,
+            trace: None,
+            key_meta: false,
+            inferred_target: None,
+            applier_target: None,
+            opening_line: 0,
+            declaration_line: 0,
+            closing_line: 0,
+            parameters: Vec::new(),
+            receiver: false,
+            dispatch: false,
+            calls: Vec::new(),
+            branches: Vec::new(),
+            lifting: Some((
+                IrLiftingSequence {
+                    source: crate::fir::SourceFileId::from_raw(0),
+                    owner: "FixtureKt".into(),
+                    container: "Content".into(),
+                },
+                0,
+            )),
+        };
+
+        record_requirements(|runtime| {
+            let runtime = ComposeRuntime::bind(runtime)?;
+            let lambda = recompose_lambda(&mut ir, &runtime, &facts);
+            assert_eq!(ir.checked_type(lambda), Some(runtime::composable_lambda()));
+            let IrExpr::Lambda {
+                impl_fn, arity: 2, ..
+            } = ir.expr(lambda)
+            else {
+                panic!("a two-argument recomposition lambda");
+            };
+            let implementation = &ir.functions[*impl_fn as usize];
+            assert_eq!(
+                implementation.params,
+                [Ty::Int, runtime::composer(), Ty::Int]
+            );
+            assert_eq!(implementation.ret, Ty::obj("kotlin/Unit"));
+            let IrExpr::Block { stmts, .. } = ir.expr(implementation.body.expect("lambda body"))
+            else {
+                panic!("a recomposition body");
+            };
+            let [restart, _] = stmts.as_slice() else {
+                panic!("the restart call and the boxed Unit return");
+            };
+            assert!(matches!(
+                ir.expr(*restart),
+                IrExpr::Call { callee, .. } if matches!(&**callee, Callee::Local { function: id, .. } if *id == function)
+            ));
+            assert_eq!(ir.checked_type(*restart), Some(Ty::Unit));
+            Ok(())
+        });
     }
 }

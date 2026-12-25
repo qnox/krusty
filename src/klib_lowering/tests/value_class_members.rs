@@ -128,6 +128,7 @@ fn a_value_class_member_is_a_member_of_its_class_reading_the_value_through_its_f
 #[derive(Clone, Copy, Debug)]
 enum Change {
     None,
+    InternalGetter,
     /// `isNegative`'s receiver names `Duration`'s path with another signature mask.
     ReceiverMask,
     /// The private `rawValue` getter's receiver does.
@@ -200,6 +201,7 @@ fn duration_bodies(
     let mut rewritten = members.clone();
     match change {
         Change::None => {}
+        Change::InternalGetter => arena.function_mut(getter).base.flags &= !(0b111 << 1),
         Change::ReceiverMask => remasked_receiver(arena, is_negative),
         Change::PrivateReceiverMask => remasked_receiver(arena, getter),
         Change::PrivateClass => {
@@ -240,6 +242,30 @@ fn duration_bodies(
         KlibIrModuleTrees::from_trees(trees).expect("the rewritten tree indexes"),
     )])
     .expect("the rewritten module joins")
+}
+
+#[test]
+fn a_member_absent_from_metadata_preserves_its_serialized_internal_visibility() {
+    let Some(root) = distribution_root() else {
+        return;
+    };
+    let libraries = stdlib(&root);
+    let selected = member(&libraries, "kotlin/time/Duration", "isNegative", &[]);
+    let callable = selected.klib_body_callable().expect("a KLIB member");
+    let contract = callable.class_contract().expect("a class member");
+    let facts = KlibCalleeFacts::with_declarations([callable], []);
+    let mut unit = DependencyBodyUnit::default();
+    let bodies = duration_bodies(&root, contract, Change::InternalGetter);
+    unit.lower_function(callable, &bodies, &facts)
+        .expect("the serialized internal getter is valid in its declaring class");
+    let ir = unit.ir();
+    let getter = ir.classes[0]
+        .methods
+        .iter()
+        .copied()
+        .find(|&function| ir.functions[function as usize].name == "<get-rawValue>")
+        .expect("the member's getter is registered with its class");
+    assert_eq!(ir.method_visibility(getter), Visibility::Internal);
 }
 
 /// The member and the private getter it calls are proved against `Duration`'s raw class header,

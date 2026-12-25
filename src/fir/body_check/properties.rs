@@ -269,14 +269,14 @@ impl BodyFirChecker<'_> {
             .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
         let (target, dispatch_receiver) =
             self.external_super_property_parts(span, cause, property, target, Some(value_type))?;
-        let checked_value = self.expression(value)?;
+        let (checked_value, conversion) = self.checked_assigned_value(value, value_type, cause)?;
         Ok(FirExprKind::PropertyWrite {
             target,
             dispatch_receiver: Some(dispatch_receiver),
             extension_receiver: None,
             context_arguments: Box::new([]),
             value: checked_value,
-            conversion: self.selected_value_conversion(value, checked_value, value_type, cause)?,
+            conversion,
             substitutions: Box::new([]),
             delegated_forwarder: None,
         })
@@ -576,6 +576,9 @@ impl BodyFirChecker<'_> {
 
         if let Some(source) = self.enclosing_storage_receiver_source(owner) {
             let receiver_ty = self.receiver_instance_type(Some(owner), ty, span)?;
+            if let Some(span) = span {
+                self.body.add_capture_use(span, "<this>");
+            }
             self.body
                 .add_implicit_receiver_capture(FirImplicitReceiverCapture {
                     origin,
@@ -801,6 +804,9 @@ impl BodyFirChecker<'_> {
                 selected_ty,
                 span,
             )?;
+            if let Some(span) = span {
+                self.body.add_capture_use(span, "<this>");
+            }
             self.body
                 .add_implicit_receiver_capture(FirImplicitReceiverCapture {
                     origin,
@@ -997,6 +1003,9 @@ impl BodyFirChecker<'_> {
                 .classifier,
         ))
         .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
+        if let Some(span) = span {
+            self.body.add_capture_use(span, "<this>");
+        }
         self.body
             .add_implicit_receiver_capture(FirImplicitReceiverCapture {
                 origin,
@@ -2971,9 +2980,8 @@ impl BodyFirChecker<'_> {
                     .and_then(|ty| ResolvedTy::new(ty).ok())
             })
             .ok_or_else(|| self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget))?;
-        let checked_value = self.expression(value)?;
-        let conversion =
-            self.selected_value_conversion(value, checked_value, value_target, cause)?;
+        let (checked_value, conversion) =
+            self.checked_assigned_value(value, value_target, cause)?;
         let substitutions = match selected_property.as_ref() {
             Some(property) => {
                 self.selected_property_substitutions(value, declaration, property, true)?

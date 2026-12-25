@@ -12,7 +12,9 @@ use crate::libraries::{KlibBodyClassContract, KlibBodyClassParameters, TypeKind}
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::tree::KlibIrMember;
 use crate::metadata::klib_ir::KlibIrSymbolKind;
-use crate::metadata::semantic::{class_is_inner, class_is_value, class_kind, declaration_modality};
+use crate::metadata::semantic::{
+    class_is_inner, class_is_value, class_kind, declaration_modality, declaration_visibility,
+};
 use crate::types::TypeName;
 
 /// The contract of the non-generic class `signature` that `module` serializes as `classifier`,
@@ -65,5 +67,8 @@ pub(crate) fn serialized_class_contract(
         is_expect: false,
         is_external: crate::metadata::semantic::class_is_external(class.base.flags),
         primary_constructor,
+        hidden: declaration_visibility(class.base.flags) == crate::types::Visibility::Private,
+        compiled_constructors: Default::default(),
+        struct_type: None,
     })
 }

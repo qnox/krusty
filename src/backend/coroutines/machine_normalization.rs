@@ -69,7 +69,7 @@ pub(super) fn normalize(
     owned_type_parameters: &[IrTypeParameter],
 ) {
     splice_return_blocks(ir, body);
-    demote_diverging_tail(ir, body);
+    demote_unobserved_tail(ir, body, &function_result);
     // Every function's declared result, before the continuation pass gave a suspend one `Any?`.
     let orig_rets = (0..ir.functions.len() as u32)
         .map(|callee| {
@@ -115,16 +115,17 @@ pub(super) fn normalize(
 }
 
 /// A body's terminal `when` or `try` that always returns or throws completes the function by
-/// itself, so it is the last statement of the body and is normalized like any other: its branches'
-/// suspensions are hoisted and its arms are split at the suspension points.
-fn demote_diverging_tail(ir: &mut IrFile, body: ExprId) {
+/// itself, and so does any tail value of a function that returns `Nothing`, whose value no one
+/// observes. Either is the last statement of the body and is normalized like any other: its
+/// branches' suspensions are hoisted and its arms are split at the suspension points.
+fn demote_unobserved_tail(ir: &mut IrFile, body: ExprId, function_result: &Ty) {
     let IrExpr::Block {
         value: Some(value), ..
     } = ir.exprs[body as usize]
     else {
         return;
     };
-    if stmt_diverges(ir, value) {
+    if *function_result == Ty::Nothing || stmt_diverges(ir, value) {
         demote_block_value_to_statement(ir, body);
     }
 }

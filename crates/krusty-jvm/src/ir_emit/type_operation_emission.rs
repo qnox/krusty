@@ -243,13 +243,17 @@ impl Emitter<'_> {
                 // `is` or smart casts) skip `checkcast` when the operand already has the target
                 // class or when the target is `java/lang/Object` (except an inlined type-parameter
                 // local whose slot may hold a boxed scalar).
-                let redundant = if self.ir.written_casts.contains(&expression)
+                let redundant = if self.reads_continuation_in_lambda(arg, physical_arg, internal) {
+                    // kotlinc's lambda method passes the fake continuation, which the state machine
+                    // replaces with a bare `aload_0`: no cast to the interface it already is.
+                    true
+                } else if self.ir.written_casts.contains(&expression)
                     || (internal == "java/lang/Object"
                         && semantic_arg.non_null().is_ty_param()
                         && matches!(self.ir.expr(self.slot_operand(arg)), IrExpr::GetValue(_)))
                 {
                     false
-                } else if internal == "java/lang/Object" {
+                } else if internal == "java/lang/Object" || physical_arg == Ty::Null {
                     true
                 } else if physical_arg.is_jvm_scalar() {
                     semantic_arg.non_null().boxed_ref().is_some_and(|source| {
@@ -289,6 +293,27 @@ impl Emitter<'_> {
             }
             IrTypeOp::SafeCast => {}
         }
+    }
+
+    /// Whether `arg` is the machine itself (`this`) read by a lambda body placed in it and cast
+    /// to an interface its class already implements: kotlinc's lambda method passes the fake
+    /// continuation, which the state machine replaces with a bare `aload_0`.
+    fn reads_continuation_in_lambda(&self, arg: ExprId, physical_arg: Ty, internal: &str) -> bool {
+        if !(self.transformer_owns_method()
+            && matches!(self.ir.expr(arg), IrExpr::GetValue(0))
+            && self.continuation_is_lambda_value())
+        {
+            return false;
+        }
+        let krusty::types::TyKind::Obj(class, _) = physical_arg.non_null().kind() else {
+            return false;
+        };
+        crate::member_dispatch::inherits(
+            self.dispatch_classifiers.as_ref(),
+            class,
+            krusty::types::type_name(internal),
+        )
+        .unwrap_or(false)
     }
 
     /// Classfile name of an `instanceof` or `checkcast` for this type operation.
@@ -647,7 +672,7 @@ impl Emitter<'_> {
     /// Emit an implicit coercion's producer exactly as ordinary type-operation emission does, but
     /// leave its consumer-side adaptation pending. Copied inline-result boundaries use the
     /// returned physical type to finish that adaptation after their debug locals have closed.
-    fn emit_implicit_coercion_operand(
+    pub(super) fn emit_implicit_coercion_operand(
         &mut self,
         arg: ExprId,
         type_operand: Ty,
@@ -794,7 +819,7 @@ impl Emitter<'_> {
         }
     }
 
-    fn emit_implicit_coercion(
+    pub(super) fn emit_implicit_coercion(
         &mut self,
         arg: ExprId,
         type_operand: Ty,
@@ -1172,6 +1197,7 @@ impl Emitter<'_> {
                     | super::operand_representation::ErasedResult::BlockValue { .. }
                     | super::operand_representation::ErasedResult::Coerced { .. }
                     | super::operand_representation::ErasedResult::SharedCell { .. }
+                    | super::operand_representation::ErasedResult::SharedCellAssertion
             )
         ) {
             let physical = self.emit_consumed_operand(operand, code);

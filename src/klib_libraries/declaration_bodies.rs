@@ -23,9 +23,13 @@ use crate::metadata::klib_ir::{
 };
 use crate::types::{type_name_child, TypeName};
 
+/// The origin a producer records for a property accessor it generates.
+pub(crate) const DEFAULT_PROPERTY_ACCESSOR: &str = "DEFAULT_PROPERTY_ACCESSOR";
+
 mod body_facts;
 mod direct_member_slots;
 mod inheritance;
+mod js_external_members;
 mod signature_links;
 mod stock_only;
 pub(crate) use inheritance::member_signature;
@@ -61,10 +65,8 @@ pub struct KlibDeclarationBodies {
     /// The declarations a platform library Kotlin/Native ships declares and krusty's replacement
     /// of it does not, by the replacement's module.
     stock_only: stock_only::StockOnlyDeclarations,
-    /// What common lowering's emitted body of each declaration reaches.
-    lowered_bodies: body_facts::BodyFacts<EmittedBody>,
-    /// The public classifiers each body's type table names.
-    body_type_classifiers: body_facts::BodyFacts<Vec<TypeName>>,
+    /// What the linked libraries answer about each body, dropped when the link changes.
+    facts: body_facts::BodyFactTables,
 }
 
 /// The direct supertypes of the classes a library declares in its metadata alone.
@@ -273,6 +275,24 @@ pub(crate) struct EmittedBody {
     /// The interface defaults the local classes the body materializes inherit, each with the
     /// interface declarations it implements: dispatch reaches one once a call of those does.
     pub(crate) inherited_defaults: Vec<(KlibDependencyCallable, Vec<KlibDependencyCallable>)>,
+    /// The calls of the body that name type arguments, for the classes and type parameters they
+    /// bind: what the body makes a callee's type parameters.
+    pub(crate) typed_calls: Vec<EmittedTypedCall>,
+}
+
+/// A call of an emitted body that names type arguments.
+pub(crate) struct EmittedTypedCall {
+    pub(crate) callee: KlibDependencyCallable,
+    /// `None` is an argument that is neither a public class nor a type parameter of the body.
+    pub(crate) arguments: Vec<Option<EmittedTypeArgument>>,
+}
+
+/// What a type argument of a call in an emitted body is.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum EmittedTypeArgument {
+    Class(TypeName),
+    /// The `index`th type parameter of the function holding the call.
+    Parameter(usize),
 }
 
 /// The symbols a body or an initialization reaches directly, before the local classes they
@@ -283,6 +303,14 @@ struct LocalClassSeeds<'a> {
     sams: Vec<&'a KlibIrSymbol>,
     entries: Vec<&'a KlibIrSymbol>,
     supers: Vec<&'a KlibIrSymbol>,
+}
+
+/// What the roots of a class initialization reach: see [`KlibDeclarationBodies::emitted_roots_reach`].
+#[derive(Default)]
+pub(crate) struct EmittedRootsReach {
+    pub(crate) callables: Vec<KlibDependencyCallable>,
+    /// The library classes whose declared instance a root reads: objects and enum classes.
+    pub(crate) objects: Vec<KlibPublicIdSignature>,
 }
 
 /// Distinct inventories from one authenticated emitted-body traversal. Declaration roots never
@@ -576,8 +604,7 @@ impl KlibDeclarationBodies {
             signature_links: HashMap::default(),
             link: KlibSignatureLink::DeclaringModule,
             stock_only: stock_only::StockOnlyDeclarations::default(),
-            lowered_bodies: Default::default(),
-            body_type_classifiers: Default::default(),
+            facts: Default::default(),
             dependencies: dependencies
                 .into_iter()
                 .map(|(module, dependencies)| (module, dependencies.into_iter().collect()))
@@ -609,8 +636,7 @@ impl KlibDeclarationBodies {
     pub(crate) fn linked_by(mut self, link: KlibSignatureLink) -> Self {
         self.link = link;
         // A body fact names the declarations its references link to, so none outlives the link.
-        self.lowered_bodies = Default::default();
-        self.body_type_classifiers = Default::default();
+        self.facts = Default::default();
         let Some((order, winner)) = self.signature_link_order() else {
             self.signature_links.clear();
             return self;
@@ -1462,6 +1488,36 @@ impl KlibDeclarationBodies {
         found
     }
 
+    /// Whether `signature` is the getter of a property its class declares `val` with the default
+    /// accessor and no override, in `module` itself. kotlinc smart casts a read of such a property
+    /// after a `null` test, as it does a local `val`, because nothing can change what the getter
+    /// answers; a property another module declares, a `var`, a custom or delegated getter, and an
+    /// overridable property do not qualify.
+    pub(crate) fn module_stable_property_getter(
+        &self,
+        module: &str,
+        signature: &KlibIrSignature,
+    ) -> bool {
+        let Some((arena, class)) = self.module_class_declaring(module, signature) else {
+            return false;
+        };
+        class.members.iter().any(|member| {
+            let KlibIrMember::Property(property) = member else {
+                return false;
+            };
+            let Some(getter) = property.getter.map(|getter| arena.function(getter)) else {
+                return false;
+            };
+            getter.base.symbol.signature == *signature
+                && getter.base.origin == DEFAULT_PROPERTY_ACCESSOR
+                && getter.dispatch_receiver.is_some()
+                && crate::metadata::semantic::declaration_modality(getter.base.flags)
+                    == crate::metadata::semantic::KotlinModality::Final
+                && property.setter.is_none()
+                && property.backing_field.is_some()
+        })
+    }
+
     /// Whether the one public class `signature` serialized for `module` declares an enum's
     /// synthetic `entries` body.
     pub(crate) fn declares_synthetic_enum_entries(
@@ -1729,7 +1785,7 @@ impl KlibDeclarationBodies {
         &self,
         identity: &KlibDependencyCallable,
     ) -> std::sync::Arc<Vec<TypeName>> {
-        self.body_type_classifiers.get_or_derive(identity, || {
+        self.facts.type_classifiers.get_or_derive(identity, || {
             let Some((arena, _)) = self.function(identity) else {
                 return Vec::new();
             };
@@ -1750,7 +1806,9 @@ impl KlibDeclarationBodies {
         identity: &KlibDependencyCallable,
         derive: impl FnOnce() -> Result<EmittedBody, &'static str>,
     ) -> Result<std::sync::Arc<EmittedBody>, &'static str> {
-        self.lowered_bodies.try_get_or_derive(identity, derive)
+        self.facts
+            .lowered_bodies
+            .try_get_or_derive(identity, derive)
     }
 
     /// Exact producer-resolved callees named directly by this function body. Missing and
@@ -1874,12 +1932,7 @@ impl KlibDeclarationBodies {
                     let resolved = inherited(&symbol.signature);
                     declaration_signature(resolved.as_ref().unwrap_or(&symbol.signature))
                 })
-                .filter_map(
-                    |declaration| match self.linked_origin(module, &declaration) {
-                        KlibCalleeOrigin::Exact(callee) => Some(callee),
-                        KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                    },
-                )
+                .filter_map(|declaration| self.host_or_linked_callee(module, &declaration))
                 .collect()
         };
         let mut callables = resolve(&identity.module, inventory.callables, inherited);
@@ -1960,8 +2013,10 @@ impl KlibDeclarationBodies {
                 _ => None,
             })
             .collect();
+        let typed_calls = self.emitted_typed_calls(identity, forms, inherited);
         Ok(EmittedBody {
             callables,
+            typed_calls,
             objects,
             sam_classifiers,
             hierarchy_roots: inventory.public_hierarchy_roots,
@@ -1969,6 +2024,67 @@ impl KlibDeclarationBodies {
             superclass_delegations,
             inherited_defaults: inventory.inherited_defaults,
         })
+    }
+
+    /// The calls of the body of `identity` that name type arguments, with their callees resolved
+    /// as [`Self::emitted_body`] resolves its edges.
+    fn emitted_typed_calls(
+        &self,
+        identity: &KlibDependencyCallable,
+        forms: crate::metadata::klib_ir::tree::EmittedCallForms,
+        inherited: &dyn Fn(&KlibIrSignature) -> Option<KlibIrSignature>,
+    ) -> Vec<EmittedTypedCall> {
+        let Some((_, arena, function)) = self.function_with_trees(identity) else {
+            return Vec::new();
+        };
+        let mut calls = arena.emitted_typed_calls(function, forms);
+        // A constructor runs its class's initializers, and a top-level function's file its own.
+        if function.constructor {
+            if let Some((arena, class)) =
+                self.module_class_declaring(&identity.module, &ir_signature(&identity.declaration))
+            {
+                calls.extend(
+                    arena.emitted_typed_calls_from(arena.class_initializer_roots(class), forms),
+                );
+            }
+        }
+        if let Some(file) = self.top_level_file(identity) {
+            for initializer in self.module_file_initializers(&identity.module, file, false) {
+                calls.extend(
+                    initializer
+                        .arena
+                        .emitted_typed_calls_from(vec![initializer.initializer], forms),
+                );
+            }
+        }
+        calls
+            .into_iter()
+            .filter_map(|call| {
+                let resolved = inherited(&call.callee.signature);
+                let declaration =
+                    declaration_signature(resolved.as_ref().unwrap_or(&call.callee.signature))?;
+                let KlibCalleeOrigin::Exact(callee) =
+                    self.linked_origin(&identity.module, &declaration)
+                else {
+                    return None;
+                };
+                Some(EmittedTypedCall {
+                    callee,
+                    arguments: call
+                        .arguments
+                        .into_iter()
+                        .map(|argument| match argument? {
+                            crate::metadata::klib_ir::tree::KlibTypeArgument::Parameter(index) => {
+                                Some(EmittedTypeArgument::Parameter(index))
+                            }
+                            crate::metadata::klib_ir::tree::KlibTypeArgument::Class(symbol) => {
+                                class_identity(&symbol.signature).map(EmittedTypeArgument::Class)
+                            }
+                        })
+                        .collect(),
+                })
+            })
+            .collect()
     }
 
     /// The objects of [`Self::emitted_body`].
@@ -2075,17 +2191,19 @@ impl KlibDeclarationBodies {
         )
     }
 
-    /// What the callable edges reached from `roots`, expressions of `arena`, a class's arena in
-    /// `module`, include once each local class they construct or read is materialized.
-    pub(crate) fn emitted_roots_callables(
+    /// What the expressions `roots` of `arena`, a class's arena in `module`, reach once each local
+    /// class they construct or read is materialized: the callable edges, and the library classes
+    /// whose declared instances they read as values, an object's or an enum entry's, with the
+    /// members of those local classes included. One walk answers both.
+    pub(crate) fn emitted_roots_reach(
         &self,
         module: &str,
         arena: &KlibIrArena,
         roots: Vec<crate::metadata::klib_ir::tree::KlibIrExprId>,
         forms: crate::metadata::klib_ir::tree::EmittedCallForms,
-    ) -> Vec<KlibDependencyCallable> {
+    ) -> EmittedRootsReach {
         let Some(&library) = self.modules.get(module) else {
-            return Vec::new();
+            return EmittedRootsReach::default();
         };
         let trees = &self.libraries[library];
         let seeds = LocalClassSeeds {
@@ -2095,17 +2213,27 @@ impl KlibDeclarationBodies {
             entries: arena.emitted_enum_entry_symbols_from(roots.clone(), forms),
             supers: arena.emitted_super_call_symbols_from(roots, forms),
         };
-        self.inventory_with_local_classes(module, trees, seeds, forms)
+        let inventory = self.inventory_with_local_classes(module, trees, seeds, forms);
+        let mut objects: Vec<KlibPublicIdSignature> = Vec::new();
+        for symbol in &inventory.objects {
+            if let KlibIrSignature::Public(signature) = &symbol.signature {
+                if !objects.contains(signature) {
+                    objects.push(signature.clone());
+                }
+            }
+        }
+        for class in self.enum_entry_classes(module, inventory.enum_entries.iter().copied()) {
+            if !objects.contains(&class) {
+                objects.push(class);
+            }
+        }
+        let callables = inventory
             .callables
             .into_iter()
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
-            .collect()
+            .filter_map(|declaration| self.host_or_linked_callee(module, &declaration))
+            .collect();
+        EmittedRootsReach { callables, objects }
     }
 
     /// The inventory of `seeds` with every local class they construct, or local object whose
@@ -2223,12 +2351,7 @@ impl KlibDeclarationBodies {
             .emitted_callable_symbols_from(arena.class_initializer_roots(class), forms)
             .into_iter()
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
+            .filter_map(|declaration| self.host_or_linked_callee(&identity.module, &declaration))
             .collect()
     }
 

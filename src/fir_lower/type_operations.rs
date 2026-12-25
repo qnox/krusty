@@ -1,7 +1,7 @@
 //! Lower checked type operations whose semantics require control flow.
 
-use crate::fir::FirExprId;
-use crate::ir::{ExprId, IrBinOp, IrConst, IrExpr};
+use crate::fir::{FirConversionKind, FirExprId, FirExprKind, OriginId};
+use crate::ir::{ExprId, IrBinOp, IrConst, IrExpr, IrTypeOp};
 use crate::types::{Ty, TyKind};
 
 use super::{BodyLowering, FirLoweringFailure};
@@ -106,6 +106,67 @@ impl BodyLowering<'_> {
             .is_some_and(|header| header.flags.is_reified())
     }
 
+    pub(super) fn type_operation_expression(
+        &mut self,
+        expression: &crate::fir::FirExpr,
+        operation: crate::fir::FirTypeOperation,
+        operand_id: FirExprId,
+        target: Ty,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let operand_ty = self
+            .body
+            .expr(operand_id)
+            .ok_or(FirLoweringFailure::MissingExpression(operand_id))?
+            .ty
+            .get();
+        let operand = self.expression(operand_id)?;
+        let operand = if operand_ty == Ty::Unit
+            && !matches!(operation, crate::fir::FirTypeOperation::SafeCast(_))
+        {
+            self.unit_value_after_effect(operand, true, expression.origin)
+        } else {
+            operand
+        };
+        match operation {
+            crate::fir::FirTypeOperation::NotNullAssertion => {
+                unreachable!("handled before lowering the operand")
+            }
+            crate::fir::FirTypeOperation::SafeCast(plan) => {
+                self.safe_cast_expression(operand_id, target, &plan)
+            }
+            crate::fir::FirTypeOperation::Is(plan) => Ok(self.type_test(
+                false,
+                operand,
+                operand_ty,
+                target,
+                plan.same_erased_upper_bound,
+            )),
+            crate::fir::FirTypeOperation::NotIs(plan) => Ok(self.type_test(
+                true,
+                operand,
+                operand_ty,
+                target,
+                plan.same_erased_upper_bound,
+            )),
+            crate::fir::FirTypeOperation::Cast(plan) => {
+                let cast = self.ir.add_expr(
+                    IrExpr::type_op(crate::ir::IrTypeOp::cast_to(target), operand, target)
+                        .with_erased(plan.erased)
+                        .with_same_erased_upper_bound(plan.same_erased_upper_bound)
+                        .with_narrowed_operand(plan.narrowed_operand)
+                        .with_parameter_names(
+                            plan.parameter_names
+                                .and_then(|id| self.body.cast_parameter_names(id))
+                                .cloned()
+                                .map(Box::new),
+                        ),
+                );
+                self.ir.written_casts.insert(cast);
+                Ok(cast)
+            }
+        }
+    }
+
     /// Lower `value as? T` through the shape every common-IR producer shares
     /// ([`crate::ir::IrFile::safe_cast`]).
     pub(super) fn safe_cast_expression(
@@ -182,6 +243,94 @@ impl BodyLowering<'_> {
             raw,
             Ty::nullable(target),
         ))))
+    }
+
+    /// Lower `operand!!` (`FirTypeOperation::NotNullAssertion`), checking the un-smart-casted
+    /// value for null before re-applying any outer `SmartCast` conversions so smart-casted
+    /// primitives, references, and value classes emit `checkNotNull` before unboxing or casting
+    /// just like kotlinc's `CHECK_NOT_NULL`.
+    pub(super) fn not_null_assertion_expression(
+        &mut self,
+        operand_id: FirExprId,
+        target: Ty,
+        origin: OriginId,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let mut raw_id = operand_id;
+        let mut smart_casts = Vec::new();
+        while let Some(expr) = self.body.expr(raw_id) {
+            let FirExprKind::ImplicitConversion { value, conversion } = &expr.kind else {
+                break;
+            };
+            let FirConversionKind::SmartCast {
+                to,
+                same_erased_upper_bound,
+                upcast,
+            } = conversion.kind
+            else {
+                break;
+            };
+            smart_casts.push((to.get(), same_erased_upper_bound, upcast));
+            raw_id = *value;
+        }
+        let raw_ty = self
+            .body
+            .expr(raw_id)
+            .ok_or(FirLoweringFailure::MissingExpression(raw_id))?
+            .ty
+            .get();
+        let raw = self.expression(raw_id)?;
+        let raw = if raw_ty == Ty::Unit {
+            self.unit_value_after_effect(raw, true, origin)
+        } else {
+            raw
+        };
+        let asserted = self.ir.add_expr(IrExpr::NotNullAssert {
+            operand: raw,
+            check: crate::ir::NullCheck::Source,
+        });
+        if smart_casts.is_empty() {
+            return Ok(if raw_ty != target {
+                self.ir.set_logical_type(asserted, raw_ty.non_null());
+                self.ir.add_expr(IrExpr::type_op(
+                    IrTypeOp::ImplicitCoercion,
+                    asserted,
+                    target,
+                ))
+            } else {
+                asserted
+            });
+        }
+        self.ir.set_logical_type(asserted, raw_ty.non_null());
+        let mut current = asserted;
+        let mut current_ty = raw_ty.non_null();
+        let last = smart_casts.len() - 1;
+        for (idx, (to, same_erased_upper_bound, upcast)) in
+            smart_casts.into_iter().rev().enumerate()
+        {
+            let effective_to = if idx == last && to.is_nullable() && !target.is_nullable() {
+                to.non_null()
+            } else {
+                to
+            };
+            let op = if self.is_reified_type_parameter(effective_to) {
+                IrTypeOp::ImplicitCoercion
+            } else {
+                IrTypeOp::smart_cast(effective_to)
+            };
+            current = self.ir.add_expr(
+                IrExpr::type_op(op, current, effective_to)
+                    .with_same_erased_upper_bound(same_erased_upper_bound)
+                    .with_upcast(upcast),
+            );
+            self.ir.set_logical_type(current, effective_to);
+            current_ty = effective_to;
+        }
+        if current_ty != target {
+            current =
+                self.ir
+                    .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, current, target));
+        }
+        Ok(current)
     }
 }
 
@@ -529,5 +678,120 @@ mod tests {
                 ir.expr(value)
             );
         }
+    }
+
+    fn lower_smart_cast_not_null(
+        raw_ty: Ty,
+        smart_cast_to: Ty,
+        target: Ty,
+    ) -> (IrFile, crate::ir::ExprId) {
+        let origin = OriginId::from_raw(0);
+        let mut body = FirBody::new(BodyOwnerId::from_raw(1));
+        let local = body.allocate_local_value();
+        let decl = body.add_statement(FirStatement {
+            origin,
+            kind: FirStatementKind::Local {
+                target: local,
+                ty: resolved(raw_ty),
+                mutable: false,
+                lateinit: false,
+                deferred: false,
+                initializer: None,
+                conversion: None,
+            },
+        });
+        body.push_root(decl);
+        let param = body.add_expr(FirExpr {
+            origin,
+            ty: resolved(raw_ty),
+            kind: FirExprKind::ValueRead(local),
+        });
+        let smart_cast = body.add_expr(FirExpr {
+            origin,
+            ty: resolved(smart_cast_to),
+            kind: FirExprKind::ImplicitConversion {
+                value: param,
+                conversion: crate::fir::FirConversion {
+                    origin,
+                    kind: super::FirConversionKind::SmartCast {
+                        to: resolved(smart_cast_to),
+                        same_erased_upper_bound: false,
+                        upcast: false,
+                    },
+                },
+            },
+        });
+        let assertion = body.add_expr(FirExpr {
+            origin,
+            ty: resolved(target),
+            kind: FirExprKind::TypeOperation {
+                operation: FirTypeOperation::NotNullAssertion,
+                operand: smart_cast,
+                target: resolved(target),
+            },
+        });
+        let statement = body.add_statement(FirStatement {
+            origin,
+            kind: FirStatementKind::Expression(assertion),
+        });
+        body.push_root(statement);
+
+        let mut ir = IrFile::default();
+        let root = lower_body(body, &ResolvedModuleIndex::default(), &mut ir)
+            .expect("not-null assertion lowers");
+        let produced_id = *root.roots.last().expect("assertion root");
+        (ir, produced_id)
+    }
+
+    #[test]
+    fn not_null_assertion_checks_before_smart_cast_primitive_unboxing() {
+        let (ir, produced_id) = lower_smart_cast_not_null(Ty::nullable(Ty::Int), Ty::Int, Ty::Int);
+        let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = ir.expr(produced_id)
+        else {
+            panic!(
+                "expected outer coercion to Int, got {:?}",
+                ir.expr(produced_id)
+            );
+        };
+        assert_eq!(*type_operand, Ty::Int);
+        assert_eq!(ir.logical_type(*arg), Some(Ty::Int));
+        let IrExpr::NotNullAssert { operand, .. } = ir.expr(*arg) else {
+            panic!(
+                "expected NotNullAssert inside SmartCast, got {:?}",
+                ir.expr(*arg)
+            );
+        };
+        assert!(matches!(ir.expr(*operand), IrExpr::GetValue(_)));
+    }
+
+    #[test]
+    fn not_null_assertion_narrows_nullable_smart_cast_before_cast() {
+        let (ir, produced_id) = lower_smart_cast_not_null(
+            Ty::nullable(Ty::obj("kotlin/Any")),
+            Ty::nullable(Ty::Int),
+            Ty::Int,
+        );
+        let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = ir.expr(produced_id)
+        else {
+            panic!("expected coercion to Int, got {:?}", ir.expr(produced_id));
+        };
+        assert_eq!(*type_operand, Ty::Int);
+        let IrExpr::NotNullAssert { operand, .. } = ir.expr(*arg) else {
+            panic!(
+                "expected NotNullAssert inside SmartCast, got {:?}",
+                ir.expr(*arg)
+            );
+        };
+        assert!(matches!(ir.expr(*operand), IrExpr::GetValue(_)));
     }
 }

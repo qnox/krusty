@@ -164,6 +164,7 @@ impl Rewriter<'_> {
                 }));
                 leaving.push(ir.add_expr(IrExpr::Break {
                     label: Some(label.clone()),
+                    inline_return: false,
                 }));
                 ir.exprs[node as usize] = IrExpr::Block {
                     stmts: leaving,
@@ -380,7 +381,7 @@ fn all_returns(ir: &IrFile, expression: ExprId) -> usize {
 /// the labels of the loops entered on the way down (`None` for an unlabeled one).
 fn jumps_out_of(ir: &IrFile, expression: ExprId, inside: &mut Vec<Option<String>>) -> bool {
     match &ir.exprs[expression as usize] {
-        IrExpr::Break { label } | IrExpr::Continue { label } => match label {
+        IrExpr::Break { label, .. } | IrExpr::Continue { label } => match label {
             None => inside.is_empty(),
             Some(label) => !inside.iter().any(|entered| entered.as_ref() == Some(label)),
         },

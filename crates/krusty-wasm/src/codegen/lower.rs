@@ -653,17 +653,20 @@ pub(super) fn carrier(ty: Ty) -> Result<Option<ValType>, Unsupported> {
         {
             REFERENCE
         }
+        // A star projection stands for some value of its bound, which it is carried as.
+        TyKind::StarProjection(bound) => return carrier(bound),
         _ => return Err(format!("the type `{}`", describe(ty))),
     }))
 }
 
-/// Whether `ty` is an intersection whose every component is carried as a reference: its value is
-/// each of those types at once, so it is carried as one too.
+/// Whether `ty` is an intersection whose every component has a carrier: its value is each of those
+/// types at once, so it is carried as a reference, boxed where a component is a scalar, as an
+/// erased type variable's value is.
 fn is_reference_intersection(ty: Ty) -> bool {
     match ty.kind() {
         TyKind::Intersection(parts) => parts
             .iter()
-            .all(|&part| matches!(carrier(part), Ok(Some(REFERENCE)))),
+            .all(|&part| matches!(carrier(part), Ok(Some(_)))),
         _ => false,
     }
 }
@@ -1142,6 +1145,11 @@ impl<'a> Body<'a> {
     pub(super) fn argument(&mut self, id: u32, param: Ty) -> Result<(), Unsupported> {
         self.value(id, param)?;
         self.unit_argument(param);
+        // A `Nothing?` slot keeps its reference carrier, but an argument that is itself a
+        // `Nothing` produced no value, so the unreachable store is typed with a null.
+        if param != Ty::Nothing && param.non_null() == Ty::Nothing && self.type_of(id)?.is_none() {
+            self.code.ref_null(NULL);
+        }
         Ok(())
     }
 
@@ -1650,7 +1658,7 @@ impl<'a> Body<'a> {
                 label,
                 inline_return_frame: _,
             } => self.while_(cond, body, update, post_test, label)?,
-            IrExpr::Break { label } => {
+            IrExpr::Break { label, .. } => {
                 let target = self.find_loop(label.as_deref())?.exit;
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }

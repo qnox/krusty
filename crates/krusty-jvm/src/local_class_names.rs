@@ -257,15 +257,22 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
     // using their paths for nested declarations and callable references.
     local_classes
         .sort_by_key(|(class, _, _)| ir.declaration_paths.get(class).map_or(0, String::len));
+    let class_enclosures = ir
+        .classes
+        .iter()
+        .map(|class| (class.fq_name, class.enclosure))
+        .collect::<HashMap<_, _>>();
     let references =
         ir.callable_reference_provenance
             .iter()
             .filter_map(|(expression, provenance)| {
-                Some((
-                    *ir.callable_reference_names.get(expression)?,
-                    provenance,
-                    ir.callable_reference_enclosures.get(expression).copied(),
-                ))
+                let name = *ir.callable_reference_names.get(expression)?;
+                let enclosure = ir
+                    .callable_reference_enclosures
+                    .get(expression)
+                    .copied()
+                    .or_else(|| class_enclosures.get(&name).copied().flatten());
+                Some((name, provenance, enclosure))
             });
     let mut updated = HashMap::<TypeName, String>::default();
     for (class, provenance, enclosure) in local_classes.into_iter().chain(references) {
@@ -283,7 +290,17 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
             owner.exact_nested_owner()
         })
         .take_while(|&owner| Some(owner) != lexical_owner)
-        .filter_map(|owner| lambda_classes.get(&owner).copied())
+        .filter_map(|owner| match lambda_classes.get(&owner).copied() {
+            Some(Some(lifted)) => Some(LambdaParent::Lifted(lifted)),
+            Some(None) => Some(if ir.class_id_by_name(owner).is_some() {
+                LambdaParent::Class
+            } else {
+                LambdaParent::Elided
+            }),
+            // No lambda registered this owner, so it is a scope the class name passes through
+            // (a function or property name), not a lambda whose class was inlined away.
+            None => None,
+        })
         .collect::<Vec<_>>();
         let parents = realized_parents(ir, &provenance.parents, enclosure, lambdas);
         let updated_owner = lexical_owner.and_then(|owner| updated.get(&owner));
@@ -309,33 +326,96 @@ pub(crate) fn realize_lifted_declaration_paths(ir: &mut IrFile) {
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
+enum LambdaParent<'a> {
+    Lifted(LiftedParent<'a>),
+    Class,
+    Elided,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
 struct LiftedParent<'a> {
     name: &'a str,
     retains_parent: bool,
 }
 
-/// A lifted function is an immediate member of its class. An inline lambda keeps its enclosing
-/// declaration even after it receives a lifted name. Ordinary lambdas are not JVM enclosing
-/// methods in common IR, so their identities come from the already-realized lambda class names.
-fn realized_parents(
+/// The lowered IR function name `kotlinc`'s `ClassCodegen` uses when ordering `InnerClasses`
+/// through `declaration_paths`: value-class mangling and `$suspendImpl` apply, whereas `@JvmName`
+/// and internal module mangling do not.
+pub(super) fn ir_declaration_function_name(ir: &IrFile, function: krusty::ir::FunId) -> &str {
+    if matches!(
+        crate::module_calls::applied_jvm_name(ir.function_annotations.get(&function)),
+        Ok(Some(_))
+    ) {
+        return ir
+            .facts(function)
+            .source_name
+            .as_deref()
+            .unwrap_or_else(|| ir.name_before_part_suffix(function));
+    }
+    ir.name_before_part_suffix(function)
+}
+
+fn realized_enclosing_function_name(
     ir: &IrFile,
-    source: &[EnclosingDeclaration],
     mut enclosure: Option<IrEnclosure>,
-    lambdas: Vec<Option<LiftedParent<'_>>>,
-) -> Option<Vec<EnclosingDeclaration>> {
-    let mut named = None;
+) -> (Option<(&str, LiftedParent<'_>)>, bool) {
     while let Some(IrEnclosure::Lambda(function)) = enclosure {
         enclosure = ir.lambda_written_in(function);
     }
-    if let Some(IrEnclosure::Function(function) | IrEnclosure::DefaultFunction(function)) =
-        enclosure
-    {
-        if let Some((_, site)) = ir.lifted_functions.get(&function) {
-            if let Some(written) = site.path.last().and_then(|step| step.name.as_deref()) {
-                named = ir.lifted_names.get(&function).map(|name| (written, name));
-            }
-        }
+    let in_default_wrapper = matches!(enclosure, Some(IrEnclosure::DefaultFunction(_)));
+    let Some(IrEnclosure::Function(function) | IrEnclosure::DefaultFunction(function)) = enclosure
+    else {
+        return (None, in_default_wrapper);
+    };
+    if let Some((_, site)) = ir.lifted_functions.get(&function) {
+        let named = site
+            .path
+            .last()
+            .and_then(|step| step.name.as_deref())
+            .zip(ir.lifted_names.get(&function))
+            .map(|(written, lifted)| {
+                (
+                    written,
+                    LiftedParent {
+                        name: lifted,
+                        retains_parent: false,
+                    },
+                )
+            });
+        return (named, in_default_wrapper);
     }
+    if ir.lambda_origins.contains_key(&function) {
+        return (None, in_default_wrapper);
+    }
+    let named = ir
+        .facts(function)
+        .source_name
+        .as_deref()
+        .and_then(|written| {
+            let realized = ir_declaration_function_name(ir, function);
+            (realized != written || in_default_wrapper).then_some((
+                written,
+                LiftedParent {
+                    name: realized,
+                    retains_parent: true,
+                },
+            ))
+        });
+    (named, in_default_wrapper)
+}
+
+/// A lifted function is an immediate member of its class. An inline lambda keeps its enclosing
+/// declaration even after it receives a lifted name. Immediate lambdas whose class was inlined
+/// away leave no `<anonymous>` owner in kotlinc's qualified name. Default-argument declarations
+/// belong to the `$default` stub rather than the body function, and value-class mangling and
+/// `$suspendImpl` apply to enclosing function segments as in kotlinc's lowered IR.
+fn realized_parents(
+    ir: &IrFile,
+    source: &[EnclosingDeclaration],
+    enclosure: Option<IrEnclosure>,
+    lambdas: Vec<LambdaParent<'_>>,
+) -> Option<Vec<EnclosingDeclaration>> {
+    let (mut named, mut apply_default_suffix) = realized_enclosing_function_name(ir, enclosure);
     let lambda_count = source
         .iter()
         .filter(|parent| **parent == EnclosingDeclaration::Lambda)
@@ -344,23 +424,46 @@ fn realized_parents(
     let mut parents = Vec::new();
     let mut changed = false;
     for declaration in source.iter().rev() {
+        let mut matched_elided_lambda = false;
         let parent = match declaration {
-            EnclosingDeclaration::Lambda => lambdas.as_mut().and_then(Iterator::next).flatten(),
+            EnclosingDeclaration::Lambda => match lambdas.as_mut().and_then(Iterator::next) {
+                Some(LambdaParent::Lifted(lifted)) => Some(lifted),
+                Some(LambdaParent::Class) | None => None,
+                Some(LambdaParent::Elided) => {
+                    matched_elided_lambda = true;
+                    None
+                }
+            },
             EnclosingDeclaration::Function(written) => named
                 .take()
                 .filter(|(name, _)| *name == written)
-                .map(|(_, name)| LiftedParent {
-                    name,
-                    retains_parent: false,
-                }),
+                .map(|(_, parent)| parent),
             _ => None,
         };
+        if matched_elided_lambda {
+            changed = true;
+            continue;
+        }
         if let Some(parent) = parent {
             changed = true;
-            parents.push(EnclosingDeclaration::Function(parent.name.to_owned()));
+            let name = if apply_default_suffix {
+                apply_default_suffix = false;
+                format!("{}$default", parent.name)
+            } else {
+                parent.name.to_owned()
+            };
+            parents.push(EnclosingDeclaration::Function(name));
             if !parent.retains_parent {
                 break;
             }
+        } else if apply_default_suffix {
+            if let EnclosingDeclaration::Function(written) = declaration {
+                changed = true;
+                apply_default_suffix = false;
+                parents.push(EnclosingDeclaration::Function(format!("{written}$default")));
+                continue;
+            }
+            parents.push(declaration.clone());
         } else {
             parents.push(declaration.clone());
         }
@@ -397,10 +500,161 @@ mod tests {
     use super::realize_lifted_declaration_paths;
     use krusty::fir::SourceFileId;
     use krusty::ir::{
-        Callee, EnclosingDeclaration, IrClass, IrExpr, IrFile, IrFunction,
-        IrLocalClassNameProvenance, IrLocalClassNameRoot, IrModuleSource,
+        Callee, EnclosingDeclaration, IrCallableReference, IrClass, IrEnclosure, IrExpr, IrFile,
+        IrFunction, IrLocalClassNameProvenance, IrLocalClassNameRoot, IrLocalClassOwner,
+        IrModuleSource,
     };
     use krusty::types::{type_name, InlineParameterModifier, Ty};
+
+    fn source_root() -> IrLocalClassNameRoot {
+        IrLocalClassNameRoot::Source(IrModuleSource {
+            source: krusty::fir::SourceFileId::from_raw(0),
+            package: type_name("sample"),
+        })
+    }
+
+    #[test]
+    fn default_argument_callable_reference_rewrites_enclosing_function_to_default_stub() {
+        let mut ir = IrFile::default();
+        let owner_name = type_name("sample/Owner");
+        let default_ref_name = type_name("sample/Owner$f$1");
+        let body_ref_name = type_name("sample/Owner$f$fromBody$1");
+
+        let owner = ir.add_class(IrClass::synthetic(owner_name));
+        let fid = ir.add_fun(IrFunction {
+            name: "f".to_string(),
+            params: vec![Ty::obj("java/lang/Object")],
+            ret: Ty::Unit,
+            body: None,
+            is_static: false,
+            dispatch_receiver: Some(owner_name),
+            param_checks: Vec::new(),
+        });
+        ir.classes[owner as usize].methods.push(fid);
+        let adapter = ir.add_fun(IrFunction {
+            name: "helper".to_string(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+
+        let default_expr = ir.add_expr(IrExpr::CallableReference(Box::new(IrCallableReference {
+            target: krusty::ir::IrCallableReferenceTarget::Local {
+                owner: Some(owner_name),
+                name: "helper".into(),
+                function: adapter,
+            },
+            adapter,
+            captures: Vec::new(),
+            bound_receiver: None,
+            bound_contexts: 0,
+            function_type: Ty::obj("kotlin/jvm/functions/Function0"),
+            declaration_parameters: Box::default(),
+            declaration_result: Ty::Unit,
+            declaration_suspend: false,
+            adaptation: None,
+            adapter_input_types: Box::default(),
+            reflection_owner: None,
+            reflective_classifiers: None,
+        })));
+        let body_expr = ir.add_expr(IrExpr::UnitInstance);
+
+        let provenance = |segments: Vec<String>| IrLocalClassNameProvenance {
+            source: source_root(),
+            lexical_owner: Some(IrLocalClassOwner::Class(owner)),
+            segments: segments.into_boxed_slice(),
+            ordinal: Some(1),
+            parents: vec![EnclosingDeclaration::Function("f".to_string())].into_boxed_slice(),
+        };
+        ir.callable_reference_provenance
+            .insert(default_expr, provenance(vec!["f".into()]));
+        ir.callable_reference_provenance
+            .insert(body_expr, provenance(vec!["f".into(), "fromBody".into()]));
+        ir.callable_reference_names
+            .insert(default_expr, default_ref_name);
+        ir.callable_reference_names.insert(body_expr, body_ref_name);
+        ir.callable_reference_enclosures
+            .insert(default_expr, IrEnclosure::DefaultFunction(fid));
+        ir.callable_reference_enclosures
+            .insert(body_expr, IrEnclosure::Function(fid));
+        ir.declaration_paths.insert(
+            default_ref_name,
+            "sample.Owner.f.<no name provided>".to_string(),
+        );
+        ir.declaration_paths.insert(
+            body_ref_name,
+            "sample.Owner.f.<no name provided>".to_string(),
+        );
+
+        realize_lifted_declaration_paths(&mut ir);
+
+        assert_eq!(
+            ir.declaration_paths
+                .get(&default_ref_name)
+                .map(String::as_str),
+            Some("sample.Owner.f$default.<no name provided>")
+        );
+        assert_eq!(
+            ir.declaration_paths.get(&body_ref_name).map(String::as_str),
+            Some("sample.Owner.f.<no name provided>")
+        );
+    }
+
+    #[test]
+    fn elided_immediate_lambda_drops_anonymous_parent_from_declaration_path() {
+        let mut ir = IrFile::default();
+        let owner_name = type_name("sample/Holder");
+        let local_name = type_name("sample/Holder$2$Local");
+
+        let owner = ir.add_class(IrClass::synthetic(owner_name));
+        let mut local_class = IrClass::synthetic(local_name);
+        local_class.enclosure = Some(IrEnclosure::Constructor {
+            class: owner,
+            ordinal: 0,
+        });
+        let local_id = ir.add_class(local_class);
+        // The lambda whose class was inlined away still has its nominal class name registered.
+        let lambda = ir.add_fun(IrFunction {
+            name: "lambda".to_string(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        });
+        ir.lambda_class_names
+            .insert(lambda, type_name("sample/Holder$2"));
+
+        ir.local_class_name_provenance.insert(
+            local_id,
+            IrLocalClassNameProvenance {
+                source: source_root(),
+                lexical_owner: Some(IrLocalClassOwner::Class(owner)),
+                segments: vec!["2".to_string(), "Local".to_string()].into_boxed_slice(),
+                ordinal: None,
+                parents: vec![
+                    EnclosingDeclaration::InstanceInitializer,
+                    EnclosingDeclaration::Lambda,
+                ]
+                .into_boxed_slice(),
+            },
+        );
+        ir.declaration_paths.insert(
+            local_name,
+            "sample.Holder.<init>.<anonymous>.Local".to_string(),
+        );
+
+        realize_lifted_declaration_paths(&mut ir);
+
+        assert_eq!(
+            ir.declaration_paths.get(&local_name).map(String::as_str),
+            Some("sample.Holder.<init>.Local")
+        );
+    }
 
     #[test]
     fn external_inline_lambdas_retain_enclosing_declaration_while_noinline_lambdas_drop_it() {
@@ -477,7 +731,7 @@ mod tests {
                         source: SourceFileId::from_raw(0),
                         package: type_name("demo"),
                     }),
-                    lexical_owner: Some(krusty::ir::IrLocalClassOwner::External(facade)),
+                    lexical_owner: Some(IrLocalClassOwner::External(facade)),
                     segments: Box::new(["Local".to_string()]),
                     ordinal: None,
                     parents: Box::new([
@@ -499,6 +753,168 @@ mod tests {
         assert_eq!(
             ir.declaration_paths[&nested_in_noinline],
             "demo.MainKt.box$lambda$1.Local"
+        );
+    }
+
+    #[test]
+    fn realized_function_names_update_mangled_suspend_impl_default_and_preserve_jvm_name() {
+        let mut ir = IrFile::default();
+        let owner_name = type_name("sample/Host");
+        let owner = ir.add_class(IrClass::synthetic(owner_name));
+
+        let add_fn = |ir: &mut IrFile, realized_name: &str, source_name: &str| {
+            let fid = ir.add_fun(IrFunction {
+                name: realized_name.to_string(),
+                params: Vec::new(),
+                ret: Ty::Unit,
+                body: None,
+                is_static: false,
+                dispatch_receiver: Some(owner_name),
+                param_checks: Vec::new(),
+            });
+            ir.facts_mut(fid).source_name = Some(source_name.to_string());
+            fid
+        };
+
+        let mangled_fn = add_fn(&mut ir, "obj-oo-pyAE", "obj");
+        let suspend_impl_fn = add_fn(&mut ir, "f-iN4I1gs$suspendImpl", "f");
+        let jvm_named_fn = add_fn(&mut ir, "aaaNamed", "zzzSource");
+        ir.function_annotations.insert(
+            jvm_named_fn,
+            krusty::ir::DeclarationAnnotations::new(vec![krusty::ir::RetainedAnnotation {
+                retention: krusty::ir::AnnoRetention::Binary,
+                annotation: krusty::ir::AppliedAnnotation {
+                    internal: krusty::types::wk::jvm_name(),
+                    values: vec![(
+                        "name".to_string(),
+                        krusty::ir::AnnoValue::Const(krusty::ir::IrConst::String(
+                            "aaaNamed".into(),
+                        )),
+                    )],
+                    written_order: None,
+                },
+                facts: Default::default(),
+            }]),
+        );
+        let defaulted_mangled_fn = add_fn(&mut ir, "wrap-svB_Fmo", "wrap");
+        // A lambda implementation records its enclosing callable in `source_name` while its own
+        // IR name is `invoke`; it must not replace its enclosing declaration name with `invoke`.
+        let lambda_fn = add_fn(&mut ir, "invoke", "outer");
+        ir.lambda_origins.insert(
+            lambda_fn,
+            krusty::ir::IrLambdaOrigin {
+                identity: 0,
+                lexical_owner: Some(owner_name),
+                enclosing_name: "outer".to_string(),
+                binding_name: None,
+                ordinal: 0,
+                implementation_name: "outer".to_string(),
+                implementation_ordinal: 0,
+                receiver_parameter: None,
+                label: None,
+                form: krusty::ir::IrLambdaForm::Literal,
+                explicit_suspend: false,
+                restricted_receiver: false,
+                class_provenance: None,
+            },
+        );
+
+        let mangled_obj = type_name("sample/Host$obj$1");
+        let suspend_obj = type_name("sample/Host$f$2");
+        let jvm_named_obj = type_name("sample/Host$zzzSource$1");
+        let default_mangled_ref = type_name("sample/Host$wrap$1");
+        let lambda_inner_obj = type_name("sample/Host$outer$1$1");
+
+        for (class_name, segments, parent_fn, enclosure, initial_path) in [
+            (
+                mangled_obj,
+                vec!["obj".to_string()],
+                "obj",
+                IrEnclosure::Function(mangled_fn),
+                "sample.Host.obj.<no name provided>",
+            ),
+            (
+                suspend_obj,
+                vec!["f".to_string()],
+                "f",
+                IrEnclosure::Function(suspend_impl_fn),
+                "sample.Host.f.<no name provided>",
+            ),
+            (
+                jvm_named_obj,
+                vec!["zzzSource".to_string()],
+                "zzzSource",
+                IrEnclosure::Function(jvm_named_fn),
+                "sample.Host.zzzSource.<no name provided>",
+            ),
+            (
+                lambda_inner_obj,
+                vec!["outer".to_string()],
+                "outer",
+                IrEnclosure::Function(lambda_fn),
+                "sample.Host.outer.<no name provided>",
+            ),
+        ] {
+            let mut cls = IrClass::synthetic(class_name);
+            cls.enclosure = Some(enclosure);
+            let id = ir.add_class(cls);
+            ir.local_class_name_provenance.insert(
+                id,
+                IrLocalClassNameProvenance {
+                    source: source_root(),
+                    lexical_owner: Some(IrLocalClassOwner::Class(owner)),
+                    segments: segments.into_boxed_slice(),
+                    ordinal: Some(1),
+                    parents: Box::new([EnclosingDeclaration::Function(parent_fn.to_string())]),
+                },
+            );
+            ir.declaration_paths
+                .insert(class_name, initial_path.to_string());
+        }
+
+        let default_expr = ir.add_expr(IrExpr::UnitInstance);
+        ir.callable_reference_provenance.insert(
+            default_expr,
+            IrLocalClassNameProvenance {
+                source: source_root(),
+                lexical_owner: Some(IrLocalClassOwner::Class(owner)),
+                segments: Box::new(["wrap".to_string()]),
+                ordinal: Some(1),
+                parents: Box::new([EnclosingDeclaration::Function("wrap".to_string())]),
+            },
+        );
+        ir.callable_reference_names
+            .insert(default_expr, default_mangled_ref);
+        ir.callable_reference_enclosures.insert(
+            default_expr,
+            IrEnclosure::DefaultFunction(defaulted_mangled_fn),
+        );
+        ir.declaration_paths.insert(
+            default_mangled_ref,
+            "sample.Host.wrap.<no name provided>".to_string(),
+        );
+
+        realize_lifted_declaration_paths(&mut ir);
+
+        assert_eq!(
+            ir.declaration_paths[&mangled_obj],
+            "sample.Host.obj-oo-pyAE.<no name provided>"
+        );
+        assert_eq!(
+            ir.declaration_paths[&suspend_obj],
+            "sample.Host.f-iN4I1gs$suspendImpl.<no name provided>"
+        );
+        assert_eq!(
+            ir.declaration_paths[&jvm_named_obj],
+            "sample.Host.zzzSource.<no name provided>"
+        );
+        assert_eq!(
+            ir.declaration_paths[&default_mangled_ref],
+            "sample.Host.wrap-svB_Fmo$default.<no name provided>"
+        );
+        assert_eq!(
+            ir.declaration_paths[&lambda_inner_obj],
+            "sample.Host.outer.<no name provided>"
         );
     }
 }
