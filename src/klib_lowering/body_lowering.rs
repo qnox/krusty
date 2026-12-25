@@ -887,6 +887,8 @@ pub(super) struct BodyLowering<'a> {
     constructed_return: Option<blocks::ConstructedReturn>,
     /// The values the closures and local declarations nested in this body mention.
     nested_reads: HashSet<&'a KlibIrSymbol>,
+    /// The values the closures and local declarations nested in this body assign.
+    nested_writes: HashSet<&'a KlibIrSymbol>,
     /// `nested_reads` was computed for this body's statements, so a local absent from it is known
     /// to be captured by no nested declaration.
     frame_values_recorded: bool,
@@ -929,6 +931,7 @@ impl<'a> BodyLowering<'a> {
             local_classes: HashMap::default(),
             local_functions: HashMap::default(),
             nested_reads: HashSet::default(),
+            nested_writes: HashSet::default(),
             frame_values_recorded: false,
         })
     }

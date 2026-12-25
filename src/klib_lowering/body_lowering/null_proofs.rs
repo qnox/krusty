@@ -218,23 +218,25 @@ impl BodyLowering<'_> {
     }
 
     /// The proof for the value `symbol`, when it is stable (a parameter or an immutable local) or,
-    /// with `mutable`, a `var` no nested declaration captures.
+    /// with `mutable`, a `var` no nested declaration assigns. A closure that only reads such a
+    /// `var` leaves its narrowing where the test was made, as kotlinc keeps it; one that assigns
+    /// it may run between the test and the read, so kotlinc keeps no narrowing.
     pub(super) fn stable_value_proof(
         &self,
         symbol: &crate::metadata::klib_ir::KlibIrSymbol,
         mutable: bool,
     ) -> Option<NullProvenRead> {
-        if self.cell_element(symbol).is_some() {
-            return None;
-        }
         let local = self.locals.get(symbol);
+        let unwritten_var = mutable
+            && self.frame_values_recorded
+            && local.is_some_and(|local| local.mutable && local.ty.is_nullable())
+            && !self.nested_writes.contains(symbol);
+        if self.cell_element(symbol).is_some() {
+            return unwritten_var.then(|| NullProvenRead::Value(symbol.clone()));
+        }
         let stable = self.header.value(symbol).is_some()
             || local
                 .is_some_and(|local| local.stability() == crate::ir::IrBindingStability::Stable);
-        let unwritten_var = mutable
-            && self.frame_values_recorded
-            && local.is_some_and(|local| local.mutable && local.ty.is_nullable() && !local.shared)
-            && !self.nested_reads.contains(symbol);
         (stable || unwritten_var).then(|| NullProvenRead::Value(symbol.clone()))
     }
 
@@ -285,7 +287,7 @@ impl BodyLowering<'_> {
     ) -> bool {
         self.arena
             .lexical_frame_value_uses(statements)
-            .1
+            .writes
             .contains(symbol)
     }
 
