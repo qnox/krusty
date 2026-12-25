@@ -91,6 +91,55 @@ impl super::IrFile {
         );
     }
 
+    /// Number the lambdas `implementations` (a call's lambda arguments, in parameter order) in
+    /// that order: kotlinc names `$lambda$N` after the call's parameters, not the order named
+    /// arguments were written in. They trade the source orders they already hold, so the lambdas
+    /// around them keep their numbers. Lambdas that do not share one numbering scope are left.
+    pub(crate) fn number_lambdas_in_parameter_order(&mut self, implementations: &[super::FunId]) {
+        let mut places = Vec::with_capacity(implementations.len());
+        for implementation in implementations {
+            let Some((sequence, site)) = self.lifted_functions.get(implementation) else {
+                return;
+            };
+            let Some(step) = site.path.last() else {
+                return;
+            };
+            places.push((sequence.clone(), step.position));
+        }
+        let Some((sequence, _)) = places.first() else {
+            return;
+        };
+        let Some(entries) = self.lifting_sequences.get(sequence) else {
+            return;
+        };
+        let mut scope = None;
+        let mut orders = Vec::with_capacity(places.len());
+        for (place, position) in &places {
+            let Some(entry) = (place == sequence)
+                .then(|| entries.get(position))
+                .flatten()
+                .filter(|entry| entry.lifted)
+            else {
+                return;
+            };
+            if *scope.get_or_insert(entry.scope) != entry.scope {
+                return;
+            }
+            orders.push(entry.order);
+        }
+        orders.sort_unstable();
+        let entries = self
+            .lifting_sequences
+            .get_mut(sequence)
+            .expect("the sequence was just read");
+        for ((_, position), order) in places.iter().zip(orders) {
+            entries
+                .get_mut(position)
+                .expect("the entry was just read")
+                .order = order;
+        }
+    }
+
     /// Whether a callable other than the lambdas implemented by `implementations` is lifted along
     /// `sequence`. The accessors of a local delegated property are the declaration's own callables,
     /// numbered by the sequence itself ahead of a lambda a plugin generates, as a source lambda is.
