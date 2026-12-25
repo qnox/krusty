@@ -116,10 +116,30 @@ fun opened(path: String?): Boolean {
     if (descriptor >= 0) close(descriptor)
     return descriptor >= 0
 }
+
+fun failure(): Int = throw IllegalStateException(\"later argument\")
+
+fun openedWithFailingMode(path: String?): String =
+    try {
+        open(path, failure())
+        \"the call ran\"
+    } catch (e: IllegalStateException) {
+        e.message ?: \"no message\"
+    }
+
+fun openedWithFailingVariadicMode(path: String?): String =
+    try {
+        open(path, O_RDONLY, failure().toUInt())
+        \"the call ran\"
+    } catch (e: IllegalStateException) {
+        e.message ?: \"no message\"
+    }
 ";
 
 const C_STRING_CONSUMER: &str = "\
 import lib.opened
+import lib.openedWithFailingMode
+import lib.openedWithFailingVariadicMode
 import lib.measured
 
 fun box(): String {
@@ -127,6 +147,12 @@ fun box(): String {
     if (measured(\"\") != 0) return \"strlen of the empty string\"
     if (measured(\"h\\u00e9\") != 3) return \"strlen of two-byte text gave ${measured(\"h\\u00e9\")}\"
     if (!opened(\"/dev/null\")) return \"open of /dev/null failed\"
+    val thrown = openedWithFailingMode(\"/dev/null\")
+    if (thrown != \"later argument\") return \"a later argument that throws gave $thrown\"
+    val variadicThrown = openedWithFailingVariadicMode(\"/dev/null\")
+    if (variadicThrown != \"later argument\") {
+        return \"a later variadic argument that throws gave $variadicThrown\"
+    }
     return if (opened(\"/nonexistent/krusty\")) \"open of a missing file succeeded\" else \"OK\"
 }
 ";

@@ -64,15 +64,15 @@ impl BodyLowering<'_, '_, '_> {
                 }
                 let mut carried = Vec::with_capacity(params.len());
                 let mut arguments = Vec::with_capacity(args.len());
-                let mut c_strings = Vec::new();
+                let mut strings = Vec::new();
                 for (ty, argument) in params.iter().zip(args) {
                     if is_string(*ty) {
-                        let Some(address) = self.c_string_argument(*argument, *ty)? else {
+                        let Some(text) = self.string_argument(*argument, *ty)? else {
                             return Ok(None);
                         };
-                        c_strings.push(address);
+                        strings.push(arguments.len());
                         carried.push(Ty::Long);
-                        arguments.push(address);
+                        arguments.push(text);
                     } else if is_values_ref(*ty) {
                         let Some(address) = self.pointer_argument(symbol, *ty, *argument)? else {
                             return Ok(None);
@@ -90,6 +90,9 @@ impl BodyLowering<'_, '_, '_> {
                         arguments.push(value);
                     }
                 }
+                let Some(c_strings) = self.copy_c_strings(&mut arguments, &strings)? else {
+                    return Ok(None);
+                };
                 let result = self.runtime_call(symbol, &carried, ret, &arguments)?;
                 self.free_c_strings(&c_strings)?;
                 Ok(result)
@@ -315,17 +318,17 @@ impl BodyLowering<'_, '_, '_> {
                 }
             }
         }
-        let mut c_strings = Vec::new();
+        let mut strings = Vec::new();
         let mut arguments = Vec::with_capacity(fixed_args.len() + elements.len());
         let mut carried = Vec::with_capacity(fixed_args.len() + elements.len());
         for (ty, argument) in fixed.iter().zip(fixed_args) {
             if is_string(*ty) {
-                let Some(address) = self.c_string_argument(*argument, *ty)? else {
+                let Some(text) = self.string_argument(*argument, *ty)? else {
                     return Ok(None);
                 };
-                c_strings.push(address);
+                strings.push(arguments.len());
                 carried.push(Ty::Long);
-                arguments.push(address);
+                arguments.push(text);
             } else if is_values_ref(*ty) {
                 let Some(address) = self.pointer_argument(symbol, *ty, *argument)? else {
                     return Ok(None);
@@ -351,12 +354,12 @@ impl BodyLowering<'_, '_, '_> {
                 .checked_type(*element)
                 .expect("classified above");
             if is_string(ty) {
-                let Some(address) = self.c_string_argument(*element, ty)? else {
+                let Some(text) = self.string_argument(*element, ty)? else {
                     return Ok(None);
                 };
-                c_strings.push(address);
+                strings.push(arguments.len());
                 carried.push(Ty::Long);
-                arguments.push(address);
+                arguments.push(text);
                 continue;
             }
             let Some(mut value) = self.coerce(*element, ty)? else {
@@ -392,6 +395,9 @@ impl BodyLowering<'_, '_, '_> {
             });
             arguments.push(value);
         }
+        let Some(c_strings) = self.copy_c_strings(&mut arguments, &strings)? else {
+            return Ok(None);
+        };
         // The declaration's fixed part names the one imported symbol; each call site's signature
         // lists the variable arguments it passes.
         let declared: Vec<Ty> = carried[..fixed_count].to_vec();
@@ -425,19 +431,45 @@ impl BodyLowering<'_, '_, '_> {
         Ok(result)
     }
 
-    /// `argument` as a C string for the length of one call: a copy of its UTF-8 text in interop
-    /// memory, `0` for a null string.
-    fn c_string_argument(&mut self, argument: u32, ty: Ty) -> Result<Option<Value>, Unsupported> {
+    /// The `String` that `argument` evaluates to, which a C call turns into a C string only once
+    /// every argument exists (see [`Self::copy_c_strings`]).
+    fn string_argument(&mut self, argument: u32, ty: Ty) -> Result<Option<Value>, Unsupported> {
         let Some(text) = self.coerce(argument, ty)? else {
             return Err("a `Unit` argument".into());
         };
         if self.terminated {
             return Ok(None);
         }
-        self.runtime_call("kt_string_to_c", &[any()], Ty::Long, &[text])
+        Ok(Some(text))
     }
 
-    /// Release the copies [`Self::c_string_argument`] made once the call has returned.
+    /// Replace each `String` in `arguments` at the `strings` positions with the address of a copy
+    /// of its UTF-8 text in interop memory (`0` for a null string), valid for the length of the one
+    /// call. kotlinc converts inside the call's `memScoped` once every argument has been
+    /// evaluated, so a later argument that throws or never returns leaves nothing to release.
+    fn copy_c_strings(
+        &mut self,
+        arguments: &mut [Value],
+        strings: &[usize],
+    ) -> Result<Option<Vec<Value>>, Unsupported> {
+        let mut copies = Vec::with_capacity(strings.len());
+        for position in strings {
+            let address = self.runtime_call(
+                "kt_string_to_c",
+                &[any()],
+                Ty::Long,
+                &[arguments[*position]],
+            )?;
+            let Some(address) = address else {
+                return Ok(None);
+            };
+            arguments[*position] = address;
+            copies.push(address);
+        }
+        Ok(Some(copies))
+    }
+
+    /// Release the copies [`Self::copy_c_strings`] made once the call has returned.
     fn free_c_strings(&mut self, addresses: &[Value]) -> Result<(), Unsupported> {
         for address in addresses {
             self.runtime_call("Kotlin_interop_free", &[Ty::Long], Ty::Unit, &[*address])?;
