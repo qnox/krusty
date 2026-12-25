@@ -839,7 +839,7 @@ impl ClassSig {
                     .unwrap_or_else(|| Ty::obj("kotlin/Any"));
                 (crate::types::TyParamName::from(name), bound)
             })
-            .collect::<HashMap<_, _>>();
+            .collect::<crate::types::TyParamBindings>();
         for (name, argument) in self.type_params.iter().zip(applied.type_args()) {
             bindings.insert(crate::types::TyParamName::from(name), *argument);
         }
