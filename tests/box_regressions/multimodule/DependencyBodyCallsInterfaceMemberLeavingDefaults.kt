@@ -53,6 +53,19 @@ open class Loud : Greeter {
     override fun greet(name: String, mark: String): String = super.greet(name, mark) + "/" + "" + name
 }
 
+interface Reader {
+    fun <T : Any> read(fallback: T? = null, make: (Int) -> T): T
+}
+
+class Source : Reader {
+    override fun <T : Any> read(fallback: T?, make: (Int) -> T): T = fallback ?: make(4)
+}
+
+class Reads(private val reader: Reader) {
+    fun made(): String = reader.read { "v$it" }
+    fun fallen(): String = reader.read("fallback") { "v$it" }
+}
+
 class Owner(private val sink: Sink) {
     fun finish(): Boolean = sink.close()
     fun fail(): Boolean = sink.close(IllegalStateException("boom"))
@@ -74,5 +87,8 @@ fun box(): String {
     if (sender.defaulted() != 107) return "FAIL this default ${sender.defaulted()}"
     if (sender.supplied() != 203) return "FAIL supplied ${sender.supplied()}"
     if (Loud().greet("x", "y") != "hello xy/x") return "FAIL super ${Loud().greet("x", "y")}"
+    val reads = Reads(Source())
+    if (reads.made() != "v4") return "FAIL generic default ${reads.made()}"
+    if (reads.fallen() != "fallback") return "FAIL generic supplied ${reads.fallen()}"
     return "OK"
 }

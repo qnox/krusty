@@ -1066,7 +1066,12 @@ fn delegation_members(
     interface: Ty,
 ) -> Option<DelegationMemberPlan> {
     let interface_owners = interface_owners(source, interface)?;
-    let own = Ty::obj_name(delegating_classifier);
+    // The class applied to its own type parameters: its supertypes' declarations are read against
+    // them, so `class L<T> : MutableList<T> by list` is overridden at `Collection<T>.iterator`
+    // and not at a `Collection<Any>` that its `MutableIterator<T>` result is no subtype of.
+    let own = source
+        .classifier(delegating_classifier)?
+        .declared_self_type(delegating_classifier);
     let mut members = Vec::new();
     let mut error_signature_declarations = Vec::new();
     for name in hierarchy_names(source, interface)? {
