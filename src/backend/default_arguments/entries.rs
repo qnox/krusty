@@ -388,6 +388,13 @@ fn build(
         dispatch_receiver: None,
         param_checks: Vec::new(),
     });
+    // The entry's frame names the type parameters its declaration declares, so it declares them
+    // too.
+    if let Some(declared) = ir.signatures.get(&declaration) {
+        let mut signature = declared.clone();
+        signature.params = ir.functions[entry as usize].params.clone();
+        ir.signatures.insert(entry, signature);
+    }
     // A parameter the declaration receives as a shared cell is received as the same cell here,
     // and forwarded to it as one.
     let cells = ir
