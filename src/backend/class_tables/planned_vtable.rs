@@ -337,6 +337,12 @@ pub(super) fn planned_class_table(
                     direct_methods.insert(fid);
                     continue;
                 }
+                // A private member is never overridden, so it owns no dispatch slot: a method a
+                // plugin adds to the class is called directly.
+                None if ir.method_visibility(fid) == crate::types::Visibility::Private => {
+                    direct_methods.insert(fid);
+                    continue;
+                }
                 None => {
                     return Err(format!(
                         "a member its declaration does not plan (`{qualified}.{}`)",
