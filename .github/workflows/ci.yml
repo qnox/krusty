@@ -1058,6 +1058,9 @@ jobs:
           source scripts/quiet-test-binary.sh
           phase_log_prefix=e2e
           export KRUSTY_BIN="$PWD/krusty"
+          # The plugin and KSP toolchains download from Maven Central unless told otherwise, and
+          # Central answers 429 to a queue branch's full download; the package cache serves them.
+          export KRUSTY_MAVEN_REPOSITORY="https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/maven"
           # The suite process has exited, so only each test's own kotlinc host (about 1.5 GiB) and the
           # host's idle memory are reserved. `support::runtime` provisions the jars once per process,
           # so parallel tests do not download them side by side.
