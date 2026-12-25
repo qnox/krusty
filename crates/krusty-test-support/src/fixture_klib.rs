@@ -553,6 +553,17 @@ pub fn cached_wasm_js_library(
     name: &str,
     sources: &[(&str, &str)],
 ) -> Result<Vec<u8>, String> {
+    let cached = cached_wasm_js_library_file(release, stdlib, name, sources)?;
+    std::fs::read(&cached).map_err(|error| error.to_string())
+}
+
+/// The path of [`cached_wasm_js_library`]'s archive, for a consumer that opens a library by path.
+pub fn cached_wasm_js_library_file(
+    release: &str,
+    stdlib: &Path,
+    name: &str,
+    sources: &[(&str, &str)],
+) -> Result<PathBuf, String> {
     let mut identity = format!(
         "library;release={release};stdlib={:?};name={name}",
         stdlib.file_name()
@@ -562,8 +573,8 @@ pub fn cached_wasm_js_library(
     }
     let directory = fixture_cache();
     let cached = directory.join(format!("{:016x}.klib", fnv1a(identity.as_bytes())));
-    if let Ok(bytes) = std::fs::read(&cached) {
-        return Ok(bytes);
+    if cached.is_file() {
+        return Ok(cached);
     }
     let lib = kotlinc_lib(release)
         .ok_or_else(|| format!("the Kotlin {release} distribution is not provisioned"))?;
@@ -575,5 +586,8 @@ pub fn cached_wasm_js_library(
     if std::fs::rename(&staging, &cached).is_err() {
         let _ = std::fs::remove_file(&staging);
     }
-    Ok(bytes)
+    cached
+        .is_file()
+        .then_some(cached)
+        .ok_or_else(|| "the fixture KLIB was not published".to_owned())
 }
