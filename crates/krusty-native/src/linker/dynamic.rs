@@ -92,10 +92,15 @@ impl Imports {
         libraries: &[ImportLibrary],
     ) -> Result<Self, ProgramLinkError> {
         let mut defined = HashSet::default();
+        let mut weakly_defined = HashSet::default();
         for file in files {
             for symbol in file.symbols() {
                 if !symbol.is_local() && !symbol.is_undefined() {
-                    defined.insert(symbol_name(&symbol)?);
+                    if symbol.is_weak() {
+                        weakly_defined.insert(symbol_name(&symbol)?);
+                    } else {
+                        defined.insert(symbol_name(&symbol)?);
+                    }
                 }
             }
         }
@@ -138,6 +143,37 @@ impl Imports {
                     version: export.version.clone(),
                 });
             }
+        }
+        if imports.functions.is_empty() {
+            return Ok(imports);
+        }
+        // The program is dynamic, so the C library is loaded and owns the process's state. A
+        // runtime function that only stands in for the C library's own (a weak definition, such
+        // as `__errno_location`) yields to it, so the runtime and the library agree on `errno`.
+        let mut yielded = weakly_defined
+            .into_iter()
+            .filter(|name| !defined.contains(name) && !seen.contains(name))
+            .collect::<Vec<_>>();
+        yielded.sort_unstable();
+        for name in yielded {
+            let Some((index, export)) = libraries
+                .iter()
+                .enumerate()
+                .find_map(|(index, library)| Some((index, library.export(name)?)))
+            else {
+                continue;
+            };
+            if export.kind != ExportKind::Function {
+                continue;
+            }
+            let Some(&library) = needed.get(&index) else {
+                continue;
+            };
+            imports.functions.push(Import {
+                name: name.to_string(),
+                library,
+                version: export.version.clone(),
+            });
         }
         Ok(imports)
     }
