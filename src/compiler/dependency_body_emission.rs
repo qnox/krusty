@@ -1144,11 +1144,42 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             anchor.module_name,
             anchor.source.raw()
         );
+        // A non-public class of a library that the unit names without lowering has no published
+        // declaration; the library's own declaration of it supplies the header a backend reads.
+        let mut library_local = crate::fx_hash::HashMap::default();
+        for name in crate::ir::referenced_classifiers::referenced_classifier_names(unit.ir()) {
+            if unit.ir().class_id_by_name(name).is_some()
+                || crate::backend::BackendClassifierSource::classifier(&classifiers, name).is_some()
+            {
+                continue;
+            }
+            match crate::klib_lowering::declared_supertypes(bodies, name) {
+                Ok(Some(supertypes)) => {
+                    library_local.insert(
+                        name,
+                        std::sync::Arc::new(
+                            crate::backend::BackendClassifierFact::library_local_class(supertypes),
+                        ),
+                    );
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    diags.internal_error(
+                        Span::new(0, 0),
+                        format!(
+                            "internal error: a library class this KLIB support unit names cannot be authenticated: {error:?}"
+                        ),
+                    );
+                    return Vec::new();
+                }
+            }
+        }
         let mut support = CheckedIrFile {
             ir: unit.into_ir(),
             kind: CheckedIrUnitKind::DependencySupport,
             source: anchor.source,
-            classifiers: CheckedBackendClassifiers::new(module_facts, platform),
+            classifiers: CheckedBackendClassifiers::new(module_facts, platform)
+                .with_library_local_classes(library_local),
             callables,
             klib_first_stage_inlining: false,
             klib_dependency_inline_bodies: None,
@@ -1644,7 +1675,14 @@ fn prepare_bodyless_externals(
                     return false;
                 }
             }
-            emitted.callables.clone()
+            // A constructor of a class private to its library delegates through constructors no
+            // call of its body names; each is an edge, so it is authenticated and given its
+            // external like any other.
+            let mut callables = emitted.callables.clone();
+            callables.extend(crate::klib_lowering::delegated_constructor_chain(
+                bodies, &identity,
+            ));
+            callables
         };
         let mut edges = edges;
         // The objects the body reads are materialized with the members dispatch reaches on them.
@@ -1693,6 +1731,15 @@ fn prepare_bodyless_externals(
             }
         }
         for callee in edges {
+            // A member of a class private to its library is lowered with the constructors of that
+            // class, which no call names and no provider publishes.
+            let constructors = crate::klib_lowering::declaring_class_constructors(bodies, &callee);
+            prep.pending
+                .extend(constructors.into_iter().filter(|constructor| {
+                    platform
+                        .external_callable_by_dependency(constructor)
+                        .is_none()
+                }));
             if !prep.prepare_edge(callee) {
                 return false;
             }
@@ -1951,10 +1998,12 @@ impl BodylessExternalPreparation<'_, '_> {
                 return false;
             }
         }
-        // An abstract member of a non-public interface of its own library has no provider
-        // declaration: the unit installs the interface with that member, which every call of it
-        // dispatches through.
-        if self.bodies.is_library_private(&callee) {
+        // An abstract member of a non-public interface of its own library, or of a class private to
+        // its library file, has no provider declaration: the unit lowers that classifier whole, so
+        // the member is a slot of its dispatch table, which every call of it dispatches through.
+        if self.bodies.is_library_private(&callee)
+            || self.bodies.is_abstract_member_of_local_class(&callee)
+        {
             return true;
         }
         // An abstract member has no body on any target: a call of it dispatches through its
