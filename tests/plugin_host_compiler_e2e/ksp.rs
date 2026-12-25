@@ -21,7 +21,7 @@ fn fixtures() -> PathBuf {
         .join("crates/krusty-plugin-host/tests/fixtures/ksp")
 }
 
-fn runtime() -> (KspRuntime, Environment) {
+pub(super) fn runtime() -> (KspRuntime, Environment) {
     let env = Environment::from_process().expect("a cache directory");
     let request = KspRequest {
         ksp_version: KSP_VERSION,

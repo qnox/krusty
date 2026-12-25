@@ -1249,6 +1249,11 @@ impl BodyLowering<'_> {
             Callee::Local {
                 function,
                 type_arguments,
+            }
+            | Callee::LocalWithDefaults {
+                function,
+                type_arguments,
+                ..
             } if self.ir.inline_only_fns.contains(function) => {
                 Some((*function, type_arguments.clone()))
             }
