@@ -204,6 +204,7 @@ impl IrParameterIdentity {
 
         match identity {
             Resolved::Source(name) => Self::source(name.as_ref()),
+            Resolved::ProducerValue(name) => Self::producer_value(name.as_ref()),
             Resolved::InterfaceDelegationValue { ordinal } => Self::generated(
                 IrGeneratedParameterRole::InterfaceDelegationValue { ordinal: *ordinal },
                 None,
@@ -448,6 +449,25 @@ impl IrFile {
             .zip(&info.inline_modifiers)
             .filter(|(identity, _)| !matches!(identity.role, IrParameterRole::ExtensionReceiver))
             .map(|(_, modifier)| *modifier)
+            .collect()
+    }
+
+    /// The values of `fid` that hold a `crossinline` parameter, numbered as its body numbers its
+    /// parameters: a member's dispatch receiver first, then every declared parameter in order,
+    /// the extension receiver among them.
+    pub fn crossinline_parameter_values(&self, fid: u32) -> Vec<u32> {
+        let Some(info) = self.facts(fid).params.as_ref() else {
+            return Vec::new();
+        };
+        let function = &self.functions[fid as usize];
+        let first = u32::from(function.dispatch_receiver.is_some() && !function.is_static);
+        info.inline_modifiers
+            .iter()
+            .enumerate()
+            .filter(|(_, modifier)| {
+                **modifier == crate::types::InlineParameterModifier::Crossinline
+            })
+            .map(|(position, _)| first + position as u32)
             .collect()
     }
 
