@@ -88,6 +88,7 @@ mod coroutine_runtime;
 mod enum_entries_factory;
 mod equality_argument_admission;
 mod floating_point_text;
+mod number_runtime;
 mod range_runtime;
 mod selected_external_members;
 use argument_parameter_mapping::{
@@ -252,6 +253,7 @@ mod diagnostic_selection;
 mod eager_lambda_analysis;
 mod elvis_expression;
 mod integer_literal_types;
+mod local_callable_value;
 mod module_export_usage;
 mod type_test_narrowing;
 use type_test_narrowing::TypeTest;
@@ -3531,10 +3533,10 @@ enum LocalExtensionSelection {
 
 enum BareLocalSelection {
     None,
-    Direct(LexicalCallable),
+    Direct(Box<LexicalCallable>),
     Extension {
         receiver: ImplicitReceiver,
-        selected: SelectedLocalExtension,
+        selected: Box<SelectedLocalExtension>,
     },
     Ambiguous,
 }
@@ -9533,7 +9535,7 @@ impl<'a> Checker<'a> {
                 let mut selected_local_extension = None;
                 let local_function = if local_applicability_known {
                     match bare_local_selection {
-                        BareLocalSelection::Direct(selected) => Some(selected),
+                        BareLocalSelection::Direct(selected) => Some(*selected),
                         BareLocalSelection::Extension { receiver, selected } => {
                             selected_local_extension = Some((receiver, selected));
                             None
@@ -9833,7 +9835,7 @@ impl<'a> Checker<'a> {
                         signature,
                         context_args,
                         bindings,
-                    } = selected;
+                    } = *selected;
                     let type_arguments =
                         local_call_applicability::bound_local_type_arguments(&signature, &bindings);
                     let context_count = signature.context_count.min(signature.params.len());
@@ -14232,12 +14234,8 @@ impl<'a> Checker<'a> {
         }
         // Resolve the lifted method's erased parameter types; `generic_sig` below retains the same
         // declaration with symbolic formals for call-site inference.
-        let params =
-            self.local_parameter_types(&annotation_scope, &physical_signature_scope, &f.params);
-        let receiver = f
-            .receiver
-            .as_ref()
-            .map(|receiver| self.type_ref_ty(&physical_signature_scope, receiver));
+        let (params, receiver) =
+            self.erased_local_signature(&annotation_scope, &physical_signature_scope, f);
         // The lifted callable's physical signature is erased, but its body and defaults see the
         // declaration-owned symbolic parameters: otherwise `fun <T> reference(): List<T>.() -> T =
         // List<T>::item` expects `Any` while the selected reference carries the local `T` identity.
@@ -14300,7 +14298,7 @@ impl<'a> Checker<'a> {
 
         // Resolve return type: explicit annotation, else infer from expression body.
         let (ret_ty, semantic_ret_ty) = if let Some(r) = &f.ret {
-            let physical = self.type_ref_ty(&physical_signature_scope, r);
+            let physical = self.erased_local_return(&physical_signature_scope, f, r);
             let semantic = if f.type_params.is_empty() {
                 physical
             } else {
@@ -15030,7 +15028,7 @@ mod tests {
                 .copied()
                 .map(|span| (
                     span,
-                    "cycle in supertypes and/or containing declarations detected."
+                    "Cycle in supertypes and/or containing declarations detected."
                 ))
                 .collect::<Vec<_>>()
         );
@@ -23821,14 +23819,8 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     c.publish_member_declaring_receivers();
     c.report_operator_of_overloads();
     c.report_unshaped_lambda_parameters();
-    for (call, warnings) in c.inferred_empty_intersection_warnings.take() {
-        if c.resolved_calls.contains_key(&call) {
-            let span = c.call_callee_name_span(call);
-            for (name, message) in warnings {
-                c.diags.warning_named(span, name, message);
-            }
-        }
-    }
+    c.report_returns_to_builtin_suspend();
+    c.report_inferred_empty_intersection_warnings();
     let (enhanced_values, contract_descriptions) =
         (c.enhanced_value_heads(), c.contract_description_calls());
     let builtin_implementations = match builtin_implementation::for_checked_unit(&c) {
@@ -28653,30 +28645,6 @@ impl<'a> Checker<'a> {
             &mut properties,
         );
         properties
-    }
-
-    /// Semantic function shape of a lexical value. An explicit/adapted function type belongs to the
-    /// binding and wins over the raw callable-reference signature retained behind a reflection type.
-    fn local_callable_type(
-        &self,
-        scope: &CheckerScope<'_>,
-        name: &str,
-    ) -> Option<(Ty, ReceiverFnValueOrigin)> {
-        let local = self.lookup(scope, name)?;
-        let nominal = self.local_narrowing(scope, name).unwrap_or(local.ty);
-        let semantic = nominal
-            .is_fun()
-            .then_some(nominal)
-            .or(local.callable_reference_type)
-            .or_else(|| {
-                crate::symbol_resolver::classifier_callable_signature(&self.fed_source(), nominal)
-            })?;
-        crate::trace_compiler!(
-            "resolve",
-            "callable value name={name} nominal={nominal:?} semantic={semantic:?} origin={:?}",
-            local.origin,
-        );
-        Some((semantic, local.origin))
     }
 
     fn receiver_is_assignable(&self, actual: Ty, expected: Ty) -> bool {
@@ -34015,7 +33983,7 @@ impl<'a> Checker<'a> {
             .map(crate::types::TyParamName::from)
             .zip(bindings.iter().copied())
             .filter(|(_, binding)| *binding != Ty::Error)
-            .collect::<HashMap<_, _>>();
+            .collect::<crate::types::TyParamBindings>();
         let captured_bindings =
             self.source_constructor_captured_bindings(scope, class, bound_outer);
         seeded.extend(captured_bindings.iter().map(|(name, ty)| (*name, *ty)));
@@ -34237,7 +34205,7 @@ impl<'a> Checker<'a> {
             .map(crate::types::TyParamName::from)
             .zip(bindings.iter().copied())
             .filter(|(_, binding)| *binding != Ty::Error)
-            .collect::<HashMap<_, _>>();
+            .collect::<crate::types::TyParamBindings>();
         crate::symbol_resolver::seed_unbound_constructor_result_from_symbols(
             &self.fed_source(),
             class.internal_name(),
@@ -34400,7 +34368,7 @@ impl<'a> Checker<'a> {
             .iter()
             .map(crate::types::TyParamName::from)
             .zip(bindings.iter().copied())
-            .collect::<HashMap<_, _>>();
+            .collect::<crate::types::TyParamBindings>();
         constructor_bindings.extend(captured_bindings.iter().map(|(name, ty)| (*name, *ty)));
         if let Some(written) = explicit_refs.as_ref() {
             let declaration = self
@@ -34577,7 +34545,7 @@ impl<'a> Checker<'a> {
     ) -> crate::types::TyParamBindings {
         let captured = &class.captured_type_parameters.type_params;
         if captured.is_empty() {
-            return HashMap::default();
+            return Default::default();
         }
         if let Some(outer_owner) = class.inner_of {
             let applied_outer = bound_outer
@@ -40367,9 +40335,9 @@ impl<'a> Checker<'a> {
                         return self.set(e, ty);
                     }
                 } else if top_level_properties.len() > 1 {
-                    self.diags.error(
+                    self.diags.report_error(
                         self.member_name_span(e, &name),
-                        format!("overload resolution ambiguity for callable reference '{name}'"),
+                        Self::ambiguous_properties_message(&top_level_properties),
                     );
                     return self.set(e, Ty::Error);
                 }
@@ -41540,7 +41508,7 @@ impl<'a> Checker<'a> {
                 return if selected.next().is_some() {
                     BareLocalSelection::Ambiguous
                 } else {
-                    BareLocalSelection::Direct(candidate)
+                    BareLocalSelection::Direct(Box::new(candidate))
                 };
             }
 
@@ -41562,10 +41530,7 @@ impl<'a> Checker<'a> {
                         return BareLocalSelection::Ambiguous;
                     }
                     LocalExtensionSelection::Selected(selected) => {
-                        return BareLocalSelection::Extension {
-                            receiver,
-                            selected: *selected,
-                        };
+                        return BareLocalSelection::Extension { receiver, selected };
                     }
                 }
             }
@@ -43005,7 +42970,7 @@ impl<'a> Checker<'a> {
                 && class.ctor_param_shapes.len() == class.ctor_params.len()
                 && self.symbolic_signature_inference
             {
-                let mut bindings = HashMap::default();
+                let mut bindings = crate::types::TyParamBindings::default();
                 let arg_names = self.file.call_arg_names.get(&call.0);
                 for (source_index, argument) in args.iter().enumerate() {
                     let parameter_index = arg_names

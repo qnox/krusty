@@ -85,6 +85,24 @@ pub(crate) fn expect_actual_ir_incompatibility(
     )
 }
 
+/// `EXPECT_ACTUAL_IR_MISMATCH`, which kotlinc's IR actualizer reports for an `expect` callable whose
+/// same-named `actual` cannot be its counterpart at all. The text follows the actualizer's own
+/// template, with each declaration rendered as it renders the symbols of `NO_ACTUAL_FOR_EXPECT`.
+pub(crate) fn expect_actual_ir_mismatch(
+    reference: ReferenceProfile,
+    pair: &IrIncompatiblePair<'_>,
+    reason: &str,
+    target: crate::compilation_target::CompilationTarget,
+) -> String {
+    let render =
+        |role, module| actualizer_symbol(role, pair.name, pair.package, module, reference, target);
+    format!(
+        "The {} doesn't match the {} because {reason}.",
+        render("expect", pair.expect_module),
+        render("actual", pair.actual_module),
+    )
+}
+
 /// An `expect` member named the way kotlinc names it in `AMBIGUOUS_ACTUALS`.
 pub(crate) struct AmbiguousExpectName<'a> {
     pub(crate) package: Option<crate::types::TypeName>,
@@ -419,6 +437,15 @@ pub(crate) fn unresolved_label() -> NamedMessage {
     NamedMessage {
         name: names::UNRESOLVED_LABEL,
         message: "Unresolved label.".to_string(),
+    }
+}
+
+/// `RETURN_FOR_BUILT_IN_SUSPEND`: a `return@suspend` that leaves a lambda through the implicit label
+/// of the built-in `suspend` call it is passed to.
+pub(crate) fn return_for_built_in_suspend() -> NamedMessage {
+    NamedMessage {
+        name: names::RETURN_FOR_BUILT_IN_SUSPEND,
+        message: "Using implicit label for this lambda is prohibited.".to_string(),
     }
 }
 
