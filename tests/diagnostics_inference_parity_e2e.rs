@@ -1222,6 +1222,40 @@ fn a_java_parameter_that_is_definitely_non_null_binds_its_variable_from_the_argu
 }
 
 #[test]
+fn a_nullable_argument_leaves_a_definitely_non_null_java_parameter_uninferred() {
+    let source = "import java.util.Optional\n\
+                  fun use(x: String?) {\n\
+                  \x20   Optional.of(x)\n\
+                  }\n";
+    let result = common::compiler_diagnostics(&[("Main.kt", source)], &[common::stdlib_jar()]);
+    assert_eq!((result.krusty_code, result.reference_code), (1, 1));
+
+    let mut krusty = errors(&result.krusty_stderr);
+    krusty.extend(errors(&result.krusty_stdout));
+    let positions = |errors: &[ObservedError]| {
+        errors
+            .iter()
+            .map(|error| (error.line, error.column))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        krusty
+            .iter()
+            .map(|error| error.message.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "cannot infer type for type parameter 'T'. Specify it explicitly.",
+            "argument type mismatch: actual type is 'String?', but 'T & Any' was expected."
+        ]
+    );
+    assert_eq!(
+        positions(&krusty),
+        positions(&errors(&result.reference_stderr))
+    );
+    assert_eq!(positions(&krusty), [(3, 14), (3, 17)]);
+}
+
+#[test]
 fn a_function_value_over_a_rigid_type_parameter_is_not_a_concrete_function_type() {
     let source = "class ConfigBox<T>\n\
                   fun a(f: (ConfigBox<Int>) -> String): Int = 1\n\
