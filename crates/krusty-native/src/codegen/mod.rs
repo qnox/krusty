@@ -28,6 +28,7 @@ mod ktype_arguments;
 pub use driver_entries::DriverEntry;
 mod lower;
 mod planned_unit;
+pub(crate) use lower::isa_for;
 mod reference_identity;
 mod struct_abi;
 mod target_call_rewrites;
