@@ -9,7 +9,9 @@ use super::decline::KlibBodyDeclineReason;
 use super::klib_types::{function_invocation_arity, suspend_function_invocation_arity};
 use crate::fir::{ExternalCallableId, ResolvedFunctionOverrideTarget, ResolvedParameterIdentity};
 use crate::ir::{FunId, IrFile, IrFunctionOverride};
+use crate::klib_libraries::KlibDeclarationBodies;
 use crate::libraries::function_classifiers::function_classifier_identity;
+use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol};
 use crate::symbol_source::SymbolSource;
 use crate::types::{SemanticCallRole, Ty, TypeName};
@@ -24,6 +26,7 @@ pub(super) struct FunctionTypeInvoke {
 }
 
 /// What a member that overrides the function type's `invoke` declares for itself.
+#[derive(Clone, Copy)]
 pub(super) struct InvokeImplementation<'a> {
     /// The implementation's own declaration, or `None` when an edge names the overridden
     /// declaration for both sides.
@@ -38,14 +41,11 @@ pub(super) struct InvokeImplementation<'a> {
 }
 
 impl FunctionTypeInvoke {
-    /// The function classifier's `invoke` that `overridden` names, when it names one.
-    pub(super) fn of(
+    /// The function classifier's `invoke` that `signature` names, when it names one.
+    fn of(
         declarations: &dyn SymbolSource,
-        overridden: &KlibIrSymbol,
+        signature: &KlibPublicIdSignature,
     ) -> Result<Option<Self>, KlibBodyDeclineReason> {
-        let KlibIrSignature::Public(signature) = &overridden.signature else {
-            return Ok(None);
-        };
         let (arity, suspend) = match (
             function_invocation_arity(signature),
             suspend_function_invocation_arity(signature),
@@ -133,26 +133,80 @@ impl FunctionTypeInvoke {
     }
 }
 
-/// The function classifier's `invoke` declaration the overridden `symbol` names, when it names
-/// one. The checker records its builtin implementation facts with the members its walk reaches,
-/// so the edge published for it has the facts every external member of checked IR carries.
-pub(crate) fn invoke_target(
-    declarations: &dyn SymbolSource,
-    symbol: &KlibIrSymbol,
-) -> Result<Option<ExternalCallableId>, &'static str> {
-    FunctionTypeInvoke::of(declarations, symbol)
-        .map(|invoke| invoke.map(|invoke| invoke.target))
-        .map_err(|_| "a function classifier declares no single invoke with an identity")
+/// Whether the overridden `symbol` is the `invoke` a function classifier declares.
+pub(super) fn names_function_invoke(symbol: &KlibIrSymbol) -> bool {
+    matches!(&symbol.signature, KlibIrSignature::Public(signature)
+        if function_invocation_arity(signature)
+            .or_else(|| suspend_function_invocation_arity(signature))
+            .is_some())
 }
 
-/// Publish the edge of `member`, when `overridden` names the `invoke` of a function type.
-pub(super) fn publish_override(
+/// The `invoke` declarations of function classifiers the overridden `symbol`, named by a body of
+/// `module`, stands for: itself, or those a fake override no library serializes inherits from the
+/// function type its class implements (`class Doubler : IntFunction` for `IntFunction : (Int) -> Int`).
+pub(crate) fn invoke_signatures(
+    bodies: &KlibDeclarationBodies,
+    module: &str,
+    symbol: &KlibIrSymbol,
+) -> Vec<KlibPublicIdSignature> {
+    if let (true, KlibIrSignature::Public(signature)) =
+        (names_function_invoke(symbol), &symbol.signature)
+    {
+        return vec![signature.clone()];
+    }
+    match crate::klib_libraries::member_signature(&symbol.signature) {
+        Some(declaration) => bodies.inherited_function_classifier_members(module, &declaration),
+        None => Vec::new(),
+    }
+}
+
+/// The function classifiers' `invoke` declarations the `overridden` symbols of a body of `module`
+/// stand for. The checker records their builtin implementation facts with the members its walk
+/// reaches, so the edges published for them have the facts every external member of checked IR
+/// carries.
+pub(crate) fn invoke_targets<'a>(
     declarations: &dyn SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    module: &str,
+    overridden: impl IntoIterator<Item = &'a KlibIrSymbol>,
+) -> Result<Vec<ExternalCallableId>, &'static str> {
+    let mut targets = Vec::new();
+    for symbol in overridden {
+        for signature in invoke_signatures(bodies, module, symbol) {
+            let invoke = FunctionTypeInvoke::of(declarations, &signature)
+                .map_err(|_| "a function classifier declares no single invoke with an identity")?;
+            targets.extend(invoke.map(|invoke| invoke.target));
+        }
+    }
+    Ok(targets)
+}
+
+/// Publish the edge of `member` to each function classifier `invoke` the `overridden` symbols of a
+/// body of `module` stand for.
+pub(super) fn publish_overrides(
+    declarations: &dyn SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    module: &str,
     ir: &mut IrFile,
-    overridden: &KlibIrSymbol,
+    overridden: &[KlibIrSymbol],
     member: InvokeImplementation<'_>,
 ) -> Result<(), KlibBodyDeclineReason> {
-    match FunctionTypeInvoke::of(declarations, overridden)? {
+    for symbol in overridden {
+        for signature in invoke_signatures(bodies, module, symbol) {
+            publish_signature(declarations, ir, &signature, member)?;
+        }
+    }
+    Ok(())
+}
+
+/// Publish the edge of `member` to the function classifier `invoke` that `signature` names.
+pub(super) fn publish_signature(
+    declarations: &dyn SymbolSource,
+    ir: &mut IrFile,
+    signature: &KlibPublicIdSignature,
+    member: InvokeImplementation<'_>,
+) -> Result<(), KlibBodyDeclineReason> {
+    match FunctionTypeInvoke::of(declarations, signature)? {
         Some(invoke) => invoke.publish(ir, member),
         None => Ok(()),
     }
