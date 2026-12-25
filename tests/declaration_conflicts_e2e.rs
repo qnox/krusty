@@ -4,29 +4,52 @@
 use super::common;
 use super::diagnostics_parity_support::{complete_errors, ObservedError};
 
-/// The complete errors of `source` under both compilers, krusty's first. Both name their
-/// diagnostics, so the comparison covers each diagnostic's kotlinc name as well.
-fn both_compilers(source: &str) -> (Vec<ObservedError>, Vec<ObservedError>) {
+fn run_both(source: &str) -> common::CompilerDiagnosticResult {
     let stdlib = common::stdlib_jar();
-    let result = common::compiler_diagnostics_with_shared_args(
+    common::compiler_diagnostics_with_shared_args(
         &[("Conflicts.kt", source)],
         &[stdlib],
         &["-Xrender-internal-diagnostic-names".to_string()],
-    );
-    assert_eq!(
-        result.krusty_code, result.reference_code,
-        "krusty exited {} while kotlinc exited {} for {source:?}:\nkrusty: {}\nkotlinc: {}",
-        result.krusty_code, result.reference_code, result.krusty_stderr, result.reference_stderr
-    );
+    )
+}
+
+fn complete_errors_of_both(
+    result: &common::CompilerDiagnosticResult,
+) -> (Vec<ObservedError>, Vec<ObservedError>) {
     (
         complete_errors(&result.krusty_stderr, true),
         complete_errors(&result.reference_stderr, true),
     )
 }
 
+/// The complete errors of `source` under both compilers, krusty's first, for a source whose
+/// outcome depends on the release: both compilers must exit alike. Both name their diagnostics,
+/// so the comparison covers each diagnostic's kotlinc name as well.
+fn both_compilers(source: &str) -> (Vec<ObservedError>, Vec<ObservedError>) {
+    let result = run_both(source);
+    assert_eq!(
+        result.krusty_code, result.reference_code,
+        "krusty exited {} while kotlinc exited {} for {source:?}:\nkrusty: {}\nkotlinc: {}",
+        result.krusty_code, result.reference_code, result.krusty_stderr, result.reference_stderr
+    );
+    complete_errors_of_both(&result)
+}
+
+/// Like [`both_compilers`] for a source that exists to pin kotlinc's rejection: kotlinc must
+/// reject it, so a source both compilers accept never passes.
+fn both_compilers_rejecting(source: &str) -> (Vec<ObservedError>, Vec<ObservedError>) {
+    let result = run_both(source);
+    assert_eq!(
+        result.reference_code, 1,
+        "kotlinc exited {} rather than rejecting {source:?}: {}",
+        result.reference_code, result.reference_stderr
+    );
+    complete_errors_of_both(&result)
+}
+
 /// Both compilers report exactly `expected`, as `line:column message` records in report order.
 fn assert_conflicts(source: &str, expected: &[(usize, usize, &str)]) {
-    let (krusty, reference) = both_compilers(source);
+    let (krusty, reference) = both_compilers_rejecting(source);
     let expected = expected
         .iter()
         .map(|(line, column, message)| ObservedError {
