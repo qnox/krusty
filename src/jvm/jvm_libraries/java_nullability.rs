@@ -404,6 +404,35 @@ pub(super) struct CallOwners {
     pub(super) enhancement: TypeName,
 }
 
+impl CallOwners {
+    /// kotlinc enhances a Java override with the predefined row of the declaration it overrides
+    /// (`ConcurrentHashMap.computeIfAbsent` reads `Map.computeIfAbsent`). `classes` is the class
+    /// whose member table is read and the class that declares the call.
+    pub(super) fn resolve(
+        classpath: &super::super::classpath::Classpath,
+        (class, declaring): (TypeName, TypeName),
+        method: &super::super::classreader::MethodSig,
+        java_semantics: bool,
+    ) -> Self {
+        let enhancement = if java_semantics && !method.is_static() {
+            super::super::mapped_builtin_declarations::enhancement_owner(
+                class,
+                &method.name,
+                &method.descriptor,
+                |class, owner| {
+                    super::classifier_facts::class_implements_name(classpath, class, owner)
+                },
+            )
+        } else {
+            class
+        };
+        Self {
+            declaring,
+            enhancement,
+        }
+    }
+}
+
 /// Publish the nullability of a Java call's parameters and result. Keep declared parameter
 /// qualifiers separate from the predefined enhancements used to shape Kotlin forwarders.
 pub(super) fn publish_call(

@@ -1136,26 +1136,18 @@ impl JvmLibraries {
                 // to expose their classfile methods directly. Constructors are attributed by their
                 // dedicated constructor metadata below; the enum entries accessor is retained only as
                 // an explicit classifier capability and is not published as a member.
-                // kotlinc enhances a Java override with the predefined row of the declaration it
-                // overrides (`ConcurrentHashMap.computeIfAbsent` reads `Map.computeIfAbsent`).
-                let enhancement_owner = if uses_java_type_semantics && !m.is_static() {
-                    super::mapped_builtin_declarations::enhancement_owner(
-                        ci.this_class,
-                        &m.name,
-                        &m.descriptor,
-                        |class, owner| {
-                            classifier_facts::class_implements_name(&self.cp, class, owner)
-                        },
-                    )
-                } else {
-                    ci.this_class
-                };
+                let owners = java_nullability::CallOwners::resolve(
+                    &self.cp,
+                    (ci.this_class, internal_name),
+                    m,
+                    uses_java_type_semantics,
+                );
                 let platform_nullable_params = uses_java_type_semantics.then(|| {
                     java_nullability::java_platform_nullable_parameters(
                         &params,
                         m,
                         constructor_enclosing_prefix,
-                        enhancement_owner,
+                        owners.enhancement,
                         nullness,
                     )
                 });
@@ -1420,7 +1412,7 @@ impl JvmLibraries {
                         &m.type_argument_nullability_after(constructor_enclosing_prefix),
                         uses_java_type_semantics.then(|| {
                             generic_signatures::JavaGenericMethod::new(&ci, m, nullness)
-                                .enhanced_by(enhancement_owner)
+                                .enhanced_by(owners.enhancement)
                         }),
                     );
                     if uses_java_type_semantics
@@ -1476,10 +1468,7 @@ impl JvmLibraries {
                     java_nullability::publish_call(
                         &mut member,
                         java_nullable,
-                        java_nullability::CallOwners {
-                            declaring: internal_name,
-                            enhancement: enhancement_owner,
-                        },
+                        owners,
                         m,
                         nullness,
                         constructor_enclosing_prefix,
@@ -2123,8 +2112,9 @@ impl JvmLibraries {
             let inheritance =
                 builtin_classifier_shapes::classifier_inheritance(class_access, &constructors);
             let members: Vec<_> = members.into_iter().chain(builtin_members).collect();
-            let callable_signature =
-                callable_signature.or_else(|| function_interface_signature(&supertypes, &members));
+            let callable_signature = callable_signature.or_else(|| {
+                generic_signatures::function_interface_signature(&supertypes, &members)
+            });
             if let Some(callable) = callable_signature {
                 if !callable_signatures.contains(&callable) {
                     callable_signatures.push(callable);
@@ -2233,27 +2223,6 @@ pub(crate) fn signature_formals(sig: &str) -> Vec<String> {
 fn parse_concrete_field_gsig(signature: &str, erased_descriptor: &str) -> Option<Ty> {
     let (ty, has_free) = parse_field_gsig(signature, erased_descriptor, &Default::default())?;
     (!has_free).then_some(ty)
-}
-
-fn function_interface_signature(
-    supertypes: &TypeNameList,
-    members: &[LibraryMember],
-) -> Option<Ty> {
-    if !supertypes.contains_name(type_name("kotlin/Function")) {
-        return None;
-    }
-    let mut invokes = members.iter().filter(|member| member.name == "invoke");
-    let invoke = invokes.next()?;
-    if invokes.next().is_some() {
-        return None;
-    }
-    let (params, ret) = invoke
-        .generic_sig
-        .as_ref()
-        .map_or((&*invoke.params, invoke.ret), |signature| {
-            (&*signature.params, signature.ret)
-        });
-    Some(Ty::fun(params.to_vec(), ret))
 }
 
 /// Whether kotlinc treats the Java class `info` as purely implementing a Kotlin mutable collection
