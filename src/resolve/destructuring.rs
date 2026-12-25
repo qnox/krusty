@@ -40,13 +40,6 @@ impl Checker<'_> {
                 continue;
             }
             let name = &entry.name;
-            let is_var = entry.mutable;
-            if !entry.ignored && self.declared_in_current_scope(scope, name) {
-                self.diags.error(
-                    span,
-                    format!("krusty: conflicting local declaration '{name}'"),
-                );
-            }
             // NAME-BASED entry (`val (newName = sourceProp) = src`): bind to the receiver's
             // `sourceProp` property (a member read), not `componentN`.
             if let Some(property) = property {
@@ -84,7 +77,7 @@ impl Checker<'_> {
                         self.resolved_destructure_components
                             .insert((s, idx), target);
                         if !entry.ignored {
-                            self.declare_local_property(scope, name, t, is_var);
+                            self.declare_local_property(scope, entry, t);
                             self.record_lexical_declaration(
                                 scope,
                                 name,
@@ -103,7 +96,7 @@ impl Checker<'_> {
                             ),
                         );
                         if !entry.ignored {
-                            self.declare_local_property(scope, name, Ty::Error, is_var);
+                            self.declare_local_property(scope, entry, Ty::Error);
                             self.record_lexical_declaration(
                                 scope,
                                 name,
@@ -132,7 +125,7 @@ impl Checker<'_> {
             ) {
                 Ok(target) => target,
                 Err(()) => {
-                    self.declare_local_property(scope, name, Ty::Error, is_var);
+                    self.declare_local_property(scope, entry, Ty::Error);
                     self.record_lexical_declaration(
                         scope,
                         name,
@@ -164,7 +157,7 @@ impl Checker<'_> {
                         .unwrap_or(component);
                     self.resolved_destructure_components
                         .insert((s, idx), target);
-                    self.declare_local_property(scope, name, t, is_var);
+                    self.declare_local_property(scope, entry, t);
                     self.record_lexical_declaration(
                         scope,
                         name,
@@ -186,7 +179,7 @@ impl Checker<'_> {
                             ),
                         },
                     );
-                    self.declare_local_property(scope, name, Ty::Error, is_var);
+                    self.declare_local_property(scope, entry, Ty::Error);
                     self.record_lexical_declaration(
                         scope,
                         name,
@@ -205,12 +198,18 @@ impl Checker<'_> {
     fn declare_local_property(
         &mut self,
         scope: &CheckerScope<'_>,
-        name: &str,
+        entry: &crate::ast::DestructureEntry,
         ty: Ty,
-        is_var: bool,
     ) {
-        let flow_identity = self.declare(scope, name, ty, is_var);
-        self.local_properties.record(flow_identity, is_var);
+        let flow_identity = self.declare(scope, &entry.name, ty, entry.mutable);
+        self.local_properties.record(flow_identity, entry.mutable);
+        self.record_local_variable_declaration(
+            scope.frame(),
+            &entry.name,
+            entry.name_span,
+            ty,
+            entry.mutable,
+        );
     }
 
     fn destructure_component_target(

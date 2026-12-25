@@ -56,6 +56,15 @@ pub(super) struct LocalConstructor {
     pub(super) access: IrConstructorAccess,
     /// Whether the constructor creates the one instance of an object.
     pub(super) object: bool,
+    /// The constructor's place in its class: 0 for the primary, `n` for the `n`th secondary.
+    pub(super) ordinal: u32,
+}
+
+/// A secondary constructor of a materialized class.
+pub(super) struct LocalSecondaryConstruction {
+    pub(super) constructor: KlibIrSignature,
+    pub(super) declaration: ConstructorDeclaration,
+    pub(super) access: IrConstructorAccess,
 }
 
 /// The constructor that builds a materialized class, which an interface does not have.
@@ -65,6 +74,33 @@ pub(super) struct LocalConstruction {
     pub(super) access: IrConstructorAccess,
     /// Whether [`MaterializedLocalClass::class`] is an object.
     pub(super) object: bool,
+    /// The class's secondary constructors, in the order of their places from 1.
+    pub(super) secondaries: Vec<LocalSecondaryConstruction>,
+}
+
+impl LocalConstruction {
+    /// The constructor `signature` of the class, by its place, when the class declares it.
+    fn select(&self, signature: &KlibIrSignature) -> Option<LocalConstructor> {
+        if self.constructor == *signature {
+            return Some(LocalConstructor {
+                declaration: self.declaration.clone(),
+                access: self.access,
+                object: self.object,
+                ordinal: 0,
+            });
+        }
+        let index = self
+            .secondaries
+            .iter()
+            .position(|secondary| secondary.constructor == *signature)?;
+        let secondary = &self.secondaries[index];
+        Some(LocalConstructor {
+            declaration: secondary.declaration.clone(),
+            access: secondary.access,
+            object: false,
+            ordinal: u32::try_from(index + 1).expect("a constructor ordinal fits u32"),
+        })
+    }
 }
 
 /// One file-local class or interface materialized in the unit that lowers its library's bodies.
@@ -124,15 +160,27 @@ pub(super) struct LocalMemberFields<'a> {
 pub(super) enum LocalBody<'a> {
     Initialize(LocalInitialize<'a>),
     Member(LocalMemberFields<'a>),
+    /// A secondary constructor's delegation and statements.
+    Delegation(LocalSecondaryBody<'a>),
 }
 
 impl<'a> LocalBody<'a> {
     pub(super) fn member_fields(&self) -> Option<&LocalMemberFields<'a>> {
         match self {
             Self::Member(fields) => Some(fields),
-            Self::Initialize(_) => None,
+            Self::Initialize(_) | Self::Delegation(_) => None,
         }
     }
+}
+
+/// The delegation of a file-local class's secondary constructor, lowered in the frame of the
+/// class's members.
+pub(super) struct LocalSecondaryBody<'a> {
+    pub(super) member: LocalMemberFields<'a>,
+    /// The constructor's index among the class's secondary constructors.
+    pub(super) secondary: usize,
+    /// The serialized argument it passes for each parameter of the constructor it delegates to.
+    pub(super) arguments: Vec<Option<KlibIrExprId>>,
 }
 
 /// Where a lowering reads the library that owns the body, and how it checks a root delegation.
@@ -184,6 +232,7 @@ pub(super) struct MemberOverride {
     pub(super) identity: KlibDependencyCallable,
     pub(super) owner: TypeName,
     pub(super) declared_parameters: Vec<Ty>,
+    pub(super) declared_parameter_identities: Vec<crate::fir::ResolvedParameterIdentity>,
     pub(super) declared_result: Ty,
     pub(super) applied_parameters: Vec<Ty>,
     pub(super) applied_result: Ty,
@@ -241,6 +290,7 @@ pub(super) fn substitute_applied_signature(
 pub(super) fn declared_override(
     identity: KlibDependencyCallable,
     declarations: &dyn crate::symbol_source::SymbolSource,
+    bodies: &KlibDeclarationBodies,
     supertypes: &[Ty],
     property: bool,
     applied_supertype: &dyn Fn(Ty, TypeName) -> Option<Ty>,
@@ -263,6 +313,7 @@ pub(super) fn declared_override(
     realized_member_override(
         identity,
         &realization,
+        bodies,
         property,
         supertypes,
         applied_supertype,
@@ -276,9 +327,10 @@ pub(super) fn declared_override(
 /// own type parameters with the arguments of the supertype whose hierarchy reaches it. A
 /// supertype is never selected by its position. `property` declines a getter whose declaration
 /// still has value parameters.
-pub(super) fn realized_member_override(
+fn realized_member_override(
     identity: KlibDependencyCallable,
     realization: &crate::libraries::ExternalCallableRealization,
+    bodies: &KlibDeclarationBodies,
     property: bool,
     supertypes: &[Ty],
     applied_supertype: &dyn Fn(Ty, TypeName) -> Option<Ty>,
@@ -297,7 +349,17 @@ pub(super) fn realized_member_override(
     {
         return Err(mismatch("an override's class contract names another owner"));
     }
-    let (declared_parameters, declared_result) = declared_member_signature(realization);
+    let compiled = match realization.klib_body_callable() {
+        Some(selected) => super::member_override_abi::MemberSignature::compiled(selected, bodies)?,
+        None => None,
+    };
+    let (declared_parameters, declared_result, declared_parameter_identities) = match compiled {
+        Some(signature) => (signature.params, signature.ret, signature.identities),
+        None => {
+            let (params, ret) = declared_member_signature(realization);
+            (params, ret, Vec::new())
+        }
+    };
     if property && !declared_parameters.is_empty() {
         return Err(mismatch(
             "an object literal overrides a property with parameters",
@@ -315,6 +377,7 @@ pub(super) fn realized_member_override(
         identity,
         owner,
         declared_parameters,
+        declared_parameter_identities,
         declared_result,
         applied_parameters,
         applied_result,
@@ -404,7 +467,10 @@ fn supertype_application(
             Some(_) => return Err(mismatch("an object repeats one overridden supertype")),
         }
     }
-    found.ok_or_else(|| mismatch("an override's declaring type is not a supertype of the object"))
+    // `Any` is the supertype of every class, declared or not.
+    found
+        .or_else(|| (owner == crate::types::type_name("kotlin/Any")).then(|| Ty::obj_name(owner)))
+        .ok_or_else(|| mismatch("an override's declaring type is not a supertype of the object"))
 }
 
 struct AdmittedInterface {
@@ -459,6 +525,8 @@ pub(super) struct PreparedLocalClass<'a> {
     pub(super) receiver_symbol: &'a KlibIrSymbol,
     pub(super) receiver_ty: Ty,
     pub(super) init_header: FunctionHeader,
+    /// The constructors that delegate to another constructor of the class, in place order.
+    pub(super) secondaries: Vec<super::same_library_secondary::PreparedLocalSecondary<'a>>,
     pub(super) steps: Vec<InitializationStep<'a>>,
     pub(super) members: Vec<PreparedMember<'a>>,
     /// An inner class's outer instance.
@@ -927,14 +995,10 @@ pub(super) fn link<'bodies>(
         let Some(construction) = &known.construction else {
             return Err(mismatch("a constructor names an interface"));
         };
-        if construction.constructor != *signature {
-            return Err(unsupported("a non-public class with another constructor"));
-        }
-        return Ok(LocalLink::Ready(LocalConstructor {
-            declaration: construction.declaration.clone(),
-            access: construction.access,
-            object: construction.object,
-        }));
+        return construction
+            .select(signature)
+            .map(LocalLink::Ready)
+            .ok_or_else(|| mismatch("a constructor is not one of its materialized class"));
     }
     let Some((class_arena, class)) = source
         .bodies
@@ -953,8 +1017,24 @@ pub(super) fn link<'bodies>(
             "a constructor receiver or context",
         ));
     }
+    // The class installs with all of its constructors, whichever of them a body names first.
+    let constructors = super::same_library_secondary::constructors(arena, class)?;
+    let primary = constructors.primary;
+    if primary.base.symbol.signature != *signature
+        && !constructors
+            .secondaries
+            .iter()
+            .any(|secondary| secondary.base.symbol.signature == *signature)
+    {
+        return Err(mismatch("a constructor is not one of its class's"));
+    }
     Ok(LocalLink::Prepared(Box::new(prepare(
-        source, signature, arena, class, function, key,
+        source,
+        &primary.base.symbol.signature,
+        arena,
+        class,
+        primary,
+        key,
     )?)))
 }
 
@@ -1387,19 +1467,11 @@ fn prepare_class<'a>(
     {
         return Err(unsupported("a non-public enum"));
     }
-    let constructors = class
-        .members
-        .iter()
-        .filter_map(|member| match member {
-            KlibIrMember::Function(id) => {
-                let member = arena.function(*id);
-                member.constructor.then_some(member)
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    if constructors.len() != 1 || constructors[0].base.symbol.signature != *signature {
-        return Err(unsupported("a non-public class with another constructor"));
+    let constructors = super::same_library_secondary::constructors(arena, class)?;
+    if constructors.primary.base.symbol.signature != *signature {
+        return Err(mismatch(
+            "a class is prepared by a constructor that is not primary",
+        ));
     }
     let delegation =
         superclass_delegation(arena, &class.base.symbol, function, source.validate_root)?;
@@ -1553,6 +1625,34 @@ fn prepare_class<'a>(
         &resolve,
     )?;
     let class_type_parameter_bounds = bounds.clone();
+    let class_parameters = KlibBodyClassParameters {
+        formals: formals.clone().into_boxed_slice(),
+        bounds: bounds.into_boxed_slice(),
+        variances: variances.into_boxed_slice(),
+        own_count: class.type_parameters.len(),
+    };
+    let secondaries = if constructors.secondaries.is_empty() {
+        Vec::new()
+    } else if object || value || outer_instance.is_some() {
+        return Err(unsupported(
+            "a secondary constructor of a non-public object, value class or inner class",
+        ));
+    } else {
+        let frame = super::same_library_secondary::SecondaryClass {
+            arena,
+            classifier: class_name,
+            parameters: &class_parameters,
+            receiver,
+            self_type,
+            types: &types,
+            resolve: &resolve,
+        };
+        constructors
+            .secondaries
+            .iter()
+            .map(|secondary| super::same_library_secondary::prepare(&frame, secondary))
+            .collect::<Result<Vec<_>, _>>()?
+    };
     Ok(PreparedLocalClass {
         key,
         classifier: class_name,
@@ -1572,12 +1672,7 @@ fn prepare_class<'a>(
             let declaration = ConstructorDeclaration::local(
                 class_name,
                 params,
-                KlibBodyClassParameters {
-                    formals: formals.clone().into_boxed_slice(),
-                    bounds: bounds.into_boxed_slice(),
-                    variances: variances.into_boxed_slice(),
-                    own_count: class.type_parameters.len(),
-                },
+                class_parameters,
                 defaults.into_iter().collect(),
             );
             if outer_instance.is_some() {
@@ -1596,6 +1691,7 @@ fn prepare_class<'a>(
         receiver_symbol: &receiver.base.symbol,
         receiver_ty: self_type,
         init_header,
+        secondaries,
         steps,
         members,
         outer: outer_instance,
@@ -2244,10 +2340,18 @@ fn member_overrides(
             &formals,
             arguments,
         )?;
+        let declared_parameter_identities = match realization.klib_body_callable() {
+            Some(selected) => {
+                super::member_override_abi::MemberSignature::compiled(selected, scope.bodies)?
+                    .map_or_else(Vec::new, |signature| signature.identities)
+            }
+            None => Vec::new(),
+        };
         overrides.push(MemberOverride {
             identity,
             owner: owner_name,
             declared_parameters: declared_signature.parameters,
+            declared_parameter_identities,
             declared_result: declared_signature.result,
             applied_parameters,
             applied_result,
@@ -2485,13 +2589,13 @@ fn variance(parameter: &KlibIrTypeParameter) -> Result<TypeVariance, KlibBodyDec
     }
 }
 
-struct ConstructorParameters {
-    params: Vec<Ty>,
-    defaults: Vec<bool>,
-    arguments: Vec<IrCtorArg>,
+pub(super) struct ConstructorParameters {
+    pub(super) params: Vec<Ty>,
+    pub(super) defaults: Vec<bool>,
+    pub(super) arguments: Vec<IrCtorArg>,
 }
 
-fn constructor_parameters(
+pub(super) fn constructor_parameters(
     arena: &KlibIrArena,
     function: &KlibIrFunction,
     types: &KlibTypeParameters,
@@ -2610,9 +2714,12 @@ pub(super) fn constructor_access(function: &KlibIrFunction) -> IrConstructorAcce
     }
 }
 
-/// The construction target recorded for a same-library primary constructor.
-pub(super) fn construction_target(access: IrConstructorAccess) -> IrConstructorTarget {
-    IrConstructorTarget { ordinal: 0, access }
+/// The construction target recorded for a same-library constructor at its place in its class.
+pub(super) fn construction_target(
+    access: IrConstructorAccess,
+    ordinal: u32,
+) -> IrConstructorTarget {
+    IrConstructorTarget { ordinal, access }
 }
 
 /// The class shape a prepared file-local class installs. Its supertypes are the authenticated
@@ -2737,6 +2844,23 @@ mod tests {
                 &lookup
             ),
             Err(mismatch("an object repeats one overridden supertype")),
+        );
+    }
+
+    #[test]
+    fn any_is_the_supertype_of_an_object_that_declares_none() {
+        let lookup = |_: Ty, _: TypeName| None;
+        let any = type_name("kotlin/Any");
+        assert_eq!(
+            supertype_application(&[], any, &lookup),
+            Ok(Ty::obj_name(any))
+        );
+        let other = type_name("fixture/Tag");
+        assert_eq!(
+            supertype_application(&[], other, &lookup),
+            Err(mismatch(
+                "an override's declaring type is not a supertype of the object"
+            )),
         );
     }
 

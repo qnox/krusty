@@ -739,7 +739,7 @@ impl<'a> BodyLowering<'a> {
             .ok_or_else(|| mismatch("an object literal delegates to a class it does not extend"))?;
         let operands =
             self.constructor_operands(access, 0, ty, super::ConstructorRole::Delegation)?;
-        if operands.declaration.classifier != superclass || operands.local_access.is_some() {
+        if operands.declaration.classifier != superclass || operands.local_target.is_some() {
             return Err(mismatch(
                 "an object literal delegates to another class than its superclass",
             ));
@@ -1165,11 +1165,13 @@ impl<'a> BodyLowering<'a> {
                         }
                         None => None,
                     };
+                    let property_ordinal =
+                        self.ir.classes[class_id as usize].properties.len() as u32;
                     let dispatched = self.record_property_override(
                         &name,
                         &getter,
                         fun,
-                        owner,
+                        (owner, property_ordinal),
                         &supertypes,
                         ret,
                     )?;
@@ -1488,7 +1490,7 @@ impl<'a> BodyLowering<'a> {
                     applied_result: record.applied_result,
                     implementation_parameters: params.to_vec(),
                     implementation_parameter_identities: Vec::new(),
-                    overridden_parameter_identities: Vec::new(),
+                    overridden_parameter_identities: record.declared_parameter_identities,
                     implementation_result: ret,
                     suspend: false,
                     has_kotlin_superclass_override: false,
@@ -1546,15 +1548,14 @@ impl<'a> BodyLowering<'a> {
         name: &str,
         getter: &KlibIrFunction,
         fun: FunId,
-        owner: TypeName,
+        (owner, property): (TypeName, u32),
         supertypes: &ObjectSupertypes,
         ty: Ty,
     ) -> Lowered<bool> {
         use crate::fir::ResolvedPropertyOverrideTarget;
         let mut dispatched = false;
-        // The getter realizes one declaration, the first it overrides; each declaration a fake
-        // override stands for is an edge it overrides.
-        let mut realized = None;
+        // The getter is the implementation of every edge it overrides; each declaration a fake
+        // override stands for is one edge.
         let mut records = Vec::new();
         for symbol in &getter.overridden {
             for record in self.linker.dependency_overrides(
@@ -1582,13 +1583,15 @@ impl<'a> BodyLowering<'a> {
                 continue;
             }
             let target = ResolvedPropertyOverrideTarget::External(external);
-            let realized = *realized.get_or_insert(target);
             self.ir
                 .property_overrides
                 .entry(owner)
                 .or_default()
                 .push(IrPropertyOverride {
-                    implementation: realized,
+                    implementation: crate::ir::IrPropertyImplementation::Lexical {
+                        owner,
+                        property,
+                    },
                     implementation_getter: Some(fun),
                     implementation_setter: None,
                     implementation_owner: owner,

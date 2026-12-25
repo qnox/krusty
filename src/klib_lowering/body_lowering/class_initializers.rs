@@ -172,24 +172,11 @@ impl<'a> BodyLowering<'a> {
             .zip(&declared.fields)
             .map(|(field, declared)| (&field.base.symbol, declared.ty, declared.is_final()))
             .collect::<Vec<_>>();
-        let crate::ir::CtorDelegateTarget::This { target_params, .. } =
-            &declared.secondary_ctors[secondary].delegate
-        else {
-            return Err(mismatch(
-                "a delegation within the class reaches another class's constructor",
-            ));
-        };
-        let target = target_params.clone();
         // The target's parameters follow the constructor prefix, the outer instance an inner
         // class's delegation reaches with, which the constructor passes on unchanged.
         let arguments = arguments
             .get(usize::from(member.outer.is_some())..)
             .ok_or_else(|| mismatch("an inner class's delegation passes no outer instance"))?;
-        if target.len() != arguments.len() {
-            return Err(mismatch(
-                "a delegation within the class passes another number of arguments",
-            ));
-        }
         self.instance_storage = Some(super::instance_storage::InstanceStorageFrame::member(
             class,
             member.declaring,
@@ -199,6 +186,48 @@ impl<'a> BodyLowering<'a> {
             false,
         ));
         self = self.reading_outer_instance(class, member.outer);
+        self.delegation_arguments(class, secondary, arguments)?;
+        self.body(statements)
+    }
+
+    /// A secondary constructor of a file-local class delegating to another of its constructors:
+    /// the delegation's arguments become the arguments of the class's secondary constructor, then
+    /// its own statements run as a member of the class does. The frame already reads the class's
+    /// fields.
+    pub(in super::super) fn delegate_local(
+        mut self,
+        delegation: &super::super::same_library_class::LocalSecondaryBody<'a>,
+        statements: &'a [KlibIrStatement],
+    ) -> Lowered<ExprId> {
+        self.delegation_arguments(
+            delegation.member.class,
+            delegation.secondary,
+            &delegation.arguments,
+        )?;
+        self.body(statements)
+    }
+
+    /// The arguments the class's secondary constructor `secondary` passes the constructor of the
+    /// class it delegates to, lowered in the constructor's frame.
+    fn delegation_arguments(
+        &mut self,
+        class: ClassId,
+        secondary: usize,
+        arguments: &[Option<crate::metadata::klib_ir::tree::KlibIrExprId>],
+    ) -> Lowered<()> {
+        let crate::ir::CtorDelegateTarget::This { target_params, .. } =
+            &self.ir.classes[class as usize].secondary_ctors[secondary].delegate
+        else {
+            return Err(mismatch(
+                "a delegation within the class reaches another class's constructor",
+            ));
+        };
+        let target = target_params.clone();
+        if target.len() != arguments.len() {
+            return Err(mismatch(
+                "a delegation within the class passes another number of arguments",
+            ));
+        }
         // The arguments read the constructor's own parameters, which this frame numbers as the
         // constructor does.
         let mut lowered = Vec::with_capacity(arguments.len());
@@ -212,7 +241,7 @@ impl<'a> BodyLowering<'a> {
         let delegating = &mut self.ir.classes[class as usize].secondary_ctors[secondary];
         delegating.delegate_args = lowered;
         delegating.default_parameters = omitted;
-        self.body(statements)
+        Ok(())
     }
 
     /// The operand of a delegation's parameter `ordinal` of type `ty` it leaves to the
