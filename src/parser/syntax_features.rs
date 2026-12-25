@@ -21,6 +21,9 @@ pub(super) struct SyntaxFeatures {
     /// `ContextParameters` is on, so a class cannot carry a context clause.
     pub(super) context_parameters: bool,
     pub(super) when_guards: bool,
+    /// `ParseLambdaWithSuspendModifier`: `suspend { … }` is a suspend lambda literal. Off, it is a
+    /// call to the function `suspend` with a trailing lambda.
+    pub(super) suspend_lambda_modifier: bool,
 }
 
 impl SyntaxFeatures {
@@ -35,6 +38,7 @@ impl SyntaxFeatures {
             context_receivers: features.has("ContextReceivers"),
             context_parameters: features.has("ContextParameters"),
             when_guards: features.has("WhenGuards"),
+            suspend_lambda_modifier: features.has("ParseLambdaWithSuspendModifier"),
         }
     }
 }
