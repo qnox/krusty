@@ -253,6 +253,32 @@ impl super::JvmLibraries {
         receiver: Ty,
         property: &str,
     ) -> crate::libraries::PropertySet {
+        self.accessor_properties_through(source, receiver, property, false)
+    }
+
+    /// The writable face of the Java synthetic property `property` seen through a Kotlin
+    /// receiver. kotlinc pairs the Java getter with the `set` function of the receiver's whole
+    /// scope, so a Kotlin subclass that declares `fun setLoader(...)` beside the inherited Java
+    /// `getLoader()` makes `loader` a `var` there.
+    pub(super) fn kotlin_receiver_synthetic_setter(
+        &self,
+        source: &dyn SymbolSource,
+        receiver: Ty,
+        property: &crate::libraries::PropertyInfo,
+    ) -> Option<crate::libraries::PropertyInfo> {
+        self.accessor_properties_through(source, receiver, &property.name, true)
+            .overloads
+            .into_iter()
+            .find(|paired| paired.getter.name == property.getter.name && paired.setter.is_some())
+    }
+
+    fn accessor_properties_through(
+        &self,
+        source: &dyn SymbolSource,
+        receiver: Ty,
+        property: &str,
+        through_kotlin_receiver: bool,
+    ) -> crate::libraries::PropertySet {
         let Some(classifier) = receiver
             .non_null()
             .kotlin_class_internal()
@@ -260,7 +286,7 @@ impl super::JvmLibraries {
         else {
             return crate::libraries::PropertySet::default();
         };
-        if classifier.is_kotlin {
+        if classifier.is_kotlin != through_kotlin_receiver {
             return crate::libraries::PropertySet::default();
         }
 
