@@ -1683,18 +1683,18 @@ fn a_failing_iconv_call_sets_the_errno_the_program_reads() {
     );
 }
 
-/// kotlinc-native's output for `source`, and what krusty's dynamic program prints.
-fn dynamic_program_outputs(source: &str) -> (String, String) {
-    let Some(target) = host() else {
-        return Default::default();
-    };
+/// kotlinc-native's output for `source`, and what krusty's dynamic program prints. `None` when
+/// this host or checkout lacks a requirement (which `require` turns into a failure where CI
+/// demands it); a result always carries kotlinc-native's real, non-empty answer.
+fn dynamic_program_outputs(source: &str) -> Option<(String, String)> {
+    let target = host()?;
     let Some(stdlib) = stdlib() else {
         require("the Native stdlib KLIB");
-        return Default::default();
+        return None;
     };
     let Some(root) = crate::reference_recording_support::kotlin_native_root() else {
         require("the Kotlin/Native distribution");
-        return Default::default();
+        return None;
     };
     let scratch = Scratch::new();
     let oracle = scratch.0.join("oracle");
@@ -1736,18 +1736,21 @@ fn dynamic_program_outputs(source: &str) -> (String, String) {
     let output = common::run_freshly_written(Command::new(&executable).env_clear())
         .expect("run the Native program");
     assert_eq!(output.status.code(), Some(0));
-    (
+    assert!(
+        !expected.is_empty(),
+        "kotlinc-native printed nothing, so it proves nothing"
+    );
+    Some((
         expected,
         String::from_utf8(output.stdout).expect("UTF-8 output"),
-    )
+    ))
 }
 
 /// A dynamic program's `box()` answer must be what kotlinc-native's program printed.
 fn dynamic_program_prints_what_kotlinc_native_prints(source: &str, official: &str) {
-    let (expected, krusty) = dynamic_program_outputs(source);
-    if expected.is_empty() {
+    let Some((expected, krusty)) = dynamic_program_outputs(source) else {
         return;
-    }
+    };
     assert_eq!(expected, official, "kotlinc-native's answer");
     assert_eq!(
         krusty,
@@ -1837,10 +1840,9 @@ fun box(): String {
     return \"OK\"
 }
 ";
-    let (expected, krusty) = dynamic_program_outputs(source);
-    if expected.is_empty() {
+    let Some((expected, krusty)) = dynamic_program_outputs(source) else {
         return;
-    }
+    };
     assert_eq!(
         expected, "OK\nbye\n",
         "kotlinc-native runs the handler at exit"
