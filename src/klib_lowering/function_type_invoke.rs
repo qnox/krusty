@@ -207,7 +207,11 @@ pub(super) fn publish_signature(
     member: InvokeImplementation<'_>,
 ) -> Result<(), KlibBodyDeclineReason> {
     match FunctionTypeInvoke::of(declarations, signature)? {
-        Some(invoke) => invoke.publish(ir, member),
-        None => Ok(()),
+        // An interface extending several function types inherits the `invoke` of each, and a member
+        // overrides only the one of its own arity.
+        Some(invoke) if invoke.declared_parameters.len() == member.parameters.len() => {
+            invoke.publish(ir, member)
+        }
+        _ => Ok(()),
     }
 }
