@@ -2895,7 +2895,7 @@ impl JvmLibraries {
             overloads.extend(self.builtin_property_realization(
                 recv,
                 name,
-                &functions,
+                &mut functions,
                 mapped_property,
                 function_renames,
             ));

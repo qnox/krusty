@@ -773,9 +773,6 @@ statics/incInClassObject.kt
 strictEquals/delegated.kt
 strictEquals/generic.kt
 strictEquals/typealiasInBound.kt
-strings/charSequenceGet.kt
-strings/charSequenceSubSequence.kt
-strings/kt3571.kt
 strings/rawStringsWithManyQuotes.kt
 strings/trimOptimization.kt
 super/enclosedVar.kt
