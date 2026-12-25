@@ -636,8 +636,11 @@ impl P<'_> {
             let mut depth = 1;
             while depth > 0 {
                 if depth == 1 && self.eat_ident("when") && self.eat_punct('=') {
-                    let constant = self.dotted()?;
-                    when = constant.rsplit('.').next().map(str::to_owned);
+                    // Another annotation's `when` may hold any value; the skipping below
+                    // consumes one that is not a name.
+                    if let Some(constant) = self.dotted() {
+                        when = constant.rsplit('.').next().map(str::to_owned);
+                    }
                     continue;
                 }
                 match self.bump() {

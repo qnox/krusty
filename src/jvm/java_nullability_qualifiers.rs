@@ -2,8 +2,9 @@
 //!
 //! Java source headers and classfiles are separate providers. Both resolve an annotation to one
 //! interned JVM classifier identity before consulting this table, then publish the same
-//! [`JavaNullability`] fact. The table is kotlinc's `JavaNullabilityAnnotationSettings`. Descriptor parsing stays at the classfile boundary; source spellings
-//! stay in the Java parser until the source-stub provider resolves them through its imports.
+//! [`JavaNullability`] fact. The table is kotlinc's `JavaNullabilityAnnotationSettings`. Descriptor
+//! parsing stays at the classfile boundary; source spellings stay in the Java parser until the
+//! source-stub provider resolves them through its imports.
 
 use std::sync::OnceLock;
 

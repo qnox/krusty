@@ -146,3 +146,31 @@ fn java_source_jsr305_annotations_are_enforced_without_a_flag() {
     );
     assert_rejected_like_kotlinc(&result, &expected_errors());
 }
+
+/// Only JSR-305's `when` names a constant; another annotation may declare an element of that name
+/// with any type.
+#[test]
+fn an_unrelated_when_element_does_not_stop_a_java_source_from_parsing() {
+    let annotations = [
+        annotation("sample", "Scheduled", "String when();"),
+        annotation("sample", "Retry", "int when();"),
+        annotation("sample", "Rule", "String[] when();"),
+    ];
+    let (library, _) =
+        common::javac_compile(&annotations, &[]).expect("javac compiles the annotations");
+    const JAVA: &str = "import sample.*;\n\
+        public class Jobs {\n\
+        \x20   @Scheduled(when = \"daily\") public String daily() { return \"\"; }\n\
+        \x20   @Retry(when = 3) public String retry() { return \"\"; }\n\
+        \x20   @Rule(when = {\"a\", \"b\"}) public String rule() { return \"\"; }\n\
+        }\n";
+    const KOTLIN: &str = "fun lengths(jobs: Jobs): Int =\n\
+        \x20   jobs.daily().length + jobs.retry().length + jobs.rule().length\n\
+        fun wrong(jobs: Jobs): Int = jobs.daily()\n";
+    let result =
+        common::compiler_diagnostics(&[("Jobs.java", JAVA), ("Use.kt", KOTLIN)], &[library]);
+    assert_rejected_like_kotlinc(
+        &result,
+        &["Use.kt:3:30: return type mismatch: expected 'Int', actual 'String!'.".to_string()],
+    );
+}
