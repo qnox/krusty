@@ -44,7 +44,15 @@ impl Checker<'_> {
             // conditional's context asks for another. `v: T` in the false branch of `v !is A`
             // reads as `A`, but the same value is still `T`; project it while this branch's lexical
             // flow frame is alive so the enclosing join does not widen `T & A` to `Any?`.
-            let projected = c.recorded_branch_type_for_expected(scope, branch, actual, expected);
+            let projected = match c.declared_branch_read(scope, branch, actual, expected) {
+                Some(declared) => {
+                    if declared != actual {
+                        c.record_branch_flow_type(branch, actual);
+                    }
+                    declared
+                }
+                None => c.recorded_branch_type_for_expected(scope, branch, actual, expected),
+            };
             if projected != actual {
                 // The numeric conversion already records the adaptation. The arithmetic
                 // expression keeps its operand width, so `2147483647 + 1` wraps as `Int`
@@ -184,6 +192,7 @@ impl Checker<'_> {
                         e,
                     );
                     self.record_flexible_join(e, [then_branch, eb], result, false);
+                    self.record_conditional_flow_type(e, [(then_branch, tt), (eb, et)]);
                     self.complete_conditional_branches(
                         scope,
                         e,

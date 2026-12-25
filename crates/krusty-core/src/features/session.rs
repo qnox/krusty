@@ -11,6 +11,7 @@ pub struct Session {
     features: LangFeatures,
     module_name: Box<str>,
     worker_threads: NonZeroUsize,
+    actualizes_past_frontend_errors: bool,
 }
 
 impl Session {
@@ -23,6 +24,7 @@ impl Session {
             features,
             module_name: module_name.into(),
             worker_threads: std::thread::available_parallelism().unwrap_or(NonZeroUsize::MIN),
+            actualizes_past_frontend_errors: false,
         }
     }
 
@@ -31,6 +33,20 @@ impl Session {
     pub fn with_worker_threads(mut self, threads: NonZeroUsize) -> Self {
         self.worker_threads = threads;
         self
+    }
+
+    /// This compilation with its IR actualization reported past frontend errors, as kotlinc's own
+    /// diagnostic test pipeline (`RUN_PIPELINE_TILL: FIR2IR`) does. kotlinc's command line stops
+    /// at a frontend error and never reaches IR actualization, so only a test harness sets this.
+    pub fn with_actualization_past_frontend_errors(mut self, enabled: bool) -> Self {
+        self.actualizes_past_frontend_errors = enabled;
+        self
+    }
+
+    /// Whether the diagnostics of IR actualization are reported although the frontend reported
+    /// errors.
+    pub fn actualizes_past_frontend_errors(&self) -> bool {
+        self.actualizes_past_frontend_errors
     }
 
     /// How many threads the compilation spends on work that is independent, such as the files

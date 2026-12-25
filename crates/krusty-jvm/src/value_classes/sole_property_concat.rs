@@ -177,7 +177,7 @@ mod tests {
                 params: None,
                 interface: false,
                 module_target: None,
-                target: any_to_string_target,
+                target: any_to_string_target.clone(),
             }),
             dispatch_receiver: Some(coerced_str_to_string),
             args: vec![],

@@ -176,6 +176,75 @@ impl Checker<'_> {
         }
     }
 
+    /// The declared type of a smart-cast stable value that is the branch of a conditional whose
+    /// expectation a declaration's result gave (a return type): kotlinc reads such
+    /// a branch at its declared type when the expectation accepts it, where a call argument keeps
+    /// the branch's smart cast.
+    pub(super) fn declared_branch_read(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        branch: ExprId,
+        actual: Ty,
+        expected: Ty,
+    ) -> Option<Ty> {
+        let declared_conditional = self.expectation_frames.last().is_some_and(|frame| {
+            frame.is_declared()
+                && matches!(
+                    self.file.expr(frame.expression()),
+                    crate::ast::Expr::If { .. } | crate::ast::Expr::When { .. }
+                )
+        });
+        // A scalar smart cast is read as the scalar: the conditional joins its arms as that
+        // primitive and boxes once, where a declared read would join them as the reference.
+        if !declared_conditional
+            || !actual.is_reference()
+            || self.unnarrowed_read_path(branch, false).is_none()
+        {
+            return None;
+        }
+        self.record_unnarrowed_argument(scope, branch, actual, expected);
+        self.unnarrowed_dispatch_calls.get(&branch).copied()
+    }
+
+    /// Keep `narrowed`, the type `branch` has before it is read at its declared type.
+    pub(super) fn record_branch_flow_type(&mut self, branch: ExprId, narrowed: Ty) {
+        self.branch_flow_types.insert(branch, narrowed);
+    }
+
+    /// Record the type `conditional` has when its `branches` are read narrowed, when any of them
+    /// is read at its declared type: kotlinc types the conditional by its branches' own types,
+    /// whatever type each is read at, so a variable assigned the conditional is smart cast to it.
+    pub(super) fn record_conditional_flow_type(
+        &mut self,
+        conditional: ExprId,
+        branches: impl IntoIterator<Item = (ExprId, Ty)>,
+    ) {
+        let mut any = false;
+        let mut joined: Option<Ty> = None;
+        for (branch, ty) in branches {
+            let flow = self.branch_flow_types.get(&branch).copied();
+            any |= flow.is_some();
+            let flow = flow.unwrap_or(ty);
+            joined = match joined {
+                None => Some(flow),
+                Some(previous) => {
+                    super::conditional_branch::common_value_supertype(self, previous, flow)
+                }
+            };
+            if joined.is_none() {
+                return;
+            }
+        }
+        if let (true, Some(joined)) = (any, joined) {
+            self.conditional_flow_types.insert(conditional, joined);
+        }
+    }
+
+    /// The type `value` is smart cast to when it is a conditional that [`Self::record_conditional_flow_type`] kept.
+    pub(super) fn conditional_flow_type(&self, value: ExprId) -> Option<Ty> {
+        self.conditional_flow_types.get(&value).copied()
+    }
+
     /// The type the value a `return` hands to its function has at that boundary. A smart-cast
     /// stable value is read at its declared type when the function's result type already accepts
     /// it, as a call argument is: kotlinc narrows it only where its consumer needs the narrower

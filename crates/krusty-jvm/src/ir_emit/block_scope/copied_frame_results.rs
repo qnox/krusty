@@ -3,7 +3,7 @@
 use super::inline_coercion::PendingPreCloseCopiedResult;
 use super::spliced_lambda_result_owner;
 use crate::ir_emit::declaration_types::jvm_is_erased_top;
-use crate::ir_emit::{ir_ty_to_jvm, CodeBuilder, Emitter, Ty};
+use crate::ir_emit::{checkcast_internal, ir_ty_to_jvm, type_descriptor, CodeBuilder, Emitter, Ty};
 use krusty::ir::IrExpr;
 
 #[derive(Clone, Copy)]
@@ -197,6 +197,15 @@ impl Emitter<'_> {
         if spliced_lambda_result_owner(self.ir, arg).is_some() {
             return None;
         }
+        // A concrete reference-to-reference cast belongs inside the lambda frame before its
+        // locals end, matching `cast_lambda_result`. Only scalar boxing / Unit / erased
+        // conversions wait until after the frame's locals close.
+        if self
+            .spliced_lambda_reference_coercion(stmts, value)
+            .is_some()
+        {
+            return None;
+        }
         self.transformed_result(value)
             .is_none()
             .then_some(CopiedFrameResult::Coercion {
@@ -205,6 +214,114 @@ impl Emitter<'_> {
                 type_operand,
                 physical_arg: None,
             })
+    }
+
+    fn spliced_lambda_reference_coercion(
+        &self,
+        stmts: &[u32],
+        value: u32,
+    ) -> Option<(u32, String)> {
+        if !self.opens_spliced_lambda_frame(stmts) {
+            return None;
+        }
+        let IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = *self.ir.expr(value)
+        else {
+            return None;
+        };
+        if self.inline_coercions.is_deferred(value)
+            || spliced_lambda_result_owner(self.ir, arg).is_some()
+            || self.transformed_result(value).is_some()
+            || self.erased_scalar_result(arg).is_some()
+        {
+            return None;
+        }
+        let (internal, _) = self.lambda_result_cast(type_operand, self.value_ty(arg))?;
+        Some((arg, internal))
+    }
+
+    pub(super) fn emit_spliced_lambda_value(
+        &mut self,
+        block: u32,
+        stmts: &[u32],
+        value: u32,
+        code: &mut CodeBuilder,
+    ) {
+        if let Some((arg, internal)) = self.spliced_lambda_reference_coercion(stmts, value) {
+            self.emit_consumed_operand(arg, code);
+            if !code.is_dead() {
+                let class = self.cw.class_ref(&internal);
+                code.checkcast(class);
+            }
+            return;
+        }
+        self.emit_value(value, code);
+        if !code.is_dead() {
+            if let Some((internal, _)) = self.spliced_lambda_result_cast(block, stmts, value) {
+                let class = self.cw.class_ref(&internal);
+                code.checkcast(class);
+            }
+        }
+    }
+
+    /// Physical `(internal_name, physical_ty)` cast when an inline lambda method returns its
+    /// declared reference type from a narrower concrete reference carrier.
+    pub(in super::super) fn lambda_result_cast(
+        &self,
+        declared: Ty,
+        carrier: Ty,
+    ) -> Option<(String, Ty)> {
+        lambda_result_cast_for(self.ir, declared, carrier)
+    }
+
+    /// Narrow a spliced lambda's concrete reference result to the lambda's declared return type
+    /// before closing the lambda's locals and emitting its closing return `nop`.
+    pub(super) fn spliced_lambda_result_cast(
+        &self,
+        block: u32,
+        stmts: &[u32],
+        value: u32,
+    ) -> Option<(String, Ty)> {
+        let impl_fn = super::spliced_lambda_implementation(self.ir, stmts)?;
+        if self.spliced_lambda_result_read(stmts, value)
+            || self.ir.external_frame_closes.contains_key(&block)
+            || self.copied_frame_result(block, value).is_some()
+            || self
+                .spliced_lambda_result_conversion(stmts, value)
+                .is_some()
+            || self.erased_suspension_point(value).is_some()
+            || self.transformed_result(value).is_some()
+            || matches!(
+                self.ir.expr(value),
+                IrExpr::Const(krusty::ir::IrConst::Null)
+            )
+            || matches!(self.ir.expr(value), IrExpr::Try { result, .. } if self.is_value_class_ty(result))
+        {
+            return None;
+        }
+        let declared = self.ir.functions[impl_fn as usize].ret;
+        if let Some(block_ty) = self.ir.logical_type(block) {
+            if self.is_value_class_ty(&block_ty)
+                || type_descriptor(ir_ty_to_jvm(&block_ty))
+                    != type_descriptor(ir_ty_to_jvm(&declared))
+            {
+                return None;
+            }
+        }
+        let carrier = self.value_ty(value);
+        self.lambda_result_cast(declared, carrier)
+    }
+
+    pub(in super::super) fn block_value_ty(&self, block: u32, stmts: &[u32], value: u32) -> Ty {
+        if let Some((_, physical)) = self.spliced_lambda_result_cast(block, stmts, value) {
+            physical
+        } else {
+            self.value_ty(value)
+        }
     }
 
     /// Follow only transparent trailing-value blocks inside one explicitly recorded copied result
@@ -455,5 +572,99 @@ impl Emitter<'_> {
         code.forget_line();
         self.mark_expression_line(invocation, line, code);
         code.nop();
+    }
+}
+
+fn lambda_result_cast_for(
+    ir: &krusty::ir::IrFile,
+    declared: Ty,
+    carrier: Ty,
+) -> Option<(String, Ty)> {
+    let physical = ir_ty_to_jvm(&declared);
+    let is_value_class = |ty: &Ty| {
+        ty.non_null()
+            .obj_internal()
+            .is_some_and(|fq_name| crate::value_classes::is_boxed_value_class(ir, fq_name))
+    };
+    if !carrier.is_reference()
+        || matches!(carrier, Ty::Null | Ty::Unit | Ty::Nothing | Ty::Error)
+        || declared == Ty::Unit
+        || type_descriptor(physical) == "Lkotlin/Unit;"
+        || carrier.is_jvm_scalar()
+        || physical.is_jvm_scalar()
+        || is_value_class(&declared)
+        || is_value_class(&carrier)
+        || type_descriptor(carrier) == "V"
+        || type_descriptor(physical) == type_descriptor(carrier)
+    {
+        return None;
+    }
+    let internal = checkcast_internal(physical)?;
+    Some((internal, physical))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lambda_result_cast_for;
+    use krusty::ir::IrFile;
+    use krusty::types::Ty;
+
+    #[test]
+    fn lambda_result_cast_casts_concrete_reference_subtype_to_declared_interface() {
+        let ir = IrFile::default();
+        let wrapper = Ty::obj("MainKt$test$1$1");
+        let char_seq = Ty::obj("java/lang/CharSequence");
+        let string_builder = Ty::obj("java/lang/StringBuilder");
+        let function0 = Ty::obj("kotlin/jvm/functions/Function0");
+        let kfunction = Ty::obj("kotlin/reflect/KFunction");
+        let kproperty0 = Ty::obj("kotlin/reflect/KProperty0");
+
+        assert_eq!(
+            lambda_result_cast_for(&ir, char_seq, string_builder),
+            Some(("java/lang/CharSequence".to_string(), char_seq))
+        );
+        assert_eq!(
+            lambda_result_cast_for(&ir, function0, wrapper),
+            Some(("kotlin/jvm/functions/Function0".to_string(), function0))
+        );
+        assert_eq!(
+            lambda_result_cast_for(&ir, kfunction, wrapper),
+            Some(("kotlin/reflect/KFunction".to_string(), kfunction))
+        );
+        assert_eq!(
+            lambda_result_cast_for(&ir, kproperty0, wrapper),
+            Some(("kotlin/reflect/KProperty0".to_string(), kproperty0))
+        );
+    }
+
+    #[test]
+    fn lambda_result_cast_skips_same_descriptor_erased_top_scalars_null_and_value_classes() {
+        let mut ir = IrFile::default();
+        ir.insert_external_value_class_name(krusty::types::type_name("V"), Ty::String);
+
+        let wrapper = Ty::obj("MainKt$test$1$1");
+        let char_seq = Ty::obj("java/lang/CharSequence");
+        let any_ty = Ty::obj("kotlin/Any");
+        let value_ty = Ty::obj("V");
+
+        assert_eq!(lambda_result_cast_for(&ir, wrapper, wrapper), None);
+        assert_eq!(lambda_result_cast_for(&ir, any_ty, wrapper), None);
+        assert_eq!(
+            lambda_result_cast_for(&ir, Ty::Int, Ty::obj("java/lang/Integer")),
+            None
+        );
+        assert_eq!(lambda_result_cast_for(&ir, char_seq, Ty::Int), None);
+        assert_eq!(lambda_result_cast_for(&ir, char_seq, Ty::Null), None);
+        assert_eq!(lambda_result_cast_for(&ir, value_ty, Ty::String), None);
+        assert_eq!(lambda_result_cast_for(&ir, char_seq, value_ty), None);
+        assert_eq!(
+            lambda_result_cast_for(&ir, char_seq, Ty::nullable(value_ty)),
+            None
+        );
+        assert_eq!(lambda_result_cast_for(&ir, Ty::Unit, wrapper), None);
+        assert_eq!(
+            lambda_result_cast_for(&ir, Ty::obj("kotlin/Unit"), wrapper),
+            None
+        );
     }
 }
