@@ -586,9 +586,7 @@ impl SymbolResolver<'_> {
                 }),
             o.call_sig.vararg_index,
         );
-        for (formal, actual) in inferred {
-            bindings.entry(formal).or_insert(actual);
-        }
+        bindings.bind_missing(inferred);
         if let Some(expected) = expected {
             if let Some(inferred_return) = infer_generic_return_bindings_from_symbols(
                 &self.src,

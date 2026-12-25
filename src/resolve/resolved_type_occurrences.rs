@@ -190,7 +190,7 @@ impl Checker<'_> {
                     checked[ordinal].first().copied().unwrap_or(implicit),
                 )
             })
-            .collect::<crate::fx_hash::HashMap<_, _>>();
+            .collect::<crate::types::TyParamBindings>();
         let corrected = checked
             .iter()
             .map(|bounds| {
@@ -678,7 +678,7 @@ impl Checker<'_> {
                     stable[ordinal].first().copied().unwrap_or(implicit),
                 ))
             })
-            .collect::<Option<crate::fx_hash::HashMap<_, _>>>()
+            .collect::<Option<crate::types::TyParamBindings>>()
         else {
             return false;
         };

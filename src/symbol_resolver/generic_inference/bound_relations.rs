@@ -906,7 +906,11 @@ pub(crate) fn generic_binding_bound_violation_with_open(
         .iter()
         .zip(&generic_sig.formal_bounds)
         .find_map(|(formal, bounds)| {
-            if open.contains(formal.as_str()) {
+            // A formal whose binding rests only on upper constraints is the tightest upper bound
+            // seen so far, not a fixed type: its declared bounds intersect with it instead of
+            // being violated by it (`C : Collecting<A>` with `C <: Plant` only says the eventual
+            // `C` is a `Collecting<A>` that is also a `Plant`).
+            if open.contains(formal.as_str()) || bindings.is_open(formal.as_str()) {
                 return None;
             }
             let actual = bindings.get(formal.as_str()).copied()?;
