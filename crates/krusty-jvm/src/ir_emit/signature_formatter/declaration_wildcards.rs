@@ -6,9 +6,11 @@
 //! declarations. Supertypes and type-parameter bounds keep their own mode.
 
 use super::{JvmSignatureFormatter, Wildcards};
+use crate::ir_emit::field_visibility;
 use krusty::ir::{
     DeclarationAnnotations, IrClass, IrConst, IrEnclosure, IrFile, IrLocalPropertyLayout,
 };
+use krusty::types::Ty;
 
 const JVM_SUPPRESS_WILDCARDS: &str = "kotlin/jvm/JvmSuppressWildcards";
 
@@ -90,6 +92,23 @@ impl<'a> JvmSignatureFormatter<'a> {
             )
             .find_map(written);
         self.declared(own.or_else(|| class_setting(self.ir, class)))
+    }
+
+    /// The `Signature` of the instance field `index` of `class`, under the setting of the property
+    /// it backs.
+    pub(in crate::ir_emit) fn backing_field_signature(
+        &self,
+        class: &IrClass,
+        index: usize,
+        ty: &Ty,
+        type_parameter: Option<&str>,
+    ) -> Option<String> {
+        self.for_field(class, &class.fields[index].name)
+            .field_signature(
+                ty,
+                type_parameter,
+                field_visibility::backs_var_property(class, index),
+            )
     }
 
     /// This formatter for the static field `index`, a property of a class or of the file.
