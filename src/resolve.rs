@@ -7774,6 +7774,7 @@ impl<'a> Checker<'a> {
                         );
                         return Ty::Error;
                     };
+                    self.report_super_call_from_public_inline(receiver, &super_receiver_value);
                     let arg_tys = self.arg_tys(scope, args);
                     let arg_kinds = self.call_arg_kinds(scope, args);
                     // A `super<T>` qualifier matches a supertype by its simple name.
@@ -13907,6 +13908,7 @@ impl<'a> Checker<'a> {
                     );
                     return;
                 };
+                self.report_super_call_from_public_inline(receiver, &super_receiver_value);
                 let qualifier = super_name
                     .strip_prefix("super<")
                     .and_then(|tail| tail.split('>').next());
@@ -39046,6 +39048,7 @@ impl<'a> Checker<'a> {
                         );
                         return self.set(e, Ty::Error);
                     };
+                    self.report_super_call_from_public_inline(receiver, &super_receiver_value);
                     let qualifier = super_name
                         .strip_prefix("super<")
                         .and_then(|tail| tail.split('>').next());
