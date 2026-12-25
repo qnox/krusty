@@ -10,7 +10,7 @@ use crate::fir::{
     CallableId, DeclarationFlags, FirBody, FirCapture, FirCaptureSource, LocalValueId,
 };
 use crate::fx_hash::HashSet;
-use crate::ir::{ExprId, FunId, IrExpr, SameModuleInlining};
+use crate::ir::{ExprId, FunId, IrCheckedArgument, IrExpr, SameModuleInlining};
 use crate::types::{InlineParameterModifier, Ty, TyKind};
 
 #[cfg(test)]
@@ -70,6 +70,49 @@ impl BodyLowering<'_> {
             }
             None => InlineCallRoute::CompiledBody,
         }
+    }
+
+    /// Whether a dependency call's suspending literal is inlined into the current method from the
+    /// callee's compiled body, before its coroutine is transformed, instead of being expanded
+    /// structurally. The structural expansion stays when the body being lowered is itself an inline
+    /// template (its caller still owns the source map) unless the literal hands a `crossinline`
+    /// parameter to a suspend lambda, which only the compiled body regenerates, and when the
+    /// literal exits its caller's frame.
+    pub(super) fn keeps_suspend_literal_for_compiled_body(
+        &mut self,
+        can_inline: bool,
+        plan: Option<&crate::fir::FirInlineBodyPlan>,
+        arguments: &[IrCheckedArgument],
+    ) -> bool {
+        if self.ir.same_module_inlining() != SameModuleInlining::CompiledBodies || !can_inline {
+            return false;
+        }
+        let Some(lambda_parameter) = plan.and_then(crate::fir::FirInlineBodyPlan::lambda_parameter)
+        else {
+            return false;
+        };
+        arguments.iter().any(|argument| {
+            let IrCheckedArgument::Expression {
+                parameter, value, ..
+            } = *argument
+            else {
+                return false;
+            };
+            if parameter != lambda_parameter {
+                return false;
+            }
+            let IrExpr::Lambda {
+                inline_body: Some(body),
+                ..
+            } = *self.ir.expr(value)
+            else {
+                return false;
+            };
+            self.operand_suspends(body)
+                && !self.ir.record_lambda_exit(body)
+                && (self.inline_declaration.is_none()
+                    || self.regenerates_crossinline_parameter(value))
+        })
     }
 
     /// Whether `argument`, a literal written in the inline function being lowered, hands one of
