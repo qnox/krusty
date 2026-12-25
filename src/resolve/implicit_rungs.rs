@@ -12,7 +12,9 @@ use crate::types::{Ty, TyKind, TypeName};
 /// extensions: a classifier (`String` included), a type variable or its definitely-non-null
 /// intersection (`T & Any`) through its bounds, or a function type, whose members are its
 /// function classifier's (`invoke(a)` inside `fun ((A) -> R).f()`).
+/// A platform type `T!` has the members of `T`, so its receiver is consulted on its own rung.
 pub(super) fn receiver_has_member_scope(ty: Ty) -> bool {
+    let ty = ty.platform_lower_bound();
     ty == Ty::String
         || matches!(
             ty.kind(),

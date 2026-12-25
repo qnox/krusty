@@ -110,6 +110,67 @@ impl BodyLowering<'_> {
             .is_some_and(|header| header.flags.is_reified())
     }
 
+    pub(super) fn type_operation_expression(
+        &mut self,
+        expression: &crate::fir::FirExpr,
+        operation: crate::fir::FirTypeOperation,
+        operand_id: FirExprId,
+        target: Ty,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        let operand_ty = self
+            .body
+            .expr(operand_id)
+            .ok_or(FirLoweringFailure::MissingExpression(operand_id))?
+            .ty
+            .get();
+        let operand = self.expression(operand_id)?;
+        let operand = if operand_ty == Ty::Unit
+            && !matches!(operation, crate::fir::FirTypeOperation::SafeCast(_))
+        {
+            self.unit_value_after_effect(operand, true, expression.origin)
+        } else {
+            operand
+        };
+        match operation {
+            crate::fir::FirTypeOperation::NotNullAssertion => {
+                unreachable!("handled before lowering the operand")
+            }
+            crate::fir::FirTypeOperation::SafeCast(plan) => {
+                self.safe_cast_expression(operand_id, target, &plan)
+            }
+            crate::fir::FirTypeOperation::Is(plan) => Ok(self.type_test(
+                false,
+                operand,
+                operand_ty,
+                target,
+                plan.same_erased_upper_bound,
+            )),
+            crate::fir::FirTypeOperation::NotIs(plan) => Ok(self.type_test(
+                true,
+                operand,
+                operand_ty,
+                target,
+                plan.same_erased_upper_bound,
+            )),
+            crate::fir::FirTypeOperation::Cast(plan) => {
+                let cast = self.ir.add_expr(
+                    IrExpr::type_op(crate::ir::IrTypeOp::cast_to(target), operand, target)
+                        .with_erased(plan.erased)
+                        .with_same_erased_upper_bound(plan.same_erased_upper_bound)
+                        .with_narrowed_operand(plan.narrowed_operand)
+                        .with_parameter_names(
+                            plan.parameter_names
+                                .and_then(|id| self.body.cast_parameter_names(id))
+                                .cloned()
+                                .map(Box::new),
+                        ),
+                );
+                self.ir.written_casts.insert(cast);
+                Ok(cast)
+            }
+        }
+    }
+
     /// Lower `value as? T` through the shape every common-IR producer shares
     /// ([`crate::ir::IrFile::safe_cast`]).
     pub(super) fn safe_cast_expression(
