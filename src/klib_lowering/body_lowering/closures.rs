@@ -402,6 +402,10 @@ impl<'a> BodyLowering<'a> {
             })
             .cloned();
         lowering.enclosing_returns = enclosing_returns;
+        // A closure inside a returnable block may return to it: expanded where it is called, its
+        // body sits inside the block's frame, and the exit it records leaves that frame.
+        lowering.returnable_frames = self.returnable_frames.clone();
+        lowering.inherited_frames = lowering.returnable_frames.len();
         lowering.null_proven = inherited;
         lowering.object_members = self.object_members.clone();
         lowering.local_classes = self.local_classes.clone();
