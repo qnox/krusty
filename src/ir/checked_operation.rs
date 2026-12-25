@@ -60,6 +60,9 @@ pub enum IrCheckedOperation {
     /// that convert it.
     ForeignStructCall {
         target: crate::fir::ExternalCallableId,
+        /// The address of the C function when the call goes through a `CPointer<CFunction<…>>`
+        /// (`kotlinx.cinterop.invoke`, which `target` then names); `None` for a direct C call.
+        pointer: Option<ExprId>,
         arguments: Vec<ExprId>,
         parameters: Vec<Ty>,
         result: Ty,
