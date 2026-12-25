@@ -2,7 +2,7 @@
 //! this inventory to pull checked classifier facts into the IR for exactly the classifiers the file
 //! references, so later phases never reopen a provider or read a fact off a name.
 
-use super::{Callee, IrExpr, IrFile};
+use super::{Callee, CtorDelegateTarget, IrExpr, IrFile};
 use crate::fx_hash::HashSet;
 use crate::types::{Ty, TyKind, TypeName};
 
@@ -66,7 +66,20 @@ pub fn referenced_classifier_names(ir: &IrFile) -> Vec<TypeName> {
                 .iter()
                 .chain(&constructor.params)
                 .for_each(|ty| collect_classifier_names(*ty, &mut out));
+            if let CtorDelegateTarget::This { target_params, .. }
+            | CtorDelegateTarget::Super { target_params, .. } = &constructor.delegate
+            {
+                target_params
+                    .iter()
+                    .for_each(|ty| collect_classifier_names(*ty, &mut out));
+            }
         }
+        // A delegation can be the file's only mention of a type: the superclass constructor's
+        // parameters, one of which the call leaves to its default.
+        class
+            .super_ctor_params
+            .iter()
+            .for_each(|ty| collect_classifier_names(*ty, &mut out));
         for entry in &class.enum_entries {
             entry
                 .constructor_parameter_types
