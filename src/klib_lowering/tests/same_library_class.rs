@@ -661,16 +661,22 @@ fn a_file_private_class_header_is_read_from_the_library_that_serializes_its_sign
     // library's declaration.
     for module in ["alpha", "beta"] {
         assert_eq!(
-            super::super::same_library_class::declared_supertypes(&bodies, classifier(module))
-                .expect("the hierarchy authenticates"),
+            super::super::same_library_class::file_private::declared_supertypes(
+                &bodies,
+                classifier(module)
+            )
+            .expect("the hierarchy authenticates"),
             Some(vec![any]),
             "{module}"
         );
     }
     // No library serializes this module's class, nor a class at another slot.
     assert_eq!(
-        super::super::same_library_class::declared_supertypes(&bodies, classifier("gamma"))
-            .expect("an unknown library declares nothing"),
+        super::super::same_library_class::file_private::declared_supertypes(
+            &bodies,
+            classifier("gamma")
+        )
+        .expect("an unknown library declares nothing"),
         None
     );
     let other_slot = super::super::same_library_class::classifier_name(
@@ -682,7 +688,7 @@ fn a_file_private_class_header_is_read_from_the_library_that_serializes_its_sign
     )
     .expect("a file-local class has a classifier");
     assert_eq!(
-        super::super::same_library_class::declared_supertypes(&bodies, other_slot)
+        super::super::same_library_class::file_private::declared_supertypes(&bodies, other_slot)
             .expect("an unserialized slot declares nothing"),
         None
     );
