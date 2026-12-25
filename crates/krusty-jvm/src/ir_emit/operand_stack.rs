@@ -136,7 +136,7 @@ impl Emitter<'_> {
             return true;
         }
         match self.ir.expr(e) {
-            IrExpr::Break { label } | IrExpr::Continue { label } => {
+            IrExpr::Break { label, .. } | IrExpr::Continue { label } => {
                 self.loop_transfer_must_spill(label, visited_finalizers)
             }
             IrExpr::Lambda { captures, .. } => captures
