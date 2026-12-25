@@ -1,8 +1,11 @@
 //! Declaration-owned class evidence for authenticating serialized member headers.
 
+use std::sync::Arc;
+
 use crate::metadata::id_signature::KlibPublicIdSignature;
+use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
 use crate::metadata::semantic::KotlinModality;
-use crate::types::{Ty, TypeName, TypeVariance};
+use crate::types::{Ty, TypeName, TypeVariance, Visibility};
 
 #[cfg(test)]
 pub(crate) mod test_fixture;
@@ -29,9 +32,70 @@ pub struct KlibBodyClassContract {
     pub(crate) is_external: bool,
     /// Exact primary declaration, including a private primary that is not a public candidate.
     pub(crate) primary_constructor: Option<KlibPublicIdSignature>,
+    /// Visibility recorded by the producer for that exact primary declaration.
+    pub(crate) primary_constructor_visibility: Option<Visibility>,
+    /// Entries the provider paired after authenticating the plugin's parameter changes.
+    pub(crate) compiled_constructors: Arc<[CompiledConstructorEntry]>,
+    /// For the generated companion of a Native interop struct, which has no body: what its
+    /// qualified `@CStruct.VarType` and the library's `CStructVar.Type` determine.
+    pub(crate) struct_type: Option<CStructVarType>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CompiledConstructorEntry {
+    pub(crate) signature: KlibPublicIdSignature,
+    pub(crate) parameters: Box<[KlibIrSignatureType]>,
+}
+
+/// The initialization of an interop struct's generated companion, as Kotlin/Native generates it at
+/// link time: `object Companion : CStructVar.Type(size, align)`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct CStructVarType {
+    pub(crate) size: i64,
+    pub(crate) align: i32,
+    /// The primary constructor of `kotlinx.cinterop.CStructVar.Type` the object delegates to.
+    pub(crate) super_constructor: super::KlibDependencyCallable,
+}
+
+const VAR_TYPE: &str = "kotlinx/cinterop/internal/CStruct$VarType";
+pub(crate) const STRUCT_TYPE: &str = "kotlinx/cinterop/CStructVar$Type";
+
+/// The size and alignment of the single qualified `@CStruct.VarType` of `annotations`, when it
+/// carries exactly those two arguments.
+pub(crate) fn c_struct_var_type(
+    annotations: &[crate::types::ResolvedAnnotation],
+) -> Option<(i64, i32)> {
+    let identity = crate::types::type_name(VAR_TYPE);
+    let mut applications = annotations
+        .iter()
+        .filter(|annotation| annotation.annotation == identity);
+    let application = applications
+        .next()
+        .filter(|_| applications.next().is_none())?;
+    match application.arguments.as_slice() {
+        [(size, crate::types::AnnotationValue::Long(size_value)), (align, crate::types::AnnotationValue::Int(align_value))]
+            if size == "size" && align == "align" =>
+        {
+            Some((*size_value, *align_value))
+        }
+        _ => None,
+    }
 }
 
 impl KlibBodyClassContract {
+    pub(crate) fn compiled_constructor_parameters(
+        &self,
+        signature: &super::KlibDeclarationSignature,
+    ) -> Option<&[KlibIrSignatureType]> {
+        let super::KlibDeclarationSignature::Public(signature) = signature else {
+            return None;
+        };
+        self.compiled_constructors
+            .iter()
+            .find(|entry| &entry.signature == signature)
+            .map(|entry| entry.parameters.as_ref())
+    }
+
     /// Whether the checked class belongs to this exact producer module and classifier.
     pub fn matches_owner(&self, module: &str, classifier: TypeName) -> bool {
         self.module == module && self.classifier == classifier
@@ -127,7 +191,7 @@ impl KlibBodyClassContract {
             ) && !self.is_expect)
     }
 
-    /// Whether the class's own declaration creates every instance of it, through its private
+    /// Whether the class's own declaration creates every instance through its
     /// primary constructor: an object its one instance, an enum class each of its entries.
     pub(crate) fn declares_instances(&self) -> bool {
         matches!(self.kind, super::TypeKind::Object | super::TypeKind::Enum)

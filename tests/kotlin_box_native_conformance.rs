@@ -654,6 +654,23 @@ fn native_ensure_capacity_on_a_built_array_list_does_not_check_mutability() {
 }
 
 #[test]
+fn native_library_class_calls_super_of_a_member_of_a_private_superclass() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodySuperCallsMemberOfPrivateSuperclass.kt"
+    );
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodySuperCallsMemberOfPrivateSuperclass",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodySuperCallsMemberOfPrivateSuperclass"),
+        Outcome::Pass,
+        "a library class must call a member of its private superclass through super"
+    );
+}
+
+#[test]
 fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
     let source = include_str!(
         "box_regressions/multimodule/DependencyBodyConstructsPrivateClassBelowDependencyClass.kt"
@@ -670,6 +687,36 @@ fn native_library_private_class_delegates_to_a_dependency_class_constructor() {
         ),
         Outcome::Pass,
         "a private class's constructor must reach the dependency superclass constructor"
+    );
+}
+
+#[test]
+fn native_library_private_class_of_secondary_constructors_only_runs() {
+    let source =
+        include_str!("box_regressions/multimodule/dependencyPrivateSecondaryOnlyConstructors.kt");
+    super::box_reference_classes::checked_box(source, "DependencyPrivateSecondaryOnlyConstructors")
+        .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyPrivateSecondaryOnlyConstructors"),
+        Outcome::Pass,
+        "each secondary constructor of a private class must delegate to the superclass and run its initializers"
+    );
+}
+
+#[test]
+fn native_library_secondary_constructor_reordering_its_super_arguments_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/secondaryConstructorWithReorderedSuperArguments.kt"
+    );
+    super::box_reference_classes::checked_box(
+        source,
+        "SecondaryConstructorWithReorderedSuperArguments",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "SecondaryConstructorWithReorderedSuperArguments"),
+        Outcome::Pass,
+        "a delegation whose arguments are reordered must evaluate its temporaries before the super call"
     );
 }
 
@@ -705,6 +752,23 @@ fn native_official_dependency_interface_default_calls_a_private_member_in_a_lamb
             "box_regressions/multimodule/DependencyInterfaceDefaultCallsAPrivateMemberInALambda.kt"
         ),
         "DependencyInterfaceDefaultCallsAPrivateMemberInALambda",
+    );
+}
+
+#[test]
+fn native_library_body_calls_a_member_of_a_file_private_sealed_class() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyCallsMemberOfFilePrivateSealedClass.kt"
+    );
+    super::box_reference_classes::checked_box(
+        source,
+        "DependencyBodyCallsMemberOfFilePrivateSealedClass",
+    )
+    .expect("pinned kotlinc must run the exact KLIB module graph");
+    assert_eq!(
+        run_native_abi_case(source, "DependencyBodyCallsMemberOfFilePrivateSealedClass"),
+        Outcome::Pass,
+        "a private class's constructor must reach the dependency superclass constructor"
     );
 }
 
@@ -1074,6 +1138,33 @@ fn expect_worker_termination(stem: &str, process_scheduled: bool, expected: &str
         &source,
     );
     assert_eq!(outcome, Outcome::Pass, "{stem}");
+}
+
+/// PLATFORM-SPECIFIC: `kotlin.native.runtime.GC` exists only on Native, so there is no JVM oracle.
+/// `GC.lastGCInfo` is read by the standard library's own bodies, which call members of classes
+/// private to the library, some of them `external` and bound to the runtime by their symbol: a call
+/// edge to one has no provider to resolve to, so it is no callee of the lowered body.
+#[test]
+fn native_reading_the_last_collection_reaches_external_members_of_private_library_classes() {
+    let source = "@file:OptIn(kotlin.native.runtime.NativeRuntimeApi::class, kotlin.ExperimentalStdlibApi::class)\n\
+         import kotlin.native.runtime.GC\n\
+         fun box(): String {\n\
+         \x20   GC.collect()\n\
+         \x20   val info = GC.lastGCInfo ?: return \"FAIL: no collection recorded\"\n\
+         \x20   val after = info.memoryUsageAfter.values.sumOf { it.totalObjectsSizeBytes }\n\
+         \x20   return if (after >= 0) \"OK\" else \"after=\" + after\n\
+         }\n";
+    let target = host().expect("Native KLIB/runtime is required for this test");
+    let lane = NativeLane {
+        target: Some(target),
+    };
+    let outcome = lane.compile_and_run(
+        &std::env::temp_dir(),
+        "nativeGcLastInfo",
+        &[("nativeGcLastInfo.kt".to_string(), source.to_string())],
+        source,
+    );
+    assert_eq!(outcome, Outcome::Pass, "nativeGcLastInfo");
 }
 
 /// PLATFORM-SPECIFIC: `kotlin.native.concurrent.Worker` exists only on Native, so there is no JVM
@@ -2141,6 +2232,30 @@ fn native_official_dependency_interface_call_leaving_defaults_runs_the_default_e
             "box_regressions/multimodule/DependencyBodyCallsInterfaceMemberLeavingDefaults.kt"
         ),
         "DependencyBodyCallsInterfaceMemberLeavingDefaults",
+    );
+}
+
+/// A library body tests for a class private to its file and reads a member of it without
+/// constructing it: the class is lowered whole, so every member's callees are reached.
+#[test]
+fn native_official_dependency_reads_member_of_private_class_it_does_not_construct() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyReadsMemberOfPrivateClassItDoesNotConstruct.kt"
+        ),
+        "DependencyBodyReadsMemberOfPrivateClassItDoesNotConstruct",
+    );
+}
+
+/// A library body calls an abstract member of a class private to its file: the member is a slot of
+/// the class's own dispatch table, which no provider declares.
+#[test]
+fn native_official_dependency_calls_abstract_member_of_private_class() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyCallsAbstractMemberOfPrivateClass.kt"
+        ),
+        "DependencyBodyCallsAbstractMemberOfPrivateClass",
     );
 }
 
