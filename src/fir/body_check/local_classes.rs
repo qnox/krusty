@@ -32,7 +32,7 @@ impl BodyFirChecker<'_> {
 
     /// The distinct plain (non-delegated) lexical bindings of `name`, nearest first: this body's
     /// scopes, then the values it captures from enclosing bodies.
-    fn lexical_binding_sources<'s>(
+    pub(super) fn lexical_binding_sources<'s>(
         &'s self,
         name: &'s str,
     ) -> impl Iterator<Item = (Option<u32>, LocalBinding)> + 's {
@@ -1931,7 +1931,7 @@ impl BodyFirChecker<'_> {
                 delegation: u32::try_from(ordinal).map_err(|_| {
                     self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape)
                 })?,
-                value: self.value_at_selected_boundary(delegation.value, resolved.interface)?,
+                value: self.value_at_coerced_boundary(delegation.value, resolved.interface)?,
             });
         }
         let super_arguments = self.anonymous_super_arguments(transient, class)?;

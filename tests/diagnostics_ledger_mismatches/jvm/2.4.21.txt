@@ -1281,7 +1281,6 @@ compiler/testData/diagnostics/tests/crvDifferent/overrideDisabledWithFull.kt
 compiler/testData/diagnostics/tests/crvDifferent/overrideFullWithChecker.kt
 compiler/testData/diagnostics/tests/crvDifferent/overrideFullWithDisabledToPropagate.kt
 compiler/testData/diagnostics/tests/crvDifferent/unitOverrides.kt
-compiler/testData/diagnostics/tests/crvDisabled/contractDisabledErrorMessage.kt
 compiler/testData/diagnostics/tests/crvDisabled/oldMustUse.kt
 compiler/testData/diagnostics/tests/crvFull/anonObjects.kt
 compiler/testData/diagnostics/tests/crvFull/basic.kt
@@ -2042,7 +2041,6 @@ compiler/testData/diagnostics/tests/funInterface/kt78942.kt
 compiler/testData/diagnostics/tests/funInterface/resolveFunInterfaceWithoutMainMethod.kt
 compiler/testData/diagnostics/tests/funInterface/unitInCovariantPosition.kt
 compiler/testData/diagnostics/tests/funInterfaceDeclaration.kt
-compiler/testData/diagnostics/tests/functionAsExpression/AutoLabels.kt
 compiler/testData/diagnostics/tests/functionAsExpression/FunctionType.kt
 compiler/testData/diagnostics/tests/functionAsExpression/MissingParameterTypes.kt
 compiler/testData/diagnostics/tests/functionAsExpression/NameDeprecation.kt
@@ -2871,7 +2869,6 @@ compiler/testData/diagnostics/tests/inline/vararg.kt
 compiler/testData/diagnostics/tests/inline/when.kt
 compiler/testData/diagnostics/tests/inline/wrongUsage.kt
 compiler/testData/diagnostics/tests/inlineClasses/basicInlineClassDeclaration.kt
-compiler/testData/diagnostics/tests/inlineClasses/identityComparisonWithInlineClasses.kt
 compiler/testData/diagnostics/tests/inlineClasses/inefficientEqualsOverridingInInlineClass.kt
 compiler/testData/diagnostics/tests/inlineClasses/inlineClassCanImplementInterfaceByDelegation.kt
 compiler/testData/diagnostics/tests/inlineClasses/inlineClassCanOnlyImplementInterfaces.kt
@@ -3345,7 +3342,6 @@ compiler/testData/diagnostics/tests/labels/kt4247.kt
 compiler/testData/diagnostics/tests/labels/labelReferencesInsideObjectExpressions.kt
 compiler/testData/diagnostics/tests/labels/labelsMustBeNamed.kt
 compiler/testData/diagnostics/tests/labels/multipleLabels.kt
-compiler/testData/diagnostics/tests/labels/unknownLabel.kt
 compiler/testData/diagnostics/tests/lambdaInLhsOfTypeOperatorCall.kt
 compiler/testData/diagnostics/tests/lambdaPropertyTypeInference.kt
 compiler/testData/diagnostics/tests/lateinit/local/inapplicableLateinitModifier.kt
@@ -4260,7 +4256,6 @@ compiler/testData/diagnostics/tests/regressions/itselfAsUpperBoundLocal.kt
 compiler/testData/diagnostics/tests/regressions/itselfAsUpperBoundMember.kt
 compiler/testData/diagnostics/tests/regressions/itselfAsUpperBoundNotNull.kt
 compiler/testData/diagnostics/tests/regressions/kt10243.kt
-compiler/testData/diagnostics/tests/regressions/kt10243a.kt
 compiler/testData/diagnostics/tests/regressions/kt10633.kt
 compiler/testData/diagnostics/tests/regressions/kt10843.kt
 compiler/testData/diagnostics/tests/regressions/kt13685.kt
@@ -5134,7 +5129,6 @@ compiler/testData/diagnostics/tests/unsignedTypes/wrongLongSuffixForULong.kt
 compiler/testData/diagnostics/tests/upperBoundViolatedImplicitTypeArgumentsWithBuilders.kt
 compiler/testData/diagnostics/tests/upperBoundsViolatedInLhsOfGetClass.kt
 compiler/testData/diagnostics/tests/valueClasses/basicValueClassDeclaration.kt
-compiler/testData/diagnostics/tests/valueClasses/identityComparisonWithValueClasses.kt
 compiler/testData/diagnostics/tests/valueClasses/jvmInlineApplicability.kt
 compiler/testData/diagnostics/tests/valueClasses/kt57527.kt
 compiler/testData/diagnostics/tests/valueClasses/lateinitValueClasses.kt
