@@ -1,6 +1,9 @@
 //! Declaration-owned class evidence for authenticating serialized member headers.
 
+use std::sync::Arc;
+
 use crate::metadata::id_signature::KlibPublicIdSignature;
+use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
 use crate::metadata::semantic::KotlinModality;
 use crate::types::{Ty, TypeName, TypeVariance};
 
@@ -32,9 +35,17 @@ pub struct KlibBodyClassContract {
     /// The class is private, or nested in a private class: no source names it, so only an exact
     /// dependency identity reaches its members.
     pub(crate) hidden: bool,
+    /// Entries the provider paired after authenticating the plugin's parameter changes.
+    pub(crate) compiled_constructors: Arc<[CompiledConstructorEntry]>,
     /// For the generated companion of a Native interop struct, which has no body: what its
     /// qualified `@CStruct.VarType` and the library's `CStructVar.Type` determine.
     pub(crate) struct_type: Option<CStructVarType>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct CompiledConstructorEntry {
+    pub(crate) signature: KlibPublicIdSignature,
+    pub(crate) parameters: Box<[KlibIrSignatureType]>,
 }
 
 /// The initialization of an interop struct's generated companion, as Kotlin/Native generates it at
@@ -73,6 +84,19 @@ pub(crate) fn c_struct_var_type(
 }
 
 impl KlibBodyClassContract {
+    pub(crate) fn compiled_constructor_parameters(
+        &self,
+        signature: &super::KlibDeclarationSignature,
+    ) -> Option<&[KlibIrSignatureType]> {
+        let super::KlibDeclarationSignature::Public(signature) = signature else {
+            return None;
+        };
+        self.compiled_constructors
+            .iter()
+            .find(|entry| &entry.signature == signature)
+            .map(|entry| entry.parameters.as_ref())
+    }
+
     /// Whether the checked class belongs to this exact producer module and classifier.
     pub fn matches_owner(&self, module: &str, classifier: TypeName) -> bool {
         self.module == module && self.classifier == classifier

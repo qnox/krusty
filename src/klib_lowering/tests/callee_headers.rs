@@ -1197,6 +1197,7 @@ fn as_box_member(record: &mut crate::backend::BackendCallableFact) {
         is_external: false,
         primary_constructor: None,
         hidden: false,
+        compiled_constructors: Default::default(),
     });
 }
 
@@ -1234,6 +1235,7 @@ fn other_box_contract() -> crate::libraries::KlibBodyClassContract {
         is_external: false,
         primary_constructor: None,
         hidden: false,
+        compiled_constructors: Default::default(),
     }
 }
 

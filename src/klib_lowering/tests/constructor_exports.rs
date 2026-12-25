@@ -120,6 +120,7 @@ fn fixture_with_members(
         is_external: false,
         primary_constructor: Some(signature.clone()),
         hidden: false,
+        compiled_constructors: Default::default(),
     });
     let mut arena = KlibIrArena::default();
     let int = arena.push_type(T::Int.klib());
