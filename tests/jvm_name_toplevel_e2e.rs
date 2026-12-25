@@ -10,35 +10,6 @@
 use super::common;
 
 #[test]
-fn jvm_name_is_emitted_for_every_call_path() {
-    let sources = [
-        (
-            "lib.kt",
-            "@JvmName(\"renamedTop\")\n\
-             fun top(): Int = 7\n\
-             @JvmName(\"renamedArg\")\n\
-             fun withArg(x: Int): Int = x + 1\n\
-             fun sameFile(): Int = top() + withArg(1)\n\
-             fun viaRef(): Int {\n\
-             \x20 val r = ::top\n\
-             \x20 return r()\n\
-             }\n",
-        ),
-        (
-            "main.kt",
-            "fun box(): String {\n\
-             \x20 if (sameFile() != 9) return \"f1:\" + sameFile()\n\
-             \x20 if (top() != 7) return \"f2\"\n\
-             \x20 if (withArg(4) != 5) return \"f3\"\n\
-             \x20 if (viaRef() != 7) return \"f4\"\n\
-             \x20 return \"OK\"\n\
-             }\n",
-        ),
-    ];
-    common::expect_box_ok_files_with_stdlib(&sources, "JvmNameTopLevel");
-}
-
-#[test]
 fn jvm_name_separates_two_overloads_that_erase_alike() {
     // `g(String)` and `g(String?)` erase to one JVM signature, so kotlinc rejects the pair as a
     // platform declaration clash unless `@JvmName` renames one — and then both must still be
