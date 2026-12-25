@@ -47,7 +47,13 @@ fn conflicting_top_level_classes() {
 #[test]
 fn conflicting_local_val() {
     let d = diags("fun box(): Int { val x = 1; val x = 2; return x }");
-    assert_rejected(&d, "conflicting local declaration");
+    assert_eq!(
+        d,
+        [
+            "conflicting declarations:\nlocal val x: Int\nlocal val x: Int",
+            "conflicting declarations:\nlocal val x: Int\nlocal val x: Int",
+        ]
+    );
 }
 
 // ---------------------------------------------------------------------------

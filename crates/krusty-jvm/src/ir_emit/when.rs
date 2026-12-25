@@ -210,7 +210,13 @@ impl Emitter<'_> {
         let null_path = exit.map_or_else(|| code.new_label(), |(label, _)| label);
         // A guard folded to a constant `null` receiver jumps unconditionally: the selector is dead
         // and is not laid down, as `emit_when` treats a constant-false arm.
-        let always_null = self.emit_cond_branch(guard, null_path, true, code);
+        let always_null = if self.safe_call_chains.take_never_null_guard(expression) {
+            // `x == null` on a non-null value class: the operand is evaluated and dropped.
+            self.emit_discarded_comparison(guard, code);
+            false
+        } else {
+            self.emit_cond_branch(guard, null_path, true, code)
+        };
         let emit_arm = |emitter: &mut Self,
                         arm: u32,
                         after_diverging: bool,
@@ -312,7 +318,7 @@ impl Emitter<'_> {
         }
         self.bind(null_path, code);
         // A chain's inner guards jumped here before its later receiver temporaries were stored.
-        if let Some(temporaries) = self.safe_call_exit_temporaries.remove(&null_path) {
+        if let Some(temporaries) = self.safe_call_chains.take_exit_temporaries(null_path) {
             self.unassigned_values.extend(temporaries);
         }
         code.restore_stack(&emission.entry_stack);
@@ -321,7 +327,16 @@ impl Emitter<'_> {
             // boundary so folding the null test puts its pop before the fallback line mark.
             code.nop();
         }
-        let _ = emit_arm(self, null_result, selector_diverges, code);
+        // A folded chain's shared null exit is the innermost guard's `null`.
+        let chain_null = self.safe_call_chains.take_null_result(null_path);
+        // Only a plain `null` outcome is replaced; an elvis fused into the guard keeps its fallback.
+        let null_arm = chain_null
+            .filter(|_| {
+                !emission.is_stmt
+                    && matches!(self.ir.expr(null_result), IrExpr::Const(IrConst::Null))
+            })
+            .unwrap_or(null_result);
+        let _ = emit_arm(self, null_arm, selector_diverges, code);
         self.bind(emission.end, code);
         land_joined_value(
             emission.is_stmt,
@@ -626,7 +641,10 @@ impl Emitter<'_> {
                 if crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(&result_ty))
                     && matches!(
                         self.erased_reference_result(body),
-                        Some(super::operand_representation::ErasedResult::SharedCell { .. })
+                        Some(
+                            super::operand_representation::ErasedResult::SharedCell { .. }
+                                | super::operand_representation::ErasedResult::SharedCellAssertion,
+                        )
                     )
                 {
                     self.emit_consumed_operand(body, code)

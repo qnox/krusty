@@ -35,6 +35,9 @@ pub(super) enum ErasedResult {
         holder: krusty::ir::ExprId,
         elem: Ty,
     },
+    /// A null assertion directly over a shared cell read, leaving the checked `Ref$ObjectRef.element`
+    /// in its `Ljava/lang/Object;` slot so consumers narrow it once to their own target.
+    SharedCellAssertion,
     /// A virtual call or property read whose fake-override realization widens its return slot.
     OverriddenCall { key: krusty::ir::ExprId, slot: Ty },
 }
@@ -146,6 +149,7 @@ impl Emitter<'_> {
                     | ErasedResult::Suspension
                     | ErasedResult::CopiedSuspension { .. }
                     | ErasedResult::SharedCell { .. }
+                    | ErasedResult::SharedCellAssertion
             )
         ) || matches!(
             self.erased_reference_result(expression),
@@ -327,6 +331,14 @@ impl Emitter<'_> {
             Some(ErasedResult::SharedCell { holder, elem }) => {
                 self.emit_shared_cell_read(holder, elem, false, code)
             }
+            Some(ErasedResult::SharedCellAssertion) => {
+                let inserted = self.erased_results.insert(expression);
+                self.emit_value(expression, code);
+                if inserted {
+                    self.erased_results.remove(&expression);
+                }
+                Ty::obj("java/lang/Object")
+            }
             Some(ErasedResult::OverriddenCall { key, slot }) => {
                 let inserted = self.erased_results.insert(key);
                 self.emit_value(expression, code);
@@ -457,6 +469,23 @@ impl Emitter<'_> {
                         return self.erased_reference_result(*arg);
                     }
                 }
+                // A coercion to `Object` over another coercion (a suspend function's result slot
+                // over the body's value) changes nothing the JVM sees: the consumer of the slot
+                // is the one that narrows, so the inner coercion's erased result reaches it.
+                if jvm_is_erased_top(ir_ty_to_jvm(type_operand)) {
+                    let mut inner = *arg;
+                    while let IrExpr::TypeOp {
+                        op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                        arg: deeper,
+                        ..
+                    } = self.ir.expr(inner)
+                    {
+                        if let Some(result) = self.erased_reference_result(inner) {
+                            return Some(result);
+                        }
+                        inner = *deeper;
+                    }
+                }
                 // Keep the declaration-side erasure until the consumer chooses its physical type.
                 // This is not limited to `Object`: `T : Comparable<T>` arrives as `Comparable`.
                 // A String-only consumer casts that slot once to `String`; a consumer of the bound
@@ -503,6 +532,14 @@ impl Emitter<'_> {
                     holder: *holder,
                     elem: *elem,
                 })
+            }
+            krusty::ir::IrExpr::NotNullAssert { operand, .. }
+                if matches!(
+                    self.ir.expr(*operand),
+                    krusty::ir::IrExpr::RefGet { elem, .. } if narrows_object(*elem)
+                ) =>
+            {
+                Some(ErasedResult::SharedCellAssertion)
             }
             _ => {
                 if self.boxed_call_result(expression).is_none() {
@@ -591,12 +628,26 @@ impl Emitter<'_> {
         &self,
         mut expression: krusty::ir::ExprId,
     ) -> Option<(krusty::ir::ExprId, Ty)> {
-        while let Some(inner) = self
-            .ir
-            .negated_operand(expression)
-            .and_then(|neg| self.ir.negated_operand(neg))
-        {
-            expression = inner;
+        loop {
+            if let Some(inner) = self
+                .ir
+                .negated_operand(expression)
+                .and_then(|neg| self.ir.negated_operand(neg))
+            {
+                expression = inner;
+            } else if let krusty::ir::IrExpr::Block {
+                stmts,
+                value: Some(inner),
+            } = self.ir.expr(expression)
+            {
+                // A lambda body's value: a block of no statements around the coercion.
+                if !stmts.is_empty() {
+                    return None;
+                }
+                expression = *inner;
+            } else {
+                break;
+            }
         }
         let krusty::ir::IrExpr::TypeOp {
             op: krusty::ir::IrTypeOp::ImplicitCoercion,
