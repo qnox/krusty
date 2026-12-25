@@ -2091,7 +2091,6 @@ compiler/testData/diagnostics/tests/funInterface/kt78942.kt
 compiler/testData/diagnostics/tests/funInterface/resolveFunInterfaceWithoutMainMethod.kt
 compiler/testData/diagnostics/tests/funInterface/unitInCovariantPosition.kt
 compiler/testData/diagnostics/tests/funInterfaceDeclaration.kt
-compiler/testData/diagnostics/tests/functionAsExpression/AutoLabels.kt
 compiler/testData/diagnostics/tests/functionAsExpression/Common.kt
 compiler/testData/diagnostics/tests/functionAsExpression/FunctionType.kt
 compiler/testData/diagnostics/tests/functionAsExpression/MissingParameterTypes.kt
@@ -3385,7 +3384,6 @@ compiler/testData/diagnostics/tests/labels/kt4247.kt
 compiler/testData/diagnostics/tests/labels/labelReferencesInsideObjectExpressions.kt
 compiler/testData/diagnostics/tests/labels/labelsMustBeNamed.kt
 compiler/testData/diagnostics/tests/labels/multipleLabels.kt
-compiler/testData/diagnostics/tests/labels/unknownLabel.kt
 compiler/testData/diagnostics/tests/lambdaInLhsOfTypeOperatorCall.kt
 compiler/testData/diagnostics/tests/lambdaPropertyTypeInference.kt
 compiler/testData/diagnostics/tests/lateinit/lateinitValAnnotation.kt
