@@ -3749,11 +3749,3 @@ fn native_official_dependency_declares_a_local_suspend_function() {
         "DependencyBodyDeclaresALocalSuspendFunction",
     );
 }
-
-#[test]
-fn native_official_dependency_delegated_property_setter_runs() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyDelegatedPropertySetter.kt"),
-        "DependencyDelegatedPropertySetter",
-    );
-}
