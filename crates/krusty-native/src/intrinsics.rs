@@ -12,6 +12,7 @@ use krusty::types::any_member::AnyMember;
 use krusty::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
 
 mod kotlin_native_externals;
+mod list_iterator;
 mod regex_decomposition;
 
 /// Exact selected declaration owner as the native runtime tables see it.
@@ -2040,11 +2041,7 @@ pub(super) fn runtime_member(signature: FunctionSignature<'_>) -> Option<&'stati
         .owner
         .classifier_matches("kotlin/collections/MutableListIterator")
     {
-        return match (signature.name, signature.params) {
-            ("set", [_]) => Some("kt_list_iterator_set"),
-            ("add", [_]) => Some("kt_list_iterator_add"),
-            _ => None,
-        };
+        return list_iterator::runtime_member(signature);
     }
     // The `build()` ending a `buildList` block, which the library declares on `ArrayList` itself.
     if signature
