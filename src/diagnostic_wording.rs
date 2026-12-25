@@ -458,6 +458,15 @@ pub(crate) fn unresolved_label() -> NamedMessage {
     }
 }
 
+/// `RETURN_FOR_BUILT_IN_SUSPEND`: a `return@suspend` that leaves a lambda through the implicit label
+/// of the built-in `suspend` call it is passed to.
+pub(crate) fn return_for_built_in_suspend() -> NamedMessage {
+    NamedMessage {
+        name: names::RETURN_FOR_BUILT_IN_SUSPEND,
+        message: "Using implicit label for this lambda is prohibited.".to_string(),
+    }
+}
+
 /// `CANNOT_CHECK_FOR_ERASED`: a runtime type test whose target's arguments the operand's type does
 /// not prove.
 pub(crate) fn cannot_check_for_erased(rendered: &str) -> NamedMessage {

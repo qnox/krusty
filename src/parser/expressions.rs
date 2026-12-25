@@ -1279,7 +1279,8 @@ impl Parser<'_> {
             // checker types it as a `suspend (…) -> …` function type and the lowerer builds a
             // SuspendLambda state machine for it (otherwise it misparses as a call to `suspend`).
             TokenKind::Ident
-                if self.keyword_text("suspend")
+                if self.syntax.suspend_lambda_modifier
+                    && self.keyword_text("suspend")
                     && self.at_lambda_or_labelled_lambda_at(self.i + 1) =>
             {
                 self.bump(); // 'suspend'

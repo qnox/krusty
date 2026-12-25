@@ -174,7 +174,7 @@ impl BodyLowering<'_> {
         if let Some(getter @ NullProvenRead::Getter { .. }) =
             NullProvenRead::from_read(self.arena, read)
         {
-            return Some(getter);
+            return self.stable_getter_proof(getter);
         }
         let KlibIrExprKind::GetValue { symbol, .. } = &self.arena.expr(read).kind else {
             return None;
@@ -185,6 +185,20 @@ impl BodyLowering<'_> {
             return self.tested_value_proof(initializer, mutable);
         }
         self.stable_value_proof(symbol, mutable)
+    }
+
+    /// `getter`'s proof, when nothing can change what the read answers: its receiver is a stable
+    /// value and its accessor is the default getter of an immutable final property the library
+    /// being lowered declares. kotlinc serializes the smart cast of no other property as the bare
+    /// getter call.
+    fn stable_getter_proof(&self, getter: NullProvenRead) -> Option<NullProvenRead> {
+        let NullProvenRead::Getter { accessor, receiver } = &getter else {
+            return None;
+        };
+        self.stable_value_proof(receiver, false)?;
+        self.linker
+            .reads_stable_property(&accessor.signature)
+            .then_some(getter)
     }
 
     /// The proofs a closure or local function body inherits from the code enclosing it: those of
