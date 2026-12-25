@@ -265,11 +265,15 @@ pub(super) fn report_members(
                     report_incompatible(
                         member,
                         expect,
-                        crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_RETURN_TYPE,
-                        "the return types are different",
-                        counterparts,
-                        class,
-                        declarations,
+                        (
+                            crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_RETURN_TYPE,
+                            "the return types are different",
+                        ),
+                        &Owner {
+                            counterparts,
+                            class,
+                            declarations,
+                        },
                         diags,
                     );
                 }
@@ -277,11 +281,15 @@ pub(super) fn report_members(
             Ok(Rendered::Incompatible(expect)) => report_incompatible(
                 member,
                 expect,
-                crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_TYPE_PARAMETER_NAMES,
-                "the names of type parameters are different",
-                counterparts,
-                class,
-                declarations,
+                (
+                    crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_TYPE_PARAMETER_NAMES,
+                    "the names of type parameters are different",
+                ),
+                &Owner {
+                    counterparts,
+                    class,
+                    declarations,
+                },
                 diags,
             ),
             Ok(Rendered::Unmatched(rendered)) => {
@@ -312,19 +320,29 @@ pub(super) fn report_members(
     }
 }
 
+/// What a member's report reads from the classifier that declares it.
+#[derive(Clone, Copy)]
+struct Owner<'a> {
+    counterparts: &'a super::Counterparts<'a>,
+    class: &'a crate::resolve::ClassSig,
+    declarations: &'a ResolvedDeclarations<'a>,
+}
+
 /// Report `member`, an `actual` the reference compiler pairs with `expect`, as incompatible with
 /// it for `reason`, under the name that reason has. Both sides are listed as the declaration
 /// renderer shows them.
 fn report_incompatible(
     member: &Member,
     expect: crate::fir::DeclarationId,
-    name: crate::diag::DiagnosticName,
-    reason: &str,
-    counterparts: &super::Counterparts<'_>,
-    class: &crate::resolve::ClassSig,
-    declarations: &ResolvedDeclarations<'_>,
+    (name, reason): (crate::diag::DiagnosticName, &str),
+    owner: &Owner<'_>,
     diags: &mut DiagSink,
 ) {
+    let Owner {
+        counterparts,
+        class,
+        declarations,
+    } = *owner;
     let actual = match render_member(
         member,
         member.declaration,
