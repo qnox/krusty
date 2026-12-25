@@ -368,6 +368,16 @@ pub(super) fn shaped_argument_inlining(
     }
 }
 
+/// Whether any shaped call argument inlines its lambda into the caller's frame.
+pub(super) fn any_shaped_argument_inlined(
+    module: Option<&MemberLambdaShape>,
+    extension: Option<&crate::symbol_resolver::LambdaCallShape>,
+    argument_count: usize,
+) -> bool {
+    (0..argument_count)
+        .any(|argument| shaped_argument_inlining(module, extension, argument) == Some(true))
+}
+
 /// The `crossinline`/`noinline` modifier a source parameter wrote.
 pub(in crate::resolve) fn written_inline_modifier(
     parameter: &crate::ast::Param,
@@ -546,6 +556,46 @@ pub(super) fn functional_argument_expectation(
                 })
             }
         }
+    }
+}
+
+impl<'a> super::Checker<'a> {
+    /// Check the lambda argument `argument` of a call whose selected parameter inlines it into the
+    /// caller's frame (`inlined`) or not. The same fact permits mutating captured locals in place
+    /// and lets a return leave through the lambda.
+    pub(super) fn with_argument_lambda<R>(
+        &mut self,
+        argument: crate::ast::ExprId,
+        inlined: bool,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        crate::trace_compiler!(
+            "resolve",
+            "argument lambda expression={argument:?} inlined={inlined}"
+        );
+        self.argument_lambda_inlining.insert(argument, inlined);
+        self.with_lambda_mutation(inlined, f)
+    }
+
+    pub(super) fn with_lambda_mutation<R>(
+        &mut self,
+        allow: bool,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let prev = std::mem::replace(&mut self.allow_lambda_mutation, allow);
+        let r = f(self);
+        self.allow_lambda_mutation = prev;
+        r
+    }
+
+    pub(super) fn enter_shaped_lambda_mutation(
+        &mut self,
+        module: Option<&MemberLambdaShape>,
+        extension: Option<&crate::symbol_resolver::LambdaCallShape>,
+        argument_count: usize,
+    ) -> bool {
+        let allow = any_shaped_argument_inlined(module, extension, argument_count);
+        std::mem::replace(&mut self.allow_lambda_mutation, allow)
     }
 }
 
