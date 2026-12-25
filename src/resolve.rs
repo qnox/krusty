@@ -88,6 +88,7 @@ mod coroutine_runtime;
 mod enum_entries_factory;
 mod equality_argument_admission;
 mod floating_point_text;
+mod number_runtime;
 mod range_runtime;
 mod selected_external_members;
 use argument_parameter_mapping::{
@@ -252,6 +253,7 @@ mod diagnostic_selection;
 mod eager_lambda_analysis;
 mod elvis_expression;
 mod integer_literal_types;
+mod local_callable_value;
 mod module_export_usage;
 mod type_test_narrowing;
 use type_test_narrowing::TypeTest;
@@ -14243,12 +14245,8 @@ impl<'a> Checker<'a> {
         }
         // Resolve the lifted method's erased parameter types; `generic_sig` below retains the same
         // declaration with symbolic formals for call-site inference.
-        let params =
-            self.local_parameter_types(&annotation_scope, &physical_signature_scope, &f.params);
-        let receiver = f
-            .receiver
-            .as_ref()
-            .map(|receiver| self.type_ref_ty(&physical_signature_scope, receiver));
+        let (params, receiver) =
+            self.erased_local_signature(&annotation_scope, &physical_signature_scope, f);
         // The lifted callable's physical signature is erased, but its body and defaults see the
         // declaration-owned symbolic parameters: otherwise `fun <T> reference(): List<T>.() -> T =
         // List<T>::item` expects `Any` while the selected reference carries the local `T` identity.
@@ -14311,7 +14309,7 @@ impl<'a> Checker<'a> {
 
         // Resolve return type: explicit annotation, else infer from expression body.
         let (ret_ty, semantic_ret_ty) = if let Some(r) = &f.ret {
-            let physical = self.type_ref_ty(&physical_signature_scope, r);
+            let physical = self.erased_local_return(&physical_signature_scope, f, r);
             let semantic = if f.type_params.is_empty() {
                 physical
             } else {
@@ -15041,7 +15039,7 @@ mod tests {
                 .copied()
                 .map(|span| (
                     span,
-                    "cycle in supertypes and/or containing declarations detected."
+                    "Cycle in supertypes and/or containing declarations detected."
                 ))
                 .collect::<Vec<_>>()
         );
@@ -23832,14 +23830,8 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     c.publish_member_declaring_receivers();
     c.report_operator_of_overloads();
     c.report_unshaped_lambda_parameters();
-    for (call, warnings) in c.inferred_empty_intersection_warnings.take() {
-        if c.resolved_calls.contains_key(&call) {
-            let span = c.call_callee_name_span(call);
-            for (name, message) in warnings {
-                c.diags.warning_named(span, name, message);
-            }
-        }
-    }
+    c.report_returns_to_builtin_suspend();
+    c.report_inferred_empty_intersection_warnings();
     let (enhanced_values, contract_descriptions) =
         (c.enhanced_value_heads(), c.contract_description_calls());
     let builtin_implementations = match builtin_implementation::for_checked_unit(&c) {
@@ -28664,30 +28656,6 @@ impl<'a> Checker<'a> {
             &mut properties,
         );
         properties
-    }
-
-    /// Semantic function shape of a lexical value. An explicit/adapted function type belongs to the
-    /// binding and wins over the raw callable-reference signature retained behind a reflection type.
-    fn local_callable_type(
-        &self,
-        scope: &CheckerScope<'_>,
-        name: &str,
-    ) -> Option<(Ty, ReceiverFnValueOrigin)> {
-        let local = self.lookup(scope, name)?;
-        let nominal = self.local_narrowing(scope, name).unwrap_or(local.ty);
-        let semantic = nominal
-            .is_fun()
-            .then_some(nominal)
-            .or(local.callable_reference_type)
-            .or_else(|| {
-                crate::symbol_resolver::classifier_callable_signature(&self.fed_source(), nominal)
-            })?;
-        crate::trace_compiler!(
-            "resolve",
-            "callable value name={name} nominal={nominal:?} semantic={semantic:?} origin={:?}",
-            local.origin,
-        );
-        Some((semantic, local.origin))
     }
 
     fn receiver_is_assignable(&self, actual: Ty, expected: Ty) -> bool {
