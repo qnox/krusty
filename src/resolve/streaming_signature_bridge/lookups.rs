@@ -39,12 +39,8 @@ impl ProductionSignatureSemantics<'_> {
                 None,
             )),
             None => {
-                self.qualified_scoped_classifier_binding(
-                    scope,
-                    spelling,
-                    crate::symbol_resolver::qualified_classifiers::ClassifierRootMode::Type,
-                )
-                .0
+                self.qualified_scoped_classifier_binding(scope, spelling, ClassifierRootMode::Type)
+                    .0
             }
         }
     }
@@ -694,11 +690,8 @@ impl ProductionSignatureSemantics<'_> {
         scope: crate::fir::SignatureScope,
         spelling: &str,
     ) -> (Option<crate::types::TypeName>, Option<String>) {
-        let (selected, failed_segment) = self.qualified_scoped_classifier_binding(
-            scope,
-            spelling,
-            crate::symbol_resolver::qualified_classifiers::ClassifierRootMode::Type,
-        );
+        let (selected, failed_segment) =
+            self.qualified_scoped_classifier_binding(scope, spelling, ClassifierRootMode::Type);
         (selected.map(|selected| selected.classifier), failed_segment)
     }
 
@@ -736,7 +729,7 @@ impl ProductionSignatureSemantics<'_> {
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
-        mode: crate::symbol_resolver::qualified_classifiers::ClassifierRootMode,
+        mode: ClassifierRootMode,
     ) -> (
         Option<crate::symbol_resolver::ScopedClassifier>,
         Option<UnresolvedSegment>,
@@ -1006,37 +999,14 @@ impl ProductionSignatureSemantics<'_> {
         self.qualified_type_scoped_classifier_binding(scope, spelling, true)
     }
 
-    /// The classifier an expression qualifier `qualifier.member` roots at. A root that several
-    /// star imports supply is still a qualifier when exactly one of them has a companion object.
-    pub(super) fn expression_qualifier_classifier(
-        &self,
-        scope: crate::fir::SignatureScope,
-        qualifier: &str,
-    ) -> Option<crate::types::TypeName> {
-        self.classifier_or_source_alias(
-            scope,
-            qualifier,
-            crate::symbol_resolver::qualified_classifiers::ClassifierRootMode::ExpressionQualifier,
-        )
-    }
-
+    /// The classifier a spelling roots at, or the class an applied source alias expands to. An
+    /// expression qualifier `qualifier.member` roots at a classifier even when several star
+    /// imports supply it, provided exactly one of them has a companion object.
     pub(super) fn qualified_classifier_or_source_alias(
         &self,
         scope: crate::fir::SignatureScope,
         spelling: &str,
-    ) -> Option<crate::types::TypeName> {
-        self.classifier_or_source_alias(
-            scope,
-            spelling,
-            crate::symbol_resolver::qualified_classifiers::ClassifierRootMode::Type,
-        )
-    }
-
-    fn classifier_or_source_alias(
-        &self,
-        scope: crate::fir::SignatureScope,
-        spelling: &str,
-        mode: crate::symbol_resolver::qualified_classifiers::ClassifierRootMode,
+        mode: ClassifierRootMode,
     ) -> Option<crate::types::TypeName> {
         self.qualified_scoped_classifier_binding(scope, spelling, mode)
             .0
@@ -1460,13 +1430,29 @@ impl ProductionSignatureSemantics<'_> {
             shape.argument_parameters,
         );
         let slots = (0..arguments.len()).map(Some).collect::<Vec<_>>();
-        Some(crate::fir::postponed_expectations(
-            arguments,
-            &slots,
-            &shape.argument_parameters,
-            crate::fir::IntegerLiteralBounds::empty(),
-            refresh_typed_postponed,
-        ))
+        let inlined = (0..arguments.len())
+            .map(|index| {
+                shape.inline
+                    && shape
+                        .boxes_captures
+                        .as_ref()
+                        .and_then(|boxes| boxes.get(index).copied().flatten())
+                        == Some(false)
+                    && shape
+                        .argument_parameters
+                        .get(index)
+                        .is_some_and(|parameter| parameter.is_fun())
+            })
+            .collect::<Vec<_>>();
+        Some(
+            crate::resolve::signature_call_expectations::postponed_expectations(
+                arguments,
+                &slots,
+                &shape.argument_parameters,
+                &inlined,
+                refresh_typed_postponed,
+            ),
+        )
     }
 
     /// Postponed-argument expectations at one qualified receiver rung: ordinary members first,
@@ -1485,13 +1471,15 @@ impl ProductionSignatureSemantics<'_> {
                 "member call expectations receiver={receiver:?} spelling={} parameters={parameters:?} slots={slots:?}",
                 call.spelling,
             );
-            return Ok(Some(crate::fir::postponed_expectations(
-                call.arguments,
-                &slots,
-                &parameters,
-                crate::fir::IntegerLiteralBounds::empty(),
-                call.refresh_typed_postponed,
-            )));
+            return Ok(Some(
+                crate::resolve::signature_call_expectations::postponed_expectations(
+                    call.arguments,
+                    &slots,
+                    &parameters,
+                    &inlined,
+                    call.refresh_typed_postponed,
+                ),
+            ));
         }
         Ok(self.member_extension_call_expectations(receiver, call))
     }
@@ -1528,13 +1516,15 @@ impl ProductionSignatureSemantics<'_> {
             if let Some((parameters, slots, inlined)) =
                 self.receiver_member_level_expectations(receiver, call)?
             {
-                return Ok(crate::fir::postponed_expectations(
-                    arguments,
-                    &slots,
-                    &parameters,
-                    crate::fir::IntegerLiteralBounds::empty(),
-                    refresh_typed_postponed,
-                ));
+                return Ok(
+                    crate::resolve::signature_call_expectations::postponed_expectations(
+                        arguments,
+                        &slots,
+                        &parameters,
+                        &inlined,
+                        refresh_typed_postponed,
+                    ),
+                );
             }
             // At each receiver rung, callable-valued properties follow ordinary functions before
             // the tower advances outward. Reuse the property selector and invoke expectation

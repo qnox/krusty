@@ -192,13 +192,15 @@ impl ProductionSignatureSemantics<'_> {
             };
             Some((parameters, source_indices.into_iter().map(Some).collect()))
         })?;
-        Ok(crate::fir::postponed_expectations(
-            arguments,
-            &slots,
-            &parameters,
-            crate::fir::IntegerLiteralBounds::empty(),
-            refresh_typed_postponed,
-        ))
+        Ok(
+            crate::resolve::signature_call_expectations::postponed_expectations(
+                arguments,
+                &slots,
+                &parameters,
+                &[],
+                refresh_typed_postponed,
+            ),
+        )
     }
 
     /// `parameters` of one mapped candidate projected onto source-argument order; the extra

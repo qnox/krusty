@@ -923,7 +923,11 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     }
                 }
             }
-            if let Some(classifier) = self.qualified_classifier_or_source_alias(scope, qualifier) {
+            if let Some(classifier) = self.qualified_classifier_or_source_alias(
+                scope,
+                qualifier,
+                ClassifierRootMode::Type,
+            ) {
                 // Associated declarations precede the members of `C`'s companion-object value;
                 // an inapplicable one is final and does not reinterpret `C` as that value.
                 match self.select_qualified_associated_call(
@@ -2033,9 +2037,11 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     }
                 }
                 if let Some((qualifier, member)) = spelling.rsplit_once('.') {
-                    if let Some(classifier) =
-                        self.qualified_classifier_or_source_alias(scope, qualifier)
-                    {
+                    if let Some(classifier) = self.qualified_classifier_or_source_alias(
+                        scope,
+                        qualifier,
+                        ClassifierRootMode::Type,
+                    ) {
                         if let Expectation::Matched(expectations) = self
                             .classifier_call_argument_expectations(
                                 ClassifierCallee(scope, classifier, member),
@@ -2082,15 +2088,18 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             && call_sig.param_defaults.is_empty()
             && call_sig.vararg_index.is_none()
         {
-            return Ok(crate::fir::postponed_expectations(
-                arguments,
-                &slots,
-                &parameters,
-                &integer_literal_bounds,
-                refresh_typed_postponed,
-            ));
+            return Ok(
+                crate::resolve::signature_call_expectations::postponed_expectations_beside(
+                    arguments,
+                    &slots,
+                    &parameters,
+                    &inlined,
+                    &bounds,
+                    refresh_typed_postponed,
+                ),
+            );
         }
-        crate::fir::postponed_call_expectations(
+        crate::resolve::signature_call_expectations::postponed_call_expectations_beside(
             arguments,
             &parameters,
             &call_sig,
