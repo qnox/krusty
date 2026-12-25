@@ -285,7 +285,7 @@ impl BodyLowering<'_> {
         self.splice_inline_lambda(
             invocation,
             super::inlining::LambdaParameterBinding::Declared {
-                callee: Some(callee),
+                callee: Some((None, callee)),
                 default_entry: false,
                 default_lambda: None,
                 specialization: None,

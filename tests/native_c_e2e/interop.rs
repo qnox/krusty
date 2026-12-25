@@ -74,7 +74,8 @@ impl Drop for Scratch {
 }
 
 pub(super) fn fixture() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native_cinterop/direct_call.klib")
+    Path::new(krusty::toolchain::checkout_root())
+        .join("tests/fixtures/native_cinterop/direct_call.klib")
 }
 
 fn libraries(target: NativeTarget) -> Option<krusty_native::NativeKlibInputs> {
@@ -428,7 +429,7 @@ long long krusty_shared_scale(long long value, int factor) { return value * fact
 const SHARED_LIBRARY: &str = "libkrusty_shared_call.so";
 
 fn shared_fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native_cinterop")
+    Path::new(krusty::toolchain::checkout_root()).join("tests/fixtures/native_cinterop")
 }
 
 /// Build the C implementation of `shared_call.h` as the shared library [`SHARED_LIBRARY`] in
