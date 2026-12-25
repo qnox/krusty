@@ -2869,7 +2869,6 @@ compiler/testData/diagnostics/tests/inline/vararg.kt
 compiler/testData/diagnostics/tests/inline/when.kt
 compiler/testData/diagnostics/tests/inline/wrongUsage.kt
 compiler/testData/diagnostics/tests/inlineClasses/basicInlineClassDeclaration.kt
-compiler/testData/diagnostics/tests/inlineClasses/identityComparisonWithInlineClasses.kt
 compiler/testData/diagnostics/tests/inlineClasses/inefficientEqualsOverridingInInlineClass.kt
 compiler/testData/diagnostics/tests/inlineClasses/inlineClassCanImplementInterfaceByDelegation.kt
 compiler/testData/diagnostics/tests/inlineClasses/inlineClassCanOnlyImplementInterfaces.kt
@@ -4257,7 +4256,6 @@ compiler/testData/diagnostics/tests/regressions/itselfAsUpperBoundLocal.kt
 compiler/testData/diagnostics/tests/regressions/itselfAsUpperBoundMember.kt
 compiler/testData/diagnostics/tests/regressions/itselfAsUpperBoundNotNull.kt
 compiler/testData/diagnostics/tests/regressions/kt10243.kt
-compiler/testData/diagnostics/tests/regressions/kt10243a.kt
 compiler/testData/diagnostics/tests/regressions/kt10633.kt
 compiler/testData/diagnostics/tests/regressions/kt10843.kt
 compiler/testData/diagnostics/tests/regressions/kt13685.kt
@@ -5131,7 +5129,6 @@ compiler/testData/diagnostics/tests/unsignedTypes/wrongLongSuffixForULong.kt
 compiler/testData/diagnostics/tests/upperBoundViolatedImplicitTypeArgumentsWithBuilders.kt
 compiler/testData/diagnostics/tests/upperBoundsViolatedInLhsOfGetClass.kt
 compiler/testData/diagnostics/tests/valueClasses/basicValueClassDeclaration.kt
-compiler/testData/diagnostics/tests/valueClasses/identityComparisonWithValueClasses.kt
 compiler/testData/diagnostics/tests/valueClasses/jvmInlineApplicability.kt
 compiler/testData/diagnostics/tests/valueClasses/kt57527.kt
 compiler/testData/diagnostics/tests/valueClasses/lateinitValueClasses.kt

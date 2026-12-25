@@ -663,6 +663,16 @@ pub fn java_field_shadowed_by_kotlin_property(property: &str) -> NamedMessage {
 /// turns from a warning into an error.
 pub const SUBCLASS_COMPANION_PROTECTED_MESSAGE: &str = "Using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.";
 
+/// `===`/`!==` on operands kotlinc refuses to compare by identity (`FORBIDDEN_IDENTITY_EQUALS`).
+pub fn forbidden_identity_equals(left: &str, right: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::FORBIDDEN_IDENTITY_EQUALS,
+        message: format!(
+            "identity equality for arguments of types '{left}' and '{right}' is prohibited."
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

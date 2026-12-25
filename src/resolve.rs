@@ -25857,12 +25857,11 @@ impl<'a> Checker<'a> {
             Err(BinaryRefusal::Mismatch) if matches!(op, BinOp::And | BinOp::Or) => Ty::Error,
             Err(BinaryRefusal::Mismatch) => self.bin_err(lt, rt, span),
             Err(BinaryRefusal::ProhibitedIdentity) => {
-                self.diags.error(
+                self.diags.report_error(
                     span,
-                    format!(
-                        "identity equality for arguments of types '{}' and '{}' is prohibited.",
-                        lt.source_name(),
-                        rt.source_name()
+                    crate::diagnostic_wording::forbidden_identity_equals(
+                        &lt.source_name(),
+                        &rt.source_name(),
                     ),
                 );
                 Ty::Error
