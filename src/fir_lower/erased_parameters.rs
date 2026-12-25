@@ -26,7 +26,8 @@ impl BodyLowering<'_> {
                 | FirConversionKind::NullabilityWidening { to }
                 | FirConversionKind::SmartCast { to, .. }
                 | FirConversionKind::PlatformNarrowing { to, .. }
-                | FirConversionKind::FunctionValue { to, .. },
+                | FirConversionKind::FunctionValue { to, .. }
+                | FirConversionKind::BottomNotNullAssertion { to },
             ) => to.get(),
             Some(FirConversionKind::CoerceToUnit) => Ty::Unit,
             // A bound view converts nothing: the value keeps its type-parameter type.
