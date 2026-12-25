@@ -76,6 +76,25 @@ fun box(): String {\n\
     common::expect_box_ok_files_with_stdlib(&[("Main.kt", MAIN)], "labeled_return_receiver_lambda");
 }
 
+/// The spellings that already worked stay working, so the expectation cannot start depending on
+/// which exit of the lambda produced the value.
+#[test]
+fn the_other_lambda_exit_spellings_still_infer() {
+    const MAIN: &str = "fun explicit(empty: Boolean): List<Long> =\n\
+\x20   run { if (empty) return@run emptyList<Long>(); listOf(1L) }\n\
+fun tail(empty: Boolean): List<Long> =\n\
+\x20   run { if (empty) emptyList() else listOf(1L) }\n\
+fun swapped(empty: Boolean): List<Long> =\n\
+\x20   run { if (!empty) return@run listOf(1L); emptyList() }\n\
+fun box(): String {\n\
+\x20   if (explicit(true) != emptyList<Long>()) return \"FAIL: explicit\"\n\
+\x20   if (tail(false) != listOf(1L)) return \"FAIL: tail\"\n\
+\x20   if (swapped(true) != emptyList<Long>()) return \"FAIL: swapped\"\n\
+\x20   return \"OK\"\n\
+}\n";
+    common::expect_box_ok_files_with_stdlib(&[("Main.kt", MAIN)], "lambda_exit_spellings");
+}
+
 /// A labelled return whose value genuinely does not fit the lambda's result is still rejected —
 /// the expectation must inform inference, not paper over a mismatch. Both compilers' output is
 /// asserted.
