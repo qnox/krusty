@@ -18,6 +18,8 @@
 //! A class private to its enclosing class is linked the same way. Its signatures are public, but
 //! no provider publishes it and no other library names it.
 
+pub(crate) mod file_private;
+
 use super::class_initialization::{record_initializer, InitializationStep};
 use super::class_storage::{member_field, stored_field};
 use super::constructor_calls::{require_constructor_kind, ConstructorDeclaration};
@@ -1459,7 +1461,7 @@ fn prepare_class<'a>(
         class_name,
         outer,
     } = declaration;
-    let naming = file_private_naming(source.bodies, &key);
+    let naming = file_private::file_private_naming(source.bodies, &key);
     if class
         .members
         .iter()
@@ -1755,33 +1757,6 @@ fn value_ctor_arg(name: String, ty: Ty) -> IrCtorArg {
         provenance: IrCtorParameterProvenance::Value,
         capture_identity: None,
     }
-}
-
-/// The naming provenance of the class `key` names when it is a class private to its file:
-/// rooted in that file's package, owned by the classes it is nested in, if any, with no ordinal.
-fn file_private_naming(
-    bodies: &KlibDeclarationBodies,
-    key: &LocalIdentity,
-) -> Option<crate::ir::IrLocalClassNameProvenance> {
-    let (package, enclosing, class) =
-        bodies.module_file_private_class(&key.module, &key.signature)?;
-    let package = package.iter().fold(TypeName::ROOT, |parent, segment| {
-        crate::types::type_name_child(parent, segment)
-    });
-    // A nested class is named inside its outer class's name, as the source declares it.
-    let lexical_owner = enclosing.split_first().map(|(first, nested)| {
-        crate::ir::IrLocalClassOwner::External(nested.iter().fold(
-            crate::types::type_name_child(package, first),
-            |parent, segment| crate::types::type_name_nested_child(parent, segment),
-        ))
-    });
-    Some(crate::ir::IrLocalClassNameProvenance {
-        source: crate::ir::IrLocalClassNameRoot::Dependency { package },
-        lexical_owner,
-        segments: Box::new([class.name.clone()]),
-        ordinal: None,
-        parents: Box::new([]),
-    })
 }
 
 /// A class's constructor delegation to the constructor of its same-library superclass, and what
