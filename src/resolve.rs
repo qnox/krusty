@@ -8455,16 +8455,16 @@ impl<'a> Checker<'a> {
                     "member call={name} receiver={rt:?} params={ext_lambda_pts:?} receivers={ext_lambda_recvs:?} contexts={ext_lambda_context_counts:?} provider={provider_member_lambda_pts:?}",
                 );
                 // Inline extensions splice lambdas, so captured mutable locals stay direct for this call.
-                let allow_lambda_mutation = (0..args.len()).any(|argument| {
-                    (match property_invoke_plan.as_ref() {
-                        Some(plan) => plan.invoke.inlines_argument(argument),
-                        None => shaped_argument_inlining(
-                            module_lambda_shape.as_ref(),
-                            argument_lambda_shape,
-                            argument,
-                        ),
-                    }) == Some(true)
-                });
+                let allow_lambda_mutation = match property_invoke_plan.as_ref() {
+                    Some(plan) => {
+                        (0..args.len()).any(|i| plan.invoke.inlines_argument(i) == Some(true))
+                    }
+                    None => lambda_expectation::any_shaped_argument_inlined(
+                        module_lambda_shape.as_ref(),
+                        argument_lambda_shape,
+                        args.len(),
+                    ),
+                };
                 let mut explicit_receiver =
                     explicit_receiver_postponed::ExplicitReceiverPostponed::new(
                         call,
@@ -25847,30 +25847,6 @@ impl<'a> Checker<'a> {
             .find(|receiver| receiver.identity == identity)
     }
 
-    /// Check the lambda argument `argument` of a call whose selected parameter inlines it into the
-    /// caller's frame (`inlined`) or not. The same fact permits mutating captured locals in place
-    /// and lets a return leave through the lambda.
-    fn with_argument_lambda<R>(
-        &mut self,
-        argument: ExprId,
-        inlined: bool,
-        f: impl FnOnce(&mut Self) -> R,
-    ) -> R {
-        crate::trace_compiler!(
-            "resolve",
-            "argument lambda expression={argument:?} inlined={inlined}"
-        );
-        self.argument_lambda_inlining.insert(argument, inlined);
-        self.with_lambda_mutation(inlined, f)
-    }
-
-    fn with_lambda_mutation<R>(&mut self, allow: bool, f: impl FnOnce(&mut Self) -> R) -> R {
-        let prev = std::mem::replace(&mut self.allow_lambda_mutation, allow);
-        let r = f(self);
-        self.allow_lambda_mutation = prev;
-        r
-    }
-
     /// The arg-binding call-resolution layer over this checker's [`SymbolSource`]. Cheap to construct.
     /// The checker's own least-upper-bound: same algebra, the checker's per-file module view and
     /// its own assignability oracle.
@@ -35875,11 +35851,8 @@ impl<'a> Checker<'a> {
         // An inline callee splices its lambdas into the caller's frame, so a captured local stays
         // directly assignable and `break`/`continue` reach the enclosing loop exactly as on the
         // qualified path.
-        let allow_lambda_mutation = (0..args.len()).any(|argument| {
-            shaped_argument_inlining(module_shape.as_ref(), shape.as_ref(), argument) == Some(true)
-        });
         let previous_lambda_mutation =
-            std::mem::replace(&mut self.allow_lambda_mutation, allow_lambda_mutation);
+            self.enter_shaped_lambda_mutation(module_shape.as_ref(), shape.as_ref(), args.len());
         let checked: Vec<Ty> = args
             .iter()
             .enumerate()
