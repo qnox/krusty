@@ -43,8 +43,8 @@ use crate::types::TypeName;
 pub use archives::OpenedKlibLibraries;
 pub use archives::{KlibLibrariesOpenError, KlibLibraryInput, KlibStdlibSemantics};
 pub(crate) use declaration_bodies::{
-    member_signature, EmittedBody, EmittedRootsReach, KlibCalleeOrigin, LocatedClass,
-    LocatedMember, LocatedStaticField,
+    member_signature, EmittedBody, EmittedRootsReach, EmittedTypeArgument, KlibCalleeOrigin,
+    LocatedClass, LocatedMember, LocatedStaticField, DEFAULT_PROPERTY_ACCESSOR,
 };
 pub use declaration_bodies::{
     KlibBodyLibrary, KlibDeclarationBodies, KlibDeclarationBodiesError, KlibSignatureLink,
@@ -470,19 +470,9 @@ impl SymbolSource for KlibLibraries {
         // The class and its callable signatures link independently. The selected callable's
         // header must be authenticated against the class that serializes it.
         if let Some((owner, class)) = self.inventory.dependency_declaring_class(bound) {
-            realization.klib_body_class_contract = Some(crate::libraries::KlibBodyClassContract {
-                module: linked.module.clone(),
-                signature: class.signature.clone(),
-                classifier: owner,
-                parameters: class.type_parameters.klib_body_parameters(),
-                kind: class.shape.kind,
-                modality: class.modality,
-                is_value: class.is_value,
-                is_inner: class.shape.outer_instance.is_some(),
-                is_expect: class.expect,
-                is_external: class.is_external,
-                primary_constructor: class.primary_constructor.clone(),
-            });
+            let mut contract = class.body_contract(owner, linked.module.clone());
+            contract.struct_type = self.inventory.struct_type(class);
+            realization.klib_body_class_contract = Some(contract);
         }
         realization.dependency_callable = Some(linked);
         Some(realization)

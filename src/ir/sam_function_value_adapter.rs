@@ -12,10 +12,15 @@ impl IrFile {
         function: ExprId,
         name: String,
     ) -> Option<(FunId, ExprId)> {
-        // Only a Kotlin fun interface promises FunctionAdapter equality for a callable reference.
-        // A Java SAM keeps the ordinary indy conversion kotlinc emits.
-        let function_adapter =
-            target.kotlin_interface && matches!(self.expr(function), IrExpr::CallableReference(_));
+        // Only a Kotlin fun interface promises FunctionAdapter equality for a function reference.
+        // A Java SAM keeps the ordinary indy conversion kotlinc emits, and a property reference is
+        // a function value like any other: the file's `$sam$` wrapper holds it.
+        let function_adapter = target.kotlin_interface
+            && matches!(
+                self.expr(function),
+                IrExpr::CallableReference(reference)
+                    if !matches!(reference.target, super::IrCallableReferenceTarget::Property(_))
+            );
         target.function_adapter = function_adapter;
         target.wraps_function_value = !function_adapter;
         let arity = u8::try_from(target.parameters.len()).ok()?;

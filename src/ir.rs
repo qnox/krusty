@@ -86,6 +86,7 @@ pub use generic_signature::{
 };
 mod coroutine_runtime;
 mod inline_copies;
+pub mod number_runtime;
 mod range_runtime;
 pub use coroutine_runtime::{IrCoroutineBase, IrCoroutineInbox, IrCoroutineRuntime};
 mod inline_return_frame_bodies;
@@ -538,6 +539,11 @@ pub enum IrExpr {
         /// A coercion whose operand type is already a subtype of the target, as the checker
         /// proved: it reads the operand's value as it is.
         upcast: bool,
+        /// A declaration-result coercion whose value the checker consumes as another conversion
+        /// (a widening to the nullable type) or as a suspension point's result, so that no
+        /// `kotlin.Number` read applies to it: the checker selected none for the type the value
+        /// is consumed at.
+        leaves_number_read: bool,
         /// The type flow narrowed a written cast's operand read to, when the checker proved one:
         /// kotlinc keeps that implicit cast as the operand, and a backend whose representation
         /// changes with it snapshots the operand for the null check instead of reading it again.
@@ -646,6 +652,8 @@ pub enum IrExpr {
         /// into a new expression slot; this identity follows the node so side-table realization facts do
         /// not accidentally remain attached to the obsolete arena index.
         operation: Option<u32>,
+        /// Position in `owner`'s `properties` of a compiler-generated member's declaration.
+        declaration: Option<u32>,
     },
     /// Write a property. `ty` is the source type that the assigned value is bridged to. Physical
     /// storage or accessor realization is selected only by the target backend.
@@ -2942,8 +2950,6 @@ impl IrFile {
         let id = self.exprs.len() as u32;
         match &mut e {
             IrExpr::PropertyRead { operation, .. } | IrExpr::PropertyWrite { operation, .. } => {
-                // Preserve an identity already assigned to a moved/cloned property operation. Fresh
-                // lowering constructors pass `None` and receive their original arena index here.
                 operation.get_or_insert(id);
             }
             _ => {}

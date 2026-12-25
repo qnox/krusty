@@ -10,7 +10,7 @@ use crate::plugins::runtime_declarations::{
     record_requirements, BoundRuntimeFunction, PluginRuntime, RuntimeDeclaration, RuntimeFunction,
     RuntimeRequirement,
 };
-use crate::types::{type_name, Ty};
+use crate::types::{type_name, FnSig, Ty};
 
 const RUNTIME: &str = "androidx/compose/runtime";
 const INTERNAL: &str = "androidx/compose/runtime/internal";
@@ -34,15 +34,31 @@ pub(super) fn composable_lambda() -> Ty {
 /// The type `ComposerParamTransformer` gives a composable function value that takes `parameters`
 /// (its receiver first): the same function of them, then the caller's composer and `$changed`.
 pub(super) fn composable_function(parameters: &[Ty]) -> Ty {
-    composable_callback(parameters, Ty::Unit)
+    with_composer_frame(parameters, Ty::Unit, 0, false)
 }
 
-/// The composer and change mask extend the callback's parameter list. Its result keeps the
-/// checked type at the `invoke` boundary.
-pub(super) fn composable_callback(parameters: &[Ty], result: Ty) -> Ty {
+/// The type `ComposerParamTransformer` gives a composable function-typed parameter declared as
+/// `signature`: its shape kept, so a receiver is still the `@ExtensionFunctionType` first
+/// argument, its result kept at the `invoke` boundary, and the caller's composer and `$changed`
+/// appended.
+pub(super) fn composable_function_of(signature: &FnSig) -> Ty {
+    with_composer_frame(
+        &signature.params,
+        signature.ret,
+        signature.context_count,
+        signature.has_receiver,
+    )
+}
+
+fn with_composer_frame(
+    parameters: &[Ty],
+    result: Ty,
+    context_count: usize,
+    has_receiver: bool,
+) -> Ty {
     let mut physical = parameters.to_vec();
     physical.extend([composer(), Ty::Int]);
-    Ty::fun(physical, result)
+    Ty::fun_with_shape(physical, result, context_count, has_receiver, false)
 }
 
 /// The runtime functions a restartable function calls.
@@ -253,7 +269,7 @@ pub(super) fn call(
     receiver: Option<ExprId>,
     args: Vec<ExprId>,
 ) -> ExprId {
-    ir.add_expr(IrExpr::Call {
+    let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(Callee::External {
             delegated_forwarder: None,
             target: function.target,
@@ -267,7 +283,9 @@ pub(super) fn call(
         }),
         dispatch_receiver: receiver,
         args,
-    })
+    });
+    ir.set_logical_type(call, function.ret);
+    call
 }
 
 /// `@ComposableTarget(applier)`, the concrete applier a function's own calls need.
@@ -334,5 +352,59 @@ pub(super) fn function_key_meta(key: i32, (start, end): (i32, i32)) -> RetainedA
             ],
         },
         facts: Default::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_runtime_calls_publish_their_bound_results() {
+        let mut ir = IrFile::default();
+        let receiver = ir.add_expr(IrExpr::GetValue(0));
+        ir.set_logical_type(receiver, composer());
+        let key = ir.add_expr(IrExpr::Const(IrConst::Int(17)));
+        let scope = Ty::nullable(Ty::obj(SCOPE_UPDATE_SCOPE));
+
+        for (index, (receiver, args, params, result)) in [
+            (Some(receiver), vec![key], vec![Ty::Int], composer()),
+            (Some(receiver), Vec::new(), Vec::new(), scope),
+            (None, vec![key], vec![Ty::Int], Ty::Int),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let function = BoundRuntimeFunction {
+                target: crate::ir::ExternalCallableId::from_raw(index as u32),
+                type_parameters: Vec::new(),
+                params,
+                ret: result,
+            };
+            let expression = call(&mut ir, &function, receiver, args.clone());
+            assert_eq!(ir.checked_type(expression), Some(result));
+            let IrExpr::Call {
+                callee,
+                dispatch_receiver,
+                args: actual_args,
+            } = ir.expr(expression)
+            else {
+                panic!("a generated runtime call");
+            };
+            assert_eq!((*dispatch_receiver, actual_args), (receiver, &args));
+            let Callee::External {
+                target,
+                params,
+                ret,
+                ..
+            } = &**callee
+            else {
+                panic!("a call to the bound runtime declaration");
+            };
+            assert_eq!(
+                (*target, params, *ret),
+                (function.target, &function.params, result)
+            );
+        }
     }
 }

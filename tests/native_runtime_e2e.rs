@@ -55,11 +55,11 @@ const INCOMPLETE_RUNTIME_WARNINGS: &[&str] = &[
 ];
 
 fn runtime_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/krusty-native/runtime")
+    Path::new(krusty::toolchain::checkout_root()).join("crates/krusty-native/runtime")
 }
 
 fn native_crate_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/krusty-native")
+    Path::new(krusty::toolchain::checkout_root()).join("crates/krusty-native")
 }
 
 /// The function protocol's stubs, which a program's link writes and a driver, linking no program,
@@ -69,7 +69,7 @@ fn function_protocol_stubs() -> PathBuf {
 }
 
 fn driver_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native_runtime")
+    Path::new(krusty::toolchain::checkout_root()).join("tests/native_runtime")
 }
 
 /// Whether the host is a target the runtime supports and a clang is there to build for it. Asked
@@ -981,6 +981,11 @@ fn posix_process_calls_cover_the_environment_signals_and_clocks() {
 #[test]
 fn posix_sockets_and_epoll_serve_a_loopback_connection() {
     run_driver_everywhere("posix_net");
+}
+
+#[test]
+fn posix_address_text_is_written_and_read_as_glibc_does() {
+    run_driver_everywhere("posix_inet");
 }
 
 #[test]
