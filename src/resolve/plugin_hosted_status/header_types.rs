@@ -6,6 +6,7 @@ use crate::fir::{
     DeclarationFlags, DeclarationId, DeclarationKind, DeclarationStub, HeaderDeclarationKind,
     HeaderParameter, HeaderResultType, HeaderTypeParameterRange, LookupNameId,
 };
+use crate::fx_hash::HashMap;
 use crate::plugin_ir::types::{class_name, identity, TypeParameters};
 use crate::types::{type_parameter_source_name, Ty, TyParamName, TypeName, TypeVariance};
 use krusty_plugin_api::fir::{
@@ -14,6 +15,7 @@ use krusty_plugin_api::fir::{
 use krusty_plugin_api::ir::{Classifier, TypeArgument, TypeIdentity};
 
 use super::super::streaming_signature_bridge::stable_function_signature;
+use super::super::SymbolTable;
 use super::Declarations;
 
 /// The classes a type may name the type parameters of, innermost first.
@@ -41,6 +43,49 @@ struct DeclaredTypes {
     parameters: Vec<Ty>,
     context_count: usize,
     result: Ty,
+}
+
+/// The type parameters of each property that has any, by its declaration: only an extension
+/// property or a property with context parameters does. Read once, since every property asks.
+pub(super) struct PropertyTypeParameters(HashMap<DeclarationId, (Vec<TyParamName>, Vec<Vec<Ty>>)>);
+
+impl PropertyTypeParameters {
+    pub(super) fn read(table: &SymbolTable) -> Self {
+        let single = |formals: &[TyParamName], bounds: &[Ty]| {
+            (
+                formals.to_vec(),
+                bounds.iter().map(|bound| vec![*bound]).collect(),
+            )
+        };
+        let extensions = table.ext_props.values().flatten().map(|property| {
+            (
+                property.stable_declaration,
+                single(&property.formals, &property.formal_bounds),
+            )
+        });
+        let top_level = table.source_props.values().map(|property| {
+            (
+                property.stable_declaration,
+                single(&property.formals, &property.formal_bounds),
+            )
+        });
+        let members = table
+            .class_declarations()
+            .flat_map(|class| class.member_ext_props.values().flatten())
+            .map(|property| {
+                (
+                    property.stable_declaration(),
+                    (property.type_params.clone(), property.formal_bounds.clone()),
+                )
+            });
+        Self(
+            extensions
+                .chain(top_level)
+                .chain(members)
+                .filter_map(|(declaration, parameters)| Some((declaration?, parameters)))
+                .collect(),
+        )
+    }
 }
 
 #[derive(Default)]
@@ -190,6 +235,7 @@ impl Declarations<'_> {
         &self,
         stub: &DeclarationStub,
         header: &mut MemberHeader,
+        generics: &PropertyTypeParameters,
     ) -> Result<(), String> {
         if stub.flags.has(DeclarationFlags::COMPILER_GENERATED) {
             return Ok(());
@@ -249,7 +295,7 @@ impl Declarations<'_> {
         let enclosing = self.enclosing(owner);
         let classes = enclosing.borrowed();
         let declared = self
-            .declared_types(stub)
+            .declared_types(stub, generics)
             .ok_or_else(|| "a declaration without a resolved signature".to_string())?;
         if packed.len() != declared.parameters.len() {
             return Err("a declaration whose parameters were not all resolved".into());
@@ -341,7 +387,11 @@ impl Declarations<'_> {
     }
 
     /// What signature resolution recorded for `stub`.
-    fn declared_types(&self, stub: &DeclarationStub) -> Option<DeclaredTypes> {
+    fn declared_types(
+        &self,
+        stub: &DeclarationStub,
+        generics: &PropertyTypeParameters,
+    ) -> Option<DeclaredTypes> {
         if self.in_enum_entry_body(stub.id) {
             return self.enum_entry_member_types(stub.id);
         }
@@ -368,7 +418,7 @@ impl Declarations<'_> {
             }
             DeclarationKind::Property => {
                 let (parameters, result, receiver) = self.members.property(stub.id)?;
-                let (formals, bounds) = self.property_type_parameters(stub.id);
+                let (formals, bounds) = generics.0.get(&stub.id).cloned().unwrap_or_default();
                 Some(DeclaredTypes {
                     formals,
                     bounds,
@@ -445,43 +495,6 @@ impl Declarations<'_> {
             parameters,
             result: signature.result.get(),
         })
-    }
-
-    /// The type parameters of the property `declaration` declares: only an extension property or a
-    /// property with context parameters has any.
-    fn property_type_parameters(
-        &self,
-        declaration: DeclarationId,
-    ) -> (Vec<TyParamName>, Vec<Vec<Ty>>) {
-        let declared = Some(declaration);
-        let single = |formals: &[TyParamName], bounds: &[Ty]| {
-            (
-                formals.to_vec(),
-                bounds.iter().map(|bound| vec![*bound]).collect(),
-            )
-        };
-        let table = self.table;
-        table
-            .ext_props
-            .values()
-            .flatten()
-            .find(|property| property.stable_declaration == declared)
-            .map(|property| single(&property.formals, &property.formal_bounds))
-            .or_else(|| {
-                table
-                    .source_props
-                    .values()
-                    .find(|property| property.stable_declaration == declared)
-                    .map(|property| single(&property.formals, &property.formal_bounds))
-            })
-            .or_else(|| {
-                table
-                    .class_declarations()
-                    .flat_map(|class| class.member_ext_props.values().flatten())
-                    .find(|property| property.stable_declaration() == declared)
-                    .map(|property| (property.type_params.clone(), property.formal_bounds.clone()))
-            })
-            .unwrap_or_default()
     }
 }
 
