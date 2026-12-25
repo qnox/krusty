@@ -858,6 +858,9 @@ pub(super) struct BodyLowering<'a> {
     /// The coercions of an erased body's values to their erasure, which a conversion back to the
     /// declared type cancels.
     erasure_coercions: HashSet<ExprId>,
+    /// The precise result type of a lowered call whose serialized type approximates an
+    /// intersection of bounds, which the call is typed by instead.
+    approximated_calls: HashMap<ExprId, Ty>,
     instance_storage: Option<instance_storage::InstanceStorageFrame<'a>>,
     /// Enclosing values a member of an object literal reads through its constructor fields.
     captures: HashMap<KlibIrSymbol, object_literals::CaptureField>,
@@ -912,6 +915,7 @@ impl<'a> BodyLowering<'a> {
             loops: Vec::new(),
             breakable_loops: HashSet::default(),
             erasure_coercions: HashSet::default(),
+            approximated_calls: HashMap::default(),
             instance_storage: None,
             captures: HashMap::default(),
             member_return: None,
@@ -1017,11 +1021,13 @@ impl<'a> BodyLowering<'a> {
                     .ty
                     .ok_or(KlibBodyDeclineReason::UntypedExpression("call"))?;
                 let ty = self.call_result_semantic(arena, ty, access)?;
-                if let Some(qualifier) = super_qualifier {
-                    (self.super_call(qualifier, access, ty)?, ty)
+                let lowered = if let Some(qualifier) = super_qualifier {
+                    self.super_call(qualifier, access, ty)?
                 } else {
-                    (self.call(access, ty)?, ty)
-                }
+                    self.call(access, ty)?
+                };
+                let ty = self.approximated_calls.remove(&lowered).unwrap_or(ty);
+                (lowered, ty)
             }
             KlibIrExprKind::Return { target, value } => {
                 let ty = self.ty(expression, "`return`")?;

@@ -8,6 +8,7 @@
 use super::*;
 use crate::types::TyKind;
 
+pub(in crate::resolve) mod reduction;
 mod sam_arguments;
 pub(in crate::resolve) use sam_arguments::completed;
 

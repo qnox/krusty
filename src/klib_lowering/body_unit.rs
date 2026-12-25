@@ -1817,7 +1817,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
         // A reference reflects the property's type, which may name the class's type parameters:
         // the class declares them as an installed class does.
         if let Some(class) = owner.kotlin_class_internal() {
-            self.publish_continuation_owner(ir, &identity.module, class, types)?;
+            self.publish_class_type_parameters(ir, &identity.module, class, types)?;
         }
         Ok(Some(EmittedProperty {
             name: name.as_str().into(),
@@ -2669,7 +2669,7 @@ impl<'s> Linker<'_, 's> {
         // the class's formals, so the class publishes its signature as an installed class does.
         if header.suspends() {
             if let Some(member) = &value_member {
-                self.publish_continuation_owner(
+                self.publish_class_type_parameters(
                     ir,
                     &identity.module,
                     ir.classes[member.class as usize].fq_name_id(),
