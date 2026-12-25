@@ -1445,7 +1445,6 @@ compiler/testData/diagnostics/tests/declarationChecks/nonExpansiveInheritanceRes
 compiler/testData/diagnostics/tests/declarationChecks/packageDeclarationModifiers.kt
 compiler/testData/diagnostics/tests/declarationChecks/propertyInPackageHasNoInheritVisibility.kt
 compiler/testData/diagnostics/tests/declarationChecks/sealedOnMembers.kt
-compiler/testData/diagnostics/tests/declarationChecks/unambiguousObjectExpressionType.kt
 compiler/testData/diagnostics/tests/declarationChecks/valVarFunctionParameter.kt
 compiler/testData/diagnostics/tests/defaultArguments/inheritedDefaultValue.kt
 compiler/testData/diagnostics/tests/defaultArguments/inheritedDefaultValueWithIntersectionOverride.kt
