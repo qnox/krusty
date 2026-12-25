@@ -600,6 +600,7 @@ impl MergedPackage {
             is_expect: class.expect,
             is_external: class.is_external,
             primary_constructor: class.primary_constructor.clone(),
+            struct_type: None,
         })
     }
 
@@ -645,6 +646,26 @@ impl MergedPackage {
             loaded,
             loaded.declared_constructors().nth(position)?,
         ))
+    }
+
+    /// The one constructor this package publishes under `signature`, whichever module declares
+    /// it, with its class. `None` when no constructor or more than one carries it.
+    pub(super) fn sole_constructor(
+        &self,
+        signature: &KlibPublicIdSignature,
+    ) -> Option<(
+        TypeName,
+        &LoadedClassifier,
+        &super::super::classifier_signatures::LoadedConstructor,
+    )> {
+        let mut declared = self.classifiers.iter().flat_map(|(identity, classifier)| {
+            classifier
+                .declared_constructors()
+                .filter(|constructor| constructor.signature == *signature)
+                .map(move |constructor| (*identity, classifier.as_ref(), constructor))
+        });
+        let sole = declared.next()?;
+        declared.next().is_none().then_some(sole)
     }
 
     /// The enum class whose implicit `values`, `valueOf` or `entries` getter is serialized under

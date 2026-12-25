@@ -7,7 +7,7 @@ fn a_resolver_warning_stays_off_the_protocol_stream() {
     let root = common::scratch_dir().expect("scratch dir");
     let outdir = root.join("classes");
     std::fs::create_dir_all(&outdir).expect("classes dir");
-    let java = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let java = std::path::Path::new(krusty::toolchain::checkout_root())
         .join("crates/krusty-lsp/java/krusty/tooling");
     let sources = std::env::join_paths([
         java.join("Protocol.java"),

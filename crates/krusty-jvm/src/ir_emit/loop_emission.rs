@@ -193,7 +193,9 @@ impl Emitter<'_> {
         };
         let last = *stmts.last()?;
         match self.ir.expr(last) {
-            IrExpr::Break { label: Some(found) } if found == label => Some(last),
+            IrExpr::Break {
+                label: Some(found), ..
+            } if found == label => Some(last),
             _ => None,
         }
     }

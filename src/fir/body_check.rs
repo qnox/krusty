@@ -383,6 +383,7 @@ fn check_body_unit_with_parameters_and_defaults(
         });
     }
     let mut checker = BodyFirChecker::new(unit, owner, root_span, origins, session);
+    checker.bind_missing_local_capture_environments(owner, root_span)?;
     if let Some(root) = root {
         let declaration = DeclarationId::from_raw(owner.raw());
         checker.property_reference_delegate =
@@ -882,10 +883,11 @@ impl BodyFirChecker<'_> {
             declaration,
             enclosing_classifier,
         );
-        let mut class_context = enclosing_classifier
-            .and_then(|classifier| session.class_bodies.get(&classifier.declaration))
-            .cloned()
-            .unwrap_or_default();
+        let class_context = constructor_capture_bindings::initial_class_body_context(
+            index,
+            session,
+            enclosing_classifier,
+        );
         let indexed_enclosing_property = {
             let mut declaration = declaration;
             loop {
@@ -906,72 +908,6 @@ impl BodyFirChecker<'_> {
         let enclosing_property = properties::accessor_property(index, declaration)
             .or(class_context.enclosing_property)
             .or(indexed_enclosing_property);
-        let mut enclosing = enclosing_classifier
-            .and_then(|classifier| index.declaration_anchor(classifier.declaration))
-            .and_then(|anchor| anchor.owner);
-        let mut enclosing_depth = 1u32;
-        while let Some(classifier) =
-            enclosing.filter(|owner| index.classifier_header(*owner).is_some())
-        {
-            if let Some(outer) = session.class_bodies.get(&classifier) {
-                for (name, binding) in &outer.values {
-                    class_context
-                        .values
-                        .entry(name.clone())
-                        .or_insert(ClassCaptureBinding {
-                            enclosing_depth: binding
-                                .enclosing_depth
-                                .checked_add(enclosing_depth)
-                                .expect("too many enclosing local classifiers"),
-                            ..*binding
-                        });
-                }
-                class_context
-                    .capture_values
-                    .extend(outer.capture_values.iter().map(|(name, binding)| {
-                        (
-                            name.clone(),
-                            ClassCaptureBinding {
-                                enclosing_depth: binding
-                                    .enclosing_depth
-                                    .checked_add(enclosing_depth)
-                                    .expect("too many enclosing local classifiers"),
-                                ..*binding
-                            },
-                        )
-                    }));
-                for (statement, (depth, callable)) in &outer.callables {
-                    class_context.callables.entry(*statement).or_insert((
-                        depth
-                            .checked_add(enclosing_depth)
-                            .expect("too many enclosing local classifier bodies"),
-                        *callable,
-                    ));
-                }
-                class_context
-                    .receivers
-                    .extend(outer.receivers.iter().map(|binding| {
-                        ClassCaptureBinding {
-                            enclosing_depth: binding
-                                .enclosing_depth
-                                .checked_add(enclosing_depth)
-                                .expect("too many enclosing local classifiers"),
-                            semantic_receiver_depth: binding.semantic_receiver_depth.map(|depth| {
-                                depth
-                                    .checked_add(enclosing_depth)
-                                    .expect("too many enclosing receiver coordinates")
-                            }),
-                            ..*binding
-                        }
-                    }));
-            }
-            enclosing = index
-                .declaration_anchor(classifier)
-                .and_then(|anchor| anchor.owner);
-            enclosing_depth = enclosing_depth
-                .checked_add(1)
-                .expect("too many enclosing local classifiers");
-        }
         crate::trace_compiler!(
             "fir",
             "body capture context owner={:?} values={} delegates={} callables={} receivers={:?}",
@@ -1670,10 +1606,9 @@ impl BodyFirChecker<'_> {
                                     self.concatenation_operand(*source, value)
                                 }
                             }
-                            TemplatePart::Str(value) => {
-                                let origin = self
-                                    .origins
-                                    .synthetic(cause, SyntheticOriginKind::StringTemplateLiteral);
+                            TemplatePart::Str(value, chunk, _) => {
+                                // kotlinc builds the constant at its text's own offsets.
+                                let origin = self.origins.source(self.source, *chunk);
                                 self.body.add_expr(FirExpr {
                                     origin,
                                     ty: ResolvedTy::new(Ty::String)
@@ -2381,6 +2316,7 @@ impl BodyFirChecker<'_> {
                 name,
                 ty,
                 init,
+                ..
             } => {
                 let initializer =
                     self.with_lambda_binding(name, |checker| checker.expression(*init))?;
@@ -2425,7 +2361,7 @@ impl BodyFirChecker<'_> {
                     conversion,
                 }
             }
-            Stmt::LocalLateinit { name, ty } => {
+            Stmt::LocalLateinit { name, ty, .. } => {
                 let local_ty = self.info.resolved_type(ty).ok_or_else(|| {
                     self.failure(Some(ty.span), BodyCheckFailureKind::UnresolvedTypeSyntax)
                 })?;
