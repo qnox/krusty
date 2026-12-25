@@ -335,6 +335,9 @@ pub struct FnParamInfo {
     pub expansion_modes: Vec<crate::types::InlineExpansionMode>,
     /// What each captured implicit receiver is, by its `CapturedReceiver` ordinal.
     pub captured_receivers: Vec<super::IrCapturedReceiver>,
+    /// The indices in `identities` of parameters a compiler plugin declared assignable, whether or
+    /// not a body assigns them: a declaration without a body still declares them so.
+    pub assignable: Vec<usize>,
 }
 
 impl FnParamInfo {
@@ -347,6 +350,7 @@ impl FnParamInfo {
             inline_modifiers: Vec::new(),
             expansion_modes: Vec::new(),
             captured_receivers: Vec::new(),
+            assignable: Vec::new(),
         }
     }
 
@@ -359,6 +363,7 @@ impl FnParamInfo {
             inline_modifiers: Vec::new(),
             expansion_modes: Vec::new(),
             captured_receivers: Vec::new(),
+            assignable: Vec::new(),
         }
     }
 
@@ -423,6 +428,14 @@ impl IrFile {
         fid: u32,
     ) -> Option<crate::fir::ResolvedFunctionOverrideTarget> {
         self.facts(fid).params.as_ref()?.inherited_default_provider
+    }
+
+    /// The indices of the parameters of `fid` a compiler plugin declared assignable.
+    pub fn declared_assignable_parameters(&self, fid: u32) -> &[usize] {
+        self.facts(fid)
+            .params
+            .as_ref()
+            .map_or(&[], |info| info.assignable.as_slice())
     }
 
     /// The defaults `fid` declares itself: none when they were inherited through an override.
