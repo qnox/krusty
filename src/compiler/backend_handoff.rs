@@ -378,6 +378,22 @@ pub(super) fn prepare_common_ir(
     {
         crate::backend::function_value_conversions::realize_suspend_closures(&mut file.ir);
     }
+    // Inlining rewrote a type-parameter cell to the call-site element, while an uncloned escaping
+    // lambda still takes the erased cell. The suspend state machine below stores the cell in its
+    // frame by that element, so the two have to agree first.
+    {
+        use crate::ir::shared_cell_holders::{
+            restore_erased_escaping_capture_holders, CellHolders, ElementCell,
+        };
+        restore_erased_escaping_capture_holders(
+            &mut file.ir,
+            &CellHolders {
+                holder: &|element| ElementCell::of(element).key(),
+                erased: ElementCell::Object.key(),
+                constructor_cell: &|_| None,
+            },
+        );
+    }
     crate::backend::coroutines::add_continuation_parameters(&mut file.ir)
         .map_err(crate::backend::CommonIrPreparationError::Suspend)?;
     // The continuation is now part of every suspend adapter, so a suspend reference's physical
