@@ -517,19 +517,26 @@ fn build_identity(lib: &Path) -> Option<String> {
     byte_dump::cacheable_build_identity(line)
 }
 
-/// How long one run of the provisioning script may take. It downloads and unpacks one archive, so
-/// a run past this is stuck, and a stuck run holds a test (and the runner) until the suite's own
-/// deadline, with nothing to say what it waited for.
-const PROVISIONING_LIMIT: std::time::Duration = std::time::Duration::from_secs(180);
+/// How long one run of the provisioning script may take. A run may wait for the lock while another
+/// process downloads (its curl retries for up to 300 s after a 30 s connect) and then download
+/// itself, so the limit is above both. A run past it is stuck, and a stuck run holds a test (and
+/// the runner) until the suite's own deadline, with nothing to say what it waited for.
+const PROVISIONING_LIMIT: std::time::Duration = std::time::Duration::from_secs(900);
 
 /// `command`'s output, or an error naming what it printed so far if it runs past `limit`.
+///
+/// The command runs in a process group of its own and the whole group is killed on timeout: the
+/// script runs `flock`, `curl` and `unzip` below it, and any of them that outlived a kill of the
+/// direct child would keep the output pipes open.
 fn output_within(
     command: &mut Command,
     limit: std::time::Duration,
 ) -> std::io::Result<std::process::Output> {
     use std::io::Read;
+    use std::os::unix::process::CommandExt;
     use std::process::Stdio;
     let mut child = command
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -561,6 +568,9 @@ fn output_within(
             break status;
         }
         if std::time::Instant::now() >= deadline {
+            let _ = Command::new("kill")
+                .args(["-KILL", "--", &format!("-{}", child.id())])
+                .status();
             let _ = child.kill();
             let _ = child.wait();
             let printed = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).into_owned();
@@ -1032,6 +1042,24 @@ mod provisioning_tests {
             "lib/kotlin-compiler.jar"
         );
         let _ = std::fs::remove_dir_all(&work);
+    }
+
+    // A run that outlives the limit is killed with everything it started: a background process of
+    // the script keeps the output pipes open, so killing only the script would leave the wait stuck.
+    #[test]
+    fn a_run_past_the_limit_is_killed_with_the_processes_it_started() {
+        let started = std::time::Instant::now();
+        let mut script = Command::new("sh");
+        script.args(["-c", "sleep 60 & echo started >&2; sleep 60"]);
+        let error = super::output_within(&mut script, std::time::Duration::from_secs(1))
+            .expect_err("the run is past its limit");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(error.to_string().contains("started"), "{error}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(20),
+            "the wait outlived the killed script: {:?}",
+            started.elapsed()
+        );
     }
 
     // A host without `flock` takes the lock through Python, which must still hold it while the
