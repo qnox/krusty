@@ -360,6 +360,21 @@ impl Emitter<'_> {
         self.inline_coercions.restore_pending(enclosing);
     }
 
+    /// Store the value on the stack into `slot` for the assignment `store`, then write the lambda
+    /// return it carries, if any.
+    pub(super) fn store_frame_result(
+        &mut self,
+        store_expression: ExprId,
+        ty: Ty,
+        slot: u16,
+        code: &mut CodeBuilder,
+    ) {
+        store(ty, slot, code);
+        if let Some(returned) = self.inline_returns.take_lambda_return(store_expression) {
+            self.mark_lambda_return(returned, code);
+        }
+    }
+
     /// Store `value` as the result of the enclosing inline-return frame `frame`.
     pub(super) fn emit_set_frame_result(
         &mut self,
