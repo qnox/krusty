@@ -2011,6 +2011,7 @@ impl BodyLowering<'_> {
         let mut slots = normalized.slots;
         let mut inline_lambdas = normalized.inline_lambdas;
 
+        let value_parameter_lambdas = inline_lambdas.clone();
         let extension_position = context_count as usize;
         if let Some(receiver) = extension_receiver {
             if extension_position > slots.len() {
@@ -2085,7 +2086,12 @@ impl BodyLowering<'_> {
             && function
                 .is_some_and(|function| !self.ir.foreign_inline_templates.contains(&function));
         let route = (callable.is_inline() && inherited_default_provider.is_none()).then(|| {
-            self.same_module_inline_route(target, function, has_defaults && !inlines_default_stub)
+            self.same_module_inline_route(
+                target,
+                function,
+                has_defaults && !inlines_default_stub,
+                &value_parameter_lambdas,
+            )
         });
         if let Some(inline_route::InlineCallRoute::Expansion(reason)) = route {
             crate::trace_compiler!(
