@@ -152,7 +152,7 @@ mod tests {
             within: None,
             class: None,
         };
-        let content_path = box_body.lambda_path("$anonymous$()Unit", "setContent", 0, 0);
+        let content_path = box_body.lambda_path("$anonymous$()Unit", "setContent", 0, 0, None);
         let content_body = KeyPath {
             within: Some(&content_path),
             ..box_body

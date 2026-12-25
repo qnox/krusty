@@ -43,6 +43,23 @@ pub(super) struct CallbackCaller<'a> {
     pub(super) function: FunId,
 }
 
+/// The statements of a body's own scope: a block that is itself a statement or the value of the
+/// body (a result lambda returns its source block as one value) declares its locals in that scope.
+fn scope_statements(ir: &IrFile, statements: &[ExprId]) -> Vec<ExprId> {
+    let mut scope = Vec::new();
+    let mut pending = statements.iter().rev().copied().collect::<Vec<_>>();
+    while let Some(statement) = pending.pop() {
+        match ir.expr(statement) {
+            IrExpr::Block { stmts, value } => {
+                pending.extend(value.iter().copied());
+                pending.extend(stmts.iter().rev().copied());
+            }
+            _ => scope.push(statement),
+        }
+    }
+    scope
+}
+
 pub(super) fn include_invocations(
     ir: &IrFile,
     roots: &[ExprId],
@@ -56,7 +73,7 @@ pub(super) fn include_invocations(
         return;
     }
     let named = calls.drain(..).collect::<HashSet<_>>();
-    for &statement in roots {
+    for statement in scope_statements(ir, roots) {
         matching_value_calls(
             ir,
             statement_value(ir, statement),
@@ -110,7 +127,8 @@ pub(super) fn collect(
 ) -> Result<Vec<LocalCallback>, &'static str> {
     let mut callbacks = Vec::new();
     let mut by_slot = HashMap::default();
-    for &declaration in &body.statements {
+    let statements = scope_statements(ir, &body.statements);
+    for &declaration in &statements {
         let IrExpr::Variable {
             index, ty, init, ..
         } = *ir.expr(declaration)
@@ -129,6 +147,11 @@ pub(super) fn collect(
         let Some(lambda) = init else {
             return Err("a local composable result callback without a lambda initializer");
         };
+        // An alias of another value is no binding of its own: reading that value other than by
+        // calling it is diagnosed where the value is declared.
+        if matches!(ir.expr(lambda), IrExpr::GetValue(_)) {
+            continue;
+        }
         let IrExpr::Lambda {
             impl_fn, sam: None, ..
         } = *ir.expr(lambda)
@@ -155,7 +178,7 @@ pub(super) fn collect(
         _ => None,
     };
     let mut invokes = Vec::new();
-    for &statement in &body.statements {
+    for &statement in &statements {
         matching_value_calls(
             ir,
             statement_value(ir, statement),
@@ -164,16 +187,18 @@ pub(super) fn collect(
         );
     }
     let planned = invokes.into_iter().collect::<HashSet<_>>();
-    let mut pending = body.statements.clone();
+    let mut pending = statements.clone();
     pending.reverse();
     while let Some(expression) = pending.pop() {
         match ir.expr(expression) {
             IrExpr::Variable {
                 index, ty, init, ..
             } if result_callback(*ty, composable).is_some() => {
-                if by_slot
-                    .get(index)
-                    .is_none_or(|&slot| callbacks[slot].binding.declaration != expression)
+                let alias = init.is_some_and(|init| matches!(ir.expr(init), IrExpr::GetValue(_)));
+                if !alias
+                    && by_slot
+                        .get(index)
+                        .is_none_or(|&slot| callbacks[slot].binding.declaration != expression)
                 {
                     return Err("a local composable result callback declared outside the current body's statements");
                 }

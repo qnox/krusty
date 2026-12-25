@@ -2344,6 +2344,21 @@ impl BodyScope<'_> {
         } else {
             None
         };
+        // A result lambda returns its source block as one value: the block's statements run
+        // before the value it ends in, in the lambda's own scope.
+        let result = result.map(|mut value| {
+            while let IrExpr::Block {
+                stmts,
+                value: Some(inner),
+            } = &ir.exprs[value as usize]
+            {
+                roots.pop();
+                roots.extend(stmts.iter().copied());
+                roots.push(*inner);
+                value = *inner;
+            }
+            value
+        });
         let leading = &roots[..roots.len() - usize::from(result.is_some())];
         let mut direct = Vec::new();
         for &statement in leading {
