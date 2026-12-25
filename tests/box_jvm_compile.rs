@@ -1159,7 +1159,7 @@ pub(super) fn compile_box_case(
 
 #[test]
 fn scratch_directory_classpaths_are_not_retained() {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest = PathBuf::from(krusty::toolchain::checkout_root());
     assert!(!classpath_paths_are_cacheable(std::slice::from_ref(
         &manifest
     )));
