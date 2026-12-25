@@ -1454,7 +1454,12 @@ impl Checker<'_> {
         let mut receiver_expectation = None;
         loop {
             let delegate_ty = match (receiver_expectation, expected_property) {
-                (Some(expected), _) => self.expr_expected(scope, delegate, expected),
+                (Some(expected), _) => {
+                    let enclosing = self.delegate_receiver_expectation.replace(delegate);
+                    let checked = self.expr_expected(scope, delegate, expected);
+                    self.delegate_receiver_expectation = enclosing;
+                    checked
+                }
                 // With no declared property type there is no later result expectation to commit a
                 // postponed delegate expression. Its own arguments must therefore finish its type:
                 // `val p by ReadOnlyProperty { _, kProperty -> kProperty }` infers the SAM result

@@ -8,10 +8,16 @@ use std::process::Command;
 
 use super::{power_assert_support, support};
 
-const POWER_ASSERT_ARITHMETIC_SOURCE: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertArithmetic.kt"
-);
+fn power_assert_arithmetic_source_path() -> &'static str {
+    static PATH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{}{}",
+            krusty::toolchain::checkout_root(),
+            "/crates/krusty-plugin-host/tests/fixtures/module_ir/PowerAssertArithmetic.kt"
+        )
+    });
+    &PATH
+}
 
 fn temp_dir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("krusty-cli-host-{name}-{}", std::process::id()));
@@ -114,7 +120,7 @@ fn krusty_cli_runs_power_assert_plugin_and_matches_kotlinc() {
         &runtime,
         &[stdlib_jar(&runtime)],
         &kotlinc_out,
-        &[Path::new(POWER_ASSERT_ARITHMETIC_SOURCE)],
+        &[Path::new(power_assert_arithmetic_source_path())],
         &[
             OsStr::new(&plugin_flag),
             OsStr::new("-P"),
@@ -142,7 +148,7 @@ fn krusty_cli_runs_power_assert_plugin_and_matches_kotlinc() {
             &stdlib_jar(&runtime).display().to_string(),
             "-d",
             &krusty_out.display().to_string(),
-            POWER_ASSERT_ARITHMETIC_SOURCE,
+            power_assert_arithmetic_source_path(),
         ])
         .output()
         .expect("run krusty CLI");

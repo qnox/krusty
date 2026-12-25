@@ -90,7 +90,6 @@ compiler/testData/diagnostics/tests/SupertypeListChecks.kt
 compiler/testData/diagnostics/tests/SyntaxErrorInTestHighlighting.kt
 compiler/testData/diagnostics/tests/TraitOverrideObjectMethods.kt
 compiler/testData/diagnostics/tests/TraitWithConstructor.kt
-compiler/testData/diagnostics/tests/TypeInference.kt
 compiler/testData/diagnostics/tests/TypeMismatchOnOverrideWithSyntaxErrors.kt
 compiler/testData/diagnostics/tests/Underscore.kt
 compiler/testData/diagnostics/tests/UnderscoreOld.kt
@@ -430,7 +429,6 @@ compiler/testData/diagnostics/tests/callableReference/constraintFromLHSWithCorre
 compiler/testData/diagnostics/tests/callableReference/deprecateTopLevelReferenceWithCompanionLHS.kt
 compiler/testData/diagnostics/tests/callableReference/expectedTypeAsSubtypeOfFunctionType.kt
 compiler/testData/diagnostics/tests/callableReference/function/abstractClassConstructors.kt
-compiler/testData/diagnostics/tests/callableReference/function/ambiguityTopLevelVsTopLevel.kt
 compiler/testData/diagnostics/tests/callableReference/function/ambiguityTopLevelVsTopLevelGeneric.kt
 compiler/testData/diagnostics/tests/callableReference/function/annotationClassConstructor.kt
 compiler/testData/diagnostics/tests/callableReference/function/empty.kt
@@ -472,7 +470,6 @@ compiler/testData/diagnostics/tests/callableReference/kt34314.kt
 compiler/testData/diagnostics/tests/callableReference/kt34314_lambda.kt
 compiler/testData/diagnostics/tests/callableReference/kt37530.kt
 compiler/testData/diagnostics/tests/callableReference/kt46437.kt
-compiler/testData/diagnostics/tests/callableReference/kt49038.kt
 compiler/testData/diagnostics/tests/callableReference/kt52503.kt
 compiler/testData/diagnostics/tests/callableReference/kt55373.kt
 compiler/testData/diagnostics/tests/callableReference/memberExtensionsImportedFromObjectsUnsupported.kt
@@ -493,7 +490,6 @@ compiler/testData/diagnostics/tests/callableReference/propertyOfNestedGenericCla
 compiler/testData/diagnostics/tests/callableReference/referenceToCompanionObjectMemberViaClassNameCompatibility.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/adaptedReferenceAgainstReflectionType.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/ambiguityWhenNoApplicableCallableReferenceCandidate.kt
-compiler/testData/diagnostics/tests/callableReference/resolve/ambiguousWithVararg.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/byGenericArgType.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/byValType.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/callableReferenceToVarargWithOverload.kt
@@ -507,7 +503,6 @@ compiler/testData/diagnostics/tests/callableReference/resolve/multipleOutersAndM
 compiler/testData/diagnostics/tests/callableReference/resolve/overloads.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/resolveReferenceAgainstKFunctionAndKPrpoerty.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/valVsFun.kt
-compiler/testData/diagnostics/tests/callableReference/resolve/withAs.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/withExtFun.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/withGenericFun.kt
 compiler/testData/diagnostics/tests/callableReference/resolve/withPlaceholderTypes.kt
@@ -1023,7 +1018,6 @@ compiler/testData/diagnostics/tests/contextParameters/multiplatform/funWithConte
 compiler/testData/diagnostics/tests/contextParameters/multiplatform/overloadWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/operators/baseOperatorsWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/operators/infixOperator.kt
-compiler/testData/diagnostics/tests/contextParameters/operators/infixOperatorOnTypeWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/operators/invokeOnTypeWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/overloadAmbiguity.kt
 compiler/testData/diagnostics/tests/contextParameters/overloads/IdenticalDeclarations.kt
@@ -1045,7 +1039,6 @@ compiler/testData/diagnostics/tests/contextParameters/overrides/intersectionOver
 compiler/testData/diagnostics/tests/contextParameters/overrides/nameCanBeChangedInOverride.kt
 compiler/testData/diagnostics/tests/contextParameters/overrides/orderAndTypeOfContextsInOverride.kt
 compiler/testData/diagnostics/tests/contextParameters/receiverShadowed2.kt
-compiler/testData/diagnostics/tests/contextParameters/smartcast/onContextParameters.kt
 compiler/testData/diagnostics/tests/contextParameters/smartcast/onPropertyWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/smartcast/withCallInPlaceContract.kt
 compiler/testData/diagnostics/tests/contextParameters/smoke.kt
@@ -1054,7 +1047,6 @@ compiler/testData/diagnostics/tests/contextParameters/specificity/callableRefere
 compiler/testData/diagnostics/tests/contextParameters/specificity/generics.kt
 compiler/testData/diagnostics/tests/contextParameters/specificity/implicitInvokeCall.kt
 compiler/testData/diagnostics/tests/contextParameters/specificity/overrides.kt
-compiler/testData/diagnostics/tests/contextParameters/specificity/specificityInExpectAndActual.kt
 compiler/testData/diagnostics/tests/contextParameters/specificity/subtyping.kt
 compiler/testData/diagnostics/tests/contextParameters/specificity/transaction.kt
 compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/alignmentWithCollectionLiterals/boundsFromFunctionTypeAtoms.kt
@@ -1469,8 +1461,6 @@ compiler/testData/diagnostics/tests/declarationChecks/FunctionWithMissingNames.k
 compiler/testData/diagnostics/tests/declarationChecks/LocalVariableWithNoTypeInformation.kt
 compiler/testData/diagnostics/tests/declarationChecks/MultiDeclarationErrors.kt
 compiler/testData/diagnostics/tests/declarationChecks/MultiDeclarationErrorsOld.kt
-compiler/testData/diagnostics/tests/declarationChecks/RedeclarationsInMultiDecl.kt
-compiler/testData/diagnostics/tests/declarationChecks/RedeclarationsInMultiDeclOld.kt
 compiler/testData/diagnostics/tests/declarationChecks/ScalaLikeNamedFun.kt
 compiler/testData/diagnostics/tests/declarationChecks/VarianceOnFunctionAndPropertyTypeParameters.kt
 compiler/testData/diagnostics/tests/declarationChecks/ambiguousObjectExpressionType.kt
@@ -1484,8 +1474,6 @@ compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/
 compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/ForLoopComponentFunctionMissingOld.kt
 compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/ForLoopMissingLoopParameter.kt
 compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/ForLoopMissingLoopParameterOld.kt
-compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/RedeclarationInForLoop.kt
-compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/RedeclarationInForLoopOld.kt
 compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/destructuringDeclarationAssignedUnresolved.kt
 compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/destructuringDeclarationAssignedUnresolvedOld.kt
 compiler/testData/diagnostics/tests/declarationChecks/destructuringDeclarations/destructuringDeclarationMissingInitializer.kt
@@ -2539,7 +2527,6 @@ compiler/testData/diagnostics/tests/inference/fixationOrder/inputTypesFirst.kt
 compiler/testData/diagnostics/tests/inference/fixationOrder/inputTypesFirstSimplified.kt
 compiler/testData/diagnostics/tests/inference/fixationOrder/inputTypesFirstSimplifiedFeatureDisabled.kt
 compiler/testData/diagnostics/tests/inference/fixationOrder/onesForOutputTypesPostponed.kt
-compiler/testData/diagnostics/tests/inference/fixationOrder/revisableAtomVsPCLA.kt
 compiler/testData/diagnostics/tests/inference/flexibleConstraints.kt
 compiler/testData/diagnostics/tests/inference/flexibleTypeAtRightSideOfElvis.kt
 compiler/testData/diagnostics/tests/inference/forks/failForkPointWhenNoneOfThemSuccessful.kt
@@ -3561,7 +3548,6 @@ compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpec
 compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpect/typeUsage.kt
 compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpect/typeUsageTypealiasInSuper.kt
 compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpect/typeUsageWithImplicitType.kt
-compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpect/typeUsageWithUnresolvedReference.kt
 compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpect/typealias.kt
 compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpect/typealiasToJavaLibrary.kt
 compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpect/typealiasToJavaWithAnnotationArgument.kt
@@ -3685,7 +3671,6 @@ compiler/testData/diagnostics/tests/multiplatform/expectTailrec.kt
 compiler/testData/diagnostics/tests/multiplatform/fullValueClasses/expectValueClassWithNoPrimaryConstructor.kt
 compiler/testData/diagnostics/tests/multiplatform/fullValueClasses/multiFieldWithoutFeature.kt
 compiler/testData/diagnostics/tests/multiplatform/fullValueClasses/valueClassNotFinal.kt
-compiler/testData/diagnostics/tests/multiplatform/generic/typeParameterBoundsDifferentOrderActualMissing.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/actualClassWithDefaultValuesInAnnotationViaTypealias.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/actualClassWithDifferentConstructors.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/actualMethodInExpectClass.kt
@@ -3757,7 +3742,6 @@ compiler/testData/diagnostics/tests/multiplatform/java/implicitJavaActualization
 compiler/testData/diagnostics/tests/multiplatform/java/inheritedJavaMembers.kt
 compiler/testData/diagnostics/tests/multiplatform/java/varPropertyAgainstJavaField.kt
 compiler/testData/diagnostics/tests/multiplatform/java/varPropertyAgainstJavaGetterAndNonFinalField.kt
-compiler/testData/diagnostics/tests/multiplatform/kt54827.kt
 compiler/testData/diagnostics/tests/multiplatform/kt64045.kt
 compiler/testData/diagnostics/tests/multiplatform/kt64045_2.kt
 compiler/testData/diagnostics/tests/multiplatform/lenientMode/supported.kt
@@ -3951,8 +3935,6 @@ compiler/testData/diagnostics/tests/overload/ConflictingOverloadsValsDifferentTy
 compiler/testData/diagnostics/tests/overload/ConstructorVsFunOverload.kt
 compiler/testData/diagnostics/tests/overload/LocalFunctions.kt
 compiler/testData/diagnostics/tests/overload/OverloadingByTypeParameterNullability.kt
-compiler/testData/diagnostics/tests/overload/RedeclarationThroughDestructuring.kt
-compiler/testData/diagnostics/tests/overload/RedeclarationThroughDestructuringOld.kt
 compiler/testData/diagnostics/tests/overload/TypeParameterMultipleBounds.kt
 compiler/testData/diagnostics/tests/overload/conflictingOverloadsWithContextParameters.kt
 compiler/testData/diagnostics/tests/overload/disambiguateByFailedAbstractClassCheck.kt
@@ -4288,7 +4270,6 @@ compiler/testData/diagnostics/tests/redeclarations/TopLevelPropertyVsClassifier.
 compiler/testData/diagnostics/tests/redeclarations/TypeAliasCtorVsFun.kt
 compiler/testData/diagnostics/tests/redeclarations/TypeAliasVsClass.kt
 compiler/testData/diagnostics/tests/redeclarations/TypeAliasVsProperty.kt
-compiler/testData/diagnostics/tests/redeclarations/forInStringWithIndexNameBasedDestructuringFullForm.kt
 compiler/testData/diagnostics/tests/redeclarations/interfaceTypeParameters.kt
 compiler/testData/diagnostics/tests/redeclarations/kotlinClassJavaClassNestedRedeclaration.kt
 compiler/testData/diagnostics/tests/redeclarations/kotlinClassJavaClassRedeclaration.kt
@@ -4749,7 +4730,6 @@ compiler/testData/diagnostics/tests/smartCasts/kt2865.kt
 compiler/testData/diagnostics/tests/smartCasts/kt30826.kt
 compiler/testData/diagnostics/tests/smartCasts/kt3224.kt
 compiler/testData/diagnostics/tests/smartCasts/kt32358_2.kt
-compiler/testData/diagnostics/tests/smartCasts/kt32358_3.kt
 compiler/testData/diagnostics/tests/smartCasts/kt39000.kt
 compiler/testData/diagnostics/tests/smartCasts/kt45814.kt
 compiler/testData/diagnostics/tests/smartCasts/kt50875.kt
@@ -5495,7 +5475,6 @@ compiler/testData/diagnostics/testsWithStdLib/annotations/useSiteTargetOnExpress
 compiler/testData/diagnostics/testsWithStdLib/assert/cast.kt
 compiler/testData/diagnostics/testsWithStdLib/assert/safeCall.kt
 compiler/testData/diagnostics/testsWithStdLib/assignmentWithWrongLhs.kt
-compiler/testData/diagnostics/testsWithStdLib/callableReferences/beyoundCalls.kt
 compiler/testData/diagnostics/testsWithStdLib/callableReferences/companions.kt
 compiler/testData/diagnostics/testsWithStdLib/callableReferences/differentLevels.kt
 compiler/testData/diagnostics/testsWithStdLib/callableReferences/fromBasicDiagnosticTests/ambiguityWhenNoApplicableCallableReferenceCandidate.kt
@@ -6040,7 +6019,6 @@ compiler/testData/diagnostics/testsWithStdLib/streams/wrongNullability.kt
 compiler/testData/diagnostics/testsWithStdLib/targetedBuiltIns/blackListed.kt
 compiler/testData/diagnostics/testsWithStdLib/trailingComma/noDisambiguation.kt
 compiler/testData/diagnostics/testsWithStdLib/tryCatch/assignTry.kt
-compiler/testData/diagnostics/testsWithStdLib/tryCatch/catchRedeclaration.kt
 compiler/testData/diagnostics/testsWithStdLib/tryCatch/correctSmartcasts.kt
 compiler/testData/diagnostics/testsWithStdLib/tryCatch/falsePositiveSmartcasts.kt
 compiler/testData/diagnostics/testsWithStdLib/tryCatch/tryExpression.kt

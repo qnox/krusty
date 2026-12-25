@@ -273,6 +273,7 @@ fn command_line<'a>(
         ));
     }
     options.inline_scopes_numbers = configuration.inline_scopes_numbers;
+    options.actualizes_past_frontend_errors = configuration.actualizes_past_frontend_errors;
     if configuration.language_version.is_some() || configuration.api_version.is_some() {
         let language_version = configuration
             .language_version
@@ -525,7 +526,8 @@ fn compile_source(
         &Session::new(
             options.language_settings.features.clone(),
             box_reference_classes::MAIN_MODULE,
-        ),
+        )
+        .with_actualization_past_frontend_errors(options.actualizes_past_frontend_errors),
         &mut diags,
     );
     let backend = options.jvm_backend(cp);
@@ -863,7 +865,8 @@ fn compile_blocks_mixed(
         &inputs,
         krusty::frontend::PlatformProvider::jvm(platform)
             .with_native_plugins(resolved_plugins.native.clone()),
-        &Session::new(options.language_settings.features.clone(), module),
+        &Session::new(options.language_settings.features.clone(), module)
+            .with_actualization_past_frontend_errors(options.actualizes_past_frontend_errors),
         &mut diags,
     );
     let backend = options.jvm_backend(cp);
@@ -1156,7 +1159,7 @@ pub(super) fn compile_box_case(
 
 #[test]
 fn scratch_directory_classpaths_are_not_retained() {
-    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let manifest = PathBuf::from(krusty::toolchain::checkout_root());
     assert!(!classpath_paths_are_cacheable(std::slice::from_ref(
         &manifest
     )));

@@ -70,6 +70,22 @@ pub(super) fn unbox_tail(
                 }
                 return;
             }
+            IrExpr::When { .. }
+                if null_slot.is_some()
+                    && (ir.null_guards.contains(&id)
+                        || super::unboxing_rewrites::is_safe_cast_when(ir, id, x)) =>
+            {
+                if !inputs.over(ir).is_boxed_vc(id, x) {
+                    return;
+                }
+            }
+            IrExpr::When { branches, .. } => {
+                let targets: Vec<_> = branches.iter().map(|(_, branch)| *branch).collect();
+                for branch in targets {
+                    unbox_tail(ir, branch, x, inputs, null_slot);
+                }
+                return;
+            }
             _ if !inputs.over(ir).is_boxed_vc(id, x) => return,
             _ => {}
         }
@@ -77,5 +93,117 @@ pub(super) fn unbox_tail(
     match null_slot {
         Some(slot) => unbox_wrap_nullable(ir, id, x, inputs.under, slot),
         None => unbox_wrap(ir, id, x, inputs.under),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::value_classes::FieldGetters;
+    use krusty::fx_hash::HashMap;
+    use krusty::ir::{IrConst, IrTypeOp, IrWhenOrigin};
+    use krusty::types::{type_name, Ty};
+
+    #[test]
+    fn mixed_when_unboxes_only_its_boxed_branch() {
+        let vc = type_name("V");
+        let mut ir = IrFile::default();
+        let mut under = HashMap::default();
+        under.insert(vc, Ty::Int);
+
+        let ctor = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
+        ir.set_physical_type(ctor, Ty::Int);
+        let unboxed_branch = ir.add_expr(IrExpr::Block {
+            stmts: vec![],
+            value: Some(ctor),
+        });
+        let raw_param = ir.add_expr(IrExpr::GetValue(0));
+        let checked = ir.add_expr(IrExpr::NotNullAssert {
+            operand: raw_param,
+            check: krusty::ir::NullCheck::Source,
+        });
+        let boxed_branch = ir.add_expr(IrExpr::type_op(
+            IrTypeOp::Cast,
+            checked,
+            Ty::nullable(Ty::obj_name(vc)),
+        ));
+        let cond = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        let when = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(cond), unboxed_branch), (None, boxed_branch)],
+            origin: IrWhenOrigin::If,
+        });
+        let ret = ir.add_expr(IrExpr::Return(Some(when)));
+
+        let mut slots = HashMap::default();
+        slots.insert(0, Ty::nullable(Ty::obj_name(vc)));
+        let field_getters = FieldGetters::default();
+        let carrier_unboxes = HashMap::default();
+        let inputs = ReprInputs {
+            rets: &[Ty::obj_name(vc)],
+            fields: &[],
+            slots: &slots,
+            under: &under,
+            field_getters: &field_getters,
+            carrier_unboxes: &carrier_unboxes,
+        };
+
+        unbox_tail(&mut ir, ret, vc, inputs, None);
+
+        assert!(matches!(ir.expr(when), IrExpr::When { .. }));
+        assert!(matches!(ir.expr(unboxed_branch), IrExpr::Block { .. }));
+        assert!(matches!(
+            ir.expr(boxed_branch),
+            IrExpr::Call {
+                callee,
+                ..
+            } if matches!(
+                callee.as_ref(),
+                krusty::ir::Callee::ValueClassAdapter {
+                    adapter: krusty::ir::ValueClassAdapter::Unbox,
+                    owner,
+                } if *owner == vc
+            )
+        ));
+    }
+
+    #[test]
+    fn unboxed_null_guard_when_is_not_rewritten_for_nullable_return() {
+        let vc = type_name("Id");
+        let string_ty = Ty::obj("java/lang/String");
+        let nullable_string = Ty::nullable(string_ty);
+        let mut ir = IrFile::default();
+        let mut under = HashMap::default();
+        under.insert(vc, string_ty);
+
+        let null_branch = ir.add_expr(IrExpr::Const(IrConst::Null));
+        let some_branch = ir.add_expr(IrExpr::GetValue(0));
+        let cond = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
+        let when = ir.add_expr(IrExpr::When {
+            branches: vec![(Some(cond), null_branch), (None, some_branch)],
+            origin: IrWhenOrigin::If,
+        });
+        ir.null_guards.insert(when);
+        ir.set_physical_type(null_branch, nullable_string);
+        ir.set_physical_type(some_branch, string_ty);
+        ir.set_physical_type(when, nullable_string);
+        let ret = ir.add_expr(IrExpr::Return(Some(when)));
+
+        let mut slots = HashMap::default();
+        slots.insert(0, string_ty);
+        let field_getters = FieldGetters::default();
+        let carrier_unboxes = HashMap::default();
+        let inputs = ReprInputs {
+            rets: &[Ty::nullable(Ty::obj_name(vc))],
+            fields: &[],
+            slots: &slots,
+            under: &under,
+            field_getters: &field_getters,
+            carrier_unboxes: &carrier_unboxes,
+        };
+
+        unbox_tail(&mut ir, ret, vc, inputs, Some(0));
+
+        assert!(matches!(ir.expr(when), IrExpr::When { .. }));
+        assert_eq!(ir.physical_type(when), Some(nullable_string));
     }
 }

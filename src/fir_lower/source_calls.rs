@@ -2090,12 +2090,7 @@ impl BodyLowering<'_> {
             && function
                 .is_some_and(|function| !self.ir.foreign_inline_templates.contains(&function));
         let route = (callable.is_inline() && inherited_default_provider.is_none()).then(|| {
-            self.same_module_inline_route(
-                target,
-                function,
-                &inline_lambdas,
-                has_defaults && !inlines_default_stub,
-            )
+            self.same_module_inline_route(target, function, has_defaults && !inlines_default_stub)
         });
         if let Some(inline_route::InlineCallRoute::Expansion(reason)) = route {
             crate::trace_compiler!(

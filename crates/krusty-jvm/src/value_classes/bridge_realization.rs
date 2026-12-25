@@ -298,7 +298,7 @@ pub(super) fn realize(
                     .filter(|_| b.kind != krusty::ir::BridgeKind::ValueClassInterfaceEntry);
                 if let Some(entry) = entry {
                     b.target_name = Some(entry.clone());
-                    b.target_function = None;
+                    b.forwarded_member = b.target_function.take();
                 }
             }
             adapters.push(((owner_fq_id, bridge_index), adapter));

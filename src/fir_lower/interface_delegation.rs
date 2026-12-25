@@ -742,6 +742,7 @@ fn delegate_member_call(
             operand: result,
             check: crate::ir::NullCheck::Named {
                 message: name.to_string(),
+                kotlin_property: None,
                 site: crate::ir::NullCheckSite::Value,
             },
         }),

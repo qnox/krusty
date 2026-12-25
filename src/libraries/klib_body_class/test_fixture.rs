@@ -29,6 +29,7 @@ pub(crate) fn generic_member_declaration() -> (KlibBodyClassContract, KlibDepend
         declaration: KlibDeclarationSignature::Public(method),
     };
     let class = KlibBodyClassContract {
+        struct_type: None,
         module: "sample".into(),
         signature: KlibPublicIdSignature::classifier(owner),
         classifier: owner,

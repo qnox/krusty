@@ -243,7 +243,11 @@ impl Emitter<'_> {
                 // `is` or smart casts) skip `checkcast` when the operand already has the target
                 // class or when the target is `java/lang/Object` (except an inlined type-parameter
                 // local whose slot may hold a boxed scalar).
-                let redundant = if self.ir.written_casts.contains(&expression)
+                let redundant = if self.reads_continuation_in_lambda(arg, physical_arg, internal) {
+                    // kotlinc's lambda method passes the fake continuation, which the state machine
+                    // replaces with a bare `aload_0`: no cast to the interface it already is.
+                    true
+                } else if self.ir.written_casts.contains(&expression)
                     || (internal == "java/lang/Object"
                         && semantic_arg.non_null().is_ty_param()
                         && matches!(self.ir.expr(self.slot_operand(arg)), IrExpr::GetValue(_)))
@@ -289,6 +293,27 @@ impl Emitter<'_> {
             }
             IrTypeOp::SafeCast => {}
         }
+    }
+
+    /// Whether `arg` is the machine itself (`this`) read by a lambda body placed in it and cast
+    /// to an interface its class already implements: kotlinc's lambda method passes the fake
+    /// continuation, which the state machine replaces with a bare `aload_0`.
+    fn reads_continuation_in_lambda(&self, arg: ExprId, physical_arg: Ty, internal: &str) -> bool {
+        if !(self.transformer_owns_method()
+            && matches!(self.ir.expr(arg), IrExpr::GetValue(0))
+            && self.continuation_is_lambda_value())
+        {
+            return false;
+        }
+        let krusty::types::TyKind::Obj(class, _) = physical_arg.non_null().kind() else {
+            return false;
+        };
+        crate::member_dispatch::inherits(
+            self.dispatch_classifiers.as_ref(),
+            class,
+            krusty::types::type_name(internal),
+        )
+        .unwrap_or(false)
     }
 
     /// Classfile name of an `instanceof` or `checkcast` for this type operation.
@@ -1173,6 +1198,7 @@ impl Emitter<'_> {
                     | super::operand_representation::ErasedResult::Coerced { .. }
                     | super::operand_representation::ErasedResult::SharedCell { .. }
                     | super::operand_representation::ErasedResult::OverriddenCall { .. }
+                    | super::operand_representation::ErasedResult::SharedCellAssertion
             )
         ) {
             let physical = self.emit_consumed_operand(operand, code);

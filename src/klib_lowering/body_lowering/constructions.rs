@@ -10,7 +10,7 @@ use super::{mismatch, unsupported, BodyLowering, Lowered};
 use crate::ir::{Callee, ExprId, IrExpr};
 use crate::metadata::klib_ir::tree::KlibIrMemberAccess;
 use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
-use crate::types::Ty;
+use crate::types::{Ty, TyKind};
 
 pub(super) struct ConstructorOperands {
     pub(super) declaration: super::super::constructor_calls::ConstructorDeclaration,
@@ -18,7 +18,7 @@ pub(super) struct ConstructorOperands {
     /// The constructor of the module being compiled the call constructs through, for a class the
     /// module redeclares.
     pub(super) program: Option<crate::fir::DeclarationId>,
-    pub(super) local_access: Option<crate::ir::IrConstructorAccess>,
+    pub(super) local_target: Option<crate::ir::IrConstructorTarget>,
     /// The constructor of the class this unit materializes that a dependency constructor call
     /// selects.
     pub(super) materialized: Option<crate::ir::IrConstructorTarget>,
@@ -106,7 +106,7 @@ impl BodyLowering<'_> {
                 self.semantic(argument)
             })
             .collect::<Lowered<Vec<_>>>()?;
-        let (declaration, external_target, program, local_access, materialized, body) =
+        let (declaration, external_target, program, local_target, materialized, body) =
             match &access.symbol.signature {
                 KlibIrSignature::Public(callee)
                     if !self.linker.links_privately(&access.symbol.signature) =>
@@ -134,24 +134,34 @@ impl BodyLowering<'_> {
                         linked.declaration,
                         None,
                         None,
-                        Some(linked.access),
+                        Some(super::super::same_library_class::construction_target(
+                            linked.access,
+                            linked.ordinal,
+                        )),
                         None,
                         None,
                     )
                 }
             };
         // An inner class's type applies its outer class's type arguments after its own; the call
-        // passes only its own, and the outer ones are those of the class type it constructs.
+        // passes only its own, and the outer ones are those of the class type it constructs. A
+        // construction whose own arguments the checker captured (`Inner<*>`) is typed with that
+        // use-site projection, while the call instantiates the constructor with the captured
+        // argument's bound.
         if declaration.enclosing_instance {
             let applied = ty.type_args();
-            if applied.len() < type_arguments.len()
-                || applied[..type_arguments.len()] != type_arguments[..]
+            let own = type_arguments.len();
+            if applied.len() < own
+                || !applied[..own]
+                    .iter()
+                    .zip(&type_arguments)
+                    .all(|(applied, own)| applied_argument_instantiates(*applied, *own))
             {
                 return Err(mismatch(
                     "an inner class construction is typed apart from its type arguments",
                 ));
             }
-            type_arguments = applied.to_vec();
+            type_arguments.extend_from_slice(&applied[own..]);
         }
         let params = declaration.instantiate(&type_arguments, ty, |argument, bound| {
             self.linker
@@ -168,9 +178,20 @@ impl BodyLowering<'_> {
         }
         let mut args = Vec::with_capacity(arguments.len());
         let mut defaults = Vec::new();
+        let (declared, formals) = declaration.capture_formals();
         for (ordinal, (argument, parameter)) in arguments.into_iter().zip(&params).enumerate() {
             match argument {
-                Some(argument) => args.push(self.operand(argument, *parameter)?),
+                Some(argument) => {
+                    let site =
+                        declared
+                            .get(ordinal)
+                            .map(|&declared_parameter| super::CaptureSite {
+                                declared: declared_parameter,
+                                parameters: &declared,
+                                formals: &formals,
+                            });
+                    args.push(self.operand_capturing(argument, *parameter, site)?)
+                }
                 // A default's ordinal counts the value parameters, after an outer instance.
                 None if declaration.default_allowed(ordinal) => {
                     defaults.push((ordinal - usize::from(declaration.enclosing_instance)) as u32)
@@ -186,7 +207,7 @@ impl BodyLowering<'_> {
             declaration,
             external_target,
             program,
-            local_access,
+            local_target,
             materialized,
             body,
             params,
@@ -283,6 +304,12 @@ impl BodyLowering<'_> {
         constructor_type_arguments: u32,
         ty: Ty,
     ) -> Lowered<ExprId> {
+        if let Some(linked) = self
+            .linker
+            .link_js_external_constructor(self.ir, &access.symbol.signature)?
+        {
+            return self.js_external_construction(access, constructor_type_arguments, linked, ty);
+        }
         let operands = self.constructor_operands(
             access,
             constructor_type_arguments,
@@ -291,6 +318,46 @@ impl BodyLowering<'_> {
         )?;
         let construction = self.construct(operands, ty)?;
         Ok(self.typed(construction, ty))
+    }
+
+    /// A construction of an external class the host implements: a call of the operation that
+    /// constructs it, with every parameter supplied.
+    fn js_external_construction(
+        &mut self,
+        access: &KlibIrMemberAccess,
+        constructor_type_arguments: u32,
+        linked: super::LinkedCallee,
+        ty: Ty,
+    ) -> Lowered<ExprId> {
+        if access.symbol.kind != KlibIrSymbolKind::Constructor
+            || constructor_type_arguments != 0
+            || !access.type_arguments.is_empty()
+            || linked.ret != ty
+        {
+            return Err(mismatch(
+                "a construction of an external class is typed apart from its constructor",
+            ));
+        }
+        let arguments = super::super::constructor_calls::constructor_arguments(access, false)?;
+        if arguments.len() != linked.params.len() {
+            return Err(mismatch(
+                "a constructor call passes another number of arguments than its constructor declares",
+            ));
+        }
+        let mut args = Vec::with_capacity(arguments.len());
+        for (argument, parameter) in arguments.into_iter().zip(&linked.params) {
+            let argument = argument.ok_or_else(|| {
+                mismatch("an external constructor omits a parameter without a declared default")
+            })?;
+            args.push(self.operand(argument, *parameter)?);
+        }
+        let call = self.ir.add_expr(IrExpr::Call {
+            callee: Box::new(linked.callee),
+            dispatch_receiver: None,
+            args,
+        });
+        self.ir.set_logical_type(call, ty);
+        Ok(call)
     }
 
     pub(super) fn constructor_reference_call(
@@ -312,7 +379,7 @@ impl BodyLowering<'_> {
         let declaration = match (
             operands.external_target,
             operands.program,
-            operands.local_access,
+            operands.local_target,
         ) {
             (Some(declaration), None, None) => {
                 crate::ir::IrConstructorReferenceDeclaration::External(declaration)
@@ -322,9 +389,9 @@ impl BodyLowering<'_> {
             }
             // A class private to its library has no declaration a provider publishes; its
             // constructor is the one the construction itself selects by place.
-            (None, None, Some(access)) => crate::ir::IrConstructorReferenceDeclaration::Local(
-                super::super::same_library_class::construction_target(access),
-            ),
+            (None, None, Some(target)) => {
+                crate::ir::IrConstructorReferenceDeclaration::Local(target)
+            }
             _ => {
                 return unsupported(
                     "a constructor reference without a checked declaration identity",
@@ -343,7 +410,7 @@ impl BodyLowering<'_> {
             declaration,
             external_target,
             program,
-            local_access,
+            local_target,
             materialized,
             body,
             params,
@@ -414,9 +481,7 @@ impl BodyLowering<'_> {
         });
         // The construction selects its constructor by place, as a source construction records it:
         // a generic class's instantiated parameters need not spell its declared ones.
-        let target = local_access
-            .map(super::super::same_library_class::construction_target)
-            .or(materialized);
+        let target = local_target.or(materialized);
         if let Some(target) = target {
             self.ir.construction_targets.insert(site, target);
         }
@@ -428,6 +493,16 @@ impl BodyLowering<'_> {
         }
         Ok(site)
     }
+}
+
+/// Whether the class type's argument `applied` is what a construction instantiating its
+/// constructor with `own` produces: the argument itself, or a covariant or star projection of it.
+fn applied_argument_instantiates(applied: Ty, own: Ty) -> bool {
+    applied == own
+        || (matches!(
+            applied.kind(),
+            TyKind::OutProjection(_) | TyKind::StarProjection(_)
+        ) && applied.projection_inner() == Some(own))
 }
 
 #[cfg(test)]
@@ -490,5 +565,21 @@ mod tests {
                 [Some(value), None]
             );
         }
+    }
+
+    #[test]
+    fn an_inner_construction_typed_with_a_projection_of_its_own_argument_instantiates_that_argument(
+    ) {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let string = Ty::obj("kotlin/String");
+        assert!(applied_argument_instantiates(any, any));
+        assert!(applied_argument_instantiates(Ty::out_projection(any), any));
+        assert!(applied_argument_instantiates(Ty::star_projection(any), any));
+        assert!(!applied_argument_instantiates(
+            Ty::out_projection(string),
+            any
+        ));
+        assert!(!applied_argument_instantiates(Ty::in_projection(any), any));
+        assert!(!applied_argument_instantiates(string, any));
     }
 }

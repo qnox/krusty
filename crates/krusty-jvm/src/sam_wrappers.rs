@@ -557,6 +557,7 @@ fn declare_wrapper(
             target_name: None,
             property_implementation: None,
             suspends: false,
+            forwarded_member: None,
         });
     }
     class.sam_wrapper = Some(krusty::ir::IrSamWrapperClass {
