@@ -222,6 +222,8 @@ fn load_package(
         ClassOrigin {
             module: module.as_deref(),
             native_interop_library,
+            target_realizes_private_storage: intrinsic_platform
+                == Some(TargetIntrinsicPlatform::Native),
             compiled: &compiled,
         },
     )?;
