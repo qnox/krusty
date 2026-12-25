@@ -126,6 +126,27 @@ pub(super) fn is_number(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/Number"])
 }
 
+/// Each library classifier whose instances the runtime makes, with the runtime descriptor that
+/// stands for it. One table: a check against the classifier, a class's membership in it, and a
+/// class's superclass of it all name the same descriptor. `runtime_rows_name_their_declarations`
+/// authenticates every row against the runtime's own definition of its descriptor.
+const RUNTIME_PROVIDED: &[(&str, &str)] = &[
+    ("kotlin/Comparable", "kt_type_comparable"),
+    ("kotlin/CharSequence", "kt_type_char_sequence"),
+    ("kotlin/text/StringBuilder", "kt_type_string_builder"),
+    ("kotlin/collections/ArrayList", "kt_type_mutable_list"),
+    ("kotlin/collections/HashMap", "kt_type_hash_map"),
+    (
+        "kotlin/collections/RandomAccess",
+        "kt_type_random_access_interface",
+    ),
+    ("kotlin/collections/HashSet", "kt_type_hash_set"),
+    ("kotlin/reflect/KClass", "kt_type_kclass"),
+    ("kotlin/ranges/IntRange", "kt_type_int_range"),
+    ("kotlin/ranges/ClosedRange", "kt_type_closed_range"),
+    ("kotlin/enums/EnumEntries", "kt_type_enum_entries_interface"),
+];
+
 /// The runtime's own descriptor of a standard-library classifier whose instances the runtime makes.
 ///
 /// Type identity at run time is one descriptor address per classifier, so a check against one of
@@ -133,18 +154,8 @@ pub(super) fn is_number(internal: TypeName) -> bool {
 /// own objects. A nominal descriptor derived from the declaration is a second address for the same
 /// classifier, and the runtime would have to join the two by comparing their names.
 pub(super) fn runtime_provided_descriptor(internal: TypeName) -> Option<&'static str> {
-    const ROWS: &[(&str, &str)] = &[
-        ("kotlin/Comparable", "kt_type_comparable"),
-        ("kotlin/CharSequence", "kt_type_char_sequence"),
-        ("kotlin/text/StringBuilder", "kt_type_string_builder"),
-        ("kotlin/collections/ArrayList", "kt_type_mutable_list"),
-        ("kotlin/collections/HashMap", "kt_type_hash_map"),
-        (
-            "kotlin/collections/RandomAccess",
-            "kt_type_random_access_interface",
-        ),
-    ];
-    ROWS.iter()
+    RUNTIME_PROVIDED
+        .iter()
         .find_map(|(name, symbol)| is_identity(internal, &[name]).then_some(*symbol))
 }
 
@@ -979,6 +990,56 @@ mod tests {
             integral_range_element(type_name("sample/UIntProgression")),
             None
         );
+    }
+
+    /// The runtime's own definition of `symbol`: the quoted strings after its first definition.
+    fn runtime_declared_name(sources: &[String], symbol: &str) -> Option<String> {
+        for source in sources {
+            let mut from = 0;
+            while let Some(at) = source[from..].find(symbol) {
+                let start = from + at;
+                from = start + symbol.len();
+                let before = source[..start].chars().last();
+                let after = source[from..].chars().next();
+                let token = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+                if token(before) || token(after) {
+                    continue;
+                }
+                let window = &source[from..(from + 200).min(source.len())];
+                let quoted: Vec<&str> = window.split('"').skip(1).step_by(2).take(2).collect();
+                match quoted.as_slice() {
+                    [package, name] if package.ends_with('.') => {
+                        return Some(format!("{package}{name}"));
+                    }
+                    [name, ..] if !name.contains(' ') && !name.is_empty() => {
+                        return Some((*name).to_owned());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn runtime_rows_name_their_declarations() {
+        let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("runtime");
+        let sources: Vec<String> = std::fs::read_dir(directory)
+            .expect("read the runtime sources")
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "c"))
+            .map(|path| std::fs::read_to_string(path).expect("read a runtime source"))
+            .collect();
+        for (identity, symbol) in RUNTIME_PROVIDED {
+            let declared = runtime_declared_name(&sources, symbol)
+                .unwrap_or_else(|| panic!("the runtime defines no descriptor `{symbol}`"));
+            let expected = identity.replace('/', ".");
+            assert!(
+                expected == declared || expected.ends_with(&format!(".{declared}")),
+                "`{symbol}` is the runtime's `{declared}`, but the table says it stands for `{expected}`"
+            );
+        }
     }
 
     #[test]
