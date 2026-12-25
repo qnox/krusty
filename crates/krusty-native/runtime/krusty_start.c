@@ -97,6 +97,9 @@ char **kt_process_environment(void) { return kt_envp; }
 void exit(int status);
 
 __attribute__((noreturn)) void kt_exit_process(int status) {
+    /* Like a direct C call: `exit` runs C code, and a handler registered with `atexit` may enter
+       Kotlin again, which needs the thread out of the running state. */
+    kt_native_enter();
     exit(status);
     __builtin_unreachable();
 }
