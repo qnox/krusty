@@ -551,6 +551,12 @@ fn native_math_floor_and_ceil_round_toward_the_right_infinity() {
 }
 
 #[test]
+fn native_math_round_rounds_halves_to_even() {
+    let source = include_str!("box_regressions/mathRound.kt");
+    expect_native_klib_box(source, "nativeMathRound");
+}
+
+#[test]
 fn native_dependency_annotation_property_read_runs() {
     let source = include_str!("box_regressions/multimodule/dependencyAnnotationPropertyRead.kt");
     super::box_reference_classes::checked_box(source, "dependencyAnnotationPropertyRead")
