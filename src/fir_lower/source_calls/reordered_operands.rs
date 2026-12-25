@@ -4,7 +4,75 @@ use super::super::BodyLowering;
 use crate::ir::{ExprId, IrCheckedOperation, IrExpr, IrTypeOp};
 use crate::types::{Ty, TyKind};
 
+/// Where a call operand goes when the call neither keeps it in place nor passes it through
+/// reordered temporary storage.
+#[derive(Clone, Copy)]
+pub(in super::super) enum OperandSpill {
+    Call,
+    Materialized,
+}
+
+/// Call-site ordering policy for passing an operand directly, spilling for argument reordering, or
+/// staging eagerly.
+#[derive(Clone, Copy)]
+pub(in super::super) struct OperandPlacement {
+    pub(in super::super) direct: bool,
+    pub(in super::super) passable: bool,
+    pub(in super::super) fallback: OperandSpill,
+}
+
 impl BodyLowering<'_> {
+    /// Pass a call operand in place when `placement.direct` holds or a passable reordered operand
+    /// has no side effect to move, spill it into reordered evaluation storage when passable, or
+    /// stage it with `placement.fallback`.
+    pub(in super::super) fn place_call_operand(
+        &mut self,
+        value: ExprId,
+        parameter_ty: Ty,
+        placement: OperandPlacement,
+        statements: &mut Vec<ExprId>,
+    ) -> ExprId {
+        if placement.direct || (placement.passable && self.passes_reordered_operand_in_place(value))
+        {
+            self.direct_call_operand(value, parameter_ty)
+        } else if placement.passable {
+            self.spill_reordered_operand(value, parameter_ty, statements)
+        } else {
+            match placement.fallback {
+                OperandSpill::Call => self.spill_call_operand(value, parameter_ty, statements),
+                OperandSpill::Materialized => {
+                    self.spill_materialized_operand(value, parameter_ty, statements)
+                }
+            }
+        }
+    }
+
+    pub(in super::super) fn spill_call_operand(
+        &mut self,
+        value: ExprId,
+        ty: Ty,
+        statements: &mut Vec<ExprId>,
+    ) -> ExprId {
+        let (declaration, temporary) = self.value_temporary(value, ty);
+        self.ir.call_operand_bindings.insert(declaration);
+        statements.push(declaration);
+        let read = self.ir.add_expr(IrExpr::GetValue(temporary));
+        // This read is generated while normalizing checked argument evaluation order, so it has no
+        // source FIR node of its own. Preserve the already-specialized semantic operand type anyway:
+        // a backend may need to distinguish `UInt` from its `int` carrier when the selected
+        // declaration stores the value in an erased reference slot.
+        self.ir.set_logical_type(read, ty);
+        read
+    }
+
+    /// Preserve the checker-selected logical operand type on the allocation-free ordered path.
+    /// Any representation-changing conversion is already explicit on the checked FIR receiver or
+    /// argument and was lowered before this point. The consumer's selected parameter is already on
+    /// the call node; writing it onto `value` would mutate the producer's semantic type (`Char - Int`
+    /// consumed by `compareTo(Int)` must remain `Char`).
+    pub(in super::super) fn direct_call_operand(&mut self, value: ExprId, _target: Ty) -> ExprId {
+        value
+    }
     /// Whether a call whose named arguments reorder it passes `value` in place, as kotlinc does
     /// for an operand with no effect to reorder: a constant, a read of a `val`, a parameter or a
     /// receiver, a non-SAM function literal, or an unbound class literal. Kotlin 2.4 also moves

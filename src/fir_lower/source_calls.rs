@@ -24,6 +24,7 @@ use super::checked_arguments::{
 use super::dependency_templates::DependencyInlineDecision;
 use super::inline_body::{ExternalCollectionTransformPlan, ExternalInlineCallRequest};
 use super::{BodyLowering, FirLoweringFailure};
+use reordered_operands::{OperandPlacement, OperandSpill};
 
 #[derive(Clone, Copy)]
 enum CheckedArgumentPolicy<'a> {
@@ -1172,18 +1173,18 @@ impl BodyLowering<'_> {
         } else {
             dispatch_receiver.or(extension_receiver)
         };
+        let placement = OperandPlacement {
+            direct,
+            passable,
+            fallback: OperandSpill::Call,
+        };
         let receiver = match (receiver, receiver_ty) {
-            (Some(receiver), Some(receiver_ty))
-                if direct || (passable && self.passes_reordered_operand_in_place(receiver)) =>
-            {
-                Some(self.direct_call_operand(receiver, receiver_ty.get()))
-            }
-            (Some(receiver), Some(receiver_ty)) if passable => {
-                Some(self.spill_reordered_operand(receiver, receiver_ty.get(), &mut statements))
-            }
-            (Some(receiver), Some(receiver_ty)) => {
-                Some(self.spill_call_operand(receiver, receiver_ty.get(), &mut statements))
-            }
+            (Some(receiver), Some(receiver_ty)) => Some(self.place_call_operand(
+                receiver,
+                receiver_ty.get(),
+                placement,
+                &mut statements,
+            )),
             (None, None) => None,
             (Some(_), None) | (None, Some(_)) => return None,
         };
@@ -1193,15 +1194,12 @@ impl BodyLowering<'_> {
             let extension_receiver = extension_receiver?;
             Some((
                 parameter,
-                if direct
-                    || (passable && self.passes_reordered_operand_in_place(extension_receiver))
-                {
-                    self.direct_call_operand(extension_receiver, parameter_ty)
-                } else if passable {
-                    self.spill_reordered_operand(extension_receiver, parameter_ty, &mut statements)
-                } else {
-                    self.spill_call_operand(extension_receiver, parameter_ty, &mut statements)
-                },
+                self.place_call_operand(
+                    extension_receiver,
+                    parameter_ty,
+                    placement,
+                    &mut statements,
+                ),
             ))
         } else {
             None
@@ -2409,16 +2407,14 @@ impl BodyLowering<'_> {
                         }
                         let value = if preserve || self.ir.is_delegated_property_operand(value) {
                             value
-                        } else if direct
-                            || (passable
-                                && (implicit_context_values.contains(&value)
-                                    || self.passes_reordered_operand_in_place(value)))
-                        {
-                            self.direct_call_operand(value, parameter_ty)
-                        } else if passable {
-                            self.spill_reordered_operand(value, parameter_ty, &mut statements)
                         } else {
-                            self.spill_materialized_operand(value, parameter_ty, &mut statements)
+                            let placement = OperandPlacement {
+                                direct: direct
+                                    || (passable && implicit_context_values.contains(&value)),
+                                passable,
+                                fallback: OperandSpill::Materialized,
+                            };
+                            self.place_call_operand(value, parameter_ty, placement, &mut statements)
                         };
                         Some(match policy {
                             CheckedArgumentPolicy::SameFileInline {
@@ -2512,33 +2508,6 @@ impl BodyLowering<'_> {
             defaults,
             boundary_coercions,
         })
-    }
-
-    pub(super) fn spill_call_operand(
-        &mut self,
-        value: ExprId,
-        ty: Ty,
-        statements: &mut Vec<ExprId>,
-    ) -> ExprId {
-        let (declaration, temporary) = self.value_temporary(value, ty);
-        self.ir.call_operand_bindings.insert(declaration);
-        statements.push(declaration);
-        let read = self.ir.add_expr(IrExpr::GetValue(temporary));
-        // This read is generated while normalizing checked argument evaluation order, so it has no
-        // source FIR node of its own. Preserve the already-specialized semantic operand type anyway:
-        // a backend may need to distinguish `UInt` from its `int` carrier when the selected
-        // declaration stores the value in an erased reference slot.
-        self.ir.set_logical_type(read, ty);
-        read
-    }
-
-    /// Preserve the checker-selected logical operand type on the allocation-free ordered path.
-    /// Any representation-changing conversion is already explicit on the checked FIR receiver or
-    /// argument and was lowered before this point. The consumer's selected parameter is already on
-    /// the call node; writing it onto `value` would mutate the producer's semantic type (`Char - Int`
-    /// consumed by `compareTo(Int)` must remain `Char`).
-    fn direct_call_operand(&mut self, value: ExprId, _target: Ty) -> ExprId {
-        value
     }
 }
 
