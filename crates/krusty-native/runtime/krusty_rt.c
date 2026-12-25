@@ -2043,8 +2043,8 @@ typedef struct KAssociatedObject {
     KRef (*object)(void);
 } KAssociatedObject;
 
-extern const KAssociatedObject __start_kt_associated[];
-extern const KAssociatedObject __stop_kt_associated[];
+extern const KAssociatedObject __start_kt_associated[] __attribute__((visibility("hidden")));
+extern const KAssociatedObject __stop_kt_associated[] __attribute__((visibility("hidden")));
 
 KRef kt_find_associated_object(KRef klass, KRef key) {
     const KType *owner = ((const KClass *)klass)->described;
