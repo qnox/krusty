@@ -666,7 +666,6 @@ fn callee(callee: &mut Callee, names: &IdentityRemap<'_>) {
                 | super::IrIntrinsic::EnumOrdinal
                 | super::IrIntrinsic::EnumName
                 | super::IrIntrinsic::NullableAnyToString { .. }
-                | super::IrIntrinsic::KTypeArguments { .. }
                 | super::IrIntrinsic::CoroutineContext => {}
             }
         }

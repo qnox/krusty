@@ -95,7 +95,6 @@ fn validate_intrinsic(operation: &IrIntrinsic) -> Result<(), UndeterminedIrType>
         | IrIntrinsic::EnumOrdinal
         | IrIntrinsic::EnumName
         | IrIntrinsic::NullableAnyToString { .. }
-        | IrIntrinsic::KTypeArguments { .. }
         | IrIntrinsic::CoroutineContext => Ok(()),
     }
 }

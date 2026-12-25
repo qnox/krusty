@@ -48,6 +48,7 @@ const VARIANCE_OUT: i64 = 2;
 pub(super) enum KTypeMember {
     Classifier,
     IsMarkedNullable,
+    Arguments,
     ParameterName,
     ParameterUpperBounds,
     ParameterIsReified,
@@ -60,6 +61,7 @@ impl KTypeMember {
             return match name {
                 "classifier" => Some(Self::Classifier),
                 "isMarkedNullable" => Some(Self::IsMarkedNullable),
+                "arguments" => Some(Self::Arguments),
                 _ => None,
             };
         }
@@ -77,7 +79,7 @@ impl KTypeMember {
 
     fn owner(self) -> TypeName {
         let owner = match self {
-            Self::Classifier | Self::IsMarkedNullable => "kotlin/reflect/KType",
+            Self::Classifier | Self::IsMarkedNullable | Self::Arguments => "kotlin/reflect/KType",
             Self::ParameterName
             | Self::ParameterUpperBounds
             | Self::ParameterIsReified
@@ -360,8 +362,22 @@ impl BodyLowering<'_, '_, '_> {
         member: KTypeMember,
         target: krusty::fir::ExternalPropertyId,
         receiver: u32,
+        result: Ty,
     ) -> Result<Option<Value>, Unsupported> {
         let (symbol, ret) = match member {
+            // The target's rewrite hands the stdlib's projection list the two arrays of a type's
+            // arguments as reads of `arguments` typed as each array; a read typed as the list
+            // itself was not rewritten and has no realization here.
+            KTypeMember::Arguments => (
+                if result == Ty::obj("kotlin/IntArray") {
+                    "kt_ktype_argument_variances"
+                } else if result == Ty::array(Ty::nullable(Ty::obj("kotlin/reflect/KType"))) {
+                    "kt_ktype_argument_types"
+                } else {
+                    return Err(declined!("`KType.arguments` read as a list"));
+                },
+                result,
+            ),
             KTypeMember::Classifier => (
                 "kt_ktype_classifier",
                 Ty::nullable(Ty::obj("kotlin/reflect/KClassifier")),
@@ -434,38 +450,5 @@ impl BodyLowering<'_, '_, '_> {
         let property = self.file.callables.property(target)?;
         let getter = self.file.callables.callable(property.getter)?;
         KTypeMember::of(getter.physical_owner, &property.name)
-    }
-}
-
-impl BodyLowering<'_, '_, '_> {
-    /// One of the two arrays of the stored arguments of the `typeOf` object `receiver` is
-    /// ([`krusty::ir::IrIntrinsic::KTypeArguments`]), which the runtime reads off the static
-    /// object. A module whose own classes implement `KType` has no object to read for them, so
-    /// a read there declines.
-    pub(super) fn ktype_argument_array(
-        &mut self,
-        part: krusty::ir::IrKTypeArgumentsPart,
-        receiver: u32,
-        ret: Ty,
-    ) -> Result<Option<Value>, Unsupported> {
-        if !self
-            .file
-            .module_facts
-            .dependency_implementors(krusty::types::type_name("kotlin/reflect/KType"))
-            .is_empty()
-        {
-            return Err(declined!(
-                "`KType.arguments` where the module implements `KType`"
-            ));
-        }
-        let symbol = match part {
-            krusty::ir::IrKTypeArgumentsPart::Variances => "kt_ktype_argument_variances",
-            krusty::ir::IrKTypeArgumentsPart::Types => "kt_ktype_argument_types",
-        };
-        let object = self.reference(receiver)?;
-        if self.terminated {
-            return Ok(None);
-        }
-        self.runtime_call(symbol, &[any()], ret, &[object])
     }
 }

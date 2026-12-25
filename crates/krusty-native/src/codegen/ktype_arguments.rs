@@ -9,9 +9,7 @@
 
 use krusty::backend::target_calls::TargetCallFacts;
 use krusty::fx_hash::HashSet;
-use krusty::ir::{
-    Callee, ExprId, IrCheckedOperation, IrExpr, IrFile, IrIntrinsic, IrKTypeArgumentsPart,
-};
+use krusty::ir::{ExprId, IrCheckedOperation, IrExpr, IrFile};
 use krusty::types::Ty;
 
 /// The calls this target realizes itself: `typeOf` as a companion read and `KType.arguments` as a
@@ -42,12 +40,13 @@ pub fn realize(ir: &mut IrFile, facts: &TargetCallFacts<'_>) -> Result<(), Strin
             let IrExpr::Checked(operation) = ir.expr(expression) else {
                 continue;
             };
+            let read = (**operation).clone();
             let IrCheckedOperation::ExternalPropertyRead {
                 target,
                 receiver: Some(receiver),
                 result,
                 ..
-            } = &**operation
+            } = &read
             else {
                 continue;
             };
@@ -76,16 +75,18 @@ pub fn realize(ir: &mut IrFile, facts: &TargetCallFacts<'_>) -> Result<(), Strin
             });
             let variances = part(
                 ir,
+                &mut seen,
+                &read,
                 slot,
                 receiver_ty,
-                IrKTypeArgumentsPart::Variances,
                 Ty::obj("kotlin/IntArray"),
             );
             let types = part(
                 ir,
+                &mut seen,
+                &read,
                 slot,
                 receiver_ty,
-                IrKTypeArgumentsPart::Types,
                 Ty::array(Ty::nullable(Ty::obj("kotlin/reflect/KType"))),
             );
             let construction = ir.add_expr(IrExpr::New {
@@ -109,18 +110,46 @@ pub fn realize(ir: &mut IrFile, facts: &TargetCallFacts<'_>) -> Result<(), Strin
     Ok(())
 }
 
-/// One array of the stored arguments of the temporary's `KType`.
-fn part(ir: &mut IrFile, slot: u32, receiver_ty: Ty, part: IrKTypeArgumentsPart, ty: Ty) -> ExprId {
-    let read = ir.add_expr(IrExpr::GetValue(slot));
-    ir.set_logical_type(read, receiver_ty);
-    let array = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Intrinsic {
-            operation: IrIntrinsic::KTypeArguments { part },
-            ret: ty,
-        }),
-        dispatch_receiver: Some(read),
-        args: Vec::new(),
-    });
+/// One array of the stored arguments of the temporary's `KType`: the `arguments` read the source
+/// wrote, over the temporary and typed as the array. The read's declaration names `arguments` and
+/// not which array of it is meant, so the array's type says: `IntArray` the variance codes,
+/// `Array<KType?>` the argument types.
+fn part(
+    ir: &mut IrFile,
+    seen: &mut HashSet<ExprId>,
+    read: &IrCheckedOperation,
+    slot: u32,
+    receiver_ty: Ty,
+    ty: Ty,
+) -> ExprId {
+    let receiver = ir.add_expr(IrExpr::GetValue(slot));
+    ir.set_logical_type(receiver, receiver_ty);
+    let IrCheckedOperation::ExternalPropertyRead {
+        target,
+        dispatch,
+        arguments,
+        parameters,
+        substitutions,
+        source_receiver,
+        ..
+    } = read
+    else {
+        unreachable!("the caller matched a property read")
+    };
+    let array = ir.add_expr(IrExpr::Checked(Box::new(
+        IrCheckedOperation::ExternalPropertyRead {
+            target: *target,
+            dispatch: dispatch.clone(),
+            receiver: Some(receiver),
+            arguments: arguments.clone(),
+            parameters: parameters.clone(),
+            result: ty,
+            substitutions: substitutions.clone(),
+            source_receiver: source_receiver.clone(),
+        },
+    )));
     ir.set_logical_type(array, ty);
+    // The rewrite does not visit the reads it makes.
+    seen.insert(array);
     array
 }
