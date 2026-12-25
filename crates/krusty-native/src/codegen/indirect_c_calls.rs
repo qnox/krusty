@@ -77,6 +77,24 @@ pub fn realize(ir: &mut IrFile, facts: &TargetCallFacts<'_>) -> Result<(), Strin
         }
     }
     for (expression, target, pointer, arguments, parameters, result) in calls {
+        // A struct crossing the call goes through the same scratch-memory bridge a direct C call
+        // uses.
+        let crosses_struct = parameters
+            .iter()
+            .chain([&result])
+            .any(|ty| super::foreign_struct_calls::is_c_value(*ty));
+        if let (true, Some(bridge)) = (crosses_struct, facts.struct_bridge) {
+            let call = super::foreign_struct_calls::StructCall {
+                expression,
+                target,
+                pointer: Some(pointer),
+                params: parameters,
+                ret: result,
+                args: arguments,
+            };
+            super::foreign_struct_calls::rewrite_struct_call(ir, facts, bridge, call)?;
+            continue;
+        }
         ir.exprs[expression as usize] =
             IrExpr::Checked(Box::new(IrCheckedOperation::IndirectCCall {
                 target,

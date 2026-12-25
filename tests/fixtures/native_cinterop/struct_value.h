@@ -12,3 +12,11 @@ SvFloats sv_make_floats(float x, float y, float z);
 float sv_floats_sum(SvFloats floats);
 SvBig sv_make_big(long a, long b, long c);
 long sv_big_sum(long scale, SvBig big, long offset);
+
+/* The same functions behind pointers, which Kotlin calls through `invoke`. */
+typedef double (*SvPairSumFn)(SvPair pair);
+typedef SvMixed (*SvMixedMakeFn)(long a, double b);
+typedef long (*SvBigSumFn)(long scale, SvBig big, long offset);
+SvPairSumFn sv_pair_sum_pointer(void);
+SvMixedMakeFn sv_make_mixed_pointer(void);
+SvBigSumFn sv_big_sum_pointer(void);

@@ -503,11 +503,13 @@ pub(crate) fn remap_direct_children(
                 *value = map(*value);
             }
             IrCheckedOperation::ForeignStructCall {
+                pointer,
                 arguments,
                 argument_writes,
                 result_read,
                 ..
             } => {
+                pointer.iter_mut().for_each(|value| *value = map(*value));
                 arguments.iter_mut().for_each(|value| *value = map(*value));
                 argument_writes
                     .iter_mut()

@@ -1757,6 +1757,38 @@ SvBig sv_make_big(long a, long b, long c) { SvBig r; r.a = a; r.b = b; r.c = c; 
 long sv_big_sum(long scale, SvBig big, long offset) { return scale * (big.a + big.b + big.c) + offset - 0; }
 "#;
 
+// PLATFORM-SPECIFIC: as above, through the `invoke` of a C function pointer.
+const STRUCT_POINTER_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import fixture.structvalue.*
+import kotlinx.cinterop.*
+
+fun box(): String {
+    val pair = sv_make_pair(1.5, 2.5)
+    if (sv_pair_sum_pointer()!!(pair) != 4.0) return \"pair\"
+    val mixed = sv_make_mixed_pointer()!!(3, 0.5)
+    if (sv_mixed_sum(mixed) != 3.5) return \"mixed\"
+    val big = sv_make_big(1, 2, 3)
+    if (sv_big_sum_pointer()!!(10, big, 100) != 160L) return \"big\"
+    return \"OK\"
+}
+";
+
+const STRUCT_POINTER_C: &str = r#"
+typedef struct { double x; double y; } SvPair;
+typedef struct { long a; double b; } SvMixed;
+typedef struct { long a; long b; long c; } SvBig;
+SvPair sv_make_pair(double x, double y) { SvPair r; r.x = x; r.y = y; return r; }
+SvBig sv_make_big(long a, long b, long c) { SvBig r; r.a = a; r.b = b; r.c = c; return r; }
+double sv_mixed_sum(SvMixed mixed) { return (double)mixed.a + mixed.b; }
+static double pair_sum(SvPair pair) { return pair.x + pair.y; }
+static SvMixed make_mixed(long a, double b) { SvMixed r; r.a = a; r.b = b; return r; }
+static long big_sum(long scale, SvBig big, long offset) { return scale * (big.a + big.b + big.c) + offset; }
+double (*sv_pair_sum_pointer(void))(SvPair) { return pair_sum; }
+SvMixed (*sv_make_mixed_pointer(void))(long, double) { return make_mixed; }
+long (*sv_big_sum_pointer(void))(long, SvBig, long) { return big_sum; }
+"#;
+
 #[test]
 fn c_calls_pass_and_return_every_struct_class_by_value() {
     let Some(target) = host() else { return };
@@ -1802,6 +1834,54 @@ fn c_calls_pass_and_return_every_struct_class_by_value() {
         run_static(target, &scratch.0, &objects),
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
         "every struct class crosses the C ABI as the C compiler's own functions expect"
+    );
+}
+
+#[test]
+fn c_function_pointers_pass_and_return_structs_by_value() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let library = scratch.0.join("struct_value.klib");
+    let built = Command::new(common::krusty_binary())
+        .arg("cinterop")
+        .arg("-def")
+        .arg(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/native_cinterop/struct_value.def"),
+        )
+        .args(["-Xccall-mode", "direct"])
+        .current_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/native_cinterop"))
+        .arg("-o")
+        .arg(&library)
+        .output()
+        .expect("run krusty cinterop");
+    assert_eq!(
+        (
+            built.status.code(),
+            String::from_utf8_lossy(&built.stdout).into_owned(),
+            String::from_utf8_lossy(&built.stderr).into_owned()
+        ),
+        (Some(0), String::new(), String::new()),
+        "krusty cinterop builds the struct fixture silently"
+    );
+    let mut objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(library)],
+        STRUCT_POINTER_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    objects.push(super::interop::c_object(
+        &super::interop::c_compiler().expect("a host C compiler"),
+        &scratch.0,
+        STRUCT_POINTER_C,
+    ));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "a struct crosses a C function pointer as the C compiler's own functions expect"
     );
 }
 
