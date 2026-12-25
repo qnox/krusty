@@ -283,7 +283,7 @@ pub fn kotlin_stdlib_klib_for_release(
             .ok_or_else(|| format!("the kotlinc {release} distribution is not provisioned"));
     }
     fetch_repository_artifact(
-        MAVEN_CENTRAL,
+        &maven_central_repository(),
         "org.jetbrains.kotlin",
         artifact,
         &version,
@@ -495,7 +495,13 @@ pub fn ensure_maven_artifact(
     version: &str,
     extension: &str,
 ) -> Option<PathBuf> {
-    ensure_repository_artifact(MAVEN_CENTRAL, group, artifact, version, extension)
+    ensure_repository_artifact(
+        &maven_central_repository(),
+        group,
+        artifact,
+        version,
+        extension,
+    )
 }
 
 /// The common (`commonMain` metadata) stdlib KLIB of the reference release, the library kotlinc's
@@ -507,7 +513,7 @@ pub fn ensure_maven_artifact(
 pub fn kotlin_stdlib_common_klib() -> Result<PathBuf, String> {
     let version = reference_version();
     let metadata = fetch_repository_file(
-        MAVEN_CENTRAL,
+        &maven_central_repository(),
         "org.jetbrains.kotlin",
         &MavenFile {
             artifact: "kotlin-stdlib",
@@ -564,6 +570,20 @@ fn repack_metadata_source_set(
 
 const MAVEN_CENTRAL: &str = "https://repo1.maven.org/maven2";
 
+/// The repository Maven Central artifacts come from: `KRUSTY_MAVEN_REPOSITORY` when set, a mirror
+/// for a runner that Central rate limits (the plugin host reads it the same way), otherwise
+/// Maven Central itself.
+fn maven_central_repository() -> String {
+    maven_repository_from(std::env::var("KRUSTY_MAVEN_REPOSITORY").ok())
+}
+
+fn maven_repository_from(configured: Option<String>) -> String {
+    configured
+        .filter(|value| !value.is_empty())
+        .map(|value| value.trim_end_matches('/').to_string())
+        .unwrap_or_else(|| MAVEN_CENTRAL.to_string())
+}
+
 /// Google's Maven repository, the only one that publishes the AndroidX artifacts (the Compose
 /// runtime among them).
 const GOOGLE_MAVEN: &str = "https://dl.google.com/android/maven2";
@@ -579,7 +599,7 @@ pub fn fetch_maven_or_reason(
     artifact: &str,
     version: &str,
 ) -> Result<PathBuf, String> {
-    fetch_repository_artifact(MAVEN_CENTRAL, group, artifact, version, "jar")
+    fetch_repository_artifact(&maven_central_repository(), group, artifact, version, "jar")
 }
 
 /// A file of any extension from Maven Central, as [`fetch_maven_or_reason`] fetches a jar.
@@ -589,7 +609,13 @@ pub fn fetch_maven_artifact_or_reason(
     version: &str,
     extension: &str,
 ) -> Result<PathBuf, String> {
-    fetch_repository_artifact(MAVEN_CENTRAL, group, artifact, version, extension)
+    fetch_repository_artifact(
+        &maven_central_repository(),
+        group,
+        artifact,
+        version,
+        extension,
+    )
 }
 
 /// A file of any extension from Google's Maven repository, as [`fetch_maven_artifact_or_reason`]
@@ -1352,6 +1378,22 @@ mod tests {
         );
 
         std::fs::remove_dir_all(directory).expect("remove isolated Maven cache");
+    }
+
+    #[test]
+    fn a_configured_mirror_replaces_maven_central_and_central_is_the_default() {
+        assert_eq!(
+            maven_repository_from(Some("https://mirror.example/maven/".into())),
+            "https://mirror.example/maven"
+        );
+        assert_eq!(
+            maven_repository_from(Some(String::new())),
+            "https://repo1.maven.org/maven2"
+        );
+        assert_eq!(
+            maven_repository_from(None),
+            "https://repo1.maven.org/maven2"
+        );
     }
 
     #[test]
