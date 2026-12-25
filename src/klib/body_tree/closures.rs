@@ -386,8 +386,9 @@ impl Translation<'_> {
         let target = KlibPublicIdSignature::classifier(class)
             .member_function("invoke", &format!("invoke({operands}){{}}"));
         let mut arguments = vec![function];
-        for argument in args {
-            arguments.push(self.expr(*argument)?);
+        for (argument, expected) in args.iter().zip(params) {
+            let argument = self.expr(*argument)?;
+            arguments.push(self.non_null_use(argument, *expected)?);
         }
         let suspend = crate::libraries::function_classifiers::classifier(class)
             .is_some_and(crate::libraries::function_classifiers::FunctionClassifier::is_suspend);
@@ -519,6 +520,7 @@ pub(super) fn shared_box_member(member: SharedBoxMember) -> Option<CallTarget> {
         name: "T".to_owned(),
         id,
         nullable: false,
+        type_annotations: Box::default(),
     };
     let package = ["kotlin".to_owned(), "internal".to_owned()];
     let classes = [ClassScope {

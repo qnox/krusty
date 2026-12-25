@@ -40,4 +40,16 @@
 # Call selection without a shared applicability ranking.
 171	fns	select_
 # The temporary signature bridge, which must disappear.
-31045	lines	src/resolve/streaming_signature_bridge*
+30885	lines	src/resolve/streaming_signature_bridge*
+# Design debt that the diagnostics and byte-identity fixes remove. Each row only falls.
+# Diagnostic sites that build an error inline instead of naming it.
+370	matches	\.error\(	src/resolve.rs	src/resolve/**
+# One IrFile field per fact that every expression of a kind should carry on its node.
+307	fields	src/ir.rs	IrFile
+# JVM files that each write the EnclosingMethod and InnerClasses attributes themselves.
+9	files	\.set_enclosing_method\(	crates/krusty-jvm/src	src/jvm
+13	files	\.inner_classes\.register\(|\.add_inner_classes?\(	crates/krusty-jvm/src	src/jvm
+# Debug-line marking call sites in the JVM emitter and IR.
+96	matches	\.(mark_expression_start|mark_statement|mark_dispatch_line|statement_line)\(	src	crates/krusty-jvm/src
+# ir_emit files that write an invoke instruction directly.
+72	files	\.invoke(static|virtual|special|interface)\(	crates/krusty-jvm/src/ir_emit

@@ -119,7 +119,8 @@ macro_rules! quirks {
             since: $since:expr,
             fixed_in: $fixed_in:expr,
             kind: $kind:ident,
-            platforms: [$($platform:ident),* $(,)?] $(,)?
+            platforms: [$($platform:ident),* $(,)?]
+            $(, corpus_cases: [$($case:literal),* $(,)?])? $(,)?
         }
     )*) => {
         /// One release-specific kotlinc behavior. See the module documentation.
@@ -154,6 +155,26 @@ macro_rules! quirks {
                 }
             }
 
+            /// The upstream corpus cases (paths relative to `compiler/testData/codegen/box`) that
+            /// exist to exercise this quirk. kotlinc's own answer to such a case is the defect or
+            /// platform behavior, so a lane compiles it with the quirk fixed; the quirk's fixture
+            /// proves both the kotlinc behavior and krusty's fix.
+            pub const fn corpus_cases(self) -> &'static [&'static str] {
+                match self {
+                    $(Quirk::$name => &[$($($case),*)?],)*
+                }
+            }
+
+            /// The quirk that declares the corpus case at `path`, if any.
+            pub fn covering_corpus_case(path: &str) -> Option<Quirk> {
+                Self::ALL.iter().copied().find(|quirk| {
+                    quirk
+                        .corpus_cases()
+                        .iter()
+                        .any(|case| path.ends_with(&format!("/{case}")))
+                })
+            }
+
             /// The quirk's name, as a fix argument names it.
             pub const fn name(self) -> &'static str {
                 match self {
@@ -165,6 +186,16 @@ macro_rules! quirks {
 }
 
 quirks! {
+    /// A lambda result that is a bare name only the call's expected type resolves is committed to
+    /// that bound, so the body's value is cast to it, through Kotlin 2.4; 2.5 keeps the body's own
+    /// result type. Every other bounded result keeps its own type on both.
+    LambdaResultCommitsToExpectedBound {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+        corpus_cases: [],
+    }
     /// A qualifier-only classifier hides an expected-type value of the same name (KT-80943).
     ContextSensitiveResolutionStopsAtClassifierWithoutValue {
         since: None,
@@ -861,6 +892,17 @@ quirks! {
         kind: Defect,
         platforms: [Native, WasmJs, WasmWasi],
     }
+    /// A Kotlin subclass of a Kotlin collection base inherits a mutable-only JDK member
+    /// (`MutableMap.remove(key, value)`) with the Kotlin slots of its type arguments
+    /// (`remove(String, int)`) through Kotlin 2.4. From 2.5.0 the member is the Java declaration
+    /// its mapped scope holds, whose positions are boxed, null-accepting platform types
+    /// (`remove(String, Integer)`).
+    MutableOnlyJdkMemberKeepsKotlinSlots {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+    }
     /// A Kotlin subclass of a Java class that realizes a builtin under another JVM name and also
     /// declares a method under the builtin's Kotlin name (`charAt(int)` beside its own
     /// `get(int)`) gets the builtin's entry under the Kotlin name, delegating to the renamed
@@ -978,6 +1020,17 @@ quirks! {
         kind: PlatformBehavior,
         platforms: [Native],
     }
+    /// `val x: Int = f()!!` over `fun <T> f() = 1L as T` reads the erased result as the exact
+    /// wrapper on kotlinc-native (debug mode) and kotlinc-wasm, so the `Long` throws
+    /// `ClassCastException`. kotlinc on the JVM null-checks the object and reads it through
+    /// `Number.intValue`, which answers `1`. `-Xfix-kotlinc-defects` gives the JVM's answer.
+    GenericNumberAssertionChecksExactWrapper {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native, WasmJs, WasmWasi],
+        corpus_cases: ["casts/objectToPrimitiveWithAssertion.kt"],
+    }
     /// When a nullable primitive safe call passes its smart-cast value through an inline scope
     /// function whose result returns the receiver (`value?.also {}`), kotlinc-wasm unboxes and
     /// re-boxes the returned integer (`returned === original` is `false`). kotlinc on the JVM
@@ -1018,6 +1071,16 @@ quirks! {
         fixed_in: None,
         kind: PlatformBehavior,
         platforms: [Native, WasmJs],
+    }
+    /// Kotlin/Wasm 2.4's `String.toDouble`, `toFloat`, `toDoubleOrNull` and `toFloatOrNull` parse
+    /// a decimal grammar only, so a hexadecimal floating-point string (`"0x1.8p1"`) is a
+    /// `NumberFormatException` or `null`, where the JVM and Kotlin/Native parse it. Kotlin/Wasm 2.5
+    /// parses it. A library quirk, which only the Wasm backend tests.
+    WasmStringToFloatingPointHasNoHexadecimalGrammar {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
     }
     /// The Kotlin/Native and Kotlin/Wasm `StringBuilder` checks a `subSequence` or `substring`
     /// range through `AbstractList.checkBoundsIndexes`: a start past the end is an
@@ -1078,6 +1141,47 @@ quirks! {
     /// (`null as Int`) still checks the box. Only the Wasm backend tests it.
     NullablePrimitiveUnboxTraps {
         since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [WasmJs, WasmWasi],
+    }
+    /// A copy of an inline function's anonymous object that renames its own outer instance
+    /// (`this$0$inline_fun`) numbers the new field after how many fields share the base name, so
+    /// beside a declared field of the numbered name it declares one name twice and the JVM refuses
+    /// the class (`ClassFormatError`). Fixed, the copy skips every name the class holds.
+    InlineObjectRenamedFieldRepeatsADeclaredName {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Jvm],
+    }
+    /// Kotlin/Native compiles `a == b` for a non-nullable `a` as a call of `a.equals(b)` that
+    /// tests nothing, so a `null` an unchecked cast let into that type (an unchecked generic
+    /// result, a type variable inferred as an intersection of incompatible bounds) is read through
+    /// address zero and the program dies of `SIGSEGV`. The JVM compares `null` safely.
+    NativeEqualityReceiverIsNotChecked {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
+    /// kotlinc-native fails to compile a call of a function with a type parameter whose first
+    /// bound is an interface and whose later bound is a primitive class
+    /// (`<X> where X : Comparable<Int>, X : Int`): it erases the parameter through the interface
+    /// and reads the argument as the primitive, which its LLVM lowering rejects ("Types are
+    /// different: 'ptr' and 'i32'", "Invalid record"). The JVM compiles it. Fixed, krusty
+    /// compiles the call.
+    PrimitiveBoundAfterInterfaceBoundCrashes {
+        since: None,
+        fixed_in: None,
+        kind: Defect,
+        platforms: [Native],
+    }
+    /// kotlinc-wasm compiles the same call of a function with a primitive class bound after an
+    /// interface bound to a module the host refuses ("Invalid types for ref.cast"). Fixed, krusty
+    /// compiles the call.
+    WasmPrimitiveBoundAfterInterfaceBoundIsInvalid {
+        since: Some(KotlinVersion::V2_5_0),
         fixed_in: None,
         kind: Defect,
         platforms: [WasmJs, WasmWasi],
@@ -1318,6 +1422,22 @@ impl QuirkFixes {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quirk_declares_the_corpus_cases_that_exercise_it() {
+        assert_eq!(
+            Quirk::covering_corpus_case(
+                "/x/compiler/testData/codegen/box/casts/objectToPrimitiveWithAssertion.kt"
+            ),
+            Some(Quirk::GenericNumberAssertionChecksExactWrapper)
+        );
+        assert_eq!(
+            Quirk::covering_corpus_case(
+                "/x/codegen/box/casts/otherObjectToPrimitiveWithAssertion.kt"
+            ),
+            None
+        );
+    }
 
     #[test]
     fn each_registered_quirk_can_be_selected_and_removed_independently() {

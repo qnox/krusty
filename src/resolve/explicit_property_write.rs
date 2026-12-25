@@ -334,10 +334,7 @@ impl Checker<'_> {
                     return;
                 }
                 Some(Err(_)) => {
-                    self.diags.error(
-                        target_span,
-                        format!("No context argument for '{}' found.", site.name),
-                    );
+                    self.no_context_argument(target_span, site.name);
                     return;
                 }
             };
@@ -407,9 +404,11 @@ impl Checker<'_> {
             self.value_diagnostic_span(site.value, site.value_ty),
             "assignment",
         );
+        let type_arguments = self.selected_member_extension_type_arguments(&property);
         self.stmt_lowers.insert(
             site.stmt,
             StmtLowering::MemberExtensionPropertyWrite {
+                type_arguments,
                 stable_declaration: property.stable_declaration,
                 setter: property.setter.map(Box::new),
                 dispatch_receiver: self.implicit_receiver_selection(property.dispatch_receiver),
@@ -456,10 +455,7 @@ impl Checker<'_> {
                 .get(..property.context_count)
                 .and_then(|context_types| self.select_context_arguments(scope, context_types))
             else {
-                self.diags.error(
-                    target_span,
-                    format!("No context argument for '{}' found.", site.name),
-                );
+                self.no_context_argument(target_span, site.name);
                 return;
             };
             context_args
@@ -509,17 +505,11 @@ impl Checker<'_> {
                 .as_ref()
                 .expect("a non-deferred writable property has a setter");
             let Some(context_types) = setter.params.get(..property.context_count) else {
-                self.diags.error(
-                    target_span,
-                    format!("No context argument for '{name}' found."),
-                );
+                self.no_context_argument(target_span, name);
                 return;
             };
             let Some(context_args) = self.select_context_arguments(scope, context_types) else {
-                self.diags.error(
-                    target_span,
-                    format!("No context argument for '{name}' found."),
-                );
+                self.no_context_argument(target_span, name);
                 return;
             };
             context_args

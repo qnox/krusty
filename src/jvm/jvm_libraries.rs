@@ -2226,6 +2226,7 @@ impl JvmLibraries {
                     .then(|| classpath_annotation_targets(&ci)),
                 mapped_collection: None,
                 mapped_builtin: is_mapped_builtin,
+                is_external: false,
                 annotation_element_defaults: annotation_element_defaults(&ci),
                 deprecation,
             })
@@ -2277,6 +2278,23 @@ fn function_interface_signature(
             (&*signature.params, signature.ret)
         });
     Some(Ty::fun(params.to_vec(), ret))
+}
+
+/// Whether kotlinc treats the Java class `info` as purely implementing a Kotlin mutable collection
+/// interface (see `pure_implementations`): a class that does is typed over rigid type variables,
+/// where any other Java class's variables are platform types.
+pub fn purely_implements_mapped_collection(info: &crate::jvm::classreader::ClassInfo) -> bool {
+    let formals = info
+        .signature
+        .as_deref()
+        .and_then(parse_class_gsig)
+        .map_or(0, |(formals, _, _)| formals.len());
+    super::pure_implementations::purely_implemented_collection(
+        info.this_class,
+        &info.annotations,
+        formals,
+    )
+    .is_some()
 }
 
 pub fn parse_method_desc(desc: &str) -> Option<(Vec<Ty>, Ty)> {
@@ -3668,94 +3686,7 @@ impl crate::libraries::SemanticPlatform for JvmLibraries {
         receiver: Ty,
         property: &str,
     ) -> crate::libraries::PropertySet {
-        let Some(classifier) = receiver
-            .non_null()
-            .kotlin_class_internal()
-            .and_then(|owner| source.classifier(owner))
-        else {
-            return crate::libraries::PropertySet::default();
-        };
-        if classifier.is_kotlin {
-            return crate::libraries::PropertySet::default();
-        }
-
-        let accessors = synthetic_properties::hierarchy_inventory(source, receiver, &|internal| {
-            self.cp
-                .find_name(internal)
-                .and_then(|class| class.record_components.clone())
-        });
-        let mut overloads = Vec::new();
-        for getter_name in accessors.getters(property) {
-            let getter_callables =
-                crate::symbol_resolver::members_in_hierarchy(source, receiver, getter_name);
-            for function in getter_callables.functions().iter().cloned() {
-                if !function.semantic_params().is_empty() {
-                    continue;
-                }
-                let mut getter = function.callable.clone();
-                let ty = function
-                    .generic_sig
-                    .as_ref()
-                    .map(|signature| signature.ret)
-                    .unwrap_or_else(|| function.ret.apply(getter.ret));
-                if ty == Ty::Unit {
-                    continue;
-                }
-                getter.ret = ty;
-                let setter = paired_setter_name(getter_name).and_then(|setter_name| {
-                    crate::symbol_resolver::members_in_hierarchy(source, receiver, &setter_name)
-                        .functions()
-                        .iter()
-                        .find(|setter| self.pairs_java_setter(ty, &setter.semantic_params()))
-                        .cloned()
-                });
-                let getter_declaration = function.stable_declaration;
-                let setter_declaration =
-                    setter.as_ref().and_then(|setter| setter.stable_declaration);
-                let setter_visibility = setter
-                    .as_ref()
-                    .map_or(function.visibility, |setter| setter.visibility);
-                let setter = setter.map(|setter| setter.callable);
-                overloads.push(crate::libraries::PropertyInfo {
-                    stores_backing_field: false,
-                    return_value_status: None,
-                    name: property.to_owned(),
-                    kind: crate::libraries::PropKind::Member,
-                    receiver: Some(receiver),
-                    associated_classifier: None,
-                    associated_access_owner: None,
-                    companion_associated: false,
-                    formals: Vec::new(),
-                    ty,
-                    context_count: 0,
-                    context_param_names: Vec::new(),
-                    context_parameter_identities: Vec::new(),
-                    getter,
-                    setter: setter.map(Box::new),
-                    setter_visibility,
-                    setter_parameter_name: None,
-                    is_const: false,
-                    implicit_integer_coercion: false,
-                    compile_time_constant: None,
-                    metadata_constant_read: false,
-                    deprecated_hidden: false,
-                    accessor_availability: Default::default(),
-                    is_final: false,
-                    visibility: function.visibility,
-                    owner: function.callable.owner,
-                    receiver_rank: 0,
-                    source_key: None,
-                    stable_declaration: None,
-                    source_visible: true,
-                    getter_declaration,
-                    setter_declaration,
-                    source_member: None,
-                    producer: PropertyProducer::JavaAccessor,
-                    read_stability: crate::libraries::PropertyReadStability::Unstable,
-                });
-            }
-        }
-        crate::libraries::PropertySet { overloads }
+        self.inherited_accessor_properties_for(source, receiver, property)
     }
 
     fn builtin_type_internal(&self, simple_name: &str) -> Option<String> {

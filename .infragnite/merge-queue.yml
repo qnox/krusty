@@ -1,9 +1,28 @@
+# yaml-language-server: $schema=https://merge-queue.infragnite.dev/schema/merge-queue.json
+mode: batch
+queue:
+  max-batch: 32
+  bisect-runs: 2
+  collect-window: 10m
+  retry-failed: false
+  require-approval: false
+  master-run-min-gap: 2h
+  auto-try: true
+  parallel-tries: 12
+  auto-try-delay: 3m
+  auto-try-drafts: true
+  find-suspects: watch
+  require-try-pass: true
+ci:
+  required-check: ci-and-conformance
+  pr-report: check-run
 # Settings the merge queue reads from this branch.
 #
 # Autoheal: when a run fails only because a box case listed as an expected failure (or as not
 # applicable) now passes, the queue removes that entry from the list the failing lane read, commits
 # it on the PR and tests the PR again. Recipes only ever delete lines, so the lists only shrink.
 autoheal:
+  apply-on-try-failure: true
   recipes:
     # One row of a lane's "outcome changed" block, bound to that block: the lookbehind reads the
     # lane from the block's own `FAILED <lane box expectations>` header (only rows of that block
@@ -11,41 +30,57 @@ autoheal:
     # crossing into another report, then takes the list path that lane printed for its version.
     - name: stale-expected-failures
       uses: remove-lines
-      match: '(?<=^FAILED <(?<lane>[a-z0-9-]+) box expectations>: \d+ file\(s\) outcome changed:\n(?:  [^\n]*\n)*)^  (?<entry>\S+): expected fail, got pass$(?=(?:(?!^FAILED )[\s\S])*?^\k<lane> box conformance disagrees with \S*?/(?<list>tests/box_expected_failures/\k<lane>/[0-9][^/\s]*\.txt) and )'
+      match: '(?<=^FAILED <(?<lane>[a-z0-9-]+) box expectations>: \d+ file\(s\)
+        outcome changed:\n(?:  [^\n]*\n)*)^  (?<entry>\S+): expected fail, got
+        pass$(?=(?:(?!^FAILED )[\s\S])*?^\k<lane> box conformance disagrees with
+        \S*?/(?<list>tests/box_expected_failures/\k<lane>/[0-9][^/\s]*\.txt) and
+        )'
       file: '{list}'
       line: '{entry}'
-      paths: ['tests/box_expected_failures/*/*.txt']
+      paths: [ 'tests/box_expected_failures/*/*.txt' ]
     - name: stale-not-applicable
       uses: remove-lines
-      match: '(?<=^FAILED <(?<lane>[a-z0-9-]+) box expectations>: \d+ file\(s\) outcome changed:\n(?:  [^\n]*\n)*)^  (?<entry>\S+): expected not-applicable, got pass$(?=(?:(?!^FAILED )[\s\S])*?^\k<lane> box conformance disagrees with \S+ and \S*?/(?<list>tests/box_expected_not_applicable/\k<lane>/[0-9][^/\s]*\.txt);)'
+      match: '(?<=^FAILED <(?<lane>[a-z0-9-]+) box expectations>: \d+ file\(s\)
+        outcome changed:\n(?:  [^\n]*\n)*)^  (?<entry>\S+): expected
+        not-applicable, got pass$(?=(?:(?!^FAILED )[\s\S])*?^\k<lane> box
+        conformance disagrees with \S+ and
+        \S*?/(?<list>tests/box_expected_not_applicable/\k<lane>/[0-9][^/\s]*\.txt);)'
       file: '{list}'
       line: '{entry}'
-      paths: ['tests/box_expected_not_applicable/*/*.txt']
+      paths: [ 'tests/box_expected_not_applicable/*/*.txt' ]
     # A case the byte-identity ratchet lists as non-identical that now matches kotlinc byte for byte.
     # Only rows of that report may follow its header, and the list path is the one the header names.
     # The report invites the removal only for a release's own list; a list a release inherits is
     # shared with the releases that read it, so its rows carry another wording and are not matched.
     - name: stale-byte-non-identical
       uses: remove-lines
-      match: '(?<=^jvm byte identity disagrees with \S*?/(?<list>tests/box_byte_non_identical/jvm/[0-9][^/\s]*\.txt) \(Kotlin [^)\n]*\):\n(?:  [^\n]*\n)*)^  (?<entry>\S+): expected different bytes, got byte-identical; remove it from the list$'
+      match: '(?<=^jvm byte identity disagrees with
+        \S*?/(?<list>tests/box_byte_non_identical/jvm/[0-9][^/\s]*\.txt)
+        \(Kotlin [^)\n]*\):\n(?:  [^\n]*\n)*)^  (?<entry>\S+): expected
+        different bytes, got byte-identical; remove it from the list$'
       file: '{list}'
       line: '{entry}'
-      paths: ['tests/box_byte_non_identical/*/*.txt']
+      paths: [ 'tests/box_byte_non_identical/*/*.txt' ]
     # A diagnostics case krusty no longer falsely accepts: drop it from the list the lane printed.
     - name: stale-diagnostics-false-accepts
       uses: remove-lines
-      match: '^  (?<entry>\S+): no longer a false accept; remove it from \S*?/(?<list>tests/diagnostics_false_accepts/[^/\s]+/[^/\s]+\.txt)$'
+      match: '^  (?<entry>\S+): no longer a false accept; remove it from
+        \S*?/(?<list>tests/diagnostics_false_accepts/[^/\s]+/[^/\s]+\.txt)$'
       file: '{list}'
       line: '{entry}'
-      paths: ['tests/diagnostics_false_accepts/*/*.txt']
+      paths: [ 'tests/diagnostics_false_accepts/*/*.txt' ]
     # A diagnostics ledger case krusty now reports exactly as kotlinc does: drop it from the mismatch
     # list the lane printed. A case that newly differs would need a row added, so it is never healed.
     - name: stale-diagnostics-ledger-mismatches
       uses: remove-lines
-      match: '^  (?<entry>\S+): krusty now reports exactly kotlinc''s diagnostics; remove it from \S*?/(?<list>tests/diagnostics_ledger_mismatches/[^/\s]+/[^/\s]+\.txt)$'
+      match: '^  (?<entry>\S+): krusty now reports exactly kotlinc''s diagnostics;
+        remove it from
+        \S*?/(?<list>tests/diagnostics_ledger_mismatches/[^/\s]+/[^/\s]+\.txt)$'
       file: '{list}'
       line: '{entry}'
-      paths: ['tests/diagnostics_ledger_mismatches/*/*.txt']
+      paths: [ 'tests/diagnostics_ledger_mismatches/*/*.txt' ]
+  default-branch: true
+  combined-runs: true
 
 # Re-runs: a run whose only failed jobs failed for reasons outside its PRs runs those jobs again
 # instead of failing. The queue already knows a lost runner, a job GitHub could not set up, and a

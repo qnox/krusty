@@ -30,6 +30,8 @@ mod constructors;
 mod control_flow_tests;
 #[cfg(test)]
 mod delegate_tests;
+#[cfg(test)]
+mod delegated_forwarder_tests;
 mod delegates;
 mod destructure;
 #[cfg(test)]
@@ -62,6 +64,7 @@ mod local_increments;
 mod operator_containment;
 mod outer_values;
 mod session;
+mod static_c_function;
 #[cfg(test)]
 mod substitution_tests;
 pub use session::BodyCheckSession;
@@ -72,6 +75,7 @@ mod plugins;
 mod progression_tests;
 mod progressions;
 mod properties;
+mod property_substitutions;
 #[cfg(test)]
 mod property_tests;
 mod receiver_provenance;
@@ -102,6 +106,7 @@ mod when_expressions;
 mod when_sam_tests;
 mod with_index;
 
+pub(crate) use calls::{ExternalParameterSignature, ExternalReceiverParameter};
 pub(crate) use driver::check_and_dispatch_active_body_in_session;
 pub(crate) use driver::check_and_dispatch_signature_defaults_in_session;
 pub use driver::{
@@ -378,6 +383,21 @@ fn check_body_unit_with_parameters_and_defaults(
         });
     }
     let mut checker = BodyFirChecker::new(unit, owner, root_span, origins, session);
+    checker.bind_missing_local_capture_environments(owner, root_span)?;
+    if let Some(root) = root {
+        let declaration = DeclarationId::from_raw(owner.raw());
+        checker.property_reference_delegate =
+            crate::resolve::capture_field_order::is_property_reference_delegate(
+                file,
+                &checker.info.context_args,
+                root,
+            ) && index.declaration_anchor(declaration).is_some_and(|anchor| {
+                anchor.kind == DeclarationKind::Property
+                    && index.declaration_header(declaration).is_some_and(|header| {
+                        header.flags.has(crate::fir::DeclarationFlags::DELEGATED)
+                    })
+            });
+    }
     if let Some(storage) = property_storage_type {
         checker
             .body
@@ -439,6 +459,7 @@ fn check_body_unit_with_parameters_and_defaults(
         checker.body.push_root(statement);
     }
     checker.body.finalize_capture_forwarding();
+    checker.body.resolve_delegated_forwarders(index);
     checker
         .body
         .order_nested_capture_parameters(checker.origins);
@@ -603,6 +624,9 @@ struct BodyFirChecker<'a> {
     /// Constructor delegation and constructor-owned defaults execute before local-class capture
     /// fields are readable from `this`; capture accesses in those regions use prefix parameters.
     constructor_prefix_capture_access: bool,
+    /// Whether this body is a `by receiver::prop` delegate expression, whose receiver is copied
+    /// into generated member accessors and therefore cannot stay constructor-parameter-only.
+    property_reference_delegate: bool,
     /// Whether an anonymous-super argument is being evaluated in its enclosing scope.
     hoist_anonymous_super_argument: bool,
     construction_site_receiver_frames: Vec<crate::ast::DeclId>,
@@ -712,9 +736,11 @@ impl BodyFirChecker<'_> {
             | FirExprKind::LateinitRead { .. }
             | FirExprKind::ClassStorageRead { .. }
             | FirExprKind::ConstructorCaptureRead { .. }
+            | FirExprKind::ClassStorageCaptureRead { .. }
             | FirExprKind::ConstructorContextRead { .. }
             | FirExprKind::ClassStorageSharedRead { .. }
             | FirExprKind::ClassStorageSharedWrite { .. }
+            | FirExprKind::ClassStorageCaptureSharedWrite { .. }
             | FirExprKind::ConstructorCaptureSharedWrite { .. }
             | FirExprKind::EnclosingClassStorageRead { .. }
             | FirExprKind::CapturedClassStorageRead { .. }
@@ -857,10 +883,11 @@ impl BodyFirChecker<'_> {
             declaration,
             enclosing_classifier,
         );
-        let mut class_context = enclosing_classifier
-            .and_then(|classifier| session.class_bodies.get(&classifier.declaration))
-            .cloned()
-            .unwrap_or_default();
+        let class_context = constructor_capture_bindings::initial_class_body_context(
+            index,
+            session,
+            enclosing_classifier,
+        );
         let indexed_enclosing_property = {
             let mut declaration = declaration;
             loop {
@@ -881,72 +908,6 @@ impl BodyFirChecker<'_> {
         let enclosing_property = properties::accessor_property(index, declaration)
             .or(class_context.enclosing_property)
             .or(indexed_enclosing_property);
-        let mut enclosing = enclosing_classifier
-            .and_then(|classifier| index.declaration_anchor(classifier.declaration))
-            .and_then(|anchor| anchor.owner);
-        let mut enclosing_depth = 1u32;
-        while let Some(classifier) =
-            enclosing.filter(|owner| index.classifier_header(*owner).is_some())
-        {
-            if let Some(outer) = session.class_bodies.get(&classifier) {
-                for (name, binding) in &outer.values {
-                    class_context
-                        .values
-                        .entry(name.clone())
-                        .or_insert(ClassCaptureBinding {
-                            enclosing_depth: binding
-                                .enclosing_depth
-                                .checked_add(enclosing_depth)
-                                .expect("too many enclosing local classifiers"),
-                            ..*binding
-                        });
-                }
-                class_context
-                    .capture_values
-                    .extend(outer.capture_values.iter().map(|(name, binding)| {
-                        (
-                            name.clone(),
-                            ClassCaptureBinding {
-                                enclosing_depth: binding
-                                    .enclosing_depth
-                                    .checked_add(enclosing_depth)
-                                    .expect("too many enclosing local classifiers"),
-                                ..*binding
-                            },
-                        )
-                    }));
-                for (statement, (depth, callable)) in &outer.callables {
-                    class_context.callables.entry(*statement).or_insert((
-                        depth
-                            .checked_add(enclosing_depth)
-                            .expect("too many enclosing local classifier bodies"),
-                        *callable,
-                    ));
-                }
-                class_context
-                    .receivers
-                    .extend(outer.receivers.iter().map(|binding| {
-                        ClassCaptureBinding {
-                            enclosing_depth: binding
-                                .enclosing_depth
-                                .checked_add(enclosing_depth)
-                                .expect("too many enclosing local classifiers"),
-                            semantic_receiver_depth: binding.semantic_receiver_depth.map(|depth| {
-                                depth
-                                    .checked_add(enclosing_depth)
-                                    .expect("too many enclosing receiver coordinates")
-                            }),
-                            ..*binding
-                        }
-                    }));
-            }
-            enclosing = index
-                .declaration_anchor(classifier)
-                .and_then(|anchor| anchor.owner);
-            enclosing_depth = enclosing_depth
-                .checked_add(1)
-                .expect("too many enclosing local classifiers");
-        }
         crate::trace_compiler!(
             "fir",
             "body capture context owner={:?} values={} delegates={} callables={} receivers={:?}",
@@ -989,6 +950,7 @@ impl BodyFirChecker<'_> {
             owned_receiver_count: u32::from(has_dispatch_receiver),
             outer_receiver_frames: Vec::new(),
             constructor_prefix_capture_access: false,
+            property_reference_delegate: false,
             hoist_anonymous_super_argument: false,
             construction_site_receiver_frames: Vec::new(),
             operator_selection: None,
@@ -1465,8 +1427,17 @@ impl BodyFirChecker<'_> {
                         let target = self.enclosing_property(expression)?;
                         let cause = self.expression_origin(expression)?;
                         let span = self.file.expr_span(expression);
-                        let dispatch_receiver =
-                            self.backing_field_dispatch_receiver(target, cause, span)?;
+                        let object = self
+                            .info
+                            .implicit_receiver_selections
+                            .get(&expression)
+                            .and_then(|selected| selected.object_receiver.clone());
+                        let dispatch_receiver = self.backing_field_dispatch_receiver(
+                            target,
+                            cause,
+                            span,
+                            object.as_ref(),
+                        )?;
                         let storage_ty = self.resolved_type(
                             span.ok_or_else(|| {
                                 self.failure(None, BodyCheckFailureKind::MissingSourceSpan)
@@ -1527,14 +1498,12 @@ impl BodyFirChecker<'_> {
                                 enclosing_depth,
                                 binding,
                             } => {
-                                let origin = self.expression_origin(expression)?;
-                                self.body.add_capture(FirCapture {
-                                    origin,
+                                self.capture_outer_read(
+                                    expression,
                                     enclosing_depth,
-                                    source: FirCaptureSource::Value(binding.value),
-                                    ty: binding.ty,
-                                    shared_cell: false,
-                                });
+                                    binding,
+                                    name,
+                                )?;
                                 return self.checked_storage_read_with_declared_type(
                                     expression,
                                     binding.ty,
@@ -1608,10 +1577,11 @@ impl BodyFirChecker<'_> {
                                         cause,
                                         SyntheticOriginKind::GeneratedControlFlow,
                                     );
+                                    let string_ty = ResolvedTy::new(Ty::String)
+                                        .expect("String is a publishable FIR type");
                                     self.body.add_expr(FirExpr {
                                         origin,
-                                        ty: ResolvedTy::new(Ty::String)
-                                            .expect("String is a publishable FIR type"),
+                                        ty: string_ty,
                                         kind: FirExprKind::Call(FirCall {
                                             target: FirCallTarget::Intrinsic {
                                                 operation: FirIntrinsic::UnsignedToString {
@@ -1619,8 +1589,7 @@ impl BodyFirChecker<'_> {
                                                 },
                                                 receiver: Some(value_type),
                                                 parameters: Box::new([]),
-                                                result: ResolvedTy::new(Ty::String)
-                                                    .expect("String is a publishable FIR type"),
+                                                result: string_ty,
                                             },
                                             dispatch_receiver: Some(FirReceiver {
                                                 value,
@@ -1630,16 +1599,16 @@ impl BodyFirChecker<'_> {
                                             parameter_types: Box::new([]),
                                             arguments: Box::new([]),
                                             substitutions: Box::new([]),
+                                            delegated_forwarder: None,
                                         }),
                                     })
                                 } else {
                                     self.concatenation_operand(*source, value)
                                 }
                             }
-                            TemplatePart::Str(value) => {
-                                let origin = self
-                                    .origins
-                                    .synthetic(cause, SyntheticOriginKind::StringTemplateLiteral);
+                            TemplatePart::Str(value, chunk, _) => {
+                                // kotlinc builds the constant at its text's own offsets.
+                                let origin = self.origins.source(self.source, *chunk);
                                 self.body.add_expr(FirExpr {
                                     origin,
                                     ty: ResolvedTy::new(Ty::String)
@@ -1702,6 +1671,11 @@ impl BodyFirChecker<'_> {
                                 .as_deref()
                                 .cloned()
                                 .map(|names| self.body.add_cast_parameter_names(names)),
+                            narrowed_operand: self
+                                .info
+                                .unnarrowed_dispatch_calls
+                                .contains_key(operand)
+                                .then(|| self.info.semantic_ty(*operand)),
                         },
                         _ => FirCastPlan::default(),
                     };
@@ -1712,7 +1686,10 @@ impl BodyFirChecker<'_> {
                             FirTypeOperation::Cast(plan)
                         },
                         operand: self.expression(*operand)?,
-                        target: self.resolved_type(ty.span, target)?,
+                        target: self.resolved_type(
+                            ty.span,
+                            self.cast_target_with_inferred_arguments(expression, target),
+                        )?,
                     }
                 }
                 Expr::Unary { op, operand } => {
@@ -2233,6 +2210,8 @@ impl BodyFirChecker<'_> {
         let custom_range_loop = match self.file.stmt(statement) {
             Stmt::For {
                 name,
+                name_span: _,
+                ty,
                 range,
                 body,
                 label,
@@ -2240,7 +2219,16 @@ impl BodyFirChecker<'_> {
                 .info
                 .for_range_iterator_protocol(statement)
                 .cloned()
-                .map(|plan| (name.clone(), range.clone(), *body, label.clone(), plan)),
+                .map(|plan| {
+                    (
+                        name.clone(),
+                        ty.clone(),
+                        range.clone(),
+                        *body,
+                        label.clone(),
+                        plan,
+                    )
+                }),
             Stmt::Local { .. }
             | Stmt::LocalLateinit { .. }
             | Stmt::LocalDelegate { .. }
@@ -2262,7 +2250,7 @@ impl BodyFirChecker<'_> {
             | Stmt::LocalTypeAlias(..)
             | Stmt::LocalClass(..) => None,
         };
-        if let Some((name, range, source_body, label, plan)) = custom_range_loop {
+        if let Some((name, ty, range, source_body, label, plan)) = custom_range_loop {
             let target = self.body.add_control_target(FirControlTarget {
                 origin,
                 kind: FirControlTargetKind::Loop,
@@ -2288,7 +2276,8 @@ impl BodyFirChecker<'_> {
                 ty: range_ty,
                 kind: FirExprKind::Call(call),
             });
-            let variable_ty = self.resolved_type(span, plan.protocol.elem_ty)?;
+            let element_ty = self.resolved_type(span, plan.protocol.elem_ty)?;
+            let variable_ty = self.loop_variable_type(ty.as_ref(), element_ty)?;
             let variable = self.loop_variable(statement, &name);
             let body = self.checked_loop_body(
                 target,
@@ -2327,6 +2316,7 @@ impl BodyFirChecker<'_> {
                 name,
                 ty,
                 init,
+                ..
             } => {
                 let initializer =
                     self.with_lambda_binding(name, |checker| checker.expression(*init))?;
@@ -2371,7 +2361,7 @@ impl BodyFirChecker<'_> {
                     conversion,
                 }
             }
-            Stmt::LocalLateinit { name, ty } => {
+            Stmt::LocalLateinit { name, ty, .. } => {
                 let local_ty = self.info.resolved_type(ty).ok_or_else(|| {
                     self.failure(Some(ty.span), BodyCheckFailureKind::UnresolvedTypeSyntax)
                 })?;
@@ -2392,10 +2382,12 @@ impl BodyFirChecker<'_> {
                     Some(StmtLowering::BackingFieldWrite { .. })
                 ) {
                     let target = self.enclosing_property_for_statement(statement)?;
+                    let object = self.backing_field_write_object(statement);
                     let dispatch_receiver = self.backing_field_dispatch_receiver(
                         target,
                         origin,
                         self.file.stmt_spans.get(statement.0 as usize).copied(),
+                        object.as_ref(),
                     )?;
                     FirExprKind::BackingFieldWrite {
                         target,
@@ -2428,13 +2420,13 @@ impl BodyFirChecker<'_> {
                             enclosing_depth,
                             binding,
                         } => {
-                            self.body.add_capture(FirCapture {
+                            self.capture_outer_write(
+                                statement,
                                 origin,
                                 enclosing_depth,
-                                source: FirCaptureSource::Value(binding.value),
-                                ty: binding.ty,
-                                shared_cell: true,
-                            });
+                                binding,
+                                name,
+                            );
                             let checked = self.expression(*value)?;
                             let cause = self.expression_origin(*value)?;
                             FirExprKind::CapturedValueWrite {
@@ -2467,38 +2459,29 @@ impl BodyFirChecker<'_> {
                     // A deferred `val` assigned from an `init` block or a constructor body. The
                     // checker already committed the owner and type; the write is a direct backing
                     // field store, exactly as an initializer would have been.
+                    let span = self.file.stmt_spans.get(statement.0 as usize).copied();
                     let target = match enum_entry_property {
                         Some(selected) => self.selected_enum_entry_property(*selected),
                         None => self.classifier_property_named(name),
                     }
                     .ok_or_else(|| {
-                        self.failure(
-                            self.file.stmt_spans.get(statement.0 as usize).copied(),
-                            BodyCheckFailureKind::MissingStablePropertyTarget,
-                        )
+                        self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget)
                     })?;
-                    let dispatch_receiver = self.backing_field_dispatch_receiver(
-                        target,
-                        origin,
-                        self.file.stmt_spans.get(statement.0 as usize).copied(),
-                    )?;
-                    let header = self.index.property(target).ok_or_else(|| {
-                        self.failure(
-                            self.file.stmt_spans.get(statement.0 as usize).copied(),
-                            BodyCheckFailureKind::MissingStablePropertyTarget,
-                        )
-                    })?;
+                    // The resolver selects no receiver for this write: it runs in the owner's own
+                    // constructor or `init` frame (an inline lambda there stays in that frame), so
+                    // the owner is the current `this`, never a receiver captured across a callable
+                    // boundary that could name the object value instead.
+                    let dispatch_receiver =
+                        self.backing_field_dispatch_receiver(target, origin, span, None)?;
+                    let missing_target =
+                        || self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget);
+                    let header = self.index.property(target).ok_or_else(missing_target)?;
                     if enum_entry_property.is_some() && header.mutable {
                         let value_target = self
                             .index
                             .signature(header.declaration)
                             .map(|signature| signature.result)
-                            .ok_or_else(|| {
-                                self.failure(
-                                    self.file.stmt_spans.get(statement.0 as usize).copied(),
-                                    BodyCheckFailureKind::MissingStablePropertyTarget,
-                                )
-                            })?;
+                            .ok_or_else(missing_target)?;
                         let checked_value = self.expression(*value)?;
                         let conversion = self.selected_value_conversion(
                             *value,
@@ -2514,6 +2497,7 @@ impl BodyFirChecker<'_> {
                             value: checked_value,
                             conversion,
                             substitutions: Box::new([]),
+                            delegated_forwarder: None,
                         }
                     } else {
                         FirExprKind::BackingFieldWrite {
@@ -2852,6 +2836,8 @@ impl BodyFirChecker<'_> {
             }
             Stmt::For {
                 name,
+                name_span: _,
+                ty,
                 range,
                 body,
                 label,
@@ -2866,7 +2852,7 @@ impl BodyFirChecker<'_> {
                 // produced by a Java collection accessor.
                 let start_ty = self.info.ty(range.start).range_operand_bound();
                 let end_ty = self.info.ty(range.end).range_operand_bound();
-                let variable_ty = if start_ty == Ty::Nothing {
+                let counter_ty = if start_ty == Ty::Nothing {
                     end_ty.range_counter_type()
                 } else if end_ty == Ty::Nothing {
                     start_ty.range_counter_type()
@@ -2879,25 +2865,21 @@ impl BodyFirChecker<'_> {
                         BodyCheckFailureKind::UnsupportedStatement(StatementForm::For),
                     )
                 })?;
-                let counter =
-                    crate::fir::FirRangeCounterKind::of(variable_ty).ok_or_else(|| {
-                        self.failure(
-                            self.file.stmt_spans.get(statement.0 as usize).copied(),
-                            BodyCheckFailureKind::UnsupportedStatement(StatementForm::For),
-                        )
-                    })?;
-                let variable_ty = self.resolved_type(
-                    self.file
-                        .stmt_spans
-                        .get(statement.0 as usize)
-                        .copied()
-                        .ok_or_else(|| {
-                            self.failure(None, BodyCheckFailureKind::MissingSourceSpan)
-                        })?,
-                    variable_ty,
-                )?;
-                let (start, end) =
-                    self.counted_range_bounds(range.start, range.end, variable_ty)?;
+                let counter = crate::fir::FirRangeCounterKind::of(counter_ty).ok_or_else(|| {
+                    self.failure(
+                        self.file.stmt_spans.get(statement.0 as usize).copied(),
+                        BodyCheckFailureKind::UnsupportedStatement(StatementForm::For),
+                    )
+                })?;
+                let span = self
+                    .file
+                    .stmt_spans
+                    .get(statement.0 as usize)
+                    .copied()
+                    .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+                let counter_ty = self.resolved_type(span, counter_ty)?;
+                let (start, end) = self.counted_range_bounds(range.start, range.end, counter_ty)?;
+                let variable_ty = self.loop_variable_type(ty.as_ref(), counter_ty)?;
                 let variable = self.loop_variable(statement, name);
                 self.counted_loop_variables.insert(variable);
                 let body = self.checked_loop_body(
@@ -2919,6 +2901,7 @@ impl BodyFirChecker<'_> {
                     target,
                     header: FirLoopHeader::Range {
                         variable,
+                        variable_ty,
                         counter,
                         operation: Self::range_operation(range.kind),
                         start,
@@ -2935,10 +2918,22 @@ impl BodyFirChecker<'_> {
             }
             Stmt::ForEach {
                 name,
+                name_span: _,
+                ty,
                 iterable,
                 body,
                 label,
-            } => self.for_each_statement(statement, origin, name, *iterable, *body, label)?,
+            } => self.for_each_statement(
+                statement,
+                origin,
+                for_each::ForEachLoop {
+                    name,
+                    ty: ty.as_ref(),
+                    iterable: *iterable,
+                    body: *body,
+                    label,
+                },
+            )?,
             Stmt::Expr(expression) => FirStatementKind::Expression(self.expression(*expression)?),
             Stmt::Destructure { entries, init } => {
                 return self.destructure_statement(statement, entries, *init, origin);

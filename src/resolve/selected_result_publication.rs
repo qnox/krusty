@@ -311,8 +311,18 @@ impl CompactSelectedResultPublication {
                 .zip(self.explicit_type_arguments.iter().copied())
                 .filter(|&(_, argument)| argument != Ty::Error)
         });
-        let (formals, bindings) =
-            bind_result_alias_arguments(formals, declaring_self, constraints, explicit, view);
+        let formal_bounds = self
+            .signature
+            .as_ref()
+            .map_or(&[][..], |signature| signature.formal_bounds.as_slice());
+        let (formals, bindings) = bind_result_alias_arguments(
+            formals,
+            formal_bounds,
+            declaring_self,
+            constraints,
+            explicit,
+            view,
+        );
         let mut mentioned = Vec::new();
         for argument in declared.arguments().iter() {
             collect_type_parameters(*argument, &mut mentioned);
@@ -581,7 +591,7 @@ impl CompactSelectedResultPublication {
                 let publication = values.iter().copied().skip(1).fold(first, meet_publication);
                 Some((crate::types::TyParamName::from(formal), publication))
             })
-            .collect::<HashMap<_, _>>();
+            .collect::<crate::types::TyParamBindings>();
         let published = publish_selected(self.declared, self.selected, &bindings);
         suppress_enhanced_flexibility(self.selected, published, &self.enhancement)
     }
@@ -727,7 +737,11 @@ pub(super) fn inherited_result(callable: &LibraryCallable, selected: Ty) -> Ty {
         callable.declared_ret,
         &callable.enhanced_result,
     );
-    let published = publish_selected(declared, selected, &HashMap::default());
+    let published = publish_selected(
+        declared,
+        selected,
+        &crate::types::TyParamBindings::default(),
+    );
     suppress_enhanced_flexibility(selected, published, &callable.enhanced_result.marks)
 }
 
@@ -1036,10 +1050,12 @@ impl ResolvedCall {
 /// Collect facts for callable type parameters from one checked actual/declaration pair. The caller
 /// supplies only how its payload is viewed through a resolved supertype; wrapper and parameter-tree
 /// traversal is shared by flexible-interval and enhanced-nullability publication.
-/// Bind a result alias's formals in the coordinates of the selected declaration. The first
-/// constraint for each formal wins. An exact solved or written argument can replace it.
+/// Bind a result alias's formals in the coordinates of the selected declaration. The first exact
+/// constraint for each formal wins, replacing any earlier lossy constraint (`T?`, `*`). An exact
+/// solved or written argument can replace it.
 pub(super) fn bind_result_alias_arguments(
     mut formals: Vec<crate::types::TyParamName>,
+    formal_bounds: &[Vec<Ty>],
     declaring_self: Option<Ty>,
     inputs: impl IntoIterator<Item = (Ty, Ty)>,
     exact: impl IntoIterator<Item = (crate::types::TyParamName, Ty)>,
@@ -1057,27 +1073,43 @@ pub(super) fn bind_result_alias_arguments(
             }
         }
     }
-    let mut constraints: HashMap<String, Vec<Ty>> = HashMap::default();
-    let mut view = |actual, _: &Ty, owner| applied_view(actual, owner);
+    let mut constraints: HashMap<crate::types::TyParamName, (Ty, bool)> = HashMap::default();
+    let mut view = |actual, _: &(), owner| {
+        let (view, arguments) = applied_view(actual, owner)?;
+        Some((view, vec![(); arguments.len()]))
+    };
+    let mut on_match =
+        |formal: crate::types::TyParamName, matched: Ty, _: &(), lossy: bool| match constraints
+            .entry(formal)
+        {
+            std::collections::hash_map::Entry::Occupied(mut entry) => {
+                if entry.get().1 && !lossy {
+                    entry.insert((matched, false));
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert((matched, lossy));
+            }
+        };
+    let nullable_formals = formals
+        .iter()
+        .zip(formal_bounds)
+        .filter(|(_, bounds)| bounds.iter().all(|bound| bound.upper_bound_admits_null()))
+        .map(|(formal, _)| *formal)
+        .collect::<Vec<_>>();
+    let mut constrainer = ParameterConstrainer {
+        formals: &formals,
+        nullable_formals: &nullable_formals,
+        star_projection: StarProjectionPolicy::Descend,
+        view: &mut view,
+        on_match: &mut on_match,
+    };
     for (declared, actual) in inputs {
-        constrain_parameters(
-            &formals,
-            declared,
-            actual,
-            &actual,
-            &mut constraints,
-            StarProjectionPolicy::Descend,
-            &mut view,
-        );
+        constrainer.visit(declared, actual, &(), false);
     }
     let mut bindings = constraints
         .into_iter()
-        .filter_map(|(formal, values)| {
-            Some((
-                crate::types::TyParamName::from(formal.as_str()),
-                *values.first()?,
-            ))
-        })
+        .map(|(formal, (matched, _))| (formal, matched))
         .collect::<crate::symbol_resolver::GSigBinds>();
     bindings.extend(exact);
     (formals, bindings)
@@ -1092,71 +1124,111 @@ pub(super) fn constrain_parameters<F: Clone>(
     star_projection: StarProjectionPolicy,
     view: &mut impl FnMut(Ty, &F, TypeName) -> Option<(Ty, Vec<F>)>,
 ) {
-    match declared.kind() {
-        TyKind::TyParam(name, _) | TyKind::Var(name, _) if formals.contains(&name) => {
-            constraints
-                .entry(name.to_string())
-                .or_default()
-                .push(fact.clone());
-        }
-        TyKind::Nullable(inner)
-        | TyKind::PlatformNullable(inner)
-        | TyKind::MutabilityFlexible(inner)
-        | TyKind::DefinitelyNotNull(inner)
-        | TyKind::InProjection(inner)
-        | TyKind::OutProjection(inner) => constrain_parameters(
-            formals,
-            inner,
-            actual.non_null(),
-            fact,
-            constraints,
-            star_projection,
-            view,
-        ),
-        TyKind::StarProjection(inner) => {
-            if matches!(star_projection, StarProjectionPolicy::Descend) {
-                constrain_parameters(
-                    formals,
-                    inner,
-                    actual.non_null(),
-                    fact,
-                    constraints,
-                    star_projection,
-                    view,
-                );
-            }
-        }
-        TyKind::Obj(owner, declared_arguments) if !declared_arguments.is_empty() => {
-            let Some((actual, facts)) = view(actual, fact, owner) else {
-                return;
-            };
-            let TyKind::Obj(actual_owner, actual_arguments) = actual.non_null().kind() else {
-                return;
-            };
-            if owner != actual_owner
-                || declared_arguments.len() != actual_arguments.len()
-                || facts.len() != actual_arguments.len()
+    let mut on_match = |name: crate::types::TyParamName, _matched: Ty, fact: &F, _lossy: bool| {
+        constraints
+            .entry(name.to_string())
+            .or_default()
+            .push(fact.clone());
+    };
+    let mut constrainer = ParameterConstrainer {
+        formals,
+        nullable_formals: &[],
+        star_projection,
+        view,
+        on_match: &mut on_match,
+    };
+    constrainer.visit(declared, actual, fact, false);
+}
+
+struct ParameterConstrainer<'a, View, OnMatch> {
+    formals: &'a [crate::types::TyParamName],
+    /// The formals whose own bound admits `null`. An occurrence of one of them whose bound does
+    /// not (`T & Any`, spelled as the formal under a non-null bound) pins the formal only through
+    /// its non-null part, so it ranks as lossy beside a plain occurrence.
+    nullable_formals: &'a [crate::types::TyParamName],
+    star_projection: StarProjectionPolicy,
+    view: &'a mut View,
+    on_match: &'a mut OnMatch,
+}
+
+impl<View, OnMatch> ParameterConstrainer<'_, View, OnMatch> {
+    fn visit<F>(&mut self, declared: Ty, actual: Ty, fact: &F, lossy: bool)
+    where
+        View: FnMut(Ty, &F, TypeName) -> Option<(Ty, Vec<F>)>,
+        OnMatch: FnMut(crate::types::TyParamName, Ty, &F, bool),
+    {
+        match declared.kind() {
+            TyKind::TyParam(name, bound) | TyKind::Var(name, bound)
+                if self.formals.contains(&name) =>
             {
-                return;
+                let lossy = lossy
+                    || (!bound.upper_bound_admits_null() && self.nullable_formals.contains(&name));
+                (self.on_match)(name, actual, fact, lossy);
             }
-            for ((declared, actual), fact) in declared_arguments
-                .iter()
-                .copied()
-                .zip(actual_arguments.iter().copied())
-                .zip(&facts)
-            {
-                constrain_parameters(
-                    formals,
-                    declared,
-                    actual,
-                    fact,
-                    constraints,
-                    star_projection,
-                    view,
-                );
+            TyKind::Nullable(inner) | TyKind::PlatformNullable(inner) => {
+                let lossy = lossy || !matches!(inner.non_null().kind(), TyKind::Obj(..));
+                self.visit(inner, actual.non_null(), fact, lossy);
             }
+            TyKind::MutabilityFlexible(inner) => {
+                self.visit(inner, actual.non_null(), fact, lossy);
+            }
+            TyKind::DefinitelyNotNull(inner) => {
+                let actual = match actual.kind() {
+                    TyKind::DefinitelyNotNull(actual_inner) => actual_inner,
+                    _ => actual.non_null(),
+                };
+                let lossy = lossy || !matches!(inner.non_null().kind(), TyKind::Obj(..));
+                self.visit(inner, actual, fact, lossy);
+            }
+            TyKind::InProjection(inner) => {
+                let actual = match actual.kind() {
+                    TyKind::InProjection(actual_inner) => actual_inner,
+                    _ => actual,
+                };
+                self.visit(inner, actual, fact, lossy);
+            }
+            TyKind::OutProjection(inner) => {
+                let (actual, projected_lossy) = match actual.kind() {
+                    TyKind::OutProjection(actual_inner) => (actual_inner, false),
+                    TyKind::StarProjection(actual_inner) => (actual_inner, true),
+                    _ => (actual, false),
+                };
+                self.visit(inner, actual, fact, lossy || projected_lossy);
+            }
+            TyKind::StarProjection(inner) => {
+                if matches!(self.star_projection, StarProjectionPolicy::Descend) {
+                    let actual = match actual.kind() {
+                        TyKind::StarProjection(actual_inner)
+                        | TyKind::OutProjection(actual_inner) => actual_inner,
+                        _ => actual,
+                    };
+                    self.visit(inner, actual, fact, true);
+                }
+            }
+            TyKind::Obj(owner, declared_arguments) if !declared_arguments.is_empty() => {
+                let Some((actual, facts)) = (self.view)(actual, fact, owner) else {
+                    return;
+                };
+                let TyKind::Obj(actual_owner, actual_arguments) = actual.non_null().kind() else {
+                    return;
+                };
+                if owner != actual_owner
+                    || declared_arguments.len() != actual_arguments.len()
+                    || facts.len() != actual_arguments.len()
+                {
+                    return;
+                }
+                for ((declared, actual), fact) in declared_arguments
+                    .iter()
+                    .copied()
+                    .zip(actual_arguments.iter().copied())
+                    .zip(&facts)
+                {
+                    self.visit(declared, actual, fact, lossy);
+                }
+            }
+            _ => {}
         }
-        _ => {}
     }
 }
 
@@ -1476,5 +1548,84 @@ mod tests {
             &mut view,
         );
         assert_eq!(descended.get("T"), Some(&vec![7]));
+    }
+
+    #[test]
+    fn bind_result_alias_arguments_peels_projections_and_prefers_exact_matches() {
+        let formal = crate::types::TyParamName::new("T");
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let param = Ty::ty_param("T", any);
+        let box_name = crate::types::type_name("sample/Box");
+        let direct_obj_view = |actual: Ty, owner: TypeName| {
+            let TyKind::Obj(actual_owner, args) = actual.non_null().kind() else {
+                return None;
+            };
+            (actual_owner == owner).then(|| (actual.non_null(), args.to_vec()))
+        };
+        let bind = |inputs: Vec<(Ty, Ty)>| {
+            let (_, bindings) = bind_result_alias_arguments(
+                vec![formal],
+                &[],
+                None,
+                inputs,
+                std::iter::empty(),
+                direct_obj_view,
+            );
+            bindings.get(&formal).copied()
+        };
+
+        // Array<out T> / Box<out T> with out Int and out Int?
+        assert_eq!(
+            bind(vec![(
+                Ty::array(Ty::out_projection(param)),
+                Ty::array(Ty::out_projection(Ty::Int)),
+            )]),
+            Some(Ty::Int),
+        );
+        assert_eq!(
+            bind(vec![(
+                Ty::array(Ty::out_projection(param)),
+                Ty::array(Ty::out_projection(Ty::nullable(Ty::Int))),
+            )]),
+            Some(Ty::nullable(Ty::Int)),
+        );
+
+        // Box<in T> with in Int and in Int?
+        assert_eq!(
+            bind(vec![(
+                Ty::obj_args_name(box_name, &[Ty::in_projection(param)]),
+                Ty::obj_args_name(box_name, &[Ty::in_projection(Ty::Int)]),
+            )]),
+            Some(Ty::Int),
+        );
+        assert_eq!(
+            bind(vec![(
+                Ty::obj_args_name(box_name, &[Ty::in_projection(param)]),
+                Ty::obj_args_name(box_name, &[Ty::in_projection(Ty::nullable(Ty::Int))]),
+            )]),
+            Some(Ty::nullable(Ty::Int)),
+        );
+
+        // Box<out T> with Box<*>
+        assert_eq!(
+            bind(vec![(
+                Ty::obj_args_name(box_name, &[Ty::out_projection(param)]),
+                Ty::obj_args_name(box_name, &[Ty::star_projection(any)]),
+            )]),
+            Some(any),
+        );
+
+        // T? with Int? alone strips nullable, whereas a subsequent exact (T, Int?) replaces it.
+        assert_eq!(
+            bind(vec![(Ty::nullable(param), Ty::nullable(Ty::Int))]),
+            Some(Ty::Int),
+        );
+        assert_eq!(
+            bind(vec![
+                (Ty::nullable(param), Ty::nullable(Ty::Int)),
+                (param, Ty::nullable(Ty::Int)),
+            ]),
+            Some(Ty::nullable(Ty::Int)),
+        );
     }
 }

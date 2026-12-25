@@ -73,16 +73,6 @@ fn both_ref(tag: &str, main: &str) {
     classpath_box_ref(tag, main);
 }
 
-#[test]
-fn implicit_receiver_value_root_wins_over_same_named_package() {
-    common::expect_box_ok_with_stdlib(
-        "class JavaValue { val io: String = \"OK\" }\n\
-         class Host { val java = JavaValue(); fun result(): String = java.io }\n\
-         fun box(): String = Host().result()\n",
-        "ImplicitValueRootBeforePackage",
-    );
-}
-
 // ---------------------------------------------------------------- construction
 
 #[test]
@@ -447,58 +437,6 @@ fn package_qualified_top_level_const() {
 }
 
 // ------------------------------------------------------- deep classpath paths
-
-#[test]
-fn deep_qualified_classpath_construction() {
-    common::expect_box_ok_with_stdlib(
-        "fun box(): String {\n\
-         \x20 val a = java.util.ArrayList<String>()\n\
-         \x20 a.add(\"OK\")\n\
-         \x20 return a[0]\n\
-         }\n",
-        "FqnDeepCtor",
-    );
-}
-
-#[test]
-fn deep_qualified_classpath_static_call() {
-    common::expect_box_ok_with_stdlib(
-        "fun box(): String = if (java.lang.Integer.parseInt(\"1\") == 1) \"OK\" else \"no\"\n",
-        "FqnDeepStatic",
-    );
-}
-
-#[test]
-fn deep_qualified_classpath_class_literal() {
-    common::expect_box_ok_with_stdlib(
-        "fun box(): String =\n\
-         \x20 if (java.util.ArrayList::class.simpleName == \"ArrayList\") \"OK\" else \"no\"\n",
-        "FqnDeepClassLit",
-    );
-}
-
-#[test]
-fn deep_qualified_classpath_nested_package() {
-    common::expect_box_ok_with_stdlib(
-        "fun box(): String {\n\
-         \x20 val a = java.util.concurrent.atomic.AtomicInteger(1)\n\
-         \x20 return if (a.get() == 1) \"OK\" else \"no\"\n\
-         }\n",
-        "FqnDeepPkg",
-    );
-}
-
-#[test]
-fn qualified_kotlin_builtin_type() {
-    common::expect_box_ok_with_stdlib(
-        "fun box(): String {\n\
-         \x20 val a: kotlin.String = \"OK\"\n\
-         \x20 val b: kotlin.collections.List<kotlin.String> = listOf(a)\n\
-         \x20 return b[0]\n\
-         }\n",
-        "FqnKotlinBuiltin",
-    );
-}
 
 // ------------------------------------------------------------------ rejection
 

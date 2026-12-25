@@ -50,11 +50,14 @@ impl Checker<'_> {
     /// The calls that selected the contract intrinsic. kotlinc lifts each into its function's
     /// contract description, so nothing written inside one is lowered or named.
     ///
-    /// Only a complete file is renumbered: a restricted fragment has released its neighboring
-    /// bodies, so a walk over it cannot replay the file's sequence, and it keeps the names the
-    /// naming walk gave the complete file.
+    /// Complete files and inline-preparation fragments renumber their retained bodies (with
+    /// `released_syntax: true` skipping compacted siblings in the latter); metadata and default
+    /// fragments have no body naming to settle and return empty.
     pub(super) fn contract_description_calls(&self) -> HashSet<ExprId> {
-        if self.fragment != SourceFragmentMode::Complete {
+        if !matches!(
+            self.fragment,
+            SourceFragmentMode::Complete | SourceFragmentMode::InlinePreparation
+        ) {
             return HashSet::default();
         }
         self.resolved_calls
@@ -269,7 +272,7 @@ impl Checker<'_> {
         if formals.is_empty() {
             return ty;
         }
-        let mut binds: crate::types::TyParamBindings = crate::fx_hash::HashMap::default();
+        let mut binds: crate::types::TyParamBindings = Default::default();
         if let Some(targs) = self.selected_call_type_arguments(call) {
             for (name, t) in formals.iter().zip(targs.iter()) {
                 if let Some(t) = t {

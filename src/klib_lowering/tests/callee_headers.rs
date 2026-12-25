@@ -23,9 +23,9 @@ use crate::metadata::klib_ir::tree::{
     KlibIrArena, KlibIrBody, KlibIrExprKind, KlibIrFunction, KlibIrMember, KlibIrNullability,
     KlibIrParameter, KlibIrStatement, KlibIrType, KlibIrTypeParameter,
 };
-use crate::metadata::klib_ir::{KlibIrDeclarationTree, KlibIrSymbolKind};
+use crate::metadata::klib_ir::{KlibIrDeclarationTree, KlibIrSignature, KlibIrSymbolKind};
 use crate::metadata::semantic::{KotlinType, KotlinTypeParameter, KotlinTypeParameterId};
-use crate::types::Ty;
+use crate::types::{Ty, TyKind};
 
 /// Every function of a unit as a backend reads its declaration.
 fn declarations(unit: &DependencyBodyUnit) -> Vec<String> {
@@ -189,6 +189,74 @@ fn an_external_declaration_retains_dispatch_without_authorizing_body_emission() 
                 .to_owned()
         )
     );
+}
+
+#[test]
+fn a_compiled_dependency_function_authenticates_the_provider_paired_parameter_types() {
+    use super::super::function_lowering::{raw_function_header, HeaderPurpose};
+    use crate::klib::KlibArchive;
+    use crate::klib_libraries::{KlibLibraries, KlibLibraryInput};
+    use crate::metadata::klib_ir::read_declaration_trees;
+    use crate::symbol_source::{SymbolNamespace, SymbolSource};
+    use crate::types::type_name;
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_compose/composable.klib");
+    let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path.clone())])
+        .expect("open the kotlinc producer library");
+    let trees = read_declaration_trees(&KlibArchive::open(&path).unwrap()).unwrap();
+    for (name, count) in [("Run", 1), ("Plain", 3)] {
+        let symbols =
+            libraries.symbols(SymbolNamespace::Package(type_name("fixture/compose")), name);
+        let [function] = symbols.callables.functions() else {
+            panic!("the fixture has one {name} declaration");
+        };
+        let selected = libraries
+            .external_callable(function.callable.external_identity.unwrap())
+            .expect("the selected provider realization");
+        let body = selected.klib_body_callable().expect("a KLIB callable");
+        let KlibDeclarationSignature::Public(signature) = body.signature() else {
+            panic!("a public function");
+        };
+        let (arena, raw) = trees
+            .function(&KlibIrSignature::Public(signature.clone()))
+            .expect("the provider chose the compiler-produced identity");
+        for purpose in [HeaderPurpose::Body(None), HeaderPurpose::External] {
+            let header = raw_function_header(Some(body), purpose, arena, raw)
+                .unwrap_or_else(|reason| panic!("the compiled {name} header: {reason:?}"));
+            assert_eq!(header.params().len(), count);
+            if name == "Run" {
+                let [callback] = header.params() else {
+                    panic!("one compiled callback");
+                };
+                let TyKind::Fun(callback) = callback.kind() else {
+                    panic!("a compiled function type");
+                };
+                assert_eq!(callback.params.len(), 2);
+                assert_eq!(callback.ret, Ty::Unit);
+            } else {
+                assert_eq!(
+                    &header.params()[1..],
+                    selected.synthetic_parameters.as_ref()
+                );
+            }
+        }
+        if name == "Run" {
+            let mut corrupted = raw.clone();
+            // Its callback remains a valid declaration type, but no longer the ABI type the
+            // producer and metadata authenticated for this exact entry.
+            corrupted.regular_parameters[0].ty = raw.return_type;
+            assert_eq!(
+                raw_function_header(Some(body), HeaderPurpose::External, arena, &corrupted)
+                    .err()
+                    .expect("a changed compiled parameter cannot authenticate"),
+                KlibBodyDeclineReason::SignatureMismatch(
+                    "the serialized parameters disagree with the provider's compiled entry"
+                        .to_owned()
+                )
+            );
+        }
+    }
 }
 
 #[test]
@@ -566,7 +634,9 @@ impl Record {
             crate::libraries::KlibBodyCallableShape {
                 class_contract: None,
                 accessor: None,
+                contract: None,
                 name: self.name,
+                compiled_parameters: None,
                 kind: ExternalCallableKind::TopLevel,
                 visibility: crate::types::Visibility::Public,
                 semantic_role: None,
@@ -679,6 +749,27 @@ fn an_ordinary_generic_header_checks_every_declared_upper_bound() {
 }
 
 #[test]
+fn a_type_use_annotation_on_a_function_type_is_no_part_of_the_type_a_header_checks() {
+    use crate::types::{FnAnnotation, FnAnnotationSite};
+    let plain = Ty::fun(vec![], Ty::Int);
+    let annotated = Ty::fun_annotated(
+        vec![],
+        Ty::Int,
+        0,
+        false,
+        false,
+        vec![FnAnnotation {
+            site: FnAnnotationSite::Type,
+            annotation: crate::types::type_name("androidx/compose/runtime/DisallowComposableCalls"),
+        }],
+    );
+    let same = super::super::function_lowering::same_type_ignoring_type_use_annotations;
+    assert!(same(plain, annotated) && same(annotated, plain));
+    assert!(!same(plain, Ty::fun(vec![], Ty::String)));
+    assert!(!same(annotated, Ty::fun(vec![Ty::Int], Ty::Int)));
+}
+
+#[test]
 fn a_raw_generic_header_does_not_accept_a_prepared_erased_parameter() {
     let (mut arena, mut function, record) = generic_identity_header();
     function.regular_parameters[0].ty = arena.push_type(T::NullableAny.klib());
@@ -755,6 +846,7 @@ fn metadata_parameter(name: &str, id: u64) -> KotlinType {
         name: name.to_owned(),
         id: KotlinTypeParameterId(id),
         nullable: false,
+        type_annotations: Box::default(),
     }
 }
 
@@ -1156,6 +1248,7 @@ fn as_box_member(record: &mut crate::backend::BackendCallableFact) {
     record.kind = ExternalCallableKind::Member;
     record.declaration_owner = Some(crate::types::SemanticCallableOwner::Classifier(classifier));
     record.klib_body_class_contract = Some(crate::libraries::KlibBodyClassContract {
+        struct_type: None,
         module: "demo".into(),
         signature: box_classifier(),
         classifier,
@@ -1172,6 +1265,7 @@ fn as_box_member(record: &mut crate::backend::BackendCallableFact) {
         is_expect: false,
         is_external: false,
         primary_constructor: None,
+        compiled_constructors: Default::default(),
     });
 }
 
@@ -1180,6 +1274,7 @@ fn as_box_member(record: &mut crate::backend::BackendCallableFact) {
 fn other_box_contract() -> crate::libraries::KlibBodyClassContract {
     let demo_package = ["demo".to_owned()];
     crate::libraries::KlibBodyClassContract {
+        struct_type: None,
         module: "demo".into(),
         signature: metadata_class_signature(
             MetadataContainer {
@@ -1207,6 +1302,7 @@ fn other_box_contract() -> crate::libraries::KlibBodyClassContract {
         is_expect: false,
         is_external: false,
         primary_constructor: None,
+        compiled_constructors: Default::default(),
     }
 }
 
@@ -1553,6 +1649,7 @@ fn stdlib_records(
             let mut ir = crate::ir::IrFile::default();
             ir.add_expr(crate::ir::IrExpr::Call {
                 callee: Box::new(crate::ir::Callee::External {
+                    delegated_forwarder: None,
                     target,
                     default_provider: None,
                     params: function.callable.params.clone(),
@@ -1625,7 +1722,39 @@ fn stdlib_calls_reach_header_declared_callees() {
         }
     }
     assert_eq!(undeclared, Vec::<String>::new());
-    assert_eq!(lowered_with_callees, Vec::<String>::new());
+    // A callee that is a Native runtime entry (`@GCUnsafeCall`) is declared by the runtime, not
+    // serialized, so a body that reaches only such entries now lowers past them. These are exactly
+    // those bodies, measured on this stdlib; a body that gains or loses a callee changes the list.
+    lowered_with_callees.sort();
+    assert_eq!(
+        lowered_with_callees,
+        [
+            "kotlin.countLeadingZeroBits",
+            "kotlin.countLeadingZeroBits",
+            "kotlin.countTrailingZeroBits",
+            "kotlin.countTrailingZeroBits",
+            "kotlin/math.max",
+            "kotlin/math.max",
+            "kotlin/math.min",
+            "kotlin/math.min",
+            "kotlin/math.pow",
+            "kotlin/math.pow",
+            "kotlin/math.truncate",
+            "kotlin/math.truncate",
+            "kotlin/math.withSign",
+            "kotlin/math.withSign",
+            "kotlin/native/concurrent.WorkerExecuteAfterLaunchpad",
+            "kotlin/native/concurrent.WorkerExecuteLaunchpad",
+            "kotlin/native/concurrent.attachObjectGraphInternal",
+            "kotlin/native/concurrent.consumeFuture",
+            "kotlin/native/concurrent.detachObjectGraphInternal",
+            "kotlin/native/internal.executeAndRelease",
+            "kotlin/test.todo",
+            "kotlinx/cinterop.toKString",
+            "kotlinx/cinterop.toKStringFromUtf8",
+        ]
+        .map(str::to_owned)
+    );
     // Both name the same-library private class `OpaqueNativePointed` and then call
     // `interpretNullablePointed`, an external identity intrinsic. That declaration serializes
     // no body, so each call is unserialized.
@@ -1671,19 +1800,19 @@ fn stdlib_calls_reach_header_declared_callees() {
     // Distributions can contain a stdlib built by a development compiler. Key the measured
     // counts by the producer identity embedded in that archive.
     let (generics, members, unserialized) = match manifest.compiler_version() {
-        Some("2.4.20-dev-7885") => (168, 97, 100),
-        Some("2.5.0-dev-9169") => (157, 101, 112),
+        Some("2.4.20-dev-7885") => (168, 103, 10),
+        Some("2.5.0-dev-9169") => (157, 108, 10),
         producer => panic!("no measured Native stdlib callee counts for {producer:?}"),
     };
     let expected = vec![
                 ("it calls `kotlin.ArithmeticException.<init>`)", 2),
                 ("it calls `kotlin.NumberFormatException.<init>`)", 4),
                 ("it calls `kotlin.UInt.<init>`)", 4),
-                ("it converts a value implicitly)", 4),
+                ("it converts a value implicitly)", 5),
                 ("it declares type parameters)", generics),
                 (
                     "it uses a `for` loop over a progression that is not a range literal)",
-                    4,
+                    5,
                 ),
                 (
                     "it uses a `for` loop over an extension property that is not an array's \
@@ -1691,7 +1820,7 @@ fn stdlib_calls_reach_header_declared_callees() {
                     6,
                 ),
                 ("it uses a call of a member function)", members),
-                ("it uses a call through a property accessor signature)", 47),
+                ("it uses a call through a property accessor signature)", 49),
                 (
                     "it uses an enum value whose class the closure did not read)",
                     1,
