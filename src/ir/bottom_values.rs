@@ -5,9 +5,7 @@
 //! [`IrExpr::BottomValue`]. A backend emits the producer according to its own representation and
 //! then realizes the recorded completion mode without re-reading AST shape or logical-type maps.
 
-use super::{
-    for_each_child, Callee, ExprId, IrCheckedOperation, IrConst, IrExpr, IrFile, IrTypeOp,
-};
+use super::{Callee, ExprId, IrCheckedOperation, IrExpr, IrFile, IrTypeOp};
 use crate::types::Ty;
 
 /// What a discarded use of a checked bottom value does. Value uses always terminate; a substituted
@@ -118,27 +116,6 @@ impl IrFile {
         self.expr_diverges_with_completion(expression, false, &|_| true, leaf)
     }
 
-    /// Whether `expression` holds a `break` that can leave the loop whose body it is: an unlabeled
-    /// one outside every nested loop, or any labeled one (which may name this loop). A lambda is a
-    /// boundary.
-    fn loop_is_left_by_break(&self, expression: ExprId, nested: bool) -> bool {
-        match self.expr(expression) {
-            IrExpr::Break {
-                label,
-                inline_return,
-            } => label.is_some() || *inline_return || !nested,
-            IrExpr::Lambda { .. } => false,
-            other => {
-                let nested = nested || matches!(other, IrExpr::While { .. });
-                let mut found = false;
-                for_each_child(&self.exprs, expression, &mut |child| {
-                    found = found || self.loop_is_left_by_break(child, nested);
-                });
-                found
-            }
-        }
-    }
-
     /// Whether evaluating `expression` for effect always transfers control. A bottom completion
     /// selected as [`IrBottomValueCompletion::FallThroughWhenDiscarded`] is non-divergent only at
     /// the discarded root/branch position; operands consumed by another operation remain value
@@ -194,13 +171,7 @@ impl IrFile {
                 self.expr_diverges_with_completion(*receiver, false, complete_bottom, leaf)
                     || self.expr_diverges_with_completion(*value, false, complete_bottom, leaf)
             }
-            IrExpr::While {
-                cond, body, update, ..
-            } => {
-                matches!(self.expr(*cond), IrExpr::Const(IrConst::Boolean(true)))
-                    && !self.loop_is_left_by_break(*body, false)
-                    && update.is_none_or(|update| !self.loop_is_left_by_break(update, false))
-            }
+            IrExpr::While { .. } => self.loop_never_exits(expression),
             IrExpr::When { branches, .. } => {
                 branches.iter().any(|(condition, _)| condition.is_none())
                     && branches.iter().all(|(_, body)| {

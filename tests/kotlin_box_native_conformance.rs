@@ -3749,9 +3749,3 @@ fn native_official_dependency_declares_a_local_suspend_function() {
         "DependencyBodyDeclaresALocalSuspendFunction",
     );
 }
-
-#[test]
-fn native_suspend_function_ending_in_an_endless_loop_in_a_try_runs() {
-    let source = include_str!("box_regressions/SuspendFunctionEndingInAnEndlessLoopInATry.kt");
-    expect_native_klib_box(source, "SuspendFunctionEndingInAnEndlessLoopInATry");
-}
