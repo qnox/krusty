@@ -532,15 +532,13 @@ pub(super) fn record(
         };
         let mut direct = Vec::new();
         for &statement in &body.statements {
-            let call = initializing_call(ir, statement);
-            if invoked(call).is_some() {
-                crate::ir::for_each_child(&ir.exprs, call, &mut |child| {
-                    value_calls(ir, child, &calls, &mut direct);
-                });
-                direct.push(call);
-            } else {
-                value_calls(ir, call, &calls, &mut direct);
-            }
+            let value = statement_value(ir, statement);
+            matching_value_calls(
+                ir,
+                value,
+                &|call| calls.contains_key(&call) || (call == value && invoked(call).is_some()),
+                &mut direct,
+            );
         }
         if plain {
             let last = *body
@@ -556,16 +554,15 @@ pub(super) fn record(
         // The calls that may pass a composable lambda: the composable ones and those of functions
         // that are not composable but take one, in order, among which kotlinc counts a callee's
         // calls in its lambdas' keys.
-        let passing = body
-            .statements
-            .iter()
-            .copied()
-            .map(|statement| composable_initializer(ir, statement, &calls))
-            .filter(|&statement| {
-                direct.contains(&statement)
-                    || matches!(ir.exprs[statement as usize], IrExpr::Call { .. })
-            })
-            .collect::<Vec<_>>();
+        let mut passing = Vec::new();
+        for &statement in &body.statements {
+            matching_value_calls(
+                ir,
+                statement_value(ir, statement),
+                &|call| matches!(ir.expr(call), IrExpr::Call { .. }),
+                &mut passing,
+            );
+        }
         let lambda_arguments = lambda_arguments(ir, source, &passing, composable);
         if let Some(argument) = lambda_arguments
             .iter()
@@ -2301,12 +2298,7 @@ impl BodyScope<'_> {
         let leading = &roots[..roots.len() - usize::from(result.is_some())];
         let mut direct = Vec::new();
         for &statement in leading {
-            value_calls(
-                ir,
-                initializing_call(ir, statement),
-                self.calls,
-                &mut direct,
-            );
+            value_calls(ir, statement_value(ir, statement), self.calls, &mut direct);
         }
         if let Some(value) = result {
             value_calls(ir, value, self.calls, &mut direct);
@@ -2571,17 +2563,12 @@ fn initializing_call(ir: &IrFile, statement: ExprId) -> ExprId {
     }
 }
 
-/// The expression of `statement` that makes its composable call: the statement itself, or the
-/// initializer of the local `val` it declares when that initializer is a composable call.
-fn composable_initializer(
-    ir: &IrFile,
-    statement: ExprId,
-    calls: &HashMap<ExprId, ComposableCall>,
-) -> ExprId {
-    match ir.exprs[statement as usize] {
+/// A statement's evaluated value, without any control-flow or callable boundary.
+fn statement_value(ir: &IrFile, statement: ExprId) -> ExprId {
+    match ir.expr(statement) {
         IrExpr::Variable {
             init: Some(init), ..
-        } if calls.contains_key(&init) => init,
+        } => *init,
         _ => statement,
     }
 }
