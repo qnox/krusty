@@ -20,6 +20,9 @@ fun message(block: () -> Unit): String =
         "${e.message}"
     }
 
+const val NEVER = false
+const val THREE = 3
+
 class Box(val size: Int) {
     override fun toString() = "Box"
 }
@@ -33,19 +36,29 @@ fun box(): String {
         message { require(Box(3).size == a + b * 2) },
         message { require("x${a}y" == name!!) },
         message { require(b.toString().length == 4) },
+        message { require(NEVER) },
+        message { require(a == THREE) },
+        message { require(false) { "m" } },
     )
     val expected = listOf(
         "user message\nrequire(a != 1) { \"user message\" }\n        | |\n        | false\n        1\n",
         "\nrequire(Box(3).size == a + b * 2)\n        |      |    |  | | | |\n        |      |    |  | | | 4\n        |      |    |  | | 2\n        |      |    |  | 5\n        |      |    |  1\n        |      |    false\n        |      3\n        Box\n",
         "\nrequire(\"x\${a}y\" == name!!)\n        |   |    |  |\n        |   |    |  abc\n        |   |    false\n        |   1\n        x1y\n",
         "\nrequire(b.toString().length == 4)\n        | |          |      |\n        | |          |      false\n        | |          1\n        | 2\n        2\n",
+        "\nrequire(NEVER)\n        |\n        false\n",
+        "\nrequire(a == THREE)\n        | |  |\n        | |  3\n        | false\n        1\n",
+        "m",
     )
     return if (actual == expected) "OK" else "FAIL: " + actual.joinToString("§")
 }
 "#;
 
 /// The classes krusty writes for `SOURCE` with the built-in Power-Assert drawing `kotlin.require`.
-fn compile_with_rewrite(classpath: Vec<PathBuf>) -> Vec<(String, Vec<u8>)> {
+/// The classes, or every error.
+fn compile_with_rewrite(
+    source: &str,
+    classpath: Vec<PathBuf>,
+) -> Result<Vec<(String, Vec<u8>)>, Vec<String>> {
     let corpus = krusty::conformance::plugin_corpus::enabled_by("// WITH_POWER_ASSERT\n")
         .next()
         .expect("the Power-Assert corpus");
@@ -67,7 +80,7 @@ fn compile_with_rewrite(classpath: Vec<PathBuf>) -> Vec<(String, Vec<u8>)> {
         reproduced_releases: &[release.as_str()],
     });
     assert!(!resolved.has_errors(), "the built-in version activates");
-    let inputs = [krusty::source::SourceInput::kotlin(SOURCE).with_file_stem("Main")];
+    let inputs = [krusty::source::SourceInput::kotlin(source).with_file_stem("Main")];
     let stems = ["Main".to_string()];
     let mut diags = krusty::diag::DiagSink::new();
     let outputs = common::on_compiler_thread(|| {
@@ -89,28 +102,53 @@ fn compile_with_rewrite(classpath: Vec<PathBuf>) -> Vec<(String, Vec<u8>)> {
         let backend = krusty_jvm::JvmBackend::new(cp);
         krusty::compiler::emit_analyzed(analysis, &stems, &backend, &mut diags)
     });
-    assert!(
-        !diags.has_errors(),
-        "krusty compiles the source: {:?}",
-        diags
+    if diags.has_errors() {
+        return Err(diags
             .diags
             .iter()
-            .map(|diagnostic| diagnostic
-                .message(krusty::diag::DiagnosticNames::Rendered)
-                .into_owned())
-            .collect::<Vec<_>>()
-    );
-    outputs
+            .map(|diagnostic| {
+                diagnostic
+                    .message(krusty::diag::DiagnosticNames::Rendered)
+                    .into_owned()
+            })
+            .collect());
+    }
+    Ok(outputs
         .into_iter()
         .map(|(path, bytes)| (path.trim_end_matches(".class").to_string(), bytes))
-        .collect()
+        .collect())
 }
 
 #[test]
 fn the_built_in_version_draws_the_forms_the_plugin_host_cannot_run() {
     let classpath = vec![common::stdlib_jar()];
-    let classes = compile_with_rewrite(classpath.clone());
+    let classes = compile_with_rewrite(SOURCE, classpath.clone()).expect("krusty compiles");
     let box_class = common::find_box_class(&classes).expect("a class with box()");
     let result = common::run_box(&classes, &box_class, &classpath);
     assert_eq!(result.as_deref(), Some("OK"));
+}
+
+/// kotlinc's plugin drops these messages without evaluating them, so they are not compiled.
+#[test]
+fn a_message_that_is_not_a_lambda_or_a_variable_is_rejected() {
+    let source = r#"
+fun lazyMsg() = "ref"
+
+fun make(): () -> String = { "made" }
+
+fun called(a: Int) {
+    require(a == 2, make())
+}
+
+fun referenced(a: Int) {
+    require(a == 2, ::lazyMsg)
+}
+"#;
+    let errors = compile_with_rewrite(source, vec![common::stdlib_jar()]).err();
+    let rejected =
+        "krusty does not support Power-Assert of a message that is not a lambda or a variable yet";
+    assert_eq!(
+        errors,
+        Some(vec![rejected.to_string(), rejected.to_string()])
+    );
 }

@@ -148,6 +148,27 @@ impl PowerAssertPlugin {
     }
 }
 
+/// The source `expression` was lowered from.
+fn written_text<'a>(
+    ir: &IrFile,
+    source: &PluginSourceView<'a>,
+    expression: ExprId,
+) -> Option<&'a str> {
+    let span = source.expression_span(ir, expression)?;
+    source.text.get(span.lo as usize..span.hi as usize)
+}
+
+/// Whether the message argument at `message` is one kotlinc's plugin keeps.
+fn is_kept_message(ir: &IrFile, source: &PluginSourceView<'_>, message: ExprId) -> bool {
+    match ir.exprs[message as usize] {
+        IrExpr::GetValue(_) => true,
+        // A function reference lowers to a lambda too; only a written function literal is kept.
+        IrExpr::Lambda { .. } => written_text(ir, source, message)
+            .is_some_and(|text| text.starts_with('{') || text.starts_with("fun")),
+        _ => false,
+    }
+}
+
 /// Whether `ty` is a `() -> String` or `() -> Any` message parameter.
 fn is_lazy_message(ty: Ty) -> bool {
     matches!(ty.kind(), TyKind::Fun(FnSig { params, ret, .. })
@@ -186,6 +207,17 @@ fn transform_call(
         [_, message] if is_lazy_message(message) => Some(args[1]),
         _ => return Err("this signature".to_string()),
     };
+    // Only a lambda, a local and a parameter reach the message: kotlinc's plugin drops any other
+    // message argument without evaluating it, which is not reproduced.
+    if written.is_some_and(|message| !is_kept_message(ir, source, message)) {
+        return Err("a message that is not a lambda or a variable".to_string());
+    }
+    // kotlinc's plugin leaves a call whose condition is a literal as it is written.
+    if let IrExpr::Const(_) = ir.exprs[args[0] as usize] {
+        if matches!(written_text(ir, source, args[0]), Some("true" | "false")) {
+            return Ok(());
+        }
+    }
     if written.is_none() {
         let selected = runtime
             .overloads(site.package, &site.name)
