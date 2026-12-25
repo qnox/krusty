@@ -8,6 +8,9 @@ pub struct FirValueParameter {
     pub value: LocalValueId,
     pub ty: ResolvedTy,
     pub name: FirValueParameterName,
+    /// The value is a non-null Java value held as a box (`EnhancedNullability`): the parameter
+    /// guards it at entry although its type is the flexible `T!` of the Java declaration.
+    pub enhanced: bool,
 }
 
 /// What names a value parameter. Kotlin gives the two parameters that bind no name of their own
@@ -33,6 +36,7 @@ impl FirValueParameter {
             value,
             ty,
             name: FirValueParameterName::Bound,
+            enhanced: false,
         }
     }
 
@@ -48,6 +52,7 @@ impl FirValueParameter {
             value,
             ty,
             name: FirValueParameterName::ScriptReceiver { ordinal },
+            enhanced: false,
         }
     }
 }
