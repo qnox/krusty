@@ -534,8 +534,7 @@ fn published_function_types_keep_parameter_and_result_annotation_sites() {
     use crate::symbol_source::{SymbolNamespace, SymbolSource};
     use crate::types::{type_name, FnAnnotation, FnAnnotationSite, TyKind};
 
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_function_type_annotations/annotations.klib");
+    let path = crate::klib_fixtures::function_type_annotations();
     let archive = KlibArchive::open(&path).expect("open the kotlinc-js fixture");
     let package_name = "fixture.annotatedfunctions";
     let fragment = archive

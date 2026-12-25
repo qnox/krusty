@@ -638,6 +638,76 @@ pub fn native_library(
     result
 }
 
+/// The Kotlin/JS library `kotlinc-js` of the distribution at `lib` produces from `sources` (file
+/// name, text), named `name`, against the distribution's own `kotlin-stdlib-js.klib`. Source paths
+/// inside the archive are the file names.
+pub fn js_library(lib: &Path, name: &str, sources: &[(&str, &str)]) -> Result<Vec<u8>, String> {
+    let _one_at_a_time = PRODUCERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let work = scratch("js-library");
+    for (file, text) in sources {
+        std::fs::write(work.join(file), text).map_err(|error| error.to_string())?;
+    }
+    let output = Command::new(lib.with_file_name("bin").join("kotlinc-js"))
+        .current_dir(&work)
+        .arg("-Xir-produce-klib-file")
+        .arg(format!("-Xklib-relative-path-base={}", work.display()))
+        .args(["-ir-output-name", name, "-ir-output-dir"])
+        .arg(&work)
+        .arg("-libraries")
+        .arg(lib.join("kotlin-stdlib-js.klib"))
+        .args(sources.iter().map(|(file, _)| file))
+        .output()
+        .map_err(|error| format!("run kotlinc-js: {error}"))?;
+    let result = if output.status.success() {
+        std::fs::read(work.join(format!("{name}.klib"))).map_err(|error| error.to_string())
+    } else {
+        Err(format!(
+            "kotlinc-js could not build {name}:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    };
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
+/// [`js_library`] kept in the fixture cache, for a caller with no recording of its own (the
+/// library's unit tests). The compiler starts once per distinct input.
+pub fn cached_js_library_file(
+    release: &str,
+    name: &str,
+    sources: &[(&str, &str)],
+) -> Result<PathBuf, String> {
+    let mut identity = format!("js-library;release={release};name={name}");
+    for (file, text) in sources {
+        identity.push_str(&format!("|{file}={text}"));
+    }
+    let cached = fixture_cache().join(format!("{:016x}.klib", fnv1a(identity.as_bytes())));
+    if cached.is_file() {
+        return Ok(cached);
+    }
+    let lib = kotlinc_lib(release)
+        .ok_or_else(|| format!("the Kotlin {release} distribution is not provisioned"))?;
+    publish(&cached, &js_library(&lib, name, sources)?)
+}
+
+fn publish(cached: &Path, bytes: &[u8]) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(cached.parent().expect("a cache file has a directory"))
+        .map_err(|error| error.to_string())?;
+    let staging = scratch("publish").join("library.klib");
+    std::fs::write(&staging, bytes).map_err(|error| error.to_string())?;
+    // A concurrent process publishing the same inputs wins the rename; either file is the same.
+    if std::fs::rename(&staging, cached).is_err() {
+        let _ = std::fs::remove_file(&staging);
+    }
+    cached
+        .is_file()
+        .then(|| cached.to_path_buf())
+        .ok_or_else(|| "the fixture KLIB was not published".to_owned())
+}
+
 /// [`native_library`] kept in the fixture cache, named by a hash of the release, the library name,
 /// the arguments and the sources, for a caller with no recording of its own (the library's unit
 /// tests). The distribution is provisioned on first use and the compiler starts once per distinct
@@ -660,14 +730,5 @@ pub fn cached_native_library_file(
     let root = kotlin_native_root(release)
         .ok_or_else(|| format!("the Kotlin/Native {release} distribution is not provisioned"))?;
     let bytes = native_library(&root, name, arguments, sources)?;
-    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-    let staging = scratch("publish").join("library.klib");
-    std::fs::write(&staging, &bytes).map_err(|error| error.to_string())?;
-    if std::fs::rename(&staging, &cached).is_err() {
-        let _ = std::fs::remove_file(&staging);
-    }
-    cached
-        .is_file()
-        .then_some(cached)
-        .ok_or_else(|| "the fixture KLIB was not published".to_owned())
+    publish(&cached, &bytes)
 }
