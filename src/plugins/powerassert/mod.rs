@@ -185,7 +185,7 @@ fn transform_call(
                     if condition == params[0] && is_lazy_message(message))
             })
             .ok_or("a function without an overload that takes a message")?;
-        runtime.select_overload(&selected);
+        runtime.record_overload_call(&selected);
         *target = selected.target;
         *params = selected.params;
     }

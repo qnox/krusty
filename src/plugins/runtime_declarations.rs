@@ -98,7 +98,7 @@ pub fn record_requirements(
             Vec::new()
         }
 
-        fn select_overload(&mut self, _overload: &BoundRuntimeFunction) {}
+        fn record_overload_call(&mut self, _overload: &BoundRuntimeFunction) {}
     }
 
     let mut recording = Recording(Vec::new());
@@ -136,7 +136,7 @@ pub trait PluginRuntime {
     fn overloads(&self, package: TypeName, name: &str) -> Vec<BoundRuntimeFunction>;
 
     /// Record that the plugin's generated code calls `overload`, one of [`Self::overloads`].
-    fn select_overload(&mut self, overload: &BoundRuntimeFunction);
+    fn record_overload_call(&mut self, overload: &BoundRuntimeFunction);
 }
 
 /// The facts a plugin reads about a classifier the file does not declare, normalized at the

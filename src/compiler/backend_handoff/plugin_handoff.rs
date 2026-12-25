@@ -135,7 +135,7 @@ impl PluginRuntime for HandoffRuntime<'_> {
         self.runtime.overloads(package, name)
     }
 
-    fn select_overload(&mut self, overload: &BoundRuntimeFunction) {
+    fn record_overload_call(&mut self, overload: &BoundRuntimeFunction) {
         self.bound.push((overload.target, Box::default()));
     }
 
