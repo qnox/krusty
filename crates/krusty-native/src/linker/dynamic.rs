@@ -93,13 +93,15 @@ impl Imports {
     ) -> Result<Self, ProgramLinkError> {
         let mut defined = HashSet::default();
         let mut weakly_defined = HashSet::default();
+        let mut strongly_defined = HashSet::default();
         for file in files {
             for symbol in file.symbols() {
                 if !symbol.is_local() && !symbol.is_undefined() {
+                    defined.insert(symbol_name(&symbol)?);
                     if symbol.is_weak() {
                         weakly_defined.insert(symbol_name(&symbol)?);
                     } else {
-                        defined.insert(symbol_name(&symbol)?);
+                        strongly_defined.insert(symbol_name(&symbol)?);
                     }
                 }
             }
@@ -152,7 +154,7 @@ impl Imports {
         // as `__errno_location`) yields to it, so the runtime and the library agree on `errno`.
         let mut yielded = weakly_defined
             .into_iter()
-            .filter(|name| !defined.contains(name) && !seen.contains(name))
+            .filter(|name| !seen.contains(name) && !strongly_defined.contains(name))
             .collect::<Vec<_>>();
         yielded.sort_unstable();
         for name in yielded {
