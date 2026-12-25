@@ -194,7 +194,12 @@ impl Checker<'_> {
                     crate::ast::Expr::If { .. } | crate::ast::Expr::When { .. }
                 )
         });
-        if !declared_conditional || self.unnarrowed_read_path(branch, false).is_none() {
+        // A scalar smart cast is read as the scalar: the conditional joins its arms as that
+        // primitive and boxes once, where a declared read would join them as the reference.
+        if !declared_conditional
+            || !actual.is_reference()
+            || self.unnarrowed_read_path(branch, false).is_none()
+        {
             return None;
         }
         self.record_unnarrowed_argument(scope, branch, actual, expected);
