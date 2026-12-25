@@ -47,7 +47,6 @@ bridges/fakeOverrideWithSeveralSuperDeclarations.kt
 bridges/internalMethodOverrideInOtherModule.kt
 bridges/kt46389.kt
 bridges/kt74377.kt
-bridges/special.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
 callableReference/adaptedReferences/genericVarargArrayAgainstTypeVariableCallSites.kt
 callableReference/adaptedReferences/genericVarargArrayAgainstTypeVariableJava.kt
@@ -395,7 +394,6 @@ funInterface/suspendFunctionAndFunInterfaceSharedClassSplit.kt
 funInterface/typealiasedFunInterface.kt
 function/localFunction2.kt
 functions/functionExpression/functionExpression.kt
-functions/functionNtoString.kt
 functions/invoke/kt3190.kt
 functions/kt47449.kt
 functions/kt47527.kt
@@ -415,13 +413,11 @@ inference/kt49838.kt
 inference/noCoercionToUniForNullableLambdaReturnType.kt
 inference/overrideGenericDefaultMethod.kt
 inference/pcla/callableReferenceAndCoercionToUnit.kt
-inference/pcla/issues/kt41164.kt
 inference/pcla/issues/kt45083.kt
 inference/pcla/issues/kt48633.kt
 inference/pcla/issues/kt60291b.kt
 inference/pcla/issues/kt63840b.kt
 inference/pcla/issues/kt63840c.kt
-inference/pcla/issues/kt66272.kt
 inference/pcla/issues/kt76058.kt
 inference/pcla/memberScope.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/InsideLocalClass.kt
@@ -621,9 +617,6 @@ reflection/functions/genericOverriddenFunction.kt
 reflection/kClassCompanion.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithInline.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithoutInline.kt
-reflection/types/innerGenericArguments.kt
-reflection/types/typeArguments.kt
-reflection/types/useSiteVariance.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
 regressions/LambdaResultIntersectionArgument.kt
 regressions/LocalIntersectionArgument.kt
@@ -749,12 +742,8 @@ smartCasts/kt44932.kt
 smartCasts/multipleSmartCast.kt
 smartCasts/smartCastOnSuper.kt
 smartCasts/smartCastedGenericWhenSubjectInRangeCheck.kt
-specialBuiltins/bridgeNotEmptyMap.kt
 specialBuiltins/bridges.kt
-specialBuiltins/emptyMap.kt
-specialBuiltins/emptyStringMap.kt
 specialBuiltins/irrelevantRemoveAtOverride.kt
-specialBuiltins/notEmptyMap.kt
 specialBuiltins/redundantStubForSize.kt
 specialBuiltins/removeAtTwoSpecialBridges.kt
 statics/incInClassObject.kt
