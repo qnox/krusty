@@ -1605,11 +1605,11 @@ mod tests {
 
     #[test]
     fn a_driver_with_a_module_ir_host_allows_plugin_options_when_hosted_jars_are_present() {
-        let jar = plugin_jar("power-assert.jar", &[WIDGET_REGISTRAR]);
+        let jar = plugin_jar("widget-plugin.jar", &[WIDGET_REGISTRAR]);
         let c = cfg(&[
             &format!("-Xplugin={jar}"),
             "-P",
-            "plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require",
+            "plugin:org.example.widget:function=kotlin.require",
         ]);
         let act = Activation {
             module_ir_host: true,
@@ -1625,7 +1625,7 @@ mod tests {
         );
         assert_eq!(
             resolved.hosted_options,
-            vec!["plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require".to_string()]
+            vec!["plugin:org.example.widget:function=kotlin.require".to_string()]
         );
         assert_eq!(
             resolved.diagnostics,
@@ -1644,7 +1644,7 @@ mod tests {
             "-P",
             &format!("plugin:{SERIALIZATION_PLUGIN_ID}:disableIntrinsic=true"),
             "-P",
-            "plugin:org.jetbrains.kotlin.powerassert:functions=kotlin.require",
+            "plugin:org.example.widget:functions=kotlin.require",
         ]);
         let resolved = PluginRegistry::with_builtins().resolve(&Activation {
             module_ir_host: true,
@@ -1652,7 +1652,7 @@ mod tests {
         });
         assert_eq!(
             resolved.hosted_options,
-            vec!["plugin:org.jetbrains.kotlin.powerassert:functions=kotlin.require".to_string()]
+            vec!["plugin:org.example.widget:functions=kotlin.require".to_string()]
         );
         assert!(!resolved.has_errors());
 
@@ -1671,10 +1671,7 @@ mod tests {
 
     #[test]
     fn a_driver_with_a_module_ir_host_still_rejects_unknown_plugin_options_without_hosted_jars() {
-        let c = cfg(&[
-            "-P",
-            "plugin:org.jetbrains.kotlin.powerassert:function=kotlin.require",
-        ]);
+        let c = cfg(&["-P", "plugin:org.example.widget:function=kotlin.require"]);
         let act = Activation {
             module_ir_host: true,
             ..activation(&c, &[])
@@ -1684,7 +1681,7 @@ mod tests {
         assert_eq!(
             resolved.diagnostics,
             vec![PluginDiagnostic::Unsupported {
-                plugin: "plugin id 'org.jetbrains.kotlin.powerassert'".to_string(),
+                plugin: "plugin id 'org.example.widget'".to_string(),
             }]
         );
         assert!(resolved.has_errors());

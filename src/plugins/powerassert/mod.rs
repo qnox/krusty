@@ -61,6 +61,16 @@ impl IrPlugin for PowerAssertPlugin {
         self.functions.clone()
     }
 
+    fn replaces_dependency_function(
+        &self,
+        owner: crate::types::SemanticCallableOwner,
+        name: &str,
+    ) -> bool {
+        self.functions
+            .iter()
+            .any(|function| function.package == owner.name() && function.name == name)
+    }
+
     fn record_source_facts(
         &self,
         ir: &mut IrFile,
