@@ -396,6 +396,7 @@ mod plugin_class_checks;
 mod plugin_class_predicate;
 mod plugin_expression_annotations;
 mod plugin_expression_planning;
+mod plugin_hosted_status;
 mod plugin_noarg;
 mod plugin_status;
 mod postponed_applicability;

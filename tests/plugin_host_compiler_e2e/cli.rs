@@ -261,7 +261,7 @@ class FixtureRegistrar : CompilerPluginRegistrar() {
                 "the module-IR host runs it unmodified.\n",
                 "error: krusty's CLI plugin host cannot run FIR extension ",
                 "`org.jetbrains.kotlin.fir.extensions.FirDeclarationGenerationExtension` ",
-                "from `fixture.fir` yet; only IR generation plugins are supported\n",
+                "from `fixture.fir` yet; only IR generation plugins and status transformers are supported\n",
             ),
             plugin_jar.display(),
         )
@@ -319,4 +319,178 @@ fn krusty_cli_refuses_unsupported_ir_body_under_power_assert_with_exit_code_3_an
         )
     );
     assert!(collect_classes(&out_dir).is_empty());
+}
+
+/// A status-only plugin: every class annotated `demo.Open`, and every member of one, is `open`.
+const OPENING_PLUGIN: &str = r#"@file:OptIn(org.jetbrains.kotlin.compiler.plugin.ExperimentalCompilerApi::class)
+package fixture
+
+import org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar
+import org.jetbrains.kotlin.config.CompilerConfiguration
+import org.jetbrains.kotlin.descriptors.Modality
+import org.jetbrains.kotlin.fir.FirSession
+import org.jetbrains.kotlin.fir.declarations.FirConstructor
+import org.jetbrains.kotlin.fir.declarations.FirDeclaration
+import org.jetbrains.kotlin.fir.declarations.FirDeclarationStatus
+import org.jetbrains.kotlin.fir.declarations.FirNamedFunction
+import org.jetbrains.kotlin.fir.declarations.FirProperty
+import org.jetbrains.kotlin.fir.declarations.FirRegularClass
+import org.jetbrains.kotlin.fir.declarations.impl.FirDeclarationStatusImpl
+import org.jetbrains.kotlin.fir.extensions.FirDeclarationPredicateRegistrar
+import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrar
+import org.jetbrains.kotlin.fir.extensions.FirExtensionRegistrarAdapter
+import org.jetbrains.kotlin.fir.extensions.FirStatusTransformerExtension
+import org.jetbrains.kotlin.fir.extensions.predicate.DeclarationPredicate
+import org.jetbrains.kotlin.fir.extensions.predicateBasedProvider
+import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
+import org.jetbrains.kotlin.name.FqName
+
+private val OPEN = DeclarationPredicate.create { annotated(FqName("demo.Open")) }
+
+private fun open(status: FirDeclarationStatus) =
+    FirDeclarationStatusImpl(status.visibility, Modality.OPEN).apply { isOverride = status.isOverride }
+
+class Opening(session: FirSession) : FirStatusTransformerExtension(session) {
+    override fun FirDeclarationPredicateRegistrar.registerPredicates() {
+        register(OPEN)
+    }
+
+    // A member asks through its class, which the transformer is given.
+    override fun needTransformStatus(declaration: FirDeclaration): Boolean =
+        declaration !is FirConstructor
+
+    override fun transformStatus(
+        status: FirDeclarationStatus,
+        regularClass: FirRegularClass,
+        containingClass: FirClassLikeSymbol<*>?,
+        isLocal: Boolean,
+    ): FirDeclarationStatus =
+        if (session.predicateBasedProvider.matches(OPEN, regularClass)) open(status) else status
+
+    override fun transformStatus(
+        status: FirDeclarationStatus,
+        function: FirNamedFunction,
+        containingClass: FirClassLikeSymbol<*>?,
+        isLocal: Boolean,
+    ): FirDeclarationStatus =
+        if (session.predicateBasedProvider.matches(OPEN, function)) open(status) else status
+
+    override fun transformStatus(
+        status: FirDeclarationStatus,
+        property: FirProperty,
+        containingClass: FirClassLikeSymbol<*>?,
+        isLocal: Boolean,
+    ): FirDeclarationStatus =
+        if (session.predicateBasedProvider.matches(OPEN, property)) open(status) else status
+}
+
+class OpeningFir : FirExtensionRegistrar() {
+    override fun ExtensionRegistrarContext.configurePlugin() {
+        +::Opening
+    }
+}
+
+class OpeningRegistrar : CompilerPluginRegistrar() {
+    override val pluginId: String = "fixture.opening"
+    override val supportsK2: Boolean = true
+    override fun ExtensionStorage.registerExtensions(configuration: CompilerConfiguration) {
+        FirExtensionRegistrarAdapter.registerExtension(OpeningFir())
+    }
+}
+"#;
+
+/// Compiles only when the annotated declarations are `open`.
+const OPENED_SOURCE: &str = r#"package demo
+
+annotation class Open
+
+@Open
+class Service {
+    @Open
+    fun run(): String = "base"
+    @Open
+    val name: String = "base"
+}
+
+class Child : Service() {
+    override fun run(): String = "O"
+    override val name: String get() = "K"
+}
+
+fun box(): String {
+    val service: Service = Child()
+    return service.run() + service.name
+}
+"#;
+
+#[test]
+#[ignore = "downloads kotlin-compiler-embeddable"]
+fn krusty_cli_applies_a_hosted_status_transformer_as_kotlinc_does() {
+    let (runtime, _env) = support::runtime();
+    let version = support::kotlin_version();
+    let root = temp_dir("fir-status");
+    let plugin_src = root.join("Opening.kt");
+    let plugin_classes = root.join("plugin-classes");
+    let plugin_jar = root.join("opening.jar");
+    let user_src = root.join("Main.kt");
+    let kotlinc_out = root.join("kotlinc");
+    let krusty_out = root.join("krusty");
+    for dir in [&plugin_classes, &kotlinc_out, &krusty_out] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(&plugin_src, OPENING_PLUGIN).unwrap();
+    support::kotlinc(
+        &runtime,
+        &runtime.compiler_classpath,
+        &plugin_classes,
+        &[&plugin_src],
+        &[],
+    );
+    let services = plugin_classes.join("META-INF/services");
+    std::fs::create_dir_all(&services).unwrap();
+    std::fs::write(
+        services.join("org.jetbrains.kotlin.compiler.plugin.CompilerPluginRegistrar"),
+        "fixture.OpeningRegistrar\n",
+    )
+    .unwrap();
+    write_jar_from_dir(&plugin_classes, &plugin_jar);
+    std::fs::write(&user_src, OPENED_SOURCE).unwrap();
+    let plugin_flag = format!("-Xplugin={}", plugin_jar.display());
+
+    support::kotlinc(
+        &runtime,
+        &[stdlib_jar(&runtime)],
+        &kotlinc_out,
+        &[&user_src],
+        &[OsStr::new(&plugin_flag)],
+    );
+    let output = Command::new(crate::common::krusty_binary())
+        .args([
+            &plugin_flag,
+            &format!("-Xkotlin-reference-version={version}"),
+            "-cp",
+            &stdlib_jar(&runtime).display().to_string(),
+            "-d",
+            &krusty_out.display().to_string(),
+            &user_src.display().to_string(),
+        ])
+        .output()
+        .expect("run krusty CLI with a status plugin");
+    assert!(
+        output.status.success(),
+        "krusty failed ({:?}):\n{}",
+        output.status.code(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let run = |out: &Path| {
+        crate::common::run_box(
+            &collect_classes(out),
+            "demo.MainKt",
+            &[stdlib_jar(&runtime)],
+        )
+        .expect("box() result")
+    };
+    assert_eq!(run(&kotlinc_out), "OK");
+    assert_eq!(run(&krusty_out), "OK");
 }

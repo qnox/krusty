@@ -1,0 +1,343 @@
+//! Declaration status from plugins the driver hosts outside the compiler: kotlinc's status phase
+//! asks every `FirStatusTransformerExtension` about each declaration, and krusty asks the hosted
+//! ones about all of its source declarations at once, before it publishes any header.
+//!
+//! The declarations sent are classes, their functions, properties and constructors, and top-level
+//! callables. Enum entries, type aliases and accessors are not sent. A local declaration is
+//! refused, because the headers cannot name one.
+
+use crate::diag::{DiagSink, DiagnosticKind, Span};
+use crate::fir::{DeclarationFlags, DeclarationId, DeclarationKind, DeclarationStub};
+use crate::fx_hash::{HashMap, HashSet};
+use crate::plugin_ir::types::{class_name, package_name};
+use crate::types::{TypeName, Visibility};
+use krusty_plugin_api::fir::{
+    ClassHeader, ClassKind, ClassStatus, MemberHeader, MemberKind, MemberStatus, Modality,
+    ModuleHeaders, ModuleStatuses, TopLevelHeader, Visibility as HeaderVisibility,
+};
+
+use super::plugin_status::OpenByDefault;
+use super::SymbolTable;
+
+/// What the headers are read from.
+pub(super) struct Declarations<'a> {
+    pub(super) headers: &'a crate::fir::StreamedHeaderModule,
+    pub(super) table: &'a SymbolTable,
+    pub(super) classifier_types: &'a HashMap<DeclarationId, TypeName>,
+    /// The resolved annotation classes a declaration states.
+    pub(super) annotations: &'a dyn Fn(&DeclarationStub) -> Vec<TypeName>,
+    pub(super) suppressed: &'a HashSet<DeclarationId>,
+    pub(super) open_by_default: &'a OpenByDefault,
+}
+
+/// What a transformer changed of one declaration.
+#[derive(Clone, Copy)]
+struct Change {
+    modality: Option<Option<Modality>>,
+    is_override: bool,
+}
+
+#[derive(Default)]
+pub(super) struct HostedStatuses {
+    changes: HashMap<DeclarationId, Change>,
+}
+
+impl HostedStatuses {
+    pub(super) fn collect(source: &Declarations<'_>, diags: &mut DiagSink) -> HostedStatuses {
+        let Some(plugin) = source.table.native_plugins.status_plugin() else {
+            return HostedStatuses::default();
+        };
+        let answered = source.module_headers().and_then(|sent| {
+            plugin
+                .statuses(&sent.module)
+                .map(|statuses| sent.changes(statuses))
+                .map_err(|refusal| refusal.message)
+        });
+        match answered {
+            Ok(changes) => HostedStatuses { changes },
+            Err(message) => {
+                diags.error_kind(Span::new(0, 0), DiagnosticKind::PluginRefusal, message);
+                HostedStatuses::default()
+            }
+        }
+    }
+
+    /// The header flags `declaration` publishes: `flags`, with what a transformer changed.
+    pub(super) fn status(
+        &self,
+        declaration: DeclarationId,
+        kind: DeclarationKind,
+        flags: DeclarationFlags,
+    ) -> DeclarationFlags {
+        use DeclarationFlags as F;
+        let Some(change) = self.changes.get(&declaration) else {
+            return flags;
+        };
+        let flags = flags.with(F::OVERRIDE, change.is_override);
+        let Some(modality) = change.modality else {
+            return flags;
+        };
+        let classifier = kind == DeclarationKind::Classifier;
+        let is_final = modality == Some(Modality::Final);
+        flags
+            .with(F::FINAL, is_final)
+            .with(F::FINAL_MODIFIER, is_final && classifier)
+            .with(F::OPEN, modality == Some(Modality::Open))
+            .with(F::ABSTRACT, modality == Some(Modality::Abstract))
+            .with(F::SEALED, modality == Some(Modality::Sealed))
+    }
+}
+
+/// The headers sent, and which declaration each position of them is.
+struct Sent {
+    module: ModuleHeaders,
+    classes: Vec<DeclarationId>,
+    members: Vec<Vec<DeclarationId>>,
+    callables: Vec<DeclarationId>,
+}
+
+impl Sent {
+    fn changes(&self, statuses: ModuleStatuses) -> HashMap<DeclarationId, Change> {
+        let mut changes = HashMap::default();
+        let mut record = |declaration, sent: &MemberHeader, got: MemberStatus| {
+            let modality = (got.modality != sent.modality).then_some(got.modality);
+            if modality.is_some() || got.is_override != sent.is_override {
+                changes.insert(
+                    declaration,
+                    Change {
+                        modality,
+                        is_override: got.is_override,
+                    },
+                );
+            }
+        };
+        let mut classes = Vec::new();
+        for ((header, status), declarations) in self
+            .module
+            .classes
+            .iter()
+            .zip(statuses.classes)
+            .zip(&self.members)
+        {
+            let ClassStatus { modality, members } = status;
+            for ((sent, got), declaration) in header.members.iter().zip(members).zip(declarations) {
+                record(*declaration, sent, got);
+            }
+            classes.push((header.modality, modality));
+        }
+        for ((header, got), declaration) in self
+            .module
+            .callables
+            .iter()
+            .zip(statuses.callables)
+            .zip(&self.callables)
+        {
+            record(*declaration, &header.callable, got);
+        }
+        for ((sent, got), declaration) in classes.into_iter().zip(&self.classes) {
+            if sent != got {
+                changes.insert(
+                    *declaration,
+                    Change {
+                        modality: Some(got),
+                        is_override: false,
+                    },
+                );
+            }
+        }
+        changes
+    }
+}
+
+impl Declarations<'_> {
+    fn module_headers(&self) -> Result<Sent, String> {
+        let mut sent = Sent {
+            module: ModuleHeaders::default(),
+            classes: Vec::new(),
+            members: Vec::new(),
+            callables: Vec::new(),
+        };
+        let mut class_positions = HashMap::default();
+        for stub in &self.headers.stubs {
+            if stub.kind != DeclarationKind::Classifier {
+                continue;
+            }
+            if stub.flags.has(DeclarationFlags::LOCAL_CLASS)
+                || stub.flags.has(DeclarationFlags::ANONYMOUS_OBJECT)
+            {
+                return Err(LOCAL_DECLARATION.to_string());
+            }
+            let Some(&classifier) = self.classifier_types.get(&stub.id) else {
+                continue;
+            };
+            class_positions.insert(stub.id, sent.module.classes.len());
+            sent.module
+                .classes
+                .push(self.class_header(stub, classifier));
+            sent.classes.push(stub.id);
+            sent.members.push(Vec::new());
+        }
+        for stub in &self.headers.stubs {
+            let kind = match stub.kind {
+                DeclarationKind::Function => MemberKind::Function,
+                DeclarationKind::Property if stub.flags.has(DeclarationFlags::MUTABLE) => {
+                    MemberKind::Var
+                }
+                DeclarationKind::Property => MemberKind::Val,
+                // Which constructor it is, its class says.
+                DeclarationKind::Constructor => MemberKind::SecondaryConstructor,
+                DeclarationKind::Classifier
+                | DeclarationKind::EnumEntry
+                | DeclarationKind::TypeAlias
+                | DeclarationKind::Accessor
+                | DeclarationKind::Initializer => continue,
+            };
+            if self.suppressed.contains(&stub.id)
+                || stub.flags.has(DeclarationFlags::COMPILER_GENERATED)
+                || stub
+                    .flags
+                    .has(DeclarationFlags::GENERATED_STRUCTURAL_MEMBER)
+            {
+                continue;
+            }
+            let owner = self
+                .headers
+                .declarations
+                .anchor(stub.id)
+                .and_then(|anchor| anchor.owner);
+            match owner {
+                None => {
+                    let package = self
+                        .headers
+                        .sources
+                        .get(stub.source)
+                        .expect("every stable source identity must retain its package")
+                        .package;
+                    sent.module.callables.push(TopLevelHeader {
+                        package: package_name(package),
+                        callable: self.member_header(stub, kind),
+                    });
+                    sent.callables.push(stub.id);
+                }
+                Some(owner) => {
+                    let Some(&position) = class_positions.get(&owner) else {
+                        return Err(LOCAL_DECLARATION.to_string());
+                    };
+                    let mut header = self.member_header(stub, kind);
+                    if stub.kind == DeclarationKind::Constructor && self.is_primary(owner, stub.id)
+                    {
+                        header.kind = MemberKind::PrimaryConstructor;
+                    }
+                    sent.module.classes[position].members.push(header);
+                    sent.members[position].push(stub.id);
+                }
+            }
+        }
+        Ok(sent)
+    }
+
+    fn is_primary(&self, owner: DeclarationId, constructor: DeclarationId) -> bool {
+        self.classifier_types
+            .get(&owner)
+            .and_then(|name| self.table.class_with_declaration(*name, owner))
+            .is_some_and(|class| class.primary_constructor_declaration == Some(constructor))
+    }
+
+    /// The flags `stub` publishes before any hosted transformer runs.
+    fn flags(&self, stub: &DeclarationStub) -> DeclarationFlags {
+        self.open_by_default
+            .status(self.headers, stub.id, stub.kind, stub.flags)
+    }
+
+    fn class_header(&self, stub: &DeclarationStub, classifier: TypeName) -> ClassHeader {
+        use DeclarationFlags as F;
+        let flags = self.flags(stub);
+        let kind = if flags.has(F::ANNOTATION_CLASS) {
+            ClassKind::Annotation
+        } else if flags.has(F::INTERFACE) {
+            ClassKind::Interface
+        } else if flags.has(F::ENUM) {
+            ClassKind::Enum
+        } else if flags.has(F::SINGLETON) {
+            ClassKind::Object
+        } else {
+            ClassKind::Class
+        };
+        // A classifier's `FINAL` is its default; only a written `final` is one.
+        let modality = if flags.has(F::SEALED) {
+            Some(Modality::Sealed)
+        } else if flags.has(F::FINAL_MODIFIER) {
+            Some(Modality::Final)
+        } else if flags.has(F::OPEN) {
+            Some(Modality::Open)
+        } else if flags.has(F::ABSTRACT) && kind != ClassKind::Interface {
+            Some(Modality::Abstract)
+        } else {
+            None
+        };
+        let class = self.table.class_with_declaration(classifier, stub.id);
+        ClassHeader {
+            name: class_name(classifier),
+            kind,
+            visibility: visibility(stub.visibility),
+            modality,
+            annotations: (self.annotations)(stub)
+                .into_iter()
+                .map(class_name)
+                .collect(),
+            supertypes: class
+                .map(|class| {
+                    class
+                        .super_internal
+                        .into_iter()
+                        .chain(class.interfaces.iter())
+                        .map(class_name)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            members: Vec::new(),
+        }
+    }
+
+    fn member_header(&self, stub: &DeclarationStub, kind: MemberKind) -> MemberHeader {
+        use DeclarationFlags as F;
+        let flags = self.flags(stub);
+        let modality = if flags.has(F::FINAL) {
+            Some(Modality::Final)
+        } else if flags.has(F::ABSTRACT) {
+            Some(Modality::Abstract)
+        } else if flags.has(F::OPEN) {
+            Some(Modality::Open)
+        } else {
+            None
+        };
+        MemberHeader {
+            kind,
+            name: stub
+                .lookup_name
+                .and_then(|name| self.headers.lookup_names.get(name))
+                .unwrap_or_default()
+                .to_string(),
+            visibility: visibility(stub.visibility),
+            modality,
+            is_override: flags.has(F::OVERRIDE),
+            annotations: (self.annotations)(stub)
+                .into_iter()
+                .map(class_name)
+                .collect(),
+        }
+    }
+}
+
+const LOCAL_DECLARATION: &str =
+    "krusty's plugin host cannot give a plugin's status transformers a local declaration yet";
+
+fn visibility(visibility: Visibility) -> HeaderVisibility {
+    match visibility {
+        Visibility::Public => HeaderVisibility::Public,
+        Visibility::Internal => HeaderVisibility::Internal,
+        Visibility::Protected => HeaderVisibility::Protected,
+        Visibility::Private => HeaderVisibility::Private,
+        Visibility::PackagePrivate => unreachable!("Kotlin source declares no package-private"),
+    }
+}
