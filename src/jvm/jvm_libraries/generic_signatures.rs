@@ -1006,3 +1006,25 @@ mod constructor_inference_signature_tests {
         }
     }
 }
+
+/// The function type a Java class realizes through its single `invoke` member.
+pub(super) fn function_interface_signature(
+    supertypes: &TypeNameList,
+    members: &[LibraryMember],
+) -> Option<Ty> {
+    if !supertypes.contains_name(type_name("kotlin/Function")) {
+        return None;
+    }
+    let mut invokes = members.iter().filter(|member| member.name == "invoke");
+    let invoke = invokes.next()?;
+    if invokes.next().is_some() {
+        return None;
+    }
+    let (params, ret) = invoke
+        .generic_sig
+        .as_ref()
+        .map_or((&*invoke.params, invoke.ret), |signature| {
+            (&*signature.params, signature.ret)
+        });
+    Some(Ty::fun(params.to_vec(), ret))
+}

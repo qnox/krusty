@@ -1,3 +1,6 @@
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: the predefined JDK nullability enhances Java classes that only the JVM reference
+// compiler can resolve.
 import java.util.concurrent.ConcurrentHashMap
 
 fun box(): String {
