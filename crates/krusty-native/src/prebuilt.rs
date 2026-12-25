@@ -138,6 +138,9 @@ mod tests {
                 assert!(
                     defined.contains(&symbol)
                         || symbol == "kt_program_entry"
+                        // The final link defines the bounds of the associated-object rows.
+                        || symbol == crate::associated_objects::SECTION_START
+                        || symbol == crate::associated_objects::SECTION_STOP
                         // The function protocol's stubs, which the final link writes.
                         || crate::interface_calls::stub_number(&symbol).is_some(),
                     "{target}/{object} needs `{symbol}`, which no runtime object defines"
