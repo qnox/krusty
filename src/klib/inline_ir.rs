@@ -521,7 +521,8 @@ pub(super) fn prepared_function(
                 vararg_element,
                 inline_modifier,
                 assignable: u32::try_from(index + usize::from(dispatch_receiver.is_some()))
-                    .is_ok_and(|slot| assigned.contains(&slot)),
+                    .is_ok_and(|slot| assigned.contains(&slot))
+                    || ir.declared_assignable_parameters(function).contains(&index),
                 annotations,
             })
         })

@@ -549,3 +549,66 @@ fn non_operator_top_level_extension_invoke_not_used_by_call_syntax() {
         "a non-operator top-level invoke must remain explicit: {diagnostics:?}"
     );
 }
+
+/// Compile `source` with both compilers and require the same complete errors, which must also be
+/// `errors`, rendered as `line:column: message`.
+fn assert_errors_match_kotlinc(source: &str, errors: &[&str]) {
+    let result = common::compiler_diagnostics_with_shared_args(
+        &[("Invoke.kt", source)],
+        &[common::stdlib_jar()],
+        &[],
+    );
+    let krusty_output = format!("{}{}", result.krusty_stderr, result.krusty_stdout);
+    let krusty_errors = common::compiler_errors(&krusty_output);
+    let kotlinc_errors = common::compiler_errors(&result.reference_stderr);
+    assert_eq!(krusty_errors, kotlinc_errors, "errors\n{krusty_output}");
+    let rendered = kotlinc_errors
+        .iter()
+        .map(|error| format!("{}:{}: {}", error.line, error.column, error.message))
+        .collect::<Vec<_>>();
+    assert_eq!(rendered, errors);
+    assert_ne!(result.reference_code, 0);
+    assert_ne!(result.krusty_code, 0);
+}
+
+#[test]
+fn an_invoke_operator_rejects_a_wrong_type_argument_count() {
+    assert_errors_match_kotlinc(
+        "\
+class V
+class M { operator fun <T> invoke(): Int = 1 }
+operator fun String.invoke(): String = this
+operator fun <T> V.invoke(): Int = 1
+fun f() {
+    \"a\"<Int>()
+    V()<Int, Int>()
+    M()<Int, Int>()
+}
+",
+        &[
+            "6:8: no type arguments expected for 'fun String.invoke(): String'.",
+            "7:8: one type argument expected for 'fun <T> V.invoke(): Int'.",
+            "8:8: one type argument expected for 'fun <T> invoke(): Int'.",
+        ],
+    );
+}
+
+#[test]
+fn an_invoke_operator_reports_a_type_parameter_nothing_infers() {
+    assert_errors_match_kotlinc(
+        "\
+class M { operator fun <T> invoke(): Int = 1 }
+operator fun <T> Int.invoke(): Int = this
+fun f() {
+    1()
+    M()()
+    val x = 1()
+}
+",
+        &[
+            "4:5: cannot infer type for type parameter 'T'. Specify it explicitly.",
+            "5:5: cannot infer type for type parameter 'T'. Specify it explicitly.",
+            "6:13: cannot infer type for type parameter 'T'. Specify it explicitly.",
+        ],
+    );
+}

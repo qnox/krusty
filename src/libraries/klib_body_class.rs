@@ -32,6 +32,9 @@ pub struct KlibBodyClassContract {
     pub(crate) is_external: bool,
     /// Exact primary declaration, including a private primary that is not a public candidate.
     pub(crate) primary_constructor: Option<KlibPublicIdSignature>,
+    /// The class is private, or nested in a private class: no source names it, so only an exact
+    /// dependency identity reaches its members.
+    pub(crate) hidden: bool,
     /// Entries the provider paired after authenticating the plugin's parameter changes.
     pub(crate) compiled_constructors: Arc<[CompiledConstructorEntry]>,
     /// For the generated companion of a Native interop struct, which has no body: what its

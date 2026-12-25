@@ -222,11 +222,27 @@ pub(crate) enum InapplicableJvmField {
     MultifileTopLevelProperty,
 }
 
+/// `CONTRACT_NOT_ALLOWED`: `reason` says where a contract is not allowed.
+pub(crate) fn contract_not_allowed(reason: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::CONTRACT_NOT_ALLOWED,
+        message: reason.to_string(),
+    }
+}
+
+/// `ERROR_IN_CONTRACT_DESCRIPTION` for one finding of the description.
+pub(crate) fn error_in_contract_description(finding: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::ERROR_IN_CONTRACT_DESCRIPTION,
+        message: format!("error in contract description: {finding}"),
+    }
+}
+
 /// `NO_CONTEXT_ARGUMENT` for the context parameter written `parameter`.
 pub(crate) fn no_context_argument(parameter: &str) -> NamedMessage {
     NamedMessage {
         name: names::NO_CONTEXT_ARGUMENT,
-        message: format!("no context argument for '{parameter}' found."),
+        message: format!("No context argument for '{parameter}' found."),
     }
 }
 
@@ -440,6 +456,15 @@ pub(crate) fn unresolved_label() -> NamedMessage {
     }
 }
 
+/// `RETURN_FOR_BUILT_IN_SUSPEND`: a `return@suspend` that leaves a lambda through the implicit label
+/// of the built-in `suspend` call it is passed to.
+pub(crate) fn return_for_built_in_suspend() -> NamedMessage {
+    NamedMessage {
+        name: names::RETURN_FOR_BUILT_IN_SUSPEND,
+        message: "Using implicit label for this lambda is prohibited.".to_string(),
+    }
+}
+
 /// `CANNOT_CHECK_FOR_ERASED`: a runtime type test whose target's arguments the operand's type does
 /// not prove.
 pub(crate) fn cannot_check_for_erased(rendered: &str) -> NamedMessage {
@@ -637,6 +662,16 @@ pub fn java_field_shadowed_by_kotlin_property(property: &str) -> NamedMessage {
 /// kotlinc's text of the diagnostic `ReportSubclassCantCallCompanionProtectedNonStaticWithGenerics`
 /// turns from a warning into an error.
 pub const SUBCLASS_COMPANION_PROTECTED_MESSAGE: &str = "Using protected members that are not '@JvmStatic' in the superclass companion is not yet supported.";
+
+/// `===`/`!==` on operands kotlinc refuses to compare by identity (`FORBIDDEN_IDENTITY_EQUALS`).
+pub fn forbidden_identity_equals(left: &str, right: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::FORBIDDEN_IDENTITY_EQUALS,
+        message: format!(
+            "identity equality for arguments of types '{left}' and '{right}' is prohibited."
+        ),
+    }
+}
 
 #[cfg(test)]
 mod tests {

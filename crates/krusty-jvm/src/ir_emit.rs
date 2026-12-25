@@ -1054,7 +1054,7 @@ fn emit_pass(
     // same-signature statics (`C.serializer()`/`D.serializer()`) would collide on the facade.
     let class_member_fids = class_member_function_ids(ir, env);
     let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
-    when_mappings::seed(ir, facade, &contexts, env.run);
+    entries_mappings::seed_class_mappings(ir, facade, &contexts, env.signature_symbols, env.run);
     static_accessors::replan(ir, env, &contexts, &class_member_fids);
     drop(contexts);
     bytecode_inline_call::compile_inline_callees(ir, facade, env, opts, class_meta);

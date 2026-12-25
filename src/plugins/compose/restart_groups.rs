@@ -362,6 +362,8 @@ fn add_composer_parameters(ir: &mut IrFile, facts: &RestartableFunction) {
         .facts_mut(function)
         .params
         .get_or_insert_with(Default::default);
+    // `$composer` is a variable of the function whether or not it has a body that assigns it.
+    parameters.assignable.push(parameters.identities.len());
     parameters
         .identities
         .push(IrParameterIdentity::producer_value("$composer"));
