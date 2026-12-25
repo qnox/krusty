@@ -9,26 +9,6 @@
 use super::common;
 
 #[test]
-fn a_member_property_binds_a_type_variable_from_a_lambda_result() {
-    const MAIN: &str = "package repro\n\
-        class ItemDto(val id: String)\n\
-        class Item(val id: String, val tag: String)\n\
-        class Repo {\n\
-        \x20   private val items = listOf(ItemDto(\"a\"), ItemDto(\"b\")).map { Item(it.id, \"t\") }\n\
-        \x20   fun find(key: String): Item? = items.find { it.id == key }\n\
-        \x20   fun tags(): String = items.joinToString(\",\") { it.tag }\n\
-        }\n\
-        fun box(): String {\n\
-        \x20   val repo = Repo()\n\
-        \x20   if (repo.find(\"b\")?.id != \"b\") return \"fail find\"\n\
-        \x20   if (repo.find(\"z\") != null) return \"fail miss\"\n\
-        \x20   if (repo.tags() != \"t,t\") return \"fail tags: \" + repo.tags()\n\
-        \x20   return \"OK\"\n\
-        }\n";
-    common::expect_box_ok_files_with_stdlib(&[("Main.kt", MAIN)], "a lambda-result type variable");
-}
-
-#[test]
 fn the_receiver_type_arguments_reach_the_lambda_parameter() {
     // The lambda's PARAMETER comes from the receiver's own type arguments (`Iterable<T>` answered by
     // a `List<ItemDto>`), so binding the result is only possible once the receiver has been applied

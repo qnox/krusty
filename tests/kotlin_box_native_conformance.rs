@@ -2190,6 +2190,17 @@ fn native_official_dependency_uses_private_sealed_interface() {
     );
 }
 
+/// A library body reads an abstract accessor of a public interface nested in a private one.
+#[test]
+fn native_official_dependency_reads_an_accessor_of_a_class_nested_in_a_private_interface() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyBodyReadsAccessorOfClassNestedInPrivateInterface.kt"
+        ),
+        "DependencyBodyReadsAccessorOfClassNestedInPrivateInterface",
+    );
+}
+
 /// A library body loops over a stepped progression: the progression is not a range literal, so
 /// the loop iterates through the iterator protocol and each call stays a reached declaration.
 #[test]
@@ -3573,6 +3584,9 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
     );
 }
 
+#[path = "native_dependency_projected_arguments.rs"]
+mod dependency_projected_arguments;
+
 /// A library function ends in a `try` all of whose paths leave it.
 #[test]
 fn native_official_dependency_ends_in_a_try_whose_every_path_leaves_runs() {
@@ -3754,4 +3768,13 @@ fn native_official_dependency_constructor_literal_reads_a_library_object_runs() 
 fn native_suspension_in_the_receiver_of_a_value_try_runs() {
     let source = include_str!("box_regressions/SuspensionInReceiverOfValueTry.kt");
     expect_native_klib_box(source, "SuspensionInReceiverOfValueTry");
+}
+
+/// A library body declares a local suspend function that captures a variable and suspends.
+#[test]
+fn native_official_dependency_declares_a_local_suspend_function() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyDeclaresALocalSuspendFunction.kt"),
+        "DependencyBodyDeclaresALocalSuspendFunction",
+    );
 }
