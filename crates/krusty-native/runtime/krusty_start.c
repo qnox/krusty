@@ -171,7 +171,9 @@ KRef Kotlin_ByteArray_unsafeStringFromUtf8(KRef array, kt_int start, kt_int size
 
 /* `String.encodeToByteArray` for the UTF-16 range `start until start + size`, which the standard
    library has already checked against the string: the UTF-8 bytes of that slice. A string keeps a
-   lone surrogate as the three bytes `ED A0..BF xx`; text cannot hold one, so it becomes U+FFFD. */
+   lone surrogate as the three bytes `ED A0..BF xx`; text cannot hold one, so it becomes U+FFFD, or
+   `?` where the program takes the JVM's behaviour (`KT_LIBRARY_ENCODES_LONE_SURROGATE_AS_REPLACEMENT`
+   is off). */
 KRef Kotlin_String_unsafeStringToUtf8(KRef text, kt_int start, kt_int size) {
     KRef slice = kt_string_substring(text, start, start + size);
     kt_int byte_length = 0;
@@ -179,16 +181,26 @@ KRef Kotlin_String_unsafeStringToUtf8(KRef text, kt_int start, kt_int size) {
     const unsigned char *bytes = (const unsigned char *)kt_render(slice, &byte_length, &storage);
     KRef array = kt_array_new(&kt_type_byte_array, byte_length);
     unsigned char *out = (unsigned char *)(KArray *)array + sizeof(KArray);
+    const kt_boolean replacement = kt_library_quirk(KT_LIBRARY_ENCODES_LONE_SURROGATE_AS_REPLACEMENT);
+    kt_int written = 0;
     for (kt_int at = 0; at < byte_length;) {
         if (bytes[at] == 0xED && at + 2 < byte_length && bytes[at + 1] >= 0xA0) {
-            out[at] = 0xEF;
-            out[at + 1] = 0xBF;
-            out[at + 2] = 0xBD;
+            if (replacement) {
+                out[written++] = 0xEF;
+                out[written++] = 0xBF;
+                out[written++] = 0xBD;
+            } else {
+                out[written++] = '?';
+            }
             at += 3;
         } else {
-            out[at] = bytes[at];
-            at++;
+            out[written++] = bytes[at++];
         }
+    }
+    if (written != byte_length) {
+        KRef shorter = kt_array_new(&kt_type_byte_array, written);
+        memcpy((unsigned char *)(KArray *)shorter + sizeof(KArray), out, (size_t)written);
+        return shorter;
     }
     return array;
 }
