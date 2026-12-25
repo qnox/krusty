@@ -541,7 +541,7 @@ fn emit_analyzed_into<B: Backend>(
                 crate::trace_compiler!("lower", "the platform serializes no inline templates");
             }
         }
-        if let Err(error) = sink.accept_inline_bodies(&index, &inline_bodies) {
+        if let Err(error) = sink.accept_initial_inline_bodies(&index, &inline_bodies) {
             diags.internal_error(
                 Span::new(0, 0),
                 format!(
@@ -781,6 +781,7 @@ fn emit_analyzed_into<B: Backend>(
                 symbols.coroutine_runtime(),
                 symbols.enum_entries_factory(),
                 &dispatched_classes,
+                symbols.number_runtime(),
             ) {
                 backend.report_common_ir_preparation_error(&error, diags);
                 return None;

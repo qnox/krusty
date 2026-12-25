@@ -233,13 +233,12 @@ pub(super) fn transform(ir: &mut IrFile) {
         let declaration = &mut ir.functions[taker.function as usize];
         for &(index, _) in &taker.parameters {
             if let TyKind::Fun(signature) = declaration.params[index + receiver].kind() {
-                declaration.params[index + receiver] =
-                    runtime::composable_function(&signature.params);
+                declaration.params[index + receiver] = runtime::composable_function_of(signature);
             }
         }
         if taker.returns_lambda {
             if let TyKind::Fun(signature) = declaration.ret.kind() {
-                declaration.ret = runtime::composable_function(&signature.params);
+                declaration.ret = runtime::composable_function_of(signature);
             }
         }
         ir.plugin_extended_signatures.insert(taker.function);
@@ -1018,12 +1017,17 @@ fn pass_composer_to_member(
     *args = physical;
 }
 
+/// The type a parameter has once the plugin ran. A defaulted reference parameter is nullable, since
+/// a call that omits it passes `null` in its place (`ComposerParamTransformer`).
 fn physical_type(parameter: &TrackedParameter) -> Ty {
-    match (parameter.lambda, parameter.ty.kind()) {
-        (Some(_), TyKind::Fun(signature)) => {
-            runtime::composable_callback(&signature.params, signature.ret)
-        }
+    let ty = match (parameter.lambda, parameter.ty.kind()) {
+        (Some(_), TyKind::Fun(signature)) => runtime::composable_function_of(signature),
         _ => parameter.ty,
+    };
+    if parameter.default.is_some() && placeholder(parameter.ty) == IrConst::Null {
+        Ty::nullable(ty)
+    } else {
+        ty
     }
 }
 
