@@ -1607,7 +1607,7 @@ where
             diags,
         );
         no_expect_for_actual::report_weak_incompatibilities(
-            &mismatches.incompatible_results,
+            &mismatches.weak_incompatibilities,
             &files,
             &pass1_headers,
             session,
@@ -1851,7 +1851,7 @@ where
                 inferred_returns: &inferred_returns,
                 expect_members: &expect_members,
                 expect_classifiers: &expect_classifiers,
-                incompatible_results: &mismatches.incompatible_results,
+                weak_incompatibilities: &mismatches.weak_incompatibilities,
                 expect_headers: &mismatches.expect_classifier_headers,
             };
             no_expect_for_actual::report(

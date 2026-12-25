@@ -165,9 +165,27 @@ pub struct ExpectActualMismatches {
     pub expect_classifier_headers: crate::fx_hash::HashMap<DeclarationId, RenderedClassifierHeader>,
     /// `expect` members several `actual` members implement equally well.
     pub ambiguous_expects: Vec<AmbiguousExpect>,
-    /// Each `actual` callable or property whose written result type is not its `expect`'s, with
-    /// the `expect` it was paired with. The pair stands; the implementation is what is wrong.
-    pub incompatible_results: crate::fx_hash::HashMap<DeclarationId, DeclarationId>,
+    /// Each `actual` callable or property that differs from the `expect` it was paired with in a
+    /// way the reference compiler checks only after pairing. The pair stands; the implementation
+    /// is what is wrong.
+    pub weak_incompatibilities: crate::fx_hash::HashMap<DeclarationId, WeakIncompatibilities>,
+}
+
+/// What an `actual` writes differently from its `expect` once the two are paired.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum WeakIncompatibility {
+    /// A value parameter is named otherwise.
+    ParameterNames,
+    /// The written result type is another type.
+    ReturnType,
+}
+
+/// Every way one paired `actual` differs from its `expect`, in the order the reference compiler
+/// checks and reports them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct WeakIncompatibilities {
+    pub expect: DeclarationId,
+    pub reasons: Vec<WeakIncompatibility>,
 }
 
 /// An `expect` member that several compatible `actual` declarations implement, so none can be
@@ -914,6 +932,46 @@ pub fn actualization(
                         )
                 });
         ShapeMismatch::of(bounds_match, inputs_match)
+    }
+
+    /// `Some(true)` when both sides are callables with as many value parameters and one of them is
+    /// named otherwise. Context parameters are not value parameters and are not compared.
+    fn parameter_names_differ(
+        headers: &StreamedHeaderModule,
+        pair: ActualizedDeclarationPair,
+    ) -> Option<bool> {
+        let (
+            HeaderDeclarationKind::Callable {
+                parameters: expect_parameters,
+                ..
+            },
+            HeaderDeclarationKind::Callable {
+                parameters: actual_parameters,
+                ..
+            },
+        ) = (
+            headers.syntax.declaration(pair.expect)?.kind,
+            headers.syntax.declaration(pair.actual)?.kind,
+        )
+        else {
+            return None;
+        };
+        let value_names = |parameters| {
+            headers
+                .syntax
+                .parameters(parameters)
+                .iter()
+                .filter(|parameter| {
+                    parameter.context_kind == crate::types::ContextParameterKind::default()
+                })
+                .map(|parameter| parameter.name)
+                .collect::<Vec<_>>()
+        };
+        let (expect, actual) = (
+            value_names(expect_parameters),
+            value_names(actual_parameters),
+        );
+        (expect.len() == actual.len()).then(|| expect != actual)
     }
 
     /// Whether an `actual` callable or property declares the result type its `expect` does.
@@ -2051,10 +2109,24 @@ pub fn actualization(
             .expect("a classifier pair has an expect root")
         })
     });
-    let incompatible_results = pairs
+    let weak_incompatibilities = pairs
         .iter()
-        .filter(|pair| results_differ(headers, bindings, &actualized_aliases, **pair) == Some(true))
-        .map(|pair| (pair.actual, pair.expect))
+        .filter_map(|&pair| {
+            let mut reasons = Vec::new();
+            if parameter_names_differ(headers, pair) == Some(true) {
+                reasons.push(WeakIncompatibility::ParameterNames);
+            }
+            if results_differ(headers, bindings, &actualized_aliases, pair) == Some(true) {
+                reasons.push(WeakIncompatibility::ReturnType);
+            }
+            (!reasons.is_empty()).then_some((
+                pair.actual,
+                WeakIncompatibilities {
+                    expect: pair.expect,
+                    reasons,
+                },
+            ))
+        })
         .collect();
     let mut lexical_classifiers = declaration_pairs::with_nominal_aliases(
         headers,
@@ -2079,7 +2151,7 @@ pub fn actualization(
             incompatible_actuals,
             expect_classifier_headers,
             ambiguous_expects,
-            incompatible_results,
+            weak_incompatibilities,
         },
     }
 }

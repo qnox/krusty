@@ -73,10 +73,9 @@ pub(in crate::frontend) struct Counterparts<'a> {
     /// Each `expect` classifier's own name and shape, for an incompatibility with its `actual`.
     pub(in crate::frontend) expect_classifiers:
         &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, ExpectClassifier>,
-    /// Each `actual` callable or property whose result type is not its `expect`'s, with that
-    /// `expect`.
-    pub(in crate::frontend) incompatible_results:
-        &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::DeclarationId>,
+    /// Each paired `actual` that differs from its `expect` in a way checked after pairing.
+    pub(in crate::frontend) weak_incompatibilities:
+        &'a crate::fx_hash::HashMap<crate::fir::DeclarationId, crate::fir::WeakIncompatibilities>,
     /// The type-parameter list and supertypes of each incompatible `expect` classifier.
     pub(in crate::frontend) expect_headers: &'a crate::fx_hash::HashMap<
         crate::fir::DeclarationId,
@@ -866,13 +865,13 @@ pub(super) fn report(
         // internal error at its own name, so a declaration the source wrote never disappears
         // because a lookup returned nothing.
         let stable = actual.declaration;
-        if let Some((stable, &expect)) = stable.and_then(|stable| {
+        if let Some((stable, weak)) = stable.and_then(|stable| {
             counterparts
-                .incompatible_results
-                .get_key_value(&stable)
-                .map(|(_, expect)| (stable, expect))
+                .weak_incompatibilities
+                .get(&stable)
+                .map(|weak| (stable, weak))
         }) {
-            actual.report_incompatible_result(stable, expect, counterparts, &declarations, diags);
+            actual.report_weak_incompatibilities(stable, weak, counterparts, &declarations, diags);
         }
         match stable
             .ok_or("has no stable declaration identity")
@@ -953,11 +952,11 @@ fn type_parameter_mismatch_expect(
 }
 
 impl UnmatchedActual {
-    /// This declaration is paired with `expect` and writes another result type than it.
-    fn report_incompatible_result(
+    /// This declaration is paired with `weak.expect` and differs from it in every way `weak` lists.
+    fn report_weak_incompatibilities(
         &self,
         stable: crate::fir::DeclarationId,
-        expect: crate::fir::DeclarationId,
+        weak: &crate::fir::WeakIncompatibilities,
         counterparts: &Counterparts<'_>,
         declarations: &ResolvedDeclarations<'_>,
         diags: &mut DiagSink,
@@ -965,25 +964,24 @@ impl UnmatchedActual {
         let rendered = self.render(stable, declarations).and_then(|actual| {
             counterparts
                 .expect_members
-                .get(&expect)
+                .get(&weak.expect)
                 .cloned()
                 .ok_or("has an expect counterpart whose syntax was not read")
                 .map(|expect| (expect, actual))
         });
-        match rendered {
-            Ok((expect, actual)) => diags.error_named(
-                self.name,
-                crate::diag::names::EXPECT_ACTUAL_INCOMPATIBLE_RETURN_TYPE,
-                crate::diagnostic_wording::expect_actual_incompatible(
-                    &expect,
-                    &actual,
-                    crate::diagnostic_wording::RETURN_TYPE_REASON,
+        for &reason in &weak.reasons {
+            let (name, text) = crate::diagnostic_wording::weak_incompatibility(reason);
+            match &rendered {
+                Ok((expect, actual)) => diags.error_named(
+                    self.name,
+                    name,
+                    crate::diagnostic_wording::expect_actual_incompatible(expect, actual, text),
                 ),
-            ),
-            Err(unreachable) => diags.internal_error(
-                self.name,
-                format!("internal error: this actual declaration {unreachable}"),
-            ),
+                Err(unreachable) => diags.internal_error(
+                    self.name,
+                    format!("internal error: this actual declaration {unreachable}"),
+                ),
+            }
         }
     }
 
