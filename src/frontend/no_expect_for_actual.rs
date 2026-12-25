@@ -36,7 +36,7 @@
 mod ambiguous;
 mod ir_incompatibility;
 pub(super) use ambiguous::{report as report_ambiguous_actuals, ModuleNames};
-pub(super) use ir_incompatibility::report_incompatible_classifiers;
+pub(super) use ir_incompatibility::{report_incompatible_classifiers, report_mismatched_callables};
 mod candidates;
 mod expected;
 mod members;
