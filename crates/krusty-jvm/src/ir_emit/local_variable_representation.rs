@@ -549,9 +549,7 @@ impl Emitter<'_> {
 
     /// Whether `index` is the receiver temporary of a later link of a folded safe-call chain.
     fn is_chained_receiver(&self, index: u32) -> bool {
-        self.safe_call_exit_temporaries
-            .values()
-            .any(|temporaries| temporaries.contains(&index))
+        self.safe_call_chains.is_chained_receiver(index)
     }
 
     /// The holders of one inline lambda invocation's operands, which start `statements`; returns
@@ -648,6 +646,7 @@ impl Emitter<'_> {
         // A declaration without a source initializer holds the parser's zero placeholder. kotlinc's
         // `visitVariable` marks such a declaration before it pushes the default value.
         let default_value = is_deferred_zero(self.ir, declaration, initializer);
+        self.note_bound_continuation(declaration, initializer);
         if default_value {
             self.mark_declared_initializer_line(declaration, initializer, code);
         }
@@ -791,7 +790,12 @@ impl Emitter<'_> {
             {
                 self.mark_expression_line(initializer, line, code);
             } else {
-                self.mark_expression_start(initializer, code);
+                // The store re-marks the chain's start, which kotlinc puts on the innermost
+                // selector of a safe-call chain.
+                let start = self
+                    .safe_call_chain_start_anchor(initializer)
+                    .unwrap_or(initializer);
+                self.mark_expression_start(start, code);
             }
         }
         self.adapt_physical_operand(source, semantic, Some(semantic_ty), slot_ty, code);

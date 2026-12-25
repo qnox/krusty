@@ -494,6 +494,7 @@ impl FileAnalysis {
                     name,
                     ty,
                     init,
+                    ..
                 }
                 | Stmt::LocalDelegate {
                     is_var: _,
@@ -516,7 +517,7 @@ impl FileAnalysis {
                         priority: 3,
                     });
                 }
-                Stmt::LocalLateinit { name, ty } => {
+                Stmt::LocalLateinit { name, ty, .. } => {
                     result.push(ScopedCompletionSymbol {
                         scope: enclosing_scope,
                         declared_at: statement_span.hi,

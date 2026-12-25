@@ -37,6 +37,14 @@ pub enum InvalidIrContract {
         secondary: u32,
         parameter: u32,
     },
+    /// A same-module local/member call carries a type-argument list whose length disagrees with the
+    /// callee's own declared type parameters.
+    LocalCallTypeArgumentCount {
+        expression: u32,
+        function: crate::ir::FunId,
+        expected: usize,
+        actual: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -153,9 +161,10 @@ fn validate_callee(callee: &Callee) -> Result<(), UndeterminedIrType> {
             }
             Ok(())
         }
-        Callee::Local(_)
-        | Callee::LocalWithDefaults { .. }
-        | Callee::ClassStatic { .. }
+        Callee::Local { type_arguments, .. } | Callee::LocalWithDefaults { type_arguments, .. } => {
+            reject_all("local call type argument", type_arguments.iter().copied())
+        }
+        Callee::ClassStatic { .. }
         | Callee::ClassStaticWithDefaults { .. }
         | Callee::ClassStaticDefault { .. }
         | Callee::LocalDefault(_)
@@ -411,7 +420,6 @@ fn validate_expr(expression: &IrExpr) -> Result<(), UndeterminedIrType> {
         | IrExpr::SetField { .. }
         | IrExpr::GetStatic(_)
         | IrExpr::SetStatic { .. }
-        | IrExpr::MethodCall { .. }
         | IrExpr::EnumEntry { .. }
         | IrExpr::StaticInstance { .. }
         | IrExpr::ExternalStaticField { .. }
@@ -435,6 +443,9 @@ fn validate_expr(expression: &IrExpr) -> Result<(), UndeterminedIrType> {
         | IrExpr::LateinitCheck { .. }
         | IrExpr::ExternalStaticInstance { .. }
         | IrExpr::Throw { .. } => Ok(()),
+        IrExpr::MethodCall { type_arguments, .. } => {
+            reject_all("method call type argument", type_arguments.iter().copied())
+        }
     }
 }
 
@@ -937,6 +948,50 @@ impl IrFile {
                 });
             }
         }
+        for (expression, node) in self.exprs.iter().enumerate() {
+            let (function, actual) = match node {
+                IrExpr::Call { callee, .. } => match &**callee {
+                    Callee::Local {
+                        function,
+                        type_arguments,
+                    }
+                    | Callee::LocalWithDefaults {
+                        function,
+                        type_arguments,
+                        ..
+                    } => (*function, type_arguments.len()),
+                    _ => continue,
+                },
+                IrExpr::MethodCall {
+                    class,
+                    index,
+                    type_arguments,
+                    ..
+                } => {
+                    let Some(&function) = self
+                        .classes
+                        .get(*class as usize)
+                        .and_then(|declaration| declaration.methods.get(*index as usize))
+                    else {
+                        continue;
+                    };
+                    (function, type_arguments.len())
+                }
+                _ => continue,
+            };
+            let expected = self
+                .signatures
+                .get(&function)
+                .map_or(0, |signature| signature.declared_type_parameters().count());
+            if actual != expected {
+                return Err(InvalidIrContract::LocalCallTypeArgumentCount {
+                    expression: expression as u32,
+                    function,
+                    expected,
+                    actual,
+                });
+            }
+        }
         Ok(())
     }
 }
@@ -1228,5 +1283,133 @@ mod tests {
                 ty: Ty::Error,
             })
         );
+    }
+
+    fn add_generic_local_fun(
+        ir: &mut IrFile,
+        name: &str,
+        own_type_params: usize,
+    ) -> crate::ir::FunId {
+        let function = ir.add_fun(IrFunction {
+            name: name.to_string(),
+            param_checks: Vec::new(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: false,
+            dispatch_receiver: None,
+        });
+        let captured = IrTypeParameter {
+            name: "Outer".to_string(),
+            semantic_name: "\0tp:closure:Outer".to_string(),
+            bounds: Vec::new(),
+            variance: crate::types::TypeVariance::Invariant,
+            reified: false,
+            captured_from_enclosing: true,
+            erased_upper_bound: None,
+        };
+        let mut type_params = vec![captured];
+        for index in 0..own_type_params {
+            type_params.push(IrTypeParameter {
+                name: format!("T{index}"),
+                semantic_name: format!("T{index}"),
+                bounds: Vec::new(),
+                variance: crate::types::TypeVariance::Invariant,
+                reified: false,
+                captured_from_enclosing: false,
+                erased_upper_bound: None,
+            });
+        }
+        ir.signatures.insert(
+            function,
+            IrGenericSig {
+                type_params,
+                params: Vec::new(),
+                ret: Some(Ty::Unit),
+                supers: Vec::new(),
+            },
+        );
+        function
+    }
+
+    #[test]
+    fn validates_local_and_method_call_type_argument_counts_using_declared_formals() {
+        let mut ir = IrFile::default();
+        let function = add_generic_local_fun(&mut ir, "genericLocal", 1);
+        let mut class_decl = IrClass::synthetic(crate::types::type_name("sample/Box"));
+        class_decl.methods.push(function);
+        let class = ir.add_class(class_decl);
+        let receiver = ir.add_expr(IrExpr::UnitInstance);
+        let call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Local {
+                function,
+                type_arguments: Box::new([Ty::String]),
+            }),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        let defaulted = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::LocalWithDefaults {
+                function,
+                defaults: Box::new([0]),
+                type_arguments: Box::new([Ty::Int]),
+            }),
+            dispatch_receiver: None,
+            args: Vec::new(),
+        });
+        let method = ir.add_expr(IrExpr::MethodCall {
+            class,
+            index: 0,
+            receiver,
+            args: Vec::new(),
+            type_arguments: Box::new([Ty::Boolean]),
+        });
+        assert_eq!(ir.validate_semantic_contracts(), Ok(()));
+
+        for (expr, replacement) in [
+            (
+                call,
+                IrExpr::Call {
+                    callee: Box::new(Callee::local(function)),
+                    dispatch_receiver: None,
+                    args: Vec::new(),
+                },
+            ),
+            (
+                defaulted,
+                IrExpr::Call {
+                    callee: Box::new(Callee::LocalWithDefaults {
+                        function,
+                        defaults: Box::new([0]),
+                        type_arguments: Box::default(),
+                    }),
+                    dispatch_receiver: None,
+                    args: Vec::new(),
+                },
+            ),
+            (
+                method,
+                IrExpr::MethodCall {
+                    class,
+                    index: 0,
+                    receiver,
+                    args: Vec::new(),
+                    type_arguments: Box::new([Ty::Boolean, Ty::String]),
+                },
+            ),
+        ] {
+            let previous = std::mem::replace(&mut ir.exprs[expr as usize], replacement);
+            let expected_actual = if expr == method { 2 } else { 0 };
+            assert_eq!(
+                ir.validate_semantic_contracts(),
+                Err(InvalidIrContract::LocalCallTypeArgumentCount {
+                    expression: expr,
+                    function,
+                    expected: 1,
+                    actual: expected_actual,
+                })
+            );
+            ir.exprs[expr as usize] = previous;
+        }
     }
 }
