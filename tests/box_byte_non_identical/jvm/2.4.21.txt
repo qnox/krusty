@@ -471,8 +471,6 @@ inlineClasses/genericUnderlyingValue/array.kt
 inlineClasses/genericUnderlyingValue/simple2.kt
 inlineClasses/hiddenConstructor/sealedClassConstructor.kt
 inlineClasses/hiddenConstructor/sealedClassConstructorGeneric.kt
-inlineClasses/initBlock.kt
-inlineClasses/initBlockGeneric.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
 inlineClasses/inlineClassesCheckCast.kt
