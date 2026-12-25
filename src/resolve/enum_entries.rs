@@ -1199,6 +1199,9 @@ impl Checker<'_> {
         expression: ExprId,
         name: &str,
     ) -> Option<Ty> {
+        if let Some(ty) = self.imported_classifier_property(expression, name) {
+            return Some(ty);
+        }
         let mut values = self.resolver().nearest_scope_level_values(name);
         let mut seen = Vec::new();
         values.retain(|value| match value {

@@ -38636,9 +38636,6 @@ impl<'a> Checker<'a> {
                 if let Some(ty) = self.read_imported_enum_entry(e, &n) {
                     return self.set(e, ty);
                 }
-                if let Some(ty) = self.imported_classifier_property(e, &n) {
-                    return ty;
-                }
                 if self
                     .demand_rejects
                     .is_some_and(|rejects| rejects(&n, self.span(e)))
