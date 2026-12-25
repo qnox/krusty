@@ -13,6 +13,7 @@ use super::def_file::DefFile;
 use super::library::{interop_library, CinteropError, InteropDependency, InteropRequest};
 use super::link_facts::{self, LinkerOptions};
 use super::preprocessor::IncludeDir;
+use crate::linker::ImportLibrary;
 use crate::NativeTarget;
 use krusty::klib::write::KlibStamp;
 use krusty::kotlin_version::KotlinVersion;
@@ -159,7 +160,8 @@ pub(super) fn dependencies(
 /// Build the interop library `options` describe and write it; returns where it was written.
 pub fn build_interop_library(options: &CinteropOptions) -> Result<PathBuf, CinteropError> {
     let sysroot = target_sysroot(options.target)?;
-    build_below_sysroot(options, sysroot)
+    let c_library = link_facts::target_c_library(&sysroot, options.target)?;
+    build_below_sysroot(options, sysroot, c_library)
 }
 
 /// The sysroot of `target`: the C library archive krusty pins for the target
@@ -175,10 +177,12 @@ pub fn target_sysroot(target: NativeTarget) -> Result<PathBuf, CinteropError> {
     krusty::toolchain::native_sysroot::native_sysroot(konan_target).map_err(CinteropError)
 }
 
-/// [`build_interop_library`] reading the target's headers below `sysroot`.
+/// [`build_interop_library`] reading the target's headers below `sysroot`, with the target C
+/// library's export facts (`c_library`) carried beside the library's own link facts.
 fn build_below_sysroot(
     options: &CinteropOptions,
     sysroot: PathBuf,
+    c_library: Option<ImportLibrary>,
 ) -> Result<PathBuf, CinteropError> {
     let def =
         match &options.def {
@@ -234,7 +238,7 @@ fn build_below_sysroot(
         .map_err(|error| CinteropError(format!("linkerOpts: {error}")))?;
     linker_words.extend(options.linker_options.iter().cloned());
     let mut imports = link_facts::capture(&LinkerOptions::parse(&linker_words)?, options.target)?;
-    imports.extend(link_facts::target_c_library(&sysroot, options.target)?);
+    imports.extend(c_library);
 
     let mut writer = interop_library(InteropRequest {
         def: &def,
@@ -329,7 +333,7 @@ mod tests {
         );
         options.def = Some(def);
         options.no_pack = true;
-        let written = build_below_sysroot(&options, sysroot).expect("builds the library");
+        let written = build_below_sysroot(&options, sysroot, None).expect("builds the library");
         let manifest =
             std::fs::read_to_string(written.join("default/manifest")).expect("the manifest");
         assert!(
