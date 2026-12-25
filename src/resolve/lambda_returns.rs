@@ -950,16 +950,15 @@ impl Checker<'_> {
 
     /// Report a `return@label` whose label denotes no enclosing lambda.
     ///
-    /// The reference compiler words this `unresolved label.` and points at the `@` token rather than
+    /// The reference compiler words this `unresolved label.` and covers the `@label` rather than
     /// the `return` keyword, for an unknown name and for a name whose lambda does not enclose the
-    /// return alike. The `@` span is the parser's record; without it the only position available is
-    /// the whole statement or expression, which underlines the wrong thing.
+    /// return alike. The label's span is the parser's record; without it the only position available
+    /// is the whole statement or expression, which underlines the wrong thing.
     pub(super) fn report_unresolved_statement_label(&mut self, statement: StmtId) {
         let span = self
             .file
             .return_label_spans
             .statement(statement)
-            .map(|label| Span::new(label.lo, label.lo + 1))
             .unwrap_or(self.file.stmt_spans[statement.0 as usize]);
         self.diags
             .report_error(span, crate::diagnostic_wording::unresolved_label());
@@ -982,7 +981,6 @@ impl Checker<'_> {
             .file
             .return_label_spans
             .expression(expression)
-            .map(|label| Span::new(label.lo, label.lo + 1))
             .unwrap_or(self.span(expression));
         self.diags
             .report_error(span, crate::diagnostic_wording::unresolved_label());
@@ -1076,6 +1074,45 @@ impl Checker<'_> {
                     signature.ret,
                     bounded,
                 ),
+            },
+            label,
+        )
+    }
+
+    /// A lambda literal against the complete function type its call's shape fixed, with the inputs
+    /// the shape specialized. `bounded` holds, per source argument, which of those results only the
+    /// call's expected type fixed: those stay bounds, as in
+    /// [`Self::check_lambda_against_expected_result`].
+    pub(super) fn check_shaped_lambda_literal(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        lambda: ExprId,
+        (signature, specialized_params): (&'static crate::types::FnSig, &[Ty]),
+        (shape, argument): (Option<&crate::symbol_resolver::LambdaCallShape>, usize),
+        label: Option<&str>,
+    ) -> Ty {
+        let bounded = shape
+            .and_then(|shape| shape.bounded_results.as_ref())
+            .is_some_and(|bounded| bounded.get(argument) == Some(&true));
+        if !bounded {
+            return self.check_lambda_with_fixed_function_type_and_params_labeled(
+                scope,
+                lambda,
+                signature,
+                specialized_params,
+                signature.has_receiver,
+                label,
+            );
+        }
+        let result_constraint = self.lambda_result_constraint(scope, lambda, signature.ret, true);
+        self.check_lambda_with_function_type_and_params_mode_labeled(
+            scope,
+            lambda,
+            super::FunctionLambdaShape {
+                signature,
+                specialized_params,
+                has_receiver: signature.has_receiver,
+                result_constraint,
             },
             label,
         )
