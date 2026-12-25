@@ -840,6 +840,36 @@ pub(super) fn retain_ranked<T>(
     remaining.into_iter().map(|(index, _)| index).collect()
 }
 
+/// Kotlin's eager lambda analysis: once a lambda body has been checked, a candidate whose
+/// lambda result does not fit its parameter drops out while another one fits.
+pub(super) fn retain_eager_lambda_fits<T>(
+    file: &crate::ast::File,
+    items: &[T],
+    indices: &mut Vec<usize>,
+    ranked: impl Fn(&T) -> &RankedMemberExtension,
+) {
+    super::call_applicability::retain_eager_fits(file, indices, |index| {
+        ranked(&items[*index]).lambda_result_fits
+    });
+}
+
+/// The lambda-return refinement of a most-specific tie between member extensions; the same
+/// rule an ordinary call applies after its own most-specific step.
+pub(super) fn refine_lambda_result_tie<'a, T>(
+    file: &crate::ast::File,
+    call: (&[ExprId], &[Ty]),
+    items: &'a [T],
+    indices: &mut Vec<usize>,
+    facts: impl Fn(&'a T) -> (&'a crate::libraries::FunctionInfo, &'a [Ty], bool),
+) {
+    let mut tied = indices
+        .iter()
+        .map(|index| (*index, &items[*index]))
+        .collect::<Vec<_>>();
+    super::call_applicability::refine_lambda_tie(file, call, &mut tied, |(_, item)| facts(item));
+    *indices = tied.into_iter().map(|(index, _)| index).collect();
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ordinary_dispatch_first, ImplicitReceiver, MemberExtensionFunctionSelection};
@@ -914,34 +944,4 @@ mod tests {
             ]
         );
     }
-}
-
-/// Kotlin's eager lambda analysis: once a lambda body has been checked, a candidate whose
-/// lambda result does not fit its parameter drops out while another one fits.
-pub(super) fn retain_eager_lambda_fits<T>(
-    file: &crate::ast::File,
-    items: &[T],
-    indices: &mut Vec<usize>,
-    ranked: impl Fn(&T) -> &RankedMemberExtension,
-) {
-    super::call_applicability::retain_eager_fits(file, indices, |index| {
-        ranked(&items[*index]).lambda_result_fits
-    });
-}
-
-/// The lambda-return refinement of a most-specific tie between member extensions; the same
-/// rule an ordinary call applies after its own most-specific step.
-pub(super) fn refine_lambda_result_tie<'a, T>(
-    file: &crate::ast::File,
-    call: (&[ExprId], &[Ty]),
-    items: &'a [T],
-    indices: &mut Vec<usize>,
-    facts: impl Fn(&'a T) -> (&'a crate::libraries::FunctionInfo, &'a [Ty], bool),
-) {
-    let mut tied = indices
-        .iter()
-        .map(|index| (*index, &items[*index]))
-        .collect::<Vec<_>>();
-    super::call_applicability::refine_lambda_tie(file, call, &mut tied, |(_, item)| facts(item));
-    *indices = tied.into_iter().map(|(index, _)| index).collect();
 }
