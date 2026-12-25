@@ -1957,6 +1957,7 @@ fn emit_class(
             .map(|(_, parameter)| parameter.as_str())
             .or(field.type_param.as_deref());
         let field_sig = signature_formatter
+            .for_field(c, name)
             .field_signature(
                 ty,
                 type_parameter,
@@ -2893,6 +2894,7 @@ fn emit_enum_class(
             .flatten();
         let access = field_visibility::declared_field_access(c, field_index, false);
         let signature = signature_formatter
+            .for_field(c, &f.name)
             .field_signature(
                 &f.ty,
                 f.type_param.as_deref(),

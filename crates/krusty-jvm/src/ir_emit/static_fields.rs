@@ -131,7 +131,9 @@ pub(super) fn emit_statics(ir: &IrFile, facade: &str, cw: &mut ClassWriter, env:
         // A PARAMETERIZED type (`val xs: List<String>`) carries its full generic `Signature`, exactly
         // as the same property declared inside a class does — the facade's field table is a different
         // emitter, and without this a top-level property's element type was lost to erasure.
-        let signature = signature_formatter.field_signature(&s.ty, None, s.is_var);
+        let signature = signature_formatter
+            .for_static(static_index)
+            .field_signature(&s.ty, None, s.is_var);
         // A reference-typed facade static carries kotlinc's nullability annotation like any other
         // backing field, except a `lateinit` one, which holds null until assigned.
         let field_ann = (!s.is_lateinit)
@@ -811,6 +813,7 @@ fn declare_static_field(
         .then(|| super::declared_static_annotation(s))
         .flatten();
     let signature = signature_formatter
+        .for_static(static_index)
         .field_signature(&s.ty, None, s.is_var)
         .filter(|_| !s.property_delegate);
     cw.add_field_late_sig(
@@ -1969,6 +1972,7 @@ pub(super) fn declare_interface_statics(
         let descriptor = type_descriptor(jt);
         let value = property.init.and_then(|init| constant_value(ir, init));
         let signature = signature_formatter
+            .for_static(static_index as u32)
             .field_signature(&property.ty, None, property.is_var)
             .filter(|_| !property.property_delegate);
         let nullability = crate::declared_type_nullability::declared_annotation(property.ty, jt);
@@ -2020,6 +2024,7 @@ pub(super) fn declare_interface_statics(
         let jt = jvm_declared_ty(&s.ty);
         let descriptor = type_descriptor(jt);
         let signature = signature_formatter
+            .for_static(static_index as u32)
             .field_signature(&s.ty, None, s.is_var)
             .filter(|_| !s.property_delegate);
         let nullability = crate::declared_type_nullability::declared_annotation(s.ty, jt);

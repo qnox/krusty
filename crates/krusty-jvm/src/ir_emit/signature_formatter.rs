@@ -6,6 +6,7 @@ use krusty::types::TyKind;
 
 mod constructor_positions;
 mod declaration_types;
+mod declaration_wildcards;
 mod type_arguments;
 mod value_class_positions;
 
@@ -49,6 +50,9 @@ pub(super) enum Wildcards {
     /// kotlinc's `GENERIC_ARGUMENT` mode, below a supertype's arguments and in a type parameter's
     /// bound: every declaration-site variance is written, redundant or not, at every depth.
     Generic,
+    /// Every position of a declaration under `@JvmSuppressWildcards`: declaration-site variance is
+    /// written nowhere, at any depth.
+    Omitted,
 }
 
 impl Wildcards {
@@ -70,6 +74,7 @@ impl Wildcards {
             (Self::Declared, TypeVariance::Invariant) => Self::Suppressed,
             (Self::Suppressed, TypeVariance::In) => Self::Reopened,
             (Self::Supertype | Self::Generic, _) => Self::Generic,
+            (Self::Omitted, _) => Self::Omitted,
             (mode, _) => mode,
         }
     }
@@ -106,6 +111,8 @@ pub(super) struct JvmSignatureFormatter<'a> {
     ir: &'a IrFile,
     symbols: &'a dyn BackendClassifierSource,
     run: &'a EmitRun,
+    /// `@JvmSuppressWildcards` as the declaration being signed reads it.
+    suppress: Option<bool>,
 }
 
 /// One classifier's own parameters within the common own-first, then captured argument layout.
@@ -218,6 +225,7 @@ impl<'a> JvmSignatureFormatter<'a> {
             ir,
             symbols: env.signature_symbols,
             run: env.run,
+            suppress: None,
         }
     }
 
@@ -227,7 +235,12 @@ impl<'a> JvmSignatureFormatter<'a> {
         symbols: &'a dyn BackendClassifierSource,
         run: &'a EmitRun,
     ) -> Self {
-        Self { ir, symbols, run }
+        Self {
+            ir,
+            symbols,
+            run,
+            suppress: None,
+        }
     }
 
     fn current_class(&self, classifier: TypeName) -> Option<&krusty::ir::IrClass> {
@@ -497,6 +510,7 @@ impl<'a> JvmSignatureFormatter<'a> {
     /// parameter is `in`, and a `Nothing?` result leaves the continuation raw. Any other result's
     /// nullability is not written (`String?` signs as `-Ljava/lang/String;`).
     pub(super) fn continuation(&self, result: Ty, wildcards: Wildcards) -> Option<String> {
+        let wildcards = self.position(wildcards);
         // A starred result is read as its bound, as the function type's own result is.
         let result = match result.kind() {
             TyKind::StarProjection(bound) => bound,
@@ -507,8 +521,9 @@ impl<'a> JvmSignatureFormatter<'a> {
         }
         // Below a supertype's arguments every declaration-site variance is written, redundant or
         // not: `Function1<Continuation<-Object>;Object>`, the `in` over `Any` kept.
-        let wildcard = if wildcards != Wildcards::Generic
-            && self.wildcard_is_redundant(TypeVariance::In, result)?
+        let wildcard = if wildcards == Wildcards::Omitted
+            || (wildcards != Wildcards::Generic
+                && self.wildcard_is_redundant(TypeVariance::In, result)?)
         {
             ""
         } else {
@@ -622,6 +637,7 @@ impl<'a> JvmSignatureFormatter<'a> {
     /// type. This is a structural choice, not a recovery path after semantic formatting failed. A
     /// value class is spelled as the type it is carried as (see `value_class_positions`).
     pub(super) fn method_ty(&self, ty: &Ty, wildcards: Wildcards) -> Option<String> {
+        let wildcards = self.position(wildcards);
         if let Some((expanded, wildcards)) = self.value_class_position(*ty, wildcards) {
             return self.method_ty(&expanded, wildcards);
         }
@@ -664,6 +680,7 @@ impl<'a> JvmSignatureFormatter<'a> {
     /// use-site argument. Explicit Kotlin `in`/`out` projections already carry their own direction
     /// and take precedence.
     pub(super) fn ty_at(&self, ty: &Ty, wildcards: Wildcards) -> Option<String> {
+        let wildcards = self.position(wildcards);
         if let TyKind::Nullable(inner)
         | TyKind::PlatformNullable(inner)
         | TyKind::MutabilityFlexible(inner)
