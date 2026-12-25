@@ -409,17 +409,7 @@ fn a_generic_extension_getter_captures_a_projected_receiver() {
     )
     .unwrap();
     let library = work.0.join("captured-receiver");
-    let output = std::process::Command::new(root.join("bin/kotlinc-native"))
-        .args(["-p", "library", "-nopack", "-o"])
-        .arg(&library)
-        .arg(&source)
-        .output()
-        .expect("run exact captured receiver producer");
-    assert!(
-        output.status.success(),
-        "producer: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    super::produce_native_library(&root, &library, &source);
     let libraries = KlibLibraries::open(&[
         crate::klib_libraries::KlibLibraryInput::platform_stdlib(
             root.join("klib/common/stdlib"),
