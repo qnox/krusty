@@ -186,6 +186,8 @@ pub(super) struct ClosureRoots<'r, 'a> {
     /// The dependency members the emitted source calls through dispatch, which release the
     /// inherited defaults implementing them as a walked body's call does.
     pub(super) dispatched_calls: &'r HashSet<KlibDependencyCallable>,
+    /// The prepared inline-function copies a call of a suspend inline function expands from.
+    pub(super) expansion_copies: &'r KlibDeclarationBodies,
 }
 
 /// Freeze declaration contracts along the exact producer graph before ordinary body lowering.
@@ -202,6 +204,7 @@ pub(super) fn declarations(
 ) -> Result<FrozenClosure, String> {
     // Each callee, with the materialized class whose member's body calls it.
     let root_objects = roots.objects;
+    let expansion_copies = roots.expansion_copies;
     let mut visited = HashSet::default();
     let mut js_externals = HashMap::default();
     let mut authorized_member_edges = HashMap::default();
@@ -797,6 +800,18 @@ pub(super) fn declarations(
                 }
             }
             hold_local_class_defaults(&mut state, &emitted.inherited_defaults);
+            // A call of a suspend inline function expands the copy its library prepared, so the
+            // callables that copy names are reached with it.
+            state.pending.extend(
+                bodies
+                    .expansion_copy_callables(
+                        expansion_copies,
+                        &identity,
+                        crate::klib_lowering::EMITTED_CALL_FORMS,
+                    )
+                    .into_iter()
+                    .map(|callee| (callee, None)),
+            );
             // A default member of an interface calls the private members of its interface as a
             // member of a materialized class calls those of its class.
             let member_class = selected
