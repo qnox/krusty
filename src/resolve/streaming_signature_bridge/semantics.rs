@@ -1914,6 +1914,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     &kinds,
                     &resolved_type_arguments,
                     beside_reference,
+                    expected.map(crate::fir::ResolvedTy::get),
                 ) {
                     specialized_parameters = parameters;
                 }
