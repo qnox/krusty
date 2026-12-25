@@ -61,9 +61,10 @@ pub use target_intrinsics::{KlibIntrinsicCallable, KlibIntrinsicFacts};
 
 /// Declarations of a set of KLIB libraries, published as one symbol source.
 ///
-/// The loaded declarations are immutable and shared; the identities a compilation selects are its
-/// own. [`KlibLibraries::for_compilation`] starts another compilation over the same declarations
-/// without decoding or loading them again.
+/// The loaded declarations are immutable and shared, as are the identities, lookups and
+/// declaration memos derived from them at one API level; each compilation walks its own body
+/// graph. [`KlibLibraries::for_compilation`] starts another compilation over the same
+/// declarations without decoding or loading them again.
 /// What every compilation over one input set shares: declarations, bodies and reference bindings,
 /// all read-only once built.
 #[derive(Clone)]
@@ -76,7 +77,8 @@ pub(crate) struct SharedKlibParts {
     per_api_table: PerApiTable,
 }
 
-/// What a compilation derives from its libraries at one API level.
+/// What compilations over one library set derive from it at one API level and share. Each value
+/// is a function of the declarations and the level alone, whichever compilation asked first.
 #[derive(Default)]
 pub(crate) struct PerApi {
     identities: external_identities::ExternalIdentities,
@@ -109,6 +111,10 @@ pub struct KlibLibraries {
     body_snapshot: Option<crate::libraries::DependencyBodySnapshot>,
     per: std::sync::Arc<PerApi>,
     per_api_table: PerApiTable,
+    /// The checked body graph this compilation's consumers extend. It is never shared: its facts
+    /// are everything walked so far, so one kept longer would hand a program the facts that only
+    /// another program's roots reach.
+    body_graph: crate::symbol_source::SharedCompilationState,
     /// `-api-version` for this compilation. It withholds `@SinceKotlin` properties newer than
     /// this level. The loaded inventory stays shared; each compilation's identities carry the level
     /// its own lookups publish against.
@@ -283,6 +289,7 @@ impl KlibLibraries {
             references: std::sync::Arc::clone(&parts.references),
             body_snapshot: parts.body_snapshot.clone(),
             per: per_api(&parts.per_api_table, LanguageVersion::default()),
+            body_graph: Default::default(),
             per_api_table: std::sync::Arc::clone(&parts.per_api_table),
             api_version: LanguageVersion::default(),
             runtime_exports: Default::default(),
@@ -298,6 +305,7 @@ impl KlibLibraries {
             references: std::sync::Arc::clone(&self.references),
             body_snapshot: self.body_snapshot.clone(),
             per: std::sync::Arc::clone(&self.per),
+            body_graph: Default::default(),
             per_api_table: std::sync::Arc::clone(&self.per_api_table),
             api_version: self.api_version,
             runtime_exports: std::sync::Arc::clone(&self.runtime_exports),
@@ -321,6 +329,7 @@ impl KlibLibraries {
     pub fn with_api_version(mut self, api_version: LanguageVersion) -> Self {
         self.api_version = api_version;
         self.per = per_api(&self.per_api_table, api_version);
+        self.body_graph = Default::default();
         self
     }
 
@@ -361,6 +370,7 @@ impl KlibLibraries {
             references: std::sync::Arc::default(),
             body_snapshot,
             per: per_api(&table, LanguageVersion::default()),
+            body_graph: Default::default(),
             per_api_table: std::sync::Arc::clone(&table),
             api_version: LanguageVersion::default(),
             runtime_exports: Default::default(),
@@ -373,6 +383,7 @@ impl KlibLibraries {
             references: std::sync::Arc::default(),
             body_snapshot: None,
             per: per_api(&table, LanguageVersion::default()),
+            body_graph: Default::default(),
             per_api_table: std::sync::Arc::clone(&table),
             api_version: LanguageVersion::default(),
         });
@@ -417,7 +428,7 @@ impl SymbolSource for KlibLibraries {
     }
 
     fn checked_klib_body_graph(&self) -> Option<&crate::symbol_source::SharedCompilationState> {
-        Some(&self.per.memos.body_graph)
+        Some(&self.body_graph)
     }
 
     fn bind_klib_body_references(&self, identity: &crate::libraries::KlibDependencyCallable) {
