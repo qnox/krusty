@@ -367,7 +367,9 @@ impl Checker<'_> {
         }
         let declared = &bind_types[..declared_count.min(bind_types.len())];
         let result = match result {
-            LambdaResultConstraint::Fixed(result) => result,
+            LambdaResultConstraint::Fixed(result) | LambdaResultConstraint::Bounded(result) => {
+                result
+            }
             LambdaResultConstraint::Open | LambdaResultConstraint::CallOwned => Ty::Unit,
         };
         let actual = Ty::fun_with_shape(declared.to_vec(), result, 0, false, suspend);

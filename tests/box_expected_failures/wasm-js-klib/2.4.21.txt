@@ -52,7 +52,6 @@ coroutines/inlinedTryCatchFinally.kt
 coroutines/kt21080.kt
 coroutines/kt45377.kt
 coroutines/longRangeInSuspendCall.kt
-coroutines/returnsNothing1.kt
 coroutines/tailCallOptimizations/crossinline.kt
 coroutines/tailCallToNothing.kt
 coroutines/tryFinallyWithHandleResult.kt
