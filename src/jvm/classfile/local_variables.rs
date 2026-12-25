@@ -6,6 +6,7 @@ use super::{ClassWriter, CodeBuilder, LvtEntry};
 #[derive(Clone, Copy)]
 pub(super) enum LocalEntryPlacement {
     Plain,
+    Dead,
     FrameMarker(u64),
     FrameBeforeMarker(u64),
     FrameLocal(u64, FrameLocalRole),
@@ -490,5 +491,26 @@ mod tests {
         code.add_inline_frame_local(FRAME, InlineLocalScope::Block(0), local(26, 8, "r"));
         code.insert_inline_frame_marker(FRAME, 0, true, local(29, 5, "$i$a$-consumeAndClose"));
         assert_eq!(names(&code), ["$i$a$-consumeAndClose", "r"]);
+    }
+
+    #[test]
+    fn dead_local_entry_resolves_to_method_end_instead_of_an_interior_offset() {
+        let mut code = CodeBuilder::new(0);
+        code.nop();
+        code.add_dead_local_entry(2, "dead$iv", "Ljava/lang/Object;");
+        code.aload(0);
+        code.pop();
+        let method_end = u16::try_from(code.bytes.len()).expect("short test body");
+        assert!(method_end > 1);
+        assert_eq!(
+            code.named_local_entries().as_ref(),
+            [(
+                method_end,
+                Some(0),
+                2,
+                "dead$iv".to_string(),
+                "Ljava/lang/Object;".to_string(),
+            )]
+        );
     }
 }
