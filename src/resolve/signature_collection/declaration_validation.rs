@@ -140,21 +140,21 @@ pub(in crate::resolve) fn validate_top_level_property_shape(
 
 /// How a member property obtains its value, as the shape check needs it.
 #[derive(Clone, Copy)]
-pub(in crate::resolve) struct MemberPropertyValue {
-    pub(in crate::resolve) getter_declared: bool,
-    pub(in crate::resolve) getter_has_body: bool,
-    pub(in crate::resolve) setter_has_body: bool,
-    pub(in crate::resolve) has_initializer: bool,
-    pub(in crate::resolve) delegated: bool,
+struct MemberPropertyValue {
+    getter_declared: bool,
+    getter_has_body: bool,
+    setter_has_body: bool,
+    has_initializer: bool,
+    delegated: bool,
 }
 
 /// The modifiers that excuse a member property from having a value.
 #[derive(Clone, Copy)]
-pub(in crate::resolve) struct MemberPropertyModifiers {
-    pub(in crate::resolve) lateinit: bool,
-    pub(in crate::resolve) is_abstract: bool,
-    pub(in crate::resolve) is_external: bool,
-    pub(in crate::resolve) is_expect: bool,
+struct MemberPropertyModifiers {
+    lateinit: bool,
+    is_abstract: bool,
+    is_external: bool,
+    is_expect: bool,
 }
 
 pub(in crate::resolve) fn validate_member_property(
@@ -185,7 +185,35 @@ pub(in crate::resolve) fn validate_member_property(
     );
 }
 
-pub(in crate::resolve) fn validate_member_property_shape(
+/// Validate a member property from its compact header flags.
+pub(in crate::resolve) fn validate_member_property_header_shape(
+    span: Span,
+    owner_is_interface: bool,
+    getter_declared: bool,
+    flags: crate::fir::DeclarationFlags,
+    diags: &mut DiagSink,
+) {
+    validate_member_property_shape(
+        span,
+        owner_is_interface,
+        MemberPropertyValue {
+            getter_declared,
+            getter_has_body: flags.has(crate::fir::DeclarationFlags::CUSTOM_GETTER),
+            setter_has_body: flags.has(crate::fir::DeclarationFlags::SETTER_HAS_BODY),
+            has_initializer: flags.has(crate::fir::DeclarationFlags::HAS_INITIALIZER),
+            delegated: flags.has(crate::fir::DeclarationFlags::DELEGATED),
+        },
+        MemberPropertyModifiers {
+            lateinit: flags.has(crate::fir::DeclarationFlags::LATEINIT),
+            is_abstract: flags.has(crate::fir::DeclarationFlags::ABSTRACT),
+            is_external: flags.has(crate::fir::DeclarationFlags::EXTERNAL),
+            is_expect: flags.has(crate::fir::DeclarationFlags::EXPECT),
+        },
+        diags,
+    );
+}
+
+fn validate_member_property_shape(
     span: Span,
     owner_is_interface: bool,
     value: MemberPropertyValue,
