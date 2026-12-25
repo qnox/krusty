@@ -8646,7 +8646,8 @@ impl<'a> Checker<'a> {
                                         if let TyKind::Fun(signature) = expected.non_null().kind() {
                                             // A result only the call's expected type solved
                                             // bounds the lambda from above: it keeps its own.
-                                            let bounded = argument_lambda_shape.is_some_and(|shape| {
+                                            let bounded = c.delegate_receiver_expectation != Some(call)
+                                                && argument_lambda_shape.is_some_and(|shape| {
                                                 shape
                                                     .argument_parameters
                                                     .get(i)
@@ -23068,6 +23069,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         allow_lambda_mutation: false,
         inline_access: inline_access::InlineAccessState::default(),
         argument_lambda_inlining: HashMap::default(),
+        delegate_receiver_expectation: None,
         symbolic_signature_inference: false,
         postponed_call_constraints: Vec::new(),
         postponed_argument_depth: 0,
@@ -25039,6 +25041,10 @@ struct Checker<'a> {
     /// here was taken by no selected parameter, so its body runs in a frame of its own. Recorded where an argument
     /// is checked against its parameter, and read when the lambda's return scope opens.
     argument_lambda_inlining: HashMap<ExprId, bool>,
+    /// The delegate expression being re-checked under the receiver type its `getValue` convention
+    /// needs. That type constrains the delegate's own type arguments, so a lambda of this call
+    /// takes its result from it rather than keeping its own.
+    delegate_receiver_expectation: Option<ExprId>,
     /// Enables symbolic generic substitution while inferring declaration signatures. Ordinary checking
     /// stays erased until the backend can emit every corresponding bridge and value-class shape.
     symbolic_signature_inference: bool,
