@@ -59,6 +59,52 @@ fn names_a_loader(image: &[u8]) -> bool {
 // imported only by the Native linker.
 #[test]
 fn a_program_calling_iconv_links_the_c_library_and_prints_what_kotlinc_native_prints() {
+    dynamic_program_prints_what_kotlinc_native_prints(ICONV_SOURCE, "rc=0 bytes=99,97,102,233,\n");
+}
+
+/// `iconv` rejecting a byte no UTF-8 sequence starts with reports it through `errno`, which the C
+/// library and the program's own `platform.posix.errno` must read as one value.
+const ICONV_ERRNO_SOURCE: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.iconv.*
+import platform.posix.errno
+import platform.posix.malloc
+
+fun cString(vararg codes: Int): CPointer<ByteVar> {
+    val p = malloc((codes.size + 1).toULong())!!.reinterpret<ByteVar>()
+    for (i in codes.indices) p[i] = codes[i].toByte()
+    p[codes.size] = 0
+    return p
+}
+
+fun box(): String {
+    val cd = iconv_open(cString(0x49, 0x53, 0x4f, 0x2d, 0x38, 0x38, 0x35, 0x39, 0x2d, 0x31), cString(0x55, 0x54, 0x46, 0x2d, 0x38))
+    if (cd == null || cd.toLong() == -1L) return \"iconv_open failed\"
+    val input = cString(0x61, 0xff, 0x62)
+    val out = malloc(16u)!!.reinterpret<ByteVar>()
+    val inLeft = malloc(8u)!!.reinterpret<LongVar>()
+    inLeft.pointed.value = 3
+    val outLeft = malloc(8u)!!.reinterpret<LongVar>()
+    outLeft.pointed.value = 16
+    val inCell = malloc(8u)!!.reinterpret<LongVar>()
+    inCell.pointed.value = input.toLong()
+    val outCell = malloc(8u)!!.reinterpret<LongVar>()
+    outCell.pointed.value = out.toLong()
+    val rc = iconv(cd, inCell.reinterpret<CPointerVar<ByteVar>>(), inLeft.reinterpret<ULongVar>(), outCell.reinterpret<CPointerVar<ByteVar>>(), outLeft.reinterpret<ULongVar>())
+    return \"rc=\" + rc + \" errno=\" + errno + \" left=\" + inLeft.pointed.value
+}
+";
+
+#[test]
+fn a_failing_iconv_call_sets_the_errno_the_program_reads() {
+    dynamic_program_prints_what_kotlinc_native_prints(
+        ICONV_ERRNO_SOURCE,
+        "rc=18446744073709551615 errno=84 left=2\n",
+    );
+}
+
+fn dynamic_program_prints_what_kotlinc_native_prints(source: &str, official: &str) {
     let Some(target) = host() else { return };
     let Some(stdlib) = stdlib() else {
         return require("the Native stdlib KLIB");
@@ -69,11 +115,8 @@ fn a_program_calling_iconv_links_the_c_library_and_prints_what_kotlinc_native_pr
     let scratch = Scratch::new();
     let oracle = scratch.0.join("oracle");
     std::fs::create_dir_all(&oracle).expect("create the oracle directory");
-    let expected = official_program_output(&oracle, "", ICONV_SOURCE);
-    assert_eq!(
-        expected, "rc=0 bytes=99,97,102,233,\n",
-        "kotlinc-native converts to Latin-1"
-    );
+    let expected = official_program_output(&oracle, "", source);
+    assert_eq!(expected, official, "kotlinc-native's answer");
     let stock = |name: &str| {
         KlibLibraryInput::dependency(
             root.join("klib/platform/linux_x64")
@@ -88,7 +131,7 @@ fn a_program_calling_iconv_links_the_c_library_and_prints_what_kotlinc_native_pr
     let (objects, imports) = compile_consumer_with_imports(
         target,
         &[stdlib, stock("posix"), stock("iconv")],
-        ICONV_SOURCE,
+        source,
         &platform,
     )
     .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
