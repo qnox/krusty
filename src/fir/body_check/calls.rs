@@ -1696,6 +1696,20 @@ impl BodyFirChecker<'_> {
             selected.stable_declaration,
             &selected.callable.params,
         )?;
+        let checked_arguments = self.call_arguments_with_context(
+            expression,
+            arguments,
+            &parameters,
+            selected.context_args.iter().map(Option::as_ref),
+            self.declared_argument_vararg(
+                self.file.expr_span(expression),
+                selected.vararg_index,
+                selected.context_args.len(),
+            )?,
+        )?;
+        if super::static_c_function::is_static_c_function(&selected.callable) {
+            self.check_static_c_function_argument(expression, arguments, &checked_arguments)?;
+        }
         Ok(FirExprKind::Call(FirCall {
             operator: None,
             target,
@@ -1703,17 +1717,7 @@ impl BodyFirChecker<'_> {
             extension_receiver: None,
             parameter_types: self
                 .published_parameter_types(self.file.expr_span(expression), &parameters)?,
-            arguments: self.call_arguments_with_context(
-                expression,
-                arguments,
-                &parameters,
-                selected.context_args.iter().map(Option::as_ref),
-                self.declared_argument_vararg(
-                    self.file.expr_span(expression),
-                    selected.vararg_index,
-                    selected.context_args.len(),
-                )?,
-            )?,
+            arguments: checked_arguments,
             substitutions,
             delegated_forwarder: None,
         }))

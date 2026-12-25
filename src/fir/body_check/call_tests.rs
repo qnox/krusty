@@ -2703,7 +2703,9 @@ fn nested_inline_break_keeps_its_enclosing_loop_coordinate_through_lowering() {
         .expect("lowered outer while label");
     assert!(ir.exprs.iter().any(|expression| matches!(
         expression,
-        crate::ir::IrExpr::Break { label: Some(label) } if label == &outer_label
+        crate::ir::IrExpr::Break {
+            label: Some(label), ..
+        } if label == &outer_label
     )));
 }
 

@@ -26,9 +26,10 @@ impl IrFile {
     /// always diverges is never reached.
     fn reaches_exit(&self, expression: ExprId, label: Option<&str>, unlabeled: bool) -> bool {
         match self.expr(expression) {
-            IrExpr::Break { label: None } => unlabeled,
+            IrExpr::Break { label: None, .. } => unlabeled,
             IrExpr::Break {
                 label: Some(target),
+                ..
             } => label == Some(target.as_str()),
             IrExpr::Block { stmts, value } => {
                 for &statement in stmts {
@@ -85,6 +86,7 @@ mod tests {
     fn exit(ir: &mut IrFile, label: Option<&str>) -> u32 {
         ir.add_expr(IrExpr::Break {
             label: label.map(str::to_string),
+            inline_return: false,
         })
     }
 

@@ -2,6 +2,7 @@
 //! a function's parameters, or the captures of a lambda, classified against the caller's frame.
 use crate::ir::{ExprId, FunId, IrExpr, IrFile, IrTypeOp};
 
+use super::static_values::StaticValues;
 use super::ArgumentState;
 
 /// The values a body's composable calls read: a function's parameters, or a lambda's captures.
@@ -99,31 +100,40 @@ fn local_declarations(ir: &IrFile, function: FunId, index: u32) -> LocalDeclarat
             IrExpr::SetValue { var, .. } if var == index => declarations.reassigned = true,
             _ => {}
         }
-        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+        // A lambda's inlined copy is the lambda's own frame, whose locals number from its own
+        // parameters: a declaration there is not one of `function`'s.
+        let inlined = match &ir.exprs[expression as usize] {
+            IrExpr::Lambda { inline_body, .. } => *inline_body,
+            _ => None,
+        };
+        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| {
+            if Some(child) != inlined {
+                pending.push(child);
+            }
+        });
     }
     declarations
 }
 
-/// What the value `index` of `caller`'s frame is to a lambda that captures it: a parameter, or a
-/// local declared once, whose initializer a constant makes static.
-pub(super) fn capture_kind(ir: &IrFile, caller: FunId, index: u32) -> CaptureKind {
+/// What the value that the lambda captures by reading `capture` is: a parameter of `caller`, or a
+/// local declared once, which kotlinc takes as static when its initializer is.
+pub(super) fn capture_kind(
+    values: &StaticValues<'_>,
+    caller: FunId,
+    capture: ExprId,
+    index: u32,
+) -> CaptureKind {
+    let ir = values.ir;
     let function = &ir.functions[caller as usize];
     let frame = function.params.len() + usize::from(function.dispatch_receiver.is_some());
     if (index as usize) < frame {
         return CaptureKind::Parameter;
     }
-    let declarations = local_declarations(ir, caller, index);
-    let initializers = declarations
-        .initializers
-        .iter()
-        .flatten()
-        .collect::<Vec<_>>();
-    match initializers.as_slice() {
-        [_] if declarations.reassigned => CaptureKind::Opaque,
-        [initializer] if matches!(ir.exprs[**initializer as usize], IrExpr::Const(_)) => {
-            CaptureKind::Static
-        }
-        [initializer] if reads_any_parameter(ir, **initializer, frame as u32) => {
+    if values.is_static(caller, capture) {
+        return CaptureKind::Static;
+    }
+    match local_initializer(ir, caller, index) {
+        Some(initializer) if reads_any_parameter(ir, initializer, frame as u32) => {
             CaptureKind::Parameter
         }
         _ => CaptureKind::Opaque,

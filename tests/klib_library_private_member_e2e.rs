@@ -38,7 +38,7 @@ fn a_library_private_inline_member_is_emitted_with_the_class_that_calls_it() {
     let root = std::env::var_os("KRUSTY_KOTLIN_NATIVE")
         .map(std::path::PathBuf::from)
         .expect("the caller requires an official Native distribution");
-    let library = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let library = std::path::Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/klib_private_member/holder.klib");
     let libraries = KlibLibraries::open(&[
         KlibLibraryInput::platform_stdlib(
