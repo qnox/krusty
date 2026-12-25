@@ -56,7 +56,8 @@ use crate::jvm::{
 };
 
 pub use anonymous_object::{
-    copy_sam_wrapper, regenerate, CallSite, CallSiteSource, Regeneration, RegenerationError,
+    copy_sam_wrapper, copy_when_mapping, regenerate, CallSite, CallSiteSource, Regeneration,
+    RegenerationError,
 };
 pub use callee_shape::{
     can_inline_arguments_in_place, constructs_regenerated_object, requires_empty_stack_on_entry,
