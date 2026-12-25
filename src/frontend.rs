@@ -1595,6 +1595,17 @@ where
             },
             diags,
         );
+        no_expect_for_actual::report_mismatched_callables(
+            &mismatches.incompatible_actuals,
+            &pass1_headers,
+            session,
+            target,
+            &no_expect_for_actual::ModuleNames {
+                sources,
+                compilation: session.module_name(),
+            },
+            diags,
+        );
         pass1_headers.exclude_declaration_subtrees(
             &matched
                 .iter()

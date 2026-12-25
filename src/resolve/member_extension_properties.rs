@@ -8,7 +8,6 @@ use super::{
     applied_symbol_hierarchy, member_extension_selection, ImplicitReceiver,
     MemberExtensionPriority, ResolvedContextArgument,
 };
-use crate::fx_hash::HashMap;
 use crate::libraries::GenericSig;
 use crate::symbol_source::SymbolSource;
 use crate::types::{ty_mentions_param, Ty, TypeName, Visibility};
@@ -395,16 +394,17 @@ pub(super) fn select(
                         }),
                 );
             }
-            let class_bindings = source
-                .classifier(owner)
-                .map_or_else(HashMap::default, |class| {
+            let class_bindings = source.classifier(owner).map_or_else(
+                crate::types::TyParamBindings::default,
+                |class| {
                     class
                         .type_params
                         .iter()
                         .map(crate::types::TyParamName::from)
                         .zip(owner_ty.type_args().iter().copied())
                         .collect()
-                });
+                },
+            );
             for sig in &declarations {
                 let mut applicability_bindings = class_bindings.clone();
                 crate::symbol_resolver::unify_ty(
