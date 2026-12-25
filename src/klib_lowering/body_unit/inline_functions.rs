@@ -371,7 +371,7 @@ pub(in super::super) fn expand_calls_from(
         .map(|lambda| lambda.function)
         .chain(expansion.blocks)
     {
-        ir.functions[function as usize].body = None;
+        ir.consume_lambda_body(function);
     }
     Ok(())
 }
@@ -520,6 +520,12 @@ impl Expansion {
                     )
                 })?;
                 let copy = self.default_copy(ir, default, &frame, &bindings)?;
+                // A default lambda's implementation belongs to the inline function, which every
+                // call omitting the argument expands. An earlier expansion consumed it, which
+                // cleared its body; the body it had is the one that runs here.
+                if let IrExpr::Lambda { impl_fn, .. } = ir.expr(copy) {
+                    ir.restore_consumed_lambda_body(*impl_fn);
+                }
                 if spliced && matches!(ir.expr(copy), IrExpr::Lambda { sam: None, .. }) {
                     let slot = self.lambda(ir, copy, &mut statements)?;
                     if let Some(lambda) = slot.and_then(|slot| self.lambdas.get_mut(&slot)) {
@@ -891,6 +897,11 @@ impl Expansion {
         else {
             return Ok(());
         };
+        // The block's implementation belongs to the shared inline template this site was copied
+        // from. An earlier expansion of the template consumed it, which cleared the function's
+        // body; the copy of the lambda here holds a body that expansion rewrote, so the body the
+        // implementation had is the one that runs.
+        ir.restore_consumed_lambda_body(impl_fn);
         let operands = captures
             .into_iter()
             .map(|capture| match ir.expr(capture) {

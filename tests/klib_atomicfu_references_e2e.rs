@@ -29,6 +29,8 @@ use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantic
 
 const TEMPLATE_CONSTANTS: &str =
     include_str!("box_regressions/multimodule/DependencyTemplateFoldsConstants.kt");
+const DEFAULT_LAMBDA_TWICE: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyExpandsADefaultLambdaTwice.kt");
 const INIT_BLOCK: &str =
     include_str!("box_regressions/multimodule/DependencyObjectLiteralWithInitBlock.kt");
 const NULLABLE_ASSERTION: &str =
@@ -185,6 +187,17 @@ fn a_dependency_inline_member_bounded_by_a_private_nested_interface_runs() {
 #[test]
 fn a_dependency_returns_a_set_of_an_anonymous_object_as_its_supertype() {
     atomicfu_consumer_runs(ANONYMOUS_SET, &[]);
+}
+
+#[test]
+fn a_dependency_expands_a_default_lambda_twice() {
+    atomicfu_consumer_runs(DEFAULT_LAMBDA_TWICE, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined, as ktor's are.
+#[test]
+fn an_uninlined_dependency_expands_a_default_lambda_twice() {
+    atomicfu_consumer_runs(DEFAULT_LAMBDA_TWICE, &["-Xklib-ir-inliner=disabled"]);
 }
 
 #[test]

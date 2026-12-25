@@ -50,6 +50,9 @@ mod captured_vars;
 #[path = "klib_closure_frames_e2e/crossinline_handlers.rs"]
 mod crossinline_handlers;
 
+#[path = "klib_closure_frames_e2e/suspend_inline_blocks.rs"]
+mod suspend_inline_blocks;
+
 #[path = "klib_closure_frames_e2e/nested_star_results.rs"]
 mod nested_star_results;
 #[path = "klib_closure_frames_e2e/reified_inline_calls.rs"]
