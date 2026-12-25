@@ -253,7 +253,7 @@ impl Emitter<'_> {
                         && matches!(self.ir.expr(self.slot_operand(arg)), IrExpr::GetValue(_)))
                 {
                     false
-                } else if internal == "java/lang/Object" {
+                } else if internal == "java/lang/Object" || physical_arg == Ty::Null {
                     true
                 } else if physical_arg.is_jvm_scalar() {
                     semantic_arg.non_null().boxed_ref().is_some_and(|source| {
