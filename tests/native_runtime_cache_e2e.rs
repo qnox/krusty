@@ -10,7 +10,7 @@ use std::process::Command;
 const NATIVE_CRATE: &str = "crates/krusty-native";
 
 fn runtime_checkout(root: &Path, marker: &str) {
-    let source = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let source = Path::new(krusty::toolchain::checkout_root());
     let probe = root.join(NATIVE_CRATE);
     fs::create_dir_all(probe.join("src")).unwrap();
     fs::create_dir_all(root.join("src/native_target")).unwrap();

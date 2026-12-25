@@ -342,7 +342,7 @@ fn krusty_posix(scratch: &Path) -> PathBuf {
         .arg("cinterop")
         .arg("-def")
         .arg(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
+            Path::new(krusty::toolchain::checkout_root())
                 .join("tests/fixtures/native_cinterop/posix_pthread.def"),
         )
         .args(["-Xccall-mode", "direct"])
@@ -442,6 +442,84 @@ fn an_official_library_body_calls_platform_posix_served_by_the_runtime() {
         run_static(target, &scratch.0, &objects),
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
         "the runtime's own POSIX layer serves the library body's pthread_self"
+    );
+}
+
+// PLATFORM-SPECIFIC: `platform.posix` is the Kotlin/Native platform library.
+const STRUCT_SIZE_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:Suppress(\"DEPRECATION_ERROR\")
+package lib
+
+import kotlinx.cinterop.alignOf
+import kotlinx.cinterop.sizeOf
+import kotlinx.cinterop.typeOf
+import platform.posix.pthread_mutex_t
+
+fun mutexSize(): Long = sizeOf<pthread_mutex_t>()
+
+fun mutexType(): Any = typeOf<pthread_mutex_t>()
+
+fun mutexAlign(): Int = alignOf<pthread_mutex_t>()
+";
+
+const STRUCT_SIZE_CONSUMER: &str = "\
+@file:Suppress(\"DEPRECATION_ERROR\")
+import kotlinx.cinterop.typeOf
+import lib.mutexAlign
+import lib.mutexSize
+import lib.mutexType
+import platform.posix.pthread_mutex_t
+
+@OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+fun box(): String {
+    if (mutexType() !== mutexType()) return \"typeOf is not one object per struct\"
+    if (mutexType() !== typeOf<pthread_mutex_t>()) return \"typeOf differs between modules\"
+    if (mutexType() !== pthread_mutex_t.Companion) return \"typeOf is not the companion\"
+
+    if (mutexSize() != 40L) return \"mutexSize is ${mutexSize()}\"
+    if (mutexAlign() != 8) return \"mutexAlign is ${mutexAlign()}\"
+    return \"OK\"
+}
+";
+
+#[test]
+fn an_official_library_body_reads_the_size_of_an_interop_struct_from_its_generated_companion() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    assert_eq!(
+        official_program_output(&oracle, STRUCT_SIZE_PRODUCER, STRUCT_SIZE_CONSUMER),
+        "OK\n",
+        "kotlinc-native answers the size and alignment this regression expects"
+    );
+    let producer = scratch.0.join("producer");
+    std::fs::create_dir_all(&producer).expect("create the producer directory");
+    let library = official_library(&producer, STRUCT_SIZE_PRODUCER, &[])
+        .expect("the Kotlin/Native distribution built the oracle");
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(posix),
+            KlibLibraryInput::dependency(library),
+        ],
+        STRUCT_SIZE_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "an interop struct's generated companion has no body: its `typeOf` is the \
+         `CStructVar.Type(size, align)` its `@CStruct.VarType` describes"
     );
 }
 
@@ -565,7 +643,7 @@ fn an_official_library_body_takes_the_address_of_an_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let structs = Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/native_cinterop/struct_fields.klib");
     let Some(library) = official_library(
         &scratch.0,
@@ -702,7 +780,7 @@ fn an_official_library_body_reads_and_writes_the_fields_of_an_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let structs = Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/native_cinterop/struct_fields.klib");
     let Some(library) = official_library(
         &scratch.0,
@@ -790,7 +868,7 @@ fn an_official_library_body_carries_an_interop_struct_through_a_type_parameter()
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let structs = Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/native_cinterop/struct_fields.klib");
     let Some(library) = official_library(
         &scratch.0,
@@ -864,7 +942,7 @@ fn an_official_library_body_compares_two_pointers_to_one_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let structs = Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/native_cinterop/struct_fields.klib");
     let Some(library) = official_library(
         &scratch.0,
@@ -927,7 +1005,7 @@ fn an_official_library_body_reads_the_address_of_an_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let structs = Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/native_cinterop/struct_fields.klib");
     let Some(library) = official_library(
         &scratch.0,
