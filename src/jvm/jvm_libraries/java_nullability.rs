@@ -530,7 +530,10 @@ mod tests {
         );
         assert_eq!(
             java_type_nullability(Ty::ty_param("E", any), Some(JavaNullability::NotNull)),
-            Ty::ty_param("E", any),
+            Ty::from(TyKind::DefinitelyNotNull(Ty::ty_param(
+                "E",
+                Ty::nullable(any)
+            ))),
             "`@NotNull E` stays `E & Any`"
         );
     }

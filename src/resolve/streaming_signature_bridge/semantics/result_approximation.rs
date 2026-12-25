@@ -97,6 +97,17 @@ pub(super) fn denotable_signature_result(
                                     visiting,
                                 ))
                             }
+                            TyKind::DefinitelyNotNull(inner) => match inner.kind() {
+                                TyKind::TyParam(name, bound) | TyKind::Var(name, bound)
+                                    if !denotable.contains(name.as_str()) =>
+                                {
+                                    Ty::star_projection(
+                                        result(bound.projection_read_ty(), denotable, visiting)
+                                            .definitely_non_null(),
+                                    )
+                                }
+                                _ => result(argument, denotable, visiting),
+                            },
                             TyKind::InProjection(inner) => {
                                 Ty::in_projection(result(inner, denotable, visiting))
                             }
@@ -119,6 +130,9 @@ pub(super) fn denotable_signature_result(
                     .collect(),
                 result(signature.ret, denotable, visiting),
             ),
+            TyKind::DefinitelyNotNull(inner) => {
+                result(inner, denotable, visiting).definitely_non_null()
+            }
             TyKind::Nullable(inner) => Ty::nullable(result(inner, denotable, visiting)),
             TyKind::PlatformNullable(inner) => {
                 Ty::platform_nullable(result(inner, denotable, visiting))

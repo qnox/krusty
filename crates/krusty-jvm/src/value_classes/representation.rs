@@ -56,13 +56,21 @@ fn parameter_bound_underlying(declared: Ty) -> Ty {
     let mut nullable = declared.is_nullable();
     let mut current = declared.non_null();
     let mut seen = krusty::fx_hash::HashSet::default();
-    while let TyKind::TyParam(name, bound) = current.kind() {
-        assert!(
-            seen.insert(name),
-            "a checked type-parameter bound chain is acyclic"
-        );
-        nullable |= bound.is_nullable();
-        current = bound.non_null();
+    loop {
+        match current.kind() {
+            TyKind::TyParam(name, bound) => {
+                assert!(
+                    seen.insert(name),
+                    "a checked type-parameter bound chain is acyclic"
+                );
+                nullable |= bound.is_nullable();
+                current = bound.non_null();
+            }
+            TyKind::DefinitelyNotNull(inner) => {
+                current = parameter_bound_underlying(inner).non_null();
+            }
+            _ => break,
+        }
     }
     if nullable {
         Ty::nullable(current)

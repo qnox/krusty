@@ -371,7 +371,7 @@ pub(super) struct DeclinedRead {
 /// `V & Any`. A type that already excludes null proves nothing new.
 pub(super) fn proven_non_null(ty: Ty) -> Option<Ty> {
     match ty.kind() {
-        TyKind::Nullable(inner) => Some(inner),
+        TyKind::Nullable(inner) => Some(inner.definitely_non_null()),
         TyKind::TyParam(..) if ty.upper_bound_admits_null() => Some(ty.definitely_non_null()),
         _ => None,
     }

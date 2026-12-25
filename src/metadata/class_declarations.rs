@@ -767,7 +767,8 @@ pub(crate) fn build(
                     TyKind::TyParam(name, _) => Some(name),
                     TyKind::Nullable(inner)
                     | TyKind::PlatformNullable(inner)
-                    | TyKind::MutabilityFlexible(inner) => match inner.kind() {
+                    | TyKind::MutabilityFlexible(inner)
+                    | TyKind::DefinitelyNotNull(inner) => match inner.kind() {
                         TyKind::TyParam(name, _) => Some(name),
                         _ => None,
                     },

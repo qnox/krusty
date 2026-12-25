@@ -14,6 +14,15 @@ pub(crate) fn member_scope_receiver(receiver: Ty) -> Ty {
     match receiver.kind() {
         TyKind::Nothing => Ty::obj_name(crate::types::wk::any()),
         TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => member_scope_receiver(bound),
+        TyKind::DefinitelyNotNull(inner) => match inner.kind() {
+            TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => {
+                member_scope_receiver(bound.non_null().definitely_non_null())
+            }
+            TyKind::Captured(_, bounds) => {
+                member_scope_receiver(bounds.upper.non_null().definitely_non_null())
+            }
+            _ => member_scope_receiver(inner.non_null()),
+        },
         TyKind::BYTE => Ty::obj("kotlin/Byte"),
         TyKind::SHORT => Ty::obj("kotlin/Short"),
         TyKind::INT => Ty::obj("kotlin/Int"),
@@ -43,6 +52,7 @@ pub(crate) fn supports_member_lookup(receiver: Ty) -> bool {
             | TyKind::Obj(..)
             | TyKind::TyParam(..)
             | TyKind::Var(..)
+            | TyKind::DefinitelyNotNull(_)
             | TyKind::Fun(..)
             | TyKind::Intersection(_)
     )

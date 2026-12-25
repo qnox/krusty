@@ -619,6 +619,25 @@ fn flexible_argument(declared: Ty, specialized: Ty, type_parameters: BoundTypePa
         {
             Ty::platform_nullable(inner)
         }
+        // In an override or Java parameter slot, a Java flexible type variable (`Class<T>` with
+        // `T : Any!`) bound to a Kotlin type parameter `B` retains `B`'s identity with a flexible
+        // bound (`B : Any!`, matching `java_nullability.rs` for an unsubstituted Java parameter).
+        // That admits both `Class<B>` and `Class<B & Any>` while still rejecting `Class<B?>`.
+        (
+            TyKind::TyParam(_, bound) | TyKind::Var(_, bound),
+            TyKind::TyParam(name, specialized_bound),
+        ) if bound.is_platform_nullable()
+            && matches!(
+                type_parameters,
+                BoundTypeParameters::Rigid | BoundTypeParameters::FlexibleInput
+            )
+            && !specialized_bound.is_platform_nullable() =>
+        {
+            Ty::ty_param(
+                name.as_str(),
+                Ty::platform_nullable(specialized_bound.non_null()),
+            )
+        }
         _ => retain_flexible_type_arguments(declared, specialized, type_parameters),
     }
 }
@@ -1498,5 +1517,41 @@ mod projected_member_view_tests {
             &[],
         );
         assert_eq!(ret, boxed_t);
+    }
+
+    #[test]
+    fn rigid_override_specialization_retains_flexible_type_parameter_argument_bound() {
+        let any = Ty::obj("kotlin/Any");
+        let java_t = Ty::ty_param("T", Ty::platform_nullable(any));
+        let declared = Ty::platform_nullable(Ty::obj_args("test/Box", &[java_t]));
+        let kotlin_b = Ty::ty_param("B", Ty::nullable(any));
+        let specialized = Ty::platform_nullable(Ty::obj_args("test/Box", &[kotlin_b]));
+
+        let retained = super::retain_flexible_type_arguments(
+            declared,
+            specialized,
+            super::BoundTypeParameters::Rigid,
+        );
+
+        assert!(crate::assignable::same_flexible_type(
+            retained,
+            Ty::obj_args("test/Box", &[kotlin_b]),
+        ));
+        assert!(crate::assignable::same_flexible_type(
+            retained,
+            Ty::obj_args("test/Box", &[kotlin_b.definitely_non_null()]),
+        ));
+        assert!(crate::assignable::parameter_faces_agree(
+            retained,
+            Ty::obj_args("test/Box", &[kotlin_b]),
+        ));
+        assert!(crate::assignable::parameter_faces_agree(
+            retained,
+            Ty::obj_args("test/Box", &[kotlin_b.definitely_non_null()]),
+        ));
+        assert!(!crate::assignable::same_flexible_type(
+            retained,
+            Ty::obj_args("test/Box", &[Ty::nullable(kotlin_b)]),
+        ));
     }
 }

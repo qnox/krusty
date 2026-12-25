@@ -10,9 +10,9 @@ use crate::metadata::type_encoder::{
     TypeParameters,
 };
 use crate::metadata::version_requirements::{
-    needs_definitely_non_null_type, needs_inline_parameter_null_check,
-    spelling_contains_definitely_non_null_type, VersionRequirementTable,
-    INLINE_PARAMETER_NULL_CHECK,
+    declaration_needs_definitely_non_null_type, needs_inline_parameter_null_check,
+    spelling_contains_definitely_non_null_type, type_contains_definitely_non_null_type,
+    VersionRequirementTable, INLINE_PARAMETER_NULL_CHECK,
 };
 use crate::metadata::{property_flags, protobuf::Pb};
 use crate::types::{Ty, TyKind, TypeName, Visibility};
@@ -335,7 +335,11 @@ fn build_ctor(
         shape
             .param_spellings
             .iter()
-            .any(spelling_contains_definitely_non_null_type),
+            .any(spelling_contains_definitely_non_null_type)
+            || shape
+                .params
+                .iter()
+                .any(|(_, ty)| type_contains_definitely_non_null_type(*ty)),
     );
     ctor.append(&extensions);
     ctor
@@ -804,8 +808,10 @@ pub(crate) fn class_message<'a>(
                 prop.repeated_message(field, annotation);
             }
         }
-        requirements
-            .write_definitely_non_null(&mut prop, needs_definitely_non_null_type(&p.spellings));
+        requirements.write_definitely_non_null(
+            &mut prop,
+            declaration_needs_definitely_non_null_type(&p.spellings, p.declared_types()),
+        );
         prop.append(&extensions);
         let trailer = carrier.property_trailer(st, index);
         prop.append(&trailer);
@@ -1067,8 +1073,10 @@ pub(crate) fn class_message<'a>(
         ) {
             func.field_varint(31, requirements.index(INLINE_PARAMETER_NULL_CHECK));
         }
-        requirements
-            .write_definitely_non_null(&mut func, needs_definitely_non_null_type(&m.spellings));
+        requirements.write_definitely_non_null(
+            &mut func,
+            declaration_needs_definitely_non_null_type(&m.spellings, m.declared_types()),
+        );
         if let Some(contract) = &contract {
             func.field_message(32, contract); // Function.contract = 32
         }
@@ -1317,7 +1325,18 @@ pub(crate) fn class_message<'a>(
         || tail
             .inline_underlying
             .and_then(|(_, underlying)| underlying)
-            .is_some_and(|(_, spelling)| spelling_contains_definitely_non_null_type(spelling));
+            .is_some_and(|(_, spelling)| spelling_contains_definitely_non_null_type(spelling))
+        || tail
+            .type_param_bounds
+            .iter()
+            .flat_map(|parameter| parameter.bounds.iter().map(|(bound, _)| *bound))
+            .chain(tail.supertypes.iter().copied())
+            .chain(
+                tail.inline_underlying
+                    .and_then(|(_, underlying)| underlying)
+                    .map(|(ty, _)| ty),
+            )
+            .any(type_contains_definitely_non_null_type);
     requirements.write_definitely_non_null(&mut class, class_header_uses_definitely_non_null);
     // Class.type_table = 30: a KLIB class's own types, or the types `@Metadata` contracts name.
     if let Some(table) = st.close_type_table().or_else(|| contract_types.encode()) {

@@ -95,7 +95,7 @@ impl Checker<'_> {
         let supertype = crate::symbol_resolver::nominal_type(supertype);
         let subtype = crate::symbol_resolver::nominal_type(subtype);
         let target_parameter = match subtype.kind() {
-            TyKind::Nullable(inner) => inner,
+            TyKind::Nullable(inner) | TyKind::DefinitelyNotNull(inner) => inner,
             _ => subtype,
         };
         let is_non_reified_parameter = target_parameter.is_ty_param() && !reified_target;
@@ -104,7 +104,7 @@ impl Checker<'_> {
             // `x is T` for `x: T?` with a non-null `T` only checks for null.
             let nullable_to_definitely_not_null = !subtype.upper_bound_admits_null()
                 && !subtype.is_nullable()
-                && same_type_parameter(supertype.non_null(), subtype);
+                && same_type_parameter(supertype.non_null(), target_parameter);
             if !nullable_to_definitely_not_null {
                 return true;
             }
@@ -120,7 +120,7 @@ impl Checker<'_> {
         if is_non_reified_parameter {
             return true;
         }
-        if subtype.is_ty_param() {
+        if target_parameter.is_ty_param() {
             return false;
         }
         let TyKind::Obj(subtype_class, arguments) = subtype.kind() else {

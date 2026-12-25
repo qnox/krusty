@@ -81,49 +81,59 @@ impl JvmSignatureFormatter<'_> {
     /// `computeExpandedTypeInner`.
     fn expanded(&self, ty: Ty, visited: &mut HashSet<Visited>) -> Option<Ty> {
         let semantic = ty.non_null();
-        match semantic.kind() {
-            TyKind::TyParam(name, bound) => {
-                if !visited.insert(Visited::Parameter(name.as_str())) {
-                    return None;
-                }
-                let upper = bound;
-                let expanded = self.expanded(upper, visited)?;
-                let upper_is_scalar_or_value =
-                    is_unboxed_jvm_scalar(upper) || self.underlying(upper.non_null()).is_some();
-                Some(
-                    if is_unboxed_jvm_scalar(expanded)
-                        && is_nullable_type(ty)
-                        && upper_is_scalar_or_value
-                    {
-                        Ty::nullable(upper)
-                    } else if is_nullable_type(expanded) || !ty.is_nullable() {
-                        expanded
-                    } else {
+        let parameter = match semantic.kind() {
+            TyKind::TyParam(name, bound) => Some((name, bound)),
+            TyKind::DefinitelyNotNull(inner) => match inner.kind() {
+                TyKind::TyParam(name, bound) => Some((name, bound.definitely_non_null())),
+                _ => {
+                    let expanded = self.expanded(inner.definitely_non_null(), visited)?;
+                    return Some(if is_nullable_type(ty) {
                         Ty::nullable(expanded)
-                    },
-                )
-            }
-            _ => {
-                let Some(underlying) = self.underlying(semantic) else {
-                    return Some(ty);
-                };
-                let key = match semantic.kind() {
-                    TyKind::Obj(classifier, _) => Visited::Class(classifier),
-                    _ => Visited::Unsigned(semantic),
-                };
-                if !visited.insert(key) {
-                    return None;
+                    } else {
+                        expanded
+                    });
                 }
-                let expanded = self.expanded(underlying, visited)?;
-                Some(if !is_nullable_type(ty) {
+            },
+            _ => None,
+        };
+        if let Some((name, upper)) = parameter {
+            if !visited.insert(Visited::Parameter(name.as_str())) {
+                return None;
+            }
+            let expanded = self.expanded(upper, visited)?;
+            let upper_is_scalar_or_value =
+                is_unboxed_jvm_scalar(upper) || self.underlying(upper.non_null()).is_some();
+            return Some(
+                if is_unboxed_jvm_scalar(expanded)
+                    && is_nullable_type(ty)
+                    && upper_is_scalar_or_value
+                {
+                    Ty::nullable(upper)
+                } else if is_nullable_type(expanded) || !ty.is_nullable() {
                     expanded
-                } else if is_nullable_type(expanded) || is_unboxed_jvm_scalar(expanded) {
-                    ty
                 } else {
                     Ty::nullable(expanded)
-                })
-            }
+                },
+            );
         }
+        let Some(underlying) = self.underlying(semantic) else {
+            return Some(ty);
+        };
+        let key = match semantic.kind() {
+            TyKind::Obj(classifier, _) => Visited::Class(classifier),
+            _ => Visited::Unsigned(semantic),
+        };
+        if !visited.insert(key) {
+            return None;
+        }
+        let expanded = self.expanded(underlying, visited)?;
+        Some(if !is_nullable_type(ty) {
+            expanded
+        } else if is_nullable_type(expanded) || is_unboxed_jvm_scalar(expanded) {
+            ty
+        } else {
+            Ty::nullable(expanded)
+        })
     }
 
     /// `getSubstitutedUnderlyingType` of a non-null value-class type: its declared underlying type
@@ -199,6 +209,9 @@ fn type_parameter_or_array_thereof(ty: Ty) -> Option<Ty> {
         let array = ty.non_null();
         match array.kind() {
             TyKind::TyParam(_, bound) => Some(bound),
+            TyKind::DefinitelyNotNull(inner) => {
+                type_parameter_or_array_thereof(inner).map(Ty::definitely_non_null)
+            }
             _ if array.is_reference_array() => {
                 type_parameter_or_array_thereof(array.array_elem()?.projection_read_ty())
             }
@@ -213,7 +226,7 @@ fn substitute_upper_bound(ty: Ty, upper: Ty) -> Ty {
     let replaced = {
         let array = ty.non_null();
         match array.kind() {
-            TyKind::TyParam(..) => upper,
+            TyKind::TyParam(..) | TyKind::DefinitelyNotNull(_) => upper,
             _ => {
                 let element = {
                     let element = array.array_elem().expect("an array of a type parameter");

@@ -772,19 +772,15 @@ impl Ty {
         }
     }
 
-    /// Kotlin's definitely-non-null form (`T & Any`). Unlike [`Self::non_null`], this retains a
-    /// type parameter's identity while making its occurrence bound non-null, so substituting a
-    /// nullable type argument through a metadata or source signature cannot erase the intersection.
-    ///
-    /// A parameter whose bound already excludes null stays that parameter. Source `T & Any` tightens
-    /// the occurrence bound and keeps the parameter identity. Inference of a nullable use records
-    /// [`Ty::DefinitelyNotNull`] instead, so the original bound can be reopened by [`Self::nullable`].
+    /// Kotlin's definitely-non-null form (`T & Any`): retains the parameter's original bound in
+    /// [`TyKind::DefinitelyNotNull`] when its upper bound admits null so `(T & Any)?` reopens to
+    /// the original `T?`; parameters whose bound already excludes null stay unchanged.
     pub fn definitely_non_null(self) -> Ty {
         match self.kind() {
             TyKind::Null => Ty::Nothing,
             TyKind::DefinitelyNotNull(_) | TyKind::MutabilityFlexible(_) => self,
-            TyKind::TyParam(..) | TyKind::Var(..) => {
-                self.with_symbol_bound(self.ty_param_bound().unwrap().definitely_non_null())
+            TyKind::TyParam(..) | TyKind::Var(..) if self.upper_bound_admits_null() => {
+                Ty::intern(TyKind::DefinitelyNotNull(self))
             }
             TyKind::Captured(_, bounds) if bounds.upper.upper_bound_admits_null() => {
                 Ty::intern(TyKind::DefinitelyNotNull(self))
@@ -1703,7 +1699,7 @@ impl Ty {
         match self.kind() {
             TyKind::Obj(n, _) => Some(n),
             // A type parameter follows its bound for object identity queries.
-            TyKind::DefinitelyNotNull(inner) => inner.obj_internal(),
+            TyKind::DefinitelyNotNull(inner) => definitely_non_null_bound(inner).obj_internal(),
             TyKind::TyParam(_, b)
             | TyKind::Var(_, b)
             | TyKind::PlatformNullable(b)
@@ -1781,6 +1777,9 @@ impl Ty {
     /// the expression itself remains `T` everywhere else in the type system.
     pub fn range_operand_bound(self) -> Ty {
         match self.kind() {
+            TyKind::DefinitelyNotNull(inner) => {
+                definitely_non_null_bound(inner).range_operand_bound()
+            }
             TyKind::TyParam(_, bound) | TyKind::Var(_, bound) => bound.range_operand_bound(),
             TyKind::Captured(_, bounds) => bounds.upper.range_operand_bound(),
             TyKind::PlatformNullable(inner) | TyKind::MutabilityFlexible(inner) => {
@@ -2013,6 +2012,15 @@ impl Ty {
     }
 }
 
+/// Non-null upper bound of the type wrapped inside `TyKind::DefinitelyNotNull`.
+fn definitely_non_null_bound(inner: Ty) -> Ty {
+    match inner.kind() {
+        TyKind::TyParam(_, b) | TyKind::Var(_, b) => b.definitely_non_null(),
+        TyKind::Captured(_, bounds) => bounds.upper.definitely_non_null(),
+        _ => inner.non_null(),
+    }
+}
+
 /// Semantic type of one declared value-parameter slot. A `vararg element: T` is callable as an
 /// `Array<T>` slot even though the source annotation itself denotes the element type.
 pub fn semantic_value_parameter_ty(declared: Ty, is_vararg: bool) -> Ty {
@@ -2032,6 +2040,7 @@ pub fn collect_type_parameters(ty: Ty, parameters: &mut crate::fx_hash::HashSet<
         TyKind::Nullable(inner)
         | TyKind::PlatformNullable(inner)
         | TyKind::MutabilityFlexible(inner)
+        | TyKind::DefinitelyNotNull(inner)
         | TyKind::InProjection(inner)
         | TyKind::OutProjection(inner) => collect_type_parameters(inner, parameters),
         // A star's upper bound is a computed capture fact, not a source occurrence that can
@@ -2101,6 +2110,7 @@ pub fn ty_mentions_any_param(ty: Ty) -> bool {
         TyKind::Nullable(inner)
         | TyKind::PlatformNullable(inner)
         | TyKind::MutabilityFlexible(inner)
+        | TyKind::DefinitelyNotNull(inner)
         | TyKind::InProjection(inner)
         | TyKind::OutProjection(inner)
         | TyKind::StarProjection(inner)
@@ -2881,21 +2891,10 @@ mod tests {
     fn ordinary_dnn_compacts_the_bound_while_nullable_formal_inference_keeps_provenance() {
         let nullable_any = Ty::nullable(Ty::obj("kotlin/Any"));
         let caller = Ty::ty_param("T", nullable_any);
-        let compact = Ty::ty_param("T", Ty::obj("kotlin/Any"));
         let provenance = Ty::intern(TyKind::DefinitelyNotNull(caller));
-
-        assert_eq!(
-            caller.definitely_non_null(),
-            compact,
-            "ordinary source and expression DNN paths retain the established compact identity"
-        );
-        assert_eq!(
-            caller.contributed_through_nullable_formal(),
-            provenance,
-            "nullable-formal inference alone records the bound needed to reopen T?"
-        );
+        assert_eq!(caller.definitely_non_null(), provenance);
+        assert_eq!(caller.contributed_through_nullable_formal(), provenance);
         assert_eq!(Ty::nullable(provenance), Ty::nullable(caller));
-
         let non_null_caller = Ty::ty_param("U", Ty::obj("kotlin/Any"));
         assert_eq!(non_null_caller.definitely_non_null(), non_null_caller);
     }

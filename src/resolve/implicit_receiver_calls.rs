@@ -75,43 +75,41 @@ impl Checker<'_> {
             TyKind::PlatformNullable(inner) | TyKind::MutabilityFlexible(inner) => inner,
             _ => rt,
         };
-        let (rung, rejected_candidates, mut member_mapping_failure) = if member_receiver
-            == Ty::String
-            || matches!(
-                member_receiver.kind(),
-                TyKind::Obj(..) | TyKind::TyParam(..) | TyKind::Var(..)
-            ) {
-            match self.record_member_call_with_slots(
-                scope,
-                call,
-                (rt, name),
-                args,
-                tower_rung,
-                expected,
-            ) {
-                MemberSlotCall::Resolved(ret) => {
-                    self.mark_implicit_receiver_selection(call, receiver);
-                    return Some(ret);
+        let (rung, rejected_candidates, mut member_mapping_failure) =
+            if implicit_rungs::receiver_has_member_scope(member_receiver) {
+                match self.record_member_call_with_slots(
+                    scope,
+                    call,
+                    (rt, name),
+                    args,
+                    tower_rung,
+                    expected,
+                ) {
+                    MemberSlotCall::Resolved(ret) => {
+                        self.mark_implicit_receiver_selection(call, receiver);
+                        return Some(ret);
+                    }
+                    MemberSlotCall::Ambiguous | MemberSlotCall::Rejected => {
+                        return Some(Ty::Error);
+                    }
+                    MemberSlotCall::ExtensionRung {
+                        extension,
+                        member_mapping_failure: failure,
+                        rejected_candidates: candidates,
+                        ..
+                    } => (extension, candidates, failure.map(|failure| *failure)),
                 }
-                MemberSlotCall::Ambiguous | MemberSlotCall::Rejected => {
-                    return Some(Ty::Error);
-                }
-                MemberSlotCall::ExtensionRung {
-                    extension,
-                    member_mapping_failure: failure,
-                    rejected_candidates: candidates,
-                    ..
-                } => (extension, candidates, failure.map(|failure| *failure)),
-            }
-        } else {
-            let callables = self.stable_receiver_callables(rt, name);
-            let rejected = callables.functions().to_vec();
-            (
-                self.select_extension_rung(scope, call_args, rt, &type_args, expected, &callables),
-                rejected,
-                None,
-            )
-        };
+            } else {
+                let callables = self.stable_receiver_callables(rt, name);
+                let rejected = callables.functions().to_vec();
+                (
+                    self.select_extension_rung(
+                        scope, call_args, rt, &type_args, expected, &callables,
+                    ),
+                    rejected,
+                    None,
+                )
+            };
         if rung.selection.is_none() {
             if member_mapping_failure.is_none() {
                 member_mapping_failure = self

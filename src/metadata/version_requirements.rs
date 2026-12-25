@@ -112,6 +112,50 @@ pub fn needs_definitely_non_null_type(spellings: &crate::spelling::DeclaredSpell
             .any(spelling_contains_definitely_non_null_type)
 }
 
+/// Whether a resolved semantic type contains an inferred or written definitely-non-null occurrence.
+pub fn type_contains_definitely_non_null_type(ty: crate::types::Ty) -> bool {
+    use crate::types::TyKind;
+    match ty.kind() {
+        TyKind::DefinitelyNotNull(_) => true,
+        TyKind::Nullable(inner)
+        | TyKind::PlatformNullable(inner)
+        | TyKind::MutabilityFlexible(inner)
+        | TyKind::InProjection(inner)
+        | TyKind::OutProjection(inner)
+        | TyKind::StarProjection(inner)
+        | TyKind::RawProjection(inner) => type_contains_definitely_non_null_type(inner),
+        TyKind::Obj(_, arguments) => arguments
+            .iter()
+            .copied()
+            .any(type_contains_definitely_non_null_type),
+        TyKind::Fun(signature) => {
+            signature
+                .params
+                .iter()
+                .copied()
+                .any(type_contains_definitely_non_null_type)
+                || type_contains_definitely_non_null_type(signature.ret)
+        }
+        TyKind::Intersection(parts) => parts
+            .iter()
+            .copied()
+            .any(type_contains_definitely_non_null_type),
+        _ => false,
+    }
+}
+
+/// Whether a declaration needs the Kotlin 1.7 `DEFINITELY_NOT_NULL_TYPE` requirement from either its
+/// source spellings or any resolved signature type it encodes.
+pub fn declaration_needs_definitely_non_null_type(
+    spellings: &crate::spelling::DeclaredSpellings,
+    types: impl IntoIterator<Item = crate::types::Ty>,
+) -> bool {
+    needs_definitely_non_null_type(spellings)
+        || types
+            .into_iter()
+            .any(type_contains_definitely_non_null_type)
+}
+
 /// kotlinc's `FirJvmSerializerExtension.needsInlineParameterNullCheckRequirement`: a named, non-private,
 /// non-suspend inline function with a value parameter or extension receiver of a function type
 /// (`has_function_typed_parameter`, the checker's fact), when parameter assertions are generated.
@@ -227,5 +271,20 @@ mod tests {
         table.write_definitely_non_null(&mut declaration, true);
         assert!(declaration.as_bytes().is_empty());
         assert!(table.encode().is_none());
+    }
+
+    #[test]
+    fn type_contains_definitely_non_null_detects_nested_and_direct_occurrences() {
+        use crate::types::{Ty, TyKind};
+        let any = Ty::obj("kotlin/Any");
+        let tp = Ty::ty_param("T", Ty::nullable(any));
+        let dnn = Ty::from(TyKind::DefinitelyNotNull(tp));
+        let wrapped = Ty::obj_args("kotlin/collections/List", &[dnn]);
+        let plain = Ty::ty_param("T", any);
+
+        assert!(type_contains_definitely_non_null_type(dnn));
+        assert!(type_contains_definitely_non_null_type(wrapped));
+        assert!(!type_contains_definitely_non_null_type(plain));
+        assert!(!type_contains_definitely_non_null_type(Ty::nullable(tp)));
     }
 }

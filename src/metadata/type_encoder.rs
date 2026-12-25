@@ -2121,3 +2121,30 @@ mod class_id_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod definitely_non_null_tests {
+    use super::*;
+
+    #[test]
+    fn definitely_non_null_occurrence_sets_metadata_flag() {
+        let mut strings = StringTable::default();
+        let parameters = TypeParameters::from_iter([("T".to_owned(), TypeParameterRef::Id(0))]);
+        let any = Ty::obj("kotlin/Any");
+        let dnn_t = Ty::from(TyKind::DefinitelyNotNull(Ty::ty_param(
+            "T",
+            Ty::nullable(any),
+        )));
+        let encoded_dnn = encode_type(&mut strings, dnn_t, &parameters).unwrap();
+        let mut expected_dnn = Pb::new();
+        expected_dnn.field_varint(1, 2);
+        expected_dnn.field_varint(7, 0);
+        assert_eq!(encoded_dnn.as_bytes(), expected_dnn.as_bytes());
+
+        let non_null_t = Ty::ty_param("T", any);
+        let encoded_plain = encode_type(&mut strings, non_null_t, &parameters).unwrap();
+        let mut expected_plain = Pb::new();
+        expected_plain.field_varint(7, 0);
+        assert_eq!(encoded_plain.as_bytes(), expected_plain.as_bytes());
+    }
+}

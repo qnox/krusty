@@ -394,11 +394,17 @@ fn pass_two_preserves_definitely_non_null_generic_parameter_shape() {
     let [parameter] = signature.params.as_slice() else {
         panic!("f must retain one parameter");
     };
-    let TyKind::TyParam(parameter_formal, bound) = parameter.kind() else {
+    let TyKind::DefinitelyNotNull(inner) = parameter.kind() else {
+        panic!("T & Any must use DefinitelyNotNull: {parameter:?}");
+    };
+    let TyKind::TyParam(parameter_formal, bound) = inner.kind() else {
         panic!("T & Any must retain its type-parameter identity: {parameter:?}");
     };
     assert_eq!(parameter_formal, formal);
-    assert!(!bound.admits_null(), "T & Any must have a non-null bound");
+    assert!(
+        bound.admits_null(),
+        "wrapped T & Any retains its nullable formal bound"
+    );
     assert!(
         signature.formal_bounds[0]
             .iter()
@@ -420,12 +426,15 @@ fn pass_two_preserves_definitely_non_null_generic_parameter_shape() {
     let [parameter] = constructor.params.as_slice() else {
         panic!("C must retain one constructor parameter");
     };
-    let TyKind::TyParam(_, bound) = parameter.kind() else {
+    let TyKind::DefinitelyNotNull(inner) = parameter.kind() else {
+        panic!("constructor T & Any must use DefinitelyNotNull: {parameter:?}");
+    };
+    let TyKind::TyParam(_, bound) = inner.kind() else {
         panic!("constructor T & Any must retain its parameter identity: {parameter:?}");
     };
     assert!(
-        !bound.admits_null(),
-        "constructor T & Any must have a non-null bound"
+        bound.admits_null(),
+        "wrapped constructor T & Any retains its nullable formal bound"
     );
 }
 

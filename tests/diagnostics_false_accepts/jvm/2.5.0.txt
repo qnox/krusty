@@ -76,7 +76,6 @@ compiler/testData/diagnostics/tests/annotations/withUseSiteTarget/kt26638.kt
 compiler/testData/diagnostics/tests/annotations/withUseSiteTarget/prohibitUseSiteGetTargetAnnotationsOn.kt
 compiler/testData/diagnostics/tests/annotationsSameLineSuggestion.kt
 compiler/testData/diagnostics/tests/annotationsSameLineSuggestion_Vanilla.kt
-compiler/testData/diagnostics/tests/arguments/dnnMismatch.kt
 compiler/testData/diagnostics/tests/arguments/fieldPlusAssign.kt
 compiler/testData/diagnostics/tests/backingField/FieldReassignment.kt
 compiler/testData/diagnostics/tests/backingField/InitCustomSetter.kt
@@ -145,7 +144,6 @@ compiler/testData/diagnostics/tests/collectionLiterals/deprecatedCompanionObject
 compiler/testData/diagnostics/tests/collectionLiterals/multipleOverloads/extensionVsDispatch.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/companionExtension.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/contexts.kt
-compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/contractsOnOfs.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/defaultValuesForParameters.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/extensions.kt
 compiler/testData/diagnostics/tests/collectionLiterals/operatorOfChecks/intersectionReturnType.kt
@@ -409,7 +407,6 @@ compiler/testData/diagnostics/tests/inference/pcla/stubTypes/capturedTypesId.kt
 compiler/testData/diagnostics/tests/inference/reportNotEnoughTypeInformationErrorsOnBlockExpressions.kt
 compiler/testData/diagnostics/tests/inference/resolveWithUnknownLambdaParameterType.kt
 compiler/testData/diagnostics/tests/inference/samConversionTopLevelFeatureDisabled.kt
-compiler/testData/diagnostics/tests/inference/typeMismatchOnUninferred.kt
 compiler/testData/diagnostics/tests/inference/upperBounds/inferringVariableByMaterializeAndUpperBound.kt
 compiler/testData/diagnostics/tests/inference/violatingUpperBoundForSelfTypeError.kt
 compiler/testData/diagnostics/tests/initializedAfterRethrow.kt
@@ -779,7 +776,6 @@ compiler/testData/diagnostics/tests/platformTypes/genericVarianceViolation/kotli
 compiler/testData/diagnostics/tests/platformTypes/genericVarianceViolation/kotlinStarProjection.kt
 compiler/testData/diagnostics/tests/platformTypes/genericVarianceViolation/listSuperType.kt
 compiler/testData/diagnostics/tests/platformTypes/genericVarianceViolation/simple.kt
-compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/enhancementFromAnnotation.kt
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/throw.kt
 compiler/testData/diagnostics/tests/platformTypes/typeEnhancement/supertypeDifferentParameterNullability.kt
 compiler/testData/diagnostics/tests/privateInFile/visibility.kt

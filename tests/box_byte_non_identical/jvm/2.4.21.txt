@@ -87,7 +87,6 @@ callableReference/property/privateSetterInsideClass.kt
 casts/asForConstants.kt
 casts/asSafeForConstants.kt
 casts/asUnit.kt
-casts/castToDefinitelyNotNullType.kt
 casts/dontCreateInconsistentTypeDuringStarProjectionSubstitution.kt
 casts/functions/reifiedAsFunKSmall.kt
 casts/isNullablePrimitive.kt
@@ -269,7 +268,6 @@ coroutines/varSpilling/kt85203_2.kt
 coroutines/varSpilling/refinedIntTypesAnalysis.kt
 coroutines/varargCallFromSuspend.kt
 dataClasses/dnnInPropertyType.kt
-dataClasses/propertyOfDnnType.kt
 deadCodeElimination/intersectingVariableRange.kt
 defaultArguments/captureInTailrec.kt
 defaultArguments/kt36853_nestedObject.kt

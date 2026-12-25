@@ -63,6 +63,16 @@ pub(crate) fn semantic_common_supertype_inner(
             a
         });
     }
+    if let TyKind::DefinitelyNotNull(inner) = a.kind() {
+        if inner == b || matches!(b.kind(), TyKind::Nullable(other) if other == inner) {
+            return Some(b);
+        }
+    }
+    if let TyKind::DefinitelyNotNull(inner) = b.kind() {
+        if inner == a || matches!(a.kind(), TyKind::Nullable(other) if other == inner) {
+            return Some(a);
+        }
+    }
     if let (TyKind::TyParam(left, _), TyKind::TyParam(right, _))
     | (TyKind::Var(left, _), TyKind::Var(right, _)) = (a.kind(), b.kind())
     {
@@ -102,19 +112,27 @@ pub(crate) fn semantic_common_supertype_inner(
     // Nullability changes a TYPE-PARAMETER OCCURRENCE, not its declared upper bound. `T` joined
     // with `null` is `T?`; widening through `T`'s bound first would turn `T : Enum<T>` into
     // `Enum<T>?` and reject the ordinary reified `enumValueOf<T>` safe-wrapper idiom.
-    if a == Ty::Null && b.is_ty_param() {
+    if a == Ty::Null && (b.is_ty_param() || matches!(b.kind(), TyKind::DefinitelyNotNull(_))) {
         return Some(Ty::nullable(b));
     }
-    if b == Ty::Null && a.is_ty_param() {
+    if b == Ty::Null && (a.is_ty_param() || matches!(a.kind(), TyKind::DefinitelyNotNull(_))) {
         return Some(Ty::nullable(a));
     }
     // Different occurrences involving a type parameter join through its declared upper bound.
     // A definitely-non-null occurrence keeps a non-null bound (see `definitely_non_null_ty`), while
     // an ordinary `<T : Number?>` occurrence correctly contributes nullable `Number?`.
-    if let Some(bound) = a.ty_param_bound() {
+    let super_bound = |ty: Ty| {
+        ty.ty_param_bound().or_else(|| {
+            let TyKind::DefinitelyNotNull(inner) = ty.kind() else {
+                return None;
+            };
+            inner.ty_param_bound().map(Ty::definitely_non_null)
+        })
+    };
+    if let Some(bound) = super_bound(a) {
         return semantic_common_supertype_inner(source, oracle, bound, b, visiting);
     }
-    if let Some(bound) = b.ty_param_bound() {
+    if let Some(bound) = super_bound(b) {
         return semantic_common_supertype_inner(source, oracle, a, bound, visiting);
     }
     if a == Ty::Null && b.is_reference() {

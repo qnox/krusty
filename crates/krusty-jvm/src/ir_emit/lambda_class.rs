@@ -483,7 +483,7 @@ fn capture_signature(
     wildcards: Wildcards,
 ) -> Option<String> {
     match ty.non_null().kind() {
-        TyKind::TyParam(..) => formatter.ty_at(ty, wildcards),
+        TyKind::TyParam(..) | TyKind::DefinitelyNotNull(_) => formatter.ty_at(ty, wildcards),
         _ => parameterized_sig_at(formatter, ty, wildcards),
     }
 }

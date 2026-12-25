@@ -71,6 +71,10 @@ fn resolve_primary_bound(
 /// JVM primitive and erases like any other bound.
 fn physical_type(ty: Ty, erasures: &HashMap<String, Ty>) -> Ty {
     match ty.kind() {
+        TyKind::DefinitelyNotNull(inner) => match physical_type(inner, erasures) {
+            boxed if boxed.non_null().is_jvm_scalar() => boxed,
+            reference => reference.non_null(),
+        },
         TyKind::TyParam(name, _) => match erasures.get(name.as_str()).copied() {
             Some(_) if primitive_bound(ty) => ty,
             Some(erasure) if ty.upper_bound_admits_null() => Ty::nullable(erasure),
@@ -246,6 +250,23 @@ mod tests {
             erasures.get("callable#T").copied(),
             Some(Ty::obj("sample/Text"))
         );
+    }
+
+    #[test]
+    fn definitely_non_null_erases_reference_bounds_non_null_and_keeps_nullable_scalar_wrappers() {
+        let mut erasures = HashMap::default();
+        erasures.insert("T".to_owned(), Ty::obj("java/lang/CharSequence"));
+        erasures.insert("N".to_owned(), Ty::Int);
+
+        let dnn_ref = Ty::ty_param("T", Ty::nullable(Ty::obj("java/lang/CharSequence")))
+            .definitely_non_null();
+        let dnn_int = Ty::ty_param("N", Ty::nullable(Ty::Int)).definitely_non_null();
+
+        assert_eq!(
+            physical_type(dnn_ref, &erasures),
+            Ty::obj("java/lang/CharSequence")
+        );
+        assert_eq!(physical_type(dnn_int, &erasures), Ty::nullable(Ty::Int));
     }
 
     #[test]

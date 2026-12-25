@@ -34,3 +34,13 @@ fn root_package_cast_targets_render_with_the_root_prefix_like_kotlinc() {
         .unwrap_or_else(|diff| panic!("{class} differs from kotlinc: {diff}"));
     }
 }
+
+#[test]
+fn definitely_non_null_cast_targets_render_like_kotlinc() {
+    let source = include_str!("box_regressions/definitelyNonNullCastMessage.kt");
+    let classes =
+        common::classes_against_kotlinc_module(&[("DefinitelyNonNullCastMessage.kt", source)]);
+    let differences = classes.differences();
+    assert!(differences.is_empty(), "{}", differences.join("\n\n"));
+    common::expect_box_ok_with_stdlib(source, "DefinitelyNonNullCastMessage");
+}

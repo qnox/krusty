@@ -684,6 +684,8 @@ impl BodyFirChecker<'_> {
             .get(&expression)
             .copied()
             == Some(target.get())
+            && (actual.get() == target.get()
+                || !self.is_declared_upcast(actual.get(), target.get()))
         {
             return Ok(Some(FirConversion {
                 origin: cause,

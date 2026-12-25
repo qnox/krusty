@@ -47,6 +47,7 @@ mod constructor_callable_references;
 mod constructor_delegation_failure;
 mod constructor_rung_failure;
 mod declaration_type_inference;
+mod definitely_non_null_inference;
 mod source_constructor_failure;
 use enclosing_receiver_labels::enclosing_receiver_labels;
 use intersection_receiver_selection::IndexedGetThroughIntersection;
@@ -27984,57 +27985,6 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn dnn_null_inference_formal(
-        &self,
-        selected: &crate::libraries::FunctionInfo,
-        args: &[ExprId],
-        argument_names: Option<&[Option<String>]>,
-        trailing_lambda: bool,
-        explicit_type_argument_count: usize,
-    ) -> Option<String> {
-        let signature = selected.generic_sig.as_ref()?;
-        unshaped_lambdas::argument_signature_parameters(
-            selected,
-            args,
-            argument_names,
-            trailing_lambda,
-        )?
-        .into_iter()
-        .find_map(|(parameter, argument)| {
-            if !Self::null_only_type(self.expr_types[argument.0 as usize]) {
-                return None;
-            }
-            Self::dnn_inference_formal_for_parameter(signature, parameter, |formal_index| {
-                formal_index < explicit_type_argument_count
-            })
-        })
-    }
-
-    fn dnn_inference_formal_for_parameter(
-        signature: &crate::libraries::GenericSig,
-        parameter: usize,
-        fixed: impl FnOnce(usize) -> bool,
-    ) -> Option<String> {
-        let (TyKind::TyParam(formal, bound) | TyKind::Var(formal, bound)) =
-            (*signature.params.get(parameter)?).kind()
-        else {
-            return None;
-        };
-        let formal_index = signature
-            .formals
-            .iter()
-            .position(|candidate| candidate == formal)?;
-        let declared_bounds = signature.formal_bounds.get(formal_index)?;
-        (!fixed(formal_index)
-            && !bound.admits_null()
-            && declared_bounds.iter().all(|bound| bound.admits_null()))
-        .then(|| crate::types::type_parameter_source_name(formal.as_str()).to_string())
-    }
-
-    fn null_only_type(ty: Ty) -> bool {
-        ty == Ty::Null || matches!(ty.kind(), TyKind::Nullable(inner) if inner == Ty::Nothing)
-    }
-
     fn report_dnn_null_inference(
         &mut self,
         call: ExprId,
@@ -28044,7 +27994,8 @@ impl<'a> Checker<'a> {
         trailing_lambda: bool,
         explicit_type_argument_count: usize,
     ) -> bool {
-        let Some(formal) = self.dnn_null_inference_formal(
+        let Some(formal) = definitely_non_null_inference::uninferrable_formal_from_null_arguments(
+            &self.expr_types,
             selected,
             args,
             argument_names,
@@ -28142,7 +28093,7 @@ impl<'a> Checker<'a> {
             };
             let null_only = bindings
                 .get(formal.as_str())
-                .is_some_and(|binding| Self::null_only_type(*binding));
+                .is_some_and(|binding| definitely_non_null_inference::null_only_type(*binding));
             if explicitly_bound.contains(formal) || !null_only {
                 continue;
             }
@@ -34292,7 +34243,9 @@ impl<'a> Checker<'a> {
                                 && dnn
                                 && self
                                     .source_constructor_argument(slot, slots, args, arg_tys)
-                                    .is_some_and(|(_, actual)| Self::null_only_type(actual))
+                                    .is_some_and(|(_, actual)| {
+                                        definitely_non_null_inference::null_only_type(actual)
+                                    })
                         })
                 });
             if required_dnn_null_argument
@@ -37007,8 +36960,7 @@ impl<'a> Checker<'a> {
             // unresolved reference.
             if !tt.contains_error() || function_shape.is_some() {
                 let operand_ty = self.type_test_operand_ty(scope, operand, ot);
-                let reified_target =
-                    tt.non_null().is_ty_param() && scope.reified_tparam(&ty.name).is_some();
+                let reified_target = scope.reified_tparam(&ty.name).is_some();
                 let erased = self.is_cast_erased(operand_ty, tt, reified_target);
                 crate::trace_compiler!(
                     "resolve",
@@ -37026,7 +36978,7 @@ impl<'a> Checker<'a> {
                         self.file.written_type_span(ty.span),
                         crate::diagnostic_wording::cannot_check_for_erased(&rendered),
                     );
-                    return Ty::Error;
+                    return self.set(e, Ty::Error);
                 }
             }
             let runtime_type = if function_shape.is_some() && function_type_ref_shape(&ty).is_none()
@@ -37042,7 +36994,7 @@ impl<'a> Checker<'a> {
             // An unresolved non-function target reads exactly as kotlinc reports it — `unresolved
             // reference 'T'.` at the failing type's span — never as a compiler-specific rejection.
             if tt.contains_error() && self.report_unresolved_type_ref(&ty) {
-                return Ty::Error;
+                return self.set(e, Ty::Error);
             }
             let source = self.fed_source();
             let same_erased_upper_bound =
