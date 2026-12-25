@@ -1385,6 +1385,12 @@ impl<'s> CallLinker for Linker<'_, 's> {
             || self.unpublished_internal_function(callee).is_some())
     }
 
+    fn reads_stable_property(&self, callee: &KlibIrSignature) -> bool {
+        self.sources
+            .bodies
+            .module_stable_property_getter(&self.active_module, callee)
+    }
+
     fn link_local_object(
         &mut self,
         ir: &mut IrFile,
@@ -1597,6 +1603,21 @@ impl<'s> CallLinker for Linker<'_, 's> {
         )
     }
 
+    fn classifier_parameter_variance(
+        &self,
+        owner: TypeName,
+        index: usize,
+    ) -> crate::types::TypeVariance {
+        crate::assignable::TypeOracle::type_param_variance(
+            &super::same_library_class::MaterializedClassModel {
+                classes: self.local_classes,
+                public: self.sources.callees.class_type_oracle(),
+            },
+            owner,
+            index,
+        )
+    }
+
     fn link_constructor(
         &mut self,
         ir: &mut IrFile,
@@ -1731,6 +1752,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
             if let Some(record) = super::same_library_class::declared_override(
                 identity,
                 self.sources.declarations,
+                self.sources.bodies,
                 supertypes,
                 property,
                 &|sub, owner| self.applied_supertype(sub, owner),
