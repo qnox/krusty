@@ -1017,10 +1017,17 @@ fn pass_composer_to_member(
     *args = physical;
 }
 
+/// The type a parameter has once the plugin ran. A defaulted reference parameter is nullable, since
+/// a call that omits it passes `null` in its place (`ComposerParamTransformer`).
 fn physical_type(parameter: &TrackedParameter) -> Ty {
-    match (parameter.lambda, parameter.ty.kind()) {
+    let ty = match (parameter.lambda, parameter.ty.kind()) {
         (Some(_), TyKind::Fun(signature)) => runtime::composable_function_of(signature),
         _ => parameter.ty,
+    };
+    if parameter.default.is_some() && placeholder(parameter.ty) == IrConst::Null {
+        Ty::nullable(ty)
+    } else {
+        ty
     }
 }
 
