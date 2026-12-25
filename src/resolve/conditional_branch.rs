@@ -2,6 +2,8 @@
 
 use super::{Checker, CheckerScope, Wanted};
 use crate::ast::{Expr, ExprId, File};
+use crate::diag::Span;
+use crate::fx_hash::HashMap;
 use crate::integer_constant::IntegerConstant;
 use crate::libraries::GenericSig;
 use crate::symbol_resolver::CallArgKind;
@@ -255,7 +257,10 @@ pub(super) fn declared_conditional_result(
         return joined;
     }
     if assignment_flow == ConditionalAssignmentFlow::PreserveJoined {
-        checker.conditional_joined_types.insert(expression, joined);
+        checker
+            .conditional_flow
+            .joined_types
+            .insert(expression, joined);
     }
     if joined.is_platform_nullable() && !expected.admits_null() {
         Ty::platform_nullable(expected)
@@ -677,6 +682,7 @@ impl Checker<'_> {
         expected: Option<Ty>,
     ) -> Option<Ty> {
         let declared = self
+            .conditional_flow
             .expectation_frames
             .last()
             .is_some_and(|frame| frame.expression == conditional && frame.declared);
@@ -706,6 +712,7 @@ impl Checker<'_> {
     /// inherited unchanged through the arguments of the generic calls enclosing it.
     pub(super) fn result_expectation_is_declared(&self, call: ExprId) -> bool {
         let mut frames = self
+            .conditional_flow
             .expectation_frames
             .iter()
             .rev()
@@ -727,9 +734,12 @@ impl Checker<'_> {
     /// expression: a lambda body's `run { decode() ?: fallback }` elvis keeps the declared type.
     /// A conditional's branch is not declared itself, so a block there forwards nothing.
     pub(super) fn block_forwards_declared_expectation(&self) -> bool {
-        self.expectation_frames.last().is_some_and(|frame| {
-            frame.declared && matches!(self.file.expr(frame.expression), Expr::Block { .. })
-        })
+        self.conditional_flow
+            .expectation_frames
+            .last()
+            .is_some_and(|frame| {
+                frame.declared && matches!(self.file.expr(frame.expression), Expr::Block { .. })
+            })
     }
 
     /// Recheck a branch whose selected generic call has an unbound result formal, using a sibling's
@@ -785,11 +795,37 @@ impl Checker<'_> {
     /// standalone conditional whose own checked result was fixed to the target's declared type.
     pub(super) fn conditional_assignment_flow_type(&self, expression: ExprId, fallback: Ty) -> Ty {
         let value = branch_value_expression(self.file, expression);
-        self.conditional_joined_types
+        self.conditional_flow
+            .joined_types
             .get(&value)
             .copied()
             .unwrap_or(fallback)
     }
+
+    pub(super) fn push_expectation_frame(&mut self, expression: ExprId, declared: bool) {
+        self.conditional_flow
+            .expectation_frames
+            .push(ExpectationFrame::new(expression, declared));
+    }
+
+    pub(super) fn assignment_narrowing_for_value(
+        &self,
+        name: &str,
+        declared: Ty,
+        value: ExprId,
+        value_ty: Ty,
+        span: Span,
+    ) -> Option<Ty> {
+        let flow_ty = self.conditional_assignment_flow_type(value, value_ty);
+        self.assignment_narrowing(name, declared, flow_ty, span)
+    }
+}
+
+/// Conditional expectation frames and branch-joined types kept for assignment smart-cast flow.
+#[derive(Default)]
+pub(super) struct ConditionalFlowState {
+    pub(super) expectation_frames: Vec<ExpectationFrame>,
+    pub(super) joined_types: HashMap<ExprId, Ty>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

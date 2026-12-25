@@ -77,12 +77,9 @@ impl Checker<'_> {
         }
         self.extension_receiver_expr_uses[expression.0 as usize].clear();
         self.resolved_source_calls.remove(&expression);
-        self.expectation_frames
-            .push(conditional_branch::ExpectationFrame::new(
-                expression, declared,
-            ));
+        self.push_expectation_frame(expression, declared);
         let ty = crate::wide_stack::on_wide_stack(|| body(self, expected));
-        self.expectation_frames.pop();
+        self.conditional_flow.expectation_frames.pop();
         self.expr_depth -= 1;
         if self.expr_depth == 0 {
             self.postponed_diagnostics.commit(self.diags);
