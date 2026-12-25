@@ -410,6 +410,11 @@ pub(super) fn sort_after_fix_stack(body: &mut EditableMethod) {
     }
     let mut method = body.snapshot();
     let (changed, boundaries) = sort_ranges(&mut method, false);
+    if !changed {
+        // No splice moved its locals here. Its temporaries are not folded yet, so the sorter saw
+        // accesses kotlinc's preprocessed body no longer has; the optimizer sorts it once they are.
+        return;
+    }
     body.method.inline_local_ranges.clear();
     for (id, node) in body.insns.ids().into_iter().zip(method.nodes) {
         if matches!(&node, Node::Label(label) if boundaries.contains(label)) {
