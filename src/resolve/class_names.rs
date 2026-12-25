@@ -1,5 +1,5 @@
 use super::*;
-use crate::symbol_resolver::UnresolvedSegment;
+use crate::symbol_resolver::qualified_classifiers::UnresolvedSegment;
 
 /// Simple type name → JVM internal name, split into a SHARED read-only base (the library/classpath
 /// type universe — tens of thousands of stdlib+JDK names, identical for every file on a classpath) and

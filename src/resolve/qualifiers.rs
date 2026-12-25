@@ -613,4 +613,25 @@ mod tests {
             ));
         }
     }
+
+    #[test]
+    fn package_only_qualified_classifier_failure_reports_the_missing_tail() {
+        let result = walk_qualifier_namespace_facets_with_binding_identity(
+            &crate::libraries::EmptySymbolSource,
+            None,
+            None,
+            "kotlin",
+            &[(None, "Missing".to_string())],
+        )
+        .map(|(resolved, _, _)| resolved);
+
+        assert_eq!(
+            result,
+            Err(QualifierError::UnresolvedSegment {
+                expression: None,
+                name: "Missing".to_string(),
+                segment: Some(1),
+            })
+        );
+    }
 }

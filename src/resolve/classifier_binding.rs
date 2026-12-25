@@ -3,9 +3,8 @@
 //! rediscover alias-ness from the source spelling after selection.
 
 use super::*;
-use crate::symbol_resolver::{
-    CandidateSelectionWithTies, ClassifierMiss, ScopedClassifier, UnresolvedSegment,
-};
+use crate::symbol_resolver::qualified_classifiers::UnresolvedSegment;
+use crate::symbol_resolver::{CandidateSelectionWithTies, ClassifierMiss, ScopedClassifier};
 
 /// The typealias binding selected on the classifier tower together with its expanded classifier.
 /// A declared alias carries its qualified identity. `identity` is absent only for a statement-local

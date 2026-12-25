@@ -4,7 +4,7 @@ use super::super::alias_projection::{star_projected_alias_type, AliasArguments};
 use super::super::source_type_resolution::bound_function_type_annotations;
 use super::*;
 use crate::fir::SignatureScope;
-use crate::symbol_resolver::UnresolvedSegment;
+use crate::symbol_resolver::qualified_classifiers::UnresolvedSegment;
 
 impl ProductionSignatureSemantics<'_> {
     /// The classifier a call spelling constructs: `lexical` when a nearer rung bound it, else the

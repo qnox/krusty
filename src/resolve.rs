@@ -14679,27 +14679,6 @@ mod tests {
     }
 
     #[test]
-    fn package_only_qualified_classifier_failure_reports_the_missing_tail() {
-        let result = walk_qualifier_namespace_facets_with_binding_identity(
-            &EmptySymbolSource,
-            None,
-            None,
-            "kotlin",
-            &[(None, "Missing".to_string())],
-        )
-        .map(|(resolved, _, _)| resolved);
-
-        assert_eq!(
-            result,
-            Err(QualifierError::UnresolvedSegment {
-                expression: None,
-                name: "Missing".to_string(),
-                segment: Some(1),
-            })
-        );
-    }
-
-    #[test]
     fn local_class_nested_typealias_is_collected_under_its_hoisted_source_owner() {
         let mut diagnostics = DiagSink::new();
         let file = parse_file(
@@ -37166,9 +37145,8 @@ impl<'a> Checker<'a> {
         }
         if let Some(miss) = self.unresolved_type_segments.get(&(r.span.lo, r.span.hi)) {
             match miss {
-                crate::symbol_resolver::ClassifierMiss::Unresolved(segment) => {
-                    let report =
-                        crate::diagnostic_wording::unresolved_type_reference(&segment.name);
+                crate::symbol_resolver::ClassifierMiss::Unresolved(seg) => {
+                    let report = crate::diagnostic_wording::unresolved_type_reference(&seg.name);
                     self.diags.report_error(r.span, report);
                 }
                 crate::symbol_resolver::ClassifierMiss::Ambiguous(candidates) => {

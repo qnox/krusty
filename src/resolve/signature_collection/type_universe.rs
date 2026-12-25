@@ -8,7 +8,7 @@
 
 use super::*;
 use crate::spelling::Spelled;
-use crate::symbol_resolver::UnresolvedSegment;
+use crate::symbol_resolver::qualified_classifiers::UnresolvedSegment;
 
 pub(in crate::resolve) struct BootstrapSymbolSource<'a> {
     declarations: &'a crate::fx_hash::HashSet<TypeName>,
