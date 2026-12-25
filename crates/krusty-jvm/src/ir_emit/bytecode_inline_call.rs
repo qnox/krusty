@@ -19,7 +19,7 @@ mod compiled_module_classes;
 mod default_bridge;
 mod lambda_node;
 mod lambda_route;
-use lambda_node::callable_reference_template;
+use lambda_node::{callable_reference_template, LambdaCapture};
 mod regenerated_objects;
 pub(super) use compiled_module_callee::{compile_inline_callees, CompiledInlineCallees};
 pub(super) use compiled_module_classes::{write_class, ModuleClassBodies};
@@ -819,10 +819,10 @@ impl Emitter<'_> {
                 .ok_or("an inlined lambda's parameter published no modifier")?;
             let argument = self.inline_lambda_node(argument, target.name, crossinline)?;
             let start = captured.len();
-            for &(capture, ty) in &argument.captures {
+            for &capture in &argument.captures {
                 captured.push(Parameter {
-                    category: Category::of_descriptor(&type_descriptor(ty)),
-                    binding: self.capture_binding(capture, ty),
+                    category: Category::of_descriptor(&type_descriptor(capture.ty)),
+                    binding: self.capture_binding(capture.value, capture.ty),
                 });
             }
             captures.extend_from_slice(&argument.captures);
@@ -1040,16 +1040,26 @@ impl Emitter<'_> {
                     let Some(temporary) = temporaries[parameters.parameters.len() + capture] else {
                         continue;
                     };
-                    let (value, ty) = captures[capture];
+                    let LambdaCapture {
+                        value,
+                        ty,
+                        marks_line,
+                    } = captures[capture];
                     let slot = base + temporary;
                     self.frame.reserve_through(slot);
                     let operand_frame = self.frame.mark();
-                    // kotlinc reads a captured value through the lambda, with no position.
-                    code.line_mapper().open_no_line_scope();
+                    // kotlinc reads a lambda's captured variable with no position, whereas a
+                    // callable reference's bound receiver is a source expression evaluated into a
+                    // temporary ahead of the inline call with its own source line.
+                    if !marks_line {
+                        code.line_mapper().open_no_line_scope();
+                    }
                     self.emit_value(value, code);
                     let evaluated = self.value_ty(value);
                     self.unbox_captured_value_class(evaluated, ty, code);
-                    code.line_mapper().close_no_line_scope();
+                    if !marks_line {
+                        code.line_mapper().close_no_line_scope();
+                    }
                     self.frame.rewind_to(operand_frame);
                     let entered = self.frame.enter_temp(TempRole::InlineArgument, ty);
                     debug_assert_eq!(entered.slot(), slot);
@@ -2078,7 +2088,7 @@ struct InlinedLambdas<'a> {
     lines: SourceMap,
     /// The values the lambdas captured, aligned with the call's captured parameters. One bound to
     /// a temporary is evaluated into it where its lambda's argument stands.
-    captures: &'a [(u32, Ty)],
+    captures: &'a [LambdaCapture],
 }
 
 /// What writing the inlined node needs to know about the call's arguments.

@@ -781,6 +781,7 @@ fn emit_analyzed_into<B: Backend>(
                 symbols.coroutine_runtime(),
                 symbols.enum_entries_factory(),
                 &dispatched_classes,
+                symbols.number_runtime(),
             ) {
                 backend.report_common_ir_preparation_error(&error, diags);
                 return None;
