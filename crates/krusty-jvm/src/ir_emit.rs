@@ -492,6 +492,7 @@ pub(super) struct EmitEnv<'a> {
     /// JVM-only realizations for already-resolved current-module property operations. Kept beside
     /// the emitter rather than on common IR so a backend field/accessor choice cannot leak into FIR.
     property_realizations: &'a crate::property_realizations::PropertyRealizations,
+    super_accessors: &'a crate::module_calls::SuperAccessors,
     /// JVM carrier and accessor realization selected for each synthesized property-reference
     /// class. Common IR deliberately carries none of these representation facts.
     property_reference_realizations: &'a crate::property_references::PropertyReferenceRealizations,
@@ -2060,6 +2061,7 @@ fn emit_class(
         ir,
         c,
         member_schedule::delegated_members_in_java_order(ir, c, serialization_constructor, env),
+        env.super_accessors,
     );
     for member in before_primary {
         emit_scheduled_member(&member_emission, member, &mut cw);
@@ -2305,21 +2307,11 @@ fn emit_class(
     // kotlinc adds a script's `main` with the script's own members, so it precedes every member
     // a later lowering adds: the lifted local functions and lambdas, bridges, and accessors.
     // A script that declares a function named `main` gets no generated one, whatever its shape.
-    let mut script_main = c.is_script
-        && !c.methods.iter().any(|&function| {
-            !ir.lifted_functions.contains_key(&function)
-                && ir.functions[function as usize].name == "main"
-        });
-    // The members a lowering adds later (the lifted functions and lambdas) follow `@JvmOverloads`.
-    let mut after_primary = after_primary;
-    let lifted = after_primary.split_off(
-        after_primary
-            .iter()
-            .position(|member| matches!(member, SourceOrderedMember::Function(function) if ir.lifted_functions.contains_key(function)))
-            .unwrap_or(after_primary.len()),
-    );
-    let overload_sites = jvm_overloads::sites(&after_primary);
-    for member in after_primary {
+    let mut script_main = script_main::needed(ir, c);
+    let post_primary =
+        member_schedule::split_post_primary_members(ir, after_primary, env.super_accessors);
+    let overload_sites = jvm_overloads::sites(&post_primary.declared);
+    for member in post_primary.declared {
         emit_scheduled_member(&member_emission, member, &mut cw);
     }
     // Inherited interface default forwarders precede `@JvmOverloads` and lifted callables.
@@ -2327,8 +2319,9 @@ fn emit_class(
     jvm_overloads::emit_class_overloads(ir, c, ctor_access, &overload_sites, facade, &mut cw, env);
     // kotlinc writes the no-argument constructor an all-default primary constructor gets before
     // the lambdas it lifts for the class: local functions precede it, lambdas follow it.
-    let default_constructor_slot = member_schedule::default_constructor_slot(ir, &lifted);
-    for (index, member) in lifted.into_iter().enumerate() {
+    let default_constructor_slot =
+        member_schedule::default_constructor_slot(ir, &post_primary.lifted);
+    for (index, member) in post_primary.lifted.into_iter().enumerate() {
         if script_main
             && matches!(member, SourceOrderedMember::Function(function) if ir.lifted_functions.contains_key(&function))
         {
@@ -2352,6 +2345,9 @@ fn emit_class(
     );
     jvm_static_members::emit_companion_bridges(ir, c, &mut cw, env);
     bridge_emission::emit_bridges(ir, c, &mut cw, env);
+    for member in post_primary.super_accessors {
+        emit_scheduled_member(&member_emission, member, &mut cw);
+    }
     accessor_emission_order::emit(ir, c, &fq_name, facade, env, &mut cw);
     collection_to_array::emit(c, &mut cw, env);
     if !static_storage(ir, c) {
@@ -2965,7 +2961,7 @@ fn emit_enum_class(
         byte_parity: false,
         owner_prefix: &OwnerConstructorPrefix::enum_class(),
     };
-    let enum_members = source_ordered_members(ir, c, None)
+    let enum_members = source_ordered_members(ir, c, None, Some(env.super_accessors))
         .into_iter()
         .filter(|member| {
             !matches!(member, SourceOrderedMember::Function(function) if !schedule.declared.contains(function))
@@ -4079,7 +4075,7 @@ struct Emitter<'a> {
     /// The exact selector currently emitted by a safe-call guard. Its copied inline frame may
     /// need to adapt a value before the selector joins the null arm.
     active_safe_call_selector: Option<safe_calls::ActiveSafeCallSelector>,
-    /// Folded safe-call chain temporaries and non-null value-class guards across this body.
+    /// Folded safe-call chain exits, members and value-class guards across this body.
     safe_call_chains: safe_calls::SafeCallChainState,
     /// Every `Variable` index → the JVM type of the slot it owns (file-wide); a `value_ty(GetValue)`
     /// fallback for a slot not registered in `slots` (queried before its declaration emits, or after
@@ -5077,38 +5073,23 @@ impl<'a> Emitter<'a> {
         if !recv_ty.is_jvm_scalar() {
             unbox_prim_from(self.cw, code, recv_ty, owner_prim);
         }
+        let delta = if name == "inc" { 1 } else { -1 };
         match owner_prim {
             Ty::Long => {
-                code.push_long(1, self.cw);
-                if name == "inc" {
-                    code.ladd();
-                } else {
-                    code.lsub();
-                }
+                code.push_long(delta as i64, self.cw);
+                code.ladd();
             }
             Ty::Float => {
-                code.push_float(1.0, self.cw);
-                if name == "inc" {
-                    code.fadd();
-                } else {
-                    code.fsub();
-                }
+                code.push_float(delta as f32, self.cw);
+                code.fadd();
             }
             Ty::Double => {
-                code.push_double(1.0, self.cw);
-                if name == "inc" {
-                    code.dadd();
-                } else {
-                    code.dsub();
-                }
+                code.push_double(delta as f64, self.cw);
+                code.dadd();
             }
             _ => {
-                code.push_int(1, self.cw);
-                if name == "inc" {
-                    code.iadd();
-                } else {
-                    code.isub();
-                }
+                code.push_int(delta, self.cw);
+                code.iadd();
             }
         }
         let arithmetic_ty = owner_prim.int_arithmetic_repr();
@@ -5787,6 +5768,7 @@ mod invariant_tests {
     ) -> Option<Vec<(String, Vec<u8>)>> {
         let continuations = crate::suspend::ContinuationMetadataMap::default();
         let property_realizations = crate::property_realizations::PropertyRealizations::default();
+        let super_accessors = crate::module_calls::SuperAccessors::default();
         let property_reference_realizations =
             crate::property_references::PropertyReferenceRealizations::default();
         let default_call_operands = crate::default_call_operands::DefaultCallOperands::default();
@@ -5825,6 +5807,7 @@ mod invariant_tests {
                 source_member_annotations: &Default::default(),
                 dependency_callables: &dependency_callables,
                 property_realizations: &property_realizations,
+                super_accessors: &super_accessors,
                 property_reference_realizations: &property_reference_realizations,
                 default_call_operands: &default_call_operands,
                 sam_wrapper_realizations: &sam_wrapper_realizations,

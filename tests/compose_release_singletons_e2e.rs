@@ -108,7 +108,8 @@ fn krusty_classes(
     });
     assert!(
         !diags.has_errors(),
-        "krusty compiles the source under {release}"
+        "krusty compiles the source under {release}: {}",
+        diags.render("Screens.kt", source)
     );
     outputs
         .into_iter()
@@ -214,6 +215,44 @@ fun show() {
     println(before)
     val after = title(3, "pages", 8)
     println(after)
+}
+"#;
+    assert_release_matches_kotlinc(krusty::kotlin_version::environment_release(), source);
+}
+
+/// A lambda reads a local of the function that writes it. kotlinc takes the local's stability and
+/// its initializer into the call's `$changed` bits, so a value that no recomposition changes is
+/// passed as static whatever computed it.
+#[test]
+fn a_captured_local_argument_carries_kotlincs_changed_bits() {
+    let source = r#"package screens
+
+import androidx.compose.runtime.Composable
+
+@Composable
+fun Items(items: List<String>) {
+    println(items)
+}
+
+@Composable
+fun Entries(entries: Map<String, Int>) {
+    println(entries)
+}
+
+fun host(content: @Composable () -> Unit) {
+    val unused = 1
+}
+
+fun screen() {
+    val items = listOf("x", "y")
+    val base = 1
+    val entries = mapOf("k" to base)
+    val none = emptyList<String>()
+    host {
+        Items(items)
+        Entries(entries)
+        Items(none)
+    }
 }
 "#;
     assert_release_matches_kotlinc(krusty::kotlin_version::environment_release(), source);

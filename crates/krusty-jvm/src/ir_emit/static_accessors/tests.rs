@@ -136,6 +136,7 @@ fn inline_published_default_bridges_follow_declared_methods_with_owner_debug_inf
     );
     let sam_wrapper_realizations = crate::sam_wrappers::SamWrapperRealizations::default();
     let local_delegate_access = crate::local_delegate_accessors::HelperAccess::default();
+    let super_accessors = crate::module_calls::SuperAccessors::default();
     let dependency_callables = krusty::backend::CheckedBackendCallables::default();
 
     let generated_members = crate::generated_members::GeneratedMembers::default();
@@ -174,6 +175,7 @@ fn inline_published_default_bridges_follow_declared_methods_with_owner_debug_inf
             source_member_annotations: &Default::default(),
             dependency_callables: &dependency_callables,
             property_realizations: &property_realizations,
+            super_accessors: &super_accessors,
             property_reference_realizations: &property_reference_realizations,
             default_call_operands: &default_call_operands,
             generated_members: &generated_members,

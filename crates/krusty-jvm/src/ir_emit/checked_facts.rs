@@ -33,6 +33,7 @@ pub(crate) struct CheckedEmitFacts<'a> {
     pub(crate) source_member_annotations: &'a krusty::backend::SourceMemberAnnotations,
     pub(crate) dependency_callables: &'a krusty::backend::CheckedBackendCallables,
     pub(crate) property_realizations: &'a crate::property_realizations::PropertyRealizations,
+    pub(crate) super_accessors: &'a crate::module_calls::SuperAccessors,
     pub(crate) property_reference_realizations:
         &'a crate::property_references::PropertyReferenceRealizations,
     pub(crate) default_call_operands: &'a crate::default_call_operands::DefaultCallOperands,
@@ -89,6 +90,7 @@ impl<'a> CheckedEmitFacts<'a> {
             inline_scopes_numbers: opts.inline_scopes_numbers,
             metadata_stamp: opts.metadata_stamp(),
             property_realizations: self.property_realizations,
+            super_accessors: self.super_accessors,
             property_reference_realizations: self.property_reference_realizations,
             sam_wrapper_realizations: self.sam_wrapper_realizations,
             local_delegate_access: self.local_delegate_access,
