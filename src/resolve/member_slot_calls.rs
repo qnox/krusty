@@ -2,7 +2,7 @@
 
 use super::*;
 
-use super::candidate_mapping_failures::{MappingRecord, RecordedFamily};
+use super::candidate_mapping_failures::{MappingRecord, RecordedFamily, RungMapping};
 use super::intersection_receiver_selection::IntersectionMemberResult;
 
 impl Checker<'_> {
@@ -134,6 +134,7 @@ impl Checker<'_> {
             .collect::<Vec<_>>();
         let rejected_candidates = overloads.clone();
         let extension_offset = inner_constructors.len() + member_overloads.len();
+        let extension_family = extension_offset..extension_offset + extension_overloads.len();
 
         let mut mapping = MappingRecord::default();
         let selection = self.select_callable_candidate(
@@ -175,6 +176,7 @@ impl Checker<'_> {
                         extension: ExtensionRungSelection {
                             selection: Some(CallableCandidateSelection::Selected(selected)),
                             overloads: extension_overloads,
+                            mapping: RungMapping::new(mapping, extension_family.clone()),
                         },
                         member_mapping_failure: None,
                         rejected_candidates,
@@ -200,6 +202,7 @@ impl Checker<'_> {
                     extension: ExtensionRungSelection {
                         selection: Some(CallableCandidateSelection::MissingContext(selected)),
                         overloads: extension_overloads,
+                        mapping: RungMapping::new(mapping, extension_family.clone()),
                     },
                     member_mapping_failure: None,
                     rejected_candidates,
@@ -216,6 +219,7 @@ impl Checker<'_> {
                     extension: ExtensionRungSelection {
                         selection: None,
                         overloads: extension_overloads,
+                        mapping: RungMapping::new(mapping, extension_family.clone()),
                     },
                     member_mapping_failure: None,
                     rejected_candidates,
@@ -240,6 +244,7 @@ impl Checker<'_> {
                                     .collect(),
                             )),
                             overloads: extension_overloads,
+                            mapping: RungMapping::new(mapping, extension_family.clone()),
                         },
                         member_mapping_failure: None,
                         rejected_candidates,
@@ -262,6 +267,7 @@ impl Checker<'_> {
                     extension: ExtensionRungSelection {
                         selection: None,
                         overloads: extension_overloads,
+                        mapping: RungMapping::new(mapping, extension_family.clone()),
                     },
                     member_mapping_failure: mapping_failure,
                     rejected_candidates,
@@ -327,6 +333,7 @@ impl Checker<'_> {
                 extension: ExtensionRungSelection {
                     selection: None,
                     overloads: extension_overloads,
+                    mapping: RungMapping::new(mapping, extension_family),
                 },
                 member_mapping_failure: None,
                 rejected_candidates,

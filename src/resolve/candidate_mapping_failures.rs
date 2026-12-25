@@ -55,7 +55,7 @@ impl MappingRecord {
     /// considered candidate there failed to map and all of them share a mapping shape. A candidate
     /// that mapped makes the failure one of applicability instead.
     pub(super) fn unanimous_failure(
-        self,
+        &self,
         family: std::ops::Range<usize>,
     ) -> Option<(CallArgMappingFailure, crate::libraries::FunctionInfo)> {
         let considered = self
@@ -65,9 +65,9 @@ impl MappingRecord {
             .count();
         let mut failures = self
             .failures
-            .into_iter()
+            .iter()
             .filter(|(index, ..)| family.contains(index))
-            .map(|(_, failure, candidate)| (failure, candidate))
+            .map(|(_, failure, candidate)| (failure.clone(), candidate.clone()))
             .collect::<Vec<_>>();
         if failures.len() != considered {
             return None;
@@ -82,5 +82,25 @@ impl MappingRecord {
             return None;
         }
         take_unanimous_mapping_error(&mut failures)
+    }
+}
+
+/// The mapping outcomes of the selection that built an extension rung, with the rung's own span of
+/// the family the selection saw.
+pub(super) struct RungMapping {
+    record: MappingRecord,
+    family: std::ops::Range<usize>,
+}
+
+impl RungMapping {
+    pub(super) fn new(record: MappingRecord, family: std::ops::Range<usize>) -> Self {
+        Self { record, family }
+    }
+
+    /// The failure every candidate of the rung shares, when none of them mapped the arguments.
+    pub(super) fn unanimous_failure(
+        &self,
+    ) -> Option<(CallArgMappingFailure, crate::libraries::FunctionInfo)> {
+        self.record.unanimous_failure(self.family.clone())
     }
 }
