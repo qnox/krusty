@@ -18,7 +18,7 @@ mod ld_script;
 
 use super::library::CinteropError;
 use crate::linker::{Export, ExportKind, ImportLibrary, ProgramLinkError};
-use crate::{Arch, NativeTarget};
+use crate::{Arch, NativeTarget, Os};
 
 /// The library-relative path of the captured facts for the Kotlin/Native target `konan_target`.
 pub(crate) fn entry(konan_target: &str) -> String {
@@ -89,6 +89,42 @@ pub(crate) fn capture(
         .iter()
         .map(|path| read(path, target.arch))
         .collect()
+}
+
+/// The facts of the target's own C library, read from the pinned `sysroot` the library's headers
+/// are read from, or `None` for a target whose C library is not a shared object krusty reads.
+///
+/// Every interop library carries them, because every C function it declares is one of the
+/// runtime's, one of a library it names, or one the target's C library provides, and only the link
+/// can tell which. The link imports a name from them only when nothing else defines it, so a
+/// program none of whose C calls reach the C library stays the static image it was. They are read
+/// from the sysroot, whose glibc is the oldest the target supports, so every version a call binds
+/// to exists on any newer C library at run time.
+pub(crate) fn target_c_library(
+    sysroot: &Path,
+    target: NativeTarget,
+) -> Result<Option<ImportLibrary>, CinteropError> {
+    if target.os != Os::Linux {
+        return Ok(None);
+    }
+    let multiarch = format!("{}-linux-gnu", target.arch.triple_name());
+    let directories = [
+        PathBuf::from("lib"),
+        PathBuf::from("lib64"),
+        Path::new("lib").join(&multiarch),
+        Path::new("usr/lib").join(&multiarch),
+    ];
+    let Some(path) = directories
+        .iter()
+        .map(|directory| sysroot.join(directory).join("libc.so.6"))
+        .find(|path| path.is_file())
+    else {
+        return Err(CinteropError(format!(
+            "cannot find the target's `libc.so.6` below the sysroot {}",
+            sysroot.display()
+        )));
+    };
+    read(&path, target.arch).map(Some)
 }
 
 /// Where the libraries a link names are found.
