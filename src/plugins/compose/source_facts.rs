@@ -28,6 +28,7 @@ mod composable_types;
 mod declarations;
 mod inline_library_calls;
 mod property_reads;
+mod static_values;
 pub(super) use branches::{BranchGroup, BranchGroups};
 use branches::{Branched, GroupPlacement};
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
@@ -43,6 +44,7 @@ use declarations::{
 use inline_library_calls::{
     file_reference, has_result, unexpanded_marker_refusals, InlineCallMarker, LambdaPlacement,
 };
+use static_values::StaticValues;
 
 /// The Compose facts of one file.
 pub struct ComposeFileFacts {
@@ -1701,7 +1703,7 @@ pub(super) fn takes_composer_frame(synthetic: &[Ty], parameters: usize, defaults
     };
     let words = super::restart_groups::changed_ints(parameters) as usize + default_words;
     matches!(synthetic, [composer, rest @ ..]
-        if composer.obj_internal().is_some_and(|name| name.matches(super::runtime::COMPOSER))
+        if composer.non_null().obj_internal().is_some_and(|name| name.matches(super::runtime::COMPOSER))
             && rest.len() == words
             && rest.iter().all(|word| *word == Ty::Int))
 }
@@ -2234,6 +2236,11 @@ impl BodyScope<'_> {
         let IrExpr::Lambda { captures, .. } = &ir.exprs[argument.lambda as usize] else {
             unreachable!("a lambda argument is a lambda");
         };
+        let static_values = StaticValues {
+            ir,
+            source: self.source,
+            runtime: self.runtime,
+        };
         let local_captures = captures
             .iter()
             .map(
@@ -2247,7 +2254,7 @@ impl BodyScope<'_> {
                         }
                     }
                     (&IrExpr::GetValue(index), Memoization::Instance { caller }) => {
-                        capture_kind(ir, caller, index)
+                        capture_kind(&static_values, caller, capture, index)
                     }
                     _ => CaptureKind::Parameter,
                 },
@@ -2828,6 +2835,15 @@ mod composer_frame_tests {
             &[composer(), Ty::Int, Ty::Int],
             3,
             true
+        ));
+    }
+
+    #[test]
+    fn a_nullable_composer_is_the_frame_a_klib_declares() {
+        assert!(takes_composer_frame(
+            &[Ty::nullable(composer()), Ty::Int],
+            3,
+            false
         ));
     }
 

@@ -366,7 +366,8 @@ impl Checker<'_> {
                         ConditionalCompletionOwner::EnclosingExpression
                     }
                 }
-                super::lambda_returns::LambdaResultConstraint::Fixed(_) => {
+                super::lambda_returns::LambdaResultConstraint::Fixed(_)
+                | super::lambda_returns::LambdaResultConstraint::Bounded(_) => {
                     ConditionalCompletionOwner::BranchResults
                 }
             };
