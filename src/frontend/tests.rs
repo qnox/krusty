@@ -323,3 +323,51 @@ fn settle_generated_class_names_stays_fail_closed_without_released_syntax() {
         },
     ));
 }
+
+#[test]
+fn shared_when_subject_and_compound_index_lambdas_number_once() {
+    let source = r#"
+inline fun pick(block: () -> Int): Int = block()
+fun matchSubject(xs: List<Int>): Int {
+    return when (pick { 1 }) {
+        in xs -> 10
+        is Int -> pick { 2 }
+        else -> 3
+    }
+}
+fun compoundIndex(arr: IntArray) {
+    arr[pick { 0 }] += pick { 1 }
+}
+"#;
+    let mut diagnostics = crate::diag::DiagSink::new();
+    let mut file = parse_source(source, &LangFeatures::new(), &mut diagnostics);
+    assert!(!diagnostics.has_errors(), "{:#?}", diagnostics.diags);
+    record_local_class_name_provenance(&mut file);
+
+    let mut by_function: std::collections::BTreeMap<String, Vec<(u32, Option<u32>)>> =
+        std::collections::BTreeMap::new();
+    for (&expr, provenance) in &file.callable_reference_provenance {
+        let fn_name = provenance.segments.first().cloned().unwrap_or_default();
+        by_function
+            .entry(fn_name)
+            .or_default()
+            .push((file.expr_spans[expr as usize].lo, provenance.ordinal));
+    }
+    for entries in by_function.values_mut() {
+        entries.sort_unstable();
+    }
+    assert_eq!(
+        by_function["matchSubject"]
+            .iter()
+            .map(|(_, ordinal)| *ordinal)
+            .collect::<Vec<_>>(),
+        vec![Some(1), Some(2)]
+    );
+    assert_eq!(
+        by_function["compoundIndex"]
+            .iter()
+            .map(|(_, ordinal)| *ordinal)
+            .collect::<Vec<_>>(),
+        vec![Some(1), Some(2)]
+    );
+}

@@ -10,7 +10,7 @@ use crate::fir::{
     CallableId, DeclarationFlags, FirBody, FirCapture, FirCaptureSource, LocalValueId,
 };
 use crate::fx_hash::HashSet;
-use crate::ir::{ExprId, FunId, IrExpr, SameModuleInlining};
+use crate::ir::{ExprId, FunId, IrCheckedArgument, IrExpr, SameModuleInlining};
 use crate::types::{InlineParameterModifier, Ty, TyKind};
 
 #[cfg(test)]
@@ -30,16 +30,9 @@ pub(in super::super) enum InlineCallRoute {
 pub(in super::super) enum ExpansionReason {
     /// The backend expands every same-module inline call in IR.
     BackendExpandsInIr,
-    /// The call is in an inline function and a literal lambda argument reads one of that
-    /// function's inline parameters and holds a lambda or callable reference of its own. The
-    /// backend regenerates a literal that only reads the parameter into the callee's object, but
-    /// it does not yet regenerate the class of a lambda nested in that literal. A caller that
-    /// expands the function's template splices its own literal for that parameter, which reaches
-    /// the literal only through an expanded body.
-    InlineParameterInNestedLiteral,
-    /// The callee is a suspend function that is not private, or the call is written in a suspend
-    /// inline function. Such a function's template is expanded in IR at its call sites, and the
-    /// calls it holds are expanded with it.
+    /// The callee is a suspend function, or the call is written in a suspend inline function.
+    /// Such a function's template is expanded in IR at its call sites, and the calls it holds are
+    /// expanded with it.
     SuspendCallee,
     /// The call omits an argument that has a default.
     DefaultArguments,
@@ -79,22 +72,73 @@ impl BodyLowering<'_> {
         }
     }
 
-    /// Whether the body of `function` holds a lambda or callable reference of its own.
-    fn holds_nested_callable(&self, function: FunId) -> bool {
-        let Some(body) = self.ir.functions[function as usize].body else {
+    /// Whether a dependency call's suspending literal is inlined into the current method from the
+    /// callee's compiled body, before its coroutine is transformed, instead of being expanded
+    /// structurally. The structural expansion stays when the body being lowered is itself an inline
+    /// template (its caller still owns the source map) unless the literal hands a `crossinline`
+    /// parameter to a suspend lambda, which only the compiled body regenerates, and when the
+    /// literal exits its caller's frame.
+    pub(super) fn keeps_suspend_literal_for_compiled_body(
+        &mut self,
+        can_inline: bool,
+        plan: Option<&crate::fir::FirInlineBodyPlan>,
+        arguments: &[IrCheckedArgument],
+    ) -> bool {
+        if self.ir.same_module_inlining() != SameModuleInlining::CompiledBodies || !can_inline {
+            return false;
+        }
+        let Some(lambda_parameter) = plan.and_then(crate::fir::FirInlineBodyPlan::lambda_parameter)
+        else {
             return false;
         };
-        let mut pending = vec![body];
-        while let Some(expression) = pending.pop() {
-            if matches!(
-                self.ir.expr(expression),
-                IrExpr::Lambda { .. } | IrExpr::CallableReference(_)
-            ) {
-                return true;
+        arguments.iter().any(|argument| {
+            let IrCheckedArgument::Expression {
+                parameter, value, ..
+            } = *argument
+            else {
+                return false;
+            };
+            if parameter != lambda_parameter {
+                return false;
             }
-            crate::ir::for_each_child(&self.ir.exprs, expression, &mut |child| pending.push(child));
-        }
-        false
+            let IrExpr::Lambda {
+                inline_body: Some(body),
+                ..
+            } = *self.ir.expr(value)
+            else {
+                return false;
+            };
+            self.operand_suspends(body)
+                && !self.ir.record_lambda_exit(body)
+                && (self.inline_declaration.is_none()
+                    || self.regenerates_crossinline_parameter(value))
+        })
+    }
+
+    /// Whether `argument`, a literal written in the inline function being lowered, is a suspend
+    /// lambda inside an inline function that declares a `crossinline` parameter. kotlinc regenerates
+    /// the suspend lambdas around the literal a call binds to such a parameter, so a call taking
+    /// `argument` is inlined from the callee's compiled body as in any suspend caller, and the
+    /// calls it holds are kept with it. The route follows the declarations alone: the compiled-body
+    /// inliner places a parameter however the body uses it.
+    pub(super) fn regenerates_crossinline_parameter(&self, argument: ExprId) -> bool {
+        let IrExpr::Lambda {
+            inline_body: Some(body),
+            ..
+        } = *self.ir.expr(argument)
+        else {
+            return false;
+        };
+        let Some(function) = self.inline_declaration.and_then(|inline| {
+            let callable = self.index.callable_for_declaration(inline.declaration)?;
+            self.ir
+                .checked_callable_functions
+                .get(&callable.id)
+                .copied()
+        }) else {
+            return false;
+        };
+        !self.ir.crossinline_parameter_values(function).is_empty() && self.operand_suspends(body)
     }
 
     /// Whether `argument`, a literal written in the inline function being lowered, hands one of
@@ -148,26 +192,6 @@ impl BodyLowering<'_> {
         let Some(function) = function else {
             return Some(ExpansionReason::NoTemplate);
         };
-        let parameter_modifiers = self
-            .ir
-            .facts(function)
-            .params
-            .as_ref()
-            .map(|parameters| parameters.inline_modifiers.as_slice())
-            .filter(|modifiers| !modifiers.is_empty());
-        if inline_lambdas.iter().enumerate().any(|(index, lambda)| {
-            lambda.is_some_and(|lambda| {
-                matches!(
-                    self.ir.expr(lambda),
-                    IrExpr::Lambda { impl_fn, .. }
-                        if self.callables_reading_inline_parameters.contains(impl_fn)
-                            && self.holds_nested_callable(*impl_fn)
-                ) && parameter_modifiers.and_then(|modifiers| modifiers.get(index).copied())
-                    != Some(InlineParameterModifier::Crossinline)
-            })
-        }) {
-            return Some(ExpansionReason::InlineParameterInNestedLiteral);
-        }
         let Some(callable) = self.index.callable(target) else {
             return Some(ExpansionReason::NoTemplate);
         };
@@ -419,9 +443,5 @@ impl InlineParameterValues {
             own: HashSet::default(),
             captured,
         }
-    }
-
-    pub(in super::super) fn is_empty(&self) -> bool {
-        self.own.is_empty() && self.captured.is_empty()
     }
 }

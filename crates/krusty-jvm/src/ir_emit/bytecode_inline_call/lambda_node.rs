@@ -431,15 +431,7 @@ impl Emitter<'_> {
     /// `StackValue.coerce` of a lambda body's reference value `carrier` to the reference class
     /// its method declares as `declared`, at the body's return: the carrier the method returns.
     fn cast_lambda_result(&mut self, declared: Ty, carrier: Ty, code: &mut CodeBuilder) -> Ty {
-        let physical = ir_ty_to_jvm(&declared);
-        if carrier.is_jvm_scalar()
-            || physical.is_jvm_scalar()
-            || self.is_value_class_ty(&declared)
-            || type_descriptor(physical) == type_descriptor(carrier)
-        {
-            return carrier;
-        }
-        let Some(internal) = checkcast_internal(physical) else {
+        let Some((internal, physical)) = self.lambda_result_cast(declared, carrier) else {
             return carrier;
         };
         let class = self.cw.class_ref(&internal);
@@ -613,9 +605,10 @@ impl Emitter<'_> {
 
     /// Whether the literal lambda `argument`'s body reaches a declaration only its own class may,
     /// other than through the accessors a `crossinline` literal's body calls: an `invokespecial`,
-    /// or a nested lambda (which may be materialized as a private method). Inlined into a
-    /// regenerated object, kotlinc reaches those through a synthetic accessor and a class of the
-    /// lambda's own, which the port does not generate yet.
+    /// or a nested suspend lambda that stays a method of the caller, which an object regenerated
+    /// into another class could not reach. Inlined into a regenerated object, kotlinc reaches
+    /// those through a synthetic accessor and a class of the lambda's own, which the port does
+    /// not generate yet.
     pub(super) fn lambda_reaches_private_members(
         &self,
         argument: u32,
@@ -642,9 +635,9 @@ impl Emitter<'_> {
                         .extend(self.inlined_literal_arguments(expression, args.iter().copied()));
                     false
                 }
-                // Any other nested lambda may be materialized as a method of the caller, which the
-                // object could not reach and route planning cannot tell from its shape.
-                IrExpr::Lambda { .. } => !inlined.contains(&expression),
+                IrExpr::Lambda { impl_fn, .. } => {
+                    self.ir.suspend_funs.contains(impl_fn) && !inlined.contains(&expression)
+                }
                 _ => false,
             };
             if private {

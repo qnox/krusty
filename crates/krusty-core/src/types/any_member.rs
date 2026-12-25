@@ -73,8 +73,15 @@ impl AnyMember {
         }
     }
 
-    /// Which of `kotlin.Any`'s own declarations has this complete declared signature.
-    fn declared_by_any(name: &str, receiver: Option<Ty>, params: &[Ty], ret: Ty) -> Option<Self> {
+    /// Which of `kotlin.Any`'s own declarations has this complete declared signature. An override
+    /// edge's declaration answers the same question whoever its owner is: Kotlin admits no member
+    /// of one of these signatures that does not override `Any`'s.
+    pub fn declared_by_any(
+        name: &str,
+        receiver: Option<Ty>,
+        params: &[Ty],
+        ret: Ty,
+    ) -> Option<Self> {
         Self::from_input_signature(name, receiver, params).filter(|member| match member {
             Self::Equals => ret == Ty::Boolean,
             Self::HashCode => ret == Ty::Int,
