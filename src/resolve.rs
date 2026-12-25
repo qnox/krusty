@@ -36108,7 +36108,11 @@ impl<'a> Checker<'a> {
                 self.record_labelled_lambda_exit(target, label.is_some(), value.is_none());
                 if let Some(v) = value {
                     let returned = if label.is_none() || matches!(target, ReturnTarget::Function) {
-                        self.expr_expected(scope, v, self.ret_ty)
+                        let returned = self.expr_expected(scope, v, self.ret_ty);
+                        // A return in expression position (`x ?: return java()`) commits a
+                        // platform value to the declared result as a return statement does.
+                        self.narrow_platform_value(self.ret_ty, v, PlatformNarrowing::Declaration);
+                        returned
                     } else {
                         match target {
                             ReturnTarget::Lambda(lambda) => {
