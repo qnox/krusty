@@ -5,7 +5,7 @@
 use crate::types::Ty;
 
 /// The intersection of `parts` without the components that another component is strictly below.
-pub(super) fn reduced(parts: &[Ty], subtype: &impl Fn(Ty, Ty) -> bool) -> Ty {
+pub(in crate::resolve) fn reduced(parts: &[Ty], subtype: &impl Fn(Ty, Ty) -> bool) -> Ty {
     let kept = parts
         .iter()
         .copied()
@@ -20,7 +20,7 @@ pub(super) fn reduced(parts: &[Ty], subtype: &impl Fn(Ty, Ty) -> bool) -> Ty {
 
 impl super::Checker<'_> {
     /// The intersection of `parts` as the checker's subtype relation reduces it.
-    pub(super) fn intersection_of(&self, parts: &[Ty]) -> Ty {
+    pub(in crate::resolve) fn intersection_of(&self, parts: &[Ty]) -> Ty {
         reduced(parts, &|sub, sup| {
             crate::assignable::is_subtype(&crate::assignable::TyCtx::new(), self, sub, sup)
         })
