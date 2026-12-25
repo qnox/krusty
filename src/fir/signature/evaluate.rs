@@ -532,13 +532,11 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             let thread_expected =
                 expected_result.get() != Ty::Unit && !expected_result.get().mentions_ty_param();
             // A tail typed against an expectation that still names this builder frame's variables
-            // is evaluated without it first; the frame then solves those variables from the whole
-            // body (`add(null)` and the tail together), and the tail is completed once more
-            // against that solution, as kotlinc completes it with the variables fixed.
-            let memo_before = (!thread_expected
-                && expected_result.get() != Ty::Unit
-                && semantics.expects_scoped_solution(contextual_declaration, expected_result))
-            .then(|| memo.clone());
+            // is first typed on its own: its type is a lower bound of those variables, which the
+            // frame solves from the whole body. The tail is then completed against that solution,
+            // as kotlinc completes the postponed call once its variables are fixed.
+            let memo_before =
+                (!thread_expected && expected_result.get() != Ty::Unit).then(|| memo.clone());
             let evaluated_result = if thread_expected {
                 let mut sub_evaluation = ExpressionEvaluation {
                     owner,
@@ -563,18 +561,17 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             };
             let evaluated_result = match (evaluated_result, memo_before) {
                 (Ok(first), Some(before)) => {
-                    let related = semantics.contextual_function_result(
-                        contextual_declaration,
-                        first,
-                        expected_result,
-                    );
-                    match (
-                        related,
-                        semantics
-                            .solved_scoped_expectation(contextual_declaration, expected_result),
-                    ) {
-                        (Ok(_), Some(solved)) if solved.get() != first.get() => {
-                            let after_first = std::mem::replace(memo, before);
+                    let solved = semantics
+                        .contextual_function_result(contextual_declaration, first, expected_result)
+                        .ok()
+                        .and_then(|_| {
+                            semantics
+                                .solved_scoped_expectation(contextual_declaration, expected_result)
+                        })
+                        .filter(|solved| solved.get() != first.get());
+                    match solved {
+                        Some(solved) => {
+                            *memo = before;
                             let mut sub_evaluation = ExpressionEvaluation {
                                 owner,
                                 graph,
@@ -588,14 +585,13 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
                                 solved,
                                 &mut sub_evaluation,
                             ) {
-                                Some(Ok(second)) => Ok(second),
-                                _ => {
-                                    *memo = after_first;
-                                    Ok(first)
-                                }
+                                Some(completed) => completed,
+                                None => evaluate_expression(
+                                    semantics, owner, result, graph, demand, memo, computing,
+                                ),
                             }
                         }
-                        _ => Ok(first),
+                        None => Ok(first),
                     }
                 }
                 (evaluated, _) => evaluated,
