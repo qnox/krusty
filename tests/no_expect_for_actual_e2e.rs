@@ -2818,6 +2818,22 @@ fn an_expect_constructor_with_several_compatible_actuals_is_named_ambiguous_actu
     );
 }
 
+/// A file that does not parse is reported for its syntax; its `actual` is not answered for, since
+/// the declarations recovered from it have no identity in the inventory.
+#[test]
+fn an_actual_in_a_file_with_syntax_errors_reports_only_the_syntax_errors() {
+    let (reference, krusty) = named_split_reports(
+        "NamedActualInUnparsableFile",
+        &[("common.kt", "expect open class Box\n")],
+        &[(
+            "platform.kt",
+            "actual open class Box\npublic class Jaba {\n    public int count = 0;\n}\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert!(!reference.is_empty(), "a syntax error is an error");
+}
+
 /// A function or property of an `actual` class that answers an `expect` member without writing
 /// `actual` is named at its own name; the member that does write it stays silent.
 #[test]

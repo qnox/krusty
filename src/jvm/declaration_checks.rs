@@ -5,11 +5,14 @@
 //! The subject's spans carry an annotation application only when its resolved identity is
 //! `kotlin/jvm/JvmStatic`.
 
-use super::{FunctionHost, FunctionSubject, Position, Reporter};
+use crate::checker_registry::{FunctionHost, FunctionSubject, Position, Reporter};
 use crate::diag::names;
 use crate::types::type_name;
 
-pub(super) fn check(function: &FunctionSubject, reporter: &mut Reporter<'_>) {
+/// The function checks a JVM compilation runs, over subjects of plain Kotlin facts.
+pub const FUNCTION_CHECKS: &[fn(&FunctionSubject, &mut Reporter<'_>)] = &[check];
+
+fn check(function: &FunctionSubject, reporter: &mut Reporter<'_>) {
     let jvm_static = type_name("kotlin/jvm/JvmStatic");
     if !function
         .spans

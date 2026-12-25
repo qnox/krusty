@@ -161,7 +161,7 @@ fn setup_runner(java_home: &str) -> Option<PathBuf> {
             for b in BOX_RUNNER_SRC.bytes() {
                 hash = (hash ^ b as u64).wrapping_mul(0x100000001b3);
             }
-            let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            let dir = Path::new(krusty::toolchain::checkout_root())
                 .join(format!("target/box_runner_{hash:016x}"));
             if dir.join("BoxRunner.class").is_file() {
                 return Some(dir);
