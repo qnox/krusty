@@ -39697,19 +39697,7 @@ impl<'a> Checker<'a> {
                 .map(NestedConstructorRefSelection::Selected)
                 .unwrap_or(NestedConstructorRefSelection::Inapplicable);
         }
-        let source = self.fed_source();
-        let nested = crate::symbol_resolver::inherited_nested_classifier_name(
-            name,
-            vec![owner],
-            |current| {
-                crate::symbol_resolver::direct_supertypes(&source, Ty::obj_name(current))
-                    .into_iter()
-                    .filter_map(Ty::kotlin_class_internal)
-                    .collect()
-            },
-            |candidate| source.classifier(candidate).is_some(),
-        );
-        match nested {
+        match self.callable_reference_nested_classifier(owner, name) {
             InheritedNestedClassifier::Found(nested) => {
                 let target = self.apply_inner_classifier_outer(Ty::obj_name(nested), applied_owner);
                 self.constructor_reference(
