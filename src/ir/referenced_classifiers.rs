@@ -169,6 +169,21 @@ pub fn referenced_classifier_names(ir: &IrFile) -> Vec<TypeName> {
             IrExpr::Call {
                 callee: call_callee,
                 ..
+            } if let Callee::Local { type_arguments, .. }
+            | Callee::LocalWithDefaults { type_arguments, .. } = &**call_callee =>
+            {
+                type_arguments
+                    .iter()
+                    .for_each(|ty| collect_classifier_names(*ty, &mut out));
+            }
+            IrExpr::MethodCall { type_arguments, .. } => {
+                type_arguments
+                    .iter()
+                    .for_each(|ty| collect_classifier_names(*ty, &mut out));
+            }
+            IrExpr::Call {
+                callee: call_callee,
+                ..
             } if let Callee::Virtual {
                 params: Some((parameters, ret)),
                 ..

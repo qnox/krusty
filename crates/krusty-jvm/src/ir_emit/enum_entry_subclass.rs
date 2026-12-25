@@ -142,7 +142,7 @@ pub(super) fn emit_enum_entry_subclass(
         let marker = Ty::obj("kotlin/jvm/internal/DefaultConstructorMarker");
         if !super_defaults.is_empty() {
             mark_entry(&mut ctor);
-            for mask in constructor_default_masks(super_defaults, c.super_ctor_params.len()) {
+            for mask in constructor_default_masks(super_defaults, c.super_ctor_params.len(), 0) {
                 ctor.push_int(mask, e.cw);
                 super_params.push(Ty::Int);
             }
@@ -220,7 +220,7 @@ pub(super) fn emit_enum_entry_subclass(
         byte_parity: true,
         owner_prefix: &OwnerConstructorPrefix::none(),
     };
-    for member in source_ordered_members(ir, c, None) {
+    for member in source_ordered_members(ir, c, None, Some(env.super_accessors)) {
         emit_scheduled_member(&members, member, &mut cw);
     }
     // Entry-body override edges are checked and frozen in Pass 1 like ordinary class overrides.

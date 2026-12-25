@@ -42,6 +42,7 @@ struct NormalizedCheckedArguments {
     slots: Vec<Option<ExprId>>,
     inline_lambdas: Vec<Option<ExprId>>,
     defaults: Vec<u32>,
+    boundary_coercions: Vec<ExprId>,
 }
 
 #[derive(Clone, Copy)]
@@ -206,7 +207,7 @@ impl BodyLowering<'_> {
         }
         match self.ir.expr(expression) {
             IrExpr::Call { callee, .. }
-                if let Callee::Local(function) | Callee::ClassStatic { function, .. } =
+                if let Callee::Local { function, .. } | Callee::ClassStatic { function, .. } =
                     &**callee =>
             {
                 if self.ir.suspend_funs.contains(function) {
@@ -620,7 +621,7 @@ impl BodyLowering<'_> {
                 .external_singleton_dispatches
                 .insert(call, singleton);
         }
-        argument_boundaries::record(self.ir, call, &boundary_parameters, &boundary_defaults);
+        argument_boundaries::record(self.ir, call, &boundary_parameters, &boundary_defaults, &[]);
         if let Some(role) = semantic_role {
             self.ir.semantic_call_roles.insert(call, role);
         }
@@ -1132,7 +1133,7 @@ impl BodyLowering<'_> {
             dispatch_receiver: receiver,
             args,
         });
-        argument_boundaries::record(self.ir, call, &parameter_types, &defaults);
+        argument_boundaries::record(self.ir, call, &parameter_types, &defaults, &[]);
         Some(self.wrap_call_statements(statements, call))
     }
 
@@ -1844,6 +1845,7 @@ impl BodyLowering<'_> {
         specialized: Ty,
         direct: bool,
         statements: &mut Vec<ExprId>,
+        boundary_coercions: Option<&mut Vec<ExprId>>,
     ) -> ExprId {
         let receiver = if direct {
             // Passed in place, a scalar receiver the declaration takes as a reference
@@ -1868,11 +1870,15 @@ impl BodyLowering<'_> {
             self.spill_call_operand(receiver, specialized, statements)
         };
         if !specialized.is_reference() && declared.is_reference() {
-            self.ir.add_expr(IrExpr::type_op(
+            let coercion = self.ir.add_expr(IrExpr::type_op(
                 IrTypeOp::ImplicitCoercion,
                 receiver,
                 declared,
-            ))
+            ));
+            if let Some(boundary_coercions) = boundary_coercions {
+                boundary_coercions.push(coercion);
+            }
+            coercion
         } else {
             receiver
         }
@@ -1968,6 +1974,7 @@ impl BodyLowering<'_> {
             }
             None => None,
         };
+        let mut boundary_coercions = Vec::new();
         let extension_receiver = match extension_receiver {
             Some(receiver) => {
                 let ty = declared_extension_receiver?.get();
@@ -1978,6 +1985,7 @@ impl BodyLowering<'_> {
                     specialized,
                     direct,
                     &mut statements,
+                    Some(&mut boundary_coercions),
                 ))
             }
             None => None,
@@ -1999,6 +2007,7 @@ impl BodyLowering<'_> {
             true,
         )?;
         statements.extend(normalized.statements);
+        boundary_coercions.extend(normalized.boundary_coercions);
         let mut slots = normalized.slots;
         let mut inline_lambdas = normalized.inline_lambdas;
 
@@ -2076,12 +2085,7 @@ impl BodyLowering<'_> {
             && function
                 .is_some_and(|function| !self.ir.foreign_inline_templates.contains(&function));
         let route = (callable.is_inline() && inherited_default_provider.is_none()).then(|| {
-            self.same_module_inline_route(
-                target,
-                function,
-                &inline_lambdas,
-                has_defaults && !inlines_default_stub,
-            )
+            self.same_module_inline_route(target, function, has_defaults && !inlines_default_stub)
         });
         if let Some(inline_route::InlineCallRoute::Expansion(reason)) = route {
             crate::trace_compiler!(
@@ -2167,11 +2171,16 @@ impl BodyLowering<'_> {
                 } else {
                     receiver
                 };
+                let type_arguments = match self.local_call_type_arguments(function, substitutions) {
+                    Ok(type_arguments) => type_arguments,
+                    Err(error) => return Some(Err(error)),
+                };
                 self.ir.add_expr(IrExpr::MethodCall {
                     class,
                     index: method,
                     receiver,
                     args: slots,
+                    type_arguments,
                 })
             }
             Some(receiver) if !has_defaults => {
@@ -2218,10 +2227,16 @@ impl BodyLowering<'_> {
             Some(_) => return None,
             None if has_defaults => {
                 if let Some(function) = physical_function {
+                    let type_arguments =
+                        match self.local_call_type_arguments(function, substitutions) {
+                            Ok(type_arguments) => type_arguments,
+                            Err(error) => return Some(Err(error)),
+                        };
                     self.ir.add_expr(IrExpr::Call {
                         callee: Box::new(Callee::LocalWithDefaults {
                             function,
                             defaults: default_argument_positions.clone().into_boxed_slice(),
+                            type_arguments,
                         }),
                         dispatch_receiver: None,
                         args: slots.into_iter().flatten().collect(),
@@ -2247,10 +2262,16 @@ impl BodyLowering<'_> {
                 }
             }
             None if !has_defaults && physical_function.is_some() => {
+                let function = physical_function.expect("same-file callable realization");
+                let type_arguments = match self.local_call_type_arguments(function, substitutions) {
+                    Ok(type_arguments) => type_arguments,
+                    Err(error) => return Some(Err(error)),
+                };
                 self.ir.add_expr(IrExpr::Call {
-                    callee: Box::new(Callee::Local(
-                        physical_function.expect("same-file callable realization"),
-                    )),
+                    callee: Box::new(Callee::Local {
+                        function,
+                        type_arguments,
+                    }),
                     dispatch_receiver: None,
                     args: slots.into_iter().collect::<Option<Vec<_>>>()?,
                 })
@@ -2277,6 +2298,7 @@ impl BodyLowering<'_> {
             call,
             &selected_declaration_parameter_types,
             &default_argument_positions,
+            &boundary_coercions,
         );
         // Preserve the declaration's unspecialized result on the concrete call node. Value-class
         // realization needs this checked distinction: a member declared to return `X` yields X's raw
@@ -2311,6 +2333,17 @@ impl BodyLowering<'_> {
         Some(Ok(self.wrap_call_statements(statements, call)))
     }
 
+    /// Checked type arguments passed to a same-file generic `function`, in the order of its
+    /// declared type parameters. Fails unless every own parameter of `function` has a single
+    /// checked substitution.
+    fn local_call_type_arguments(
+        &self,
+        function: crate::ir::FunId,
+        substitutions: &[crate::fir::FirTypeSubstitution],
+    ) -> Result<Box<[Ty]>, super::FirLoweringFailure> {
+        checked_local_call_type_arguments(self.ir, self.index, function, substitutions)
+    }
+
     /// Consume the checker's parameter mapping once for all ordinary source calls. This is the
     /// only lowering operation that groups repeated vararg fragments, preserves source evaluation
     /// order, and distinguishes an omitted default from an expression. Call kinds may choose how a
@@ -2328,6 +2361,7 @@ impl BodyLowering<'_> {
         let mut statements = Vec::new();
         let mut inline_lambdas = vec![None; parameter_types.len()];
         let mut defaults = Vec::new();
+        let mut boundary_coercions = Vec::new();
         let implicit_context_values = arguments
             .iter()
             .filter_map(|argument| match argument {
@@ -2384,11 +2418,13 @@ impl BodyLowering<'_> {
                             } => {
                                 let declared = *declared_parameters.get(parameter)?;
                                 if !parameter_ty.is_reference() && declared.is_reference() {
-                                    self.ir.add_expr(IrExpr::type_op(
+                                    let coercion = self.ir.add_expr(IrExpr::type_op(
                                         IrTypeOp::ImplicitCoercion,
                                         value,
                                         declared,
-                                    ))
+                                    ));
+                                    boundary_coercions.push(coercion);
+                                    coercion
                                 } else {
                                     value
                                 }
@@ -2465,6 +2501,7 @@ impl BodyLowering<'_> {
             slots,
             inline_lambdas,
             defaults,
+            boundary_coercions,
         })
     }
 
@@ -2494,6 +2531,128 @@ impl BodyLowering<'_> {
     fn direct_call_operand(&mut self, value: ExprId, _target: Ty) -> ExprId {
         value
     }
+}
+
+/// Checked type arguments passed to a same-file generic `function`, in the order of its own
+/// declared type parameters (excluding captured enclosing parameters). Fails cleanly if a generic
+/// call lacks an unambiguous checked substitution for every own parameter.
+pub(super) fn checked_local_call_type_arguments(
+    ir: &crate::ir::IrFile,
+    index: &crate::fir::ResolvedModuleIndex,
+    function: crate::ir::FunId,
+    substitutions: &[crate::fir::FirTypeSubstitution],
+) -> Result<Box<[Ty]>, super::FirLoweringFailure> {
+    checked_call_type_arguments(
+        ir,
+        index,
+        function,
+        substitutions.iter().map(|substitution| {
+            (
+                substitution.parameter,
+                substitution.value.get(),
+                substitution
+                    .additional_bounds
+                    .iter()
+                    .map(|bound| bound.get()),
+            )
+        }),
+    )
+}
+
+pub(super) fn checked_ir_call_type_arguments(
+    ir: &crate::ir::IrFile,
+    index: &crate::fir::ResolvedModuleIndex,
+    function: crate::ir::FunId,
+    substitutions: &[crate::ir::IrCheckedSubstitution],
+) -> Result<Box<[Ty]>, super::FirLoweringFailure> {
+    checked_call_type_arguments(
+        ir,
+        index,
+        function,
+        substitutions.iter().map(|substitution| {
+            (
+                substitution.parameter,
+                substitution.value,
+                substitution.additional_bounds.iter().copied(),
+            )
+        }),
+    )
+}
+
+fn checked_call_type_arguments<B>(
+    ir: &crate::ir::IrFile,
+    index: &crate::fir::ResolvedModuleIndex,
+    function: crate::ir::FunId,
+    substitutions: impl IntoIterator<Item = (crate::fir::FirTypeParameterRef, Ty, B)>,
+) -> Result<Box<[Ty]>, super::FirLoweringFailure>
+where
+    B: IntoIterator<Item = Ty>,
+{
+    let Some(signature) = ir.signatures.get(&function) else {
+        return Ok(Box::default());
+    };
+    let declared = signature
+        .declared_type_parameters()
+        .map(|formal| formal.semantic_name.as_str())
+        .collect::<Vec<_>>();
+    if declared.is_empty() {
+        return Ok(Box::default());
+    }
+    let arguments =
+        bind_declared_type_arguments(index, &declared, substitutions).map_err(|parameter| {
+            super::FirLoweringFailure::DuplicateLocalTypeArgument {
+                function,
+                parameter,
+            }
+        })?;
+    let actual = arguments.iter().flatten().count();
+    arguments
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .map(Vec::into_boxed_slice)
+        .ok_or(super::FirLoweringFailure::MissingLocalTypeArguments {
+            function,
+            expected: declared.len(),
+            actual,
+        })
+}
+
+/// Binds each declared type parameter, named by its semantic name, to its single checked
+/// substitution. A slot stays `None` when the call has no substitution for it; the error is the
+/// semantic name of a parameter substituted twice.
+pub(super) fn bind_declared_type_arguments<B>(
+    index: &crate::fir::ResolvedModuleIndex,
+    declared: &[&str],
+    substitutions: impl IntoIterator<Item = (crate::fir::FirTypeParameterRef, Ty, B)>,
+) -> Result<Vec<Option<Ty>>, String>
+where
+    B: IntoIterator<Item = Ty>,
+{
+    let mut arguments = vec![None; declared.len()];
+    for (parameter, primary, additional_bounds) in substitutions {
+        let crate::fir::FirTypeParameterRef::Module(parameter) = parameter else {
+            continue;
+        };
+        let Some(semantic) = index.type_parameter_semantic_name(parameter) else {
+            continue;
+        };
+        let Some(slot) = declared.iter().position(|formal| *formal == semantic) else {
+            continue;
+        };
+        if arguments[slot].is_some() {
+            return Err(semantic.to_owned());
+        }
+        let mut additional = additional_bounds.into_iter().peekable();
+        let value = if additional.peek().is_none() {
+            primary
+        } else {
+            let mut parts = vec![primary];
+            parts.extend(additional);
+            Ty::intersection(&parts)
+        };
+        arguments[slot] = Some(value);
+    }
+    Ok(arguments)
 }
 
 /// A lambda literal, or a callable reference whose adapter is that literal, stays in the argument
@@ -2721,6 +2880,7 @@ pub(crate) fn lower_plugin_binary(
             rhs_id,
             request.result,
             request.zero_divisor,
+            false,
         );
         lowering.ir.set_logical_type(expr, request.result);
         lowering.ir.builtin_calls.insert(

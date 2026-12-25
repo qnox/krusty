@@ -186,6 +186,16 @@ macro_rules! quirks {
 }
 
 quirks! {
+    /// A lambda result that is a bare name only the call's expected type resolves is committed to
+    /// that bound, so the body's value is cast to it, through Kotlin 2.4; 2.5 keeps the body's own
+    /// result type. Every other bounded result keeps its own type on both.
+    LambdaResultCommitsToExpectedBound {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+        corpus_cases: [],
+    }
     /// A qualifier-only classifier hides an expected-type value of the same name (KT-80943).
     ContextSensitiveResolutionStopsAtClassifierWithoutValue {
         since: None,
@@ -881,6 +891,17 @@ quirks! {
         fixed_in: None,
         kind: Defect,
         platforms: [Native, WasmJs, WasmWasi],
+    }
+    /// A Kotlin subclass of a Kotlin collection base inherits a mutable-only JDK member
+    /// (`MutableMap.remove(key, value)`) with the Kotlin slots of its type arguments
+    /// (`remove(String, int)`) through Kotlin 2.4. From 2.5.0 the member is the Java declaration
+    /// its mapped scope holds, whose positions are boxed, null-accepting platform types
+    /// (`remove(String, Integer)`).
+    MutableOnlyJdkMemberKeepsKotlinSlots {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
     }
     /// A Kotlin subclass of a Java class that realizes a builtin under another JVM name and also
     /// declares a method under the builtin's Kotlin name (`charAt(int)` beside its own

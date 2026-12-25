@@ -399,6 +399,9 @@ pub struct PluginContext {
     /// `@SerialInfo` meta-annotation.
     serial_info_annotations: crate::fx_hash::HashSet<TypeName>,
     target_type_descriptor: fn(Ty) -> Option<String>,
+    /// The target names the getters a plugin calls by the property they are bound to, so no JVM
+    /// descriptor is spelled for them.
+    property_bound_getters: bool,
     /// Types this compilation does NOT declare, mapped to the serializer that already exists for
     /// them: the one a class names for itself with `@Serializable(with = …)`, or the one another
     /// file's or a dependency's compilation generated for its kind. A plugin can only DERIVE a
@@ -428,6 +431,7 @@ impl Default for PluginContext {
             class_annotations: HashMap::default(),
             serial_info_annotations: crate::fx_hash::HashSet::default(),
             target_type_descriptor: no_target_type_descriptor,
+            property_bound_getters: false,
             external_serializers: crate::fx_hash::HashMap::default(),
             runtime_serializers: crate::fx_hash::HashSet::default(),
             external_serializer_objects: crate::fx_hash::HashMap::default(),
@@ -443,6 +447,7 @@ impl Clone for PluginContext {
             class_annotations: self.class_annotations.clone(),
             serial_info_annotations: self.serial_info_annotations.clone(),
             target_type_descriptor: self.target_type_descriptor,
+            property_bound_getters: self.property_bound_getters,
             external_serializers: self.external_serializers.clone(),
             runtime_serializers: self.runtime_serializers.clone(),
             external_serializer_objects: self.external_serializer_objects.clone(),
@@ -468,6 +473,15 @@ impl PluginContext {
     pub fn with_target_type_descriptor(mut self, f: fn(Ty) -> Option<String>) -> Self {
         self.target_type_descriptor = f;
         self
+    }
+
+    pub fn with_property_bound_getters(mut self) -> Self {
+        self.property_bound_getters = true;
+        self
+    }
+
+    pub fn property_bound_getters(&self) -> bool {
+        self.property_bound_getters
     }
 
     pub fn target_type_descriptor(&self, ty: Ty) -> Option<String> {
@@ -1151,6 +1165,28 @@ pub fn complete_enabled(
     classifiers: &dyn crate::types::ClassifierFactSource,
 ) {
     let ctx = PluginContext::from_ir(ir).with_target_type_descriptor(target_type_descriptor);
+    complete_in(ir, plugins, module_name, ctx, classifiers);
+}
+
+/// [`complete_enabled`] for a KLIB target, which spells no JVM descriptor: a getter a plugin calls
+/// is named by the property it is bound to.
+pub fn complete_enabled_for_klib(
+    ir: &mut IrFile,
+    plugins: &registry::NativePlugins,
+    module_name: &str,
+    classifiers: &dyn crate::types::ClassifierFactSource,
+) {
+    let ctx = PluginContext::from_ir(ir).with_property_bound_getters();
+    complete_in(ir, plugins, module_name, ctx, classifiers);
+}
+
+fn complete_in(
+    ir: &mut IrFile,
+    plugins: &registry::NativePlugins,
+    module_name: &str,
+    ctx: PluginContext,
+    classifiers: &dyn crate::types::ClassifierFactSource,
+) {
     if !triggered(ir, plugins, &ctx) {
         return;
     }

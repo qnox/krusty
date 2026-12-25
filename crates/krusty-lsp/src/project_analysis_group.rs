@@ -149,6 +149,7 @@ fn project_source_error_analysis(message: &str) -> DocumentAnalysis {
         kind: krusty::diag::DiagnosticKind::Compiler,
         msg: message.to_string(),
         file: 0,
+        notes: Vec::new(),
     }])
 }
 
