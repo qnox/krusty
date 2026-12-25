@@ -999,3 +999,18 @@ mod constructor_inference_signature_tests {
         }
     }
 }
+
+pub(super) fn gsig_unbox_wrapper(g: Ty) -> Ty {
+    let TyKind::Obj(internal, args) = g.kind() else {
+        return g;
+    };
+    crate::jvm::jvm_class_map::wrapper_to_kotlin_prim_name(internal)
+        .map(crate::jvm::classpath::kotlin_name_to_ty)
+        .unwrap_or_else(|| {
+            if args.is_empty() {
+                crate::jvm::classpath::kotlin_type_name_to_ty(internal)
+            } else {
+                g
+            }
+        })
+}
