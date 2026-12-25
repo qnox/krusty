@@ -51,10 +51,10 @@ pub(super) fn choose_local_extension(
 /// What a bare-local candidate selects when it wins: the callable itself, or a local extension
 /// on one implicit receiver.
 enum BareLocalPick {
-    Direct(LexicalCallable),
+    Direct(Box<LexicalCallable>),
     Extension {
         receiver: ImplicitReceiver,
-        selected: SelectedLocalExtension,
+        selected: Box<SelectedLocalExtension>,
     },
 }
 
@@ -200,7 +200,7 @@ impl Checker<'_> {
                             scope,
                             &scored.signature.params[..context_count],
                         )
-                        .map(|_| (scored.rank, BareLocalPick::Direct(candidate.clone())))
+                        .map(|_| (scored.rank, BareLocalPick::Direct(Box::new(candidate.clone()))))
                         .ok_or(candidate_applicability::ApplicabilityLevel::Inapplicable)
                     })
                     .map_err(|level| candidate_applicability::Inapplicable { level, detail: () });
@@ -231,7 +231,13 @@ impl Checker<'_> {
                     .map(|ranked| candidate_applicability::RankedCandidate {
                         candidate: LexicalCallableOrigin::Local(ranked.candidate),
                         applicability: ranked.applicability.map(|(rank, selected)| {
-                            (rank, BareLocalPick::Extension { receiver, selected })
+                            (
+                                rank,
+                                BareLocalPick::Extension {
+                                    receiver,
+                                    selected: Box::new(selected),
+                                },
+                            )
                         }),
                     });
                 if let Some(applicable) = tower.level(extensions) {
