@@ -1734,10 +1734,13 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
                 }
         );
         if target.function_adapter
-            && !target
-                .contravariant_parameters
-                .iter()
-                .any(|parameter| *parameter)
+            && !(ir
+                .reference
+                .has(krusty::kotlin_version::Quirk::ProjectedFunInterfaceReferenceNotFused)
+                && target
+                    .contravariant_parameters
+                    .iter()
+                    .any(|parameter| *parameter))
             && !target.suspend
             && !target.source_suspend
             && !target.nullable
