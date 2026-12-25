@@ -36,6 +36,7 @@ pub(super) fn emit(
         return false;
     }
     if let Some(line) = restored_line {
+        code.forget_line();
         code.mark_line(line);
     }
     code.checkcast(cw.class_ref(&internal));
