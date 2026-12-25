@@ -621,6 +621,39 @@ impl<'s> Linker<'_, 's> {
         self.publish_owner_signature(ir, module, class, &names, supers, types)
     }
 
+    /// A suspend member of a generic class builds a continuation frame that declares the class's
+    /// formals, so its owner publishes its signature as an installed class does: the materialized
+    /// value class the member belongs to, or the interface of a default-bodied member the unit
+    /// lowers as a function without materializing it.
+    pub(super) fn publish_suspend_member_owner(
+        &self,
+        ir: &mut IrFile,
+        module: &str,
+        header: &super::super::function_lowering::FunctionHeader,
+        (value_member, selected): (Option<&MemberClass<'s>>, Option<KlibBodyCallable<'s>>),
+    ) -> Result<(), KlibBodyDeclineReason> {
+        if !header.suspends() {
+            return Ok(());
+        }
+        if let Some(member) = value_member {
+            return self.publish_continuation_owner(
+                ir,
+                module,
+                ir.classes[member.class as usize].fq_name_id(),
+                header.type_parameters(),
+            );
+        }
+        match selected
+            .and_then(KlibBodyCallable::class_contract)
+            .filter(|contract| contract.emits_default_members())
+        {
+            Some(contract) => {
+                self.publish_default_member_owner(ir, module, contract, header.type_parameters())
+            }
+            None => Ok(()),
+        }
+    }
+
     /// Publish the generic signature of the interface that owns a default-bodied suspend member
     /// the unit lowers as a function without materializing the interface: its frame declares the
     /// interface's formals, which the class contract names.
