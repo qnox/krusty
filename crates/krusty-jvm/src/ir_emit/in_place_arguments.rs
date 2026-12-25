@@ -212,7 +212,6 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         | IrExpr::SingletonValue { .. }
         | IrExpr::EnumValues { .. }
         | IrExpr::EnumEntries { .. }
-        | IrExpr::EnclosingInstance { .. }
         | IrExpr::EnumSwitchKey { .. }
         | IrExpr::UnitInstance => true,
         // `new; dup; <arguments>; invokespecial`: a direct construction stores nothing either.
@@ -290,6 +289,7 @@ fn evaluates_without_local_writes(ir: &IrFile, expression: u32, shape: &dyn Emit
         // kotlinc's `h.items += F()` evaluates the receiver where `plusAssign`'s body loads it. A
         // `lateinit` field read's guard branches only within the argument, which kotlinc moves too.
         IrExpr::GetField { receiver, .. }
+        | IrExpr::EnclosingInstance { receiver, .. }
         | IrExpr::RefGet {
             holder: receiver, ..
         }
