@@ -388,9 +388,7 @@ impl ProductionSignatureSemantics<'_> {
                         .map(AssociatedSignatureCall::Selected);
                 }
             }
-            return crate::fir::ResolvedTy::new(callable.ret)
-                .map(AssociatedSignatureCall::Selected)
-                .map_err(|_| Self::failure());
+            return Self::resolved(callable.ret).map(AssociatedSignatureCall::Selected);
         }
         Ok(AssociatedSignatureCall::Inapplicable)
     }
@@ -466,9 +464,7 @@ impl ProductionSignatureSemantics<'_> {
                 .as_slice()
             {
                 [selected] => {
-                    return crate::fir::ResolvedTy::new(*selected)
-                        .map(Some)
-                        .map_err(|_| Self::failure());
+                    return Self::resolved(*selected).map(Some);
                 }
                 [] => {}
                 [_, _, ..] => return Err(Self::failure()),
@@ -530,9 +526,7 @@ impl ProductionSignatureSemantics<'_> {
             } else {
                 Ty::fun(params, ret)
             };
-            return crate::fir::ResolvedTy::new(reference)
-                .map(Some)
-                .map_err(|_| Self::failure());
+            return Self::resolved(reference).map(Some);
         }
         let Some(nearest) = properties
             .iter()

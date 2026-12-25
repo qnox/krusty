@@ -3093,10 +3093,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             .iter()
             .map(|argument| argument.ty.get())
             .collect::<Vec<_>>();
-        let type_arguments = type_arguments
-            .iter()
-            .map(|argument| argument.get())
-            .collect::<Vec<_>>();
+        let type_arguments = crate::fir::ResolvedTy::types(type_arguments);
         if spelling == "invoke" && type_arguments.is_empty() {
             if let Ok(result) = self.invoke_result(scope, origin, receiver, arguments, demand) {
                 return Ok(crate::fir::ResolvedMemberCall {
@@ -3519,10 +3516,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 arguments.len(),
             ));
         }
-        let type_arguments = type_arguments
-            .iter()
-            .map(|argument| argument.get())
-            .collect::<Vec<_>>();
+        let type_arguments = crate::fir::ResolvedTy::types(type_arguments);
         let call = ReceiverLevelCall {
             scope,
             spelling,
@@ -3647,15 +3641,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         declaration: crate::fir::DeclarationId,
         expected: crate::fir::ResolvedTy,
     ) -> Option<crate::fir::ResolvedTy> {
-        let (owner, index) = self.active_scoped_constraint_frame(declaration)?;
-        let active = self.scoped_frames.active.borrow();
-        let solved = crate::symbol_resolver::ty_subst_keep_unbound(
-            expected.get(),
-            active.get(&owner)?.get(index)?,
-        );
-        (solved != expected.get() && !solved.mentions_ty_param())
-            .then(|| crate::fir::ResolvedTy::new(solved).ok())
-            .flatten()
+        self.solved_expectation(declaration, expected)
     }
 
     fn make_contextual_function_type(
