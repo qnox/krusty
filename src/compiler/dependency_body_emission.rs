@@ -1216,6 +1216,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 symbols.coroutine_runtime(),
                 symbols.enum_entries_factory(),
                 &dispatched_classes,
+                symbols.number_runtime(),
             ) {
                 release_unit_reservations(
                     support_state,
