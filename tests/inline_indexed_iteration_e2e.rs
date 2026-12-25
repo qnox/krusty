@@ -6,24 +6,11 @@
 
 use super::common;
 
-const SOURCE: &str = "\
-class Indexed {\n\
-    fun list(items: List<String>) {\n\
-        items.forEachIndexed { index, item -> println(\"$index$item\") }\n\
-    }\n\
-\n\
-    fun array(items: Array<String>) {\n\
-        items.forEachIndexed { index, item -> println(\"$index$item\") }\n\
-    }\n\
-\n\
-    fun plainArray(items: Array<String>) {\n\
-        items.forEach { item -> println(item) }\n\
-    }\n\
-}\n\
-";
+const SOURCE: &str = include_str!("box_regressions/inlineIndexedIteration.kt");
 
 #[test]
 fn an_indexed_iteration_matches_kotlinc() {
+    assert_eq!(common::expect_box_run_with_stdlib(SOURCE, "Indexed"), "OK");
     let classes = common::classes_against_kotlinc_module(&[("Indexed.kt", SOURCE)]);
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
