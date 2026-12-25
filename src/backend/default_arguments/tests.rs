@@ -224,7 +224,14 @@ fn an_entry_declares_the_type_parameters_of_its_declaration() {
         stmts: Vec::new(),
         value: None,
     });
-    let function = declare(&mut ir, "generic", vec![Ty::Int], Ty::Unit, Some(unit), None);
+    let function = declare(
+        &mut ir,
+        "generic",
+        vec![Ty::Int],
+        Ty::Unit,
+        Some(unit),
+        None,
+    );
     let default = int(&mut ir, 7);
     with_defaults(&mut ir, function, vec![Some(default)]);
     ir.signatures.insert(

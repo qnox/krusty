@@ -389,7 +389,7 @@ fn build(
         param_checks: Vec::new(),
     });
     // The entry's frame names the type parameters its declaration declares, so it declares them
-    // too.
+    // too. A declaration with no signature record declares none, and its entry needs no record.
     if let Some(declared) = ir.signatures.get(&declaration) {
         let mut signature = declared.clone();
         signature.params = ir.functions[entry as usize].params.clone();
