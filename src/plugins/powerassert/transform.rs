@@ -5,6 +5,7 @@
 
 use crate::ir::{
     Callee, ExprId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrFile, IrFunction, IrTypeOp,
+    IrWhenOrigin,
 };
 use crate::plugins::PluginSourceView;
 use crate::types::Ty;
@@ -17,6 +18,8 @@ pub(super) struct Extraction<'a, 'b> {
     pub source: &'a PluginSourceView<'b>,
     /// The next free local.
     pub next: u32,
+    /// Whether the condition has more than one path.
+    pub branched: bool,
     pub statements: Vec<ExprId>,
     pub marks: Vec<Mark>,
     /// The locals the drawn values are kept in, with their types, by the number a mark holds.
@@ -33,7 +36,104 @@ enum Draw {
     At(u32),
 }
 
-impl Extraction<'_, '_> {
+/// What the condition's value leads to once a path through it has been evaluated.
+pub(super) type Finish<'f, 'a, 'b> =
+    dyn Fn(&mut Extraction<'a, 'b>, ExprId) -> Result<ExprId, &'static str> + 'f;
+
+impl<'a, 'b> Extraction<'a, 'b> {
+    /// Evaluate `condition` and run `finish` on its value, once on every path through its `&&` and
+    /// `||`: each path draws only what it evaluated, as kotlinc's duplicated calls do. The result is
+    /// the statements that do so.
+    pub fn paths(
+        &mut self,
+        condition: ExprId,
+        finish: &Finish<'_, 'a, 'b>,
+    ) -> Result<ExprId, &'static str> {
+        let evaluated = self.statements.len();
+        let drawn = (self.marks.len(), self.values.len());
+        let value = match self.short_circuit(condition) {
+            Some((left, right, stops_when)) => {
+                self.branched = true;
+                let branch = |extraction: &mut Extraction<'a, 'b>, left_value: ExprId| {
+                    let holds = extraction.again(left_value)?;
+                    let drawn = (extraction.marks.len(), extraction.values.len());
+                    let stopped = finish(extraction, left_value)?;
+                    extraction.forget(drawn);
+                    let outer = std::mem::take(&mut extraction.statements);
+                    let continued = extraction.paths(right, finish);
+                    extraction.statements = outer;
+                    let continued = continued?;
+                    let (then, otherwise) = if stops_when {
+                        (stopped, continued)
+                    } else {
+                        (continued, stopped)
+                    };
+                    let fork = extraction.ir.add_expr(IrExpr::When {
+                        branches: vec![(Some(holds), then), (None, otherwise)],
+                        origin: IrWhenOrigin::Synthesized,
+                    });
+                    extraction.ir.set_logical_type(fork, Ty::Unit);
+                    Ok(fork)
+                };
+                self.paths(left, &branch)?
+            }
+            None => {
+                // Every path evaluates its own copy of what it reaches.
+                let condition = if self.branched {
+                    crate::ir::clone_expression_with_own_lambdas(self.ir, condition)
+                } else {
+                    condition
+                };
+                self.extract(condition)?;
+                finish(self, condition)?
+            }
+        };
+        let stmts = self.statements.split_off(evaluated);
+        self.forget(drawn);
+        let block = self.ir.add_expr(IrExpr::Block {
+            stmts,
+            value: Some(value),
+        });
+        self.ir.set_logical_type(block, Ty::Unit);
+        Ok(block)
+    }
+
+    /// The operands of the `&&` or `||` at `expression`, and the left value that decides it.
+    fn short_circuit(&self, expression: ExprId) -> Option<(ExprId, ExprId, bool)> {
+        let IrExpr::When { branches, .. } = &self.ir.exprs[expression as usize] else {
+            return None;
+        };
+        let [(Some(left), then), (None, otherwise)] = branches[..] else {
+            return None;
+        };
+        let constant = |expression: ExprId| match self.ir.exprs[expression as usize] {
+            IrExpr::Const(IrConst::Boolean(value)) => Some(value),
+            _ => None,
+        };
+        match (constant(then), constant(otherwise)) {
+            (None, Some(false)) => Some((left, then, false)),
+            (Some(true), None) => Some((left, otherwise, true)),
+            _ => None,
+        }
+    }
+
+    /// Another read of the value an extracted expression left.
+    pub fn again(&mut self, value: ExprId) -> Result<ExprId, &'static str> {
+        match self.ir.exprs[value as usize] {
+            ref read @ (IrExpr::GetValue(_) | IrExpr::Const(_)) => {
+                let read = read.clone();
+                Ok(self.ir.add_expr(read))
+            }
+            _ => Err("this condition"),
+        }
+    }
+
+    /// Drop the values drawn since `drawn`, which belong to a path already finished.
+    fn forget(&mut self, drawn: (usize, usize)) {
+        self.marks.truncate(drawn.0);
+        self.values.truncate(drawn.1);
+    }
+
     /// Evaluate `expression` into locals, leaving in its slot a read of the one holding its value.
     pub fn extract(&mut self, expression: ExprId) -> Result<(), &'static str> {
         let draw = self.visit(expression)?;
@@ -70,7 +170,9 @@ impl Extraction<'_, '_> {
     fn visit(&mut self, expression: ExprId) -> Result<Draw, &'static str> {
         let node = self.ir.exprs[expression as usize].clone();
         Ok(match node {
-            IrExpr::Const(_) | IrExpr::Lambda { .. } => Draw::Nothing,
+            IrExpr::Const(_) | IrExpr::Lambda { .. } | IrExpr::SingletonValue { .. } => {
+                Draw::Nothing
+            }
             IrExpr::GetValue(_) => Draw::At(self.start(expression)?),
             IrExpr::Equality { op, lhs, rhs, .. } => {
                 self.extract(lhs)?;
@@ -129,8 +231,18 @@ impl Extraction<'_, '_> {
                 args,
                 ..
             } => {
-                for operand in dispatch_receiver.into_iter().chain(args) {
-                    self.extract(operand)?;
+                if let Some(receiver) = dispatch_receiver {
+                    self.receiver(expression, receiver)?;
+                }
+                for argument in args {
+                    self.extract(argument)?;
+                }
+                Draw::At(self.selector(expression)?)
+            }
+            IrExpr::MethodCall { receiver, args, .. } => {
+                self.receiver(expression, receiver)?;
+                for argument in args.into_iter().flatten() {
+                    self.extract(argument)?;
                 }
                 Draw::At(self.selector(expression)?)
             }
@@ -184,12 +296,26 @@ impl Extraction<'_, '_> {
                     }
                 };
                 if let Some(receiver) = receiver {
-                    self.extract(receiver)?;
+                    self.receiver(expression, receiver)?;
                 }
                 Draw::At(self.selector(expression)?)
             }
             _ => return Err("this expression"),
         })
+    }
+
+    /// Extract the receiver of the member access at `expression`, if the source writes one. An
+    /// implicit receiver is not drawn.
+    fn receiver(&mut self, expression: ExprId, receiver: ExprId) -> Result<(), &'static str> {
+        let selector = self.selector(expression)?;
+        let written = self
+            .source
+            .expression_span(self.ir, receiver)
+            .is_some_and(|span| span.lo < selector);
+        if written {
+            self.extract(receiver)?;
+        }
+        Ok(())
     }
 
     /// The operands of the `compareTo` a comparison of `lhs` with zero was lowered to.
