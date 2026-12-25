@@ -591,7 +591,7 @@ fn wasm_links_an_inherited_member_through_the_linked_owner_class() {
 /// Link `source` against the fixture archives `klibs` of `directory`, whose callers list no
 /// `depends` edge to their owner, and run it on Wasm JS.
 fn link_edgeless_fixture(directory: &str, source: &str, klibs: &[&str]) {
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let fixtures = std::path::Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures")
         .join(directory);
     let lane = WasmLane {
