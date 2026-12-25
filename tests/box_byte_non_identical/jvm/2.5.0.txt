@@ -347,7 +347,6 @@ delegation/delegationToIntersectionType3.kt
 delegation/genericFunctionInGenericInterface.kt
 delegation/genericProperty.kt
 delegation/hiddenSuperOverrideIn1.0.kt
-delegation/ifWithCallableReferenceInLazy.kt
 delegation/kt30102_comparable.kt
 delegation/smartCastedDelegation.kt
 destructuringDeclInLambdaParam/withIndexed.kt

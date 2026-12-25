@@ -514,6 +514,7 @@ impl ProductionSignatureSemantics<'_> {
                     functions,
                     expected,
                     crate::fir::IntegerLiteralBounds::empty(),
+                    true,
                     demand,
                 )
                 .map(Some);
