@@ -13162,7 +13162,7 @@ impl<'a> Checker<'a> {
         // Propagate an annotation's expected type through the initializer.
         let init_diag_mark = self.diags.diags.len();
         let it = match declared {
-            Some(d) => self.expr_declared_to_variable(scope, init, d),
+            Some(d) => self.expr_declared(scope, init, d),
             _ => self.expr(scope, init),
         };
         let unbound_initializer =
@@ -13564,8 +13564,10 @@ impl<'a> Checker<'a> {
         };
         let vt = match assignment_expected {
             Some(expected) => {
-                let value_ty = self.expr_declared_to_variable(scope, value, expected);
-                self.recorded_expression_type_for_expected(scope, value, value_ty, expected)
+                let value_ty = self.expr_declared(scope, value, expected);
+                let recorded =
+                    self.recorded_expression_type_for_expected(scope, value, value_ty, expected);
+                self.conditional_flow_type(value).unwrap_or(recorded)
             }
             None => self.expr(scope, value),
         };
@@ -22923,6 +22925,8 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         selected_value_smartcasts: HashMap::default(),
         selected_bound_receivers: HashMap::default(),
         unnarrowed_dispatch_calls: Default::default(),
+        conditional_flow_types: Default::default(),
+        branch_flow_types: Default::default(),
         equality_operand_types: Default::default(),
         selected_numeric_conversions: HashMap::default(),
         selected_numeric_class_conversions: HashMap::default(),
@@ -23025,7 +23029,6 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         postponed_argument_depth: 0,
         omit_unshaped_any_receiver_type: 0,
         expected_declared: false,
-        expected_feeds_flow: false,
         expectation_frames: Vec::new(),
         unreachable_statement_depth: 0,
         annotation_argument_depth: 0,
@@ -24822,6 +24825,11 @@ struct Checker<'a> {
     selected_value_smartcasts: HashMap<ExprId, Ty>,
     selected_bound_receivers: HashMap<ExprId, Ty>,
     unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
+    /// The type a conditional's branches have when each is read narrowed, for a conditional whose
+    /// branches are read at their declared type: what a variable it is assigned to is smart cast to.
+    conditional_flow_types: HashMap<ExprId, Ty>,
+    /// The narrowed type of a branch read at its declared type.
+    branch_flow_types: HashMap<ExprId, Ty>,
     equality_operand_types: HashMap<ExprId, [Ty; 2]>,
     selected_numeric_conversions: HashMap<ExprId, Ty>,
     selected_numeric_class_conversions: HashMap<ExprId, Ty>,
@@ -25006,9 +25014,6 @@ struct Checker<'a> {
     /// Whether [`Self::expected`] comes from a declaration, assignment or return (see
     /// [`Self::expr_declared`]). Consumed with it.
     expected_declared: bool,
-    /// The declared expectation is a local's or an assignment target's: the checked value's own
-    /// type decides what that variable is smart cast to afterwards.
-    expected_feeds_flow: bool,
     /// The expressions being checked, innermost last, each with its expectation's provenance.
     expectation_frames: Vec<conditional_branch::ExpectationFrame>,
     /// Nonzero while checking a statement that cannot execute because an earlier statement in the
@@ -34984,7 +34989,6 @@ impl<'a> Checker<'a> {
         }
         let expected = self.expected.take();
         let declared = std::mem::take(&mut self.expected_declared) && expected.is_some();
-        let feeds_flow = std::mem::take(&mut self.expected_feeds_flow) && declared;
         // Guard against a stack overflow on a pathologically deep expression: past the limit the
         // expression types as `Error` (the file is skipped, never crashed).
         self.expr_depth += 1;
@@ -35002,9 +35006,7 @@ impl<'a> Checker<'a> {
         // is a stack-pointer read; `stacker` chains further segments only when the current one
         // runs low (see [`crate::wide_stack`]).
         self.expectation_frames
-            .push(conditional_branch::ExpectationFrame::new(
-                e, declared, feeds_flow,
-            ));
+            .push(conditional_branch::ExpectationFrame::new(e, declared));
         let policy_depth = self.push_expression_policies(scope, e);
         let t = crate::wide_stack::on_wide_stack(|| {
             self.expr_inner(scope, e, expected, value_required)
@@ -35051,7 +35053,6 @@ impl<'a> Checker<'a> {
             }
         }
         self.expected_declared |= self.block_forwards_declared_expectation();
-        self.expected_feeds_flow |= self.block_forwards_variable_expectation();
         self.expected = Some(expected);
         self.expr(scope, e)
     }

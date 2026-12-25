@@ -189,7 +189,6 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         let declared_conditional = self.expectation_frames.last().is_some_and(|frame| {
             frame.is_declared()
-                && !frame.feeds_flow()
                 && matches!(
                     self.file.expr(frame.expression()),
                     crate::ast::Expr::If { .. } | crate::ast::Expr::When { .. }
@@ -205,6 +204,45 @@ impl Checker<'_> {
         }
         self.record_unnarrowed_argument(scope, branch, actual, expected);
         self.unnarrowed_dispatch_calls.get(&branch).copied()
+    }
+
+    /// Keep `narrowed`, the type `branch` has before it is read at its declared type.
+    pub(super) fn record_branch_flow_type(&mut self, branch: ExprId, narrowed: Ty) {
+        self.branch_flow_types.insert(branch, narrowed);
+    }
+
+    /// Record the type `conditional` has when its `branches` are read narrowed, when any of them
+    /// is read at its declared type: kotlinc types the conditional by its branches' own types,
+    /// whatever type each is read at, so a variable assigned the conditional is smart cast to it.
+    pub(super) fn record_conditional_flow_type(
+        &mut self,
+        conditional: ExprId,
+        branches: impl IntoIterator<Item = (ExprId, Ty)>,
+    ) {
+        let mut any = false;
+        let mut joined: Option<Ty> = None;
+        for (branch, ty) in branches {
+            let flow = self.branch_flow_types.get(&branch).copied();
+            any |= flow.is_some();
+            let flow = flow.unwrap_or(ty);
+            joined = match joined {
+                None => Some(flow),
+                Some(previous) => {
+                    super::conditional_branch::common_value_supertype(self, previous, flow)
+                }
+            };
+            if joined.is_none() {
+                return;
+            }
+        }
+        if let (true, Some(joined)) = (any, joined) {
+            self.conditional_flow_types.insert(conditional, joined);
+        }
+    }
+
+    /// The type `value` is smart cast to when it is a conditional that [`Self::record_conditional_flow_type`] kept.
+    pub(super) fn conditional_flow_type(&self, value: ExprId) -> Option<Ty> {
+        self.conditional_flow_types.get(&value).copied()
     }
 
     /// The type the value a `return` hands to its function has at that boundary. A smart-cast

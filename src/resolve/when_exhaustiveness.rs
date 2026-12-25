@@ -229,6 +229,7 @@ impl Checker<'_> {
                             });
                             match declared {
                                 Some(declared) if declared != actual => {
+                                    c.record_branch_flow_type(arm.body, actual);
                                     c.set(arm.body, declared);
                                     declared
                                 }
@@ -321,6 +322,10 @@ impl Checker<'_> {
                 scope,
                 expected,
                 arm_results.iter().map(|record| (record.ty, record.body)),
+            );
+            self.record_conditional_flow_type(
+                e,
+                arm_results.iter().map(|record| (record.body, record.ty)),
             );
             self.complete_conditional_branches(
                 scope,

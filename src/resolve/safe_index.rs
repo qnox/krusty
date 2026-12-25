@@ -79,7 +79,7 @@ impl Checker<'_> {
         self.resolved_source_calls.remove(&expression);
         self.expectation_frames
             .push(conditional_branch::ExpectationFrame::new(
-                expression, declared, false,
+                expression, declared,
             ));
         let ty = crate::wide_stack::on_wide_stack(|| body(self, expected));
         self.expectation_frames.pop();
