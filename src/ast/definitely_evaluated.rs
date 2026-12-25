@@ -70,7 +70,7 @@ pub(crate) fn expression_may_complete_normally(file: &File, expression: ExprId) 
             receiver: operand, ..
         } => expression_may_complete_normally(file, *operand),
         Expr::Template(parts) => parts.iter().all(|part| match part {
-            TemplatePart::Str(_) => true,
+            TemplatePart::Str(..) => true,
             TemplatePart::Expr(expression) => expression_may_complete_normally(file, *expression),
         }),
         // A short-circuit/safe/null branch can skip the conditional operand, so a normally
