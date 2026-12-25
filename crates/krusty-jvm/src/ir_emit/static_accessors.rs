@@ -497,14 +497,48 @@ pub(super) fn replan(
     contexts: &[EmissionContext],
     class_member_fids: &HashSet<u32>,
 ) {
+    let (dead, rescued) = (
+        env.run.dead_lambdas.borrow(),
+        env.run.rescued_lambdas.borrow(),
+    );
+    let (protected_calls, private_member_bridges) = (
+        env.run.protected_member_access_bridges.borrow(),
+        env.run.private_member_access_bridges.borrow(),
+    );
     let plan = plan(
         ir,
-        env,
+        &PlanInputs {
+            classifiers: env.signature_symbols,
+            property_realizations: env.property_realizations,
+            local_delegate_access: env.local_delegate_access,
+            property_reference_realizations: env.property_reference_realizations,
+            protected_calls: &protected_calls,
+            private_member_bridges: &private_member_bridges,
+            elision: super::lambda_implementation_placement::LambdaElision {
+                dead: &dead,
+                rescued: &rescued,
+            },
+        },
         contexts,
         class_member_fids,
         &env.run.private_member_bridge_calls.borrow(),
     );
     *env.run.static_accessor_plan.borrow_mut() = plan;
+}
+
+/// Everything besides the IR the accessor plan reads, so it can be computed without an emit
+/// environment.
+pub(super) struct PlanInputs<'a> {
+    pub(super) classifiers: &'a dyn krusty::backend::BackendClassifierSource,
+    pub(super) property_realizations: &'a crate::property_realizations::PropertyRealizations,
+    pub(super) local_delegate_access: &'a crate::local_delegate_accessors::HelperAccess,
+    pub(super) property_reference_realizations:
+        &'a crate::property_references::PropertyReferenceRealizations,
+    /// The protected member calls that need a bridge, by call.
+    pub(super) protected_calls: &'a HashMap<krusty::ir::ExprId, ProtectedMemberAccessBridge>,
+    /// The private members whose bridges private-member bridge emission already writes.
+    pub(super) private_member_bridges: &'a HashSet<u32>,
+    pub(super) elision: super::lambda_implementation_placement::LambdaElision<'a>,
 }
 
 /// Whether `class` is lowered with a facade function: written in one, directly or through the
@@ -537,24 +571,23 @@ fn in_facade_function_code(ir: &IrFile, class: Option<usize>) -> bool {
 /// reference is written, since that is where kotlinc lowers its body.
 pub(super) fn plan(
     ir: &IrFile,
-    env: &EmitEnv,
+    inputs: &PlanInputs,
     contexts: &[EmissionContext],
     class_member_fids: &HashSet<u32>,
     private_calls: &HashMap<krusty::ir::ExprId, (u32, u32)>,
 ) -> StaticAccessorPlan {
     let exporting_private_access = inline_functions_exporting_private_access(ir, contexts);
-    let protected_calls = env.run.protected_member_access_bridges.borrow();
-    let private_member_bridges = env.run.private_member_access_bridges.borrow();
+    let private_member_bridges = inputs.private_member_bridges;
     let walk = Walk {
         ir,
-        classifiers: env.signature_symbols,
+        classifiers: inputs.classifiers,
         companion_fields: RefCell::default(),
         class_member_fids,
-        property_realizations: env.property_realizations,
-        protected_calls: &protected_calls,
+        property_realizations: inputs.property_realizations,
+        protected_calls: inputs.protected_calls,
         protected: RefCell::default(),
         private_calls,
-        helper_access: env.local_delegate_access,
+        helper_access: inputs.local_delegate_access,
         foreign_initialization_probes: RefCell::default(),
     };
     let mut carriers: HashMap<TypeName, Vec<Use>> = HashMap::default();
@@ -577,7 +610,7 @@ pub(super) fn plan(
                 &mut uses,
             );
         }
-        uses.extend(synthesized_carrier_uses(&walk, env, class));
+        uses.extend(synthesized_carrier_uses(&walk, inputs, class));
         carriers.insert(class.fq_name, uses);
     }
     let reference_lines = ir
@@ -597,7 +630,8 @@ pub(super) fn plan(
     // An inline declaration exports its private helper even when this module has no caller in
     // another class: compiled clients must have the same public synthetic access boundary.
     uses.extend(
-        env.local_delegate_access
+        inputs
+            .local_delegate_access
             .exported()
             .map(|(function, owner)| Use {
                 line: ir.function_position(function).decl_line.unwrap_or(0),
@@ -805,13 +839,13 @@ pub(super) fn plan(
         // A source-declared getter or setter already has one `access$get<X>` / `access$set<X>`
         // from private-member bridge emission (`invokespecial` of that accessor). Planning the
         // same method here emits a second copy and the JVM rejects the class.
-        if declared_member_accessor_is_bridged(ir, &private_member_bridges, accessor) {
+        if declared_member_accessor_is_bridged(ir, private_member_bridges, accessor) {
             continue;
         }
         // A function with no method of its own has nothing to forward to: the continuation of a
         // suspend lambda every inline call places re-enters a method that is never written.
         if let StaticAccessor::Function(function) = accessor {
-            if super::standalone_method_is_elided(ir, function, env) {
+            if inputs.elision.elides(ir, function) {
                 continue;
             }
         }
@@ -909,7 +943,7 @@ struct Use {
 /// The uses a carrier's synthesized body makes: a function reference whose `invoke` is not
 /// lowered calls its target itself, and a property reference reads and writes bridged storage or
 /// calls protected accessors.
-fn synthesized_carrier_uses(walk: &Walk, env: &EmitEnv, class: &IrClass) -> Vec<Use> {
+fn synthesized_carrier_uses(walk: &Walk, inputs: &PlanInputs, class: &IrClass) -> Vec<Use> {
     let ir = walk.ir;
     let context = StaticOwner::Class(class.fq_name);
     let mut uses = Vec::new();
@@ -922,7 +956,7 @@ fn synthesized_carrier_uses(walk: &Walk, env: &EmitEnv, class: &IrClass) -> Vec<
     }) {
         let owner = StaticOwner::of(reference.call_owner);
         if let Some(target) = function_reference_target(ir, reference).filter(|target| {
-            routes_through_accessor(ir, env.local_delegate_access, context == owner, *target)
+            routes_through_accessor(ir, inputs.local_delegate_access, context == owner, *target)
         }) {
             uses.push(Use {
                 line: 0,
@@ -932,7 +966,8 @@ fn synthesized_carrier_uses(walk: &Walk, env: &EmitEnv, class: &IrClass) -> Vec<
         }
     }
     let realization = class.prop_ref.as_ref().and_then(|reference| {
-        env.property_reference_realizations
+        inputs
+            .property_reference_realizations
             .get(class.fq_name)
             .map(|realization| (reference.mutable, realization))
     });
@@ -955,7 +990,7 @@ fn synthesized_carrier_uses(walk: &Walk, env: &EmitEnv, class: &IrClass) -> Vec<
     if let Some(realization) = class
         .prop_ref
         .as_ref()
-        .and_then(|_| env.property_reference_realizations.get(class.fq_name))
+        .and_then(|_| inputs.property_reference_realizations.get(class.fq_name))
     {
         for bridge in [
             &realization.protected_getter_bridge,
