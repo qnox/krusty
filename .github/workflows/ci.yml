@@ -150,6 +150,11 @@ jobs:
       - name: JDKs are pinned to an exact build
         id: jdk_pins
         run: scripts/check-workflow-pins.sh jdks
+      # The repository cache is 10 GB and evicts by recency: one large writer costs every entry the
+      # other jobs restore. A step that saves to it must be listed with its size and refs.
+      - name: cache writers are listed
+        id: cache_writers
+        run: scripts/check-cache-writers.sh
       - name: outcome manifests only shrink
         id: outcome_lists
         env:
@@ -190,7 +195,8 @@ jobs:
           failure()
           && (steps.attribution.outcome == 'failure' || steps.intellij_patch.outcome == 'failure'
           || steps.gradle_wrappers.outcome == 'failure' || steps.action_pins.outcome == 'failure'
-          || steps.jdk_pins.outcome == 'failure' || steps.quirk_table.outcome == 'failure'
+          || steps.jdk_pins.outcome == 'failure' || steps.cache_writers.outcome == 'failure'
+          || steps.quirk_table.outcome == 'failure'
           || steps.outcome_lists.outcome == 'failure'
           || steps.lint.outcome == 'failure')
         run: echo "check-failed=true" >> "$GITHUB_OUTPUT"

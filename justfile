@@ -117,6 +117,7 @@ release-tests:
     python3 scripts/test-package-release-badges.py
     bash scripts/test-publish-maven-central.sh
     bash scripts/test-check-gradle-wrappers.sh
+    bash scripts/test-check-cache-writers.sh
 
 # Run the LSP package without coverage instrumentation.
 test-lsp:
