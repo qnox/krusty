@@ -14,6 +14,7 @@ impl BodyLowering<'_, '_, '_> {
         target: krusty::fir::CallableId,
         dispatch_receiver_ty: Option<Ty>,
         params: &[Ty],
+        continuation: Option<Ty>,
         ret: Ty,
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
@@ -29,6 +30,8 @@ impl BodyLowering<'_, '_, '_> {
             Ty::Int,
             krusty::backend::default_arguments::mask_words(params.len()),
         ));
+        // A suspend entry's continuation follows the masks.
+        frame.extend(continuation);
         if args.len() != frame.len() {
             return Err(declined!(
                 "a default-argument entry call with {} of {} operands (`{symbol}`)",

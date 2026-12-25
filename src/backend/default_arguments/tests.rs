@@ -1036,6 +1036,7 @@ fn an_actual_entry_is_keyed_by_its_expect_and_calls_the_actual() {
             params: vec![Ty::String],
             ret: Ty::String,
             dispatch_receiver_ty: None,
+            continuation: None,
         }
     );
 }
@@ -1148,6 +1149,7 @@ fn inherited_member_defaults_in_another_file_keep_receiver_out_of_masks() {
                 params: parameters,
                 ret: Ty::Unit,
                 dispatch_receiver_ty: Some(Ty::obj_name(owner)),
+                continuation: None,
             }
         );
         assert_eq!(*dispatch_receiver, None);
@@ -1262,6 +1264,7 @@ fn cross_file_member_defaults_use_the_provider_frame_before_coercing_the_result(
             params: vec![element, element],
             ret: element,
             dispatch_receiver_ty: Some(Ty::obj_name(owner)),
+            continuation: None,
         }
     );
     assert_eq!(*dispatch_receiver, None);

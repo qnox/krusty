@@ -129,6 +129,10 @@ pub enum Callee {
         /// An instance entry takes this checked receiver before the semantic parameter frame.
         /// Omission masks continue to number only `params`, excluding this receiver.
         dispatch_receiver_ty: Option<Ty>,
+        /// The continuation a suspend entry takes after its masks, once continuation passing has
+        /// appended it to the call. `params` keeps the declaration's own frame, which the masks
+        /// number.
+        continuation: Option<Ty>,
     },
     /// The default-argument entry of a constructor of a class another source unit of the current
     /// module declares, published by that file under the checked constructor declaration

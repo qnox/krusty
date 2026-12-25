@@ -297,11 +297,13 @@ impl BodyLowering<'_, '_, '_> {
                 params,
                 ret,
                 dispatch_receiver_ty,
+                continuation,
             } if dispatch_receiver.is_none() => self.module_default_entry_call(
                 *provider,
                 *target,
                 *dispatch_receiver_ty,
                 params,
+                *continuation,
                 *ret,
                 args,
             ),
