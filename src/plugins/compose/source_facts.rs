@@ -1656,7 +1656,7 @@ pub(super) fn takes_composer_frame(synthetic: &[Ty], parameters: usize, defaults
     };
     let words = super::restart_groups::changed_ints(parameters) as usize + default_words;
     matches!(synthetic, [composer, rest @ ..]
-        if composer.obj_internal().is_some_and(|name| name.matches(super::runtime::COMPOSER))
+        if composer.non_null().obj_internal().is_some_and(|name| name.matches(super::runtime::COMPOSER))
             && rest.len() == words
             && rest.iter().all(|word| *word == Ty::Int))
 }
@@ -2890,6 +2890,15 @@ mod composer_frame_tests {
             &[composer(), Ty::Int, Ty::Int],
             3,
             true
+        ));
+    }
+
+    #[test]
+    fn a_nullable_composer_is_the_frame_a_klib_declares() {
+        assert!(takes_composer_frame(
+            &[Ty::nullable(composer()), Ty::Int],
+            3,
+            false
         ));
     }
 
