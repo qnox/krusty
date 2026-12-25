@@ -239,7 +239,6 @@ impl BodyLowering<'_> {
             prologue,
             cleanup,
             cause_ty,
-            recovery,
             plan_defaults,
             returned_value,
             declared_receiver,
@@ -306,7 +305,6 @@ impl BodyLowering<'_> {
                 prologue,
                 cleanup,
                 cause,
-                recovery,
                 defaults,
                 result: returned,
                 declared_receiver,
@@ -318,7 +316,6 @@ impl BodyLowering<'_> {
                 prologue,
                 cleanup,
                 *cause,
-                recovery.as_deref(),
                 defaults,
                 *returned,
                 *declared_receiver,
@@ -429,12 +426,7 @@ impl BodyLowering<'_> {
             self.record_inlined_type_parameter_slot(&statements, slot, declared);
         }
 
-        let value = if let Some(recovery) = recovery {
-            if !cleanup.is_empty() || cause.is_some() {
-                return None;
-            }
-            self.recover_inline_body(inline_body, recovery, result.get())?
-        } else if cleanup.is_empty() {
+        let value = if cleanup.is_empty() {
             inline_body
         } else {
             self.guard_inline_body(
@@ -476,53 +468,6 @@ impl BodyLowering<'_> {
         }
         self.ir.external_inline_expansions.insert(expansion);
         Some(expansion)
-    }
-
-    fn recover_inline_body(
-        &mut self,
-        body: ExprId,
-        recovery: &crate::fir::FirInlineRecovery,
-        result_ty: Ty,
-    ) -> Option<ExprId> {
-        let [constructor_parameter] = recovery.constructor_parameters.as_ref() else {
-            return None;
-        };
-        let construct = |lowering: &mut Self, value| {
-            lowering.ir.add_expr(IrExpr::New {
-                internal: recovery.classifier,
-                args: vec![value],
-                ctor_params: Some(vec![constructor_parameter.get()]),
-                declared_params: Some(Box::new([constructor_parameter.get()])),
-                ctor_desc: None,
-                external_target: Some(recovery.constructor),
-                defaults: Box::new([]),
-                default_prefix_count: 0,
-            })
-        };
-        let normal = construct(self, body);
-        let caught_ty = recovery.caught.get().non_null();
-        let caught_internal = caught_ty.obj_internal()?;
-        let caught = self.allocate_temporary();
-        let failure =
-            self.external_inline_plan_call(&recovery.failure, |lowering, value| match value {
-                crate::fir::FirInlineValue::Cause => {
-                    Some((lowering.ir.add_expr(IrExpr::GetValue(caught)), caught_ty))
-                }
-                crate::fir::FirInlineValue::Receiver | crate::fir::FirInlineValue::Parameter(_) => {
-                    None
-                }
-            })?;
-        let failed = construct(self, failure);
-        Some(self.ir.add_expr(IrExpr::Try {
-            body: normal,
-            catches: vec![crate::ir::IrCatch::generated(
-                caught,
-                caught_internal,
-                failed,
-            )],
-            finally: None,
-            result: result_ty,
-        }))
     }
 
     pub(super) fn external_inline_iteration(
@@ -678,7 +623,7 @@ impl BodyLowering<'_> {
             );
             let marker = self.inline_marker(
                 frame.callee.to_string(),
-                crate::ir::IrDebugLocalProvenance::FunctionFrameMarker,
+                crate::ir::IrDebugLocalProvenance::FunctionFrameMarker { callee: None },
             );
             statements.push(marker);
         }
@@ -1015,6 +960,7 @@ impl BodyLowering<'_> {
                 let marker = self.inline_marker(
                     frame.callee.to_string(),
                     crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
+                        callee: None,
                         implementation,
                         depth: 0,
                         default_entry: false,
@@ -1777,6 +1723,7 @@ impl BodyLowering<'_> {
         let marker = self.inline_marker(
             frame.callee.to_string(),
             crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
+                callee: None,
                 implementation,
                 depth: 0,
                 default_entry: false,
