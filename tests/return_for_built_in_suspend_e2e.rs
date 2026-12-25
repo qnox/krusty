@@ -9,7 +9,10 @@ use super::common;
 /// which is how a reference-only flag reaches krusty in this harness.
 fn assert_matches_kotlinc(source: &str) {
     common::assert_error_blocks_match_kotlinc(
-        &[("Main.kt", &format!("// LANGUAGE: -ParseLambdaWithSuspendModifier\n{source}"))],
+        &[(
+            "Main.kt",
+            &format!("// LANGUAGE: -ParseLambdaWithSuspendModifier\n{source}"),
+        )],
         &[
             "-Xrender-internal-diagnostic-names".to_string(),
             "-XXLanguage:-ParseLambdaWithSuspendModifier".to_string(),
