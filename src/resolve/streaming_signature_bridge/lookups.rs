@@ -4,7 +4,7 @@ use super::super::alias_projection::{star_projected_alias_type, AliasArguments};
 use super::super::source_type_resolution::bound_function_type_annotations;
 use super::*;
 use crate::fir::SignatureScope;
-use crate::symbol_resolver::qualified_classifiers::UnresolvedSegment;
+use crate::symbol_resolver::qualified_classifiers::ClassifierRootMode;
 
 impl ProductionSignatureSemantics<'_> {
     pub(super) fn resolved(ty: Ty) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {

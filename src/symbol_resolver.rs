@@ -22,17 +22,16 @@ mod candidate_access;
 mod classifier_associated;
 mod classifier_reference;
 pub(crate) use classifier_reference::ClassifierReferenceStep;
-mod classifier_scope;
+pub(crate) mod classifier_scope;
 mod classifier_static_scope;
 pub(crate) mod contextual_call_parameters;
-pub(crate) use contextual_call_parameters::integer_literal_lower_bounds_beside;
 
 pub(crate) use classifier_scope::{
     classifier_candidates_at_import_level, classifier_precedence_levels,
     explicit_classifier_candidates, scoped_classifier_candidates_at_import_level,
-    unique_companion_candidate, ClassifierImportLevel, ScopedClassifier,
+    ClassifierImportLevel, ScopedClassifier,
 };
-mod declaration_specificity;
+pub(crate) mod declaration_specificity;
 mod default_call_shape;
 use default_call_shape::{default_literal_ty, record_default_vararg_slot};
 mod extension_specialization;
@@ -101,8 +100,7 @@ pub(crate) use callable_shapes::{
 };
 pub(crate) use declaration_specificity::{
     declaration_dominance_maxima, declarations_equally_specific, declarations_incomparable,
-    declared_call_shape, fixed_arity_then_fewer_omitted_defaults,
-    retain_most_specific_declarations, retain_most_specific_functions,
+    fixed_arity_then_fewer_omitted_defaults, mapped_call_shape, retain_most_specific_declarations,
 };
 use extension_specialization::{
     bind_defaulted_ext_ret, bind_defaulted_ext_ret_slots, bind_ext_ret, bind_ext_ret_tracking,

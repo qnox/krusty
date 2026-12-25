@@ -388,11 +388,13 @@ impl Checker<'_> {
                 CandidateSelectionWithTies::Ambiguous(candidates)
                     if mode == QualifiedRoot::ReceiverRoot =>
                 {
-                    if let Some(index) = crate::symbol_resolver::unique_companion_candidate(
-                        &source,
-                        &candidates,
-                        |c| *c,
-                    ) {
+                    if let Some(index) =
+                        crate::symbol_resolver::classifier_scope::unique_companion_candidate(
+                            &source,
+                            &candidates,
+                            |c| *c,
+                        )
+                    {
                         tie_broken = true;
                         CandidateSelectionWithTies::Selected(candidates[index])
                     } else {

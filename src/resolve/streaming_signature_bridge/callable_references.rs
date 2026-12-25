@@ -10,6 +10,8 @@ use super::super::extension_reference_selection::{
 };
 use super::super::reference_context_arguments::bound_reference_contexts;
 use super::*;
+use crate::fir::SignatureSemantics as _;
+use crate::resolve::implicit_rungs::ImplicitRung;
 use crate::types::TyKind;
 
 pub(super) type ValueReferenceCandidates = (
@@ -21,6 +23,239 @@ pub(super) type ValueReferenceCandidates = (
 );
 
 impl ProductionSignatureSemantics<'_> {
+    pub(super) fn callable_reference_signature(
+        &self,
+        scope: crate::fir::SignatureScope,
+        spelling: &str,
+        origin: crate::fir::OriginId,
+        expected: &crate::fir::SigCallArgumentExpectation,
+        demand: &mut crate::fir::SignatureDemand<'_>,
+    ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
+        let integer_literal_bounds = &expected.integer_literal_bounds;
+        let expected_ty = expected.ty;
+        // Receiver-less `::x` binds at the first applicable implicit receiver rung, or names an
+        // associated declaration of an open static scope.
+        for rung in self.implicit_rungs(scope) {
+            let receiver = match rung {
+                ImplicitRung::PrioritizedClassifierProperties(_) => continue,
+                crate::resolve::implicit_rungs::ImplicitRung::StaticScope(classifier) => {
+                    if let Some(selected) = self.select_static_scope_reference(
+                        scope,
+                        (classifier, spelling),
+                        expected_ty,
+                        demand,
+                    )? {
+                        return Ok(selected);
+                    }
+                    continue;
+                }
+                crate::resolve::implicit_rungs::ImplicitRung::Receiver(receiver) => receiver,
+            };
+            let receiver = crate::fir::ResolvedTy::new(receiver).map_err(|_| Self::failure())?;
+            if let Ok(selected) = self.select_bound_callable_reference(
+                scope, spelling, origin, receiver, false, expected, demand,
+            ) {
+                return Ok(selected);
+            }
+        }
+        if let Some(expected_ty) = expected_ty {
+            let expected_function = crate::symbol_resolver::classifier_callable_signature(
+                &*self.table.libraries,
+                expected_ty.get().non_null(),
+            );
+            if let Some(selected) =
+                self.classifier_constructor_reference(scope, spelling, expected_ty)
+            {
+                return Ok(selected);
+            }
+            let Some(TyKind::Fun(expected)) = expected_function.map(|ty| ty.kind()) else {
+                // A non-functional expectation cannot shape a reference; infer its natural type.
+                return self.callable_reference_signature(
+                    scope,
+                    spelling,
+                    origin,
+                    &crate::fir::SigCallArgumentExpectation::default(),
+                    demand,
+                );
+            };
+            if let Ok(property) = self.with_resolver(scope, |resolver| {
+                let crate::symbol_resolver::Symbol::Member(facets) = resolver.resolve_symbol(
+                    crate::symbol_resolver::SymRecv::TopLevel,
+                    spelling,
+                    &[],
+                    &[],
+                )?
+                else {
+                    return None;
+                };
+                let properties = facets
+                    .values
+                    .into_iter()
+                    .filter(|property| {
+                        property.kind == crate::libraries::PropKind::TopLevel
+                            && property.context_count == 0
+                    })
+                    .collect::<Vec<_>>();
+                match properties.as_slice() {
+                    [property] => Some(property.clone()),
+                    [] | [_, _, ..] => None,
+                }
+            }) {
+                let result =
+                    match self.demanded_source_signature(property.stable_declaration, demand)? {
+                        Some(signature) => signature.result.get(),
+                        None => property.ty,
+                    };
+                if let Some(contextual) = self.contextual_callable_reference_type(
+                    scope,
+                    &[],
+                    result,
+                    Some(expected_ty),
+                    true,
+                )? {
+                    return Ok(contextual);
+                }
+            }
+            let candidates = self.with_resolver(scope, |resolver| {
+                Some(resolver.accessible_top_level_candidates(spelling))
+            })?;
+            // A reference expected as `KFunctionN<..>` is that reflective type; only a
+            // function-typed expectation keeps the function shape.
+            let keep_shape = expected_ty.get().non_null().is_fun();
+            return self.select_receiverless_function_reference(
+                scope,
+                candidates,
+                expected,
+                integer_literal_bounds,
+                keep_shape,
+                demand,
+            );
+        }
+        // A receiver-less property reference (`::x`) is selected from the same import-scope
+        // property candidates as an ordinary value read. Its reflective result type depends on the
+        // property's semantic type, so demand an inferred source property before constructing
+        // `KProperty0<T>`/`KMutableProperty0<T>`.
+        let facets = self.with_resolver(scope, |resolver| {
+            let crate::symbol_resolver::Symbol::Member(facets) = resolver.resolve_symbol(
+                crate::symbol_resolver::SymRecv::TopLevel,
+                spelling,
+                &[],
+                &[],
+            )?
+            else {
+                return None;
+            };
+            Some(facets)
+        });
+        let binds_contexts = self.headers.scopes.binds_reference_contexts(scope.source);
+        let properties = facets
+            .iter()
+            .flat_map(|facets| &facets.values)
+            .filter(|property| {
+                property.kind == crate::libraries::PropKind::TopLevel
+                    && (property.context_count == 0 || binds_contexts)
+            });
+        if let [property] = properties.collect::<Vec<_>>().as_slice() {
+            let result =
+                match self.demanded_source_signature(property.stable_declaration, demand)? {
+                    Some(signature) => signature.result.get(),
+                    None => property.ty,
+                };
+            let ty = self
+                .top_level_property_reference_type(scope, property, result)
+                .ok_or_else(Self::failure)?;
+            return crate::fir::ResolvedTy::new(ty).map_err(|_| Self::failure());
+        }
+        let selected = facets.and_then(|facets| {
+            let candidates = facets
+                .overloads
+                .into_iter()
+                .filter(|candidate| candidate.kind == crate::libraries::FnKind::TopLevel)
+                .collect::<Vec<_>>();
+            match candidates.as_slice() {
+                [selected] => Ok(selected.clone()),
+                [] | [_, _, ..] => Err(Self::failure()),
+            }
+        });
+        let selected = match selected {
+            Ok(selected) => selected,
+            Err(failure) => {
+                // `::A` names a CLASS, not a function: the reference is to its constructor, whose
+                // type is `(constructor parameters) -> A`. Constructor parameters always carry
+                // declared types, so this needs no demand-driven inference.
+                let classifier = self.with_resolver(scope, |resolver| {
+                    match resolver.classifier_in_scope(spelling) {
+                        crate::symbol_resolver::CandidateSelection::Selected(classifier) => {
+                            Some(classifier)
+                        }
+                        crate::symbol_resolver::CandidateSelection::Ambiguous
+                        | crate::symbol_resolver::CandidateSelection::None => None,
+                    }
+                });
+                let Ok(classifier) = classifier else {
+                    return Err(failure);
+                };
+                let Some(declaration) = self.table.classes.get(&classifier) else {
+                    return Err(failure);
+                };
+                let module =
+                    crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
+                let source = self.source_over(&module);
+                if let Some(sam) = crate::symbol_resolver::semantic_sam_signature(
+                    &source,
+                    Ty::obj_name(classifier),
+                ) {
+                    let operand = Ty::fun_with_shape(
+                        sam.params,
+                        sam.ret,
+                        sam.context_count,
+                        sam.has_receiver,
+                        sam.suspend,
+                    );
+                    return crate::fir::ResolvedTy::new(Ty::obj_args(
+                        "kotlin/reflect/KFunction1",
+                        &[operand, Ty::obj_name(classifier)],
+                    ))
+                    .map_err(|_| Self::failure());
+                }
+                // With no expected type, a callable reference has a REFLECTIVE type
+                // (`KFunction1<P, A>`), not a plain function type. Publishing the plain shape makes
+                // every use site cast a lambda to `kotlin.reflect.KFunction` and fail at run time.
+                let mut arguments = declaration.ctor_params.clone();
+                arguments.push(Ty::obj_name(classifier));
+                let reflective =
+                    format!("kotlin/reflect/KFunction{}", declaration.ctor_params.len());
+                return Self::resolved(Ty::obj_args(&reflective, &arguments));
+            }
+        };
+        let (parameters, result) =
+            match self.demanded_source_signature(selected.stable_declaration, demand)? {
+                Some(signature) => (
+                    signature
+                        .parameters
+                        .iter()
+                        .map(|parameter| parameter.get())
+                        .collect::<Vec<_>>(),
+                    signature.result.get(),
+                ),
+                None => {
+                    if selected
+                        .generic_sig
+                        .as_ref()
+                        .is_some_and(|signature| !signature.formals.is_empty())
+                    {
+                        return Err(Self::failure());
+                    }
+                    let mut parameters = selected.semantic_params().into_owned();
+                    if let Some(receiver) = selected.semantic_receiver() {
+                        parameters.insert(selected.context_count.min(parameters.len()), receiver);
+                    }
+                    (parameters, selected.callable.ret)
+                }
+            };
+        self.inferred_function_reference_type(&selected, parameters, result, binds_contexts)
+    }
+
     /// Candidate sets for a value reference's lookup steps in shared classifier-reference order.
     pub(super) fn value_reference_candidate_steps(
         &self,
