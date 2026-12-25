@@ -758,3 +758,116 @@ fn fixture_body(libraries: &KlibLibraries, name: &str) -> Arc<EmittedBody> {
     let caller = caller.klib_body_callable().unwrap();
     crate::klib_lowering::emitted_body(libraries.declaration_bodies(), caller.identity()).unwrap()
 }
+
+fn external_class_fixture() -> KlibLibraries {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/klib_wasm_js_external_class/host.klib");
+    // `JsAny` is the Wasm stdlib's external class, so the fixture's `JsAny?` result resolves.
+    let stdlib =
+        crate::toolchain::kotlin_stdlib_klib(crate::compilation_target::CompilationTarget::WasmJs)
+            .expect("the exact Wasm/JS stdlib must be provisioned");
+    KlibLibraries::open(&[
+        KlibLibraryInput::platform_stdlib(stdlib, crate::klib_libraries::KlibStdlibSemantics::Wasm),
+        KlibLibraryInput::dependency(path),
+    ])
+    .unwrap()
+}
+
+fn class_member_identities(
+    libraries: &KlibLibraries,
+) -> Vec<(String, crate::libraries::KlibDependencyCallable)> {
+    use crate::metadata::klib_ir::tree::KlibIrMember;
+    let (arena, class) = libraries
+        .declaration_bodies()
+        .module_local_class_where("host", |_| true)
+        .expect("the fixture's one class private to its file");
+    assert_eq!(class.name, "Counter");
+    class
+        .members
+        .iter()
+        .filter_map(|member| match member {
+            KlibIrMember::Function(id) => Some(arena.function(*id)),
+            _ => None,
+        })
+        .filter_map(|function| match function.base.symbol.signature {
+            KlibIrSignature::FileLocal { file, slot } => Some((
+                if function.constructor {
+                    "<init>".to_owned()
+                } else {
+                    function.name.clone()
+                },
+                crate::libraries::KlibDependencyCallable {
+                    module: "host".to_owned(),
+                    declaration: KlibDeclarationSignature::FileLocal { file, slot },
+                },
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_constructor_and_methods_of_a_file_private_external_class_authenticate_as_host_operations() {
+    let libraries = external_class_fixture();
+    let bodies = libraries.declaration_bodies();
+    let members = class_member_identities(&libraries);
+    let mut declarations = Vec::new();
+    for (name, identity) in &members {
+        let declaration = authenticate_file_private_class_member(&libraries, bodies, identity)
+            .unwrap_or_else(|e| panic!("{name}: {e:?}"))
+            .expect("an exact file-private external class member");
+        declarations.push((name.clone(), declaration.operation));
+    }
+    declarations.sort_by(|left, right| left.0.cmp(&right.0));
+    let int = IrJsExternalType::Kotlin(Ty::Int);
+    let instance = IrJsExternalType::Reference { nullable: false };
+    assert_eq!(
+        declarations,
+        vec![
+            (
+                "<init>".to_string(),
+                IrJsExternal {
+                    package: vec!["fixture".to_owned(), "host".to_owned()],
+                    operation: IrJsExternalOperation::Construct {
+                        name: "Counter".into()
+                    },
+                    parameters: vec![int],
+                    result: instance,
+                    callbacks: vec![],
+                },
+            ),
+            (
+                "add".to_string(),
+                IrJsExternal {
+                    package: vec!["fixture".to_owned(), "host".to_owned()],
+                    operation: IrJsExternalOperation::Method { name: "add".into() },
+                    parameters: vec![instance, int],
+                    result: int,
+                    callbacks: vec![],
+                },
+            ),
+            (
+                "peek".to_string(),
+                IrJsExternal {
+                    package: vec!["fixture".to_owned(), "host".to_owned()],
+                    operation: IrJsExternalOperation::Method {
+                        name: "peek".into()
+                    },
+                    parameters: vec![instance],
+                    result: IrJsExternalType::Reference { nullable: true },
+                    callbacks: vec![],
+                },
+            ),
+        ]
+    );
+    let (_, identity) = &members[0];
+    let wrong_module = crate::libraries::KlibDependencyCallable {
+        module: "other".to_owned(),
+        ..identity.clone()
+    };
+    assert!(
+        authenticate_file_private_class_member(&libraries, bodies, &wrong_module)
+            .unwrap()
+            .is_none()
+    );
+}

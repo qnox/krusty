@@ -1545,6 +1545,7 @@ where
         let bindings =
             crate::resolve::actualization_type_bindings(&pass1_headers, platform.as_ref());
         let actualization = crate::fir::actualization(&pass1_headers, &bindings);
+        let incompatible_classifier_pairs = actualization.incompatible_classifiers.clone();
         aliased_annotation_defaults =
             type_alias_annotation_defaults::collect(&actualization.pairs, &pass1_headers, &files);
         let ActualizedHeaders {
@@ -1576,6 +1577,17 @@ where
             &files,
             &pass1_headers,
             session.reference(),
+            target,
+            &no_expect_for_actual::ModuleNames {
+                sources,
+                compilation: session.module_name(),
+            },
+            diags,
+        );
+        no_expect_for_actual::report_incompatible_classifiers(
+            &incompatible_classifier_pairs,
+            &pass1_headers,
+            session,
             target,
             &no_expect_for_actual::ModuleNames {
                 sources,
