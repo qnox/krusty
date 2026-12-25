@@ -3265,7 +3265,6 @@ impl JvmLibraries {
                 .is_some_and(|name| name.matches("kotlin/coroutines/Continuation"))
         };
         let suspend = member.suspend();
-        let real_params = member.params.clone();
         let holder_name = crate::types::type_name_nested_child(owner, "DefaultImpls");
         let holder = if class.is_interface() {
             self.cp.find_name(holder_name)
@@ -3315,7 +3314,9 @@ impl JvmLibraries {
                         name: bridge_name.clone(),
                         descriptor: method.descriptor.clone(),
                         declaration_owner: class_name,
-                        real_params: real_params.clone(),
+                        // The bridge is passed the compiled method's parameters, not the source
+                        // types: a value class is its carrier there, also where it is omitted.
+                        real_params: base_params.clone(),
                         mask_count,
                         ret,
                         suspend,
