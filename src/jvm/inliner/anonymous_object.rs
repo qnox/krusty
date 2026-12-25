@@ -432,6 +432,7 @@ pub fn regenerate(
             lambda_inlining::MethodRole {
                 for_inline: false,
                 keep_unmarked: false,
+                in_inline_function: regeneration.call_site.public_inline_scope,
             },
             &lambdas,
             &mut remapper,
@@ -561,6 +562,7 @@ pub fn regenerate(
                     lambda_inlining::MethodRole {
                         for_inline: machine.is_some(),
                         keep_unmarked: keeps_for_inline,
+                        in_inline_function: regeneration.call_site.public_inline_scope,
                     },
                     &lambdas,
                     &mut remapper,
