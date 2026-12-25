@@ -8650,12 +8650,7 @@ impl<'a> Checker<'a> {
                                                 scope,
                                                 a,
                                                 (signature, &pts[i]),
-                                                (
-                                                    argument_lambda_shape.filter(|_| {
-                                                        c.delegate_receiver_expectation != Some(call)
-                                                    }),
-                                                    i,
-                                                ),
+                                                (argument_lambda_shape, i, call),
                                                 call_fn_name.as_deref(),
                                             );
                                         }
