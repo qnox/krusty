@@ -1475,7 +1475,6 @@ impl BodyFirChecker<'_> {
                 dispatch_receiver,
                 context_args,
                 type_arguments,
-                ty,
                 ..
             }) => {
                 let cause = self.expression_origin(expression)?;
@@ -1499,53 +1498,27 @@ impl BodyFirChecker<'_> {
                         receiver
                     }
                 };
-                let external_getter = getter.as_ref().and_then(|getter| getter.external_identity);
-                let external = getter.and_then(|getter| {
+                let external = getter.as_ref().and_then(|getter| {
                     getter
                         .external_property_identity
                         .map(|property| ExternalPropertyTarget {
                             declaring_receiver: None,
                             property,
                             receiver: Some(Ty::obj_name(getter.owner)),
-                            // The selected parameters and result, specialized by the arguments
-                            // selection bound, as the emitted declaration is instantiated.
-                            parameters: match (
-                                getter.generic_sig.as_deref(),
-                                type_arguments.as_deref(),
-                            ) {
-                                (Some(generic), Some(selected)) => {
-                                    let bindings = selected
-                                        .materialized_arguments()
-                                        .filter_map(|(ordinal, argument)| {
-                                            generic.formals.get(ordinal).map(|formal| {
-                                                (crate::types::TyParamName::new(formal), argument)
-                                            })
-                                        })
-                                        .collect::<crate::symbol_resolver::GSigBinds>();
-                                    getter
-                                        .params
-                                        .iter()
-                                        .map(|parameter| {
-                                            crate::symbol_resolver::ty_subst(*parameter, &bindings)
-                                        })
-                                        .collect()
-                                }
-                                _ => getter.params.clone(),
-                            },
-                            result: ty,
+                            parameters: Self::selected_params(getter, type_arguments.as_deref()),
+                            result: self.info.semantic_ty(expression),
                             extension_receiver_parameter: Some(
                                 u32::try_from(context_args.len())
                                     .expect("FIR parameter ordinals fit in u32"),
                             ),
-
                             metadata_constant_read: false,
                             semantic_role: getter.semantic_role,
                         })
                 });
-                let substitutions = self.member_extension_substitutions(
+                let substitutions = self.selected_member_extension_substitutions(
                     expression,
                     stable_declaration,
-                    external_getter,
+                    getter.as_deref(),
                     type_arguments.as_deref(),
                 )?;
                 (
@@ -3016,7 +2989,6 @@ impl BodyFirChecker<'_> {
             None => self.member_extension_substitutions(
                 value,
                 declaration,
-                None,
                 member_extension_type_arguments.as_deref(),
             )?,
         };
