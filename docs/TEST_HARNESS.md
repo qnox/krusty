@@ -591,7 +591,7 @@ takes about a minute and a half on four cores; a cold reference cache adds about
 kotlinc compiles. Ordinary runs therefore ignore
 the test; `just diagnostics-conformance` first checks that the binary lists the test (an older
 binary would select none and pass), then runs it under `KRUSTY_DIAGNOSTICS_TIMEOUT_SECONDS`. CI runs
-it in the newest supported version's JVM conformance row after the box conformance run, and saves the
+it in every supported version's JVM conformance row after the box conformance run, and saves the
 references even when the run fails.
 
 ## Diagnostics Ledger Ratchet
