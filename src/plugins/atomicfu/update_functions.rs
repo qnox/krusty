@@ -116,6 +116,7 @@ pub(super) fn lower(ir: &mut IrFile, calls: &[UpdateCall], updaters: &[LoweredUp
             index: index as u32,
             receiver: this,
             args: vec![Some(update.read), Some(selector), Some(update.action)],
+            type_arguments: Box::default(),
         };
         // The call passes the generated function's declared parameters.
         let declared = ir.functions[function as usize]

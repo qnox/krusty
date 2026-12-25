@@ -457,6 +457,7 @@ mod tests {
                     kind: DiagnosticKind::Compiler,
                     msg: message.clone(),
                     file: 0,
+                    notes: Vec::new(),
                 }],
                 text_hash: 1,
                 text: "x".into(),
@@ -568,6 +569,7 @@ mod tests {
                 kind: DiagnosticKind::Compiler,
                 msg: format!("error {index} {}", "m".repeat(1024)),
                 file: 0,
+                notes: Vec::new(),
             })
             .collect();
         let messages = service.apply_analysis_batch(AnalysisBatch::from_versions(

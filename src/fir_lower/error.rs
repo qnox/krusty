@@ -88,6 +88,17 @@ pub enum FirLoweringFailure {
     /// Checked FIR attached a declared subject identity to a subjectless `when`.
     MalformedWhenSubjectVariable(LocalValueId),
     MissingLocalCallable(FirLocalCallableRef),
+    /// A same-module call to a generic function must supply one type argument per own formal.
+    MissingLocalTypeArguments {
+        function: crate::ir::FunId,
+        expected: usize,
+        actual: usize,
+    },
+    /// Checked substitutions for a same-module call bound one declared formal more than once.
+    DuplicateLocalTypeArgument {
+        function: crate::ir::FunId,
+        parameter: String,
+    },
     /// Checked value parameters must match the declaration after removing captures and receiver.
     MalformedLocalCallParameters {
         target: FirLocalCallableRef,

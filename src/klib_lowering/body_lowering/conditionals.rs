@@ -140,7 +140,7 @@ impl BodyLowering<'_> {
         let mut failed = Vec::new();
         for branch in conditions {
             let condition = self.operand(branch.condition, Ty::Boolean)?;
-            let proofs = self.condition_proofs(branch.condition, true);
+            let proofs = self.branch_condition_proofs(branch.condition, branch.result);
             let entered = self.enter_null_proofs(proofs);
             let result = self.when_result(branch.result, ty);
             self.leave_null_proofs(entered);
@@ -211,7 +211,7 @@ impl BodyLowering<'_> {
         let mut failed = Vec::new();
         for branch in conditions {
             let condition = self.operand(branch.condition, Ty::Boolean)?;
-            let proofs = self.condition_proofs(branch.condition, true);
+            let proofs = self.branch_condition_proofs(branch.condition, branch.result);
             let entered = self.enter_null_proofs(proofs);
             let result = self.if_result(branch.result, ty);
             self.leave_null_proofs(entered);
