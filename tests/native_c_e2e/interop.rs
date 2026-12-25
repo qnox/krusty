@@ -594,8 +594,11 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
     // The target C library follows the program's own library, offered to the link for names
     // nothing else defines.
     assert_eq!(
-        imports.last().map(|library| library.soname()),
-        Some("libc.so.6")
+        imports
+            .iter()
+            .map(|library| library.soname())
+            .collect::<Vec<_>>(),
+        [SHARED_LIBRARY, "libc.so.6"]
     );
     assert_eq!(
         imports

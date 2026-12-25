@@ -46,7 +46,7 @@ KOsThread *kt_os_thread_self(void) {
    foreign code started without the layer and that races another such thread. */
 static int kt_shared_error;
 
-int *__errno_location(void) {
+__attribute__((weak)) int *__errno_location(void) {
     KOsThread *self = kt_os_thread_self();
     return self != NULL ? &self->error : &kt_shared_error;
 }
