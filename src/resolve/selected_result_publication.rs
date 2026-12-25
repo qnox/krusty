@@ -311,8 +311,18 @@ impl CompactSelectedResultPublication {
                 .zip(self.explicit_type_arguments.iter().copied())
                 .filter(|&(_, argument)| argument != Ty::Error)
         });
-        let (formals, bindings) =
-            bind_result_alias_arguments(formals, declaring_self, constraints, explicit, view);
+        let formal_bounds = self
+            .signature
+            .as_ref()
+            .map_or(&[][..], |signature| signature.formal_bounds.as_slice());
+        let (formals, bindings) = bind_result_alias_arguments(
+            formals,
+            formal_bounds,
+            declaring_self,
+            constraints,
+            explicit,
+            view,
+        );
         let mut mentioned = Vec::new();
         for argument in declared.arguments().iter() {
             collect_type_parameters(*argument, &mut mentioned);
@@ -581,7 +591,7 @@ impl CompactSelectedResultPublication {
                 let publication = values.iter().copied().skip(1).fold(first, meet_publication);
                 Some((crate::types::TyParamName::from(formal), publication))
             })
-            .collect::<HashMap<_, _>>();
+            .collect::<crate::types::TyParamBindings>();
         let published = publish_selected(self.declared, self.selected, &bindings);
         suppress_enhanced_flexibility(self.selected, published, &self.enhancement)
     }
@@ -727,7 +737,11 @@ pub(super) fn inherited_result(callable: &LibraryCallable, selected: Ty) -> Ty {
         callable.declared_ret,
         &callable.enhanced_result,
     );
-    let published = publish_selected(declared, selected, &HashMap::default());
+    let published = publish_selected(
+        declared,
+        selected,
+        &crate::types::TyParamBindings::default(),
+    );
     suppress_enhanced_flexibility(selected, published, &callable.enhanced_result.marks)
 }
 
@@ -1041,6 +1055,7 @@ impl ResolvedCall {
 /// solved or written argument can replace it.
 pub(super) fn bind_result_alias_arguments(
     mut formals: Vec<crate::types::TyParamName>,
+    formal_bounds: &[Vec<Ty>],
     declaring_self: Option<Ty>,
     inputs: impl IntoIterator<Item = (Ty, Ty)>,
     exact: impl IntoIterator<Item = (crate::types::TyParamName, Ty)>,
@@ -1076,8 +1091,15 @@ pub(super) fn bind_result_alias_arguments(
                 entry.insert((matched, lossy));
             }
         };
+    let nullable_formals = formals
+        .iter()
+        .zip(formal_bounds)
+        .filter(|(_, bounds)| bounds.iter().all(|bound| bound.upper_bound_admits_null()))
+        .map(|(formal, _)| *formal)
+        .collect::<Vec<_>>();
     let mut constrainer = ParameterConstrainer {
         formals: &formals,
+        nullable_formals: &nullable_formals,
         star_projection: StarProjectionPolicy::Descend,
         view: &mut view,
         on_match: &mut on_match,
@@ -1110,6 +1132,7 @@ pub(super) fn constrain_parameters<F: Clone>(
     };
     let mut constrainer = ParameterConstrainer {
         formals,
+        nullable_formals: &[],
         star_projection,
         view,
         on_match: &mut on_match,
@@ -1119,6 +1142,10 @@ pub(super) fn constrain_parameters<F: Clone>(
 
 struct ParameterConstrainer<'a, View, OnMatch> {
     formals: &'a [crate::types::TyParamName],
+    /// The formals whose own bound admits `null`. An occurrence of one of them whose bound does
+    /// not (`T & Any`, spelled as the formal under a non-null bound) pins the formal only through
+    /// its non-null part, so it ranks as lossy beside a plain occurrence.
+    nullable_formals: &'a [crate::types::TyParamName],
     star_projection: StarProjectionPolicy,
     view: &'a mut View,
     on_match: &'a mut OnMatch,
@@ -1131,7 +1158,11 @@ impl<View, OnMatch> ParameterConstrainer<'_, View, OnMatch> {
         OnMatch: FnMut(crate::types::TyParamName, Ty, &F, bool),
     {
         match declared.kind() {
-            TyKind::TyParam(name, _) | TyKind::Var(name, _) if self.formals.contains(&name) => {
+            TyKind::TyParam(name, bound) | TyKind::Var(name, bound)
+                if self.formals.contains(&name) =>
+            {
+                let lossy = lossy
+                    || (!bound.upper_bound_admits_null() && self.nullable_formals.contains(&name));
                 (self.on_match)(name, actual, fact, lossy);
             }
             TyKind::Nullable(inner) | TyKind::PlatformNullable(inner) => {
@@ -1534,6 +1565,7 @@ mod tests {
         let bind = |inputs: Vec<(Ty, Ty)>| {
             let (_, bindings) = bind_result_alias_arguments(
                 vec![formal],
+                &[],
                 None,
                 inputs,
                 std::iter::empty(),

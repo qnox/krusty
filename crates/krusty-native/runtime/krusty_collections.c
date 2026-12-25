@@ -742,13 +742,12 @@ kt_boolean kt_mutable_list_add(KRef self, KRef value) {
     return true;
 }
 
-/* `ArrayList.ensureCapacity(minCapacity)`: storage for at least that many elements, which no
-   program can observe beyond a request no storage could satisfy. A range of a list owns no storage
-   of its own, and a negative count is the overflow Kotlin/Native reports as running out of memory. */
+/* `ArrayList.ensureCapacity(minCapacity)`: storage for at least that many elements. Growing the
+   storage counts as a modification, as it does in the standard library, so an iterator taken
+   before it fails afterwards; a request the storage already satisfies changes nothing. A range of
+   a list owns no storage of its own, and a negative request is one the storage satisfies, so it
+   changes nothing. Like the standard library's, the entry does not check mutability. */
 void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum) {
-    if (minimum < 0) {
-        kt_fail_oom();
-    }
     if (kt_is_sub_list(self)) {
         return;
     }
@@ -761,6 +760,7 @@ void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum) {
     KRef replacement = kt_array_new(&kt_type_array, minimum);
     kt_array_copy_into(replacement, 0, list->elements);
     list->elements = replacement;
+    list->modifications++;
 }
 
 /* `list += elements` and `addAll(elements)`, where the right-hand side is something to walk. Kotlin

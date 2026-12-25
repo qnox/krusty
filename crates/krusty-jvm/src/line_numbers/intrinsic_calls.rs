@@ -72,6 +72,7 @@ fn is_intrinsic_call(ir: &IrFile, expression: ExprId, call: &IrBuiltinCall) -> b
                 Callee::Intrinsic {
                     operation: IrIntrinsic::ArraySize
                         | IrIntrinsic::ArrayGet { .. }
+                        | IrIntrinsic::ArraySet
                         | IrIntrinsic::StringGet
                         | IrIntrinsic::PrimitiveCompare { .. },
                     ..
@@ -95,10 +96,25 @@ fn is_unsigned(ty: Ty) -> bool {
     ty.non_null().canonical_semantic().is_unsigned()
 }
 
-/// Whether `value` is the left value an elvis's temporary holds.
-fn is_elvis_operand(ir: &IrFile, value: ExprId) -> bool {
+/// Whether `value` is the left value an elvis's temporary holds, through any coercion around it.
+pub(crate) fn is_elvis_operand(ir: &IrFile, value: ExprId) -> bool {
     ir.elvis_temporaries.keys().any(|&temporary| {
-        matches!(ir.expr(temporary), IrExpr::Variable { init: Some(init), .. } if *init == value)
+        let IrExpr::Variable {
+            init: Some(mut init),
+            ..
+        } = *ir.expr(temporary)
+        else {
+            return false;
+        };
+        loop {
+            if init == value {
+                return true;
+            }
+            match ir.expr(init) {
+                IrExpr::TypeOp { arg, .. } => init = *arg,
+                _ => return false,
+            }
+        }
     })
 }
 
@@ -110,4 +126,98 @@ pub(crate) fn inversion_mask_line(ir: &IrFile, expression: ExprId) -> Option<u32
     .then(|| ir.source_line(expression))
     .flatten()
     .filter(|&line| line != 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::states_line_before_operands;
+    use crate::default_call_operands::DefaultCallOperands;
+    use krusty::ir::{
+        Callee, IrBuiltinCall, IrBuiltinCallKind, IrConst, IrExpr, IrFile, IrIntrinsic,
+    };
+    use krusty::libraries::InlineKind;
+    use krusty::types::{type_name, Ty};
+
+    #[test]
+    fn array_set_intrinsic_states_line_before_operands() {
+        let mut ir = IrFile::default();
+        let array = ir.add_expr(IrExpr::GetValue(0));
+        let index = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
+        let value = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+        let call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Intrinsic {
+                operation: IrIntrinsic::ArraySet,
+                ret: Ty::Unit,
+            }),
+            dispatch_receiver: Some(array),
+            args: vec![index, value],
+        });
+        ir.builtin_calls.insert(
+            call,
+            IrBuiltinCall {
+                kind: IrBuiltinCallKind::Intrinsic,
+                operands: vec![Ty::Int, Ty::Int],
+                result: Ty::Unit,
+            },
+        );
+
+        assert!(states_line_before_operands(
+            &ir,
+            &DefaultCallOperands::default(),
+            call,
+        ));
+    }
+
+    #[test]
+    fn realized_intrinsic_call_states_line_before_operands() {
+        let mut ir = IrFile::default();
+        let receiver = ir.add_expr(IrExpr::GetValue(0));
+        let call = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Virtual {
+                owner: type_name("java/lang/Object"),
+                name: "clone".to_string(),
+                descriptor: "()Ljava/lang/Object;".to_string(),
+                params: None,
+                interface: false,
+                module_target: None,
+                target: None,
+            }),
+            dispatch_receiver: Some(receiver),
+            args: Vec::new(),
+        });
+        let ordinary = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Virtual {
+                owner: type_name("java/lang/Object"),
+                name: "toString".to_string(),
+                descriptor: "()Ljava/lang/String;".to_string(),
+                params: None,
+                interface: false,
+                module_target: None,
+                target: None,
+            }),
+            dispatch_receiver: Some(receiver),
+            args: Vec::new(),
+        });
+        let mut realized = DefaultCallOperands::default();
+        realized.record_intrinsic_call(call);
+
+        assert!(states_line_before_operands(&ir, &realized, call));
+        assert!(!states_line_before_operands(&ir, &realized, ordinary));
+
+        let unrecorded_static = ir.add_expr(IrExpr::Call {
+            callee: Box::new(Callee::Static {
+                owner: type_name("kotlin/jvm/internal/ArrayIteratorKt"),
+                name: "iterator".to_string(),
+                descriptor: "([Ljava/lang/Object;)Ljava/util/Iterator;".to_string(),
+                inline: InlineKind::None,
+            }),
+            dispatch_receiver: None,
+            args: vec![receiver],
+        });
+        assert!(!states_line_before_operands(
+            &ir,
+            &DefaultCallOperands::default(),
+            unrecorded_static,
+        ));
+    }
 }

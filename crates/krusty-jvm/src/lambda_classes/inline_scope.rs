@@ -55,8 +55,9 @@ impl InlineScopes {
             let scope = ir
                 .callable_reference_enclosures
                 .get(&node)
-                .or_else(|| ir.lambda_enclosures.get(impl_fn));
-            if let Some(&scope) = scope {
+                .copied()
+                .or_else(|| ir.lambda_written_in(*impl_fn));
+            if let Some(scope) = scope {
                 lambda_scopes
                     .entry(*impl_fn)
                     .or_default()
@@ -118,21 +119,28 @@ impl InlineScopes {
     fn scope_at(&self, ir: &IrFile, lambda: FunId, owner: FunId, node: ExprId) -> InlineScope {
         // An enclosure names the declaring function even for a lambda nested in another one; only
         // a node of the function's own body is written directly in it.
-        let declares = |function: FunId| {
+        let holds = |function: FunId, node: ExprId| {
             ir.functions[function as usize].body.is_some_and(|body| {
                 krusty::ir::value_namespace_expressions(ir, body).contains(&node)
             })
         };
-        let direct = declares(owner);
-        let parent_lambda = if direct {
+        let in_body = holds(owner, node);
+        let parent_lambda = if in_body {
             None
         } else {
             self.lambda_scopes
                 .keys()
                 .copied()
                 .filter(|&other| other != lambda)
-                .find(|&other| declares(other))
+                .find(|&other| holds(other, node))
         };
+        // A literal that an inline call splices is no class of its own: what it declares is
+        // declared in the scope the literal is written in, so a lambda nested in one is written
+        // directly in the inline function that holds the literal.
+        let direct = in_body
+            || parent_lambda.is_some_and(|parent| {
+                self.spliced_into(ir, parent, owner, &holds, &mut HashSet::default())
+            });
         InlineScope {
             owner,
             node,
@@ -140,6 +148,36 @@ impl InlineScopes {
             parent_lambda,
             foreign: ir.foreign_inline_templates.contains(&owner),
         }
+    }
+
+    /// Whether `lambda` is a literal an inline call splices, written directly in `owner`'s body or
+    /// in another such literal.
+    fn spliced_into(
+        &self,
+        ir: &IrFile,
+        lambda: FunId,
+        owner: FunId,
+        holds: &dyn Fn(FunId, ExprId) -> bool,
+        visited: &mut HashSet<FunId>,
+    ) -> bool {
+        if !visited.insert(lambda) {
+            return false;
+        }
+        self.lambda_scopes.get(&lambda).is_some_and(|nodes| {
+            nodes.iter().any(|&(node, _)| {
+                super::inline_call_argument(ir, node)
+                    && (holds(owner, node)
+                        || self
+                            .lambda_scopes
+                            .keys()
+                            .copied()
+                            .filter(|&other| other != lambda)
+                            .find(|&other| holds(other, node))
+                            .is_some_and(|other| {
+                                self.spliced_into(ir, other, owner, holds, visited)
+                            }))
+            })
+        })
     }
 
     /// The inline function that `scope` is, or is nested in.

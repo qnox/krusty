@@ -889,11 +889,20 @@ pub(super) fn realize(
                     // class its original gets, so realizing it here would declare it twice.
                     || (inline_scoped
                         && !fused_in_inline
-                        && (in_crossinline_literals.contains(&fid)
-                            || ir.specialized_functions.contains_key(&fid)))
+                        && (ir.specialized_functions.contains_key(&fid)
+                            // A callee a call site inlines from its compiled body keeps its own
+                            // class for such a lambda, which the call site regenerates; only an
+                            // expanded function's copy reuses the class its original gets.
+                            || (in_crossinline_literals.contains(&fid)
+                                && !inline_scope
+                                    .is_some_and(|scope| compiled_callees.contains(&scope.owner)))))
                     || (!ir.lambda_origins.contains_key(&fid) && !sam_reference)
                     || (modes.sam_conversions == crate::ir_emit::LambdaMode::Indy
                         && !inline_scoped
+                        // kotlinc converts a SAM lambda written in a `crossinline` literal to a
+                        // class, since the object that captures the literal is regenerated at
+                        // each call site and an `invokedynamic` cannot reach the caller's method.
+                        && !in_crossinline_literals.contains(&fid)
                         && !target.suspend
                         && !fun_interface_delegates.contains_key(&fid)
                         && !factory_adaptation::sam_conflict(ir, classifiers, &target)))

@@ -10,6 +10,10 @@ pub enum NullCheck {
     /// `Intrinsics.checkNotNullExpressionValue(value, name)`.
     Named {
         message: String,
+        /// The Kotlin-declared property whose read is the checked value. The emitter describes
+        /// such a read by how it realizes it (the field, or a synthetic accessor); `message` names
+        /// its getter, for a read realized as one.
+        kotlin_property: Option<String>,
         site: NullCheckSite,
     },
     /// The same implicit cast over a value it cannot name, such as a block's result. kotlinc keeps
