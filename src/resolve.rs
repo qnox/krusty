@@ -36775,10 +36775,10 @@ impl<'a> Checker<'a> {
                 .resolver()
                 .select_receiver_indexed_get_function_with_params(
                     at,
-                    "get",
                     &index_kinds,
                     &[],
                     &members,
+                    expected,
                 ) {
                 crate::symbol_resolver::CandidateSelection::Selected(selected) => Some(selected),
                 crate::symbol_resolver::CandidateSelection::Ambiguous => {
@@ -36873,10 +36873,10 @@ impl<'a> Checker<'a> {
                     .resolver()
                     .select_receiver_indexed_get_function_with_params(
                         at,
-                        "get",
                         &index_kinds,
                         &[],
                         &callables,
+                        expected,
                     ) {
                     crate::symbol_resolver::CandidateSelection::Selected(selected) => {
                         Some(selected)
@@ -36892,12 +36892,6 @@ impl<'a> Checker<'a> {
                 }
             });
             if let Some((selected, params, ret, bindings)) = selected_get {
-                let (ret, bindings) = match expected {
-                    Some(expected) => self
-                        .resolver()
-                        .indexed_get_result_for_expected(&selected, ret, bindings, expected),
-                    None => (ret, bindings),
-                };
                 let through = match selected_receiver {
                     None => self.indexed_get_through_intersection(scope, array, selected, at, ret),
                     Some(_) => IndexedGetThroughIntersection::selected(selected, at, ret),

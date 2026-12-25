@@ -12,16 +12,16 @@ impl SymbolResolver<'_> {
     pub(crate) fn select_receiver_indexed_get_function_with_params(
         &self,
         receiver: Ty,
-        name: &str,
         args: &[CallArgKind],
         type_args: &[Ty],
         callables: &Callables,
+        expected: Option<Ty>,
     ) -> CandidateSelection<(FunctionInfo, Vec<Ty>, Ty, GSigBinds)> {
         let selected = match select_receiver_overload_from_functions_tracking(
             self.lib,
             OverloadCall {
                 recv: receiver,
-                name,
+                name: "get",
                 args,
                 type_args,
                 indexed: IndexedConvention::Get,
@@ -40,7 +40,7 @@ impl SymbolResolver<'_> {
                     .binding_receiver(&self.src, declared)
             })
             .unwrap_or(receiver);
-        if selected.call_sig.vararg_index.is_none() {
+        let (params, ret, bindings) = if selected.call_sig.vararg_index.is_none() {
             let params =
                 logical_call_params(&self.src, &selected, binding_receiver, args, type_args);
             // The bindings are published with the call; the receiver binds `V` of `Map.get`.
@@ -75,9 +75,8 @@ impl SymbolResolver<'_> {
                 );
                 (member.ret, bindings)
             };
-            return CandidateSelection::Selected((selected, params, resolved, bindings));
-        }
-        let Some((params, ret, bindings)) = indexed_call_shape(
+            (params, resolved, bindings)
+        } else if let Some(shape) = indexed_call_shape(
             self.lib,
             &self.src,
             &selected,
@@ -85,8 +84,16 @@ impl SymbolResolver<'_> {
             args,
             type_args,
             false,
-        ) else {
+        ) {
+            shape
+        } else {
             return CandidateSelection::None;
+        };
+        let (ret, bindings) = match expected {
+            Some(expected) => {
+                self.indexed_get_result_for_expected(&selected, ret, bindings, expected)
+            }
+            None => (ret, bindings),
         };
         CandidateSelection::Selected((selected, params, ret, bindings))
     }
@@ -94,7 +101,7 @@ impl SymbolResolver<'_> {
     /// The result of a selected `get` once the type a subscript is expected to yield binds the type
     /// parameters its receiver and indices left open (`val n: Int = row["n"]` for
     /// `operator fun <T> Row.get(name: String): T`). An argument's binding is never replaced.
-    pub(crate) fn indexed_get_result_for_expected(
+    fn indexed_get_result_for_expected(
         &self,
         selected: &FunctionInfo,
         ret: Ty,
