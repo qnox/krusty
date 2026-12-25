@@ -27,6 +27,7 @@ pub(crate) use local_class_names::{
 };
 mod local_function_names;
 mod modifier_containing_declarations;
+mod modifier_pairs;
 mod no_expect_for_actual;
 mod plugin_declarations;
 mod published_declarations;
@@ -1586,6 +1587,17 @@ where
         );
         no_expect_for_actual::report_incompatible_classifiers(
             &incompatible_classifier_pairs,
+            &pass1_headers,
+            session,
+            target,
+            &no_expect_for_actual::ModuleNames {
+                sources,
+                compilation: session.module_name(),
+            },
+            diags,
+        );
+        no_expect_for_actual::report_mismatched_callables(
+            &mismatches.incompatible_actuals,
             &pass1_headers,
             session,
             target,
