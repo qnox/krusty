@@ -56,6 +56,24 @@ impl ScopedConstraintCheckpoint {
 }
 
 impl ProductionSignatureSemantics<'_> {
+    /// `expected` with the variables of `declaration`'s builder frame replaced by what the frame
+    /// has collected, when that leaves no variable open.
+    pub(in crate::resolve::streaming_signature_bridge) fn solved_expectation(
+        &self,
+        declaration: crate::fir::DeclarationId,
+        expected: crate::fir::ResolvedTy,
+    ) -> Option<crate::fir::ResolvedTy> {
+        let (owner, index) = self.active_scoped_constraint_frame(declaration)?;
+        let active = self.scoped_frames.active.borrow();
+        let solved = crate::symbol_resolver::ty_subst_keep_unbound(
+            expected.get(),
+            active.get(&owner)?.get(index)?,
+        );
+        (solved != expected.get() && !solved.mentions_ty_param())
+            .then(|| crate::fir::ResolvedTy::new(solved).ok())
+            .flatten()
+    }
+
     /// Consume the frames completed for `function`'s declaration as this literal's solution, and
     /// keep that solution for the argument.
     pub(super) fn complete_contextual_function(

@@ -527,12 +527,6 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             // type parameter is not yet a concrete expectation.
             let thread_expected =
                 expected_result.get() != Ty::Unit && !expected_result.get().mentions_ty_param();
-            // A tail typed against an expectation that still names this builder frame's variables
-            // is first typed on its own: its type is a lower bound of those variables, which the
-            // frame solves from the whole body. The tail is then completed against that solution,
-            // as kotlinc completes the postponed call once its variables are fixed.
-            let memo_before =
-                (!thread_expected && expected_result.get() != Ty::Unit).then(|| memo.clone());
             let evaluated_result = if thread_expected {
                 let mut sub_evaluation = ExpressionEvaluation {
                     owner,
@@ -555,42 +549,19 @@ impl<S: SignatureSemantics> SignatureConstraintEvaluator
             } else {
                 evaluate_expression(semantics, owner, result, graph, demand, memo, computing)
             };
-            let evaluated_result = match (evaluated_result, memo_before) {
-                (Ok(first), Some(before)) => {
-                    let solved = semantics
-                        .contextual_function_result(contextual_declaration, first, expected_result)
-                        .ok()
-                        .and_then(|_| {
-                            semantics
-                                .solved_scoped_expectation(contextual_declaration, expected_result)
-                        })
-                        .filter(|solved| solved.get() != first.get());
-                    match solved {
-                        Some(solved) => {
-                            *memo = before;
-                            let mut sub_evaluation = ExpressionEvaluation {
-                                owner,
-                                graph,
-                                demand,
-                                memo,
-                                computing,
-                            };
-                            match evaluate_expression_with_expected(
-                                semantics,
-                                result,
-                                solved,
-                                &mut sub_evaluation,
-                            ) {
-                                Some(completed) => completed,
-                                None => evaluate_expression(
-                                    semantics, owner, result, graph, demand, memo, computing,
-                                ),
-                            }
-                        }
-                        None => Ok(first),
-                    }
-                }
-                (evaluated, _) => evaluated,
+            // A tail whose expectation still names this builder frame's variables is typed once,
+            // on its own: its type is a lower bound of those variables, which the frame solves
+            // from the whole body. The tail then publishes the frame's solution, as kotlinc
+            // completes the postponed call once its variables are fixed.
+            let evaluated_result = match evaluated_result {
+                Ok(tail) if !thread_expected && expected_result.get() != Ty::Unit => Ok(semantics
+                    .contextual_function_result(contextual_declaration, tail, expected_result)
+                    .ok()
+                    .and_then(|_| {
+                        semantics.solved_scoped_expectation(contextual_declaration, expected_result)
+                    })
+                    .unwrap_or(tail)),
+                evaluated => evaluated,
             };
             // The result is related to the expected one while the lambda's constraint frame is
             // still active: a discarded tail typed by a postponed variable constrains it to `Unit`.

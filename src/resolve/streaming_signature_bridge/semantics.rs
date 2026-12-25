@@ -1638,8 +1638,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 }
                 let inputs = SelectionInputs::new(None, &selected_argument_types);
                 self.record_selected_result_publication(origin, publication, inputs);
-                crate::fir::ResolvedTy::new(open_result.unwrap_or(callable.ret))
-                    .map_err(|_| Self::failure())
+                Self::resolved(open_result.unwrap_or(callable.ret))
             }
             SelectedTopLevelCall::Value(property) => {
                 let callee = match self.demanded_eager_source_signature(
@@ -2297,8 +2296,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 arguments.push(Ty::obj_name(classifier));
                 let reflective =
                     format!("kotlin/reflect/KFunction{}", declaration.ctor_params.len());
-                return crate::fir::ResolvedTy::new(Ty::obj_args(&reflective, &arguments))
-                    .map_err(|_| Self::failure());
+                return Self::resolved(Ty::obj_args(&reflective, &arguments));
             }
         };
         let (parameters, result) =
@@ -3120,15 +3118,13 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     == Some(internal)
             }) {
                 if self.classifier_has_enum_entry(owner, spelling) {
-                    return crate::fir::ResolvedTy::new(Ty::obj_name(owner))
-                        .map_err(|_| Self::failure());
+                    return Self::resolved(Ty::obj_name(owner));
                 }
             }
         }
         if let Ok(classifier) = self.selected_nested_classifier(scope, receiver.get(), spelling) {
             if self.classifier_is_singleton(classifier) {
-                return crate::fir::ResolvedTy::new(Ty::obj_name(classifier))
-                    .map_err(|_| Self::failure());
+                return Self::resolved(Ty::obj_name(classifier));
             }
         }
         if let Some(result) = self.selected_member_property_type(
@@ -3276,10 +3272,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             .iter()
             .map(|argument| argument.ty.get())
             .collect::<Vec<_>>();
-        let type_arguments = type_arguments
-            .iter()
-            .map(|argument| argument.get())
-            .collect::<Vec<_>>();
+        let type_arguments = crate::fir::ResolvedTy::types(type_arguments);
         if spelling == "invoke" && type_arguments.is_empty() {
             if let Ok(result) = self.invoke_result(scope, origin, receiver, arguments, demand) {
                 return Ok(crate::fir::ResolvedMemberCall {
@@ -3702,10 +3695,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 arguments.len(),
             ));
         }
-        let type_arguments = type_arguments
-            .iter()
-            .map(|argument| argument.get())
-            .collect::<Vec<_>>();
+        let type_arguments = crate::fir::ResolvedTy::types(type_arguments);
         let call = ReceiverLevelCall {
             scope,
             spelling,
@@ -3830,15 +3820,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         declaration: crate::fir::DeclarationId,
         expected: crate::fir::ResolvedTy,
     ) -> Option<crate::fir::ResolvedTy> {
-        let (owner, index) = self.active_scoped_constraint_frame(declaration)?;
-        let active = self.scoped_frames.active.borrow();
-        let solved = crate::symbol_resolver::ty_subst_keep_unbound(
-            expected.get(),
-            active.get(&owner)?.get(index)?,
-        );
-        (solved != expected.get() && !solved.mentions_ty_param())
-            .then(|| crate::fir::ResolvedTy::new(solved).ok())
-            .flatten()
+        self.solved_expectation(declaration, expected)
     }
 
     fn make_contextual_function_type(
