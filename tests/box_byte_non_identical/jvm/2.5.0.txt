@@ -83,7 +83,6 @@ callableReference/bound/kCallableNameIntrinsic.kt
 callableReference/bound/kt15446.kt
 callableReference/bound/kt44636_localExtension.kt
 callableReference/bound/multiFieldValueClassBoundValuesOrder.kt
-callableReference/callableReferenceOfCompanionConst.kt
 callableReference/equality/unboundVsNullBoundReceiver.kt
 callableReference/function/constructorFromInnerClassWithTypeParam.kt
 callableReference/function/extensionFunctionAsASuperTypePassToSAMInterface.kt

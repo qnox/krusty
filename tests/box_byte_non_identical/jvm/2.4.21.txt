@@ -82,7 +82,6 @@ callableReference/bound/genericValOnLHS.kt
 callableReference/bound/kCallableNameIntrinsic.kt
 callableReference/bound/kt15446.kt
 callableReference/bound/kt44636_localExtension.kt
-callableReference/callableReferenceOfCompanionConst.kt
 callableReference/function/constructorFromInnerClassWithTypeParam.kt
 callableReference/function/extensionFunctionAsASuperTypePassToSAMInterface.kt
 callableReference/function/genericCallableReferenceWithReifiedTypeParam.kt
