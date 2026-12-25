@@ -44,9 +44,6 @@ impl<'a> BodyLowering<'a> {
         if !function.type_parameters.is_empty() {
             return unsupported("a generic local function");
         }
-        if function.base.flags & crate::metadata::function_flags::IS_SUSPEND != 0 {
-            return unsupported("a local suspend function");
-        }
         let parameters = function
             .context_parameters
             .iter()
