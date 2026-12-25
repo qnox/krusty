@@ -718,13 +718,7 @@ fn own_delegation_from<'a, 'b>(
         (None, KlibDeclarationSignature::Public(own)) => own,
         (None, _) => return Ok(None),
     };
-    if primary.as_ref() == Some(selected.identity())
-        || header
-            .function
-            .regular_parameters
-            .iter()
-            .any(|parameter| parameter.vararg_element_type.is_some())
-    {
+    if primary.as_ref() == Some(selected.identity()) {
         return Ok(None);
     }
     let Some(KlibIrBody::Block(statements)) = &header.function.body else {
