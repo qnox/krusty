@@ -959,6 +959,26 @@ fn a_local_default_stub_maps_to_its_declaration_line() {
 
 const LOCAL_DEFAULT_STUB_LINE: &str = include_str!("box_regressions/localDefaultStubLine.kt");
 
+/// The loop of an array constructor is built without offsets, so its increment marks no line, even
+/// where a statement line is in effect around it.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn an_array_constructor_loop_marks_no_line_of_its_own() {
+    let source = ARRAY_CONSTRUCTOR_LOOP_LINES;
+    common::byte_diff_against_kotlinc_cp(
+        "ArrayConstructorLoopLines",
+        source,
+        "ArrayConstructorLoopLinesKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("the reference kotlinc is provisioned")
+    .unwrap_or_else(|why| panic!("{why}"));
+    common::expect_box_same_as_kotlinc(source, "ArrayConstructorLoopLinesBox");
+}
+
+const ARRAY_CONSTRUCTOR_LOOP_LINES: &str =
+    include_str!("box_regressions/arrayConstructorLoopLines.kt");
+
 /// A literal piece of a multi-line template is a constant at its own offsets: it marks the line its
 /// text starts on, and the append that follows goes back to the template's line.
 // PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.

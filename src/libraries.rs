@@ -153,15 +153,14 @@ pub(crate) use core_builtins::add_core_builtin_declarations;
 pub use generic_signature::{GenericReturnPolicy, GenericSig};
 pub use inline_body::{
     InlineBodyCall, InlineBodyCallReceiver, InlineBodyDefault, InlineBodyFrame, InlineBodyPlan,
-    InlineBodyRecovery, InlineBodySource, InlineBodyValue, InlineCollectionAppend,
-    InlineCollectionCapacity, InlineCollectionLocalNames, InlineIterationIndex,
-    InlineIterationTraversal,
+    InlineBodySource, InlineBodyValue, InlineCollectionAppend, InlineCollectionCapacity,
+    InlineCollectionLocalNames, InlineIterationIndex, InlineIterationTraversal,
 };
 #[cfg(test)]
 pub(crate) use klib_body_class::test_fixture as klib_body_class_fixture;
 pub(crate) use klib_body_class::{
-    c_struct_var_type, CStructVarType, KlibBodyClassContract, KlibBodyClassParameters,
-    KlibClassStorage, KlibStoredField, STRUCT_TYPE,
+    c_struct_var_type, CStructVarType, CompiledConstructorEntry, KlibBodyClassContract,
+    KlibBodyClassParameters, KlibClassStorage, KlibStoredField, STRUCT_TYPE,
 };
 pub use linear_memory::LinearMemoryOperation;
 pub use member_flags::LmFlags;
