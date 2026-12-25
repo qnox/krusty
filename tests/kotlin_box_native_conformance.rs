@@ -500,6 +500,18 @@ fn native_official_dependency_class_with_only_secondary_constructors_runs() {
     );
 }
 
+/// A library class without a primary constructor declares a vararg secondary constructor that
+/// delegates to another of the class.
+#[test]
+fn native_official_dependency_class_with_vararg_secondary_constructor_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "box_regressions/multimodule/DependencyClassWithVarargSecondaryConstructor.kt"
+        ),
+        "DependencyClassWithVarargSecondaryConstructor",
+    );
+}
+
 #[test]
 fn native_library_class_with_vararg_constructor_runs() {
     let source =
