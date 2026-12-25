@@ -1,7 +1,6 @@
 //! Top-level properties published by the KLIB provider.
 
 use crate::fx_hash::HashSet;
-use std::path::Path;
 
 use super::*;
 use crate::klib::KlibArchive;

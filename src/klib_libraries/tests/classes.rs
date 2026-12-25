@@ -3,7 +3,6 @@
 mod collection_roles;
 
 use crate::fx_hash::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::Arc;
 
 use super::*;

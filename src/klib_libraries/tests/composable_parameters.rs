@@ -1,7 +1,5 @@
 //! The source-shaped parameter facts of a compiled Compose interface.
 
-use std::path::Path;
-
 use super::super::{KlibLibraries, KlibLibraryInput};
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{type_name, Ty, TyKind};
