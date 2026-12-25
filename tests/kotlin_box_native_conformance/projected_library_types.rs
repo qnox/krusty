@@ -42,3 +42,14 @@ fn native_official_dependency_constructor_literal_returns_early_runs() {
         "DependencyConstructorLiteralReturns",
     );
 }
+
+/// A library call of a type-parameter result through a star-projected receiver.
+#[test]
+fn native_official_dependency_type_parameter_result_through_a_star_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "../box_regressions/multimodule/DependencyCallsATypeParameterResultThroughAStar.kt"
+        ),
+        "DependencyCallsATypeParameterResultThroughAStar",
+    );
+}
