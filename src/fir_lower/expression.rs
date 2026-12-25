@@ -1155,30 +1155,8 @@ impl BodyLowering<'_> {
                     }),
                 }
             }
-            FirExprKind::Conditional {
-                condition,
-                then_branch,
-                then_conversion,
-                else_branch,
-                else_conversion,
-                deeply_exhaustive,
-            } => {
-                let condition = self.expression(*condition)?;
-                self.ir.mark_early_inline_result_adaptation(condition);
-                let then_branch =
-                    self.expression_with_conversion(*then_branch, *then_conversion)?;
-                let else_branch =
-                    self.expression_with_conversion(*else_branch, *else_conversion)?;
-                let conditional = self.ir.add_expr(IrExpr::When {
-                    branches: vec![(Some(condition), then_branch), (None, else_branch)],
-                    origin: crate::ir::IrWhenOrigin::If,
-                });
-                // The checker decided whether fir2ir types this `if` by its checked result; a
-                // `Unit` one is a statement, whatever its branches' values.
-                if expression.ty.get() == Ty::Unit || !*deeply_exhaustive {
-                    self.ir.whens.exhaustive.insert(conditional, Ty::Unit);
-                }
-                conditional
+            FirExprKind::Conditional { .. } => {
+                self.conditional_expression(expression_id, expression.ty.get())?
             }
             FirExprKind::Try {
                 body,
