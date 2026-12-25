@@ -419,7 +419,14 @@ impl BodyLowering<'_> {
                         } => Some(physical_result.get()),
                     }
                 };
-                self.declaration_result(lowered, declared_result, expression.ty.get(), source_line)
+                let result = self.declaration_result(
+                    lowered,
+                    declared_result,
+                    expression.ty.get(),
+                    source_line,
+                );
+                self.record_intersection_read(result, call, expression.ty.get());
+                result
             }
             FirExprKind::ConstructorCall(call) => {
                 self.checked_constructor_call(call, expression.ty.get())?
@@ -1625,75 +1632,6 @@ impl BodyLowering<'_> {
             ordinal: provenance.ordinal,
             parents: provenance.parents.clone(),
         })
-    }
-
-    /// Preserve the checked semantic conversion from a declaration's result to its call-site
-    /// substitution. Whether that conversion crosses a physical ABI boundary is target-owned; the
-    /// JVM records its answer after generic erasure.
-    pub(super) fn declaration_result(
-        &mut self,
-        call: ExprId,
-        declared: Option<Ty>,
-        result: Ty,
-        source_line: u32,
-    ) -> ExprId {
-        if declared.is_none_or(|declared| declared == result) {
-            return call;
-        }
-        // A Unit consumer can discard the result coercion and still needs the selected result
-        // of a suspension point. Keep that checked fact on the producer alongside its declared
-        // result, which still determines how the call crosses the coroutine ABI.
-        if result == Ty::Unit {
-            let producer = self.operand_bound_calls.get(&call).copied().unwrap_or(call);
-            if self.ir.suspend_calls.contains_key(&producer) {
-                self.ir.set_logical_type(producer, result);
-            }
-        }
-        // The conversion remains the same checked source operation. Keep its position on the
-        // original producer and on the selected call inside an operand-evaluation block.
-        if source_line != 0 {
-            self.ir.set_source_line_if_absent(call, source_line);
-            if let Some(&selected) = self.operand_bound_calls.get(&call) {
-                self.ir.set_source_line_if_absent(selected, source_line);
-            }
-        }
-        self.record_declared_property_read(call, declared);
-        // A suspension point's result is resumed by the state machine, which peels its own result
-        // wrappers: no `Number` read applies to it.
-        let producer = self.operand_bound_calls.get(&call).copied().unwrap_or(call);
-        let suspends = self.ir.suspend_calls.contains_key(&producer);
-        let coercion = self.ir.add_expr(
-            IrExpr::type_op(IrTypeOp::ImplicitCoercion, call, result)
-                .with_leaves_number_read(suspends),
-        );
-        self.ir.declaration_result_coercions.insert(coercion);
-        coercion
-    }
-
-    /// A property read has no call to carry the declaration's result type, so the read carries
-    /// it: the conversion beneath it depends on whether the declaration returns a type parameter,
-    /// which the storage type a target gives the read cannot say.
-    fn record_declared_property_read(&mut self, mut read: ExprId, declared: Option<Ty>) {
-        let Some(declared) = declared else { return };
-        while let IrExpr::Block {
-            value: Some(value), ..
-        } = self.ir.expr(read)
-        {
-            read = *value;
-        }
-        let is_read = match self.ir.expr(read) {
-            IrExpr::GetField { .. } | IrExpr::PropertyRead { .. } => true,
-            IrExpr::Checked(operation) => {
-                matches!(
-                    **operation,
-                    crate::ir::IrCheckedOperation::PropertyRead { .. }
-                )
-            }
-            _ => false,
-        };
-        if is_read {
-            self.ir.call_declared_ret.insert(read, declared);
-        }
     }
 
     pub(super) fn expression_with_conversion(
