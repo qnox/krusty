@@ -811,8 +811,8 @@ fn klib_serialization_plugin_declarations_match_kotlinc_native() {
     let Some(native_root) = kotlin_native_root() else {
         return;
     };
-    let fixtures =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/klib_serialization");
+    let fixtures = std::path::Path::new(krusty::toolchain::checkout_root())
+        .join("tests/fixtures/klib_serialization");
     let source = std::fs::read_to_string(fixtures.join("Foo.kt")).expect("read the fixture source");
     let plugin = common::kotlinc_lib_dir()
         .expect("the selected reference compiler has a lib directory")
