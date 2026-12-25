@@ -58,13 +58,6 @@ pub(super) struct TransformedSuspensions {
     owed_closing_nop: Option<usize>,
 }
 
-impl TransformedSuspensions {
-    /// Whether the function being emitted has suspension points the coroutine transformer takes.
-    pub(super) fn takes_points(&self) -> bool {
-        !self.results.is_empty()
-    }
-}
-
 /// What a local declaration's initializer is, as far as the suspension points kotlinc's coroutine
 /// transformer takes are concerned.
 #[derive(Clone, Copy, Default)]

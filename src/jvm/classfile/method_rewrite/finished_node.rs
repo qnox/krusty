@@ -39,18 +39,6 @@ impl ClassWriter {
         bytes: &[u8],
         pool: &PoolLookup<'_>,
     ) -> Option<FinishedNode> {
-        self.finished_node_without_lines(method, source, bytes, pool, &[])
-    }
-
-    /// [`Self::finished_node`] without the line entries written at the offsets `dropped`.
-    pub(in crate::jvm::classfile) fn finished_node_without_lines(
-        &self,
-        method: &MethodInfo,
-        source: &RewriteSource,
-        bytes: &[u8],
-        pool: &PoolLookup<'_>,
-        dropped: &[u16],
-    ) -> Option<FinishedNode> {
         let code_len = bytes.len();
         let handlers: Vec<ExcEntry> = method
             .exceptions
@@ -78,13 +66,9 @@ impl ClassWriter {
                 })
             })
             .collect::<Option<_>>()?;
-        let kept: Vec<usize> = (0..method.lnt.len())
-            .filter(|&index| !dropped.contains(&method.lnt[index].0))
-            .collect();
-        let table: Vec<(u16, u16)> = kept.iter().map(|&index| method.lnt[index]).collect();
-        let (lines, dead_lines) = split_dead_lines(&table, |index| {
+        let (lines, dead_lines) = split_dead_lines(&method.lnt, |index| {
             (bytes == source.builder.bytes)
-                .then(|| source.builder.revived_dead_line_pc(kept[index]))
+                .then(|| source.builder.revived_dead_line_pc(index))
                 .flatten()
         });
         let code = CodeAttribute {
