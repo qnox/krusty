@@ -861,7 +861,7 @@ fun a(b: Boolean, x: Int, l: List<Int>) {
             arguments: &[],
             diagnostics: &[
                 "UsedAsExpression.kt:2:13: error: [INVALID_IF_AS_EXPRESSION] 'if' must have both main and 'else' branches when used as an expression.",
-                "UsedAsExpression.kt:8:13: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add an 'else' branch.",
+                "UsedAsExpression.kt:7:13: error: [NO_ELSE_IN_WHEN] 'when' expression must be exhaustive. Add an 'else' branch.",
             ],
         },
         // A runtime type test whose target's arguments the operand does not prove.
