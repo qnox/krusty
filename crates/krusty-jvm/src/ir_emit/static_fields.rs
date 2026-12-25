@@ -1643,11 +1643,12 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         let s = &self.ir.statics[index as usize];
+        let statement_line = self.ir.statement_line(statement);
         let initializer_line = self
             .ir
             .property_initializer_stores
             .contains(&statement)
-            .then(|| self.ir.statement_line(statement))
+            .then_some(statement_line)
             .flatten();
         let jt = jvm_declared_ty(&s.ty);
         let name = s.name.clone();
@@ -1656,6 +1657,18 @@ impl Emitter<'_> {
             Some(krusty::types::Visibility::Public | krusty::types::Visibility::Internal)
         );
         let facade = self.facade.clone();
+        enum StaticWriteTarget {
+            CompanionInitializer {
+                companion_name: String,
+                companion_field_name: String,
+                setter_name: String,
+            },
+            PrivateBridge(StaticOwner),
+            CompanionSetter(TypeName),
+            CompanionAccessBridge(TypeName),
+            Field(Option<TypeName>),
+            FacadeSetter,
+        }
         // A source assignment retained in the companion initializer still dispatches through the
         // public/internal companion setter. Ordinary writes may use the public field directly;
         // this declaration-owned initializer preserves kotlinc's receiver and setter boundary.
@@ -1677,62 +1690,31 @@ impl Emitter<'_> {
                         || self.ir.functions[setter as usize].name.clone(),
                         str::to_owned,
                     );
-                Some((
+                Some(StaticWriteTarget::CompanionInitializer {
                     companion_name,
-                    crate::companion_storage::field_name(
+                    companion_field_name: crate::companion_storage::field_name(
                         s.owner
                             .expect("a hoisted companion static has an outer owner"),
                         companion.fq_name,
                     )
                     .to_string(),
                     setter_name,
-                ))
+                })
             })
             .flatten();
-        if let Some((companion_name, companion_field_name, setter_name)) = initializer_setter {
-            self.mark_expression_start(statement, code);
-            let outer_name = s
-                .owner
-                .expect("a hoisted companion static has an outer owner")
-                .render();
-            let companion_field = self.cw.fieldref(
-                &outer_name,
-                &companion_field_name,
-                &format!("L{companion_name};"),
-            );
-            code.getstatic(companion_field, 1);
-            self.emit_value(value, code);
-            if self.diverges(value) {
-                return;
-            }
-            self.coerce_reference_on_stack(self.value_ty(value), jt, code);
-            super::debug_lines::restore_initializer_store_line(initializer_line, code);
-            let method = self.cw.methodref(
-                &companion_name,
-                &setter_name,
-                &format!("({})V", type_descriptor(jt)),
-            );
-            code.invokevirtual(method, slot_words(jt) as i32, 0);
-            return;
-        }
-        enum StaticWriteTarget {
-            PrivateBridge(StaticOwner),
-            CompanionSetter(TypeName),
-            CompanionAccessBridge(TypeName),
-            Field(Option<TypeName>),
-            FacadeSetter,
-        }
-        let target = if let Some(storage) =
-            crate::private_static_access::bridged_setter(self.ir, index)
-                .or_else(|| crate::private_static_access::declared_backing_setter(self.ir, index))
-                .filter(|&storage| {
-                    static_accessors::routes_through_field_accessor(
-                        self.ir,
-                        storage,
-                        self.static_owner,
-                        self.export_private_calls,
-                    )
-                }) {
+        let target = if let Some(target) = initializer_setter {
+            target
+        } else if let Some(storage) = crate::private_static_access::bridged_setter(self.ir, index)
+            .or_else(|| crate::private_static_access::declared_backing_setter(self.ir, index))
+            .filter(|&storage| {
+                static_accessors::routes_through_field_accessor(
+                    self.ir,
+                    storage,
+                    self.static_owner,
+                    self.export_private_calls,
+                )
+            })
+        {
             StaticWriteTarget::PrivateBridge(storage.owner)
         } else if let Some(owner) = s.owner {
             let emitted_by_owner = self.static_owner == Some(StaticOwner::Class(owner));
@@ -1758,11 +1740,30 @@ impl Emitter<'_> {
         } else {
             StaticWriteTarget::FacadeSetter
         };
-        let writes_field_directly = matches!(target, StaticWriteTarget::Field(_));
-        if writes_field_directly {
+        if matches!(
+            target,
+            StaticWriteTarget::CompanionInitializer { .. } | StaticWriteTarget::Field(_)
+        ) {
             // kotlinc's `visitFieldAccess` marks a static field store before evaluating `value`;
-            // a setter call marks its dispatch right before `invokestatic`.
+            // a static setter call marks its dispatch right before `invokestatic`.
             self.mark_expression_start(statement, code);
+        }
+        if let StaticWriteTarget::CompanionInitializer {
+            companion_name,
+            companion_field_name,
+            ..
+        } = &target
+        {
+            let outer_name = s
+                .owner
+                .expect("a hoisted companion static has an outer owner")
+                .render();
+            let companion_field = self.cw.fieldref(
+                &outer_name,
+                companion_field_name,
+                &format!("L{companion_name};"),
+            );
+            code.getstatic(companion_field, 1);
         }
         self.emit_value(value, code);
         if self.diverges(value) {
@@ -1771,23 +1772,40 @@ impl Emitter<'_> {
         self.coerce_reference_on_stack(self.value_ty(value), jt, code);
         super::debug_lines::restore_initializer_store_line(initializer_line, code);
         let words = slot_words(jt) as i32;
-        if writes_field_directly {
-            // An inlined value leaves its own line in effect; kotlinc marks the statement's line
-            // again at the store, as an instance field store does.
-            if self.ir.source_line(value).is_some() {
-                if let Some(statement_line) = self.ir.statement_line(statement) {
-                    self.mark_expression_line(statement, statement_line, code);
+        match &target {
+            StaticWriteTarget::CompanionInitializer { .. } => {}
+            StaticWriteTarget::Field(_) => {
+                // An inlined value leaves its own line in effect; kotlinc marks the statement's line
+                // again at the store, as an instance field store does.
+                if self.ir.source_line(value).is_some() {
+                    if let Some(line) = statement_line {
+                        self.mark_expression_line(statement, line, code);
+                    }
                 }
             }
-        } else if self.ir.source_line(statement).is_some()
-            || self.ir.dispatch_line(statement).is_some()
-        {
-            self.mark_dispatch_line(statement, code);
-        } else if let Some(statement_line) = self.ir.statement_line(statement) {
-            self.mark_expression_line(statement, statement_line, code);
+            _ => {
+                if self.ir.source_line(statement).is_some()
+                    || self.ir.dispatch_line(statement).is_some()
+                {
+                    self.mark_dispatch_line(statement, code);
+                } else if let Some(line) = statement_line {
+                    self.mark_expression_line(statement, line, code);
+                }
+            }
         }
         let setter_desc = format!("({})V", type_descriptor(jt));
         let method = match target {
+            StaticWriteTarget::CompanionInitializer {
+                companion_name,
+                setter_name,
+                ..
+            } => {
+                let method = self
+                    .cw
+                    .methodref(&companion_name, &setter_name, &setter_desc);
+                code.invokevirtual(method, words, 0);
+                return;
+            }
             StaticWriteTarget::Field(owner) => {
                 let field_owner = owner.map_or(facade, |owner| {
                     companion_blocks::storage_class(self.ir, index, &owner.render())

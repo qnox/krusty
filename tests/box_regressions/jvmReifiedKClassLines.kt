@@ -1,3 +1,4 @@
+// TARGET_BACKEND: JVM
 // PLATFORM-SPECIFIC: `@JvmField` is a JVM annotation and the check compares JVM class files with
 // kotlinc's, so the program runs only in the JVM class comparison below.
 import kotlin.reflect.KClass
@@ -29,3 +30,5 @@ fun caller(): String {
         String::class.java
     return "${asKClass<String>().simpleName}:${privSink?.simpleName}:${sinkJ?.simpleName}"
 }
+
+fun box(): String = if (caller() == "String:String:String") "OK" else "FAIL"
