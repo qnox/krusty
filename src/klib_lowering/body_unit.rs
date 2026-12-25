@@ -2675,6 +2675,16 @@ impl<'s> Linker<'_, 's> {
                     ir.classes[member.class as usize].fq_name_id(),
                     header.type_parameters(),
                 )?;
+            } else if let Some(contract) = selected
+                .and_then(KlibBodyCallable::class_contract)
+                .filter(|contract| contract.emits_default_members())
+            {
+                self.publish_default_member_owner(
+                    ir,
+                    &identity.module,
+                    contract,
+                    header.type_parameters(),
+                )?;
             }
         }
         let declared = declare_function(ir, &header);

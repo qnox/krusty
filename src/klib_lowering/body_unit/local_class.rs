@@ -616,11 +616,43 @@ impl<'s> Linker<'_, 's> {
             return Ok(());
         };
         let declared = &ir.classes[declared as usize];
-        if declared.type_params.is_empty() {
+        let names = declared.type_params.clone();
+        let supers = declared.supertypes.clone();
+        self.publish_owner_signature(ir, module, class, &names, supers, types)
+    }
+
+    /// Publish the generic signature of the interface that owns a default-bodied suspend member
+    /// the unit lowers as a function without materializing the interface: its frame declares the
+    /// interface's formals, which the class contract names.
+    pub(super) fn publish_default_member_owner(
+        &self,
+        ir: &mut IrFile,
+        module: &str,
+        contract: &crate::libraries::KlibBodyClassContract,
+        types: &super::super::klib_types::KlibTypeParameters,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        let names = contract
+            .parameters
+            .formals
+            .iter()
+            .filter_map(|formal| formal.ty_param_name().map(str::to_owned))
+            .collect::<Vec<_>>();
+        self.publish_owner_signature(ir, module, contract.classifier, &names, Vec::new(), types)
+    }
+
+    fn publish_owner_signature(
+        &self,
+        ir: &mut IrFile,
+        module: &str,
+        class: crate::types::TypeName,
+        names: &[String],
+        supers: Vec<Ty>,
+        types: &super::super::klib_types::KlibTypeParameters,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        if names.is_empty() || ir.class_signature_name(class).is_some() {
             return Ok(());
         }
-        let type_params = declared
-            .type_params
+        let type_params = names
             .iter()
             .map(|name| {
                 super::super::function_lowering::continuation_type_parameter(types, name, |bound| {
@@ -628,7 +660,6 @@ impl<'s> Linker<'_, 's> {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let supers = declared.supertypes.clone();
         ir.insert_class_signature_name(
             class,
             crate::ir::IrGenericSig {
