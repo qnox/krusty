@@ -229,6 +229,19 @@ pub(super) fn held_as_reference(source: &dyn crate::symbol_source::SymbolSource,
             .is_some_and(|class| class.value_underlying.is_none())
 }
 
+/// Whether `ty` (including a definitely-non-null projection) refers to a caller formal with
+/// recorded bound evidence in `parameters`.
+pub(super) fn has_declared_bound_evidence(parameters: &KlibTypeParameters, ty: Ty) -> bool {
+    match ty.non_null().kind() {
+        TyKind::TyParam(name, _) => parameters.declared_bounds(name.as_str()).is_some(),
+        TyKind::DefinitelyNotNull(inner) => matches!(
+            inner.kind(),
+            TyKind::TyParam(name, _) if parameters.declared_bounds(name.as_str()).is_some()
+        ),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -163,13 +163,39 @@ impl Checker<'_> {
                     // A type parameter an enclosing declaration fixes is a real type here, never a
                     // variable the arguments solve.
                     let fixed = scope.lexical_tparam_identities();
+                    let mut candidate_bindings = bindings.clone();
+                    for (&formal, &binding) in &inferred {
+                        if !candidate_bindings.contains_key(formal.as_str())
+                            && !fixed.iter().any(|identity| identity == formal.as_str())
+                        {
+                            candidate_bindings.insert(formal, binding);
+                        }
+                    }
                     let mut solved = false;
                     for (formal, binding) in inferred {
                         if !bindings.contains_key(formal.as_str())
                             && !fixed.iter().any(|identity| identity == formal.as_str())
                         {
-                            bindings.insert(formal, binding);
-                            solved = true;
+                            let formal_index = own
+                                .formals
+                                .iter()
+                                .position(|candidate| *candidate == formal);
+                            let satisfies_bounds = formal_index.is_some_and(|index| {
+                                own.formal_bounds.get(index).is_none_or(|bounds| {
+                                    bounds.iter().all(|&bound| {
+                                        let bound = crate::types::ty_subst_formals(
+                                            bound,
+                                            &own.formals,
+                                            &candidate_bindings,
+                                        );
+                                        self.receiver_is_assignable(binding, bound)
+                                    })
+                                })
+                            });
+                            if satisfies_bounds {
+                                bindings.insert(formal, binding);
+                                solved = true;
+                            }
                         }
                     }
                     if solved {
@@ -177,8 +203,16 @@ impl Checker<'_> {
                             .params
                             .iter()
                             .map(|&parameter| {
-                                crate::types::ty_subst_formals(
+                                let substituted = crate::types::ty_subst_formals(
                                     parameter,
+                                    &signature.formals,
+                                    &bindings,
+                                );
+                                // An unbound formal's inline upper bound can mention another solved
+                                // formal (e.g. `X : Inv<in Y>` with `Y := A?`), so substitute once
+                                // more to apply solved formals inside that expanded bound.
+                                crate::types::ty_subst_formals(
+                                    substituted,
                                     &signature.formals,
                                     &bindings,
                                 )

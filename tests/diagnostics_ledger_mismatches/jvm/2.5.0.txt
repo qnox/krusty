@@ -4042,6 +4042,7 @@ compiler/testData/diagnostics/tests/platformTypes/noAnnotationInClassPath.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/enhancementFromAnnotation.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/noInheritanceReturnType.kt
 compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/onTypeProjection.kt
+compiler/testData/diagnostics/tests/platformTypes/notNullTypeParameter/supplier.kt
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/arithmetic.kt
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/array.kt
 compiler/testData/diagnostics/tests/platformTypes/nullabilityWarnings/conditions.kt
@@ -5862,6 +5863,8 @@ compiler/testData/diagnostics/testsWithStdLib/pcla/unsafeAssignment_noReport.kt
 compiler/testData/diagnostics/testsWithStdLib/pcla/upperBoundViolation.kt
 compiler/testData/diagnostics/testsWithStdLib/pcla/upperBoundViolation_noReporting.kt
 compiler/testData/diagnostics/testsWithStdLib/problems.kt
+compiler/testData/diagnostics/testsWithStdLib/problems/ComputeIfAbsentOnConcurrentMap.kt
+compiler/testData/diagnostics/testsWithStdLib/problems/DnnTypeInConcurrentMap.kt
 compiler/testData/diagnostics/testsWithStdLib/problems/LambdaInConcurrentMap.kt
 compiler/testData/diagnostics/testsWithStdLib/problems/MethodCallsInConcurrentHashMap.kt
 compiler/testData/diagnostics/testsWithStdLib/problems/NamedParameterInConcurrentMap.kt

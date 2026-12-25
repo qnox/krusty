@@ -325,10 +325,12 @@ impl Checker<'_> {
                     .copied()
                     .zip(argument_slots.iter().copied())
                     .find_map(|(argument, parameter)| {
-                        if !Self::null_only_type(self.expr_types[argument.0 as usize]) {
+                        if !super::definitely_non_null_inference::null_only_type(
+                            self.expr_types[argument.0 as usize],
+                        ) {
                             return None;
                         }
-                        Self::dnn_inference_formal_for_parameter(
+                        super::definitely_non_null_inference::formal_for_parameter(
                             signature,
                             parameter,
                             |formal_index| {
