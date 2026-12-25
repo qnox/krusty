@@ -300,11 +300,43 @@ unsigned sleep(unsigned seconds) {
 
 /* ---- ending the process -------------------------------------------------------------------------
 
-   Writes are unbuffered, so `exit` has nothing to flush and no `atexit` handlers to run. */
+   Writes are unbuffered, so `exit` has nothing to flush. The handlers `atexit` registered run, last
+   first. `exit` and `__cxa_atexit` are weak: in a dynamic image the C library's own take their
+   place, so its streams are flushed and its handlers run, and `atexit` registers with it. */
 
 __attribute__((noreturn)) void _exit(int status) { kt_sys_exit(status); }
 
-__attribute__((noreturn)) void exit(int status) { kt_sys_exit(status); }
+#define KT_ATEXIT_SLOTS 64
+
+static struct {
+    void (*function)(void *);
+    void *argument;
+} kt_exit_handlers[KT_ATEXIT_SLOTS];
+static unsigned kt_exit_handler_count;
+
+__attribute__((weak)) int __cxa_atexit(void (*function)(void *), void *argument, void *dso) {
+    (void)dso;
+    if (kt_exit_handler_count == KT_ATEXIT_SLOTS) {
+        return -1;
+    }
+    kt_exit_handlers[kt_exit_handler_count].function = function;
+    kt_exit_handlers[kt_exit_handler_count].argument = argument;
+    kt_exit_handler_count++;
+    return 0;
+}
+
+int atexit(void (*function)(void)) {
+    return __cxa_atexit((void (*)(void *))function, NULL, NULL);
+}
+
+__attribute__((weak, noreturn)) void exit(int status) {
+    while (kt_exit_handler_count > 0) {
+        kt_exit_handler_count--;
+        kt_exit_handlers[kt_exit_handler_count].function(
+            kt_exit_handlers[kt_exit_handler_count].argument);
+    }
+    kt_sys_exit(status);
+}
 
 /* SIGABRT, unblocked, so that a handler the program installed runs first; if that handler returns,
    SIGABRT again with its default action, which ends the process on the signal. A blocked SIGABRT

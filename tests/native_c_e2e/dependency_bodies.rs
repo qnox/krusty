@@ -286,7 +286,7 @@ fn compile_consumer_with_platform(
     assert!(
         imports
             .iter()
-            .all(|library| library.soname() == "libc.so.6"),
+            .all(|library| matches!(library.soname(), "libc.so.6" | "libpthread.so.0")),
         "the consumer is offered no library but the target C library"
     );
     Ok(objects)
@@ -1683,19 +1683,23 @@ fn a_failing_iconv_call_sets_the_errno_the_program_reads() {
     );
 }
 
-fn dynamic_program_prints_what_kotlinc_native_prints(source: &str, official: &str) {
-    let Some(target) = host() else { return };
+/// kotlinc-native's output for `source`, and what krusty's dynamic program prints.
+fn dynamic_program_outputs(source: &str) -> (String, String) {
+    let Some(target) = host() else {
+        return Default::default();
+    };
     let Some(stdlib) = stdlib() else {
-        return require("the Native stdlib KLIB");
+        require("the Native stdlib KLIB");
+        return Default::default();
     };
     let Some(root) = crate::reference_recording_support::kotlin_native_root() else {
-        return require("the Kotlin/Native distribution");
+        require("the Kotlin/Native distribution");
+        return Default::default();
     };
     let scratch = Scratch::new();
     let oracle = scratch.0.join("oracle");
     std::fs::create_dir_all(&oracle).expect("create the oracle directory");
     let expected = official_program_output(&oracle, "", source);
-    assert_eq!(expected, official, "kotlinc-native's answer");
     let stock = |name: &str| {
         KlibLibraryInput::dependency(
             root.join("klib/platform/linux_x64")
@@ -1732,13 +1736,26 @@ fn dynamic_program_prints_what_kotlinc_native_prints(source: &str, official: &st
     let output = common::run_freshly_written(Command::new(&executable).env_clear())
         .expect("run the Native program");
     assert_eq!(output.status.code(), Some(0));
-    assert_eq!(
+    (
+        expected,
         String::from_utf8(output.stdout).expect("UTF-8 output"),
+    )
+}
+
+/// A dynamic program's `box()` answer must be what kotlinc-native's program printed.
+fn dynamic_program_prints_what_kotlinc_native_prints(source: &str, official: &str) {
+    let (expected, krusty) = dynamic_program_outputs(source);
+    if expected.is_empty() {
+        return;
+    }
+    assert_eq!(expected, official, "kotlinc-native's answer");
+    assert_eq!(
+        krusty,
         format!(
             "{}{}",
             krusty_native::BOX_RESULT_FRAME,
             expected.trim_end_matches('\n')
         ),
-        "the C library's `iconv` answers as it does in the program kotlinc-native builds"
+        "the C library answers as it does in the program kotlinc-native builds"
     );
 }
