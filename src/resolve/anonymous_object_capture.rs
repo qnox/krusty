@@ -11,7 +11,7 @@ use super::{
     capture_field_order, AnonymousLexicalClassScope, Checker, CheckerScope, ExprLowering,
     ReceiverFnValueOrigin, ResolvedCall, StmtLowering,
 };
-use crate::ast::{DeclId, ExprId, File, StmtId};
+use crate::ast::{ClassDecl, DeclId, ExprId, File, StmtId};
 use crate::diag::Span;
 use crate::fir::{CapturedCallableOwner, FirCapturedReceiver};
 use crate::fx_hash::HashMap;
@@ -435,14 +435,14 @@ impl Checker<'_> {
                 .lexical_declaration
                 .and_then(|declaration| self.lexical_binding_by_declaration(scope, declaration));
             let Some((name, local, depth)) = selected else {
-                self.diags.error(
+                self.diags.internal_error(
                     span,
                     "published anonymous object capture has no matching value declaration",
                 );
                 return false;
             };
             let Some(identity) = local.lexical_capture_identity else {
-                self.diags.error(
+                self.diags.internal_error(
                     span,
                     "published anonymous object value declaration has no current binding",
                 );
@@ -482,7 +482,7 @@ impl Checker<'_> {
                 ReceiverFnValueOrigin::Local => AnonymousObjectCaptureSource::LexicalValue,
                 ReceiverFnValueOrigin::DispatchProperty { .. }
                 | ReceiverFnValueOrigin::TopLevelProperty => {
-                    self.diags.error(
+                    self.diags.internal_error(
                         span,
                         "published lexical capture selected nonlexical declaration storage",
                     );
@@ -605,10 +605,13 @@ impl Checker<'_> {
         implicit_receivers
             .into_iter()
             // Lexical object/companion singletons are materialized from their published
-            // singleton identity and deliberately use `usize::MAX` instead of a scoped
-            // receiver coordinate. They are not closure captures.
-            .filter(|receiver| receiver.receiver_depth != usize::MAX)
+            // singleton identity and are not closure captures.
             .filter_map(|receiver| {
+                if receiver.receiver_depth == usize::MAX
+                    || self.is_singleton_class_receiver(&receiver)
+                {
+                    return None;
+                }
                 let class_label_identity = receiver
                     .class_receiver
                     .then(|| {
@@ -1354,6 +1357,8 @@ pub(super) struct SelectedLocalCallableCaptures<'a> {
     pub(super) calls: &'a HashMap<ExprId, ResolvedCall>,
     pub(super) expressions: &'a HashMap<ExprId, ExprLowering>,
     pub(super) statements: &'a HashMap<StmtId, StmtLowering>,
+    pub(super) local_operator_callables:
+        &'a super::capture_field_order::SelectedLocalOperatorCallables,
     pub(super) constructor_arguments: ConstructorArgumentUses<'a>,
     pub(super) forwarded: Option<&'a ReceiverUseSites>,
 }
@@ -1364,24 +1369,19 @@ fn expression_uses_selected_local_callable_capture(
     name: &str,
     selected: SelectedLocalCallableCaptures<'_>,
 ) -> bool {
-    let statement = selected
-        .calls
-        .get(&expression)
-        .and_then(|call| match call {
-            ResolvedCall::LocalFunction(call) => Some(call.stmt_id),
-            _ => None,
-        })
-        .or_else(|| match selected.expressions.get(&expression) {
-            Some(ExprLowering::LocalFunction { stmt_id, .. }) => Some(*stmt_id),
-            _ => None,
-        });
-    if statement.is_some_and(|statement| {
+    let callable_captures_name = |statement| {
         matches!(
             selected.statements.get(&statement),
             Some(StmtLowering::LocalFunction(function))
                 if function.captures.iter().any(|capture| capture.name == name)
         )
-    }) {
+    };
+    if selected
+        .local_operator_callables
+        .expr_local_callables(selected.calls, selected.expressions, expression)
+        .into_iter()
+        .any(callable_captures_name)
+    {
         return true;
     }
     let mut expressions = Vec::new();
@@ -1401,6 +1401,14 @@ fn expression_uses_selected_local_callable_capture(
         .into_iter()
         .any(|child| expression_uses_selected_local_callable_capture(file, child, name, selected))
         || statements.into_iter().any(|statement| {
+            if selected
+                .local_operator_callables
+                .stmt_local_callables(selected.statements, statement)
+                .into_iter()
+                .any(callable_captures_name)
+            {
+                return true;
+            }
             let mut children = Vec::new();
             file.any_child_stmt(statement, &mut |child| {
                 children.push(child);
@@ -1427,17 +1435,30 @@ fn anonymous_descendant_uses_selected_local_callable_capture(
     })
 }
 
+pub(super) struct AnonymousCaptureRecording<'a> {
+    pub(super) construction: ExprId,
+    pub(super) lexical_scope: &'a AnonymousLexicalClassScope,
+    pub(super) candidates: &'a [AnonymousCaptureCandidate],
+    pub(super) established: Option<&'a [AnonymousObjectCapture]>,
+    pub(super) preserve_missing: bool,
+    pub(super) selected_local_callables: SelectedLocalCallableCaptures<'a>,
+}
+
 pub(super) fn record_anonymous_construction_captures(
     file: &File,
-    construction: ExprId,
-    lexical_scope: &AnonymousLexicalClassScope,
-    candidates: &[AnonymousCaptureCandidate],
-    preserve_missing: bool,
-    selected_local_callables: SelectedLocalCallableCaptures<'_>,
+    recording: AnonymousCaptureRecording<'_>,
     captures: &mut HashMap<DeclId, Vec<AnonymousObjectCapture>>,
-) -> Vec<Option<u32>> {
+) {
+    let AnonymousCaptureRecording {
+        construction,
+        lexical_scope,
+        candidates,
+        established,
+        preserve_missing,
+        selected_local_callables,
+    } = recording;
     let Some(&declaration) = file.anonymous_object_classes.get(&construction) else {
-        return Vec::new();
+        return;
     };
     // A forwarded argument and its nested declarations execute outside this classifier.
     // Their captures belong to the construction site, not this classifier's storage prefix.
@@ -1534,17 +1555,12 @@ pub(super) fn record_anonymous_construction_captures(
         "resolve",
         "anonymous capture selection declaration={declaration:?} captures={selected:?}",
     );
-    let (selected, field_remap) = capture_field_order::reconcile(
-        captures.get(&declaration).map(Vec::as_slice),
-        selected,
-        preserve_missing,
-    );
+    let (selected, _) = capture_field_order::reconcile(established, selected, preserve_missing);
     crate::trace_compiler!(
         "resolve",
         "anonymous captures selected declaration={declaration:?} captures={selected:?}",
     );
     captures.insert(declaration, selected);
-    field_remap
 }
 
 /// A context-parameter receiver whose types can be published. An unresolved type is already
@@ -1627,7 +1643,7 @@ impl Checker<'_> {
                             }),
                     };
                     let Some(local) = selected else {
-                        self.diags.error(
+                        self.diags.internal_error(
                             span,
                             "anonymous object capture has no selected value binding",
                         );
@@ -1653,6 +1669,102 @@ impl Checker<'_> {
             self.expect_assignable(expected, actual, span, "anonymous object capture");
         }
         true
+    }
+
+    pub(super) fn check_local_class_body_with_captures(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        s: StmtId,
+        d: DeclId,
+        cl: &ClassDecl,
+    ) {
+        let receiver_candidates = self.local_class_receiver_candidates(scope);
+        let mut captures = self.local_class_captures(scope, d, cl);
+        let mut established = self.local_class_capture_inventory(d);
+        if captures.forwarded_super_arguments.is_empty() {
+            self.discovered_anonymous_super_forwards.remove(&d);
+        } else {
+            self.discovered_anonymous_super_forwards
+                .insert(d, std::mem::take(&mut captures.forwarded_super_arguments));
+        }
+        self.keep_unsupported_local_class_capture(scope, &mut captures);
+        let mut capture_bindings = Self::local_capture_binding_identities(&captures.values);
+        self.restore_proven_local_receiver_captures(
+            &mut established,
+            &receiver_candidates,
+            &mut captures.values,
+            &mut capture_bindings,
+        );
+        if !captures.values.is_empty() {
+            self.discovered_local_class_captures
+                .insert(d, captures.values.clone());
+            self.discovered_local_class_capture_bindings
+                .insert(d, capture_bindings.clone());
+        }
+        let uses_before_body = self.implicit_receiver_identity_uses.mark();
+        let saved = self.take_body_state();
+        self.check_class(scope, cl, d);
+        self.restore_body_state(saved);
+        if self.discovers_captures_at_construction
+            && !self.discover_anonymous_captures
+            && self.local_class_has_unselected_inline_member(cl)
+        {
+            // Retained Pass-1 inline members are excluded from ordinary Pass-2 body selection.
+            // Probe only those inline members in scratch capture-discovery mode so any receiver
+            // rung they reference enters the local class's capture inventory without rechecking
+            // ordinary members or duplicating diagnostics.
+            let diagnostics = self.diags.diags.len();
+            let prev_selected = self
+                .selected_body_declarations
+                .replace(crate::fx_hash::HashSet::default());
+            let prev_discover = std::mem::replace(&mut self.discover_anonymous_captures, true);
+            let prev_rechecks = std::mem::replace(&mut self.rechecks_completed_local_methods, true);
+            let saved = self.take_body_state();
+            self.check_class(scope, cl, d);
+            self.restore_body_state(saved);
+            self.rechecks_completed_local_methods = prev_rechecks;
+            self.discover_anonymous_captures = prev_discover;
+            self.selected_body_declarations = prev_selected;
+            self.diags.diags.truncate(diagnostics);
+        }
+        self.extend_selected_local_dependency_captures(
+            scope,
+            d,
+            cl,
+            &mut captures.values,
+            &mut capture_bindings,
+        );
+        self.finalize_local_class_receiver_captures(
+            d,
+            &mut captures.values,
+            &mut capture_bindings,
+            receiver_candidates,
+            uses_before_body,
+            established,
+        );
+        self.publish_local_class_capture_layout(scope, s, d, cl);
+    }
+
+    fn local_class_has_unselected_inline_member(&self, cl: &ClassDecl) -> bool {
+        let Some(selected) = self.selected_body_declarations.as_ref() else {
+            return false;
+        };
+        cl.methods
+            .iter()
+            .any(|method| method.is_inline() && !selected.contains(&method.span))
+            || cl.body_props.iter().any(|property| {
+                (property.getter_inline
+                    && property
+                        .getter
+                        .as_ref()
+                        .is_some_and(|body| !self.should_check_selected_fun_body(body)))
+                    || property
+                        .setter
+                        .as_ref()
+                        .filter(|setter| setter.is_inline)
+                        .and_then(|setter| setter.body.as_ref())
+                        .is_some_and(|body| !self.should_check_selected_fun_body(body))
+            })
     }
 }
 
@@ -1687,6 +1799,7 @@ pub fn discover_anonymous_object_captures(
                 syms,
                 None,
                 None,
+                super::SourceFragmentMode::Complete,
             ));
         }
         discovered
@@ -1722,6 +1835,7 @@ pub(crate) fn discover_inline_anonymous_object_captures(
                 syms,
                 Some(declarations),
                 Some(bodies),
+                super::SourceFragmentMode::InlinePreparation,
             );
         }
     });

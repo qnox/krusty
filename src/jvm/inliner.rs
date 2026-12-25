@@ -48,8 +48,10 @@ mod tests;
 
 use crate::jvm::method_node::{Insn, MethodNode, Node, ShapeError};
 use crate::jvm::{
+    bytecode_passes::coroutines::markers::is_suspend_inline_marker,
     bytecode_passes::fix_stack::{fix_stack, FixStackError},
     bytecode_passes::insn_list::EditableMethod,
+    bytecode_passes::local_slots,
     bytecode_passes::temporaries,
 };
 
@@ -65,7 +67,7 @@ pub use default_lambda::load as load_default_lambda;
 pub use default_masks::{expand as expand_default_masks, DefaultMasks, ExtractedDefaultLambda};
 pub use functional_arguments::{keeps_lambda_as_value, lambda_placements};
 pub use inline_scopes::InlineScopes;
-pub use lambda_expansion::{Lambda, SourceLines};
+pub use lambda_expansion::{Lambda, SourceLines, ValueClassCoercion};
 pub use name_generator::ClassNameGenerators;
 pub use object_regeneration::{AnonymousObjects, ObjectLambda, RegeneratedObject};
 pub use parameters::{Binding, Parameter, Parameters};
@@ -167,6 +169,13 @@ pub fn inline(
     default_lambda::store_captured_values(&mut node, parameters, lambdas)?;
     try_blocks::move_try_starts_to_their_first_instruction(&mut node)?;
     let mut node = preprocess_node_before_inline(node, parameters)?;
+    // kotlinc's `TemporaryVariablesEliminationTransformer` ends with `removeUnusedLocalVariables`,
+    // so the splice numbers the called body's slots, and the ones it hands the lambdas, from the
+    // compacted body. The parameters and the captured values keep their slots, and a body with
+    // suspend inline markers is left untouched.
+    if !node.nodes.iter().any(is_suspend_inline_marker) {
+        local_slots::compact(&mut node, &(0..parameters.args_size()).collect());
+    }
     preparation::remove_fake_variable_initializations(&mut node);
     returns::normalize_local_returns(&mut node)?;
     let constructors =

@@ -23,7 +23,7 @@
 //! - Temporaries (`for` iterators, destructuring containers, a local delegate's storage) contribute
 //!   nothing.
 
-use crate::fx_hash::HashMap;
+use crate::fx_hash::{HashMap, HashSet};
 
 use crate::ast::{
     AnonymousEnclosingFunction, ClassDecl, ClassInit, CtorDelegation, Decl, DeclId, Expr, ExprId,
@@ -262,6 +262,7 @@ struct Inventor<'a> {
     counters: &'a mut HashMap<Vec<String>, u32>,
     names: InventedLocalNames,
     expression_depth: u32,
+    visited_exprs: HashSet<ExprId>,
     /// What resolution decided, once it has run.
     resolved: Option<&'a ResolvedNamingFacts>,
     /// Conversions numbered so far in each enclosing callable, innermost last.
@@ -284,6 +285,7 @@ fn walk<'a>(
         counters,
         names: InventedLocalNames::default(),
         expression_depth: 0,
+        visited_exprs: HashSet::default(),
         resolved,
         // A script's top-level statements convert in the file's own scope.
         conversion_scopes: vec![0],
@@ -667,6 +669,9 @@ impl Inventor<'_> {
     }
 
     fn expr(&mut self, expression: ExprId, chain: &Chain) {
+        if !self.visited_exprs.insert(expression) {
+            return;
+        }
         if super::retained_syntax::is_missing_expr(expression)
             && self
                 .resolved
@@ -799,7 +804,7 @@ impl Inventor<'_> {
                 }
                 let own = Chain {
                     enclosing_function: chain.enclosing_function,
-                    ..Chain::classifier(Some(declaration), format!("anonymous:{}", declaration.0))
+                    ..Chain::classifier(Some(declaration), format!("anonymous:{}", class.span.lo))
                 };
                 self.class_body(declaration, class, &own, true);
             }
@@ -875,5 +880,65 @@ impl Inventor<'_> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::features::LangFeatures;
+    use crate::frontend::parse_source;
+
+    #[test]
+    fn anonymous_object_counter_keys_do_not_collide_across_unit_parses() {
+        let first_unit = "fun first(): Any = object { fun nested(): Any = object {} }";
+        let second_unit =
+            "                                                             fun second(): Any = object { fun nested(): Any = object {} }";
+        let combined = format!("{first_unit}\n{second_unit}");
+
+        let parse = |source| {
+            let mut diags = crate::diag::DiagSink::new();
+            let file = parse_source(source, &LangFeatures::new(), &mut diags);
+            assert!(!diags.has_errors(), "{:#?}", diags.diags);
+            file
+        };
+
+        let unit_a = parse(first_unit);
+        let unit_b = parse(second_unit);
+        let full = parse(&combined);
+
+        let mut shared_counters = HashMap::default();
+        let invented_a = invent(&unit_a, &mut shared_counters);
+        let invented_b = invent(&unit_b, &mut shared_counters);
+
+        let mut full_counters = HashMap::default();
+        let invented_full = invent(&full, &mut full_counters);
+
+        let nested_ordinals = |file: &File, invented: &InventedLocalNames| {
+            let mut entries = file
+                .anonymous_object_classes
+                .iter()
+                .map(|(expr, decl)| {
+                    (
+                        file.expr_spans[expr.0 as usize].lo,
+                        invented.classes[decl].segments.clone(),
+                        invented.classes[decl].ordinal,
+                    )
+                })
+                .collect::<Vec<_>>();
+            entries.sort_unstable_by_key(|(lo, _, _)| *lo);
+            entries
+                .into_iter()
+                .filter(|(_, segments, _)| segments.as_slice() == ["nested"])
+                .map(|(_, _, ordinal)| ordinal)
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(nested_ordinals(&unit_a, &invented_a), vec![Some(1)]);
+        assert_eq!(nested_ordinals(&unit_b, &invented_b), vec![Some(1)]);
+        assert_eq!(
+            nested_ordinals(&full, &invented_full),
+            vec![Some(1), Some(1)]
+        );
     }
 }

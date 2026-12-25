@@ -4,27 +4,40 @@ use crate::libraries::{FunctionInfo, GenericSig};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind, TypeName};
 
-/// A declaration as kotlinc's declaration comparison reads it at a call of `arguments` value
-/// arguments: its receiver and value parameters over its own type variables, without its context
-/// parameters, and a vararg parameter standing for the element its one argument supplies. kotlinc
-/// compares the parameters the arguments map to, so a declaration whose value parameters do not
-/// each take exactly one argument (an omitted default, an empty or several-element vararg) has no
-/// shape this comparison can express.
+/// A declaration as kotlinc's declaration comparison reads it at a positional call of `arguments`
+/// value arguments: its receiver and its own type variables over the first `arguments` value
+/// parameters, without its context parameters. A defaulted parameter the call omits takes no part,
+/// and a vararg parameter stands for the element its one argument supplies. A declaration with
+/// fewer value parameters than arguments (a several-element vararg) has no shape this comparison
+/// can express. A call that names its arguments maps them itself and uses [`mapped_call_shape`].
 pub(crate) fn declared_call_shape(
     candidate: &FunctionInfo,
     arguments: usize,
 ) -> Option<GenericSig> {
-    let mut signature = candidate.semantic_signature().into_owned();
+    let signature = candidate.semantic_signature();
     let contexts = candidate.context_count.min(signature.params.len());
-    signature.params.drain(..contexts);
-    if signature.params.len() != arguments {
+    let mut mapped = signature.params[contexts..].to_vec();
+    if mapped.len() < arguments {
         return None;
     }
+    mapped.truncate(arguments);
     if let Some(vararg) = candidate.call_sig.vararg_index {
-        let parameter = signature.params.get_mut(vararg.checked_sub(contexts)?)?;
-        *parameter = parameter.array_read_elem().unwrap_or(*parameter);
+        if let Some(parameter) = mapped.get_mut(vararg.checked_sub(contexts)?) {
+            *parameter = parameter.array_read_elem().unwrap_or(*parameter);
+        }
     }
-    Some(signature)
+    Some(mapped_call_shape(&signature, mapped))
+}
+
+/// A declaration as kotlinc's declaration comparison reads it at one call: its receiver and its own
+/// type variables over exactly the value parameters the call's arguments map to, in argument order.
+/// A defaulted parameter the call omits takes no part, so an overload that omits defaults is
+/// compared by the parameters it actually receives.
+pub(crate) fn mapped_call_shape(declared: &GenericSig, mapped: Vec<Ty>) -> GenericSig {
+    GenericSig {
+        params: mapped,
+        ..declared.clone()
+    }
 }
 
 /// Whether `general` is strictly less specific than `specific` by declaration: it accepts
@@ -71,6 +84,23 @@ pub(crate) fn declaration_dominance_maxima(
         .collect()
 }
 
+/// Break an overload specificity tie by comparing the declarations' uninstantiated call shapes.
+pub(crate) fn unique_by_declaration_specificity<'a, T: Copy>(
+    src: &dyn SymbolSource,
+    tied: &[T],
+    function_of: impl Fn(T) -> &'a FunctionInfo,
+    arguments: usize,
+) -> Option<T> {
+    let shapes = tied
+        .iter()
+        .map(|&candidate| declared_call_shape(function_of(candidate), arguments).map(Some))
+        .collect::<Option<Vec<_>>>()?;
+    match declaration_dominance_maxima(src, &shapes).as_slice() {
+        [selected] => Some(tied[*selected]),
+        _ => None,
+    }
+}
+
 pub(super) fn most_specific_indices(
     parameter_shapes: &[&[Ty]],
     at_least_as_specific: impl Fn(usize, Ty, Ty) -> bool,
@@ -112,22 +142,56 @@ fn declaration_maxima(
         (generic.len(), generic.len()),
         "every declaration-specificity shape must carry its genericity fact"
     );
-    let classifier_shapes = receivers
+    // Declarations over no type parameter compare by their full types. A type variable has no
+    // identity in that comparison (an enclosing declaration's parameter and a candidate's own
+    // read alike), so a set with a generic declaration compares classifiers and leaves the rest
+    // to the generic signature steps that follow. A parameter that takes a lambda (a function type
+    // or a functional interface) is compared by its function shape, whose parameters are
+    // contravariant, so those sets also keep the classifier comparison for the steps that follow.
+    let takes_lambda = |ty: &Ty| super::sam::function_shape(src, *ty).is_some();
+    let full_types = generic.iter().all(|generic| !generic)
+        && !receivers
+            .iter()
+            .flatten()
+            .chain(
+                parameter_shapes
+                    .iter()
+                    .flat_map(|parameters| parameters.iter()),
+            )
+            .any(takes_lambda);
+    let specificity_shapes = receivers
         .iter()
         .zip(parameter_shapes)
-        .map(|(receiver, parameters)| classifier_shape(*receiver, parameters))
+        .map(|(receiver, parameters)| {
+            if full_types {
+                specificity_shape(*receiver, parameters)
+            } else {
+                classifier_shape(*receiver, parameters)
+            }
+        })
         .collect::<Vec<_>>();
-    let borrowed = classifier_shapes
+    let borrowed = specificity_shapes
         .iter()
         .map(Vec::as_slice)
         .collect::<Vec<_>>();
     let mut maximal = most_specific_indices(&borrowed, |_, left, right| {
-        classifier_at_least_as_specific(src, left, right)
+        type_at_least_as_specific(src, left, right)
     });
     if maximal.iter().any(|index| !generic[*index]) {
         maximal.retain(|index| !generic[*index]);
     }
     maximal
+}
+
+/// A declaration's receiver and value parameters as specificity compares them: the full types,
+/// nullability and type arguments with their projections included, over their declared bounds, as
+/// kotlinc's specificity check compares the declarations' types.
+fn specificity_shape(receiver: Option<Ty>, parameters: &[Ty]) -> Vec<Ty> {
+    receiver
+        .iter()
+        .chain(parameters.iter())
+        .map(|&parameter| open_type_parameters(parameter))
+        .collect()
 }
 
 /// A declaration's receiver and value parameters as the classifiers specificity compares.
@@ -144,10 +208,14 @@ fn classifier_shape(receiver: Option<Ty>, parameters: &[Ty]) -> Vec<Ty> {
         .collect()
 }
 
-fn classifier_at_least_as_specific(src: &dyn SymbolSource, left: Ty, right: Ty) -> bool {
+fn type_at_least_as_specific(src: &dyn SymbolSource, left: Ty, right: Ty) -> bool {
     left == right
         || super::resolution_subtype(src, left, right)
-        || builtin_numeric_is_more_specific(left.canonical_semantic(), right.canonical_semantic())
+        || (left.is_nullable() == right.is_nullable()
+            && builtin_numeric_is_more_specific(
+                left.non_null().canonical_semantic(),
+                right.non_null().canonical_semantic(),
+            ))
 }
 
 /// kotlinc compares builtin numeric declarations even when neither type is a subtype. The literal's

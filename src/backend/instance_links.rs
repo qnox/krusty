@@ -52,6 +52,9 @@ pub enum InstanceEntry {
     /// declares: only the declaring file knows the class's object layout, so it answers with a
     /// function of one reference that returns the test's result.
     TypeTest(TypeName),
+    /// A compiler-generated entry published by another dependency support unit (file initializer or
+    /// static field reader/writer).
+    DependencySupport(crate::ir::DependencySupportEntry),
 }
 
 impl InstanceEntry {
@@ -63,7 +66,8 @@ impl InstanceEntry {
             | Self::EnumMember { .. }
             | Self::Constructor { .. }
             | Self::ConstructorDefaults { .. }
-            | Self::TypeTest(_) => None,
+            | Self::TypeTest(_)
+            | Self::DependencySupport(_) => None,
         }
     }
 }
@@ -104,11 +108,31 @@ pub fn link_reads<V: Clone>(
         .flat_map(|root| crate::ir::value_namespace_expressions(ir, root))
     {
         let instance = match ir.expr(expression) {
-            IrExpr::EnumEntry { classifier, name } => InstanceEntry::EnumConstant(EnumConstant {
+            IrExpr::EnumEntry {
+                classifier,
+                name,
+                self_receiver: None,
+            } => InstanceEntry::EnumConstant(EnumConstant {
                 classifier: *classifier,
                 name: name.clone(),
             }),
             IrExpr::SingletonValue { classifier } => InstanceEntry::Object(*classifier),
+            IrExpr::Call {
+                callee,
+                dispatch_receiver: None,
+                ..
+            } => match &**callee {
+                crate::ir::Callee::DependencySupportEntry { entry, .. } => {
+                    let instance = InstanceEntry::DependencySupport(entry.clone());
+                    if let std::collections::hash_map::Entry::Vacant(slot) = reads.entry(instance) {
+                        if let Some(link) = links.read(slot.key().clone(), true, &mut allocate) {
+                            slot.insert(link);
+                        }
+                    }
+                    continue;
+                }
+                _ => continue,
+            },
             node => match super::enums::StaticMember::of(node) {
                 Some((classifier, member)) => InstanceEntry::EnumMember { classifier, member },
                 None => continue,
@@ -123,7 +147,8 @@ pub fn link_reads<V: Clone>(
             }
             InstanceEntry::Constructor { .. }
             | InstanceEntry::ConstructorDefaults { .. }
-            | InstanceEntry::TypeTest(_) => continue,
+            | InstanceEntry::TypeTest(_)
+            | InstanceEntry::DependencySupport(_) => continue,
         };
         if declared_here || reads.contains_key(&instance) {
             continue;

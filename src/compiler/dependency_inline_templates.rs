@@ -59,6 +59,11 @@ impl DependencyInlineTemplates for KlibInlineTemplates {
         }
         let bodies = self.platform.klib_dependency_body_facts()?;
         let selected = realization.klib_body_callable()?;
+        // Checked source calls carry the source operand frame. Only a call that has already gone
+        // through its producer plugin's call lowering can expand the compiled template.
+        if selected.compiled_parameters().is_some() {
+            return None;
+        }
         let checked = crate::resolve::for_checked_klib_bodies(
             self.platform.as_ref(),
             bodies.bodies(),
@@ -100,6 +105,15 @@ impl DependencyInlineTemplates for KlibInlineTemplates {
             type_parameters: template.type_parameters,
             class_type_parameters: template.class_type_parameters,
         })
+    }
+
+    fn inline_property_getter(
+        &self,
+        property: crate::fir::ExternalPropertyId,
+    ) -> Option<(ExternalCallableId, bool)> {
+        let getter = self.platform.external_property(property)?.getter;
+        let inline = self.platform.external_callable(getter)?.callable.inline;
+        (inline != crate::libraries::InlineKind::None).then_some((getter, inline.must_inline()))
     }
 
     fn expands_every_call(&self) -> bool {

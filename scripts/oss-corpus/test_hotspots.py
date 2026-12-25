@@ -33,6 +33,16 @@ class Hotspots(unittest.TestCase):
             'krusty::main;[libc.so.6]': 1,
         })
 
+    def test_dso_keeps_only_samples_with_a_frame_in_it(self):
+        perf = PERF_SCRIPT + """
+java
+\t    7f0002 JVM_Sleep+0x1 (/usr/lib/jvm/libjvm.so)
+\t    7f0003 start_thread+0x3 (/usr/lib/libc.so.6)
+"""
+        lines = perf.splitlines(keepends=True)
+        self.assertEqual(sum(hotspots.fold(lines).values()), 4)
+        self.assertEqual(sum(hotspots.fold(lines, r'/w/krusty$').values()), 3)
+
     def test_functions_rank_by_their_own_samples(self):
         stacks = hotspots.fold(PERF_SCRIPT.splitlines(keepends=True))
         self.assertEqual(hotspots.rank(stacks), dict(samples=3, functions=[

@@ -129,6 +129,7 @@ impl BodyLowering<'_> {
         }
         lowered.push(self.ir.add_expr(IrExpr::Break {
             label: Some(label.clone()),
+            inline_return: false,
         }));
         let body = self.ir.add_expr(IrExpr::Block {
             stmts: lowered,
@@ -181,6 +182,7 @@ impl BodyLowering<'_> {
         };
         let exit = self.ir.add_expr(IrExpr::Break {
             label: Some(frame.label),
+            inline_return: true,
         });
         Ok(Some(self.ir.add_expr(IrExpr::Block {
             stmts: vec![value, exit],
@@ -371,13 +373,22 @@ impl BodyLowering<'_> {
     }
 
     /// Whether `id` is a value no statement can change: a constant, or a read of a parameter, a
-    /// `val` or a temporary.
+    /// `val` or a temporary, but never of a `var` a lambda captures in a shared cell.
     fn reads_immutable_value(&self, id: KlibIrExprId) -> bool {
         let symbol = match &self.arena.expr(id).kind {
             KlibIrExprKind::Const(_) => return true,
             KlibIrExprKind::GetValue { symbol, .. } => symbol,
             _ => return false,
         };
+        // A shared cell a lambda captures holds a `var` another statement can change.
+        if self.captured_cell(symbol).is_some()
+            || self
+                .captures
+                .get(symbol)
+                .is_some_and(|capture| capture.cell.is_some())
+        {
+            return false;
+        }
         self.compiler_aliases.contains_key(symbol)
             || self.header.value(symbol).is_some()
             || self

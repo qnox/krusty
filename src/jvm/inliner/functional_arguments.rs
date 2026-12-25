@@ -425,7 +425,7 @@ fn keeps_value(
 /// of its `lambdas` lambdas: the uses `markPlacesForInlineAndRemoveInlinable` and
 /// `AnonymousObjectTransformer` give it. A lambda is invoked when a `FunctionN.invoke` is called on
 /// it, and retained when it is an argument of a regenerated object's `<init>`; a parameter null
-/// check is no use. `Err` names any other use, and a lambda the body both invokes and retains.
+/// check is no use. `Err` names any other use.
 pub fn lambda_placements(
     node: &MethodNode,
     parameters: &Parameters,
@@ -471,11 +471,7 @@ pub fn lambda_placements(
         match *slot {
             InlineLambdaPlacement::Unused => *slot = placement,
             current if current == placement => {}
-            _ => {
-                return Err(format!(
-                    "inline lambda {lambda} is both invoked and retained"
-                ))
-            }
+            _ => *slot = InlineLambdaPlacement::InvokedAndRetained,
         }
     }
     Ok(placements)

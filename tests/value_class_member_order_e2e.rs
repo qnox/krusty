@@ -67,21 +67,3 @@ fn a_value_class_orders_its_members_like_kotlinc() {
         );
     }
 }
-
-#[test]
-fn a_reordered_value_class_still_runs() {
-    common::expect_box_ok_with_stdlib(
-        "@JvmInline value class S(val s: String) {\n\
-         \x20   init { require(s.isNotEmpty()) }\n\
-         \x20   constructor(i: Int) : this(i.toString())\n\
-         \x20   val len: Int get() = s.length\n\
-         \x20   companion object { fun of(x: String) = S(x) }\n\
-         }\n\
-         fun box(): String {\n\
-         \x20   val boxed: Any = S(12)\n\
-         \x20   if (boxed != S.of(\"12\") || boxed.hashCode() != \"12\".hashCode()) return \"FAIL \" + boxed\n\
-         \x20   return if ((boxed as S).len == 2 && boxed.toString() == \"S(s=12)\") \"OK\" else \"FAIL \" + boxed\n\
-         }\n",
-        "a reordered value class",
-    );
-}

@@ -250,6 +250,11 @@ pub(super) struct UpperBoundViolationState {
     alias_declaration: bool,
     /// The outer written type supplying fallback source for synthesized nested alias arguments.
     written_source: Option<Span>,
+    /// The references being resolved are the erased view of a declaration that is also resolved
+    /// with its own type-parameter identities. The semantic view checks the bounds; the erased
+    /// one reads a bounded parameter as its bound, which no argument of the written type needs
+    /// to satisfy.
+    erased_view: bool,
 }
 
 impl Checker<'_> {
@@ -271,7 +276,9 @@ impl Checker<'_> {
     /// Check the written arguments of `reference`, which the checker resolved to the classifier
     /// application `resolved`. Arguments nested in `reference` are applications of their own.
     pub(super) fn check_type_reference_bounds(&mut self, reference: &TypeRef, resolved: Ty) {
-        if self.upper_bound_violations.unchecked_reference == Some(reference.span) {
+        if self.upper_bound_violations.erased_view
+            || self.upper_bound_violations.unchecked_reference == Some(reference.span)
+        {
             return;
         }
         self.check_written_application_bounds(&reference.targs, resolved);
@@ -316,6 +323,50 @@ impl Checker<'_> {
         for (_, bound) in bounds {
             self.check_callable_type_parameter_bound(scope, bound);
         }
+    }
+
+    /// Run `resolve` over the erased view of a declaration. When `checked_apart`, its semantic
+    /// view is resolved and checked separately, so this one reports no bound violation.
+    pub(super) fn with_physical_view<R>(
+        &mut self,
+        checked_apart: bool,
+        resolve: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let previous = self.upper_bound_violations.erased_view;
+        self.upper_bound_violations.erased_view = previous || checked_apart;
+        let result = resolve(self);
+        self.upper_bound_violations.erased_view = previous;
+        result
+    }
+
+    /// The erased parameter and receiver types of a local function's lifted callable. With type
+    /// parameters the semantic view resolves and checks the same references.
+    pub(super) fn erased_local_signature(
+        &mut self,
+        annotations: &CheckerScope<'_>,
+        erased: &CheckerScope<'_>,
+        function: &crate::ast::FunDecl,
+    ) -> (Vec<Ty>, Option<Ty>) {
+        self.with_physical_view(!function.type_params.is_empty(), |checker| {
+            let params = checker.local_parameter_types(annotations, erased, &function.params);
+            let receiver = function
+                .receiver
+                .as_ref()
+                .map(|receiver| checker.type_ref_ty(erased, receiver));
+            (params, receiver)
+        })
+    }
+
+    /// The erased declared result type of a local function.
+    pub(super) fn erased_local_return(
+        &mut self,
+        erased: &CheckerScope<'_>,
+        function: &crate::ast::FunDecl,
+        written: &TypeRef,
+    ) -> Ty {
+        self.with_physical_view(!function.type_params.is_empty(), |checker| {
+            checker.type_ref_ty(erased, written)
+        })
     }
 
     /// Run `resolve` with the outermost application of `reference` exempt from the bound check.
@@ -870,49 +921,71 @@ impl<'a> Checker<'a> {
         class: &crate::ast::ClassDecl,
         declaration: crate::fir::DeclarationId,
     ) -> bool {
-        let Some(header) = self
+        let Some(parents) = self
             .resolved_index
             .and_then(|index| index.classifier_header(declaration))
+            .and_then(|header| header.checked_parents.as_ref())
         else {
             return false;
         };
         if class.base_class.is_some() != class.base_class_span.is_some() {
             return false;
         }
+        // Pass 1 sees the whole file and promotes a parenless superclass written without a
+        // primary constructor out of the supertype list; a bounded Pass-2 declaration unit cannot
+        // see a base declared in another unit and keeps it among the supertypes. The semantic
+        // header already decided which written entry is the superclass.
+        let promoted = if class.base_class.is_none() && parents.explicit_superclass.is_some() {
+            crate::ast::parenless_base_supertype(class, |name| {
+                self.select_classifier(scope, name)
+                    .found()
+                    .and_then(|owner| self.resolver().classifier(owner))
+                    .is_some_and(|classifier| !classifier.is_interface())
+            })
+            .and_then(|name| {
+                class
+                    .supertypes
+                    .iter()
+                    .position(|reference| reference.name == name)
+            })
+        } else {
+            None
+        };
+        if parents.supertypes.len() + usize::from(promoted.is_some()) != class.supertypes.len() {
+            return false;
+        }
         let spellings = self.finalized_declaration_spellings(Some(declaration));
-        if let (Some(name), Some(span)) = (class.base_class.as_ref(), class.base_class_span) {
-            if header.interfaces.len() != class.supertypes.len() {
-                return false;
+        for (index, reference) in class.supertypes.iter().enumerate() {
+            if promoted == Some(index) {
+                if let Some(superclass) = parents.explicit_superclass {
+                    let policy_depth = self.push_type_use_policies(scope, reference.span.lo);
+                    self.record_finalized_declaration_type(
+                        reference,
+                        superclass.get(),
+                        &spellings.superclass,
+                    );
+                    self.active_lexical_policies.truncate(policy_depth);
+                }
+                continue;
             }
-            for (index, (reference, resolved)) in class
-                .supertypes
-                .iter()
-                .zip(header.interfaces.iter())
-                .enumerate()
-            {
+            let slot = index - usize::from(promoted.is_some_and(|promoted| promoted < index));
+            if let Some(resolved) = parents.supertypes[slot] {
+                let spelling = match parents.listed_superclass {
+                    Some(superclass) if slot == superclass => &spellings.superclass,
+                    Some(superclass) if slot > superclass => spellings.supertype(slot - 1),
+                    _ => spellings.supertype(slot),
+                };
                 let policy_depth = self.push_type_use_policies(scope, reference.span.lo);
-                self.record_finalized_declaration_type(
-                    reference,
-                    resolved.get(),
-                    spellings.supertype(index),
-                );
+                self.record_finalized_declaration_type(reference, resolved.get(), spelling);
                 self.active_lexical_policies.truncate(policy_depth);
             }
-            let Some(superclass) = header.superclass else {
-                return false;
-            };
-            // A superclass constructor call keeps its written type apart from the call; only the
-            // arguments and the reference's span take part in the check.
-            let reference = TypeRef {
-                name: name.clone(),
-                flags: crate::ast::TrFlags::default(),
-                arg: None,
-                targs: class.base_type_args.clone(),
-                span,
-                fun_params: Box::new([]),
-                fun_context_count: 0,
-                qualifier_arguments: Default::default(),
-            };
+        }
+        if let (Some(name), Some(span), Some(superclass)) = (
+            class.base_class.as_deref(),
+            class.base_class_span,
+            parents.explicit_superclass,
+        ) {
+            let reference = super::base_class_type_ref(name, &class.base_type_args, span);
             let policy_depth = self.push_type_use_policies(scope, span.lo);
             self.record_finalized_declaration_type(
                 &reference,
@@ -920,21 +993,6 @@ impl<'a> Checker<'a> {
                 &spellings.superclass,
             );
             self.active_lexical_policies.truncate(policy_depth);
-        } else {
-            let resolved = header.declared_supertypes().collect::<Vec<_>>();
-            if resolved.len() != class.supertypes.len() {
-                return false;
-            }
-            for (index, (reference, resolved)) in class.supertypes.iter().zip(resolved).enumerate()
-            {
-                let policy_depth = self.push_type_use_policies(scope, reference.span.lo);
-                self.record_finalized_declaration_type(
-                    reference,
-                    resolved.get(),
-                    spellings.supertype(index),
-                );
-                self.active_lexical_policies.truncate(policy_depth);
-            }
         }
         true
     }

@@ -38,7 +38,7 @@ impl Checker<'_> {
             // reported, and that error explains the module. Anywhere else the header is complete.
             _ if self.diags.has_errors() => Vec::new(),
             Some(interfaces) => {
-                self.diags.error(
+                self.diags.internal_error(
                     cl.span,
                     format!(
                         "internal error: finalized interface-delegation count {} does not match source count {}",
@@ -49,7 +49,7 @@ impl Checker<'_> {
                 Vec::new()
             }
             None => {
-                self.diags.error(
+                self.diags.internal_error(
                     cl.span,
                     "internal error: interface delegation has no finalized classifier header",
                 );
@@ -101,7 +101,7 @@ impl Checker<'_> {
             Some(calls) => {
                 self.interface_delegate_calls.insert(value, calls);
             }
-            None => self.diags.error(
+            None => self.diags.internal_error(
                 self.span(value),
                 "internal error: the delegate does not implement a forwarded interface member",
             ),

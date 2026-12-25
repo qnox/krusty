@@ -315,7 +315,7 @@ fn a_local_call_that_forwards_a_holder_obliges_the_callee_parameter() {
     let make = forwarding_lambda(&mut ir, None);
     let captured = ir.add_expr(IrExpr::GetValue(0));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(crate::ir::Callee::Local(make)),
+        callee: Box::new(crate::ir::Callee::local(make)),
         dispatch_receiver: None,
         args: vec![captured],
     });

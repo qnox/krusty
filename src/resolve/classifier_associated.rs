@@ -351,6 +351,7 @@ impl Checker<'_> {
         }
         let reported = self.report_inapplicable_candidates(
             InapplicableTopLevelCall {
+                scope,
                 call,
                 name,
                 args,
@@ -604,10 +605,9 @@ impl Checker<'_> {
                 target_span,
                 format!("overload resolution ambiguity for property '{name}'"),
             ),
-            TopLevelPropertySelection::MissingContext(..) => self.diags.error(
-                target_span,
-                format!("No context argument for '{name}' found."),
-            ),
+            TopLevelPropertySelection::MissingContext(..) => {
+                self.no_context_argument(target_span, name)
+            }
             TopLevelPropertySelection::None => {}
         }
     }

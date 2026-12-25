@@ -7,8 +7,7 @@
 //! without a declared accessor reads or writes its backing field. What a slot physically is stays
 //! the target's, which is why the slot lookup is the caller's.
 
-use crate::fir::ResolvedPropertyOverrideTarget;
-use crate::ir::{ClassId, FunId, IrFile, IrLocalPropertyLayout};
+use crate::ir::{ClassId, FunId, IrFile, IrLocalPropertyLayout, IrPropertyImplementation};
 
 use super::{local_property_target, SlotKey};
 
@@ -21,11 +20,33 @@ pub enum AccessorRole {
 
 impl AccessorRole {
     /// The table key of this accessor of `target`.
-    pub fn key(self, target: ResolvedPropertyOverrideTarget) -> SlotKey {
-        match self {
-            Self::Getter => SlotKey::Getter(target),
-            Self::Setter => SlotKey::Setter(target),
+    pub fn key(self, target: impl Into<IrPropertyImplementation>) -> SlotKey {
+        match (self, target.into()) {
+            (Self::Getter, IrPropertyImplementation::Checked(target)) => SlotKey::Getter(target),
+            (Self::Setter, IrPropertyImplementation::Checked(target)) => SlotKey::Setter(target),
+            (Self::Getter, IrPropertyImplementation::Lexical { owner, property }) => {
+                SlotKey::LexicalGetter { owner, property }
+            }
+            (Self::Setter, IrPropertyImplementation::Lexical { owner, property }) => {
+                SlotKey::LexicalSetter { owner, property }
+            }
         }
+    }
+}
+
+impl SlotKey {
+    pub(super) fn property_implementation(&self) -> Option<(IrPropertyImplementation, bool)> {
+        Some(match *self {
+            Self::Getter(target) => (target.into(), false),
+            Self::Setter(target) => (target.into(), true),
+            Self::LexicalGetter { owner, property } => {
+                (IrPropertyImplementation::Lexical { owner, property }, false)
+            }
+            Self::LexicalSetter { owner, property } => {
+                (IrPropertyImplementation::Lexical { owner, property }, true)
+            }
+            _ => return None,
+        })
     }
 }
 
@@ -136,7 +157,9 @@ mod tests {
         let target = local_property_target(&ir, owner, 0).expect("a dispatch target");
         assert_eq!(
             member_property_access(&ir, owner, 0, AccessorRole::Getter, slot),
-            Some(MemberPropertyAccess::Dispatch(SlotKey::Getter(target)))
+            Some(MemberPropertyAccess::Dispatch(
+                AccessorRole::Getter.key(target)
+            ))
         );
     }
 

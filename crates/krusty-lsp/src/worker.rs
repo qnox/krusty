@@ -379,6 +379,8 @@ impl From<DocumentAnalysis> for AnalysisResponse {
                         DiagnosticKind::ValReassignment => 3,
                         DiagnosticKind::Actualization => 4,
                         DiagnosticKind::PluginRefusal => 5,
+                        DiagnosticKind::InternalInvariant => 6,
+                        DiagnosticKind::Lowering => 7,
                     },
                     message: diagnostic.msg,
                 })
@@ -425,10 +427,13 @@ impl AnalysisResponse {
                         3 => DiagnosticKind::ValReassignment,
                         4 => DiagnosticKind::Actualization,
                         5 => DiagnosticKind::PluginRefusal,
+                        6 => DiagnosticKind::InternalInvariant,
+                        7 => DiagnosticKind::Lowering,
                         _ => DiagnosticKind::Compiler,
                     },
                     msg: diagnostic.message,
                     file: 0,
+                    notes: Vec::new(),
                 })
                 .collect(),
             hover: self.hover,
@@ -1602,6 +1607,7 @@ mod tests {
             msg: msg.to_string(),
             identity: None,
             file: 0,
+            notes: Vec::new(),
         };
         let analysis = DocumentAnalysis::with_diagnostics(vec![
             diagnostic(krusty::diag::names::DEPRECATION, "deprecated"),

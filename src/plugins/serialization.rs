@@ -57,7 +57,7 @@ use crate::libraries::InlineKind;
 use crate::names::property_getter_name;
 use crate::plugins::{
     FrontendCallable, FrontendClassContext, FrontendExpressionContext, IrPlugin, PluginContext,
-    PluginExpressionPlan,
+    PluginExpressionPlan, PluginOperationPlan,
 };
 use crate::types::{type_name, Ty, TyKind, TypeName};
 
@@ -406,6 +406,7 @@ fn call_generated_serializer(
         index,
         receiver,
         args: args.into_iter().map(Some).collect(),
+        type_arguments: Box::default(),
     });
     ir.set_logical_type(call, ret);
     declare_runtime_call(ir, call, &params);
@@ -815,23 +816,22 @@ fn is_nullable(ty: &Ty) -> bool {
     ty.is_nullable()
 }
 
-/// Wrap an element serializer in `.nullable` (`BuiltinSerializersKt.getNullable(s)`), the way kotlinc
+/// Wrap an element serializer in `.nullable` (the `nullable` extension property), the way kotlinc
 /// builds the element serializer for a NULLABLE property carrying an explicit serializer — the nullable
 /// descriptor's `serialName` gains the trailing `?`.
-fn wrap_nullable_serializer(ir: &mut IrFile, base: ExprId) -> ExprId {
-    let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Static {
-            owner: type_name("kotlinx/serialization/builtins/BuiltinSerializersKt"),
-            name: "getNullable".to_string(),
-            descriptor: "(Lkotlinx/serialization/KSerializer;)Lkotlinx/serialization/KSerializer;"
-                .to_string(),
-            inline: InlineKind::None,
-        }),
-        dispatch_receiver: None,
-        args: vec![base],
-    });
-    declare_runtime_call(ir, call, &[class_ty(KSERIALIZER_FQ)]);
-    call
+fn wrap_nullable_serializer(ir: &mut IrFile, base: ExprId, serialized: Ty) -> ExprId {
+    let runtime = runtime_bindings::SerializationRuntime::of(ir);
+    let call = runtime_bindings::SerializationRuntime::extension_call(
+        ir,
+        &runtime.nullable_serializer,
+        base,
+    );
+    runtime_bindings::SerializationRuntime::with_type_arguments(
+        ir,
+        call,
+        &runtime.nullable_serializer,
+        &[serialized.non_null()],
+    )
 }
 
 /// The element serializer for property `name` of type `ty` IF it is contextual (`name` ∈ `contextual`):
@@ -844,7 +844,7 @@ fn contextual_serializer_for(ir: &mut IrFile, is_contextual: bool, ty: &Ty) -> O
     let classifier = ty.non_null().obj_internal()?;
     let base = build_contextual_serializer(ir, classifier);
     Some(if is_nullable(ty) {
-        wrap_nullable_serializer(ir, base)
+        wrap_nullable_serializer(ir, base, *ty)
     } else {
         base
     })
@@ -1086,11 +1086,14 @@ impl IrPlugin for SerializationPlugin {
         ctx: &FrontendExpressionContext<'_>,
         plans: &mut Vec<(crate::ast::ExprId, PluginExpressionPlan)>,
     ) {
-        let serializer_package = type_name("kotlinx/serialization");
         let serializer_type = type_name(KSERIALIZER_FQ);
         let serializable_annotation = type_name(SERIALIZABLE_FQ);
         for call in &ctx.calls {
             if let Some(plan) = descriptor_element::plan(ctx, call) {
+                plans.push((call.expression, plan));
+                continue;
+            }
+            if let Some(plan) = intrinsic_serializer::plan_call(ctx, call) {
                 plans.push((call.expression, plan));
                 continue;
             }
@@ -1130,7 +1133,7 @@ impl IrPlugin for SerializationPlugin {
                 let format = receiver_ty.kotlin_class_internal()?;
                 let mut data = vec![format];
                 data.extend(spelling);
-                Some(PluginExpressionPlan {
+                Some(PluginExpressionPlan::Operation(PluginOperationPlan {
                     plugin: "serialization",
                     operation,
                     data,
@@ -1138,66 +1141,29 @@ impl IrPlugin for SerializationPlugin {
                     implicit_receiver: false,
                     operands: vec![(receiver, receiver_ty), (*argument, call.params[0])],
                     synthesized: Vec::new(),
-                })
+                }))
             })();
             if let Some(plan) = round_trip {
                 plans.push((call.expression, plan));
                 continue;
             }
-            // A declaration carrying this plugin marker was generated only after the annotated
-            // classifier was validated. That selected declaration is sufficient semantic evidence
-            // even when a bounded Pass-2 source view does not contain the classifier's annotation
-            // syntax. The generic library `serializer<T>()` intrinsic has no such declaration-owned
-            // proof and still requires the source annotation below.
-            let declaration_owned = call.implementation.is_some();
-            let implementation = call.implementation.or_else(|| {
-                let signature = call.generic_sig.as_ref()?;
-                (call.owner.namespace() == serializer_package
-                    && call.name == "serializer"
-                    && call.params.is_empty()
-                    && call.inline.can_inline()
-                    && signature.formals.len() == 1
-                    && signature.params.is_empty()
-                    && signature.ret.kotlin_class_internal() == Some(serializer_type))
-                .then_some(crate::libraries::PluginExpressionDeclaration {
-                    plugin: "serialization",
-                    operation: "serializer",
-                })
-            });
-            let Some(implementation) = implementation else {
+            let Some(implementation) = call.implementation else {
                 continue;
             };
             if implementation.plugin != "serialization" || implementation.operation != "serializer"
             {
                 continue;
             }
-            let return_classifier = || {
-                (call.ret.kotlin_class_internal() == Some(serializer_type))
-                    .then(|| call.ret.type_args().first().copied())
-                    .flatten()
-                    .and_then(Ty::kotlin_class_internal)
-            };
             // A generated declaration such as `Box.serializer(KSerializer<T>)` has method type
             // argument `T`, but the operation constructs a serializer for `Box<T>`. Its selected
-            // return is therefore authoritative. The standalone reified `serializer<T>()`
-            // intrinsic has no declaration owner, so its resolved method type argument names the
-            // serialized classifier directly.
-            let classifier = if declaration_owned {
-                return_classifier()
-            } else {
-                match call.type_arguments.as_slice() {
-                    [Some(classifier)] => classifier.kotlin_class_internal(),
-                    _ => None,
-                }
-            };
-            let Some(classifier) = classifier else {
+            // return is therefore authoritative.
+            let Some(classifier) = (call.ret.kotlin_class_internal() == Some(serializer_type))
+                .then(|| call.ret.type_args().first().copied())
+                .flatten()
+                .and_then(Ty::kotlin_class_internal)
+            else {
                 continue;
             };
-            if !declaration_owned
-                && !ctx.has_classifier_annotation(classifier, serializable_annotation)
-            {
-                continue;
-            }
             let operands = call
                 .argument_slots
                 .iter()
@@ -1209,7 +1175,7 @@ impl IrPlugin for SerializationPlugin {
             }
             plans.push((
                 call.expression,
-                PluginExpressionPlan {
+                PluginExpressionPlan::Operation(PluginOperationPlan {
                     plugin: implementation.plugin,
                     operation: implementation.operation,
                     data: vec![classifier, call.owner],
@@ -1217,7 +1183,7 @@ impl IrPlugin for SerializationPlugin {
                     implicit_receiver: false,
                     operands,
                     synthesized: Vec::new(),
-                },
+                }),
             ));
         }
     }
@@ -1558,6 +1524,7 @@ mod tests {
                 explicit_receiver: None,
                 implicit_receiver: None,
                 owner: type_name("demo/Box$Companion"),
+                top_level_package: None,
                 name: "serializer".to_owned(),
                 params: vec![serializer(inner)],
                 ret: serializer(boxed),
@@ -1576,11 +1543,14 @@ mod tests {
         let mut plans = Vec::new();
         SerializationPlugin::default().plan_frontend_expressions(&context, &mut plans);
         assert_eq!(plans.len(), 1);
+        let PluginExpressionPlan::Operation(plan) = &plans[0].1 else {
+            panic!("expected operation plan");
+        };
         assert_eq!(
-            plans[0].1.data,
+            plan.data,
             [type_name("demo/Box"), type_name("demo/Box$Companion")]
         );
-        assert_eq!(plans[0].1.operands, [(argument, serializer(inner))]);
+        assert_eq!(plan.operands, [(argument, serializer(inner))]);
     }
 
     #[test]
@@ -1599,6 +1569,7 @@ mod tests {
             explicit_receiver: None,
             implicit_receiver: Some(builder),
             owner: type_name(descriptor_element::SERIAL_DESCRIPTORS_FQ),
+            top_level_package: Some(type_name("kotlinx/serialization/descriptors")),
             name: "element$default".to_owned(),
             params: params.clone(),
             ret: Ty::Unit,
@@ -1625,7 +1596,9 @@ mod tests {
             &mut plans,
         );
         assert_eq!(plans.len(), 1);
-        let plan = &plans[0].1;
+        let PluginExpressionPlan::Operation(plan) = &plans[0].1 else {
+            panic!("expected operation plan");
+        };
         assert_eq!(plan.operation, "descriptorElementDefaultAnnotations");
         assert!(plan.types.is_empty());
         // With no singleton accessor published for it, the element's serializer is the

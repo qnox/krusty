@@ -53,6 +53,10 @@ pub(super) enum TempRole {
     BooleanOperand,
     /// A vararg array under construction.
     VarargArray,
+    /// The temporary kotlinc declares for a platform value checked in place. Its store and loads
+    /// fold into a `dup` afterwards, so it holds no value; its slot is reserved while the checked
+    /// value is evaluated and the unused-slot pass closes the gap it leaves.
+    PlatformValueCheck,
     /// The packed argument array passed to high-arity `FunctionN.invoke`.
     FunctionArguments,
     /// A `try` expression's result, parked across the finalizer.
@@ -184,7 +188,13 @@ impl FrameMap {
 
     /// Enter a keyed local of type `ty` and return its slot.
     pub(super) fn enter(&mut self, key: FrameKey, ty: Ty) -> u16 {
-        self.push(Occupant::Key(key), ty).1
+        self.push_with_peak(Occupant::Key(key), ty, true).1
+    }
+
+    /// Enter a keyed temporary that may be eliminated by bytecode peephole folding without
+    /// advancing [`Self::peak`].
+    pub(super) fn enter_without_peak(&mut self, key: FrameKey, ty: Ty) -> u16 {
+        self.push_with_peak(Occupant::Key(key), ty, false).1
     }
 
     /// Record a keyed local at the current cursor without occupying its slot yet.
@@ -383,6 +393,10 @@ impl FrameMap {
     }
 
     fn push(&mut self, occupant: Occupant, ty: Ty) -> (u32, u16) {
+        self.push_with_peak(occupant, ty, true)
+    }
+
+    fn push_with_peak(&mut self, occupant: Occupant, ty: Ty, record_peak: bool) -> (u32, u16) {
         let id = self.next_id;
         self.next_id += 1;
         let slot = self.size;
@@ -394,7 +408,11 @@ impl FrameMap {
             words,
         });
         self.size += words;
-        self.record_growth();
+        if record_peak {
+            self.record_growth();
+        } else {
+            self.max = self.max.max(self.size);
+        }
         (id, slot)
     }
 

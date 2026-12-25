@@ -52,6 +52,34 @@ impl BodyFirChecker<'_> {
         )
     }
 
+    /// Whether this `super` dispatch targets an enclosing class rather than the current storage
+    /// owner (so JVM lowering needs an `access$...$s...` bridge on that outer class). Inside the
+    /// class's own scope-scoped blocks (`with(x) { super.f() }`, member extensions, or receiver
+    /// lambdas), the receiver is not the innermost stack rung (`!receiver.current`), yet execution
+    /// still dispatches directly from the same class when inside that class's own methods.
+    fn is_enclosing_super_dispatch(
+        &self,
+        receiver: &crate::resolve::ImplicitReceiverSelection,
+    ) -> bool {
+        if let (Some(current), Some(target)) = (self.current_storage_owner(), receiver.classifier) {
+            if current == target {
+                return false;
+            }
+            if self
+                .index
+                .declaration_anchor(current)
+                .is_some_and(|anchor| {
+                    anchor.kind == crate::fir::DeclarationKind::EnumEntry
+                        && anchor.owner == Some(target)
+                })
+            {
+                return false;
+            }
+            return true;
+        }
+        !receiver.current
+    }
+
     /// As [`Self::selected_super_call`], but for a site that is a STATEMENT rather than an
     /// expression (`super.p = v`, whose selected setter is an ordinary super call whose single
     /// argument is the assigned value).
@@ -156,7 +184,7 @@ impl BodyFirChecker<'_> {
                 qualifier: target.qualifier,
                 owner: target.owner,
                 dispatch_owner,
-                enclosing_dispatch: !target.receiver.current,
+                enclosing_dispatch: self.is_enclosing_super_dispatch(&target.receiver),
                 kind,
                 name: target.name.clone(),
                 parameters: declaration_parameters.into_boxed_slice(),
@@ -178,6 +206,7 @@ impl BodyFirChecker<'_> {
             parameter_types: parameters.into_boxed_slice(),
             arguments: checked.into_boxed_slice(),
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         }))
     }
 }

@@ -29,11 +29,12 @@ pub(in super::super) fn follow_parameter_order(
 ///
 /// The edge is the checked argument-to-parameter identity. Whether that parameter's class bound
 /// later needs a platform carrier is a target decision. Omitted defaults never acquire an edge.
-pub(super) fn record(
+pub(in super::super) fn record(
     ir: &mut IrFile,
     call: ExprId,
     declaration_parameters: &[Ty],
     omitted: &[u32],
+    boundary_coercions: &[ExprId],
 ) {
     let omitted = omitted
         .iter()
@@ -60,14 +61,7 @@ pub(super) fn record(
                     argument,
                     parameter,
                     declaration,
-                    retarget_coercion: match ir.expr(argument) {
-                        IrExpr::TypeOp {
-                            op: crate::ir::IrTypeOp::ImplicitCoercion,
-                            type_operand,
-                            ..
-                        } => crate::types::ty_mentions_any_param(*type_operand),
-                        _ => false,
-                    },
+                    retarget_coercion: boundary_coercions.contains(&argument),
                 },
             )
         })
