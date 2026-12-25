@@ -159,6 +159,19 @@ fn write_class(
     metadata_policy::finish_public_synthetic_class(cw, env)
 }
 
+/// Seed every class's synthetic mapping tables (`$WhenMappings`, `$EntriesMappings`, and
+/// `$EntriesIntrinsicMappings`) in source order before emission.
+pub(super) fn seed_class_mappings(
+    ir: &IrFile,
+    facade: &str,
+    contexts: &[EmissionContext],
+    classifiers: &dyn krusty::backend::BackendClassifierSource,
+    run: &EmitRun,
+) {
+    super::when_mappings::seed(ir, facade, contexts, run);
+    seed(ir, facade, contexts, classifiers, run);
+}
+
 /// Number the `$EntriesMappings` fields of every class of this pass from the `entries` reads its
 /// code holds, ordered by where each read stands in the source: kotlinc claims them as it visits
 /// the class's declarations, lambdas in place, before any code is generated. Emission only reads
