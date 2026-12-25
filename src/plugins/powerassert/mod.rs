@@ -230,7 +230,6 @@ fn transform_call(
     let call = site.call;
     let enclosing = site.enclosing;
     let paths = {
-        let source_file = source.source;
         let finish = move |extraction: &mut transform::Extraction<'_, '_>, value: ExprId| {
             let values = extraction.values.clone();
             let mut captured = values.iter().map(|&(_, ty)| ty).collect::<Vec<_>>();
@@ -258,9 +257,17 @@ fn transform_call(
             );
             let parameters = captured.len();
             let implementation = extraction.function(name, captured, Ty::String, body);
+            let sequence = IrLiftingSequence {
+                source: extraction.source.source,
+                owner: "file".into(),
+                container: extraction.ir.functions[enclosing as usize]
+                    .name
+                    .as_str()
+                    .into(),
+            };
             let lambda = publish_lambda(
                 extraction.ir,
-                source_file,
+                sequence,
                 enclosing,
                 implementation,
                 parameters,
@@ -288,7 +295,7 @@ fn transform_call(
 /// The function value over `implementation`, placed as a lambda of the enclosing function.
 fn publish_lambda(
     ir: &mut IrFile,
-    source: crate::fir::SourceFileId,
+    sequence: IrLiftingSequence,
     enclosing: u32,
     implementation: u32,
     parameters: usize,
@@ -334,13 +341,8 @@ fn publish_lambda(
     });
     ir.set_logical_type(lambda, Ty::fun(Vec::new(), Ty::String));
     ir.note_synthesized_lambda(lambda);
-    let container = ir.functions[enclosing as usize].name.clone();
     ir.place_generated_lambda(
-        IrLiftingSequence {
-            source,
-            owner: "file".into(),
-            container: container.into(),
-        },
+        sequence,
         0,
         IrEnclosure::Function(enclosing),
         implementation,
