@@ -35,7 +35,6 @@ basics/k42000_crossmodule.kt
 basics/spread_operator_0.kt
 basics/unchecked_cast6.kt
 bce/bceCases.kt
-bce/delegatedProperty.kt
 bce/forEachIndexedTest.kt
 bce/inheritance.kt
 binaryOp/divisionByZero.kt
@@ -169,7 +168,6 @@ controlStructures/breakContinueInExpressions/inlinedBreakContinue/initializerBlo
 controlStructures/forInArray/forInDoubleArrayWithUpcast.kt
 controlStructures/forInArray/forInInlineClassArrayWithUpcast.kt
 controlStructures/kt2416.kt
-controlStructures/kt42455.kt
 controlStructures/tryCatchInExpressions/nonLocalReturnInTryFinally.kt
 controlStructures/tryCatchInExpressions/splitTry.kt
 controlflow/for_loops_array_nullable.kt
@@ -227,7 +225,6 @@ coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/inlineSuspendFunction.kt
 coroutines/inlineSuspendTypealias.kt
 coroutines/inlinedTryCatchFinally.kt
-coroutines/intLikeVarSpilling/listThrowablePairInOneSlot.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
 coroutines/iterateOverArray.kt
 coroutines/kt15017.kt
@@ -253,7 +250,6 @@ coroutines/multiModule/inlineMultiModuleWithInnerInlining.kt
 coroutines/nestedTryCatch.kt
 coroutines/overrideDefaultArgument.kt
 coroutines/recursiveSuspend.kt
-coroutines/returnsUnit1.kt
 coroutines/simpleSuspendCallableReference.kt
 coroutines/stackUnwinding/inlineSuspendFunction.kt
 coroutines/stackUnwinding/rethrowInFinallyWithSuspension.kt
@@ -435,7 +431,6 @@ inline/defaultArgsLateinitLowering.kt
 inline/defaultArgsLowering.kt
 inline/defaultArgsLoweringWithIntraModuleInliner.kt
 inline/getClass.kt
-inline/inline16.kt
 inline/inline21.kt
 inline/inline26.kt
 inline/kt67024.kt
@@ -445,7 +440,6 @@ inline/localObjectReturnedFromWhen.kt
 inline/multipleInheritanceClash.kt
 inline/nestedLabelsInlinedClashingAtFunctionsWithClosure.kt
 inline/privateProperty.kt
-inline/redundantCoercionsCleaner.kt
 inline/severalClosures.kt
 inlineArgsInPlace/arrayDequeRemoveAll.kt
 inlineArgsInPlace/noinlineParameter.kt
@@ -459,8 +453,6 @@ inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric.kt
 inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric2.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric2.kt
-inlineClasses/boxReturnValueInLambda/kt27586_1.kt
-inlineClasses/boxReturnValueInLambda/kt27586_2.kt
 inlineClasses/boxReturnValueOnOverride/covariantOverrideListVsMutableListGeneric.kt
 inlineClasses/boxReturnValueOnOverride/kt31585.kt
 inlineClasses/boxReturnValueOnOverride/kt31585Generic.kt
@@ -488,8 +480,6 @@ inlineClasses/correctBoxingForBranchExpressionsGeneric.kt
 inlineClasses/crossinlineWithInlineClassInParameterGeneric.kt
 inlineClasses/defaultFunctionsFromAnyForInlineClass.kt
 inlineClasses/defaultFunctionsFromAnyForInlineClassGeneric.kt
-inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFun.kt
-inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunGeneric.kt
 inlineClasses/dnnInValue.kt
 inlineClasses/equalityChecksGenericValueClassWrappingValueClass.kt
 inlineClasses/equalityForIndyLambdaParameter.kt
@@ -547,8 +537,6 @@ inlineClasses/unboxParameterOfSuspendLambdaBeforeInvoke.kt
 inlineClasses/unboxParameterOfSuspendLambdaBeforeInvokeGeneric.kt
 inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
 inlineClasses/valueClassInValueClass.kt
-inlineClasses/valueClassInstanceOfNumberAndComparableInInlineFunction.kt
-inlineEvaluationOrder/for.kt
 innerClass/inCallableReferenceLHSclassReference.kt
 innerNested/superConstructorCall/objectExtendsClassVararg.kt
 innerNested/superConstructorCall/objectExtendsInnerOfLocalVarargAndDefault.kt
@@ -622,7 +610,6 @@ ranges/forInIndices/forInArrayListIndices.kt
 ranges/forInIndices/kt43159_GenericArray.kt
 ranges/kt37370.kt
 ranges/kt37370a.kt
-ranges/unsigned/nullableLoopParameter/progressionExpression.kt
 reflection/functions/genericOverriddenFunction.kt
 reflection/kClassCompanion.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithInline.kt
@@ -674,11 +661,9 @@ regressions/invisibleJavaFieldYieldsToExtensionProperty.kt
 regressions/knownPrimaryConstructorRoles.kt
 regressions/kt10143.kt
 regressions/kt15196.kt
-regressions/kt2470.kt
 regressions/kt47279.kt
 regressions/libraryClassInheritedDefaults.kt
 regressions/libraryInterfaceTypeTests.kt
-regressions/libraryObjectValues.kt
 regressions/librarySamLambdaComparator.kt
 regressions/localInnerSuperclassProjection.kt
 regressions/memberLocalFunctions.kt
