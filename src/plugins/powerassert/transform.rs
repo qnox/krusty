@@ -7,7 +7,7 @@ use crate::ir::{
     Callee, ExprId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrFile, IrFunction, IrTypeOp,
     IrWhenOrigin,
 };
-use crate::parser::skip_trivia;
+use crate::parser::comment_binding::skip_trivia;
 use crate::plugins::PluginSourceView;
 use crate::types::Ty;
 
@@ -25,6 +25,44 @@ pub(super) struct Extraction<'a, 'b> {
     pub marks: Vec<Mark>,
     /// The locals the drawn values are kept in, with their types, by the number a mark holds.
     pub values: Vec<(u32, Ty)>,
+}
+
+/// How a constant is written in source.
+enum WrittenConstant {
+    /// As itself (`false`, `-1`, `"a"`): kotlinc draws no value for it.
+    Literal,
+    /// By the name of a `const val`.
+    Named,
+}
+
+/// Classify `text`, the source of a constant; `None` when it is neither a literal nor a name.
+fn written_constant(text: &str) -> Option<WrittenConstant> {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '.';
+    let quoted = |quote: char| {
+        let Some(inner) = text
+            .strip_prefix(quote)
+            .and_then(|rest| rest.strip_suffix(quote))
+        else {
+            return false;
+        };
+        let mut escaped = false;
+        inner.chars().all(|c| {
+            let ends = c == quote && !escaped;
+            escaped = c == '\\' && !escaped;
+            !ends
+        })
+    };
+    let number = text.strip_prefix('-').unwrap_or(text);
+    if matches!(text, "true" | "false" | "null")
+        || (number.starts_with(|c: char| c.is_ascii_digit()) && number.chars().all(word))
+        || quoted('"')
+        || quoted('\'')
+    {
+        Some(WrittenConstant::Literal)
+    } else {
+        (!text.is_empty() && text.chars().all(|c| word(c) || c == '`'))
+            .then_some(WrittenConstant::Named)
+    }
 }
 
 /// What a node contributes to the diagram.
@@ -171,9 +209,12 @@ impl<'a, 'b> Extraction<'a, 'b> {
     fn visit(&mut self, expression: ExprId) -> Result<Draw, &'static str> {
         let node = self.ir.exprs[expression as usize].clone();
         Ok(match node {
-            IrExpr::Const(_) | IrExpr::Lambda { .. } | IrExpr::SingletonValue { .. } => {
-                Draw::Nothing
-            }
+            IrExpr::Lambda { .. } | IrExpr::SingletonValue { .. } => Draw::Nothing,
+            IrExpr::Const(_) => match self.constant_as_written(expression)? {
+                WrittenConstant::Literal => Draw::Nothing,
+                // A `const val` is a value the condition read, drawn like any other.
+                WrittenConstant::Named => Draw::At(self.selector(expression)?),
+            },
             IrExpr::GetValue(_) => Draw::At(self.start(expression)?),
             IrExpr::Equality { op, lhs, rhs, .. } => {
                 self.extract(lhs)?;
@@ -329,6 +370,19 @@ impl<'a, 'b> Extraction<'a, 'b> {
             }
             _ => Err("this comparison"),
         }
+    }
+
+    /// How the constant at `expression` is written.
+    fn constant_as_written(&self, expression: ExprId) -> Result<WrittenConstant, &'static str> {
+        let span = self
+            .source
+            .expression_span(self.ir, expression)
+            .ok_or("an expression without a source position")?;
+        self.source
+            .text
+            .get(span.lo as usize..span.hi as usize)
+            .and_then(written_constant)
+            .ok_or("a computed constant")
     }
 
     fn start(&self, expression: ExprId) -> Result<u32, &'static str> {

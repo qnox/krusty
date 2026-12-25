@@ -53,6 +53,10 @@ fun commented(a: Int) {
     require(a /* + /* nested */ + */ + 1 == 3)
 }
 
+fun literal(a: Int) {
+    require(false)
+}
+
 fun box(): String {
     try {
         equality(1, 2)
@@ -125,6 +129,12 @@ fun box(): String {
         return "FAIL commented: no failure"
     } catch (e: IllegalArgumentException) {
         if ("${e.message}" != "\nrequire(a /* + /* nested */ + */ + 1 == 3)\n        |                        |   |\n        |                        |   false\n        |                        2\n        1\n") return "FAIL commented: ${e.message}"
+    }
+    try {
+        literal(1)
+        return "FAIL literal: no failure"
+    } catch (e: IllegalArgumentException) {
+        if ("${e.message}" != "Failed requirement.") return "FAIL literal: ${e.message}"
     }
     return "OK"
 }
