@@ -30,7 +30,9 @@ impl BodyLowering<'_> {
             Some("WHEN") => self.subjectless_when(branches, ty, false),
             None => self.subjectless_when(branches, ty, true),
             Some("ANDAND") => self.short_circuit(branches, ty, IrShortCircuitKind::And),
-            Some("OROR") => self.short_circuit(branches, ty, IrShortCircuitKind::Or),
+            // The conditions a `when` branch lists with commas (`4, 6, 9, 11 ->`) join as `||`
+            // does: a compiler that serialized the origin writes the same two-branch `when`.
+            Some("OROR" | "WHEN_COMMA") => self.short_circuit(branches, ty, IrShortCircuitKind::Or),
             Some(_) => unsupported("a `when` of another origin than `if`, `when`, `&&` or `||`"),
         }
     }
