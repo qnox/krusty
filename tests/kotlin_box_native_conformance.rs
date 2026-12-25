@@ -3561,6 +3561,9 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
     );
 }
 
+#[path = "native_dependency_projected_arguments.rs"]
+mod dependency_projected_arguments;
+
 /// A library function ends in a `try` all of whose paths leave it.
 #[test]
 fn native_official_dependency_ends_in_a_try_whose_every_path_leaves_runs() {

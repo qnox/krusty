@@ -408,6 +408,15 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// A function reference converted to a fun interface whose converted slot is contravariantly
+    /// projected (`Consumer<in T>`) is wrapped by a separate adapter class, not fused with the
+    /// interface. Kotlin 2.5 fuses it like any other conversion.
+    ProjectedFunInterfaceReferenceNotFused {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// Nullable type checks put the non-null instance test before the null arm.
     NullableInstanceOfTestsNonNullFirst {
         since: None,
@@ -1071,6 +1080,16 @@ quirks! {
         fixed_in: None,
         kind: PlatformBehavior,
         platforms: [Native, WasmJs],
+    }
+    /// Kotlin/Wasm 2.4's `String.toDouble`, `toFloat`, `toDoubleOrNull` and `toFloatOrNull` parse
+    /// a decimal grammar only, so a hexadecimal floating-point string (`"0x1.8p1"`) is a
+    /// `NumberFormatException` or `null`, where the JVM and Kotlin/Native parse it. Kotlin/Wasm 2.5
+    /// parses it. A library quirk, which only the Wasm backend tests.
+    WasmStringToFloatingPointHasNoHexadecimalGrammar {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
     }
     /// The Kotlin/Native and Kotlin/Wasm `StringBuilder` checks a `subSequence` or `substring`
     /// range through `AbstractList.checkBoundsIndexes`: a start past the end is an
