@@ -56,6 +56,9 @@ pub(super) struct TransformedSuspensions {
     /// The first invoke of an inline lambda parameter in a body kept for inlining: kotlinc marks
     /// the start of every later `Unit`-returning invoke as a suspension point.
     first_inlined_invoke: Option<ExprId>,
+    /// The `nop` of a copied body's closing line, owed to the fall-through return that follows:
+    /// kotlinc writes the function's own closing line before it.
+    owed_closing_nop: Option<usize>,
 }
 
 /// What a local declaration's initializer is, as far as the suspension points kotlinc's coroutine
@@ -81,6 +84,29 @@ pub(super) enum SuspensionResult {
 }
 
 impl Emitter<'_> {
+    /// Owe the `nop` of a copied body's closing line to the return that follows it. The debt
+    /// holds only while no other line is marked in between.
+    pub(super) fn owe_closing_nop(&mut self, code: &CodeBuilder) {
+        self.transformed_suspensions.owed_closing_nop = Some(code.line_marks().len());
+    }
+
+    /// Whether the code still ends on the closing line whose `nop` is owed.
+    pub(super) fn owes_closing_nop(&self, code: &CodeBuilder) -> bool {
+        self.transformed_suspensions.owed_closing_nop == Some(code.line_marks().len())
+    }
+
+    /// Pay the owed closing `nop`, when there is one.
+    pub(super) fn pay_closing_nop(&mut self, code: &mut CodeBuilder) {
+        if self
+            .transformed_suspensions
+            .owed_closing_nop
+            .take()
+            .is_some()
+        {
+            code.nop();
+        }
+    }
+
     /// Whether kotlinc's coroutine transformer builds this method's machine: its suspension
     /// markers are then written as the body's own markers (stand-ins unless kept for inlining).
     pub(super) fn transformer_owns_method(&self) -> bool {
@@ -94,6 +120,7 @@ impl Emitter<'_> {
         self.transformer_owns_method() && !self.transformed_suspensions.kept_for_inlining
     }
 
+    /// The declared result of `e` when it is a suspension point the transformer takes.
     pub(super) fn transformed_result(&self, e: ExprId) -> Option<Ty> {
         self.transformed_suspensions.results.get(&e).copied()
     }
@@ -685,6 +712,7 @@ impl Emitter<'_> {
             inline_lambda_frames: None,
             kept_for_inlining: false,
             first_inlined_invoke: None,
+            owed_closing_nop: None,
         };
         self.suspend_lambda_parameter_reads = machine
             .lambda
@@ -861,6 +889,13 @@ impl Emitter<'_> {
     /// opened no `BeforeSuspend` marker and must not emit a trailing `AfterSuspend`.
     pub(super) fn note_spliced_suspension_call(&mut self, e: ExprId) {
         self.transformed_suspensions.spliced.insert(e);
+    }
+
+    /// Whether `e` is an invoke of an inline lambda parameter in a body kept for inlining: the
+    /// inlining caller replaces it with the lambda's body, which may suspend, so the operands
+    /// below it are held in locals as they are across any other suspension.
+    pub(super) fn is_inlined_invoke(&self, e: ExprId) -> bool {
+        self.transformed_suspensions.inlined.contains(&e)
     }
 
     /// Whether suspension point `e` is written between its markers.

@@ -604,9 +604,11 @@ impl Emitter<'_> {
     }
 
     /// Whether the literal lambda `argument`'s body reaches a declaration only its own class may,
-    /// other than through the accessors a `crossinline` literal's body calls: an `invokespecial`.
-    /// Inlined into a regenerated object, kotlinc reaches it through a synthetic accessor, which
-    /// the port does not generate yet.
+    /// other than through the accessors a `crossinline` literal's body calls: an `invokespecial`,
+    /// or a nested suspend lambda that stays a method of the caller, which an object regenerated
+    /// into another class could not reach. Inlined into a regenerated object, kotlinc reaches
+    /// those through a synthetic accessor and a class of the lambda's own, which the port does
+    /// not generate yet.
     pub(super) fn lambda_reaches_private_members(
         &self,
         argument: u32,
@@ -614,14 +616,31 @@ impl Emitter<'_> {
         let (lambda, _) = self.literal_lambda(argument)?;
         let mut pending = vec![lambda.inline_body];
         let mut seen = HashSet::default();
+        // The literals an inline call written in the body inlines: their bodies are code of the
+        // body itself, never a method of their own.
+        let mut inlined = HashSet::default();
         while let Some(expression) = pending.pop() {
             if !seen.insert(expression) {
                 continue;
             }
-            if matches!(
-                self.ir.expr(expression),
-                IrExpr::Call { callee, .. } if matches!(&**callee, Callee::Special { .. })
-            ) {
+            let private = match self.ir.expr(expression) {
+                IrExpr::Call { callee, args, .. } => {
+                    inlined.extend(
+                        self.inlined_literal_arguments(expression, args.iter().copied().map(Some)),
+                    );
+                    matches!(&**callee, Callee::Special { .. })
+                }
+                IrExpr::MethodCall { args, .. } => {
+                    inlined
+                        .extend(self.inlined_literal_arguments(expression, args.iter().copied()));
+                    false
+                }
+                IrExpr::Lambda { impl_fn, .. } => {
+                    self.ir.suspend_funs.contains(impl_fn) && !inlined.contains(&expression)
+                }
+                _ => false,
+            };
+            if private {
                 return Ok(true);
             }
             krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
@@ -629,6 +648,24 @@ impl Emitter<'_> {
             });
         }
         Ok(false)
+    }
+
+    /// The literal lambdas among `args`, the operands of the call `call`, that it passes to inline
+    /// parameters (`is_inline_parameter`).
+    fn inlined_literal_arguments(
+        &self,
+        call: ExprId,
+        args: impl Iterator<Item = Option<ExprId>>,
+    ) -> Vec<ExprId> {
+        args.enumerate()
+            .filter_map(|(parameter, argument)| {
+                let argument = argument?;
+                (matches!(self.ir.expr(argument), IrExpr::Lambda { .. })
+                    && crate::inline_parameters::is_inline_parameter(self.ir, call, parameter)
+                        == Some(true))
+                .then_some(argument)
+            })
+            .collect()
     }
 
     /// Whether every value the lambda `argument` captures can be bound: kotlinc binds a captured
@@ -792,8 +829,17 @@ impl Emitter<'_> {
             &mut self.operand_lines.omitted_evaluated_result_end,
             omit_end_line,
         );
+        // The body numbers its values after its declared parameters. A suspend lambda's
+        // `$completion` is the physical parameter after them, which no value of the body names, so
+        // it has no entry in the body's value slots and the first local of the body, numbered
+        // where `$completion` stands, does not take its slot.
+        let value_parameters = parameter_slots.len() - usize::from(suspend);
         let result = self.in_lambda_body(LambdaBody::Method, |emitter| {
-            emitter.emit_fn_body_inline(inline_body, &parameter_slots, &mut scratch)
+            emitter.emit_fn_body_inline(
+                inline_body,
+                &parameter_slots[..value_parameters],
+                &mut scratch,
+            )
         });
         self.operand_lines.omitted_evaluated_result_end = caller_omitted_end;
         self.crossinline_lambda_body = caller_crossinline;
@@ -1057,6 +1103,12 @@ impl Emitter<'_> {
             .ok_or("an inline lambda's code cannot be read back as a method node")?;
         mark_non_local_returns(&mut node, &scratch.bytes, own_return, &jumps)?;
         let return_type = return_unit_as_void(&mut node, return_type);
+        // A suspend lambda returns its `Unit` as the `Object` its continuation signature declares,
+        // so a join that early returns branch to is that return, not the `void` one a `Unit`
+        // lambda's adapter writes.
+        if unit_return_landing && suspend && return_type == "Ljava/lang/Object;" {
+            load_unit_landing(&mut node);
+        }
         // A branch to the join is a real instruction, and the method must not fall off it.
         // The return this writes is the generated landing: the lambda inliner removes that
         // instruction and leaves the join on its own end label.
@@ -1314,6 +1366,32 @@ fn mark_non_local_returns(
         at += 1;
     }
     Ok(())
+}
+
+/// Turn the after-return join's landing `nop` of a suspend lambda into a return of `Unit`: the
+/// join is that `nop`, which falls off the end of the method.
+fn load_unit_landing(node: &mut MethodNode) {
+    let Some(at) = node
+        .nodes
+        .iter()
+        .rposition(|entry| matches!(entry, Node::Insn(_)))
+    else {
+        return;
+    };
+    if matches!(node.nodes[at], Node::Insn(Insn::Op(0x00))) {
+        node.nodes.splice(
+            at..=at,
+            [
+                Node::Insn(Insn::Field {
+                    op: GETSTATIC,
+                    owner: "kotlin/Unit".to_string(),
+                    name: "INSTANCE".to_string(),
+                    desc: "Lkotlin/Unit;".to_string(),
+                }),
+                Node::Insn(Insn::Op(ARETURN)),
+            ],
+        );
+    }
 }
 
 /// Turn the after-return join's landing `nop` into a `void` return.
