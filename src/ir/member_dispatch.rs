@@ -25,6 +25,11 @@ pub struct MemberDispatchFacts {
 }
 
 impl MemberDispatchFacts {
+    /// The classifier the dispatch receiver of `expression` statically has.
+    pub fn class(&self, expression: ExprId) -> Option<TypeName> {
+        self.classes.get(&expression).copied()
+    }
+
     #[deny(unused_variables)]
     pub fn copy_entry(&mut self, source: ExprId, target: ExprId) {
         let Self {
