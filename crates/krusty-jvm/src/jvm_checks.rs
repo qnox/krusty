@@ -9,6 +9,7 @@
 
 mod accidental_override;
 mod conflicting_inherited_jvm_declarations;
+mod conflicting_jvm_declarations;
 
 use crate::declaration_collisions::inherited_signature_diagnostics::SlotSignatureFacts;
 use krusty::checker_registry::Reporter;
@@ -36,5 +37,29 @@ pub(crate) fn run(subject: &ClashSubject<'_>, diags: &mut DiagSink) {
     let mut reporter = Reporter::new(diags, subject.ir.reference, &[]);
     for check in JVM_CHECKS {
         check(subject, &mut reporter);
+    }
+}
+
+/// Two declarations of one class or file that share a JVM signature, at the offset kotlinc
+/// reports, with the platform declaration clash text.
+pub(crate) struct DeclarationClash {
+    pub(crate) span: krusty::diag::Span,
+    pub(crate) message: String,
+}
+
+type ClashCheck = fn(&[DeclarationClash], &mut Reporter<'_>);
+
+/// The checks over the declaration clashes the representation passes found.
+const CLASH_CHECKS: &[ClashCheck] = &[conflicting_jvm_declarations::check];
+
+/// Report `clashes` in order, through the registry.
+pub(crate) fn report_declaration_clashes(
+    ir: &IrFile,
+    clashes: Vec<DeclarationClash>,
+    diags: &mut DiagSink,
+) {
+    let mut reporter = Reporter::new(diags, ir.reference, &[]);
+    for check in CLASH_CHECKS {
+        check(&clashes, &mut reporter);
     }
 }
