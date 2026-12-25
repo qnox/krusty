@@ -221,6 +221,17 @@ fn marker_name(ir: &IrFile, declaration: ExprId) -> Option<String> {
     }
 }
 
+fn value_class_carrier_name() -> String {
+    super::parameter_names::local_variable(
+        &krusty::ir::IrParameterIdentity::generated(
+            krusty::ir::IrGeneratedParameterRole::ValueClassCarrier,
+            None,
+        ),
+        "",
+    )
+    .expect("a value-class carrier parameter is named")
+}
+
 /// Render one source/debug local at the JVM boundary. Common lowering records source spelling,
 /// inline depth, and stable lambda identity; only this module owns kotlinc's `$this$`, `$iv`, and
 /// receiver-name `_u24` conventions.
@@ -270,11 +281,24 @@ pub(super) fn render(
         // kotlinc's inliner renames an expanded value by suffixing the name it already had, one
         // `$iv` per expansion, without mangling it (`a b$iv`, `p$q$iv`, `<unused var>$iv`); only
         // a receiver name built from a callable is mangled for a JVM local.
-        Some(IrDebugLocalProvenance::InlineValue { role, depth }) => {
+        Some(IrDebugLocalProvenance::InlineValue {
+            role,
+            depth,
+            callee,
+        }) => {
+            let value_class_receiver_impl = callee
+                .is_some_and(|function| ir.jvm_value_class_receiver_impls.contains(&function));
             let mut rendered = match role {
                 // The receiver is spelled by its role, so a use that records no source name for
-                // it (a property accessor's) still names it.
-                IrInlineLocalRole::DispatchReceiver => "this_".to_string(),
+                // it (a property accessor's) still names it. A value-class member/accessor has
+                // already been lowered to a static taking its carrier parameter `arg0`.
+                IrInlineLocalRole::DispatchReceiver => {
+                    if value_class_receiver_impl {
+                        value_class_carrier_name()
+                    } else {
+                        "this_".to_string()
+                    }
+                }
                 IrInlineLocalRole::Value | IrInlineLocalRole::DefaultedValue => source?.to_owned(),
                 // kotlinc spells the expanded callable's own `this` `this_`, and the receiver it
                 // extends `$this$<callable>` — the source name is the callable's in the second case
@@ -285,9 +309,22 @@ pub(super) fn render(
                     format!("$this${}", escaped(&format!("{}$default", source?)))
                 }
                 // A member's `$default` stub is static: it takes the dispatch receiver as `$this`
-                // and the receiver it extends as `$receiver`.
-                IrInlineLocalRole::DefaultBodyDispatchReceiver => "$this".to_string(),
-                IrInlineLocalRole::DefaultBodyMemberExtensionReceiver => "$receiver".to_string(),
+                // and the receiver it extends as `$receiver` — except on a value class, whose
+                // carrier is already `arg0` and whose extension receiver keeps `$this$<callable>`.
+                IrInlineLocalRole::DefaultBodyDispatchReceiver => {
+                    if value_class_receiver_impl {
+                        value_class_carrier_name()
+                    } else {
+                        "$this".to_string()
+                    }
+                }
+                IrInlineLocalRole::DefaultBodyMemberExtensionReceiver => {
+                    if value_class_receiver_impl {
+                        format!("$this${}", escaped(source?))
+                    } else {
+                        "$receiver".to_string()
+                    }
+                }
             };
             for _ in 0..depth {
                 rendered.push_str("$iv");
@@ -741,6 +778,110 @@ mod tests {
         assert_eq!(
             marker_name(&ir, named_marker).as_deref(),
             Some("$i$f$customGet")
+        );
+    }
+
+    #[test]
+    fn value_class_receiver_impl_spells_inlined_receiver_locals_from_callee_provenance() {
+        let mut ir = IrFile::default();
+        let vc_accessor = 10;
+        let ordinary_inline = 11;
+        ir.jvm_value_class_receiver_impls.insert(vc_accessor);
+
+        let depth1 = local(&mut ir, "unused");
+        ir.value_names.remove(&depth1);
+        ir.set_debug_local_provenance(
+            depth1,
+            IrDebugLocalProvenance::inline_value_for(
+                IrInlineLocalRole::DispatchReceiver,
+                1,
+                vc_accessor,
+            ),
+        );
+        assert_eq!(name(&ir, depth1).as_deref(), Some("arg0$iv"));
+
+        let nested_vc_in_ordinary = local(&mut ir, "unused");
+        ir.value_names.remove(&nested_vc_in_ordinary);
+        ir.set_debug_local_provenance(
+            nested_vc_in_ordinary,
+            IrDebugLocalProvenance::inline_value_for(
+                IrInlineLocalRole::DispatchReceiver,
+                1,
+                vc_accessor,
+            )
+            .nested_inline(),
+        );
+        assert_eq!(
+            name(&ir, nested_vc_in_ordinary).as_deref(),
+            Some("arg0$iv$iv")
+        );
+
+        let nested_ordinary_in_vc = local(&mut ir, "unused");
+        ir.value_names.remove(&nested_ordinary_in_vc);
+        ir.set_debug_local_provenance(
+            nested_ordinary_in_vc,
+            IrDebugLocalProvenance::inline_value_for(
+                IrInlineLocalRole::DispatchReceiver,
+                1,
+                ordinary_inline,
+            )
+            .nested_inline(),
+        );
+        assert_eq!(
+            name(&ir, nested_ordinary_in_vc).as_deref(),
+            Some("this_$iv$iv")
+        );
+
+        let vc_default_dispatch = local(&mut ir, "unused");
+        ir.value_names.remove(&vc_default_dispatch);
+        ir.set_debug_local_provenance(
+            vc_default_dispatch,
+            IrDebugLocalProvenance::inline_value_for(
+                IrInlineLocalRole::DefaultBodyDispatchReceiver,
+                1,
+                vc_accessor,
+            ),
+        );
+        assert_eq!(name(&ir, vc_default_dispatch).as_deref(), Some("arg0$iv"));
+
+        let ordinary_default_dispatch = local(&mut ir, "unused");
+        ir.value_names.remove(&ordinary_default_dispatch);
+        ir.set_debug_local_provenance(
+            ordinary_default_dispatch,
+            IrDebugLocalProvenance::inline_value_for(
+                IrInlineLocalRole::DefaultBodyDispatchReceiver,
+                1,
+                ordinary_inline,
+            ),
+        );
+        assert_eq!(
+            name(&ir, ordinary_default_dispatch).as_deref(),
+            Some("$this$iv")
+        );
+
+        let vc_default_ext = local(&mut ir, "ext");
+        ir.set_debug_local_provenance(
+            vc_default_ext,
+            IrDebugLocalProvenance::inline_value_for(
+                IrInlineLocalRole::DefaultBodyMemberExtensionReceiver,
+                1,
+                vc_accessor,
+            ),
+        );
+        assert_eq!(name(&ir, vc_default_ext).as_deref(), Some("$this$ext$iv"));
+
+        let ordinary_default_ext = local(&mut ir, "ext");
+        ir.set_debug_local_provenance(
+            ordinary_default_ext,
+            IrDebugLocalProvenance::inline_value_for(
+                IrInlineLocalRole::DefaultBodyMemberExtensionReceiver,
+                1,
+                ordinary_inline,
+            ),
+        );
+        assert_eq!(
+            name(&ir, ordinary_default_ext).as_deref(),
+            Some("$receiver$iv")
         );
     }
 }
