@@ -35,10 +35,20 @@ fun top(timeout: Duration = 7.seconds): String = "$timeout"
 
 class Holder(val timeout: Duration = 9.seconds)
 
+abstract class Loader(val rule: String = "r", val timeout: Duration = 4.seconds, val count: Count = Count(1))
+
 // MODULE: main(lib)
 // FILE: main.kt
 import kotlin.coroutines.*
 class Derived : Base(), Waiter
+
+class Loading : Loader()
+
+class Named(rule: String) : Loader(rule)
+
+class Secondary : Loader {
+    constructor() : super()
+}
 
 fun run(block: suspend () -> Unit) {
     block.startCoroutine(Continuation(EmptyCoroutineContext) { it.getOrThrow() })
@@ -56,6 +66,10 @@ fun box(): String {
         top(),
         Holder().timeout.toString(),
         delayed,
+        Loading().let { "${it.rule}/${it.timeout}/${it.count.value}" },
+        "${Named("n").timeout}",
+        "${Secondary().timeout}",
+        "${object : Loader() {}.timeout}",
     ).joinToString(" ")
-    return if (result == "t0/1m 2/3/0.5 l 5s 7s 9s 8s") "OK" else result
+    return if (result == "t0/1m 2/3/0.5 l 5s 7s 9s 8s r/4s/1 4s 4s 4s") "OK" else result
 }
