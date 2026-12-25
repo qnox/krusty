@@ -29,7 +29,6 @@ impl Body<'_> {
     /// `::class` over the type `classifier` or the value `value`.
     pub(super) fn class_literal(
         &mut self,
-        literal: u32,
         classifier: Option<Ty>,
         value: Option<u32>,
     ) -> Result<(), Unsupported> {
@@ -53,10 +52,7 @@ impl Body<'_> {
             (Some(ty), None) => {
                 let target = ty.non_null();
                 if target.is_ty_param() {
-                    if self
-                        .ir
-                        .is_reified_template_operation(self.scope, literal, target)
-                    {
+                    if self.ir.is_reified_template_operation(self.scope, target) {
                         // Only a reified declaration's own template names its unsubstituted
                         // parameter; every executed expansion names the call's type argument.
                         self.code.unreachable();
@@ -135,19 +131,13 @@ impl Body<'_> {
     /// ([`Self::register_class_test`]).
     pub(super) fn class_is_instance_expression(
         &mut self,
-        call: u32,
         node: &IrExpr,
     ) -> Option<Result<(), Unsupported>> {
         let (receiver, args) = class_is_instance_call(self.callables, node)?;
-        Some(self.class_is_instance(call, receiver, args))
+        Some(self.class_is_instance(receiver, args))
     }
 
-    fn class_is_instance(
-        &mut self,
-        call: u32,
-        receiver: u32,
-        args: &[u32],
-    ) -> Result<(), Unsupported> {
+    fn class_is_instance(&mut self, receiver: u32, args: &[u32]) -> Result<(), Unsupported> {
         let [value] = args else {
             return Err("`KClass.isInstance` without its one operand".to_string());
         };
@@ -159,7 +149,7 @@ impl Body<'_> {
             self.code.call(function);
             return Ok(());
         };
-        self.type_test(call, IrTypeOp::InstanceOf, *value, target)
+        self.type_test(IrTypeOp::InstanceOf, *value, target)
     }
 
     /// Which name the external property `target` reads, when its getter is the platform stdlib's

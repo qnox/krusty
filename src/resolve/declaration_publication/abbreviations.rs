@@ -151,8 +151,12 @@ impl Checker<'_> {
                     .zip(arguments.iter().copied())
                     .filter_map(|(formal, argument)| Some((formal, argument?)))
             });
+        let formal_bounds = target
+            .signature
+            .map_or(&[][..], |signature| signature.formal_bounds.as_slice());
         let (_, bindings) = bind_result_alias_arguments(
             formals,
+            formal_bounds,
             declaring_self,
             declaring_self.zip(receiver),
             exact,

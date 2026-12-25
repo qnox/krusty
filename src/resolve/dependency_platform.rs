@@ -366,6 +366,10 @@ impl SymbolSource for DependencyPlatform {
         self.platform.klib_body_class_contract(classifier)
     }
 
+    fn publishes_klib_class(&self, classifier: TypeName) -> bool {
+        self.platform.publishes_klib_class(classifier)
+    }
+
     fn external_callable_by_dependency(
         &self,
         identity: &crate::libraries::KlibDependencyCallable,
@@ -378,6 +382,13 @@ impl SymbolSource for DependencyPlatform {
 
     fn runtime_export_roots(&self) -> Vec<crate::libraries::KlibDependencyCallable> {
         self.platform.runtime_export_roots()
+    }
+
+    fn klib_overridden_callables(
+        &self,
+        identity: &crate::libraries::KlibDependencyCallable,
+    ) -> Vec<crate::libraries::KlibDependencyCallable> {
+        self.platform.klib_overridden_callables(identity)
     }
 
     fn is_platform_stdlib_dependency(
@@ -839,6 +850,7 @@ mod tests {
             annotation_targets: None,
             mapped_collection: None,
             mapped_builtin: false,
+            is_external: false,
             annotation_element_defaults: Vec::new(),
             deprecation: None,
         }

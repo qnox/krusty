@@ -320,7 +320,7 @@ pub(crate) fn companion_bridges(ir: &IrFile, outer: &IrClass) -> Vec<CompanionBr
                 }))
     };
     let mut bridges = Vec::new();
-    for member in super::member_schedule::source_ordered_members(ir, companion, None) {
+    for member in super::member_schedule::source_ordered_members(ir, companion, None, None) {
         match member {
             SourceOrderedMember::Function(function) if bridged_function(function) => {
                 bridges.push(CompanionBridgeTarget::Function(function));
@@ -915,6 +915,21 @@ impl Emitter<'_> {
             IrExpr::GetValue(value) => self.singleton_receiver_value(*value).is_some(),
             // Naming the instance is loading it, as kotlinc does for the `this` it stands for.
             IrExpr::SingletonValue { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// Whether `expression` loads `owner`'s own published singleton instance (after `module_calls`
+    /// may have lowered `SingletonValue` to `ExternalStaticInstance`).
+    pub(super) fn reads_own_singleton_instance(&self, expression: ExprId, owner: TypeName) -> bool {
+        match self.ir.expr(expression) {
+            IrExpr::SingletonValue { classifier } => *classifier == owner,
+            IrExpr::ExternalStaticInstance { ty, .. } => *ty == owner,
+            IrExpr::StaticInstance { ty, .. } => self
+                .ir
+                .classes
+                .get(*ty as usize)
+                .is_some_and(|class| class.fq_name == owner),
             _ => false,
         }
     }

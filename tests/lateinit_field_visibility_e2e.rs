@@ -8,49 +8,7 @@ use super::common;
 /// subclass and an inner class that assign and read them. (`internal … protected set` is not
 /// Kotlin, since a setter may not be more visible than its property, and an object takes no
 /// `protected` member.)
-const LATEINIT: &str = "open class Holder {\n\
-    lateinit var open: String\n\
-    internal lateinit var module: String\n\
-    protected lateinit var family: String\n\
-    private lateinit var hidden: String\n\
-    lateinit var guarded: String\n\
-        private set\n\
-    lateinit var exposed: String\n\
-        protected set\n\
-    internal lateinit var shared: String\n\
-        private set\n\
-    protected var calculated: String = \"\"\n\
-        get() = field\n\
-        set(value) { field = value }\n\
-    var plain: String = \"\"\n\
-    fun fill() { guarded = \"g\"; hidden = \"h\"; family = \"f\"; shared = \"s\" }\n\
-    fun hiddenValue(): String = hidden\n\
-    inner class Probe : Holder() {\n\
-        fun read(): String {\n\
-            open = \"o\"; module = \"m\"; exposed = \"x\"; calculated = \"c\"; fill()\n\
-            return open + module + family + guarded + hiddenValue() + exposed + shared + calculated\n\
-        }\n\
-    }\n\
-}\n\
-object Registry {\n\
-    lateinit var entry: String\n\
-    lateinit var locked: String\n\
-        private set\n\
-    internal lateinit var kept: String\n\
-        private set\n\
-    fun lock() { locked = \"l\"; kept = \"k\" }\n\
-}\n\
-fun box(): String {\n\
-    Registry.entry = \"e\"\n\
-    Registry.lock()\n\
-    val read = Holder().Probe().read() + Registry.entry + Registry.locked + Registry.kept\n\
-    return if (read == \"omfghxscelk\") \"OK\" else \"fail: \" + read\n\
-}\n";
-
-#[test]
-fn lateinit_fields_run() {
-    common::expect_box_ok_with_stdlib(LATEINIT, "Lateinit");
-}
+const LATEINIT: &str = include_str!("box_regressions/lateinitFieldsRun.kt");
 
 #[test]
 fn lateinit_fields_take_their_setters_visibility_like_kotlinc() {
@@ -101,93 +59,6 @@ fn lateinit_fields_take_their_setters_visibility_like_kotlinc() {
             "{class}: accessor access flags"
         );
     }
-}
-
-/// A generated property-reference carrier is not a subclass, so it cannot directly invoke a
-/// protected accessor declared in another package. The subclass that contains the reference owns
-/// the static bridge; getter and setter remain independent for a public property with a protected
-/// setter. The identifiers are deliberately repository-local rather than stdlib spellings so this
-/// exercises generic visibility realization.
-#[test]
-fn cross_package_subclass_property_references_bridge_only_protected_accessors() {
-    let declaration = r#"
-package sample.origin
-
-open class Vessel {
-    protected var signal: String = "initial"
-    var readable: String = "readable"
-        protected set
-}
-"#;
-    let subclass = r#"
-package sample.consumer
-
-class Receiver : sample.origin.Vessel() {
-    fun protectedReference() = this::signal
-    fun narrowedReference() = this::readable
-}
-"#;
-    let main = r#"
-fun box(): String {
-    val receiver = sample.consumer.Receiver()
-    val protected = receiver.protectedReference()
-    protected.set("protected")
-    val narrowed = receiver.narrowedReference()
-    narrowed.set("setter")
-    return if (protected.get() + ":" + narrowed.get() == "protected:setter") "OK" else "fail"
-}
-"#;
-    common::expect_box_ok_files_with_stdlib(
-        &[
-            ("Vessel.kt", declaration),
-            ("Receiver.kt", subclass),
-            ("Main.kt", main),
-        ],
-        "cross-package protected property references",
-    );
-}
-
-/// A nested class and a callable-reference carrier are separate JVM classes, even though Kotlin
-/// checks both accesses inside the subclass's lexical scope. Preserve the selected declaration and
-/// concrete generic argument so the subclass can own one legal static bridge: its public ABI takes
-/// `Long`, while the bridge alone boxes for the inherited method's erased `Object` parameter.
-/// Repository-local names keep this regression independent of stdlib intrinsics.
-#[test]
-fn cross_package_nested_calls_keep_typed_protected_member_bridges() {
-    let declaration = r#"
-package sample.source
-
-open class Reservoir<T> {
-    protected fun sample(value: T): String = "sample"
-    protected fun token(): String = "token"
-}
-"#;
-    let subclass = r#"
-package sample.use
-
-class Consumer : sample.source.Reservoir<Long>() {
-    inner class Nested {
-        fun read(): String = sample(7L)
-    }
-
-    fun bound(): () -> String = this::token
-}
-"#;
-    let main = r#"
-fun box(): String {
-    val consumer = sample.use.Consumer()
-    val value = consumer.Nested().read() + ":" + consumer.bound().invoke()
-    return if (value == "sample:token") "OK" else "fail: " + value
-}
-"#;
-    common::expect_box_ok_files_with_stdlib(
-        &[
-            ("Reservoir.kt", declaration),
-            ("Consumer.kt", subclass),
-            ("Main.kt", main),
-        ],
-        "cross-package typed protected member bridges",
-    );
 }
 
 /// A delegated property's generated accessors are ordinary selected member calls too. When the

@@ -177,13 +177,18 @@ fn marker_name(ir: &IrFile, declaration: ExprId) -> Option<String> {
     match ir.debug_local_provenance(declaration)? {
         IrDebugLocalProvenance::FunctionFrameMarker => Some(format!("$i$f${callee}")),
         IrDebugLocalProvenance::AccessorFrameMarker { accessor } => {
-            // A written `@JvmName` is the accessor's whole JVM name; otherwise the frame keeps
-            // the source spelling recorded at expansion.
+            // A written `@JvmName` is the accessor's whole JVM name; otherwise follow the
+            // realized JVM name so internal `$<module>` and value-class mangling stay in sync.
             let written =
                 crate::module_calls::applied_jvm_name(ir.function_annotations.get(&accessor))
                     .ok()
                     .flatten();
-            Some(format!("$i$f${}", written.unwrap_or(callee)))
+            let realized = ir
+                .functions
+                .get(accessor as usize)
+                .map(|_| ir.name_before_part_suffix(accessor))
+                .filter(|name| !name.is_empty());
+            Some(format!("$i$f${}", written.or(realized).unwrap_or(callee)))
         }
         IrDebugLocalProvenance::LambdaFrameMarker {
             implementation,
@@ -211,7 +216,8 @@ fn marker_name(ir: &IrFile, declaration: ExprId) -> Option<String> {
         | IrDebugLocalProvenance::InlineLambdaContinuation { .. }
         | IrDebugLocalProvenance::InlineCallableReferenceParameter { .. }
         | IrDebugLocalProvenance::DeadDefaultBranch
-        | IrDebugLocalProvenance::DefaultLambdaBranch => None,
+        | IrDebugLocalProvenance::DefaultLambdaBranch
+        | IrDebugLocalProvenance::DefaultLambdaParameter { .. } => None,
     }
 }
 
@@ -302,6 +308,7 @@ pub(super) fn render(
         // into a further expansion suffixes it, one `$iv` per enclosing expansion.
         Some(
             IrDebugLocalProvenance::InlineLambdaParameter { depth }
+            | IrDebugLocalProvenance::DefaultLambdaParameter { depth }
             | IrDebugLocalProvenance::DestructuredParameterComponent { depth },
         ) => {
             let mut rendered = source?.to_owned();
@@ -671,6 +678,69 @@ mod tests {
         assert_eq!(
             ir.functions[implementation as usize].name,
             "outer$nested$lambda$0"
+        );
+    }
+
+    #[test]
+    fn accessor_frame_marker_uses_realized_jvm_name_unless_jvm_name_is_written() {
+        let mut ir = IrFile::default();
+        let internal_getter = ir.add_fun(IrFunction {
+            name: "getMutableItems$main".into(),
+            param_checks: Vec::new(),
+            params: Vec::new(),
+            ret: Ty::String,
+            body: None,
+            is_static: false,
+            dispatch_receiver: None,
+        });
+        let internal_marker = marker(
+            &mut ir,
+            "getMutableItems",
+            IrDebugLocalProvenance::AccessorFrameMarker {
+                accessor: internal_getter,
+            },
+        );
+        assert_eq!(
+            marker_name(&ir, internal_marker).as_deref(),
+            Some("$i$f$getMutableItems$main")
+        );
+
+        let named_getter = ir.add_fun(IrFunction {
+            name: "getMutableItems$main".into(),
+            param_checks: Vec::new(),
+            params: Vec::new(),
+            ret: Ty::String,
+            body: None,
+            is_static: false,
+            dispatch_receiver: None,
+        });
+        ir.function_annotations.insert(
+            named_getter,
+            krusty::ir::DeclarationAnnotations::new(vec![krusty::ir::RetainedAnnotation {
+                retention: krusty::ir::AnnoRetention::Binary,
+                annotation: krusty::ir::AppliedAnnotation {
+                    internal: krusty::types::wk::jvm_name(),
+                    values: vec![(
+                        "name".into(),
+                        krusty::ir::AnnoValue::Const(krusty::ir::IrConst::String(
+                            "customGet".into(),
+                        )),
+                    )],
+                    written_order: None,
+                },
+                facts: krusty::types::AnnotationSemanticFacts::default(),
+            }]),
+        );
+        let named_marker = marker(
+            &mut ir,
+            "getMutableItems",
+            IrDebugLocalProvenance::AccessorFrameMarker {
+                accessor: named_getter,
+            },
+        );
+        assert_eq!(
+            marker_name(&ir, named_marker).as_deref(),
+            Some("$i$f$customGet")
         );
     }
 }

@@ -44,9 +44,18 @@ impl InheritedMember {
 
     fn from_virtual(target: IrVirtualTarget) -> Self {
         match target {
-            IrVirtualTarget::Function(target) => Self::Function(target),
-            IrVirtualTarget::PropertyGetter(target) => Self::Getter(target),
-            IrVirtualTarget::PropertySetter(target) => Self::Setter(target),
+            IrVirtualTarget::Function(target)
+            | IrVirtualTarget::DelegatedFunction {
+                overridden: target, ..
+            } => Self::Function(target),
+            IrVirtualTarget::PropertyGetter(target)
+            | IrVirtualTarget::DelegatedPropertyGetter {
+                overridden: target, ..
+            } => Self::Getter(target),
+            IrVirtualTarget::PropertySetter(target)
+            | IrVirtualTarget::DelegatedPropertySetter {
+                overridden: target, ..
+            } => Self::Setter(target),
         }
     }
 }
@@ -114,7 +123,7 @@ impl InheritedDefaultStatics {
                     ..
                 } = &**call_callee =>
                 {
-                    Some(InheritedMember::from_virtual(*target))
+                    Some(InheritedMember::from_virtual(target.clone()))
                 }
                 IrExpr::PropertyRead {
                     operation: Some(operation),
@@ -226,7 +235,7 @@ impl InheritedDefaultStatics {
             } = &**call_callee =>
             {
                 (
-                    InheritedMember::from_virtual(*target),
+                    InheritedMember::from_virtual(target.clone()),
                     *receiver,
                     args.clone(),
                 )
@@ -236,6 +245,7 @@ impl InheritedDefaultStatics {
                 index,
                 receiver,
                 args,
+                ..
             } => {
                 let function = *ir
                     .classes

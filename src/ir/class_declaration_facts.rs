@@ -1,7 +1,7 @@
 //! Declaration facts a file records about its classes: synthetic and deprecated marks, constructor
 //! defaults, generic and field signatures. Lowering records them once; backends read them by class.
 
-use super::{ClassId, ExprId, IrClass, IrFile, IrGenericSig, IrTypeParameter};
+use super::{ClassId, ExprId, IrClass, IrExpr, IrFile, IrGenericSig, IrTypeParameter};
 use crate::diag::Span;
 use crate::kt_string::KtString;
 use crate::types::{Ty, TyKind, TypeName};
@@ -37,6 +37,47 @@ impl IrFile {
             .entry(function)
             .or_default()
             .push(class);
+    }
+
+    /// Detach `function` from every class method list that owns it and shift later
+    /// `IrExpr::MethodCall` indices on each affected class so existing calls stay bound.
+    pub fn detach_class_method(&mut self, function: super::FunId) {
+        let mut removed = Vec::new();
+        for (class_idx, class) in self.classes.iter_mut().enumerate() {
+            let Some(class_id) = ClassId::try_from(class_idx).ok() else {
+                continue;
+            };
+            let mut pos = 0u32;
+            class.methods.retain(|&method| {
+                let keep = method != function;
+                if !keep {
+                    removed.push((class_id, pos));
+                }
+                pos += 1;
+                keep
+            });
+        }
+        if removed.is_empty() {
+            return;
+        }
+        self.class_method_owners.remove(&function);
+        for expr in &mut self.exprs {
+            let IrExpr::MethodCall { class, index, .. } = expr else {
+                continue;
+            };
+            let original = *index;
+            debug_assert!(
+                !removed.contains(&(*class, original)),
+                "detached method {function} from class {class} at index {original} while a MethodCall still targeted it"
+            );
+            let shift = removed
+                .iter()
+                .filter(|&&(removed_class, removed_pos)| {
+                    removed_class == *class && original > removed_pos
+                })
+                .count() as u32;
+            *index = original - shift;
+        }
     }
 
     pub(crate) fn record_class_source_qualified_name(
@@ -361,5 +402,83 @@ impl IrFile {
     pub fn field_signatures(&self, internal: &str) -> Option<&Vec<(String, String)>> {
         self.field_signatures
             .get(&crate::types::type_name(internal))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::ir::{IrClass, IrExpr, IrFile, IrFunction};
+    use crate::types::{type_name, Ty};
+
+    #[test]
+    fn detach_class_method_reindexes_subsequent_method_calls() {
+        let mut ir = IrFile::default();
+        let owner_name = type_name("Owner");
+        let other_name = type_name("Other");
+        let make_fn = |name: &str, dispatch_receiver| IrFunction {
+            name: name.to_string(),
+            params: Vec::new(),
+            ret: Ty::Unit,
+            body: None,
+            is_static: false,
+            dispatch_receiver: Some(dispatch_receiver),
+            param_checks: Vec::new(),
+        };
+        let f0 = ir.add_fun(make_fn("first", owner_name));
+        let f1 = ir.add_fun(make_fn("second", owner_name));
+        let f2 = ir.add_fun(make_fn("third", owner_name));
+        let other_fn = ir.add_fun(make_fn("other", other_name));
+
+        let mut owner = IrClass::synthetic(owner_name);
+        owner.methods = vec![f0, f1, f2];
+        let owner_id = ir.add_class(owner);
+
+        let mut other = IrClass::synthetic(other_name);
+        other.methods = vec![f0, other_fn];
+        let other_id = ir.add_class(other);
+
+        ir.note_class_method(owner_id, f0);
+        ir.note_class_method(other_id, f0);
+
+        let receiver = ir.add_expr(IrExpr::GetValue(0));
+        let call_second = ir.add_expr(IrExpr::MethodCall {
+            class: owner_id,
+            index: 1,
+            receiver,
+            args: Vec::new(),
+            type_arguments: Box::default(),
+        });
+        let call_third = ir.add_expr(IrExpr::MethodCall {
+            class: owner_id,
+            index: 2,
+            receiver,
+            args: Vec::new(),
+            type_arguments: Box::default(),
+        });
+        let call_other = ir.add_expr(IrExpr::MethodCall {
+            class: other_id,
+            index: 1,
+            receiver,
+            args: Vec::new(),
+            type_arguments: Box::default(),
+        });
+
+        ir.detach_class_method(f0);
+
+        assert_eq!(ir.classes[owner_id as usize].methods, vec![f1, f2]);
+        assert_eq!(ir.classes[other_id as usize].methods, vec![other_fn]);
+        assert!(!ir.class_method_owners.contains_key(&f0));
+        assert!(matches!(
+            ir.expr(call_second),
+            IrExpr::MethodCall { class, index: 0, .. } if *class == owner_id
+        ));
+        assert!(matches!(
+            ir.expr(call_third),
+            IrExpr::MethodCall { class, index: 1, .. } if *class == owner_id
+        ));
+        assert!(matches!(
+            ir.expr(call_other),
+            IrExpr::MethodCall { class, index: 0, .. } if *class == other_id
+        ));
     }
 }

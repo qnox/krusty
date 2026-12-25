@@ -211,23 +211,26 @@ pub(super) fn emission_contexts(
         roots.extend(ir.companion_clinit_body(class.fq_name));
         roots.extend(class.super_arg_prelude.iter().copied());
         roots.extend(class.super_args.iter().copied());
-        roots.extend(
-            class
-                .properties
-                .iter()
-                .filter_map(|property| property.initializer),
-        );
+        let unhoisted_property_initializers = class
+            .properties
+            .iter()
+            .enumerate()
+            .filter(|&(property_index, _)| {
+                let property_index = property_index as u32;
+                ir.jvm_companion_property_static(class.fq_name, property_index)
+                    .is_none()
+                    && ir
+                        .jvm_companion_delegate_static(class.fq_name, property_index)
+                        .is_none()
+            })
+            .filter_map(|(_, property)| property.initializer);
+        roots.extend(unhoisted_property_initializers.clone());
         let initializer_roots = class
             .init_body
             .into_iter()
             .chain(class.super_arg_prelude.iter().copied())
             .chain(class.super_args.iter().copied())
-            .chain(
-                class
-                    .properties
-                    .iter()
-                    .filter_map(|property| property.initializer),
-            )
+            .chain(unhoisted_property_initializers)
             // Without a primary constructor the initializers run in each secondary constructor,
             // which keeps its declaration position among the members.
             .filter(|_| class.has_primary_ctor)
@@ -446,7 +449,7 @@ fn inline_template_dependencies(ir: &IrFile, root: krusty::ir::ExprId) -> Vec<u3
 
 fn local_callee_function(callee: &krusty::ir::Callee) -> Option<u32> {
     match callee {
-        krusty::ir::Callee::Local(function)
+        krusty::ir::Callee::Local { function, .. }
         | krusty::ir::Callee::LocalDefault(function)
         | krusty::ir::Callee::LocalWithDefaults { function, .. }
         | krusty::ir::Callee::ClassStatic { function, .. }
@@ -579,6 +582,10 @@ pub(super) fn plan(
     );
     // Uses that lead the other uses of their line: a continuation's, placed at its function's start.
     let mut leading = HashSet::default();
+    // The uses of the file facade's own functions: kotlinc lowers the classes a file declares
+    // before its facade, which `FileClassLowering` appends after them, so their accessors follow
+    // every class's.
+    let mut facade_functions = HashSet::default();
     let mut companion_initializer_uses = HashSet::default();
     let mut companion_initializers = HashMap::default();
     for class in &ir.classes {
@@ -619,12 +626,46 @@ pub(super) fn plan(
             .map(|(rank, function)| (function, rank))
             .collect::<HashMap<_, _>>()
     };
+    // kotlinc lowers a class written inside a facade function with that function, so such a class
+    // is part of the facade's own code; a class the file declares at the top, or in another class,
+    // is lowered before it.
+    let in_facade_code = |class: Option<usize>| {
+        class.is_none_or(|class| {
+            matches!(
+                ir.classes[class].enclosure,
+                Some(
+                    krusty::ir::IrEnclosure::Function(function)
+                        | krusty::ir::IrEnclosure::Lambda(function)
+                ) if !ir.class_method_owners.contains_key(&function)
+            )
+        })
+    };
+    // A reference carrier is lowered where its reference is written, whatever its own enclosure.
+    let mut reference_sites: HashMap<TypeName, Option<usize>> = HashMap::default();
+    for context in contexts {
+        for &root in &context.roots {
+            let mut pending = vec![root];
+            while let Some(expression) = pending.pop() {
+                if let Some(&carrier) = ir.callable_reference_names.get(&expression) {
+                    reference_sites.insert(carrier, context.class);
+                }
+                krusty::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
+            }
+        }
+    }
     for context in contexts {
         let owner = context.class.map(|index| ir.classes[index].fq_name);
+        let facade_context = match owner.and_then(|owner| reference_sites.get(&owner)) {
+            Some(&site) => in_facade_code(site),
+            None => in_facade_code(context.class),
+        };
         match owner.and_then(|owner| carriers.get(&owner).map(|uses| (owner, uses))) {
             // A carrier constructed nowhere this walk sees counts at its reference's line.
             Some((owner, carrier_uses)) => {
                 let line = reference_lines.get(&owner).copied().unwrap_or(0);
+                if facade_context {
+                    facade_functions.extend(uses.len()..uses.len() + carrier_uses.len());
+                }
                 uses.extend(carrier_uses.iter().map(|found| Use {
                     line,
                     ..found.clone()
@@ -644,6 +685,9 @@ pub(super) fn plan(
                         body_exports_private_access(ir, &exporting_private_access, root),
                         &mut uses,
                     );
+                    if facade_context {
+                        facade_functions.extend(first_use..uses.len());
+                    }
                     // A synthesized accessor's uses stand at its line as a whole, whatever line
                     // its code marks.
                     if let Some(line) = synthesized_line {
@@ -669,6 +713,9 @@ pub(super) fn plan(
                             lifted_rank.extend((first_use..uses.len()).map(|index| (index, rank)));
                         }
                         leading.extend(first_use..uses.len());
+                        if !ir.class_method_owners.contains_key(&function) {
+                            facade_functions.extend(first_use..uses.len());
+                        }
                         for found in &mut uses[first_use..] {
                             found.line = line;
                         }
@@ -707,6 +754,7 @@ pub(super) fn plan(
     let mut uses = uses.into_iter().enumerate().collect::<Vec<_>>();
     uses.sort_by_key(|(index, found)| {
         (
+            facade_functions.contains(index),
             found.line,
             !leading.contains(index),
             lifted_rank.get(index).copied(),
@@ -1207,8 +1255,10 @@ impl Walk<'_> {
                 StaticAccessor::Protected(_)
                 | StaticAccessor::PrivateMember(_)
                 | StaticAccessor::Constructor { .. } => true,
+                // A call inlined from the compiled `$default` stub runs no invoke of the bridge.
                 StaticAccessor::DefaultBridge(function) => {
-                    inline_exports_private_call(ir, export_private, function)
+                    ir.compiled_inline_call(expression).is_none()
+                        && inline_exports_private_call(ir, export_private, function)
                 }
             };
             if needed {
@@ -1227,7 +1277,7 @@ impl Walk<'_> {
             IrExpr::Call {
                 callee: call_callee,
                 ..
-            } if let Callee::Local(function) = &**call_callee
+            } if let Callee::Local { function, .. } = &**call_callee
                 && self.helper_access.foreign_owner(*function).is_none() =>
             {
                 self.local_function_owner(*function)
@@ -1661,9 +1711,9 @@ fn emit_selected(
 
 /// JVM shape of `access$get<X>$p` / `access$set<X>$p` that reads or writes a backing field
 /// directly. The call site and the accessor body share it, so the descriptor cannot drift.
-struct FieldAccessorShape {
-    name: String,
-    descriptor: String,
+pub(super) struct FieldAccessorShape {
+    pub(super) name: String,
+    pub(super) descriptor: String,
     internal: String,
     field_name: String,
     field_descriptor: String,
@@ -1719,11 +1769,9 @@ pub(super) struct BackingFieldAccess {
     pub(super) write: bool,
 }
 
-pub(super) fn cross_class_backing_field_method(
-    cw: &mut ClassWriter,
+pub(super) fn cross_class_backing_field_accessor_shape(
     ir: &IrFile,
     run: &EmitRun,
-    facade: &str,
     plan: &StaticAccessorPlan,
     reader: Option<StaticOwner>,
     BackingFieldAccess {
@@ -1731,7 +1779,7 @@ pub(super) fn cross_class_backing_field_method(
         field,
         write,
     }: BackingFieldAccess,
-) -> Option<u16> {
+) -> Option<(StaticOwner, FieldAccessorShape)> {
     let class_decl = ir.classes.get(class as usize)?;
     if reader == Some(StaticOwner::Class(class_decl.fq_name)) {
         return None;
@@ -1753,14 +1801,29 @@ pub(super) fn cross_class_backing_field_method(
     if !plan.declares(owner, accessor) {
         return None;
     }
-    let access = field_accessor_shape(ir, run, class, property, write)?;
+    Some((
+        owner,
+        field_accessor_shape(ir, run, class, property, write)?,
+    ))
+}
+
+pub(super) fn cross_class_backing_field_method(
+    cw: &mut ClassWriter,
+    ir: &IrFile,
+    run: &EmitRun,
+    facade: &str,
+    plan: &StaticAccessorPlan,
+    reader: Option<StaticOwner>,
+    access: BackingFieldAccess,
+) -> Option<u16> {
+    let (owner, shape) = cross_class_backing_field_accessor_shape(ir, run, plan, reader, access)?;
     Some(static_methodref(
         cw,
         ir,
         facade,
         owner,
-        &access.name,
-        &access.descriptor,
+        &shape.name,
+        &shape.descriptor,
     ))
 }
 

@@ -4,9 +4,10 @@ use crate::fir::{
     ExternalCallableId, FirAdaptedReferenceArgument, FirCallableReferenceBinding,
     FirReferenceAdaptation, ResolvedTy,
 };
-use crate::ir::{ExprId, IrExpr, IrFunction};
+use crate::ir::{ExprId, IrExpr};
 use crate::types::{ArrayFactoryKind, Ty, TyKind, TypeName};
 
+use super::callable_reference_adapters::CallableReferenceAdapterSpec;
 use super::{BodyLowering, FirLoweringFailure};
 
 /// The compiler array factory a reference names: the provider's declaration identity, the
@@ -174,24 +175,14 @@ impl BodyLowering<'_> {
         let body = self
             .ir
             .callable_reference_adapter_body(value, array_type.get(), reference.ret);
-        let function = self.ir.add_fun(IrFunction {
-            name: format!(
-                "$fir_array_factory_ref_{}_{}",
-                self.body.owner().raw(),
-                self.ir.functions.len()
-            ),
-            params: reference.params.to_vec(),
-            ret: crate::types::stored_value_ty(reference.ret),
-            body: Some(body),
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks: Vec::new(),
-        });
-        if reference.suspend {
-            self.ir.suspend_funs.push(function);
-        }
-        self.ir
-            .set_method_visibility(function, crate::types::Visibility::Private);
+        let function = self
+            .add_callable_reference_adapter(CallableReferenceAdapterSpec::from_signature(
+                "$fir_array_factory_ref",
+                Vec::new(),
+                reference,
+                body,
+            ))
+            .function;
         self.ir.lambda_own_params_from.insert(function, 0);
         self.attach_generated_static_to_lexical_class(function);
         Ok(self.ir.add_expr(IrExpr::CallableReference(Box::new(

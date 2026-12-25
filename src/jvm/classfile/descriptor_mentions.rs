@@ -137,7 +137,7 @@ impl SignatureReader<'_> {
 
 /// The sizes a [`DescriptorMentionCache`] was computed from: fields, methods, pool entries, the
 /// class signature, and the member references the class's own code names. Anything appended or set changes one of them.
-pub(super) type MentionSizes = (usize, usize, usize, Option<u16>, usize);
+pub(super) type MentionSizes = (usize, usize, usize, Option<u16>, usize, usize);
 
 pub(super) struct DescriptorMentionCache {
     sizes: MentionSizes,
@@ -148,6 +148,23 @@ pub(super) struct DescriptorMentionCache {
 }
 
 impl ClassWriter {
+    /// Attach a class-level generic `Signature` attribute (e.g. `<T:Ljava/lang/Object;>Ljava/lang/Object;`).
+    /// Record the class's generic `Signature`. The VALUE is interned here (it dedups onto the slot
+    /// [`ClassWriter::new_generic`] reserved between the class and superclass names); the attribute
+    /// NAME is interned late, with the other attribute names, matching kotlinc.
+    pub fn set_signature(&mut self, signature: &str) {
+        self.set_signature_with_mapped_prefix(signature, signature.len());
+    }
+
+    /// Record a class generic `Signature` whose trailing suffix past `mapped_len` bytes was
+    /// appended without type mapping (such as synthetic supertype markers), so only the mapped
+    /// prefix contributes `InnerClasses` references.
+    pub fn set_signature_with_mapped_prefix(&mut self, signature: &str, mapped_len: usize) {
+        let sig = self.cp.utf8(signature);
+        self.class_signature = Some(sig);
+        self.class_signature_mapped_len = mapped_len.min(signature.len());
+    }
+
     /// Whether a declared member, a typed constant-pool descriptor, or a generic signature
     /// references `internal`.
     ///
@@ -185,22 +202,44 @@ impl ClassWriter {
                         .map(|operand| u16::from_be_bytes([operand[0], operand[1]]))
                 };
                 let copied = index().is_some_and(|index| self.members.copied_only(index));
-                let descriptor = match code[pc] {
-                    _ if copied => None,
+                match code[pc] {
+                    _ if copied => {}
                     // getstatic, putstatic, getfield, putfield
-                    0xb2..=0xb5 => index().and_then(|index| self.cp.fieldref_descriptor(index)),
+                    0xb2..=0xb5 => descriptors
+                        .extend(index().and_then(|index| self.cp.fieldref_descriptor(index))),
                     // invokevirtual, invokespecial, invokestatic, invokeinterface
-                    0xb6..=0xb9 => index()
-                        .and_then(|index| self.cp.methodref_parts(index))
-                        .map(|(_, _, descriptor)| descriptor),
-                    0xba => index().and_then(|index| self.cp.invokedynamic_descriptor(index)),
-                    _ => None,
-                };
-                descriptors.extend(descriptor);
+                    0xb6..=0xb9 => {
+                        if let Some(index) = index() {
+                            if let Some(overridden) = self.members.inner_descriptors(index) {
+                                descriptors.extend(overridden.iter().map(String::as_str));
+                            } else if let Some((_, _, descriptor)) = self.cp.methodref_parts(index)
+                            {
+                                descriptors.push(descriptor);
+                            }
+                        }
+                    }
+                    0xba => descriptors
+                        .extend(index().and_then(|index| self.cp.invokedynamic_descriptor(index))),
+                    _ => {}
+                }
                 pc += length;
             }
         }
         descriptors
+    }
+
+    /// The place each class holds among the classes this class's instructions name in a callee's
+    /// or field's descriptor, in the order the code reaches them: kotlinc maps those signatures
+    /// as it generates each body, so a nested class seen only there is visited in that order.
+    pub(super) fn code_descriptor_class_order(&self) -> crate::fx_hash::HashMap<String, usize> {
+        let mut order = crate::fx_hash::HashMap::default();
+        for descriptor in self.referenced_member_descriptors() {
+            record_signature_classes(descriptor, &mut |class| {
+                let next = order.len();
+                order.entry(class.to_string()).or_insert(next);
+            });
+        }
+        order
     }
 
     fn mention_sizes(&self) -> MentionSizes {
@@ -209,6 +248,7 @@ impl ClassWriter {
             self.methods.len(),
             self.cp.entries.len(),
             self.class_signature,
+            self.class_signature_mapped_len,
             self.members.mapped_count(),
         )
     }
@@ -247,6 +287,9 @@ impl ClassWriter {
             .record_typed_descriptor_names(&self.copied_only_name_and_types(), &mut |value| {
                 record_mentioned_names(value, &mut names);
             });
+        for value in self.members.active_inner_descriptors() {
+            record_mentioned_names(value, &mut names);
+        }
         if let Some(value) = self.enclosing_method.method_descriptor() {
             record_signature_classes(value, &mut |class| {
                 classes.insert(class.to_string());
@@ -262,13 +305,21 @@ impl ClassWriter {
             .iter()
             .filter_map(|field| field.signature)
             .chain(self.methods.iter().filter_map(|method| method.signature))
-            .chain(self.class_signature)
         {
             if let Some(value) = self.cp.utf8_value(index) {
                 record_signature_classes(value, &mut |class| {
                     classes.insert(class.to_string());
                 });
             }
+        }
+        if let Some(value) = self
+            .class_signature
+            .and_then(|index| self.cp.utf8_value(index))
+        {
+            let mapped = &value[..self.class_signature_mapped_len.min(value.len())];
+            record_signature_classes(mapped, &mut |class| {
+                classes.insert(class.to_string());
+            });
         }
         for class in &classes {
             names.insert(class.clone(), ());
@@ -485,5 +536,33 @@ mod mentioned_name_tests {
             calling_and_bootstrapping(false).signature_classes(),
             Vec::<String>::new()
         );
+    }
+
+    /// A generic callee whose erased JVM descriptor names a type parameter's upper bound keeps
+    /// only its concrete parameter/return classifiers in `InnerClasses` when an inner descriptor
+    /// replaces the type-parameter position with `Ljava/lang/Object;`.
+    #[test]
+    fn callee_inner_descriptor_omits_erased_type_parameter_upper_bound() {
+        let mut writer = super::super::ClassWriter::new("pkg/Caller", "java/lang/Object");
+        let call = writer.interface_methodref("pkg/Ctx", "get", "(Lpkg/Ctx$Key;)Lpkg/Ctx$Element;");
+        writer.record_callee_inner_descriptor(call, "(Lpkg/Ctx$Key;)Ljava/lang/Object;");
+        let mut code = super::super::CodeBuilder::new(0);
+        code.aconst_null();
+        code.aconst_null();
+        code.invokeinterface(call, 1, 1);
+        code.pop();
+        code.ret_void();
+        writer.add_method(
+            super::super::ACC_PUBLIC | super::super::ACC_STATIC,
+            "use",
+            "()V",
+            &code,
+        );
+        assert_eq!(
+            writer.signature_classes(),
+            ["java/lang/Object", "pkg/Ctx$Key"]
+        );
+        assert!(writer.descriptor_mentions("pkg/Ctx$Key"));
+        assert!(!writer.descriptor_mentions("pkg/Ctx$Element"));
     }
 }

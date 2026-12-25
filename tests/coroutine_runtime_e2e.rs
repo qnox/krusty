@@ -117,6 +117,7 @@ fn handoff(
                         self.target,
                         CompilationTarget::WasmJs | CompilationTarget::WasmWasi
                     ),
+                    target_calls: None,
                 })
         }
 
