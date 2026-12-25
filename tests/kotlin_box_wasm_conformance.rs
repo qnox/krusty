@@ -482,6 +482,14 @@ fn wasm_property_reference_function_values_are_equal_across_sites() {
     expect_wasm_box(SOURCE, "wasmPropertyReferenceEquality");
 }
 
+/// A suspension behind a statement-position coercion, inside a loop, is hoisted like any other.
+#[test]
+fn wasm_suspension_behind_a_coerced_statement_in_a_loop_runs() {
+    const SOURCE: &str = include_str!("box_regressions/SuspensionBehindCoercedStatementInLoop.kt");
+    expect_reference_box(SOURCE, "wasmSuspensionBehindCoercedStatement");
+    expect_wasm_box(SOURCE, "wasmSuspensionBehindCoercedStatement");
+}
+
 /// A file that references a property declared in a later file reads it through the checked
 /// property, and its references equal the declaring file's.
 #[test]
