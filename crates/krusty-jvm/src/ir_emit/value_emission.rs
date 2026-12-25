@@ -1391,11 +1391,7 @@ impl super::Emitter<'_> {
                 self.emit_enum_values(Ty::obj_name(*classifier), code);
             }
             IrExpr::EnumEntries { classifier } => {
-                let fq = classifier.render();
-                let m = self
-                    .cw
-                    .methodref(&fq, "getEntries", "()Lkotlin/enums/EnumEntries;");
-                code.invokestatic(m, 0, 1);
+                self.emit_enum_entries_property(*classifier, code);
             }
             IrExpr::ReifiedClassMarker {
                 name,
