@@ -6,21 +6,63 @@
 //! the plugin left on the checked declaration, through the same mangler that signs a metadata
 //! function.
 
+use super::inline_ir::DeclarationSignatures;
 use crate::ir::{FunId, IrFile};
 use crate::metadata::id_signature::{
-    callable_signature, CallableShape, DeclarationContainer, KlibPublicIdSignature, ManglingError,
-    Placement,
+    callable_signature, CallableShape, ClassScope, DeclarationContainer, KlibPublicIdSignature,
+    ManglingError, Placement,
 };
+use crate::types::{Ty, TypeName};
 
-/// The identity of the package function `function` of `package`, signed from its physical
-/// parameters: its context parameters, extension receiver and value parameters, with whatever a
-/// plugin appended after them.
+/// The identity of the function `function` of `package`, signed from its physical parameters:
+/// its context parameters, extension receiver and value parameters, with whatever a plugin
+/// appended after them. A member is declared in `owner`, a package function in none.
 pub(super) fn physical_signature(
     ir: &IrFile,
+    declarations: &DeclarationSignatures,
     package: &[String],
+    owner: Option<TypeName>,
     function: FunId,
 ) -> Result<KlibPublicIdSignature, ManglingError> {
     let declaration = &ir.functions[function as usize];
+    let mut enclosing = owner;
+    while let Some(class) = enclosing {
+        let declared = ir
+            .class_id_by_name(class)
+            .and_then(|class| ir.classes.get(class as usize))
+            .ok_or_else(|| {
+                ManglingError::new(format!(
+                    "function {} is declared in an unknown class",
+                    declaration.name
+                ))
+            })?;
+        if !declared.type_params.is_empty() || !declared.captured_type_params.is_empty() {
+            return Err(ManglingError::new(format!(
+                "function {} of a generic class was rewritten by a compiler plugin",
+                declaration.name
+            )));
+        }
+        enclosing = class.exact_nested_owner();
+    }
+    // The class names are the ones the metadata declares them under, which keep a literal `$`.
+    let scopes = match owner {
+        Some(owner) => declarations
+            .class_scope_names(owner)
+            .ok_or_else(|| {
+                ManglingError::new(format!(
+                    "function {} is declared in a class with no metadata scope",
+                    declaration.name
+                ))
+            })?
+            .iter()
+            .map(|name| ClassScope::<Ty> {
+                name,
+                type_parameters: Vec::new(),
+                expect: false,
+            })
+            .collect::<Vec<_>>(),
+        None => Vec::new(),
+    };
     if ir
         .signatures
         .get(&function)
@@ -68,7 +110,7 @@ pub(super) fn physical_signature(
     callable_signature(
         DeclarationContainer {
             package,
-            classes: &[],
+            classes: &scopes,
             native_interop_library: false,
         },
         &shape,
