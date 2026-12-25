@@ -853,7 +853,6 @@ fun a(b: Boolean, x: Int, l: List<Int>) {
     val v = if (b) 1
     l.forEach { if (b) println(it) }
     l.map { if (b) println(it) }
-    run { when (x) { 1 -> println() } }
     for (i in l) if (b) println(i)
     when (x) { 1 -> if (b) println() }
     val w = when (x) { 1 -> if (b) 2 else 3 }
