@@ -63,7 +63,7 @@ use crate::metadata::klib_ir::tree::{
     KlibIrTypeOperator, KlibIrVariableId,
 };
 use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSymbol};
-use crate::types::{Ty, TypeName};
+use crate::types::{Ty, TypeName, TypeVariance};
 
 type Lowered<T> = Result<T, KlibBodyDeclineReason>;
 
@@ -424,6 +424,13 @@ pub(super) trait CallLinker {
         false
     }
 
+    /// Whether `callee`, the getter of a member property, answers the same value each time the
+    /// library of the body being lowered reads it: the default getter of an immutable final
+    /// property that library declares. kotlinc smart casts a read of one after a `null` test.
+    fn reads_stable_property(&self, _callee: &crate::metadata::klib_ir::KlibIrSignature) -> bool {
+        false
+    }
+
     /// The classifier of the object a non-public object read names, installed in the unit with
     /// its one instance. Template linkers keep the refusal.
     fn link_local_object(
@@ -460,6 +467,16 @@ pub(super) trait CallLinker {
         _signature: &crate::metadata::klib_ir::KlibIrSignature,
     ) -> Lowered<()> {
         unsupported("a type of a file-private interface")
+    }
+
+    /// The host operation that constructs an instance of the external class private to this
+    /// library's file that `callee` names, linked as a call. `None` for any other constructor.
+    fn link_js_external_constructor(
+        &mut self,
+        _ir: &mut IrFile,
+        _callee: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Lowered<Option<LinkedCallee>> {
+        Ok(None)
     }
 
     /// The constructor a file-local construction invokes. Template linkers keep the refusal.
@@ -532,6 +549,7 @@ pub(super) trait CallLinker {
         &mut self,
         _ir: &mut IrFile,
         _callee: &KlibAccessorIdSignature,
+        _types: &KlibTypeParameters,
     ) -> Lowered<Option<EmittedProperty>> {
         Ok(None)
     }
@@ -608,6 +626,10 @@ pub(super) trait CallLinker {
     /// calling compilation's class model: what a star or `out` projection of that slot captures
     /// besides its own read type.
     fn classifier_parameter_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty>;
+
+    /// The declared variance of the classifier `owner`'s type parameter at `index` in the calling
+    /// compilation's class model.
+    fn classifier_parameter_variance(&self, owner: TypeName, index: usize) -> TypeVariance;
 
     /// Constructor generic bounds consume explicit hierarchy/full-formal evidence without
     /// changing the independent operand-coercion capability.
@@ -1284,8 +1306,12 @@ impl<'a> BodyLowering<'a> {
                 catches,
                 finally,
             } => {
+                // A KLIB types a `try` by where it is used; checked FIR types one whose block and
+                // every `catch` leave the function as `Nothing`.
                 let ty = self.ty(expression, "`try`")?;
-                (self.try_expression(*result, catches, *finally, ty)?, ty)
+                let leaves = ty == Ty::Unit && self.terminates(id);
+                let lowered = self.try_expression(*result, catches, *finally, ty, leaves)?;
+                (lowered, if leaves { Ty::Nothing } else { ty })
             }
             KlibIrExprKind::Vararg {
                 element_type,
@@ -1457,6 +1483,13 @@ impl<'a> BodyLowering<'a> {
         }
         if site.is_some_and(|site| captures_star_projection(actual, expected, site)) {
             return Ok(lowered);
+        }
+        // A value typed through `out` projections of the arguments the call binds exactly (a
+        // lambda of `(K) -> Box<out Any>?` where the call bound `T` to `Any` expects
+        // `(K) -> Box<Any>?`) has the representation of the expected type.
+        if actual != expected && super::type_evidence::same_representation(actual, expected) {
+            let coerced = self.coercion(lowered, expected);
+            return Ok(self.typed(coerced, expected));
         }
         // A body a compiler plugin generates may use a value of a type parameter's declared bound
         // as a value of the parameter, as an atomicfu helper initializes a `T` from the `Any?` its
@@ -1894,7 +1927,8 @@ fn unsupported<T>(form: &'static str) -> Lowered<T> {
 
 /// Whether `expected` is `actual`'s function type with some parameter or result types erased to
 /// `Any?`: the same `FunctionN` (or `SuspendFunctionN`) class and nullability, each position the
-/// same type or the top type an erased type parameter reads as.
+/// same type, the top type an erased type parameter reads as, or the same class whose type
+/// arguments are erased the same way (`KMutableProperty0<Int>` as `KMutableProperty0<Any?>`).
 fn erases_function_positions(actual: Ty, expected: Ty) -> bool {
     let (
         crate::types::TyKind::Fun(actual_signature),
@@ -1904,7 +1938,7 @@ fn erases_function_positions(actual: Ty, expected: Ty) -> bool {
         return false;
     };
     let top = Ty::nullable(Ty::obj("kotlin/Any"));
-    let position = |actual: Ty, expected: Ty| actual == expected || expected == top;
+    let position = |actual: Ty, expected: Ty| erases_type_arguments(actual, expected, top);
     actual.is_nullable() == expected.is_nullable()
         && actual_signature.params.len() == expected_signature.params.len()
         && actual_signature.suspend == expected_signature.suspend
@@ -1916,6 +1950,27 @@ fn erases_function_positions(actual: Ty, expected: Ty) -> bool {
             .iter()
             .zip(&expected_signature.params)
             .all(|(actual, expected)| position(*actual, *expected))
+}
+
+/// Whether `expected` is `actual` with some type arguments, at any depth, erased to `top`.
+fn erases_type_arguments(actual: Ty, expected: Ty, top: Ty) -> bool {
+    if actual == expected || expected == top {
+        return true;
+    }
+    let (
+        crate::types::TyKind::Obj(actual_name, actual_arguments),
+        crate::types::TyKind::Obj(expected_name, expected_arguments),
+    ) = (actual.non_null().kind(), expected.non_null().kind())
+    else {
+        return false;
+    };
+    actual.is_nullable() == expected.is_nullable()
+        && actual_name == expected_name
+        && actual_arguments.len() == expected_arguments.len()
+        && actual_arguments
+            .iter()
+            .zip(expected_arguments.iter())
+            .all(|(actual, expected)| erases_type_arguments(*actual, *expected, top))
 }
 
 /// A value typed `actual` is one of `expected` without a conversion: the same type, or the null
@@ -1996,7 +2051,13 @@ fn captures_star_projection(actual: Ty, expected: Ty, site: CaptureSite<'_>) -> 
         } else {
             have.is_in_projection() && alone_in_declaration
         };
-        if !capturable || !site.formals.contains(&name) || *want != bound {
+        // A construction typed `Holder<out Any>` reads the class parameter through that
+        // projection, which places the capture at its bound all the same.
+        let placed = match want.kind() {
+            crate::types::TyKind::OutProjection(inner) => inner,
+            _ => *want,
+        };
+        if !capturable || !site.formals.contains(&name) || placed != bound {
             return false;
         }
         captured = true;
@@ -2213,5 +2274,32 @@ mod function_class_tests {
             function(&[Ty::obj("demo/Other")], false)
         ));
         assert!(!erases_function_positions(node, any));
+    }
+
+    #[test]
+    fn a_function_result_with_erased_type_arguments_crosses_into_its_erasure() {
+        let any = Ty::nullable(Ty::obj("kotlin/Any"));
+        let property = |argument: Ty| Ty::obj_args("kotlin/reflect/KMutableProperty0", &[argument]);
+        let getter = |result: Ty| Ty::fun_with_shape(Vec::new(), result, 0, false, false);
+        // A legacy atomicfu helper takes its property reference getter at
+        // `() -> KMutableProperty0<Any?>`; the caller's lambda reads an `Int` property.
+        assert!(erases_function_positions(
+            getter(property(Ty::Int)),
+            getter(property(any))
+        ));
+        // Another class, a type argument that is not erased to the top type, or another
+        // nullability is no erasure.
+        assert!(!erases_function_positions(
+            getter(property(Ty::Int)),
+            getter(Ty::obj_args("kotlin/reflect/KMutableProperty1", &[any]))
+        ));
+        assert!(!erases_function_positions(
+            getter(property(Ty::Int)),
+            getter(property(Ty::String))
+        ));
+        assert!(!erases_function_positions(
+            getter(property(Ty::Int)),
+            getter(Ty::nullable(property(any)))
+        ));
     }
 }

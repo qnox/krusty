@@ -532,7 +532,10 @@ fn specialized_class(
             .collect::<Vec<_>>(),
         &lambdas,
         class_name,
-        expansion.site.inline_callee_source_name,
+        InlineFrameCallee {
+            source_name: expansion.site.inline_callee_source_name,
+            function: module_inline_function(ir, expansion.site.inline_callee),
+        },
     )?;
     let field_count = u32::try_from(ir.classes[class_id as usize].fields.len())
         .map_err(|_| malformed(class_name))?
@@ -890,6 +893,11 @@ fn publish_property_members(
                 edge.implementation_getter = getter;
                 edge.implementation_setter = setter;
                 edge.implementation_owner = target_name;
+                if let crate::ir::IrPropertyImplementation::Lexical { owner, .. } =
+                    &mut edge.implementation
+                {
+                    *owner = target_name;
+                }
             }
             copied.push(edge);
         }
@@ -1635,11 +1643,11 @@ fn copied_property_accessors(
 ) -> Result<(Option<FunId>, Option<FunId>), super::super::FirLoweringFailure> {
     // A source property's accessors are materialized from its layout. A property lowered from a
     // dependency body has no source layout: the edge records every accessor it has.
-    let (layout_getter, layout_setter) = match edge.implementation {
-        crate::fir::ResolvedPropertyOverrideTarget::Module(_) => {
+    let (layout_getter, layout_setter) = match edge.implementation.checked() {
+        Some(crate::fir::ResolvedPropertyOverrideTarget::Module(_)) => {
             layout_accessors(ir, edge, source, source_name, cloned)?
         }
-        crate::fir::ResolvedPropertyOverrideTarget::External(_) => (None, None),
+        _ => (None, None),
     };
     let getter = match edge.implementation_getter {
         Some(function) => Some(require_clone(function, cloned, source_name)?),
@@ -1659,7 +1667,9 @@ fn layout_accessors(
     source_name: TypeName,
     cloned: &HashMap<FunId, FunId>,
 ) -> Result<(Option<FunId>, Option<FunId>), super::super::FirLoweringFailure> {
-    let crate::fir::ResolvedPropertyOverrideTarget::Module(property) = edge.implementation else {
+    let Some(crate::fir::ResolvedPropertyOverrideTarget::Module(property)) =
+        edge.implementation.checked()
+    else {
         return Err(malformed(source_name));
     };
     let Some(layout) = ir.local_property_layouts.get(&property) else {
@@ -2108,6 +2118,13 @@ fn inline_lambda(ir: &crate::ir::IrFile, expression: ExprId) -> Option<(u32, Exp
     }
 }
 
+/// The inline callee an anonymous-object lambda splice names in its debug frame marker.
+#[derive(Clone, Copy)]
+struct InlineFrameCallee<'a> {
+    source_name: &'a str,
+    function: Option<FunId>,
+}
+
 /// Inline a lambda into the copy when every use is a call of its capture field.
 ///
 /// A capture-free lambda with no value slots is spliced at each call as it is, binding the call's
@@ -2122,7 +2139,7 @@ fn consume_trivially_spliceable_lambdas(
     pending_property_roots: &[ExprId],
     lambdas: &[InlineLambdaArgument],
     class_name: TypeName,
-    inline_callee: &str,
+    inline_callee: InlineFrameCallee<'_>,
 ) -> Result<u32, super::super::FirLoweringFailure> {
     let before = ir.classes[class as usize].fields.len();
     let mut removals = Vec::new();
@@ -2253,7 +2270,7 @@ fn inline_lambda_into_field_invokes(
     pending_property_roots: &[ExprId],
     field: u32,
     lambda: &InlineLambdaArgument,
-    inline_callee: &str,
+    inline_callee: InlineFrameCallee<'_>,
 ) -> Result<bool, super::super::FirLoweringFailure> {
     let Some(invocations) =
         capturing_lambdas::capturing_field_invocations(ir, class, pending_property_roots, field)

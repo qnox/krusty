@@ -11,6 +11,7 @@ use crate::libraries::{
     ExternalCallableKind, KlibBodyCallable, KlibBodyClassParameters, KlibDependencyCallable,
     ParamFlags,
 };
+use crate::metadata::klib_ir::signature_type::KlibIrSignatureType;
 use crate::metadata::klib_ir::tree::{
     KlibIrArguments, KlibIrExprId, KlibIrFunction, KlibIrMemberAccess, KlibIrNullability,
     KlibIrType,
@@ -52,7 +53,7 @@ pub(super) fn authenticate(
     selected: KlibBodyCallable<'_>,
     bodies: &KlibDeclarationBodies,
 ) -> Result<ConstructorDeclaration, KlibBodyDeclineReason> {
-    let declaration = authenticate_declaration(selected)?;
+    let mut declaration = authenticate_declaration(selected)?;
     let header = class_headers::authenticate(selected, bodies)?;
     let function = header.function;
     require_constructor_kind(function)?;
@@ -99,21 +100,39 @@ pub(super) fn authenticate(
         ));
     }
     let defaults = declaration.defaults;
+    let compiled_parameters = header
+        .contract
+        .compiled_constructor_parameters(selected.signature());
+    if compiled_parameters.is_some_and(|parameters| parameters.len() != selected.params().len()) {
+        return Err(mismatch(
+            "the provider's compiled constructor parameter count disagrees with its declaration",
+        ));
+    }
     let mut symbols = HashSet::default();
     let mut varargs = VarargParameters::default();
+    // A call is checked against what the library's IR serializes, which a compiler plugin may have
+    // widened beyond the declared parameter types.
+    let mut serialized = Vec::with_capacity(function.regular_parameters.len());
     for (index, parameter) in function.regular_parameters.iter().enumerate() {
         let ty = semantic_type(header.arena, &header.types, parameter.ty)?;
+        let expected_type = match compiled_parameters {
+            Some(parameters) => {
+                parameters[index] == KlibIrSignatureType::read(header.arena, parameter.ty)
+            }
+            None => selected.params()[index] == ty,
+        };
         if parameter.base.symbol.kind != KlibIrSymbolKind::ValueParameter
             || !symbols.insert(&parameter.base.symbol)
             || selected.parameter_identities()[index]
                 != ResolvedParameterIdentity::Source(parameter.name.as_str().into())
-            || ty != selected.params()[index]
+            || !expected_type
             || parameter.default_value.is_some() != defaults[index]
         {
             return Err(mismatch(
                 "a constructor value parameter disagrees with its declaration",
             ));
         }
+        serialized.push(ty);
         if let Some(element) = parameter.vararg_element_type {
             varargs.record(
                 index,
@@ -143,6 +162,7 @@ pub(super) fn authenticate(
             "a constructor result is not its declared class application",
         ));
     }
+    declaration.params = serialized;
     Ok(match outer {
         Some(outer) => declaration.with_outer_instance(outer),
         None => declaration,
@@ -442,6 +462,35 @@ impl ConstructorDeclaration {
             })
     }
 
+    /// The declared parameters of the constructor, each type parameter of its class read at the
+    /// bound the class declares it with, and the class's type parameters: the site a
+    /// star-projected argument of a call is captured at.
+    pub(super) fn capture_formals(&self) -> (Vec<Ty>, Vec<crate::types::TyParamName>) {
+        let mut names = Vec::new();
+        let mut bindings = HashMap::default();
+        for (formal, bounds) in self
+            .class_parameters
+            .formals
+            .iter()
+            .zip(self.class_parameters.bounds.iter())
+        {
+            let TyKind::TyParam(name, _) = formal.kind() else {
+                continue;
+            };
+            bindings.insert(
+                name,
+                Ty::ty_param(name.as_str(), declared_upper_bound(bounds)),
+            );
+            names.push(name);
+        }
+        let parameters = self
+            .params
+            .iter()
+            .map(|declared| crate::types::ty_subst_formals(*declared, &names, &bindings))
+            .collect();
+        (parameters, names)
+    }
+
     pub(super) fn instantiate(
         &self,
         arguments: &[Ty],
@@ -522,6 +571,16 @@ impl ConstructorDeclaration {
                 argument_expectation(*declared, parameter, &applied)
             })
             .collect())
+    }
+}
+
+/// The upper bound a class type parameter declares: the one bound, the intersection of several,
+/// or `Any?` when it declares none.
+fn declared_upper_bound(bounds: &[Ty]) -> Ty {
+    match bounds {
+        [] => Ty::nullable(Ty::obj_name(crate::types::wk::any())),
+        [bound] => *bound,
+        bounds => Ty::intersection(bounds),
     }
 }
 
@@ -629,6 +688,30 @@ mod tests {
         for constructor in [other_owner, other_index, other_result, defaulted] {
             assert!(!constructor.is_reference_array_initializer());
         }
+    }
+
+    #[test]
+    fn a_capture_site_reads_a_class_parameter_at_its_whole_declared_bound() {
+        let any = Ty::nullable(Ty::obj_name(crate::types::wk::any()));
+        let left = Ty::obj("demo/Left");
+        let right = Ty::obj("demo/Right");
+        let formals = vec![
+            Ty::ty_param("demo.Carrier.A", any),
+            Ty::ty_param("demo.Carrier.B", any),
+            Ty::ty_param("demo.Carrier.C", any),
+        ];
+        let mut carrier = declaration(formals.clone(), vec![vec![left, right], vec![left], vec![]]);
+        carrier.params = formals;
+        let (parameters, _) = carrier.capture_formals();
+        let bounds: Vec<Option<Ty>> = parameters.iter().map(|ty| ty.ty_param_bound()).collect();
+        assert_eq!(
+            bounds,
+            vec![
+                Some(Ty::intersection(&[left, right])),
+                Some(left),
+                Some(any)
+            ]
+        );
     }
 
     #[test]

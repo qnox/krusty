@@ -774,6 +774,42 @@ class B : A {
                 "DelegationMissing.kt:3:27: error: [NAMED_PARAMETER_NOT_FOUND] No parameter with name 'z' found.",
             ],
         },
+        // A reference to an overloaded top-level function that nothing expected narrows: kotlinc
+        // reports the ambiguity on the name and lists every candidate.
+        Case {
+            file: "AmbiguousReference.kt",
+            source: "\
+fun foo(a: Int) {}
+fun foo(a: String) {}
+val r = ::foo
+fun use(f: (Int) -> Unit) {}
+fun g() { use(::foo) }
+",
+            arguments: &[],
+            diagnostics: &[
+                "AmbiguousReference.kt:3:11: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "fun foo(a: Int): Unit",
+                "fun foo(a: String): Unit",
+            ],
+        },
+        // A reference to a property name that two explicit imports bring in: kotlinc reports the
+        // ambiguity on the name and lists each property declaration.
+        Case {
+            file: "AmbiguousPropertyReference.kt",
+            source: "\
+import A.p
+import B.p
+object A { val p: Int = 1 }
+object B { val p: String = \"\" }
+val r = ::p
+",
+            arguments: &[],
+            diagnostics: &[
+                "AmbiguousPropertyReference.kt:5:11: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "val p: Int",
+                "val p: String",
+            ],
+        },
         // A block body that can reach its end where a value is required: kotlinc reports it at the
         // body's closing brace, for functions, accessors and local functions alike.
         Case {
@@ -859,6 +895,22 @@ fun p() = (kotlin).collections.listOf(1)
 ",
             arguments: &["-language-version", "2.5"],
             diagnostics: &forbidden,
+        },
+        // An anonymous function's grammar takes type parameters and default values; both are rejected
+        // by the checker rather than by a syntax error.
+        Case {
+            file: "AnonymousFunctionParameters.kt",
+            source: "\
+fun main() {
+    val a = fun <T>(x: T): T = x
+    val b = fun(x: Int = 1): Int = x
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "AnonymousFunctionParameters.kt:2:17: error: [TYPE_PARAMETERS_NOT_ALLOWED] Type parameters are prohibited here.",
+                "AnonymousFunctionParameters.kt:3:26: error: [ANONYMOUS_FUNCTION_PARAMETER_WITH_DEFAULT_VALUE] Anonymous functions cannot specify default values for their parameters.",
+            ],
         },
     ];
 

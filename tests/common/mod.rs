@@ -135,7 +135,7 @@ pub fn krusty_binary() -> PathBuf {
                 build.args(["--profile", profile]);
             }
             let status = build
-                .current_dir(env!("CARGO_MANIFEST_DIR"))
+                .current_dir(krusty::toolchain::checkout_root())
                 .status()
                 .expect("build krusty-cli");
             assert!(status.success(), "failed to build krusty-cli");
@@ -231,7 +231,7 @@ impl Drop for ProfGuard {
 }
 
 fn scratch_namespace() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("target/scratch")
+    Path::new(krusty::toolchain::checkout_root()).join("target/scratch")
 }
 
 fn stale_scratch_roots() -> [PathBuf; 2] {

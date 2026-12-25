@@ -31,8 +31,9 @@ pub(super) struct PendingBody<'a> {
     /// The class's `this` symbol for an allocating constructor template, which builds and
     /// returns the instance.
     pub(super) constructor_instance: Option<&'a KlibIrSymbol>,
-    /// An abstract member: a dispatch slot without a body, of which only the parameter defaults
-    /// lower, for the default-argument entry that fills them and dispatches through the slot.
+    /// A member of which only the parameter defaults lower, for the default-argument entry that
+    /// fills them: an abstract member's dispatch slot, which has no body, or a value class's
+    /// primary entry, whose body is the box construction its allocating entry already carries.
     pub(super) abstract_slot: bool,
 }
 
@@ -174,6 +175,21 @@ pub(super) fn lower_pending_body<'a>(
                 )
                 .map(|()| lowered)
             }),
+            LocalBody::Delegation(secondary) => lowering
+                .reading_local_fields(&secondary.member)
+                .delegate_local(secondary, body.statements)
+                .and_then(|lowered| {
+                    publish_constructor_defaults(
+                        body.arena,
+                        function,
+                        &body.header,
+                        builtins,
+                        ir,
+                        linker,
+                        (secondary.member.class, Some(secondary.secondary)),
+                    )
+                    .map(|()| lowered)
+                }),
             LocalBody::Member(member) => lowering
                 .reading_local_fields(member)
                 .body(body.statements)

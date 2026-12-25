@@ -11,6 +11,7 @@ mod captured_projections;
 mod checked_member_edges;
 mod closure_frames;
 mod closure_producers;
+mod compiled_property_abi;
 mod constructor_calls;
 mod constructor_contracts;
 mod constructor_exports;
@@ -38,6 +39,7 @@ mod sam_conversions;
 mod sam_dispatch;
 mod same_library_class;
 mod serialized_classes;
+mod stable_property_null_proofs;
 mod static_properties;
 mod super_call_roots;
 mod superclass_delegations;
@@ -564,7 +566,7 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
                 render(ir, update)
             ))
         ),
-        IrExpr::Break { label } => format!("break{}", label_suffix(label.as_deref())),
+        IrExpr::Break { label, .. } => format!("break{}", label_suffix(label.as_deref())),
         IrExpr::Continue { label } => format!("continue{}", label_suffix(label.as_deref())),
         IrExpr::Throw { operand } => format!("throw {}", render(ir, *operand)),
         IrExpr::Try {
@@ -1883,6 +1885,26 @@ pub(super) fn distribution_root() -> Option<PathBuf> {
         panic!("KRUSTY_REQUIRE_KLIB is set but KRUSTY_KOTLIN_NATIVE is not");
     }
     root
+}
+
+/// Compile `source` with the pinned Kotlin/Native producer into the unpacked library `library`.
+/// A producer that fails to run or to compile is a test failure: no producer output is a skip.
+pub(super) fn produce_native_library(
+    root: &std::path::Path,
+    library: &std::path::Path,
+    source: &std::path::Path,
+) {
+    let output = std::process::Command::new(root.join("bin/kotlinc-native"))
+        .args(["-p", "library", "-nopack", "-o"])
+        .arg(library)
+        .arg(source)
+        .output()
+        .expect("run exact Native producer");
+    assert!(
+        output.status.success(),
+        "producer: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 /// The common stdlib KLIB's declarations and their provider-owned bodies.

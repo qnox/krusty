@@ -11,6 +11,7 @@
 use krusty::types::any_member::AnyMember;
 use krusty::types::{SemanticCallableOwner, Ty, TyKind, TypeName};
 
+mod kotlin_native_externals;
 mod regex_decomposition;
 
 /// Exact selected declaration owner as the native runtime tables see it.
@@ -435,24 +436,10 @@ pub(super) fn runtime_function(signature: FunctionSignature<'_>) -> Option<Strin
     if signature.owner.package_matches("kotlin/text/regex") {
         return regex_decomposition::runtime_function(signature);
     }
-    if signature.owner.package_matches("kotlin/native/internal") {
-        return match (
-            signature.name,
-            signature.params,
-            signature.ret.canonical_semantic(),
-        ) {
-            ("parseDoubleImpl", [digits, Ty::Int], Ty::Double)
-                if classifier_is(*digits, "kotlin/String") =>
-            {
-                Some("kt_parse_double_impl".to_string())
-            }
-            ("parseFloatImpl", [digits, Ty::Int], Ty::Float)
-                if classifier_is(*digits, "kotlin/String") =>
-            {
-                Some("kt_parse_float_impl".to_string())
-            }
-            _ => None,
-        };
+    if signature.owner.package_matches("kotlin/native")
+        || signature.owner.package_matches("kotlin/native/internal")
+    {
+        return kotlin_native_externals::runtime_function(signature);
     }
     if signature.owner.package_matches("kotlin/math") {
         return match (
