@@ -657,6 +657,20 @@ impl Checker<'_> {
         checked
     }
 
+    /// Check `e` against the declared type of a local or an assignment target. The value's own
+    /// type, not that declared type, is what the variable is smart cast to afterwards.
+    pub(super) fn expr_declared_to_variable(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        e: ExprId,
+        expected: Ty,
+    ) -> Ty {
+        self.expected_feeds_flow = true;
+        let checked = self.expr_declared(scope, e, expected);
+        self.expected_feeds_flow = false;
+        checked
+    }
+
     /// Whether the expectation `call` is checked against comes from a declaration: its own, or one
     /// inherited unchanged through the arguments of the generic calls enclosing it.
     pub(super) fn result_expectation_is_declared(&self, call: ExprId) -> bool {
@@ -681,6 +695,12 @@ impl Checker<'_> {
     /// Whether a block being checked against a declared expectation forwards it to its result
     /// expression: a lambda body's `run { decode() ?: fallback }` elvis keeps the declared type.
     /// A conditional's branch is not declared itself, so a block there forwards nothing.
+    pub(super) fn block_forwards_variable_expectation(&self) -> bool {
+        self.expectation_frames.last().is_some_and(|frame| {
+            frame.feeds_flow && matches!(self.file.expr(frame.expression), Expr::Block { .. })
+        })
+    }
+
     pub(super) fn block_forwards_declared_expectation(&self) -> bool {
         self.expectation_frames.last().is_some_and(|frame| {
             frame.declared && matches!(self.file.expr(frame.expression), Expr::Block { .. })
@@ -748,6 +768,7 @@ enum ConditionalCompletionOwner {
 pub(super) struct ExpectationFrame {
     expression: ExprId,
     declared: bool,
+    feeds_flow: bool,
 }
 
 impl ExpectationFrame {
@@ -759,10 +780,15 @@ impl ExpectationFrame {
         self.declared
     }
 
-    pub(super) fn new(expression: ExprId, declared: bool) -> Self {
+    pub(super) fn feeds_flow(&self) -> bool {
+        self.feeds_flow
+    }
+
+    pub(super) fn new(expression: ExprId, declared: bool, feeds_flow: bool) -> Self {
         Self {
             expression,
             declared,
+            feeds_flow,
         }
     }
 }
