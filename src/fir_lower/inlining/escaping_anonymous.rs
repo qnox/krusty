@@ -532,7 +532,10 @@ fn specialized_class(
             .collect::<Vec<_>>(),
         &lambdas,
         class_name,
-        expansion.site.inline_callee_source_name,
+        InlineFrameCallee {
+            source_name: expansion.site.inline_callee_source_name,
+            function: module_inline_function(ir, expansion.site.inline_callee),
+        },
     )?;
     let field_count = u32::try_from(ir.classes[class_id as usize].fields.len())
         .map_err(|_| malformed(class_name))?
@@ -2138,6 +2141,13 @@ fn retire_inline_argument(ir: &mut crate::ir::IrFile, expression: ExprId, impl_f
     }
 }
 
+/// The inline callee an anonymous-object lambda splice names in its debug frame marker.
+#[derive(Clone, Copy)]
+struct InlineFrameCallee<'a> {
+    source_name: &'a str,
+    function: Option<FunId>,
+}
+
 /// Inline a lambda into the copy when every use is a call of its capture field.
 ///
 /// A capture-free lambda with no value slots is spliced at each call as it is, binding the call's
@@ -2152,7 +2162,7 @@ fn consume_trivially_spliceable_lambdas(
     pending_property_roots: &[ExprId],
     lambdas: &[InlineLambdaArgument],
     class_name: TypeName,
-    inline_callee: &str,
+    inline_callee: InlineFrameCallee<'_>,
 ) -> Result<u32, super::super::FirLoweringFailure> {
     let before = ir.classes[class as usize].fields.len();
     let mut removals = Vec::new();
@@ -2289,7 +2299,7 @@ fn inline_lambda_into_field_invokes(
     pending_property_roots: &[ExprId],
     field: u32,
     lambda: &InlineLambdaArgument,
-    inline_callee: &str,
+    inline_callee: InlineFrameCallee<'_>,
 ) -> Result<bool, super::super::FirLoweringFailure> {
     let Some(invocations) =
         capturing_lambdas::capturing_field_invocations(ir, class, pending_property_roots, field)
