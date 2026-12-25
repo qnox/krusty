@@ -154,7 +154,7 @@ fn compile_and_run_with_options(
 }
 
 fn selector_output(root: &Path, target: &str, flag: &str) -> String {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("scripts/box_selection.py");
+    let script = Path::new(krusty::toolchain::checkout_root()).join("scripts/box_selection.py");
     let output = Command::new("python3")
         .arg(script)
         .arg("--checkout")
