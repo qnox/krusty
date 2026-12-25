@@ -3743,3 +3743,12 @@ fn native_official_dependency_constructor_literal_reads_a_library_object_runs() 
         "DependencyConstructorLiteralReadsObject",
     );
 }
+
+/// A library body declares a local suspend function that captures a variable and suspends.
+#[test]
+fn native_official_dependency_declares_a_local_suspend_function() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyDeclaresALocalSuspendFunction.kt"),
+        "DependencyBodyDeclaresALocalSuspendFunction",
+    );
+}
