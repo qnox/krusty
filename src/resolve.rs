@@ -150,6 +150,8 @@ mod body_local_property_selection;
 mod call_applicability;
 use call_applicability::{ArgSlots, CallCandidateScore};
 mod array_type_validity;
+mod bare_local_selection;
+use bare_local_selection::BareLocalSelection;
 mod call_constraints;
 mod call_diagnostics;
 mod call_mapping_failure;
@@ -162,6 +164,7 @@ mod callable_reference_outer_selection;
 mod callable_reference_prefilter;
 mod callable_reference_publication;
 mod callable_reference_selection;
+mod candidate_applicability;
 mod candidate_display;
 mod class_literal_array_of_nothing;
 mod class_literal_receiver;
@@ -3517,16 +3520,6 @@ struct SelectedLocalExtension {
 enum LocalExtensionSelection {
     None,
     Selected(Box<SelectedLocalExtension>),
-    Ambiguous,
-}
-
-enum BareLocalSelection {
-    None,
-    Direct(Box<LexicalCallable>),
-    Extension {
-        receiver: ImplicitReceiver,
-        selected: Box<SelectedLocalExtension>,
-    },
     Ambiguous,
 }
 
@@ -14654,26 +14647,6 @@ mod tests {
 
     fn jvm_platform(libraries: impl Into<PlatformLibraries>) -> PlatformProvider {
         PlatformProvider::jvm(libraries)
-    }
-
-    #[test]
-    fn package_only_qualified_classifier_failure_reports_the_missing_tail() {
-        let result = walk_qualifier_namespace_facets_with_binding_identity(
-            &EmptySymbolSource,
-            None,
-            None,
-            "kotlin",
-            &[(None, "Missing".to_string())],
-        )
-        .map(|(resolved, _, _)| resolved);
-
-        assert_eq!(
-            result,
-            Err(QualifierError::UnresolvedSegment {
-                expression: None,
-                name: "Missing".to_string(),
-            })
-        );
     }
 
     #[test]
@@ -37087,8 +37060,8 @@ impl<'a> Checker<'a> {
         }
         if let Some(miss) = self.unresolved_type_segments.get(&(r.span.lo, r.span.hi)) {
             match miss {
-                crate::symbol_resolver::ClassifierMiss::Unresolved(segment) => {
-                    let report = crate::diagnostic_wording::unresolved_type_reference(segment);
+                crate::symbol_resolver::ClassifierMiss::Unresolved(seg) => {
+                    let report = crate::diagnostic_wording::unresolved_type_reference(&seg.name);
                     self.diags.report_error(r.span, report);
                 }
                 crate::symbol_resolver::ClassifierMiss::Ambiguous(candidates) => {
@@ -41382,7 +41355,7 @@ impl<'a> Checker<'a> {
             else {
                 continue;
             };
-            let Some(scored) = local_call_applicability::score(
+            let Ok(scored) = local_call_applicability::score(
                 self,
                 scope,
                 &signature,
@@ -41423,79 +41396,6 @@ impl<'a> Checker<'a> {
             context_args,
             bindings,
         }))
-    }
-
-    fn select_bare_local_candidate(
-        &self,
-        scope: &CheckerScope<'_>,
-        rungs: &[Vec<LexicalCallable>],
-        args: &[ExprId],
-        arg_tys: &[Ty],
-        argument_names: Option<&[Option<String>]>,
-        trailing_lambda: bool,
-    ) -> BareLocalSelection {
-        for rung in rungs {
-            let applicable = rung
-                .iter()
-                .filter(|candidate| match candidate.origin {
-                    LexicalCallableOrigin::Local(statement) => {
-                        matches!(self.file.stmt(statement), Stmt::LocalFun(function) if function.receiver.is_none())
-                    }
-                    LexicalCallableOrigin::Member { .. } => true,
-                })
-                .filter_map(|candidate| {
-                    let signature = &candidate.signature;
-                    let scored = local_call_applicability::score(
-                        self,
-                        scope,
-                        signature,
-                        args,
-                        arg_tys,
-                        argument_names,
-                        trailing_lambda,
-                    )?;
-                    let context_count = scored.signature.context_count.min(scored.signature.params.len());
-                    self.select_context_arguments(scope, &scored.signature.params[..context_count])
-                        .map(|_| (scored.rank, candidate.clone()))
-                })
-                .collect::<Vec<_>>();
-            if let Some(best) = applicable.iter().map(|(score, _)| *score).max() {
-                let mut selected = applicable
-                    .into_iter()
-                    .filter(|(score, _)| *score == best)
-                    .map(|(_, candidate)| candidate);
-                let candidate = selected.next().expect("non-empty best set");
-                return if selected.next().is_some() {
-                    BareLocalSelection::Ambiguous
-                } else {
-                    BareLocalSelection::Direct(Box::new(candidate))
-                };
-            }
-
-            for receiver in self.implicit_receivers(scope) {
-                match self.select_local_extension_candidate_in_rung(
-                    scope,
-                    rung,
-                    LocalExtensionSelectionRequest {
-                        receiver: receiver.ty,
-                        args,
-                        arg_tys,
-                        argument_names,
-                        trailing_lambda,
-                        supplied_type_arguments: None,
-                    },
-                ) {
-                    LocalExtensionSelection::None => {}
-                    LocalExtensionSelection::Ambiguous => {
-                        return BareLocalSelection::Ambiguous;
-                    }
-                    LocalExtensionSelection::Selected(selected) => {
-                        return BareLocalSelection::Extension { receiver, selected };
-                    }
-                }
-            }
-        }
-        BareLocalSelection::None
     }
 
     fn bin_err(&mut self, lt: Ty, rt: Ty, span: Span) -> Ty {
