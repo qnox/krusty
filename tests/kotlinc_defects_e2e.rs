@@ -935,6 +935,16 @@ fn defect(quirk: Quirk) -> Option<Defect> {
             wasm: None,
             otherwise: &[],
         }),
+        Quirk::NullableBoxedValueClassCastToSupertypeKeepsNull => Some(Defect {
+            fixed_on: &[],
+            source: include_str!("kotlinc_defects/nullableBoxedValueClassCastToSupertype.kt"),
+            java: &[],
+            separate_fragments: false,
+            with_defect: Outcome::Answer("accepted".to_string()),
+            fixed: Outcome::Answer("null pointer".to_string()),
+            wasm: None,
+            otherwise: &[],
+        }),
         Quirk::NativeEqualityReceiverIsNotChecked => Some(Defect {
             fixed_on: &[KotlincPlatform::Jvm],
             source: include_str!("kotlinc_defects/nonNullEqualityOfNull.kt"),
