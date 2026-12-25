@@ -662,8 +662,8 @@ mod tests {
     }
 
     /// Against the real runtime, which always contains the thread start: a program that imports
-    /// a function and starts no thread links, and one that also starts a thread is refused until
-    /// threads start through `pthread_create`.
+    /// a function and starts no thread links, and one that also starts a thread is refused unless a
+    /// library exports `pthread_create`, which the runtime then starts its threads with.
     #[test]
     fn importing_is_refused_only_when_the_program_can_start_a_runtime_thread() {
         let target = linux(Arch::X86_64);
@@ -692,11 +692,33 @@ mod tests {
                 .expect_err("refused"),
             ProgramLinkError::Unsupported(
                 "the program imports from libz.so.1 and can start threads with the runtime's \
-                 `clone`, which gives the C library no state for them; starting threads through \
-                 `pthread_create` for such a program is not implemented yet"
+                 `clone`, which gives the C library no state for them; none of its libraries \
+                 exports `pthread_create`, which starts them safely"
                     .to_string()
             )
         );
+        let libpthread = ImportLibrary::new(
+            "libpthread.so.0".to_string(),
+            [
+                (
+                    "pthread_create".to_string(),
+                    Export {
+                        kind: ExportKind::Function,
+                        version: None,
+                    },
+                ),
+                (
+                    "pthread_join".to_string(),
+                    Export {
+                        kind: ExportKind::Function,
+                        version: None,
+                    },
+                ),
+            ],
+        )
+        .expect("a valid library");
+        link_program_with_libraries(&[&starts_a_thread.bytes()], &[libz(), libpthread], target)
+            .expect("threads start through the C library's pthread_create");
     }
 
     /// A program that calls into two shared libraries of the host — zlib, and the C library — is

@@ -5,6 +5,8 @@
 void kt_program_entry(void);
 
 /* The startup ABI supplies a NUL-terminated UTF-8 argument vector and environment. */
+bool kt_loader_started;
+
 static kt_int kt_argc;
 static char **kt_argv;
 static char **kt_envp;
@@ -34,14 +36,32 @@ __attribute__((noreturn)) void kt_process_start(int argc, char **argv, char **en
 
 #else
 
+/* The auxiliary vector follows the environment; `AT_BASE` is the loader's load address, present
+   only when the kernel ran an interpreter first. That loader has set the thread pointer up for the
+   C library. */
+static void kt_detect_loader(void) {
+    char **cursor = kt_envp;
+    while (*cursor != NULL) {
+        cursor++;
+    }
+    for (const unsigned long *entry = (const unsigned long *)(cursor + 1); entry[0] != 0;
+         entry += 2) {
+        if (entry[0] == 7 /* AT_BASE */ && entry[1] != 0) {
+            kt_loader_started = true;
+            return;
+        }
+    }
+}
+
 /* On Linux every supported architecture starts with argc, argv, and envp on the kernel stack. */
 __attribute__((noreturn, used)) void kt_process_start(long *initial_stack) {
     kt_argc = (kt_int)initial_stack[0];
     kt_argv = (char **)(initial_stack + 1);
     kt_envp = kt_argv + kt_argc + 1;
+    kt_detect_loader();
     kt_os_thread_begin();
     kt_program_entry();
-    kt_sys_exit(0);
+    kt_exit_process(0);
 }
 
 #if defined(__x86_64__)
@@ -72,6 +92,17 @@ __asm__(".globl _start\n"
 #endif /* process entry ABI */
 
 char **kt_process_environment(void) { return kt_envp; }
+
+#if defined(__linux__)
+void exit(int status);
+
+__attribute__((noreturn)) void kt_exit_process(int status) {
+    exit(status);
+    __builtin_unreachable();
+}
+#else
+__attribute__((noreturn)) void kt_exit_process(int status) { kt_sys_exit(status); }
+#endif
 
 /* A program with no POSIX layer keeps no per-thread state of its own; the layer, when a static
    program links it, replaces these with the strong definitions that do. */
