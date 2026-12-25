@@ -5,10 +5,10 @@ use super::*;
 
 pub(super) enum BareLocalSelection {
     None,
-    Direct(LexicalCallable),
+    Direct(Box<LexicalCallable>),
     Extension {
         receiver: ImplicitReceiver,
-        selected: SelectedLocalExtension,
+        selected: Box<SelectedLocalExtension>,
     },
     Ambiguous,
 }
