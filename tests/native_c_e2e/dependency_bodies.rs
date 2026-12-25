@@ -16,7 +16,8 @@ use krusty_native::{Arch, CraneliftBackend, Entry, NativeTarget};
 
 use super::common;
 use super::interop::{
-    c_compiler, c_object, fixture, struct_fields, Scratch, POINTER_IMPLEMENTATION, SUM_IMPLEMENTATION,
+    c_compiler, c_object, fixture, struct_fields, Scratch, POINTER_IMPLEMENTATION,
+    SUM_IMPLEMENTATION,
 };
 use krusty::features::Session;
 
