@@ -52,8 +52,6 @@ builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
 callableReference/adaptedReferences/genericVarargArrayAgainstTypeVariableCallSites.kt
 callableReference/adaptedReferences/genericVarargArrayAgainstTypeVariableJava.kt
 callableReference/adaptedReferences/genericVarargArrayAgainstTypeVariableReferencedFunctions.kt
-callableReference/adaptedReferences/inlineBound.kt
-callableReference/adaptedReferences/inlineVarargAndDefault.kt
 callableReference/adaptedReferences/innerConstructorToExtensionWithTypeParam.kt
 callableReference/adaptedReferences/localFunctionWithDefault.kt
 callableReference/adaptedReferences/suspendConversion/crossInline.kt
@@ -78,7 +76,6 @@ callableReference/bound/equals/nullableReceiverInEquals.kt
 callableReference/bound/genericValOnLHS.kt
 callableReference/bound/kCallableNameIntrinsic.kt
 callableReference/bound/kt15446.kt
-callableReference/bound/kt44636_localExtension.kt
 callableReference/bound/multiFieldValueClassBoundValuesOrder.kt
 callableReference/callableReferenceOfCompanionConst.kt
 callableReference/equality/unboundVsNullBoundReceiver.kt
@@ -162,9 +159,7 @@ contextParameters/functionalType.kt
 contextParameters/inlineContextParameter.kt
 contextParameters/invokeMultipleContextParametersOfSameType.kt
 contextParameters/kt51290.kt
-contextParameters/kt52213.kt
 contextParameters/kt52967.kt
-contextParameters/kt53551.kt
 contextParameters/kt65953.kt
 contextParameters/kt66368.kt
 contextParameters/suspendContextParemetersWithExtension.kt
@@ -235,7 +230,6 @@ coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/inlineSuspendFunction.kt
 coroutines/inlineSuspendTypealias.kt
 coroutines/inlinedTryCatchFinally.kt
-coroutines/intLikeVarSpilling/listThrowablePairInOneSlot.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
 coroutines/intrinsicSemantics/startCoroutineWithCallerContinuation.kt
 coroutines/iterateOverArray.kt
@@ -409,7 +403,6 @@ functions/localFunctions/callBetweenLocalFunctions.kt
 functions/localFunctions/localFunctionVsLocalVariable.kt
 ieee754/asComparableToDouble.kt
 ieee754/asComparableToDouble_properIeeeComparisons.kt
-increment/genericClassWithGetSet.kt
 increment/mutableListElement.kt
 inference/capturedSelfInsideIntersection.kt
 inference/capturedTypesSubstitutionIntoAbbreviation.kt
@@ -468,8 +461,6 @@ inlineClass/defaultEquals.kt
 inlineClasses/UIntArraySortExample.kt
 inlineClasses/UIntArraySortExampleGeneric.kt
 inlineClasses/UIntSafeAsInt.kt
-inlineClasses/boundCallableReferencePassedToInlineFunction.kt
-inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric.kt
 inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric2.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric2.kt
@@ -490,8 +481,6 @@ inlineClasses/checkBoxingForComplexClassHierarchy.kt
 inlineClasses/checkBoxingForComplexClassHierarchyGeneric.kt
 inlineClasses/checkBoxingForNonLocalAndLabeledReturns.kt
 inlineClasses/checkBoxingForNonLocalAndLabeledReturnsGeneric.kt
-inlineClasses/checkBoxingOnLocalVariableAssignments.kt
-inlineClasses/checkBoxingOnLocalVariableAssignmentsGeneric.kt
 inlineClasses/checkCastToInlineClass.kt
 inlineClasses/checkCastToInlineClassGeneric.kt
 inlineClasses/constructorCallableReferenceGeneric.kt
@@ -500,8 +489,6 @@ inlineClasses/correctBoxingForBranchExpressionsGeneric.kt
 inlineClasses/crossinlineWithInlineClassInParameterGeneric.kt
 inlineClasses/defaultFunctionsFromAnyForInlineClass.kt
 inlineClasses/defaultFunctionsFromAnyForInlineClassGeneric.kt
-inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFun.kt
-inlineClasses/defaultParameterValues/defaultValueOfInlineClassTypeInInlineFunGeneric.kt
 inlineClasses/dnnInValue.kt
 inlineClasses/equalityChecksGenericValueClassWrappingValueClass.kt
 inlineClasses/equalityForIndyLambdaParameter.kt
@@ -641,7 +628,6 @@ regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
 regressions/LambdaResultIntersectionArgument.kt
 regressions/LocalIntersectionArgument.kt
 regressions/LocalIntersectionListOf.kt
-regressions/NullFunctionValueSuspendConversion.kt
 regressions/NullableFunctionValueSuspendConversion.kt
 regressions/ReceiverLifetimeContrast.kt
 regressions/anonymousInterfaceDelegateOperands.kt
