@@ -17,10 +17,20 @@ const IRETURN: u8 = 0xac;
 const ARETURN: u8 = 0xb0;
 const RETURN: u8 = 0xb1;
 
+/// One caller value captured by an inlined lambda or callable reference.
+#[derive(Clone, Copy)]
+pub(super) struct LambdaCapture {
+    pub value: u32,
+    pub ty: Ty,
+    /// A callable reference's bound receiver is a source expression evaluated into a temporary
+    /// with its own source line; captured variable reads carry no line of their own.
+    pub marks_line: bool,
+}
+
 /// A lambda argument ready for the inliner, and the caller values it captures, in capture order.
 pub(super) struct LambdaArgument {
     pub lambda: inliner::Lambda,
-    pub captures: Vec<(u32, Ty)>,
+    pub captures: Vec<LambdaCapture>,
 }
 
 /// Where a lambda's node keeps its values: the parameters from slot 0, then the captured values,
@@ -179,13 +189,29 @@ impl Emitter<'_> {
             )?;
             // kotlinc places a bound reference as a lambda that captures its receiver at the
             // receiver expression's own type, not at the class that declares the member, so a
-            // synthetic accessor on the receiver's class takes it without a cast.
+            // synthetic accessor on the receiver's class takes it without a cast. Keep an erased
+            // value-class carrier when the adapter's bound-receiver parameter was unboxed from a
+            // value class, so a boxed receiver (for example after `!!` or a smart cast) unboxes
+            // into that carrier before the inline frame begins.
             if let IrExpr::CallableReference(reference) = self.ir.expr(argument) {
-                if let (Some(receiver), Some(capture)) =
-                    (reference.bound_receiver, literal.capture_types.last_mut())
-                {
+                let bound_index = reference.captures.len();
+                if let (Some(receiver), Some(capture)) = (
+                    reference.bound_receiver,
+                    literal.capture_types.get_mut(bound_index),
+                ) {
+                    let unboxed_value_class_capture = self
+                        .ir
+                        .vc_declared_sigs
+                        .get(&impl_fn)
+                        .and_then(|(_, params, _)| params.get(bound_index))
+                        .is_some_and(|&declared| {
+                            self.unboxed_value_class(declared, *capture).is_some()
+                        });
                     let receiver = self.value_ty(receiver);
-                    if capture.is_reference() && receiver.is_reference() {
+                    if !unboxed_value_class_capture
+                        && capture.is_reference()
+                        && receiver.is_reference()
+                    {
                         *capture = receiver;
                     }
                 }
@@ -490,7 +516,7 @@ impl Emitter<'_> {
     }
 
     /// The value class of Kotlin type `semantic` when `carrier` is its unboxed representation.
-    fn unboxed_value_class(
+    pub(super) fn unboxed_value_class(
         &self,
         semantic: Ty,
         carrier: Ty,
@@ -678,7 +704,7 @@ impl Emitter<'_> {
             .iter()
             .zip(&lambda.capture_types)
             .all(|(&capture, &ty)| {
-                !self.captures_caller_local(capture)
+                !self.captures_caller_local(capture, ty)
                     || !matches!(
                         self.caller_local_binding(capture, ty),
                         Binding::CallerLocal {
@@ -700,9 +726,13 @@ impl Emitter<'_> {
         callee: &str,
         crossinline: bool,
     ) -> Result<LambdaArgument, &'static str> {
-        let reference_line = matches!(self.ir.expr(argument), IrExpr::CallableReference(_))
-            .then(|| self.ir.source_line(argument))
-            .flatten();
+        let is_callable_reference = matches!(self.ir.expr(argument), IrExpr::CallableReference(_));
+        let bound_receiver_index = match self.ir.expr(argument) {
+            IrExpr::CallableReference(reference) => {
+                reference.bound_receiver.map(|_| reference.captures.len())
+            }
+            _ => None,
+        };
         let (lambda, _) = self.literal_lambda(argument)?;
         let value_class_parameters = lambda
             .parameter_coercions
@@ -793,9 +823,6 @@ impl Emitter<'_> {
         let mut scratch = CodeBuilder::new(args_size);
         scratch.push_int(0, self.cw);
         store(Ty::Int, args_size, &mut scratch);
-        if let Some(line) = reference_line {
-            self.mark_expression_line(argument, line, &mut scratch);
-        }
         let marker_start = u16::try_from(scratch.bytes.len())
             .map_err(|_| "an inline lambda's code is too long")?;
         let caller_machine = placed_machine
@@ -821,7 +848,7 @@ impl Emitter<'_> {
         {
             tail = *value;
         }
-        let omit_end_line = (reference_line.is_none()
+        let omit_end_line = (!is_callable_reference
             && declared_result != Ty::Unit
             && self.ir.checked_type(tail) != Some(Ty::Unit))
         .then_some(tail);
@@ -914,7 +941,7 @@ impl Emitter<'_> {
                 .ir
                 .end_line(tail)
                 .or(expression_end)
-                .filter(|_| reference_line.is_none())
+                .filter(|_| !is_callable_reference)
             {
                 self.mark_expression_line(tail, line, &mut scratch);
             }
@@ -1134,6 +1161,12 @@ impl Emitter<'_> {
                 .iter()
                 .copied()
                 .zip(capture_types.iter().copied())
+                .enumerate()
+                .map(|(index, (value, ty))| LambdaCapture {
+                    value,
+                    ty,
+                    marks_line: bound_receiver_index == Some(index),
+                })
                 .collect(),
         })
     }
