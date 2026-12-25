@@ -77,8 +77,8 @@ pub(crate) use call_realization::KlibBodyCallableShape;
 pub use call_realization::KlibBodyCompanionReceiver;
 pub use call_realization::{
     CFunctionAbi, CStructMember, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
-    ExternalCallableRealization, ExternalPropertyRealization, KlibBodyCallable,
-    KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
+    ExternalCallableRealization, ExternalDeclarationOrder, ExternalPropertyRealization,
+    KlibBodyCallable, KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
 };
 pub use call_sig::{map_call_sig_args, required_arity, COMPOSABLE_ANNOTATION};
@@ -818,6 +818,18 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
         _property: &str,
     ) -> PropertySet {
         PropertySet::default()
+    }
+
+    /// The writable face of a read-only synthetic accessor `property` seen through a Kotlin
+    /// receiver whose scope declares the paired setter. Targets without accessor-property interop
+    /// return nothing.
+    fn kotlin_receiver_synthetic_setter(
+        &self,
+        _source: &dyn crate::symbol_source::SymbolSource,
+        _receiver: Ty,
+        _property: &PropertyInfo,
+    ) -> Option<PropertyInfo> {
+        None
     }
 
     /// Resolve a built-in type's SIMPLE name (`List`, `Map`, `Comparable`) to its front-end internal
