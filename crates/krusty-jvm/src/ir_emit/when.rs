@@ -603,6 +603,7 @@ impl Emitter<'_> {
                         | super::operand_representation::ErasedResult::BlockValue { .. }
                 )
             ) && self.value_ty(body).unboxed_primitive().is_none()
+                && !crate::ir_emit::declaration_types::jvm_is_erased_top(ir_ty_to_jvm(target))
                 && self.consumer_narrows_erased_result(body, *target)
         }) {
             // The consumer's conversion is applied here, from the slot the call leaves: kotlinc
