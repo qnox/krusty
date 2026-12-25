@@ -47,6 +47,17 @@ pub(crate) fn continuation_source_name(ir: &IrFile, fid: u32) -> &str {
     if let Some(method) = sam_method_implemented_by(ir, fid) {
         return method;
     }
+    if let Some((_, site)) = ir.lifted_functions.get(&fid) {
+        // A local function's continuation is named after the method it is lifted into
+        // (`outer$step`), which lifting has numbered but not yet applied to the function.
+        if let Some(lifted) = ir
+            .lifted_names
+            .get(&fid)
+            .filter(|_| site.is_local_function())
+        {
+            return lifted;
+        }
+    }
     if ir.lambda_origins.contains_key(&fid) || ir.lifted_functions.contains_key(&fid) {
         return &ir.functions[fid as usize].name;
     }
