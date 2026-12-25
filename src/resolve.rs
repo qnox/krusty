@@ -88,6 +88,7 @@ mod coroutine_runtime;
 mod enum_entries_factory;
 mod equality_argument_admission;
 mod floating_point_text;
+mod number_runtime;
 mod range_runtime;
 mod selected_external_members;
 use argument_parameter_mapping::{
@@ -14232,12 +14233,8 @@ impl<'a> Checker<'a> {
         }
         // Resolve the lifted method's erased parameter types; `generic_sig` below retains the same
         // declaration with symbolic formals for call-site inference.
-        let params =
-            self.local_parameter_types(&annotation_scope, &physical_signature_scope, &f.params);
-        let receiver = f
-            .receiver
-            .as_ref()
-            .map(|receiver| self.type_ref_ty(&physical_signature_scope, receiver));
+        let (params, receiver) =
+            self.erased_local_signature(&annotation_scope, &physical_signature_scope, f);
         // The lifted callable's physical signature is erased, but its body and defaults see the
         // declaration-owned symbolic parameters: otherwise `fun <T> reference(): List<T>.() -> T =
         // List<T>::item` expects `Any` while the selected reference carries the local `T` identity.
@@ -14300,7 +14297,7 @@ impl<'a> Checker<'a> {
 
         // Resolve return type: explicit annotation, else infer from expression body.
         let (ret_ty, semantic_ret_ty) = if let Some(r) = &f.ret {
-            let physical = self.type_ref_ty(&physical_signature_scope, r);
+            let physical = self.erased_local_return(&physical_signature_scope, f, r);
             let semantic = if f.type_params.is_empty() {
                 physical
             } else {
@@ -15030,7 +15027,7 @@ mod tests {
                 .copied()
                 .map(|span| (
                     span,
-                    "cycle in supertypes and/or containing declarations detected."
+                    "Cycle in supertypes and/or containing declarations detected."
                 ))
                 .collect::<Vec<_>>()
         );

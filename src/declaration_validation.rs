@@ -252,21 +252,21 @@ pub(crate) fn inline_constructor_parameter_diagnostics(
                 diagnostics.push(NamedDeclarationDiagnostic {
                     span: parameter.declaration_span,
                     name: crate::diag::names::INLINE_PROPERTY_WITH_BACKING_FIELD_DEPRECATION_ERROR,
-                    message: "inline property cannot have a backing field.",
+                    message: "Inline property cannot have a backing field.",
                     warning: false,
                 });
             }
             diagnostics.push(NamedDeclarationDiagnostic {
                 span: inline_span,
                 name: crate::diag::names::WRONG_MODIFIER_TARGET,
-                message: "modifier 'inline' is not applicable to 'value parameter'.",
+                message: "Modifier 'inline' is not applicable to 'value parameter'.",
                 warning: false,
             });
         } else if parameter.is_property {
             diagnostics.push(NamedDeclarationDiagnostic {
                 span: parameter.declaration_span,
                 name: crate::diag::names::INLINE_PROPERTY_WITH_BACKING_FIELD_DEPRECATION_WARNING,
-                message: "inline property cannot have a backing field.",
+                message: "Inline property cannot have a backing field.",
                 warning: true,
             });
         }
