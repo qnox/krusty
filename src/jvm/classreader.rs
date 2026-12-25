@@ -6,7 +6,6 @@
 //! Also reads the `@kotlin.Metadata` annotation (RuntimeVisibleAnnotations) to extract the `d2`
 //! string table, which contains type-alias targets used by `classpath.rs` for type resolution.
 
-use super::java_nullability_qualifiers::descriptor_nullability;
 use crate::kt_string::KtString;
 use crate::language_version::LanguageVersion;
 use crate::libraries::AnnotationElementDefault;
@@ -25,7 +24,8 @@ pub use method_annotations::{
 
 pub use super::JavaNullability;
 use member_nullability_attributes::{
-    read_parameter_nullability, read_type_use_nullability, TypeUseNullability,
+    read_nullability_pairs, read_parameter_nullability, read_type_use_nullability,
+    TypeUseNullability,
 };
 pub use member_nullability_attributes::{
     ClassTypeNullability, FormalBoundQualifier, TypeArgumentQualifier, TypeArgumentQualifiers,
@@ -2115,7 +2115,7 @@ fn read_declaration_annotations(
     for _ in 0..annotation_count {
         let start = r.i;
         let annotation = utf8(r.u2()?);
-        let recognized = descriptor_nullability(annotation);
+        let recognized = read_nullability_pairs(&mut Reader { b: body, i: r.i }, cp, annotation)?;
         let stated = recognized.is_none();
         let deprecating = DeprecationAttributes::states_deprecation(annotation);
         if stated {
