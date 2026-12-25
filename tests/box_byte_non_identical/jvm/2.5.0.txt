@@ -584,7 +584,6 @@ innerNested/superConstructorCall/objectExtendsInnerOfLocalVarargAndDefault.kt
 innerNested/superConstructorCall/objectExtendsInnerOfLocalWithCapture.kt
 intrinsics/kt8666.kt
 ir/kt52677.kt
-ir/privateSignatures/enumEntryArguments.kt
 ir/serializationRegressions/anonFakeOverride.kt
 javaInterop/objectMethods/cloneableClassWithoutClone.kt
 jdk/kt1397.kt
