@@ -22,6 +22,8 @@ use super::SymbolTable;
 
 mod header_types;
 
+use header_types::PropertyTypeParameters;
+
 /// What the headers are read from.
 pub(super) struct Declarations<'a> {
     pub(super) headers: &'a crate::fir::StreamedHeaderModule,
@@ -218,6 +220,7 @@ impl Declarations<'_> {
             callables: Vec::new(),
         };
         let mut class_positions = HashMap::default();
+        let generics = PropertyTypeParameters::read(self.table);
         for stub in &self.headers.stubs {
             if stub.kind != DeclarationKind::Classifier {
                 continue;
@@ -270,7 +273,7 @@ impl Declarations<'_> {
                         .package;
                     sent.module.callables.push(TopLevelHeader {
                         package: package_name(package),
-                        callable: self.member_header(stub, kind)?,
+                        callable: self.member_header(stub, kind, &generics)?,
                     });
                     sent.callables.push(stub.id);
                 }
@@ -283,7 +286,7 @@ impl Declarations<'_> {
                             position
                         }
                     };
-                    let mut header = self.member_header(stub, kind)?;
+                    let mut header = self.member_header(stub, kind, &generics)?;
                     if stub.kind == DeclarationKind::Constructor && self.is_primary(owner, stub.id)
                     {
                         header.kind = MemberKind::PrimaryConstructor;
@@ -401,6 +404,7 @@ impl Declarations<'_> {
         &self,
         stub: &DeclarationStub,
         kind: MemberKind,
+        generics: &PropertyTypeParameters,
     ) -> Result<MemberHeader, String> {
         use DeclarationFlags as F;
         let flags = self.flags(stub);
@@ -436,7 +440,7 @@ impl Declarations<'_> {
             parameters: Vec::new(),
             ty: None,
         };
-        self.member_types(stub, &mut header)
+        self.member_types(stub, &mut header, generics)
             .map_err(|what| format!("cannot show the plugin `{}`: {what}", header.name))?;
         Ok(header)
     }
