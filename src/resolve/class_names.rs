@@ -68,6 +68,20 @@ impl ClassNames {
             .unwrap_or(anchor)
     }
 
+    /// Report an unresolved supertype at the failing segment of the type written at `written`.
+    pub(super) fn report_unresolved_supertype(
+        &self,
+        diags: &mut DiagSink,
+        written: crate::diag::Span,
+        spelling: &str,
+    ) {
+        let segment = self.unresolved_segment(spelling);
+        diags.report_error(
+            self.type_segment_span(written, segment.index),
+            crate::diagnostic_wording::unresolved_type_reference(&segment.name),
+        );
+    }
+
     /// The type-use annotations written on the type occurrence starting at `occurrence`.
     pub(super) fn type_use_annotations(&self, occurrence: u32) -> &[TypeName] {
         self.type_use_annotations
