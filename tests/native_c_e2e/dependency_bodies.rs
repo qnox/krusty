@@ -342,7 +342,7 @@ fn krusty_posix(scratch: &Path) -> PathBuf {
         .arg("cinterop")
         .arg("-def")
         .arg(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
+            Path::new(krusty::toolchain::checkout_root())
                 .join("tests/fixtures/native_cinterop/posix_pthread.def"),
         )
         .args(["-Xccall-mode", "direct"])
@@ -643,7 +643,7 @@ fn an_official_library_body_takes_the_address_of_an_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let structs = Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/native_cinterop/struct_fields.klib");
     let Some(library) = official_library(
         &scratch.0,
@@ -780,7 +780,7 @@ fn an_official_library_body_reads_and_writes_the_fields_of_an_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let structs = Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/native_cinterop/struct_fields.klib");
     let Some(library) = official_library(
         &scratch.0,
@@ -868,7 +868,7 @@ fn an_official_library_body_carries_an_interop_struct_through_a_type_parameter()
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let structs = Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/native_cinterop/struct_fields.klib");
     let Some(library) = official_library(
         &scratch.0,
@@ -942,7 +942,7 @@ fn an_official_library_body_compares_two_pointers_to_one_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let structs = Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/native_cinterop/struct_fields.klib");
     let Some(library) = official_library(
         &scratch.0,
@@ -1005,7 +1005,7 @@ fn an_official_library_body_reads_the_address_of_an_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let structs = Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/native_cinterop/struct_fields.klib");
     let Some(library) = official_library(
         &scratch.0,
