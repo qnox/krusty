@@ -3738,6 +3738,12 @@ fn native_official_dependency_constructor_literal_reads_a_library_object_runs() 
     );
 }
 
+#[test]
+fn native_captured_variable_of_a_generic_suspend_inline_function_keeps_one_cell() {
+    let source = include_str!("box_regressions/CapturedVariableOfGenericSuspendInlineFunction.kt");
+    expect_native_klib_box(source, "CapturedVariableOfGenericSuspendInlineFunction");
+}
+
 /// A library body declares a local suspend function that captures a variable and suspends.
 #[test]
 fn native_official_dependency_declares_a_local_suspend_function() {

@@ -379,6 +379,14 @@ impl Backend for CraneliftBackend {
             return Vec::new();
         }
         krusty::backend::dispatch_entries::realize(&mut file.ir, &file.dependency_exports);
+        krusty::ir::shared_cell_holders::restore_erased_escaping_capture_holders(
+            &mut file.ir,
+            &krusty::ir::shared_cell_holders::CellHolders {
+                holder: &|element| krusty::ir::shared_cell_holders::ElementCell::of(element).key(),
+                erased: krusty::ir::shared_cell_holders::ElementCell::Object.key(),
+                constructor_cell: &|_| None,
+            },
+        );
         if let Err(target) = krusty::backend::local_properties::realize_with(
             &mut file.ir,
             krusty::backend::local_properties::MemberAccess::Resolved,
