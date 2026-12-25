@@ -24,11 +24,13 @@ import org.jetbrains.kotlin.fir.FirSession
 import org.jetbrains.kotlin.fir.FirSourceModuleData
 import org.jetbrains.kotlin.fir.caches.FirCachesFactory
 import org.jetbrains.kotlin.fir.caches.FirThreadUnsafeCachesFactory
+import org.jetbrains.kotlin.fir.declarations.builder.buildOuterClassTypeParameterRef
 import org.jetbrains.kotlin.fir.declarations.FirCallableDeclaration
 import org.jetbrains.kotlin.fir.declarations.FirClass
 import org.jetbrains.kotlin.fir.declarations.builder.buildAnonymousObject
 import org.jetbrains.kotlin.fir.symbols.impl.FirAnonymousObjectSymbol
 import org.jetbrains.kotlin.fir.symbols.impl.FirClassSymbol
+import org.jetbrains.kotlin.fir.types.ConeDefinitelyNotNullType
 import org.jetbrains.kotlin.fir.types.ConeClassLikeType
 import org.jetbrains.kotlin.fir.types.constructClassType
 import org.jetbrains.kotlin.fir.declarations.FirConstructor
@@ -120,9 +122,22 @@ internal class ClassHeader(
     val modality: Modality?,
     val annotations: List<ClassId>,
     val typeParameters: List<TypeParameterHeader>,
+    /** Those of enclosing declarations, listed after the class's own. */
+    val capturedTypeParameters: List<CapturedTypeParameter>,
     val supertypes: List<TypeIdentity>,
     val members: List<MemberHeader>,
 )
+
+internal sealed interface CapturedTypeParameter {
+    /** The [index]th of an enclosing class that was sent. */
+    class OfClass(val owner: ClassId, val index: Int) : CapturedTypeParameter
+
+    /** An enclosing function's or property's, which only the capturing class declares here. */
+    class OfCallable(val header: TypeParameterHeader) : CapturedTypeParameter
+}
+
+private fun ClassHeader.capturedFromCallables() =
+    capturedTypeParameters.filterIsInstance<CapturedTypeParameter.OfCallable>().map { it.header }
 
 internal enum class MemberKind { FUNCTION, VAL, VAR, PRIMARY_CONSTRUCTOR, SECONDARY_CONSTRUCTOR }
 
@@ -218,6 +233,7 @@ private fun DataInputStream.readClassHeaders(): List<ClassHeader> = readList {
         modality = readModality(),
         annotations = readList { readClassId() },
         typeParameters = readList { readTypeParameter() },
+        capturedTypeParameters = readList { readCapturedTypeParameter() },
         supertypes = readList { readType() },
         members = readList { readMemberHeader() },
     )
@@ -243,6 +259,13 @@ private fun DataInputStream.readMemberHeader() = MemberHeader(
     parameters = readList { readParameter() },
     type = if (readBoolean()) readType() else null,
 )
+
+private fun DataInputStream.readCapturedTypeParameter(): CapturedTypeParameter =
+    when (val tag = readByte().toInt()) {
+        0 -> CapturedTypeParameter.OfClass(readClassId(), readInt())
+        1 -> CapturedTypeParameter.OfCallable(readTypeParameter())
+        else -> throw Refused("unknown captured type parameter $tag")
+    }
 
 private fun DataInputStream.readTypeParameter() = TypeParameterHeader(
     name = readString(),
@@ -405,7 +428,8 @@ private class Types(
                 val declared = type.owner?.let { classParameters[it.classId] } ?: callable.takeIf { type.owner == null }
                 val symbol = declared?.getOrNull(type.index)
                     ?: throw Refused("a type names a type parameter that was not sent")
-                symbol.toLookupTag().constructType(ConeTypeProjection.EMPTY_ARRAY, type.nullable, attributes)
+                val parameter = symbol.toLookupTag().constructType(ConeTypeProjection.EMPTY_ARRAY, type.nullable, attributes)
+                if (type.definitelyNonNull) ConeDefinitelyNotNullType(parameter) else parameter
             }
         }
     }
@@ -466,7 +490,9 @@ private class Classes(headers: List<ClassHeader>, private val module: FirModuleD
     }
 
     private val typeParameterSymbols: Map<ClassId, List<FirTypeParameterSymbol>> =
-        headers.associate { header -> header.id to header.typeParameters.map { FirTypeParameterSymbol() } }
+        headers.associate { header ->
+            header.id to (header.typeParameters + header.capturedFromCallables()).map { FirTypeParameterSymbol() }
+        }
 
     /** A type names a class krusty sent by its symbol, so a local one is found too. */
     val types = Types(
@@ -479,10 +505,23 @@ private class Classes(headers: List<ClassHeader>, private val module: FirModuleD
 
     val declarations: Map<ClassId, FirClass> = headers.associate { it.id to build(it) }
 
-    /** The type of the class [header] applied to its own parameters: a member's receiver. */
+    /** The class's type parameters as kotlinc lists them: its own, then those it captures. */
+    private fun parametersOf(header: ClassHeader): List<FirTypeParameterSymbol> {
+        val declared = typeParameterSymbols.getValue(header.id)
+        val ofCallables = declared.drop(header.typeParameters.size).iterator()
+        return declared.take(header.typeParameters.size) + header.capturedTypeParameters.map { capture ->
+            when (capture) {
+                is CapturedTypeParameter.OfCallable -> ofCallables.next()
+                is CapturedTypeParameter.OfClass -> typeParameterSymbols[capture.owner]?.getOrNull(capture.index)
+                    ?: throw Refused("a class captures a type parameter that was not sent")
+            }
+        }
+    }
+
+    /** The type of the class [header] applied to its parameters: a member's receiver. */
     private fun type(header: ClassHeader): ConeClassLikeType =
         symbols.getValue(header.id).toLookupTag().constructClassType(
-            typeParameterSymbols.getValue(header.id)
+            parametersOf(header)
                 .map { it.toLookupTag().constructType(ConeTypeProjection.EMPTY_ARRAY, false) as ConeTypeProjection }
                 .toTypedArray(),
             false,
@@ -498,6 +537,19 @@ private class Classes(headers: List<ClassHeader>, private val module: FirModuleD
     private fun build(header: ClassHeader): FirClass {
         val supertypes = header.supertypes.map { types.ref(it) }
         val symbol = symbols.getValue(header.id)
+        val all = typeParameterSymbols.getValue(header.id)
+        // Building a declaration binds its symbol.
+        typeParameters(
+            header.capturedFromCallables(),
+            all.drop(header.typeParameters.size),
+            symbol,
+            module,
+            types,
+            emptyList(),
+        )
+        val captured = parametersOf(header).drop(header.typeParameters.size).map { parameter ->
+            buildOuterClassTypeParameterRef { this.symbol = parameter }
+        }
         if (symbol is FirAnonymousObjectSymbol) {
             return buildAnonymousObject {
                 moduleData = module
@@ -510,6 +562,7 @@ private class Classes(headers: List<ClassHeader>, private val module: FirModuleD
                 scopeProvider = FirKotlinScopeProvider()
                 superTypeRefs += supertypes
                 declarations += members(header)
+                typeParameters += captured
             }
         }
         return buildRegularClass {
@@ -526,12 +579,13 @@ private class Classes(headers: List<ClassHeader>, private val module: FirModuleD
             declarations += members(header)
             typeParameters += typeParameters(
                 header.typeParameters,
-                typeParameterSymbols.getValue(header.id),
+                all.take(header.typeParameters.size),
                 symbol,
                 module,
                 types,
                 emptyList(),
             )
+            typeParameters += captured
             annotations += header.annotations.map(::firAnnotation)
         }
     }

@@ -703,6 +703,7 @@ fn header(
         modality: None,
         annotations: annotations.iter().map(|name| demo(name)).collect(),
         type_parameters: vec![],
+        captured_type_parameters: vec![],
         supertypes: supertypes
             .iter()
             .map(|name| class_type(demo(name), vec![]))
@@ -1074,7 +1075,11 @@ fn typed(classifier: &str, arguments: Vec<TypeArgument>) -> TypeIdentity {
 
 fn type_parameter(owner: TypeParameterOwner) -> TypeIdentity {
     TypeIdentity {
-        classifier: Classifier::TypeParameter { owner, index: 0 },
+        classifier: Classifier::TypeParameter {
+            owner,
+            index: 0,
+            definitely_non_null: false,
+        },
         nullable: false,
         annotations: vec![],
     }

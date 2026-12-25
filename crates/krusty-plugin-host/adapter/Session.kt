@@ -33,6 +33,7 @@ import org.jetbrains.kotlin.ir.declarations.IrParameterKind
 import org.jetbrains.kotlin.ir.symbols.IrClassSymbol
 import org.jetbrains.kotlin.ir.symbols.IrSimpleFunctionSymbol
 import org.jetbrains.kotlin.ir.symbols.IrTypeParameterSymbol
+import org.jetbrains.kotlin.ir.types.SimpleTypeNullability
 import org.jetbrains.kotlin.ir.types.IrSimpleType
 import org.jetbrains.kotlin.ir.types.IrStarProjection
 import org.jetbrains.kotlin.ir.types.IrType
@@ -260,6 +261,8 @@ internal class ClassType(
 internal class TypeParameterType(
     val owner: ClassName?,
     val index: Int,
+    /** Written `T & Any`. */
+    val definitelyNonNull: Boolean,
     override val nullable: Boolean,
     override val annotations: List<ClassName>,
 ) : TypeIdentity
@@ -486,7 +489,8 @@ private fun typeIs(
                         (actualClassId != null && context.referenceClass(owner.classId)?.owner?.classId == actualClassId)
                 }
             }
-            parameter.index == identity.index && ownedHere
+            val definitelyNonNull = (type as? IrSimpleType)?.nullability == SimpleTypeNullability.DEFINITELY_NOT_NULL
+            parameter.index == identity.index && ownedHere && definitelyNonNull == identity.definitelyNonNull
         }
     }
 }
@@ -545,7 +549,7 @@ internal fun DataInputStream.readType(): TypeIdentity = when (val tag = readByte
             else -> throw Refused("unknown type parameter owner $tag")
         }
         val index = readInt()
-        TypeParameterType(owner, index, readBoolean(), readList { readClassName() })
+        TypeParameterType(owner, index, readBoolean(), readBoolean(), readList { readClassName() })
     }
     else -> throw Refused("unknown type kind $tag")
 }

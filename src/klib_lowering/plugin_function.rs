@@ -699,6 +699,7 @@ mod tests {
             classifier: Classifier::TypeParameter {
                 owner: TypeParameterOwner::Callable,
                 index: 0,
+                definitely_non_null: false,
             },
             nullable: false,
             annotations: Vec::new(),

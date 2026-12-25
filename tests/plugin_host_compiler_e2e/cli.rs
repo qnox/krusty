@@ -50,7 +50,7 @@ fn collect_classes(root: &Path) -> Vec<(String, Vec<u8>)> {
     out
 }
 
-fn stdlib_jar(runtime: &krusty_plugin_host::HostRuntime) -> PathBuf {
+pub(super) fn stdlib_jar(runtime: &krusty_plugin_host::HostRuntime) -> PathBuf {
     runtime
         .compiler_classpath
         .iter()
@@ -64,7 +64,7 @@ fn stdlib_jar(runtime: &krusty_plugin_host::HostRuntime) -> PathBuf {
         .clone()
 }
 
-fn write_jar_from_dir(dir: &Path, jar_path: &Path) {
+pub(super) fn write_jar_from_dir(dir: &Path, jar_path: &Path) {
     let file = std::fs::File::create(jar_path).expect("create jar");
     let mut zip = zip::ZipWriter::new(file);
     let options =
