@@ -3314,8 +3314,7 @@ impl JvmLibraries {
                         name: bridge_name.clone(),
                         descriptor: method.descriptor.clone(),
                         declaration_owner: class_name,
-                        // The bridge is passed the compiled method's parameters, not the source
-                        // types: a value class is its carrier there, also where it is omitted.
+                        // Compiled parameters: an omitted value class is its carrier's zero.
                         real_params: base_params.clone(),
                         mask_count,
                         ret,
