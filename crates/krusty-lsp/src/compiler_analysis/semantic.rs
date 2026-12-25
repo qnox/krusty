@@ -1257,6 +1257,7 @@ impl<'a> SemanticClassifier<'a> {
                 name,
                 ty,
                 init,
+                ..
             } => {
                 if let (Some(ty), Expr::Lambda { .. }) = (ty.as_ref(), self.file.expr(*init)) {
                     self.lambda_hover_types
@@ -1372,7 +1373,7 @@ impl<'a> SemanticClassifier<'a> {
                     self.mark_type(ty);
                 }
             }
-            Stmt::LocalLateinit { name, ty } => {
+            Stmt::LocalLateinit { name, ty, .. } => {
                 let definition = self.mark_named_in_span(
                     span,
                     name,

@@ -533,6 +533,7 @@ fn a_default_calling_with_an_omission_calls_the_entry_from_the_constructor_entry
         callee: Box::new(Callee::LocalWithDefaults {
             function,
             defaults: Box::new([0]),
+            type_arguments: Box::default(),
         }),
         dispatch_receiver: None,
         args: Vec::new(),
@@ -573,6 +574,7 @@ fn an_uncalled_constructors_defaults_publish_no_function_entry() {
         callee: Box::new(Callee::LocalWithDefaults {
             function,
             defaults: Box::new([0]),
+            type_arguments: Box::default(),
         }),
         dispatch_receiver: None,
         args: Vec::new(),

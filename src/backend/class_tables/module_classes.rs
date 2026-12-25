@@ -16,7 +16,7 @@ use crate::fir::{
     ResolvedDelegatedMember, ResolvedDelegatedMemberId, ResolvedFunctionOverrideTarget,
     ResolvedInterfaceDelegation, ResolvedModuleIndex, ResolvedPropertyOverrideTarget,
 };
-use crate::types::{SemanticCallRole, Ty, TypeName};
+use crate::types::{any_member::AnyMember, SemanticCallRole, Ty, TypeName};
 
 #[cfg(test)]
 #[path = "module_classes/forwarder_tests.rs"]
@@ -75,9 +75,9 @@ pub(crate) struct ModuleForwarder {
     /// The declarations it realizes, the delegated interface member first. A class member among
     /// them gives up its slot to the forwarder.
     pub(crate) realizes: Box<[ForwardedMember]>,
-    /// The language role of the member it realizes: an interface's redeclared `equals`,
-    /// `hashCode` or `toString` keeps `kotlin.Any`'s, so its forwarder answers at that fixed slot.
-    pub(crate) overridden_role: Option<SemanticCallRole>,
+    /// The `kotlin.Any` member it realizes: an interface's redeclared `equals`, `hashCode` or
+    /// `toString` keeps `kotlin.Any`'s, so its forwarder answers at that fixed slot.
+    pub(crate) any_member: Option<AnyMember>,
 }
 
 /// A declaration a forwarder realizes.
@@ -155,6 +155,8 @@ pub(crate) struct ModuleFunctionOverride {
     pub(crate) overridden: ResolvedFunctionOverrideTarget,
     pub(crate) overridden_is_interface: bool,
     pub(crate) overridden_role: Option<SemanticCallRole>,
+    /// The `kotlin.Any` member the overridden declaration is, from its declared signature.
+    pub(crate) any_member: Option<AnyMember>,
 }
 
 /// A property override edge of a class's own member.
@@ -598,6 +600,16 @@ fn function_override(edge: &crate::fir::ResolvedFunctionOverride) -> ModuleFunct
         overridden: edge.overridden,
         overridden_is_interface: edge.overridden_is_interface,
         overridden_role: edge.overridden_semantic_role,
+        any_member: AnyMember::declared_by_any(
+            &edge.name,
+            None,
+            &edge
+                .declared_parameters
+                .iter()
+                .map(|ty| ty.get())
+                .collect::<Vec<_>>(),
+            edge.declared_result.get(),
+        ),
     }
 }
 
@@ -857,7 +869,7 @@ fn forwarders(
                             .iter()
                             .map(|&p| ForwardedMember::Getter(p))
                             .collect(),
-                        overridden_role: None,
+                        any_member: None,
                     });
                     if property.setter.is_some() {
                         parameters.push(ty);
@@ -870,7 +882,7 @@ fn forwarders(
                                 .iter()
                                 .map(|&p| ForwardedMember::Setter(p))
                                 .collect(),
-                            overridden_role: None,
+                            any_member: None,
                         });
                     }
                 }
@@ -901,9 +913,17 @@ fn function_forwarder(
             .iter()
             .map(|declaration| ForwardedMember::Function(declaration.target))
             .collect(),
-        overridden_role: function
-            .overridden
-            .iter()
-            .find_map(|declaration| declaration.semantic_role),
+        any_member: function.overridden.iter().find_map(|declaration| {
+            AnyMember::declared_by_any(
+                &function.name,
+                None,
+                &declaration
+                    .parameters
+                    .iter()
+                    .map(|ty| ty.get())
+                    .collect::<Vec<_>>(),
+                declaration.result.get(),
+            )
+        }),
     }
 }

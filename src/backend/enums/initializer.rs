@@ -159,7 +159,7 @@ fn factory_call(
             extension_receiver_parameter: None,
             operator: None,
         },
-        super::EntriesFactory::Own(function) => Callee::Local(function),
+        super::EntriesFactory::Own(function) => Callee::local(function),
     };
     let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(callee),
@@ -613,7 +613,7 @@ pub(super) fn read_slot(ir: &mut IrFile, slot: u32, ty: Ty) -> ExprId {
 /// Call the function `function` of this file.
 pub(super) fn call(ir: &mut IrFile, function: FunId, args: Vec<ExprId>, ty: Ty) -> ExprId {
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(function)),
+        callee: Box::new(Callee::local(function)),
         dispatch_receiver: None,
         args,
     });
