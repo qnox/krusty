@@ -1,8 +1,10 @@
 //! Installing a same-library class into the unit that lowers its bodies, and linking calls of
 //! the members it installs.
 
+use super::super::function_type_invoke::InvokeImplementation;
 use super::*;
 use crate::ir::{IrExpr, IrFile};
+use crate::klib_libraries::FileLocalFunctionKind;
 use crate::metadata::klib_ir::KlibIrSignature;
 
 mod constructors;
@@ -300,6 +302,7 @@ impl<'s> Linker<'_, 's> {
                 ir,
                 prepared.classifier,
                 function,
+                &member.function_type_invokes,
                 &member.overrides,
                 self.sources.externals,
                 self.sources.declarations,
@@ -573,6 +576,7 @@ impl<'s> Linker<'_, 's> {
                 ir,
                 prepared.classifier,
                 function,
+                &member.function_type_invokes,
                 &member.overrides,
                 self.sources.externals,
                 self.sources.declarations,
@@ -606,11 +610,76 @@ impl<'s> Linker<'_, 's> {
             return Ok(());
         };
         let declared = &ir.classes[declared as usize];
-        if declared.type_params.is_empty() {
+        let names = declared.type_params.clone();
+        let supers = declared.supertypes.clone();
+        self.publish_owner_signature(ir, module, class, &names, supers, types)
+    }
+
+    /// A suspend member of a generic class builds a continuation frame that declares the class's
+    /// formals, so its owner publishes its signature as an installed class does: the materialized
+    /// value class the member belongs to, or the interface of a default-bodied member the unit
+    /// lowers as a function without materializing it.
+    pub(super) fn publish_suspend_member_owner(
+        &self,
+        ir: &mut IrFile,
+        module: &str,
+        header: &super::super::function_lowering::FunctionHeader,
+        (value_member, selected): (Option<&MemberClass<'s>>, Option<KlibBodyCallable<'s>>),
+    ) -> Result<(), KlibBodyDeclineReason> {
+        if !header.suspends() {
             return Ok(());
         }
-        let type_params = declared
-            .type_params
+        if let Some(member) = value_member {
+            return self.publish_continuation_owner(
+                ir,
+                module,
+                ir.classes[member.class as usize].fq_name_id(),
+                header.type_parameters(),
+            );
+        }
+        match selected
+            .and_then(KlibBodyCallable::class_contract)
+            .filter(|contract| contract.emits_default_members())
+        {
+            Some(contract) => {
+                self.publish_default_member_owner(ir, module, contract, header.type_parameters())
+            }
+            None => Ok(()),
+        }
+    }
+
+    /// Publish the generic signature of the interface that owns a default-bodied suspend member
+    /// the unit lowers as a function without materializing the interface: its frame declares the
+    /// interface's formals, which the class contract names.
+    pub(super) fn publish_default_member_owner(
+        &self,
+        ir: &mut IrFile,
+        module: &str,
+        contract: &crate::libraries::KlibBodyClassContract,
+        types: &super::super::klib_types::KlibTypeParameters,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        let names = contract
+            .parameters
+            .formals
+            .iter()
+            .filter_map(|formal| formal.ty_param_name().map(str::to_owned))
+            .collect::<Vec<_>>();
+        self.publish_owner_signature(ir, module, contract.classifier, &names, Vec::new(), types)
+    }
+
+    fn publish_owner_signature(
+        &self,
+        ir: &mut IrFile,
+        module: &str,
+        class: crate::types::TypeName,
+        names: &[String],
+        supers: Vec<Ty>,
+        types: &super::super::klib_types::KlibTypeParameters,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        if names.is_empty() || ir.class_signature_name(class).is_some() {
+            return Ok(());
+        }
+        let type_params = names
             .iter()
             .map(|name| {
                 super::super::function_lowering::continuation_type_parameter(types, name, |bound| {
@@ -618,7 +687,6 @@ impl<'s> Linker<'_, 's> {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let supers = declared.supertypes.clone();
         ir.insert_class_signature_name(
             class,
             crate::ir::IrGenericSig {
@@ -698,6 +766,122 @@ impl<'s> Linker<'_, 's> {
         };
         Ok(crate::metadata::semantic::class_kind(class.base.flags)
             == crate::libraries::TypeKind::Interface)
+    }
+
+    /// A property private to its file, read through its file-local getter: the member of a class
+    /// private to the file, or the top-level property the module declares.
+    pub(super) fn link_declared_file_private_property(
+        &mut self,
+        ir: &mut IrFile,
+        getter: &KlibIrSignature,
+        property: &KlibIrSymbol,
+    ) -> Result<EmittedProperty, KlibBodyDeclineReason> {
+        let &KlibIrSignature::FileLocal { file, slot } = getter else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file whose getter is not file-local",
+            ));
+        };
+        match self
+            .sources
+            .bodies
+            .file_local_function_kind(&self.active_module, file, slot)
+        {
+            FileLocalFunctionKind::TopLevel => {}
+            FileLocalFunctionKind::ClassMember => {
+                return self.link_file_local_member_property(ir, getter, property)
+            }
+            FileLocalFunctionKind::Undeclared => {
+                return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                    "a property private to its file whose getter no library declares",
+                ))
+            }
+        }
+        let identity = match self.file_local_origin(file, slot) {
+            KlibCalleeOrigin::Exact(identity) => identity,
+            KlibCalleeOrigin::Missing => {
+                return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                    "a property private to its file whose getter no library declares",
+                ))
+            }
+            KlibCalleeOrigin::Ambiguous => {
+                return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                    "a property private to its file whose getter several libraries declare",
+                ))
+            }
+        };
+        let Some(name) =
+            self.sources
+                .bodies
+                .top_level_property_name(&identity.module, property, getter)
+        else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file that no single property declares with its getter",
+            ));
+        };
+        let name = Box::<str>::from(name);
+        let linked = self.link_local_function(ir, getter)?;
+        let Callee::Local {
+            function: getter, ..
+        } = linked.callee
+        else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file whose getter is not a function of this unit",
+            ));
+        };
+        if linked.receiver.is_some() || !linked.params.is_empty() {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file whose getter takes a receiver or parameters",
+            ));
+        }
+        Ok(EmittedProperty {
+            name,
+            getter,
+            owner: None,
+            ret: linked.ret,
+        })
+    }
+
+    /// A property of a class private to its file, read through its file-local getter: the class
+    /// the getter's receiver names owns it, and no top-level declaration does.
+    pub(super) fn link_file_local_member_property(
+        &mut self,
+        ir: &mut IrFile,
+        getter: &KlibIrSignature,
+        property: &KlibIrSymbol,
+    ) -> Result<EmittedProperty, KlibBodyDeclineReason> {
+        let Some(name) = self.sources.bodies.file_local_member_property_name(
+            &self.active_module,
+            property,
+            getter,
+        ) else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property private to its file whose getter no library declares",
+            ));
+        };
+        let name = Box::<str>::from(name);
+        let linked = self.link_local_function(ir, getter)?;
+        let (
+            Callee::Local {
+                function: getter, ..
+            },
+            Some(owner),
+        ) = (linked.callee, linked.receiver)
+        else {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property of a class private to its file whose getter is not a member of this unit",
+            ));
+        };
+        if !linked.params.is_empty() || !linked.class_type_parameters.is_empty() {
+            return Err(KlibBodyDeclineReason::UnsupportedOperation(
+                "a property of a class private to its file whose getter takes parameters or type parameters",
+            ));
+        }
+        Ok(EmittedProperty {
+            name,
+            getter,
+            owner: Some(owner),
+            ret: linked.ret,
+        })
     }
 
     pub(super) fn link_local_member(
@@ -901,17 +1085,38 @@ fn publish_overrides(
     ir: &mut IrFile,
     owner: crate::types::TypeName,
     function: crate::ir::FunId,
+    function_type_invokes: &[KlibPublicIdSignature],
     overrides: &[super::super::same_library_class::MemberOverride],
     externals: &HashMap<KlibDependencyCallable, EmittedDependencyCallable>,
     declarations: &dyn crate::symbol_source::SymbolSource,
 ) -> Result<(), KlibBodyDeclineReason> {
-    if overrides.is_empty() {
-        return Ok(());
-    }
     let implementation = &ir.functions[function as usize];
     let implementation_parameters = implementation.params.clone();
     let implementation_result = implementation.ret;
     let name = implementation.name.clone();
+    let suspend = ir.suspend_funs.contains(&function);
+    let parameter_identities = (0..implementation_parameters.len())
+        .map(|ordinal| crate::fir::ResolvedParameterIdentity::Unnamed {
+            ordinal: u32::try_from(ordinal).expect("a parameter ordinal fits u32"),
+        })
+        .collect::<Vec<_>>();
+    for signature in function_type_invokes {
+        super::super::function_type_invoke::publish_signature(
+            declarations,
+            ir,
+            signature,
+            InvokeImplementation {
+                implementation: None,
+                function: Some(function),
+                owner,
+                name: &name,
+                parameters: &implementation_parameters,
+                parameter_identities: &parameter_identities,
+                result: implementation_result,
+                suspend,
+            },
+        )?;
+    }
     for edge in overrides {
         let external = registered_override_handle(&edge.identity, externals, declarations)?;
         if edge.declared_parameters.len() != implementation_parameters.len()

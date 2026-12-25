@@ -10,17 +10,17 @@ use crate::diag::{DiagSink, DiagnosticKind, Span};
 use super::simple_name;
 
 /// Where an `expect` member is written and how kotlinc qualifies it.
-struct MemberSite {
-    file: u32,
-    name: Span,
+pub(super) struct MemberSite {
+    pub(super) file: u32,
+    pub(super) name: Span,
     /// The declaring classifier's simple name, absent for a top-level declaration.
-    owner: Option<String>,
-    package: Option<crate::types::TypeName>,
-    member: String,
+    pub(super) owner: Option<String>,
+    pub(super) package: Option<crate::types::TypeName>,
+    pub(super) member: String,
 }
 
 /// Every `expect` member that can be named, by its stable identity.
-fn member_sites(
+pub(super) fn member_sites(
     files: &[File],
     headers: &crate::fir::StreamedHeaderModule,
 ) -> crate::fx_hash::HashMap<crate::fir::DeclarationId, MemberSite> {

@@ -61,6 +61,17 @@ pub(super) fn composable_return_arity(
     matches!(signature.ret.kind(), TyKind::Unit).then_some(signature.params.len() as u32)
 }
 
+/// The arity of the composable function type a package property declares, when it is the one the
+/// transform implements the calling convention of as a result.
+pub(super) fn composable_property_arity(
+    property: &crate::ir::IrPackageProperty,
+    composable: TypeName,
+) -> Option<u32> {
+    let signature =
+        composable_function_signature(property.ty, &property.spellings.ret, composable)?;
+    matches!(signature.ret.kind(), TyKind::Unit).then_some(signature.params.len() as u32)
+}
+
 /// The signature of a value of type `ty`, spelled `spelled`, when it is a composable function type
 /// the transform implements the calling convention of: fewer than ten values, which need no second
 /// `$changed` word.

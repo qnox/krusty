@@ -18,6 +18,9 @@
 //! A class private to its enclosing class is linked the same way. Its signatures are public, but
 //! no provider publishes it and no other library names it.
 
+pub(crate) mod file_private;
+
+mod member_override;
 use super::class_initialization::{record_initializer, InitializationStep};
 use super::class_storage::{member_field, stored_field};
 use super::constructor_calls::{require_constructor_kind, ConstructorDeclaration};
@@ -44,6 +47,7 @@ use crate::metadata::semantic::{
     class_is_value, class_kind, declaration_modality, declaration_visibility, KotlinModality,
 };
 use crate::types::{Ty, TyKind, TypeName, TypeVariance, Visibility};
+pub(super) use member_override::{substitute_applied_signature, MemberOverride};
 
 mod constructor_delegation;
 pub(super) use constructor_delegation::{initializing_constructor, SecondaryDelegation};
@@ -183,6 +187,8 @@ pub(super) struct PreparedMember<'a> {
     /// Members of the class's non-public interfaces this function overrides, by their file-local
     /// signatures in the class's module. The linker installs those interfaces before the class.
     pub(super) installed_overrides: Vec<KlibIrSignature>,
+    /// The function classifiers' `invoke` declarations this function overrides.
+    pub(super) function_type_invokes: Vec<KlibPublicIdSignature>,
     pub(super) visibility: Visibility,
     /// The function's own type parameters and their declared bounds, which a call binds.
     pub(super) formals: Vec<(crate::types::TyParamName, Vec<Ty>)>,
@@ -190,64 +196,6 @@ pub(super) struct PreparedMember<'a> {
     pub(super) runtime_binding: Option<crate::ir::RuntimeBinding>,
     /// Whether the member is declared without an implementation.
     pub(super) is_abstract: bool,
-}
-
-/// An overridden member, joined by its checked dependency identity.
-///
-/// `declared_*` is the declaration's signature with its own type parameters. `applied_*` is that
-/// signature after substituting the implementing type's supertype arguments. Neither is the
-/// implementation member's signature.
-pub(super) struct MemberOverride {
-    pub(super) identity: KlibDependencyCallable,
-    pub(super) owner: TypeName,
-    pub(super) declared_parameters: Vec<Ty>,
-    pub(super) declared_parameter_identities: Vec<crate::fir::ResolvedParameterIdentity>,
-    pub(super) declared_result: Ty,
-    pub(super) applied_parameters: Vec<Ty>,
-    pub(super) applied_result: Ty,
-    pub(super) semantic_role: Option<crate::types::SemanticCallRole>,
-    pub(super) is_interface: bool,
-}
-
-/// `parameters` and `result` after substituting each declaring type parameter in `formals` with
-/// the supertype argument in the same position. A parameter the arguments do not mention stays.
-/// The two lists are one substitution: a different count is not a signature.
-pub(super) fn substitute_applied_signature(
-    parameters: &[Ty],
-    result: Ty,
-    formals: &[Ty],
-    arguments: &[Ty],
-) -> Result<(Vec<Ty>, Ty), KlibBodyDeclineReason> {
-    if formals.len() != arguments.len() {
-        return Err(mismatch(
-            "an override's declaring type has another number of type arguments",
-        ));
-    }
-    if formals.is_empty() {
-        return Ok((parameters.to_vec(), result));
-    }
-    let mut bindings = HashMap::default();
-    for (formal, argument) in formals.iter().copied().zip(arguments.iter().copied()) {
-        let Some(name) = formal.ty_param_name() else {
-            return Err(mismatch(
-                "a declaring type parameter is not a type parameter",
-            ));
-        };
-        if bindings
-            .insert(crate::types::TyParamName::new(name), argument)
-            .is_some()
-        {
-            return Err(mismatch("a declaring type repeats a type parameter"));
-        }
-    }
-    Ok((
-        parameters
-            .iter()
-            .copied()
-            .map(|parameter| crate::types::ty_subst_applied_arguments(parameter, &bindings))
-            .collect(),
-        crate::types::ty_subst_applied_arguments(result, &bindings),
-    ))
 }
 
 /// The override edge of an object member to the declaration `identity`, which the producer
@@ -1275,6 +1223,7 @@ fn prepare_abstract_member<'a>(
     let MemberOverrides {
         published: overrides,
         installed: installed_overrides,
+        function_type_invokes,
     } = member_overrides(function, scope)?;
     Ok(PreparedMember {
         function,
@@ -1285,6 +1234,7 @@ fn prepare_abstract_member<'a>(
         header,
         overrides,
         installed_overrides,
+        function_type_invokes,
         visibility: declaration_visibility(function.base.flags),
         runtime_binding: None,
         is_abstract: function.body.is_none(),
@@ -1393,7 +1343,7 @@ fn prepare_class<'a>(
         class_name,
         outer,
     } = declaration;
-    let naming = file_private_naming(source.bodies, &key);
+    let naming = file_private::file_private_naming(source.bodies, &key);
     if class
         .members
         .iter()
@@ -1701,33 +1651,6 @@ fn value_ctor_arg(name: String, ty: Ty) -> IrCtorArg {
     }
 }
 
-/// The naming provenance of the class `key` names when it is a class private to its file:
-/// rooted in that file's package, owned by the classes it is nested in, if any, with no ordinal.
-fn file_private_naming(
-    bodies: &KlibDeclarationBodies,
-    key: &LocalIdentity,
-) -> Option<crate::ir::IrLocalClassNameProvenance> {
-    let (package, enclosing, class) =
-        bodies.module_file_private_class(&key.module, &key.signature)?;
-    let package = package.iter().fold(TypeName::ROOT, |parent, segment| {
-        crate::types::type_name_child(parent, segment)
-    });
-    // A nested class is named inside its outer class's name, as the source declares it.
-    let lexical_owner = enclosing.split_first().map(|(first, nested)| {
-        crate::ir::IrLocalClassOwner::External(nested.iter().fold(
-            crate::types::type_name_child(package, first),
-            |parent, segment| crate::types::type_name_nested_child(parent, segment),
-        ))
-    });
-    Some(crate::ir::IrLocalClassNameProvenance {
-        source: crate::ir::IrLocalClassNameRoot::Dependency { package },
-        lexical_owner,
-        segments: Box::new([class.name.clone()]),
-        ordinal: None,
-        parents: Box::new([]),
-    })
-}
-
 /// A class's constructor delegation to the constructor of its same-library superclass, and what
 /// it checks that delegation against.
 struct LocalDelegation<'a> {
@@ -1849,6 +1772,18 @@ fn authenticate_supertypes(
             return Err(unsupported("a non-public supertype"));
         };
         match bodies.public_class(module, signature) {
+            // The language declares a function classifier; no library serializes it.
+            LocatedClass::Missing if matches!(ty.kind(), TyKind::Fun(_)) => {
+                let classifier = crate::libraries::function_classifiers::supertype_classifier(ty);
+                let TyKind::Obj(name, _) = classifier.kind() else {
+                    return Err(mismatch("a function type has no function classifier"));
+                };
+                interfaces.push(AdmittedInterface {
+                    name,
+                    arguments: classifier.type_args().to_vec(),
+                });
+                supertypes.push(classifier);
+            }
             LocatedClass::Missing => {
                 return Err(KlibBodyDeclineReason::UnsupportedDeclaration(
                     "a supertype this library does not authenticate",
@@ -2038,6 +1973,7 @@ fn prepare_member<'a>(
     let MemberOverrides {
         published: overrides,
         installed: installed_overrides,
+        function_type_invokes,
     } = member_overrides(function, scope)?;
     Ok(PreparedMember {
         function,
@@ -2048,6 +1984,7 @@ fn prepare_member<'a>(
         header,
         overrides,
         installed_overrides,
+        function_type_invokes,
         visibility: declaration_visibility(function.base.flags),
         runtime_binding,
         is_abstract: function.body.is_none()
@@ -2060,6 +1997,7 @@ fn prepare_member<'a>(
 struct MemberOverrides {
     published: Vec<MemberOverride>,
     installed: Vec<KlibIrSignature>,
+    function_type_invokes: Vec<KlibPublicIdSignature>,
 }
 
 fn member_overrides(
@@ -2071,11 +2009,22 @@ fn member_overrides(
     // `Iterable.iterator`, which interface dispatch keys by.
     let mut identities = Vec::<KlibDependencyCallable>::new();
     let mut installed = Vec::new();
+    let mut function_type_invokes = Vec::new();
     for symbol in &function.overridden {
         if symbol.kind != KlibIrSymbolKind::Function {
             return Err(unsupported(
                 "an override of a declaration other than a function",
             ));
+        }
+        // The invocation of a function type the class implements is published by the unit that
+        // installs the class, as no library serializes it.
+        function_type_invokes.extend(super::function_type_invoke::invoke_signatures(
+            scope.bodies,
+            scope.module,
+            symbol,
+        ));
+        if super::function_type_invoke::names_function_invoke(symbol) {
+            continue;
         }
         // A member of a non-public interface the class implements is no published declaration:
         // it is the member the installed interface declares, whether the interface is private to
@@ -2306,6 +2255,7 @@ fn member_overrides(
     Ok(MemberOverrides {
         published: overrides,
         installed,
+        function_type_invokes,
     })
 }
 
