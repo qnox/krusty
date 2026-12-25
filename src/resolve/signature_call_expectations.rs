@@ -341,3 +341,20 @@ pub(crate) fn postponed_expectations(
         refresh_typed_postponed,
     )
 }
+
+/// The type parameters `ty` mentions that no visible declaration owns: variables of a call that
+/// nothing has solved yet. With no visible set, none are known to be unsolved.
+pub(crate) fn unsolved_call_variables(
+    ty: Ty,
+    visible: Option<crate::fx_hash::HashSet<&'static str>>,
+) -> Vec<crate::types::TyParamName> {
+    let mut mentioned = crate::fx_hash::HashSet::default();
+    crate::types::collect_type_parameters(ty, &mut mentioned);
+    visible.map_or_else(Vec::new, |visible| {
+        mentioned
+            .into_iter()
+            .filter(|parameter| !visible.contains(*parameter))
+            .map(crate::types::TyParamName::new)
+            .collect()
+    })
+}
