@@ -21,10 +21,10 @@ use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 use super::box_lane::{self, Lane, ModuleCase, Outcome};
 use super::box_ratchet::Platform;
 
-#[path = "kotlin_box_native_conformance/library_function_references.rs"]
-mod library_function_references;
 #[path = "kotlin_box_native_conformance/function_type_classes.rs"]
 mod function_type_classes;
+#[path = "kotlin_box_native_conformance/library_function_references.rs"]
+mod library_function_references;
 #[path = "kotlin_box_native_conformance/projected_library_types.rs"]
 mod projected_library_types;
 
