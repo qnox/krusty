@@ -914,6 +914,8 @@ static inline kt_fn kt_dispatch(KRef receiver, uint32_t slot) {
    ever passes string literals with static storage duration, and the string records that it owns
    no heap text. */
 KRef kt_string_utf8(const char *bytes, kt_int byte_length);
+void *kt_string_to_c(KRef text);
+void Kotlin_interop_free(void *address);
 
 /* `a + b` on strings, after both operands have been rendered. */
 KRef kt_string_plus(KRef a, KRef b);

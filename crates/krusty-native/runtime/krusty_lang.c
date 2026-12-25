@@ -1346,6 +1346,22 @@ void Kotlin_interop_free(void *address) {
     kt_unmap(block->base, block->length);
 }
 
+/* A string's text as a C string for the length of one C call: a NUL-terminated copy of its UTF-8
+   bytes in interop memory, or NULL for a null string. The caller releases it with
+   `Kotlin_interop_free` once the call returns. */
+void *kt_string_to_c(KRef text) {
+    if (text == NULL) {
+        return NULL;
+    }
+    kt_int length = text->as.string.byte_length;
+    char *copy = (char *)Kotlin_interop_malloc((long)length + 1, 1);
+    if (length > 0) {
+        memcpy(copy, text->as.string.bytes, (size_t)length);
+    }
+    copy[length] = 0;
+    return copy;
+}
+
 /* `kotlinx.cinterop.pin()` and `usePinned`, which the standard library implements over the
    `external` `@GCUnsafeCall("Kotlin_Interop_pinnable")` identity and the per-array
    `Kotlin_Arrays_get<T>ArrayAddressOfElement` entries. The collector never moves an object, so a
