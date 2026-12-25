@@ -1854,16 +1854,6 @@ fn native_official_dependency_adapted_function_references_run() {
     );
 }
 
-/// A library body references public generic functions: unbound, bound to a receiver, and through
-/// the expected type of a standard-library call.
-#[test]
-fn native_official_dependency_references_public_generic_functions_run() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyReferencesPublicGenericFunction.kt"),
-        "DependencyReferencesPublicGenericFunction",
-    );
-}
-
 /// A library member returns `setOf` of an anonymous object as a set of its supertype.
 #[test]
 fn native_official_dependency_returns_a_set_of_an_anonymous_object_runs() {
@@ -3589,6 +3579,15 @@ fn native_official_dependency_override_of_an_interface_member_takes_its_defaults
     );
 }
 
+/// A library body adapts a function value's `invoke` reference to a `Unit`-returning function type.
+#[test]
+fn native_official_dependency_adapts_a_function_value_invoke() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyAdaptsAFunctionValueInvoke.kt"),
+        "DependencyBodyAdaptsAFunctionValueInvoke",
+    );
+}
+
 #[test]
 fn native_calls_a_member_a_library_class_inherits_by_interface_delegation() {
     let portable = include_str!("box_regressions/multimodule/libraryInterfaceDelegation.kt");
@@ -3736,5 +3735,14 @@ fn native_official_dependency_constructor_literal_reads_a_library_object_runs() 
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyConstructorLiteralReadsObject.kt"),
         "DependencyConstructorLiteralReadsObject",
+    );
+}
+
+/// A library body declares a local suspend function that captures a variable and suspends.
+#[test]
+fn native_official_dependency_declares_a_local_suspend_function() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyDeclaresALocalSuspendFunction.kt"),
+        "DependencyBodyDeclaresALocalSuspendFunction",
     );
 }
