@@ -43,8 +43,8 @@ use crate::types::TypeName;
 pub use archives::OpenedKlibLibraries;
 pub use archives::{KlibLibrariesOpenError, KlibLibraryInput, KlibStdlibSemantics};
 pub(crate) use declaration_bodies::{
-    member_signature, EmittedBody, EmittedRootsReach, KlibCalleeOrigin, LocatedClass,
-    LocatedMember, LocatedStaticField,
+    member_signature, EmittedBody, EmittedRootsReach, EmittedTypeArgument, KlibCalleeOrigin,
+    LocatedClass, LocatedMember, LocatedStaticField,
 };
 pub use declaration_bodies::{
     KlibBodyLibrary, KlibDeclarationBodies, KlibDeclarationBodiesError, KlibSignatureLink,
@@ -482,6 +482,7 @@ impl SymbolSource for KlibLibraries {
                 is_expect: class.expect,
                 is_external: class.is_external,
                 primary_constructor: class.primary_constructor.clone(),
+                struct_type: self.inventory.struct_type(class),
             });
         }
         realization.dependency_callable = Some(linked);
