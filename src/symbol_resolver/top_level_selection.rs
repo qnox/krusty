@@ -552,10 +552,9 @@ impl SymbolResolver<'_> {
         let semantic = o.semantic_signature();
         let mut bindings = seeded_gsig_binds(&semantic, type_args);
         let value_count = semantic.params.len().saturating_sub(o.context_count);
-        let (inferred, upper_only) = infer_generic_call_solution_with_receiver_from_symbols(
+        let inferred = infer_generic_call_bindings_from_symbols(
             &self.src,
             &semantic,
-            None,
             args.iter()
                 .enumerate()
                 .filter_map(|(argument_index, argument)| {
@@ -599,14 +598,9 @@ impl SymbolResolver<'_> {
                 }
             }
         }
-        if generic_binding_bound_violation_with_open(
-            &semantic,
-            &bindings,
-            &upper_only,
-            |actual, bound| resolution_subtype(&self.src, actual, bound),
-        )
-        .is_some()
-        {
+        if !generic_bindings_satisfy_bounds(&semantic, &bindings, |actual, bound| {
+            resolution_subtype(&self.src, actual, bound)
+        }) {
             crate::trace_compiler!(
                 "resolve",
                 "reject top-level candidate {}: bindings={:?}, bounds={:?}",
