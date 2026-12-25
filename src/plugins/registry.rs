@@ -32,12 +32,14 @@ use crate::plugins::atomicfu::AtomicfuPlugin;
 use crate::plugins::cli::{
     PluginConfig, PluginOption, ALLOPEN_PLUGIN_ID, ASSIGNMENT_PLUGIN_ID, ATOMICFU_PLUGIN_ID,
     COMPOSE_PLUGIN_ID, KAPT_PLUGIN_ID, KSP_PLUGIN_ID, NOARG_PLUGIN_ID, PARCELIZE_PLUGIN_ID,
-    SAM_WITH_RECEIVER_PLUGIN_ID, SCRIPTING_PLUGIN_ID, SERIALIZATION_PLUGIN_ID,
+    POWER_ASSERT_PLUGIN_ID, SAM_WITH_RECEIVER_PLUGIN_ID, SCRIPTING_PLUGIN_ID,
+    SERIALIZATION_PLUGIN_ID,
 };
 use crate::plugins::compose::{ComposeOptions, ComposePlugin};
 use crate::plugins::convention::ConventionInstance;
 use crate::plugins::parcelize::ParcelizePlugin;
 use crate::plugins::plugin_order::{self, PluginOrderConstraint, PluginOrderCycle};
+use crate::plugins::powerassert::PowerAssertPlugin;
 use crate::plugins::serialization::{SerializationAbi, SerializationPlugin};
 use crate::plugins::{IrPlugin, PluginHost};
 
@@ -400,6 +402,17 @@ impl NativePlugins {
                 .passes_transformed_entry_defaults(entry)
     }
 
+    /// The functions whose overloads the enabled plugins of module `module_name` choose among.
+    pub fn runtime_overload_requirements(
+        &self,
+        module_name: &str,
+    ) -> Vec<crate::plugins::runtime_declarations::RuntimeOverloads> {
+        if self.is_empty() {
+            return Vec::new();
+        }
+        self.host(module_name).runtime_overload_requirements()
+    }
+
     /// The runtime functions the enabled plugins of module `module_name` may call.
     pub fn runtime_requirements(
         &self,
@@ -526,6 +539,15 @@ fn build_parcelize(
     Box::new(ParcelizePlugin::from_options(options))
 }
 
+/// Build the native Power-Assert plugin from the compilation's options for it.
+fn build_powerassert(
+    _act: &Activation,
+    options: &[PluginOption],
+    _target: Option<CompilationTarget>,
+) -> Box<dyn IrPlugin> {
+    Box::new(PowerAssertPlugin::from_options(options))
+}
+
 /// Build the native assignment plugin from the compilation's options for it.
 fn build_assignment(
     _act: &Activation,
@@ -612,6 +634,13 @@ impl PluginRegistry {
                 "experimentalCodeGeneration",
                 OptionSetting::Exactly("true"),
             )],
+        });
+        r.register(RegisteredExtension {
+            plugin_id: POWER_ASSERT_PLUGIN_ID,
+            registrar: "org.jetbrains.kotlin.powerassert.PowerAssertCompilerPluginRegistrar",
+            kind: ExtensionKind::PartialNative(build_powerassert),
+            option_keys: Some(&["function"]),
+            unimplemented_options: &[],
         });
         r.register(RegisteredExtension {
             plugin_id: KSP_PLUGIN_ID,

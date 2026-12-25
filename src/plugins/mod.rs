@@ -24,6 +24,7 @@ mod convention;
 pub mod deps;
 pub mod parcelize;
 pub mod plugin_order;
+pub mod powerassert;
 pub mod registry;
 pub mod runtime_declarations;
 pub mod serialization;
@@ -919,6 +920,11 @@ pub trait IrPlugin: Send + Sync {
         Vec::new()
     }
 
+    /// The functions whose every overload the plugin may choose among when it rewrites a call.
+    fn runtime_overload_requirements(&self) -> Vec<runtime_declarations::RuntimeOverloads> {
+        Vec::new()
+    }
+
     /// Declare the Kotlin-visible classes and members the plugin generates. This runs at the
     /// frontend/backend handoff, before any target sees the file, so every target's declaration
     /// record includes them. A generated function's body is a placeholder until
@@ -1619,6 +1625,13 @@ impl PluginHost {
         self.plugins
             .iter()
             .flat_map(|plugin| plugin.runtime_requirements())
+            .collect()
+    }
+
+    pub fn runtime_overload_requirements(&self) -> Vec<runtime_declarations::RuntimeOverloads> {
+        self.plugins
+            .iter()
+            .flat_map(|plugin| plugin.runtime_overload_requirements())
             .collect()
     }
 

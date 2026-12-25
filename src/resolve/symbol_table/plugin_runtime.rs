@@ -10,7 +10,7 @@
 use crate::fir::ExternalCallableId;
 use crate::libraries::{Callables, FnKind, FunctionInfo, PropKind};
 use crate::plugins::runtime_declarations::{
-    BoundRuntimeFunction, RuntimeDeclaration, RuntimeFunction, RuntimeRequirement,
+    BoundRuntimeFunction, RuntimeDeclaration, RuntimeFunction, RuntimeOverloads, RuntimeRequirement,
 };
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{
@@ -24,6 +24,7 @@ use std::collections::HashMap;
 #[derive(Default)]
 pub(crate) struct PluginRuntimeInventory {
     selected: HashMap<RuntimeRequirement, Result<BoundRuntimeFunction, String>>,
+    overloads: HashMap<RuntimeOverloads, Vec<BoundRuntimeFunction>>,
 }
 
 impl PluginRuntimeInventory {
@@ -41,7 +42,57 @@ impl PluginRuntimeInventory {
                 .or_insert_with(|| declared_overloads(source, requirement));
             selected.insert(requirement.clone(), select(overloads, requirement));
         }
-        Self { selected }
+        Self {
+            selected,
+            overloads: HashMap::new(),
+        }
+    }
+
+    /// Read every overload of each function a plugin chooses among at the handoff.
+    pub(super) fn with_overloads(
+        mut self,
+        source: &dyn SymbolSource,
+        required: &[RuntimeOverloads],
+    ) -> Self {
+        for requirement in required {
+            let overloads = source
+                .symbols(
+                    SymbolNamespace::Package(requirement.package),
+                    &requirement.name,
+                )
+                .callables
+                .functions()
+                .iter()
+                .filter(|candidate| {
+                    candidate.kind == FnKind::TopLevel && !candidate.flags.deprecated_hidden
+                })
+                .filter_map(|candidate| {
+                    Some(BoundRuntimeFunction {
+                        target: candidate.callable.external_identity?,
+                        type_parameters: candidate
+                            .generic_sig
+                            .as_ref()
+                            .map(|signature| signature.formals.clone())
+                            .unwrap_or_default(),
+                        params: candidate.callable.params.clone(),
+                        ret: declared_result(candidate),
+                    })
+                })
+                .collect();
+            self.overloads.insert(requirement.clone(), overloads);
+        }
+        self
+    }
+
+    /// The overloads frozen for `package.name`.
+    pub(crate) fn overloads(&self, package: TypeName, name: &str) -> Vec<BoundRuntimeFunction> {
+        self.overloads
+            .get(&RuntimeOverloads {
+                package,
+                name: name.to_string(),
+            })
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The selection frozen for a plugin's runtime contract.

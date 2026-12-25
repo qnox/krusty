@@ -61,6 +61,14 @@ pub struct RuntimeRequirement {
     pub ret: Ty,
 }
 
+/// Every top-level function a package declares under one name, which a plugin asks for when which
+/// overload it calls depends on the call it rewrites.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct RuntimeOverloads {
+    pub package: TypeName,
+    pub name: String,
+}
+
 /// The requirements a plugin's binding code asks for, recorded by running that code against a
 /// runtime that answers every request. A plugin declares its requirements this way so the list can
 /// never drift from the functions its binding selects.
@@ -85,6 +93,12 @@ pub fn record_requirements(
         }
 
         fn appended_parameters(&mut self, _target: ExternalCallableId, _appended: Vec<Ty>) {}
+
+        fn overloads(&self, _package: TypeName, _name: &str) -> Vec<BoundRuntimeFunction> {
+            Vec::new()
+        }
+
+        fn select_overload(&mut self, _overload: &BoundRuntimeFunction) {}
     }
 
     let mut recording = Recording(Vec::new());
@@ -117,6 +131,12 @@ pub trait PluginRuntime {
     /// `target` when its library was compiled, so the calls the plugin rewrote pass them after the
     /// declared arguments. The target checks them against the compiled declaration.
     fn appended_parameters(&mut self, target: ExternalCallableId, appended: Vec<Ty>);
+
+    /// The overloads of a function an enabled plugin asked for with [`RuntimeOverloads`].
+    fn overloads(&self, package: TypeName, name: &str) -> Vec<BoundRuntimeFunction>;
+
+    /// Record that the plugin's generated code calls `overload`, one of [`Self::overloads`].
+    fn select_overload(&mut self, overload: &BoundRuntimeFunction);
 }
 
 /// The facts a plugin reads about a classifier the file does not declare, normalized at the
