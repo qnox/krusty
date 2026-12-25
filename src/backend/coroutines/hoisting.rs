@@ -793,6 +793,21 @@ fn hoist_protected_region(
             demote_block_value_to_statement(ir, region);
         }
         hoist_suspensions(ir, region, suspend_set, typing, value_types);
+        if produces_value {
+            // The region's value is evaluated last, inside the protected region: a suspension
+            // nested in it (an inlined body's result) comes out as a statement before it.
+            if let IrExpr::Block {
+                mut stmts,
+                value: Some(value),
+            } = ir.exprs[region as usize].clone()
+            {
+                let value = hoist_expr(ir, value, suspend_set, typing, value_types, &mut stmts);
+                ir.exprs[region as usize] = IrExpr::Block {
+                    stmts,
+                    value: Some(value),
+                };
+            }
+        }
         return;
     }
     let original = ir.add_expr(ir.exprs[region as usize].clone());
