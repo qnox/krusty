@@ -1,0 +1,166 @@
+//! A C call that passes or returns a struct by value (`CValue<S>`).
+//!
+//! The call stays an ordinary dependency call through checking. A target that asks for this
+//! ([`krusty::backend::CommonIrPreparation::target_calls`]) rewrites each emitted call of a direct
+//! C function with a `CValue` parameter or result into [`IrCheckedOperation::ForeignStructCall`].
+//! The struct bytes cross the C ABI through scratch memory the lowering allocates: an argument is
+//! written there by the stdlib's own `CValue.write(location)` and a result is read back by
+//! `CPointed.readValue(size, align)`. Both are ordinary calls built here, so the dependency
+//! inventory roots them like any other call, and the lowering only moves the bytes between that
+//! memory and the registers or the stack the C ABI names.
+
+use krusty::backend::target_calls::TargetCallFacts;
+use krusty::ir::{Callee, ExprId, IrCheckedOperation, IrConst, IrExpr, IrFile, IrRuntimeFunction};
+use krusty::types::Ty;
+
+fn c_value_class(ty: Ty) -> Option<krusty::types::TypeName> {
+    ty.non_null()
+        .nominal_classifier()
+        .filter(|class| class.matches("kotlinx/cinterop/CValue"))
+}
+
+/// The struct class `S` of a `CValue<S>`.
+fn struct_class(ty: Ty) -> Option<krusty::types::TypeName> {
+    c_value_class(ty)?;
+    ty.non_null()
+        .type_args()
+        .first()?
+        .non_null()
+        .nominal_classifier()
+}
+
+fn external_call(
+    ir: &mut IrFile,
+    function: &IrRuntimeFunction,
+    receiver: ExprId,
+    receiver_ty: Ty,
+    args: Vec<ExprId>,
+    result: Ty,
+    struct_type: Ty,
+) -> ExprId {
+    let expression = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::External {
+            delegated_forwarder: None,
+            target: function.function,
+            default_provider: None,
+            params: function.parameters[1..].to_vec(),
+            ret: result,
+            substitutions: vec![krusty::ir::IrCheckedSubstitution::dependency_argument(
+                function.function,
+                0,
+                struct_type,
+            )],
+            defaults: Vec::new(),
+            extension_receiver_parameter: None,
+            operator: None,
+        }),
+        dispatch_receiver: Some(receiver),
+        args,
+    });
+    ir.set_logical_type(expression, result);
+    ir.ext_call_source_receiver.insert(expression, receiver_ty);
+    expression
+}
+
+pub fn realize(ir: &mut IrFile, facts: &TargetCallFacts<'_>) -> Result<(), String> {
+    let Some(bridge) = facts.struct_bridge else {
+        return Ok(());
+    };
+    let mut roots = krusty::ir::emitted_body_roots(ir);
+    roots.extend(krusty::backend::enums::emitted_use_roots(ir));
+    let mut seen = krusty::fx_hash::HashSet::default();
+    let mut calls = Vec::new();
+    for root in roots {
+        for expression in krusty::ir::value_namespace_expressions(ir, root) {
+            if !seen.insert(expression) {
+                continue;
+            }
+            let IrExpr::Call {
+                callee,
+                dispatch_receiver: None,
+                args,
+            } = ir.expr(expression)
+            else {
+                continue;
+            };
+            let Callee::External {
+                target,
+                params,
+                ret,
+                defaults,
+                ..
+            } = &**callee
+            else {
+                continue;
+            };
+            if defaults.is_empty() && facts.foreign_struct_targets.contains(target) {
+                calls.push((expression, *target, params.clone(), *ret, args.clone()));
+            }
+        }
+    }
+    let native_pointer = bridge.write.parameters[1];
+    for (expression, target, params, ret, args) in calls {
+        let slot = ir.next_value_slot();
+        let mut result_slot = None;
+        let mut argument_writes = Vec::with_capacity(args.len());
+        for (argument, parameter) in args.iter().zip(&params) {
+            if c_value_class(*parameter).is_none() {
+                argument_writes.push(None);
+                continue;
+            }
+            let location = ir.add_expr(IrExpr::GetValue(slot));
+            ir.set_logical_type(location, native_pointer);
+            argument_writes.push(Some(external_call(
+                ir,
+                &bridge.write,
+                *argument,
+                *parameter,
+                vec![location],
+                Ty::Unit,
+                parameter.non_null().type_args()[0],
+            )));
+        }
+        let result_read = match struct_class(ret) {
+            None => None,
+            Some(class) => {
+                let layout = facts
+                    .classifiers
+                    .c_struct_layout(class)
+                    .ok_or_else(|| format!("`{}` has no C struct layout", class.render()))?;
+                // The scratch memory is the struct itself: an interop struct class is its address,
+                // which `readValue` reads through the `CPointed` it is.
+                let struct_type = ret.non_null().type_args()[0];
+                let read_slot = slot + 1;
+                result_slot = Some(read_slot);
+                let location = ir.add_expr(IrExpr::GetValue(read_slot));
+                ir.set_logical_type(location, struct_type);
+                let size = ir.add_expr(IrExpr::Const(IrConst::Long(i64::from(layout.size))));
+                ir.set_logical_type(size, Ty::Long);
+                let align = ir.add_expr(IrExpr::Const(IrConst::Int(layout.align as i32)));
+                ir.set_logical_type(align, Ty::Int);
+                Some(external_call(
+                    ir,
+                    &bridge.read_value,
+                    location,
+                    struct_type,
+                    vec![size, align],
+                    ret,
+                    ret.non_null().type_args()[0],
+                ))
+            }
+        };
+        ir.exprs[expression as usize] =
+            IrExpr::Checked(Box::new(IrCheckedOperation::ForeignStructCall {
+                target,
+                arguments: args,
+                parameters: params,
+                result: ret,
+                slot,
+                result_slot,
+                argument_writes,
+                result_read,
+            }));
+        ir.set_logical_type(expression, ret);
+    }
+    Ok(())
+}

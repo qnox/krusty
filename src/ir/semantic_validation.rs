@@ -228,6 +228,13 @@ fn validate_checked_operation(operation: &IrCheckedOperation) -> Result<(), Unde
             }
             Ok(())
         }
+        IrCheckedOperation::ForeignStructCall {
+            parameters, result, ..
+        } => {
+            reject_all("foreign struct call parameter", parameters.iter().copied())?;
+            reject("foreign struct call result", *result)?;
+            Ok(())
+        }
         IrCheckedOperation::ExternalPropertyRead {
             parameters,
             result,

@@ -78,6 +78,16 @@ pub fn for_each_child(exprs: &[IrExpr], e: ExprId, f: &mut impl FnMut(ExprId)) {
                 context_arguments.iter().for_each(|&receiver| f(receiver));
                 f(*value);
             }
+            IrCheckedOperation::ForeignStructCall {
+                arguments,
+                argument_writes,
+                result_read,
+                ..
+            } => {
+                arguments.iter().for_each(|&argument| f(argument));
+                argument_writes.iter().flatten().for_each(|&write| f(write));
+                result_read.iter().for_each(|&read| f(read));
+            }
             IrCheckedOperation::ExternalPropertyRead {
                 receiver,
                 arguments,

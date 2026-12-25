@@ -7,7 +7,7 @@
 use super::{BackendClassifierSource, DependencyCallableSignature};
 use crate::fir::ExternalCallableId;
 use crate::fx_hash::HashSet;
-use crate::ir::{Callee, IrExpr, IrFile};
+use crate::ir::{Callee, IrExpr, IrFile, IrRuntimeFunction};
 use crate::libraries::SemanticPlatform;
 use crate::types::TypeName;
 
@@ -15,7 +15,21 @@ use crate::types::TypeName;
 pub struct TargetCallFacts<'a> {
     /// The external callees of the file that are exactly `kotlinx.cinterop.typeOf`.
     pub type_of_targets: &'a [ExternalCallableId],
+    /// The external callees of the file that are direct C functions passing or returning a
+    /// `CValue`, which the target realizes as a call of the C ABI's struct convention.
+    pub foreign_struct_targets: &'a [ExternalCallableId],
+    /// The stdlib functions that move a `CValue` to and from memory, selected by their exact
+    /// declarations; absent when the stdlib declares neither.
+    pub struct_bridge: Option<&'a StructBridge>,
     pub classifiers: &'a dyn BackendClassifierSource,
+}
+
+/// The stdlib functions that convert a `CValue` to and from the bytes a C call passes.
+pub struct StructBridge {
+    /// `CPointed.readValue(size: Long, align: Int): CValue<T>`, receiver first.
+    pub read_value: IrRuntimeFunction,
+    /// `CValue<T>.write(location: NativePtr)`, receiver first.
+    pub write: IrRuntimeFunction,
 }
 
 /// A target's rewrite of the calls it realizes itself in an emitted file's IR. An `Err` is a
@@ -71,4 +85,85 @@ pub fn type_of_targets(ir: &IrFile, provider: &dyn SemanticPlatform) -> Vec<Exte
         }
     }
     targets
+}
+
+fn is_c_value(ty: crate::types::Ty) -> bool {
+    ty.nominal_classifier()
+        .is_some_and(|class| class.matches("kotlinx/cinterop/CValue"))
+}
+
+/// The external callees `ir` calls that are direct C functions passing or returning a `CValue`.
+pub fn foreign_struct_targets(
+    ir: &IrFile,
+    provider: &dyn SemanticPlatform,
+) -> Vec<ExternalCallableId> {
+    let mut seen = HashSet::default();
+    let mut targets = Vec::new();
+    for expression in &ir.exprs {
+        let IrExpr::Call { callee, .. } = expression else {
+            continue;
+        };
+        let Callee::External { target, .. } = &**callee else {
+            continue;
+        };
+        if !seen.insert(*target) {
+            continue;
+        }
+        if provider
+            .external_callable(*target)
+            .is_some_and(|realization| {
+                realization.direct_c_function.is_some()
+                    && realization
+                        .callable
+                        .params
+                        .iter()
+                        .chain([&realization.callable.ret])
+                        .any(|ty| is_c_value(*ty))
+            })
+        {
+            targets.push(*target);
+        }
+    }
+    targets
+}
+
+/// `kotlinx.cinterop.readValue(size, align)` and `CValue.write(location)`, selected by their
+/// exact declared receivers and parameters.
+pub fn struct_bridge(provider: &dyn SemanticPlatform) -> Option<StructBridge> {
+    let package =
+        crate::symbol_source::SymbolNamespace::Package(crate::types::type_name("kotlinx/cinterop"));
+    let select =
+        |name: &str, receiver: &str, parameter_ok: &dyn Fn(&[crate::types::Ty]) -> bool| {
+            let symbols = provider.symbols(package, name);
+            let mut found = symbols.callables.functions().iter().filter(|function| {
+                function.callable.name == name
+                    && function
+                        .receiver
+                        .and_then(|receiver| receiver.nominal_classifier())
+                        .is_some_and(|class| class.matches(receiver))
+                    && function
+                        .callable
+                        .params
+                        .split_first()
+                        .is_some_and(|(_, rest)| parameter_ok(rest))
+            });
+            let function = found.next()?;
+            found.next().is_none().then_some(function)?;
+            Some(IrRuntimeFunction {
+                function: function.callable.external_identity?,
+                parameters: function.callable.params.clone(),
+                result: function.callable.ret,
+            })
+        };
+    Some(StructBridge {
+        read_value: select("readValue", "kotlinx/cinterop/CPointed", &|params| {
+            params == [crate::types::Ty::Long, crate::types::Ty::Int]
+        })?,
+        write: select("write", "kotlinx/cinterop/CValue", &|params| {
+            matches!(params, [pointer] if !pointer.is_nullable()
+            && pointer.nominal_classifier().is_some_and(|class| {
+                class.matches("kotlin/native/internal/NativePtr")
+            }))
+        })?,
+    })
 }
