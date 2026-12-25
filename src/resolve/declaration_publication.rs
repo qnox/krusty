@@ -1386,6 +1386,22 @@ impl Checker<'_> {
         }
     }
 
+    /// Check a lambda against its shape. A lambda passed to a call is not finalized as an
+    /// expression, so its value facts are frozen here, and a closed re-check replaces a probe's.
+    pub(super) fn check_lambda_shape_freezing_value_facts(
+        &mut self,
+        scope: &super::CheckerScope<'_>,
+        e: ExprId,
+        shape: super::LambdaShape<'_>,
+        label: Option<&str>,
+        mode: super::LambdaCheckMode,
+    ) -> Ty {
+        let checked =
+            self.check_lambda_shape_with_postponed_diagnostics(scope, e, shape, label, mode);
+        self.record_flexible_value(e);
+        checked
+    }
+
     /// Freeze the publication provenance of one expression immediately after checking it. This
     /// consumes only checked identities and decisions staged by the expression-owning checker:
     /// selected calls/constructors, local reads, and already-joined value-flow facts. It never
