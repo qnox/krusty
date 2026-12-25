@@ -221,6 +221,28 @@ fn class_owns_signature_default(class: &ClassDecl) -> bool {
             .any(|parameter| parameter.default.is_some())
 }
 
+/// Whether `class` declares any `inline` member whose checked FIR Pass 1 must construct.
+fn class_owns_inline_body(class: &ClassDecl) -> bool {
+    class.methods.iter().any(FunDecl::is_inline)
+        || class.body_props.iter().any(|property| {
+            property.getter_inline
+                || property
+                    .setter
+                    .as_ref()
+                    .is_some_and(|setter| setter.is_inline)
+        })
+        || class.enum_entries.iter().any(|entry| {
+            entry.methods.iter().any(FunDecl::is_inline)
+                || entry.props.iter().any(|property| {
+                    property.getter_inline
+                        || property
+                            .setter
+                            .as_ref()
+                            .is_some_and(|setter| setter.is_inline)
+                })
+        })
+}
+
 fn retain_parameter_defaults<'a>(
     retained: &mut Reachable,
     file: &File,
@@ -289,24 +311,7 @@ fn collect_pass_one_roots(file: &File) -> Reachable {
                         retain_parameter_defaults(&mut retained, file, &method.params);
                     }
                 }
-                let has_inline_body = class.methods.iter().any(FunDecl::is_inline)
-                    || class.body_props.iter().any(|property| {
-                        property.getter_inline
-                            || property
-                                .setter
-                                .as_ref()
-                                .is_some_and(|setter| setter.is_inline)
-                    })
-                    || class.enum_entries.iter().any(|entry| {
-                        entry.methods.iter().any(FunDecl::is_inline)
-                            || entry.props.iter().any(|property| {
-                                property.getter_inline
-                                    || property
-                                        .setter
-                                        .as_ref()
-                                        .is_some_and(|setter| setter.is_inline)
-                            })
-                    });
+                let has_inline_body = class_owns_inline_body(class);
                 if class_owns_signature_default(class) || has_inline_body {
                     // Checking any signature default of this class re-enters it in
                     // SignatureDefaults mode, and checking a selected inline member enters it
@@ -404,19 +409,26 @@ fn collect_pass_one_roots(file: &File) -> Reachable {
                     .flat_map(|header| header.annotation_args.iter().flatten().copied()),
             ),
     );
-    // A default declared inside a nested/local/anonymous classifier is evaluated in the lexical
-    // scope where that classifier was introduced. Preserve its enclosing top-level declaration unit until the
-    // default has become checked FIR: the Pass-1 checker must walk preceding locals, classifiers,
-    // and receiver rungs rather than checking the default from an invented file scope. This syntax
-    // remains Pass-1-only and is discarded immediately after default storage is complete.
-    let local_default_units = file
+    // A default or inline member declared inside a nested/local/anonymous classifier is checked
+    // in the lexical scope where that classifier was introduced. Preserve its enclosing top-level
+    // declaration unit until Pass-1 preparation completes: the checker must walk preceding locals,
+    // sibling properties, and receiver rungs rather than checking the fragment from an invented file
+    // scope. This syntax remains Pass-1-only and is discarded immediately afterward.
+    let local_retained_units = file
         .decl_arena
         .iter()
-        .filter_map(|declaration| {
+        .enumerate()
+        .filter_map(|(index, declaration)| {
             let Decl::Class(class) = declaration else {
                 return None;
             };
-            class_owns_signature_default(class).then_some(class.span)
+            let id = crate::ast::DeclId(index as u32);
+            let local_classifier = file.is_local_declaration(id)
+                || file.local_class_enclosing_declarations.contains_key(&id)
+                || file.is_anonymous_object_class(id);
+            (class_owns_signature_default(class)
+                || (local_classifier && class_owns_inline_body(class)))
+            .then_some(class.span)
         })
         .filter_map(|local_span| {
             file.decls
@@ -441,10 +453,10 @@ fn collect_pass_one_roots(file: &File) -> Reachable {
         .collect::<HashSet<_>>();
     crate::trace_compiler!(
         "fir",
-        "Pass 1 retained nested-default units={:?}",
-        local_default_units
+        "Pass 1 retained nested-default/inline units={:?}",
+        local_retained_units
     );
-    for declaration in local_default_units {
+    for declaration in local_retained_units {
         retained.declaration(file, declaration);
     }
     crate::trace_compiler!(
@@ -1206,10 +1218,8 @@ pub(super) fn compact(file: &mut File) {
     file.anon_fun_receivers =
         remap_u32_map(std::mem::take(&mut file.anon_fun_receivers), &expressions);
     file.suspend_lambdas = remap_u32_set(std::mem::take(&mut file.suspend_lambdas), &expressions);
-    file.unescaped_underscore_names = remap_u32_set(
-        std::mem::take(&mut file.unescaped_underscore_names),
-        &expressions,
-    );
+    file.unescaped_underscore_names
+        .remap_references(&expressions);
     file.callable_reference_provenance = remap_u32_map(
         std::mem::take(&mut file.callable_reference_provenance),
         &expressions,
@@ -1336,6 +1346,10 @@ pub(super) fn compact(file: &mut File) {
         .filter_map(|(old, line)| statements.get(&StmtId(old)).map(|new| (new.0, line)))
         .collect();
     file.deferred_val_declarations = std::mem::take(&mut file.deferred_val_declarations)
+        .into_iter()
+        .filter_map(|old| statements.get(&old).copied())
+        .collect();
+    file.generated_locals = std::mem::take(&mut file.generated_locals)
         .into_iter()
         .filter_map(|old| statements.get(&old).copied())
         .collect();
@@ -1866,5 +1880,89 @@ var subject: Int = 0
             .find(|stub| stub.kind == crate::fir::DeclarationKind::Initializer)
             .expect("enum-entry initializer stub");
         assert_eq!(init_stub.range, original_span);
+    }
+
+    #[test]
+    fn local_classifier_inline_member_retains_enclosing_lexical_unit_and_property_initializer() {
+        let source = "\
+            fun unrelated(): String = \"dropped_sibling\"\n\
+            fun host(): String {\n\
+                val outer = \"outer_val\"\n\
+                val helper = object {\n\
+                    var acc = \"init_prop\"\n\
+                    private inline fun <T> withScope(block: () -> T): T {\n\
+                        val saved = acc\n\
+                        acc = \"reset\"\n\
+                        return try {\n\
+                            block()\n\
+                        } finally {\n\
+                            acc = saved\n\
+                        }\n\
+                    }\n\
+                    fun run(): String = withScope { outer }\n\
+                }\n\
+                return helper.run()\n\
+            }\n";
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let mut file =
+            crate::frontend::parse_source_with_detected_features(source, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{:#?}", diagnostics.diags);
+
+        compact(&mut file);
+
+        let strings = (0..file.expr_arena.len())
+            .filter_map(|index| {
+                file.const_string_value(ExprId(index as u32))
+                    .map(|value| value.to_lossy())
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            strings.iter().any(|value| value == "outer_val"),
+            "expected outer local initializer to survive compaction: {strings:?}"
+        );
+        assert!(
+            strings.iter().any(|value| value == "init_prop"),
+            "expected local-class property initializer to survive compaction: {strings:?}"
+        );
+        assert!(
+            strings.iter().any(|value| value == "reset"),
+            "expected inline method literal to survive compaction: {strings:?}"
+        );
+        assert!(
+            !strings.iter().any(|value| value == "dropped_sibling"),
+            "unrelated top-level body must still be dropped: {strings:?}"
+        );
+    }
+
+    #[test]
+    fn non_local_nested_class_inline_member_drops_unrelated_outer_ordinary_body() {
+        let source = "\
+            class Outer {\n\
+                fun unrelated(): String = \"dropped_outer\"\n\
+                class Nested {\n\
+                    inline fun kept(): String = \"kept_nested\"\n\
+                }\n\
+            }\n";
+        let mut diagnostics = crate::diag::DiagSink::new();
+        let mut file =
+            crate::frontend::parse_source_with_detected_features(source, &mut diagnostics);
+        assert!(!diagnostics.has_errors(), "{:#?}", diagnostics.diags);
+
+        compact(&mut file);
+
+        let strings = (0..file.expr_arena.len())
+            .filter_map(|index| {
+                file.const_string_value(ExprId(index as u32))
+                    .map(|value| value.to_lossy())
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            strings.iter().any(|value| value == "kept_nested"),
+            "expected nested inline body to survive compaction: {strings:?}"
+        );
+        assert!(
+            !strings.iter().any(|value| value == "dropped_outer"),
+            "non-local nested inline class must not retain unrelated outer method: {strings:?}"
+        );
     }
 }

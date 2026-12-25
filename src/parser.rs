@@ -3987,6 +3987,28 @@ mod tests {
     }
 
     #[test]
+    fn a_safe_call_increment_generates_locals_that_no_source_declares() {
+        let src = "class A { var n: Int = 0 }\nfun f(a: A?) { a?.n++ }";
+        let mut diagnostics = DiagSink::new();
+        let tokens = lex(src, &mut diagnostics);
+        let file = parse(src, &tokens, &mut diagnostics);
+        assert!(!diagnostics.has_errors());
+        let mut generated = file
+            .generated_locals
+            .iter()
+            .map(|&statement| match file.stmt(statement) {
+                Stmt::Local { name, .. } => name.as_str(),
+                other => panic!("a generated local is a local declaration, not {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        generated.sort_unstable();
+        assert_eq!(
+            generated,
+            ["$$incDecOriginal", "$$incDecReceiver", "$$incDecValue"]
+        );
+    }
+
+    #[test]
     fn script_parses_prefixed_declarations_as_members() {
         let source = "@Deprecated(\"test\")\n\
                       private fun hidden(): Unit {}\n\

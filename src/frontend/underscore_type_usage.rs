@@ -109,8 +109,8 @@ fn visit(reference: &TypeRef, scope: &Scope, file: &File, diagnostics: &mut Diag
     }
     if scope.binds(&reference.name)
         && file
-            .unescaped_underscore_declarations
-            .contains(&reference.span.lo)
+            .unescaped_underscore_names
+            .contains_declaration(reference.span.lo)
     {
         diagnostics.report_error(
             reference.span,

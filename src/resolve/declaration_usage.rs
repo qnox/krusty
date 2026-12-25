@@ -31,7 +31,12 @@ impl Checker<'_> {
             ),
             _ => return,
         };
-        if resolved && self.file.unescaped_underscore_names.contains(&name.0) {
+        if resolved
+            && self
+                .file
+                .unescaped_underscore_names
+                .contains_reference(name)
+        {
             self.diags.report_error(
                 self.span(name),
                 crate::diagnostic_wording::underscore_usage_without_backticks(),

@@ -4,7 +4,7 @@
 //! over a TYPE names it statically, while a literal over a VALUE reads the descriptor the object is
 //! wearing. The programs below are written so the two would disagree if the wrong one were read.
 
-use super::common::{expect_box_run_with_stdlib, expect_native_box};
+use super::common::{expect_box_run_with_stdlib, expect_native_box, kotlin_native_box};
 
 #[test]
 fn a_bound_literal_answers_the_runtime_class() {
@@ -111,4 +111,22 @@ fn a_literals_own_to_string_names_the_class() {
         "ClassLiteralToString",
         "OK",
     );
+}
+
+/// PLATFORM-SPECIFIC: the JVM answers `Nothing::class` with `java.lang.Void`, so its `simpleName`
+/// has no JVM oracle; the official Kotlin/Native compiler runs the program first and must answer
+/// `OK`.
+#[test]
+fn a_class_literal_of_nothing_names_the_nothing_class() {
+    let source = "fun box(): String {\n\
+         \x20   val name = Nothing::class.simpleName\n\
+         \x20   if (name != \"Nothing\") return \"simpleName: $name\"\n\
+         \x20   return \"OK\"\n\
+         }\n";
+    assert_eq!(
+        kotlin_native_box(source).as_deref(),
+        Some("OK"),
+        "kotlinc-native's answer"
+    );
+    expect_native_box(source, "NothingSimpleName", "OK");
 }

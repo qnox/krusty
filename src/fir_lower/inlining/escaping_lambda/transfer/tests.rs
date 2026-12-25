@@ -135,6 +135,7 @@ fn splicing_a_middle_capture_keeps_parameter_checks_parallel() {
                 lambda: actual,
             }],
             "inlineCall",
+            None,
         ),
         Some(())
     );
@@ -1278,7 +1279,10 @@ fn captured_lambda_forwarded_to_compiled_inline_call_rebinds_captures() {
 
     let forwarded_read = ir.add_expr(IrExpr::GetValue(0));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(callee)),
+        callee: Box::new(Callee::Local {
+            function: callee,
+            type_arguments: Box::default(),
+        }),
         dispatch_receiver: None,
         args: vec![forwarded_read],
     });

@@ -246,6 +246,7 @@ impl BodyLowering<'_> {
         extension_receiver: Option<crate::fir::FirReceiver>,
         arguments: &[crate::fir::FirCallArgument],
         parameter_types: &[crate::fir::ResolvedTy],
+        type_arguments: &[crate::fir::ResolvedTy],
     ) -> Result<(ExprId, Ty), FirLoweringFailure> {
         let (realization, external) = self.local_function(&target)?;
         let captures = if external {
@@ -317,12 +318,14 @@ impl BodyLowering<'_> {
             let source = self.converted_type(*source, *conversion)?;
             *value = self.coerce_to_declared(*value, source, declared);
         }
+        let type_arguments = type_arguments.iter().map(|ty| ty.get()).collect::<Vec<_>>();
         let call = self.materialize_local_call(
             &target,
             &realization,
             captures,
             extension_receiver,
             &lowered,
+            &type_arguments,
         )?;
         let declared = self.ir.functions[realization.function as usize].ret;
         Ok((call, declared))
@@ -335,7 +338,21 @@ impl BodyLowering<'_> {
         captures: Vec<ExprId>,
         extension_receiver: Option<ExprId>,
         arguments: &[crate::ir::IrCheckedArgument],
+        type_arguments: &[Ty],
     ) -> Result<ExprId, FirLoweringFailure> {
+        let expected_type_arguments = self
+            .ir
+            .signatures
+            .get(&realization.function)
+            .map_or(0, |signature| signature.declared_type_parameters().count());
+        if type_arguments.len() != expected_type_arguments {
+            return Err(FirLoweringFailure::MissingLocalTypeArguments {
+                function: realization.function,
+                expected: expected_type_arguments,
+                actual: type_arguments.len(),
+            });
+        }
+        let type_arguments = type_arguments.to_vec().into_boxed_slice();
         let logical_count = self.ir.functions[realization.function as usize]
             .params
             .len()
@@ -428,6 +445,7 @@ impl BodyLowering<'_> {
                     Callee::LocalWithDefaults {
                         function: realization.function,
                         defaults: default_arguments.clone(),
+                        type_arguments: type_arguments.clone(),
                     },
                     |owner| Callee::ClassStaticWithDefaults {
                         owner,
@@ -439,14 +457,16 @@ impl BodyLowering<'_> {
             )
         } else {
             (
-                realization
-                    .owner
-                    .map_or(Callee::Local(realization.function), |owner| {
-                        Callee::ClassStatic {
-                            owner,
-                            function: realization.function,
-                        }
-                    }),
+                realization.owner.map_or(
+                    Callee::Local {
+                        function: realization.function,
+                        type_arguments,
+                    },
+                    |owner| Callee::ClassStatic {
+                        owner,
+                        function: realization.function,
+                    },
+                ),
                 physical
                     .into_iter()
                     .collect::<Option<Vec<_>>>()
@@ -518,10 +538,10 @@ impl BodyLowering<'_> {
         // nevertheless the semantic caller of an inline expansion in its body. A plain lambda is
         // not a declaration scope, so declarations it contains still belong to the enclosing scope;
         // a suspend lambda may be one, and the backend that realizes it decides.
+        if let Some(outer) = self.enclosure {
+            self.ir.facts_mut(function).written_in = Some(outer);
+        }
         let declaration_enclosure = if suspend {
-            if let Some(outer) = self.enclosure {
-                self.ir.lambda_enclosures.insert(function, outer);
-            }
             Some(crate::ir::IrEnclosure::Lambda(function))
         } else {
             self.enclosure
@@ -612,6 +632,7 @@ impl BodyLowering<'_> {
         let LocalReferenceBindings {
             extension_receiver,
             context_arguments,
+            type_arguments,
         } = bindings;
         let (realization, external) = self.local_function(&target)?;
         let captures = if external {
@@ -643,6 +664,7 @@ impl BodyLowering<'_> {
                 contexts: &contexts,
                 captures: &captures,
                 extension_receiver,
+                type_arguments,
             },
             adaptation,
             reference_ty,
@@ -666,6 +688,7 @@ impl BodyLowering<'_> {
             contexts: bound_contexts,
             captures: bound_captures,
             extension_receiver: bound_extension_receiver,
+            type_arguments,
         } = bound;
         // The adapter takes the bound context arguments first, then the local function's
         // captures, then a bound extension receiver, then its own parameters.
@@ -866,12 +889,14 @@ impl BodyLowering<'_> {
         } else {
             None
         };
+        let type_arguments = type_arguments.iter().map(|ty| ty.get()).collect::<Vec<_>>();
         let call = self.materialize_local_call(
             target,
             realization,
             wrapper_captures,
             wrapper_extension_receiver,
             &arguments,
+            &type_arguments,
         )?;
         let selected_result = self.ir.functions[realization.function as usize].ret;
         let body = self
@@ -1029,23 +1054,39 @@ impl BodyLowering<'_> {
                         return self.class_storage_read(owner, field);
                     }
                 }
-                let slot = if depth == 0 {
-                    self.value_slot(capture.source.value().ok_or(
-                        FirLoweringFailure::MissingCapture {
-                            enclosing_depth: depth,
-                            source: capture.source,
-                        },
-                    )?)
+                let (slot, stability) = if depth == 0 {
+                    let value =
+                        capture
+                            .source
+                            .value()
+                            .ok_or(FirLoweringFailure::MissingCapture {
+                                enclosing_depth: depth,
+                                source: capture.source,
+                            })?;
+                    (
+                        self.value_slot(value),
+                        self.binding_stability.get(&value).copied(),
+                    )
                 } else {
-                    self.capture_slots
-                        .get(&(depth - 1, capture.source))
-                        .map(|capture| capture.slot)
-                        .ok_or(FirLoweringFailure::MissingCapture {
+                    let copy = self.capture_slots.get(&(depth - 1, capture.source)).ok_or(
+                        FirLoweringFailure::MissingCapture {
                             enclosing_depth: depth - 1,
                             source: capture.source,
-                        })?
+                        },
+                    )?;
+                    (
+                        copy.slot,
+                        (copy.stable && !copy.shared_cell)
+                            .then_some(crate::ir::IrBindingStability::Stable),
+                    )
                 };
-                Ok(self.ir.add_expr(IrExpr::GetValue(slot)))
+                // The lambda's captured value says whether its binding can change, which the
+                // Compose pass reads to tell a captured `val` from a `var`.
+                let read = self.ir.add_expr(IrExpr::GetValue(slot));
+                if let Some(stability) = stability {
+                    self.ir.binding_read_stability.insert(read, stability);
+                }
+                Ok(read)
             })
             .collect()
     }
@@ -1453,9 +1494,6 @@ impl BodyLowering<'_> {
             })
             .collect::<Result<HashMap<_, _>, FirLoweringFailure>>()?;
         let inline_parameter_values = self.inline_parameter_values.nested(body);
-        if !inline_parameter_values.is_empty() {
-            self.callables_reading_inline_parameters.insert(function);
-        }
         let mut scopes = self.local_callable_scopes.clone();
         scopes.push(HashMap::default());
         let mut nested = BodyLowering::new(
@@ -2083,6 +2121,7 @@ pub(super) fn record_lifting_sites(
 pub(super) struct LocalReferenceBindings<'a> {
     pub(super) extension_receiver: Option<crate::fir::FirReceiver>,
     pub(super) context_arguments: &'a [crate::fir::FirReceiver],
+    pub(super) type_arguments: &'a [crate::fir::ResolvedTy],
 }
 
 /// The lowered values a local callable reference captures: the reference site's context
@@ -2091,6 +2130,7 @@ struct LocalReferenceValues<'a> {
     contexts: &'a [ExprId],
     captures: &'a [ExprId],
     extension_receiver: Option<ExprId>,
+    type_arguments: &'a [crate::fir::ResolvedTy],
 }
 
 /// Shared lambda origin specification recorded for both source-checked lambdas and plugin lambdas.

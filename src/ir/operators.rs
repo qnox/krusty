@@ -35,7 +35,7 @@ impl super::IrExpr {
     /// A primitive binary operation of `op` on `lhs` and `rhs`. Every producer builds it here, so
     /// a fact the operation gains later is added at this one place.
     pub fn primitive_bin_op(op: IrBinOp, lhs: super::ExprId, rhs: super::ExprId) -> Self {
-        Self::primitive_bin_op_with_check(op, lhs, rhs, None)
+        Self::primitive_bin_op_with_check(op, lhs, rhs, None, false)
     }
 
     pub(super) fn primitive_bin_op_with_check(
@@ -43,12 +43,14 @@ impl super::IrExpr {
         lhs: super::ExprId,
         rhs: super::ExprId,
         zero_divisor: Option<ZeroDivisorCheck>,
+        source_operator: bool,
     ) -> Self {
         Self::PrimitiveBinOp {
             op,
             lhs,
             rhs,
             zero_divisor,
+            source_operator,
         }
     }
 
@@ -166,6 +168,7 @@ impl super::IrExpr {
             klib_operand_coercion: false,
             same_erased_upper_bound: false,
             upcast: false,
+            leaves_number_read: false,
             narrowed_operand: None,
             parameter_names: None,
             klib: super::IrKlibChecks::default(),
@@ -198,6 +201,17 @@ impl super::IrExpr {
     pub fn with_upcast(mut self, is_upcast: bool) -> Self {
         if let Self::TypeOp { upcast, .. } = &mut self {
             *upcast = is_upcast;
+        }
+        self
+    }
+
+    /// This declaration-result coercion recording that no `Number` read applies to its value.
+    pub fn with_leaves_number_read(mut self, leaves: bool) -> Self {
+        if let Self::TypeOp {
+            leaves_number_read, ..
+        } = &mut self
+        {
+            *leaves_number_read = leaves;
         }
         self
     }
@@ -295,20 +309,21 @@ mod cast_operator_tests {
 
         let check = ZeroDivisorCheck::for_primitive(PrimitiveBinaryIntrinsic::Divide, Ty::Int)
             .expect("integral division checks its divisor");
-        let expression = IrExpr::primitive_bin_op_with_check(IrBinOp::Div, 1, 2, Some(check))
+        let expression = IrExpr::primitive_bin_op_with_check(IrBinOp::Div, 1, 2, Some(check), true)
             .with_operands(7, 8);
         let IrExpr::PrimitiveBinOp {
             op,
             lhs,
             rhs,
             zero_divisor,
+            source_operator,
         } = expression
         else {
             panic!("a rewritten division stays a binary operation");
         };
         assert_eq!(
-            (op, lhs, rhs, zero_divisor),
-            (IrBinOp::Div, 7, 8, Some(check))
+            (op, lhs, rhs, zero_divisor, source_operator),
+            (IrBinOp::Div, 7, 8, Some(check), true)
         );
         assert_eq!(check.exception(), RuntimeExceptionKind::Arithmetic);
         assert_eq!(

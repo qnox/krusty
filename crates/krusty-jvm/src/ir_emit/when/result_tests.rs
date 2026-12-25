@@ -126,6 +126,7 @@ fn chained_else_if_emits_int_switch_while_block_else_and_mixed_subjects_do_not()
             lhs: read_first,
             rhs: one,
             zero_divisor: None,
+            source_operator: true,
         });
         let read_second = ir.add_expr(IrExpr::GetValue(second_subject));
         let cond_two = ir.add_expr(IrExpr::PrimitiveBinOp {
@@ -133,6 +134,7 @@ fn chained_else_if_emits_int_switch_while_block_else_and_mixed_subjects_do_not()
             lhs: read_second,
             rhs: two,
             zero_divisor: None,
+            source_operator: true,
         });
         let ten = ir.add_expr(IrExpr::Const(IrConst::Int(10)));
         let twenty = ir.add_expr(IrExpr::Const(IrConst::Int(20)));
@@ -225,6 +227,7 @@ fn exhaustive_unit_switch_in_value_position_materializes_unit_per_arm_and_empty_
             lhs: subject,
             rhs: constant,
             zero_divisor: None,
+            source_operator: true,
         })
     };
     let arm_one = ir.add_expr(IrExpr::Block {

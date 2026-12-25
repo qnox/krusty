@@ -174,3 +174,129 @@ fn same_typed_callable_receiver_keeps_its_recorded_role() {
         ("$this_extension".into(), "$receiver".into())
     );
 }
+
+fn capture_arg(
+    source_name: &str,
+    receiver: Option<IrCapturedReceiver>,
+    field_index: Option<u32>,
+) -> IrCtorArg {
+    IrCtorArg {
+        name: None,
+        context_kind: ContextParameterKind::None,
+        ty: Ty::obj("java/lang/Object"),
+        declared_ty: None,
+        is_field: field_index.is_some(),
+        field_index,
+        has_default: false,
+        is_vararg: false,
+        type_param: None,
+        check: None,
+        anonymous_super_forward: None,
+        capture: Some(IrConstructorCapture {
+            source_name: source_name.into(),
+            receiver,
+            crossinline_parameter: None,
+            inlined: false,
+            shared_cell: false,
+        }),
+        provenance: IrCtorParameterProvenance::Capture,
+        capture_identity: None,
+    }
+}
+
+fn capture_pairs(args: Vec<IrCtorArg>) -> Vec<(String, String)> {
+    let ir = IrFile::default();
+    let mut class = IrClass::synthetic(krusty::types::type_name("Captured"));
+    class.ctor_args = args;
+    class_captures(&ir, &class)
+        .into_iter()
+        .map(|entry| {
+            let names = entry.expect("capture argument has capture names");
+            (names.parameter, names.field)
+        })
+        .collect()
+}
+
+fn enclosing_capture(name: &str, field_index: Option<u32>) -> IrCtorArg {
+    capture_arg(
+        name,
+        Some(IrCapturedReceiver::Enclosing {
+            classifier: krusty::types::type_name(name),
+            owner: None,
+        }),
+        field_index,
+    )
+}
+
+fn extension_capture(label: &str, field_index: Option<u32>) -> IrCtorArg {
+    capture_arg(
+        label,
+        Some(IrCapturedReceiver::Callable {
+            label: label.into(),
+            owner: CapturedCallableOwner::Declaration,
+        }),
+        field_index,
+    )
+}
+
+#[test]
+fn multiple_captured_receivers_keep_unnumbered_receiver_lvt() {
+    let pairs = capture_pairs(vec![
+        enclosing_capture("Outer", Some(0)),
+        extension_capture("ext", Some(1)),
+    ]);
+    assert_eq!(
+        pairs,
+        vec![
+            ("$receiver".to_string(), "this$0".to_string()),
+            ("$receiver".to_string(), "$this_ext".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn captured_value_named_receiver_does_not_collide_with_receiver_lvt() {
+    let pairs = capture_pairs(vec![
+        enclosing_capture("Outer", Some(0)),
+        extension_capture("ext", Some(1)),
+        capture_arg("receiver", None, Some(2)),
+    ]);
+    assert_eq!(
+        pairs,
+        vec![
+            ("$receiver".to_string(), "this$0".to_string()),
+            ("$receiver".to_string(), "$this_ext".to_string()),
+            ("$receiver".to_string(), "$receiver".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn captured_value_colliding_with_receiver_ir_name_is_numbered() {
+    let pairs = capture_pairs(vec![
+        extension_capture("ext", Some(0)),
+        capture_arg("this_ext", None, Some(1)),
+    ]);
+    assert_eq!(
+        pairs,
+        vec![
+            ("$receiver".to_string(), "$this_ext".to_string()),
+            ("$this_ext$1".to_string(), "$this_ext$1".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn unstored_and_stored_same_named_value_captures_keep_separate_namespaces() {
+    let pairs = capture_pairs(vec![
+        capture_arg("c", None, None),
+        capture_arg("c", None, Some(0)),
+    ]);
+    assert_eq!(
+        pairs,
+        vec![
+            ("$c".to_string(), "$c".to_string()),
+            ("$c$1".to_string(), "$c".to_string()),
+        ]
+    );
+}

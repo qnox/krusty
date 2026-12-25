@@ -28,6 +28,54 @@ pub(super) enum LexicalBinding {
 }
 
 impl super::BodyFirChecker<'_> {
+    /// Record that the read `expression` captures an enclosing body's value.
+    pub(super) fn capture_outer_read(
+        &mut self,
+        expression: crate::ast::ExprId,
+        enclosing_depth: u32,
+        binding: LocalBinding,
+        name: &str,
+    ) -> Result<(), super::BodyCheckFailure> {
+        let origin = self.expression_origin(expression)?;
+        let use_site = self.file.expr_span(expression);
+        self.record_outer_capture(origin, enclosing_depth, binding, false, use_site, name);
+        Ok(())
+    }
+
+    /// Record that the assignment `statement` captures an enclosing body's value, shared as a cell.
+    pub(super) fn capture_outer_write(
+        &mut self,
+        statement: crate::ast::StmtId,
+        origin: crate::fir::OriginId,
+        enclosing_depth: u32,
+        binding: LocalBinding,
+        name: &str,
+    ) {
+        let use_site = self.file.stmt_spans.get(statement.0 as usize).copied();
+        self.record_outer_capture(origin, enclosing_depth, binding, true, use_site, name);
+    }
+
+    fn record_outer_capture(
+        &mut self,
+        origin: crate::fir::OriginId,
+        enclosing_depth: u32,
+        binding: LocalBinding,
+        shared_cell: bool,
+        use_site: Option<crate::diag::Span>,
+        name: &str,
+    ) {
+        if let Some(span) = use_site {
+            self.body.add_capture_use(span, name);
+        }
+        self.body.add_capture(crate::fir::FirCapture {
+            origin,
+            enclosing_depth,
+            source: crate::fir::FirCaptureSource::Value(binding.value),
+            ty: binding.ty,
+            shared_cell,
+        });
+    }
+
     /// Resolve `name` across local blocks (values and delegates), enclosing callable bodies, and
     /// enclosing local-class captures in lexical shadowing order.
     pub(super) fn lexical_binding(&self, name: &str) -> Option<LexicalBinding> {
