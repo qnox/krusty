@@ -1088,12 +1088,19 @@ impl Checker<'_> {
         scope: &CheckerScope<'_>,
         lambda: ExprId,
         (signature, specialized_params): (&'static crate::types::FnSig, &[Ty]),
-        (shape, argument): (Option<&crate::symbol_resolver::LambdaCallShape>, usize),
+        (shape, argument, call): (
+            Option<&crate::symbol_resolver::LambdaCallShape>,
+            usize,
+            ExprId,
+        ),
         label: Option<&str>,
     ) -> Ty {
-        let bounded = shape
-            .and_then(|shape| shape.bounded_results.as_ref())
-            .is_some_and(|bounded| bounded.get(argument) == Some(&true));
+        // A delegate re-checked under its `getValue` receiver type has that type fix its lambda's
+        // result, so no result stays a bound there.
+        let bounded = self.delegate_receiver_expectation != Some(call)
+            && shape
+                .and_then(|shape| shape.bounded_results.as_ref())
+                .is_some_and(|bounded| bounded.get(argument) == Some(&true));
         if !bounded {
             return self.check_lambda_with_fixed_function_type_and_params_labeled(
                 scope,
