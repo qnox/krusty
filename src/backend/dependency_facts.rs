@@ -130,6 +130,9 @@ pub struct BackendCallableFact {
     pub default_parameters: crate::libraries::ParamFlags,
     /// Per logical parameter, whether its declared type is a function type annotated `@Composable`.
     pub composable_parameters: crate::libraries::ParamFlags,
+    /// The parameters the compiled entry takes after its source parameters, as the provider
+    /// published them; see [`ExternalCallableRealization::synthetic_parameters`].
+    pub synthetic_parameters: Box<[Ty]>,
     /// The applier scheme the compiled declaration records; see
     /// [`ExternalCallableRealization::target_scheme`].
     pub target_scheme: Option<Box<str>>,
@@ -434,6 +437,7 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
@@ -903,6 +907,7 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
@@ -1822,6 +1827,7 @@ impl CheckedBackendCallables {
                 let declares_parameter_defaults = realization.declares_parameter_defaults;
                 let default_parameters = realization.default_parameters;
                 let composable_parameters = realization.composable_parameters;
+                let synthetic_parameters = realization.synthetic_parameters;
                 let target_scheme = realization.target_scheme;
                 let callable = realization.callable;
                 let signature_polymorphic = callable.signature_polymorphic;
@@ -1875,6 +1881,7 @@ impl CheckedBackendCallables {
                     declares_parameter_defaults,
                     default_parameters,
                     composable_parameters,
+                    synthetic_parameters,
                     target_scheme,
                     annotations,
                     signature_polymorphic,
