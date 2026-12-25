@@ -80,6 +80,7 @@ pub(super) fn materialize(
                 overridden_is_external: false,
                 property_implementation: None,
                 suspends: false,
+                forwarded_member: None,
             });
         }
         targets.insert(implementation, name);

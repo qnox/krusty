@@ -264,6 +264,7 @@ mod tests {
             overridden_is_external: false,
             property_implementation,
             suspends: false,
+            forwarded_member: None,
         }
     }
 

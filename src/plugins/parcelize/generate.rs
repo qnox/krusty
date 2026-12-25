@@ -432,6 +432,7 @@ fn bridge(
         overridden_is_external: false,
         property_implementation: None,
         suspends: false,
+        forwarded_member: None,
     }
 }
 

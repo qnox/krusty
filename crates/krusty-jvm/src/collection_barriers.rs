@@ -23,10 +23,17 @@ impl MethodEntryBarriers {
     }
 }
 
+/// Whether a concrete method with `concrete` result stands behind an erased bridge or entry that
+/// returns `erased`: the same type, or `Nothing`, which kotlinc's bridge forwards to and unboxes
+/// through the `Void` it returns, as it does for `contains(T): Nothing`.
+fn same_or_nothing(erased: Ty, concrete: Ty) -> bool {
+    concrete == erased || concrete.non_null() == Ty::Nothing
+}
+
 fn valid_result(outcome: BarrierOutcome, erased: Ty, concrete: Ty) -> bool {
     match outcome {
-        BarrierOutcome::False => erased == Ty::Boolean && concrete == Ty::Boolean,
-        BarrierOutcome::NotFound => erased == Ty::Int && concrete == Ty::Int,
+        BarrierOutcome::False => erased == Ty::Boolean && same_or_nothing(erased, concrete),
+        BarrierOutcome::NotFound => erased == Ty::Int && same_or_nothing(erased, concrete),
         BarrierOutcome::Null => {
             krusty::jvm::method_descriptors::jvm_declared_ty(&erased).is_reference()
                 && krusty::jvm::method_descriptors::jvm_declared_ty(&concrete).is_reference()
@@ -67,12 +74,19 @@ pub(crate) fn bridge_has_type_safe_barrier(bridge: &Bridge) -> bool {
     {
         return false;
     }
+    // A concrete method that returns `Nothing` cannot be the erased entry of a declaration whose
+    // result is a primitive: this bridge replaces it, so it carries the checks, final, even when
+    // every checked parameter stays an erased `Object` (`contains(T): Nothing`). A reference
+    // result (`Map.get`) stays an ordinary bridge.
+    let replaces_entry =
+        outcome != BarrierOutcome::Null && bridge.concrete_ret.non_null() == Ty::Nothing;
     !checked_parameters.iter().any(|&index| {
         let index = usize::from(index);
         index >= bridge.erased_params.len() || !bridge.erased_params[index].is_erased_top()
-    }) && checked_parameters
-        .iter()
-        .any(|&index| narrow_parameter(bridge.concrete_params[usize::from(index)]))
+    }) && (replaces_entry
+        || checked_parameters
+            .iter()
+            .any(|&index| narrow_parameter(bridge.concrete_params[usize::from(index)])))
 }
 
 /// kotlinc's special bridge tests every checked parameter (`p is T`) once any of them is narrower
@@ -250,6 +264,7 @@ mod tests {
             overridden_is_external: false,
             property_implementation: None,
             suspends: false,
+            forwarded_member: None,
         }
     }
 
