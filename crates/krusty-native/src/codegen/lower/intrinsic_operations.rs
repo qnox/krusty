@@ -148,12 +148,6 @@ impl BodyLowering<'_, '_, '_> {
                 }
                 self.runtime_call("kt_string_length", &[any()], ret, &[value])
             }
-            IrIntrinsic::KTypeArguments { part } => {
-                let (Some(receiver), []) = (receiver, args) else {
-                    return Err("a malformed `KType.arguments` read".into());
-                };
-                self.ktype_argument_array(part, receiver, ret)
-            }
             IrIntrinsic::EnumOrdinal => {
                 let (Some(receiver), []) = (receiver, args) else {
                     return Err("a malformed `Enum.ordinal` read".into());
