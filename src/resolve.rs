@@ -8644,27 +8644,10 @@ impl<'a> Checker<'a> {
                                         .flatten()
                                     {
                                         if let TyKind::Fun(signature) = expected.non_null().kind() {
-                                            // A result only the call's expected type solved
-                                            // bounds the lambda from above: it keeps its own.
-                                            let bounded = c.delegate_receiver_expectation != Some(call)
-                                                && argument_lambda_shape.is_some_and(|shape| {
-                                                shape
-                                                    .argument_parameters
-                                                    .get(i)
-                                                    .copied()
-                                                    .and_then(Ty::fun_ret)
-                                                    .is_some_and(|result| {
-                                                        ty_mentions_param(
-                                                            result,
-                                                            &shape.expected_only_formals,
-                                                        )
-                                                    })
-                                            });
-                                            let parameters = &pts[i];
                                             return c.check_lambda_against_expected_result_with_params(
                                                 scope,
                                                 a,
-                                                (signature, parameters, signature.has_receiver, bounded),
+                                                (signature, &pts[i], signature.has_receiver, c.result_bounded_by_expected_only(call, argument_lambda_shape, i)),
                                                 call_fn_name.as_deref(),
                                             );
                                         }
@@ -10964,16 +10947,10 @@ impl<'a> Checker<'a> {
                                 label: call_fn_name.as_deref(),
                                 formals: &selected_lambda_formals,
                                 declared: declared_lambda_slot,
-                                expected_only: &expected_only_formals
-                                    .iter()
-                                    .copied()
-                                    .chain(
-                                        selected_lambda_shape
-                                            .iter()
-                                            .flat_map(|shape| shape.expected_only_formals.iter())
-                                            .copied(),
-                                    )
-                                    .collect::<Vec<_>>(),
+                                expected_only: &lambda_returns::expected_only_formals_of(
+                                    &expected_only_formals,
+                                    selected_lambda_shape,
+                                ),
                                 types: PostponedLambdaTypes {
                                     parameters: selected_params,
                                     expected: expected_type,
@@ -25041,9 +25018,7 @@ struct Checker<'a> {
     /// here was taken by no selected parameter, so its body runs in a frame of its own. Recorded where an argument
     /// is checked against its parameter, and read when the lambda's return scope opens.
     argument_lambda_inlining: HashMap<ExprId, bool>,
-    /// The delegate expression being re-checked under the receiver type its `getValue` convention
-    /// needs. That type constrains the delegate's own type arguments, so a lambda of this call
-    /// takes its result from it rather than keeping its own.
+    /// The delegate being re-checked under its `getValue` receiver type, which fixes its lambda's result.
     delegate_receiver_expectation: Option<ExprId>,
     /// Enables symbolic generic substitution while inferring declaration signatures. Ordinary checking
     /// stays erased until the backend can emit every corresponding bridge and value-class shape.
