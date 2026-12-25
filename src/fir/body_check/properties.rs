@@ -198,6 +198,26 @@ impl BodyFirChecker<'_> {
         if !target.params.is_empty() {
             return Err(self.failure(span, BodyCheckFailureKind::UnsupportedCallShape));
         }
+        let (target, dispatch_receiver) =
+            self.external_super_property_parts(span, cause, property, target, None)?;
+        Ok(FirExprKind::PropertyRead {
+            target,
+            dispatch_receiver: Some(dispatch_receiver),
+            extension_receiver: None,
+            context_arguments: Box::new([]),
+            substitutions: Box::new([]),
+            delegated_forwarder: None,
+        })
+    }
+
+    fn external_super_property_parts(
+        &mut self,
+        span: Option<Span>,
+        cause: OriginId,
+        property: crate::fir::ExternalPropertyId,
+        target: &crate::resolve::ResolvedSuperCall,
+        value_type: Option<ResolvedTy>,
+    ) -> Result<(FirPropertyTarget, FirReceiver), BodyCheckFailure> {
         let dispatch_receiver = self
             .materialize_implicit_receiver(cause, span, &target.receiver)?
             .ok_or_else(|| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?;
@@ -205,27 +225,22 @@ impl BodyFirChecker<'_> {
             ResolvedTy::new(ty)
                 .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))
         };
-        Ok(FirExprKind::PropertyRead {
-            target: FirPropertyTarget::External {
-                dispatch_type: Some(resolved(target.receiver.ty)?),
-                property,
-                receiver: Some(resolved(target.receiver.ty)?),
-                parameters: Box::new([]),
-                result: resolved(target.ret)?,
-                extension_receiver_parameter: None,
-                dispatch: crate::fir::FirPropertyDispatch::Super {
-                    owner: target.owner,
-                    interface: target.interface,
-                },
-
-                metadata_constant_read: false,
-                semantic_role: None,
+        let receiver = Some(resolved(target.receiver.ty)?);
+        let property_target = FirPropertyTarget::External {
+            dispatch_type: receiver,
+            property,
+            receiver,
+            parameters: value_type.into_iter().collect(),
+            result: resolved(target.ret)?,
+            extension_receiver_parameter: None,
+            dispatch: crate::fir::FirPropertyDispatch::Super {
+                owner: target.owner,
+                interface: target.interface,
             },
-            dispatch_receiver: Some(dispatch_receiver),
-            extension_receiver: None,
-            context_arguments: Box::new([]),
-            substitutions: Box::new([]),
-        })
+            metadata_constant_read: false,
+            semantic_role: None,
+        };
+        Ok((property_target, dispatch_receiver))
     }
 
     /// Write counterpart of [`Self::selected_super_property_read`].
@@ -250,37 +265,20 @@ impl BodyFirChecker<'_> {
         let [value_type] = target.params.as_slice() else {
             return Err(self.failure(span, BodyCheckFailureKind::UnsupportedCallShape));
         };
-        let dispatch_receiver = self
-            .materialize_implicit_receiver(cause, span, &target.receiver)?
-            .ok_or_else(|| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?;
+        let value_type = ResolvedTy::new(*value_type)
+            .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
+        let (target, dispatch_receiver) =
+            self.external_super_property_parts(span, cause, property, target, Some(value_type))?;
         let checked_value = self.expression(value)?;
-        let resolved = |ty| {
-            ResolvedTy::new(ty)
-                .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))
-        };
-        let value_type = resolved(*value_type)?;
         Ok(FirExprKind::PropertyWrite {
-            target: FirPropertyTarget::External {
-                dispatch_type: Some(resolved(target.receiver.ty)?),
-                property,
-                receiver: Some(resolved(target.receiver.ty)?),
-                parameters: Box::new([value_type]),
-                result: resolved(target.ret)?,
-                extension_receiver_parameter: None,
-                dispatch: crate::fir::FirPropertyDispatch::Super {
-                    owner: target.owner,
-                    interface: target.interface,
-                },
-
-                metadata_constant_read: false,
-                semantic_role: None,
-            },
+            target,
             dispatch_receiver: Some(dispatch_receiver),
             extension_receiver: None,
             context_arguments: Box::new([]),
             value: checked_value,
             conversion: self.selected_value_conversion(value, checked_value, value_type, cause)?,
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         })
     }
 
@@ -578,6 +576,9 @@ impl BodyFirChecker<'_> {
 
         if let Some(source) = self.enclosing_storage_receiver_source(owner) {
             let receiver_ty = self.receiver_instance_type(Some(owner), ty, span)?;
+            if let Some(span) = span {
+                self.body.add_capture_use(span, "<this>");
+            }
             self.body
                 .add_implicit_receiver_capture(FirImplicitReceiverCapture {
                     origin,
@@ -803,6 +804,9 @@ impl BodyFirChecker<'_> {
                 selected_ty,
                 span,
             )?;
+            if let Some(span) = span {
+                self.body.add_capture_use(span, "<this>");
+            }
             self.body
                 .add_implicit_receiver_capture(FirImplicitReceiverCapture {
                     origin,
@@ -999,6 +1003,9 @@ impl BodyFirChecker<'_> {
                 .classifier,
         ))
         .map_err(|error| self.failure(span, BodyCheckFailureKind::UnpublishableType(error)))?;
+        if let Some(span) = span {
+            self.body.add_capture_use(span, "<this>");
+        }
         self.body
             .add_implicit_receiver_capture(FirImplicitReceiverCapture {
                 origin,
@@ -1132,26 +1139,22 @@ impl BodyFirChecker<'_> {
             }));
         }
         if let Some(ExprLowering::EnumEntryPropertyRead { property }) = selected.as_ref() {
+            let span = self.file.expr_span(expression);
             let target = self
                 .selected_enum_entry_property(*property)
                 .ok_or_else(|| {
-                    self.failure(
-                        self.file.expr_span(expression),
-                        BodyCheckFailureKind::MissingStablePropertyTarget,
-                    )
+                    self.failure(span, BodyCheckFailureKind::MissingStablePropertyTarget)
                 })?;
-            let dispatch_receiver = self.implicit_receiver(expression)?.ok_or_else(|| {
-                self.failure(
-                    self.file.expr_span(expression),
-                    BodyCheckFailureKind::UnsupportedCallShape,
-                )
-            })?;
+            let dispatch_receiver = self
+                .implicit_receiver(expression)?
+                .ok_or_else(|| self.failure(span, BodyCheckFailureKind::UnsupportedCallShape))?;
             return Ok(Some(FirExprKind::PropertyRead {
                 target: FirPropertyTarget::of_module(target),
                 dispatch_receiver: Some(dispatch_receiver),
                 extension_receiver: None,
                 context_arguments: Box::new([]),
                 substitutions: Box::new([]),
+                delegated_forwarder: None,
             }));
         }
         let (
@@ -1184,6 +1187,7 @@ impl BodyFirChecker<'_> {
                         parameter_types: Box::new([]),
                         arguments: Box::new([]),
                         substitutions: Box::new([]),
+                        delegated_forwarder: None,
                     })));
                 }
                 let singleton_dispatch = access.property.getter.singleton_dispatch.as_deref();
@@ -1667,6 +1671,7 @@ impl BodyFirChecker<'_> {
             extension_receiver,
             context_arguments,
             substitutions,
+            delegated_forwarder: None,
         }))
     }
 
@@ -2157,6 +2162,7 @@ impl BodyFirChecker<'_> {
             value: updated,
             conversion: None,
             substitutions: substitutions.clone(),
+            delegated_forwarder: None,
         };
         if let Some(old_value) = old_value {
             let write = self.body.add_expr(FirExpr {
@@ -2241,6 +2247,7 @@ impl BodyFirChecker<'_> {
                 extension_receiver,
                 context_arguments: context_arguments.into(),
                 substitutions: substitutions.into(),
+                delegated_forwarder: None,
             },
         })
     }
@@ -2543,6 +2550,7 @@ impl BodyFirChecker<'_> {
                 value,
                 conversion: None,
                 substitutions: substitutions.clone(),
+                delegated_forwarder: None,
             },
         });
         statements.push(self.body.add_statement(FirStatement {
@@ -2994,11 +3002,10 @@ impl BodyFirChecker<'_> {
             value: checked_value,
             conversion,
             substitutions,
+            delegated_forwarder: None,
         }))
     }
-}
 
-impl BodyFirChecker<'_> {
     /// Check a member access the checker selected as a zero-argument member CALL.
     ///
     /// Kotlin's property syntax reads a JVM `getX()` with no Kotlin property metadata behind it
@@ -3066,6 +3073,7 @@ impl BodyFirChecker<'_> {
                 lhs: field,
                 rhs: null,
                 zero_divisor: None,
+                source_operator: false,
             });
         }
         let selected = self
@@ -3098,6 +3106,7 @@ impl BodyFirChecker<'_> {
             parameter_types,
             arguments: Box::new([]),
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         }))
     }
 }

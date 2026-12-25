@@ -14,7 +14,7 @@ pub(in super::super) enum LambdaParameterBinding<'callee> {
     /// a lambda that callee's own body passes, as `suspendCoroutine` captures its `block`, types
     /// its parameters with them, and its locals take them at this expansion's type arguments.
     Declared {
-        callee: Option<&'callee str>,
+        callee: Option<(Option<crate::ir::FunId>, &'callee str)>,
         /// The expanded call runs the callee's default entry.
         default_entry: bool,
         /// The lambda is the callee's own default for the parameter: the callee's frame and function
@@ -112,16 +112,24 @@ pub(super) fn preflight(
         .lambda_origins
         .get(&implementation)
         .and_then(|origin| origin.receiver_parameter);
+    let in_place = !binds_continuation;
+    let anonymous_function = ir
+        .lambda_origins
+        .get(&implementation)
+        .is_some_and(|origin| origin.form == crate::ir::IrLambdaForm::AnonymousFunction);
+    let temporary_in_place_operands = in_place && (indexed_parameters || anonymous_function);
     let identities = ir.function_parameter_identities(implementation);
     for (parameter, value) in captures.iter().chain(args).copied().enumerate() {
+        let is_operand = parameter >= captures.len();
+        let operand_temporary_in_place = is_operand && temporary_in_place_operands;
         let parameter = u32::try_from(parameter).ok()?;
         let reference_parameter = indexed_parameters
             .then(|| (parameter as usize).checked_sub(captures.len()))
             .flatten();
-        let source_name = if reference_parameter.is_some() {
+        let source_name = if reference_parameter.is_some() || operand_temporary_in_place {
             None
         } else {
-            (parameter as usize >= captures.len())
+            is_operand
                 .then(|| {
                     identities
                         .and_then(|identities| identities.get(parameter as usize))
@@ -129,10 +137,11 @@ pub(super) fn preflight(
                 })
                 .flatten()
         };
-        let reuses_slot = receiver != Some(parameter)
+        let reuses_slot = (receiver != Some(parameter) || operand_temporary_in_place)
             && reference_parameter.is_none()
             && source_name.is_none()
-            && matches!(ir.expr(value), IrExpr::GetValue(_));
+            && matches!(ir.expr(value), IrExpr::GetValue(_))
+            && (!operand_temporary_in_place || ir.stable_value_read(value).is_some());
         if !reuses_slot {
             next_temporary = next_temporary.checked_add(1)?;
         }

@@ -310,6 +310,9 @@ mod tests {
         let allowed = [
             "ast",
             "backend",
+            // The reporter every declaration check reports through; the JVM registers the checks
+            // that need its physical signatures with it and brings no facts of its own to core.
+            "checker_registry",
             // The JVM backend names the target it emits for.
             "compilation_target",
             "contracts",
@@ -860,6 +863,10 @@ mod tests {
         // analyze a source set against the provisioned stdlib KLIB.
         // `language_version` is the compilation's API level. A property's `@SinceKotlin` gate is
         // that fact, the same comparison the JVM provider uses, and it names no target.
+        // `plugins` is in budget for one question: whether a compiled function type's appended
+        // operands are the frame a bundled plugin adds to a type it marks (Compose's
+        // `@Composable`). That is a fact about the library's compiled shape, published as a
+        // declaration, not a plugin's state.
         let provider = [
             "contracts",
             "fir",
@@ -867,6 +874,7 @@ mod tests {
             "language_version",
             "libraries",
             "metadata",
+            "plugins",
             "symbol_source",
             "types",
         ];

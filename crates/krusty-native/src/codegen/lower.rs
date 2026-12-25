@@ -17,6 +17,7 @@ mod arrays;
 use arrays::IndexCheck;
 mod boxed;
 mod c_abi;
+mod c_globals;
 mod calls;
 mod carrier;
 mod class_statics;
@@ -499,7 +500,10 @@ fn extended_elsewhere(
     let classes = module_facts.classes();
     let support = unit_kind != krusty::backend::CheckedIrUnitKind::Source;
     for (id, class) in ir.classes.iter().enumerate() {
-        if class.is_interface || krusty::backend::is_declared_in_executable_code(ir, id as u32) {
+        if class.is_interface
+            || class.ownership == krusty::ir::ClassOwnership::EarlierUnit
+            || krusty::backend::is_declared_in_executable_code(ir, id as u32)
+        {
             continue;
         }
         // A local class of a later file, which no header names, may extend any class open to
@@ -1610,7 +1614,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             } => {
                 self.bottom_value(producer, completion.diverges_when_discarded())?;
             }
-            IrExpr::Break { label } => {
+            IrExpr::Break { label, .. } => {
                 let index = self.loop_index(label.as_deref(), "break")?;
                 let target = self.loops[index].break_block;
                 self.run_finallys_for_jump(index)?;
@@ -2007,7 +2011,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 }
             }
             IrExpr::When { branches, .. } => {
-                let result = self.checked_type(id);
+                let result = self.file.ir.when_result_type(id);
                 let exhaustive = self.file.ir.whens.exhaustive.contains_key(&id);
                 self.when(&branches, result, exhaustive)
             }
@@ -2111,6 +2115,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 index,
                 receiver,
                 args,
+                ..
             } => self.method_call(class, index, receiver, &args),
             IrExpr::GetField {
                 receiver,
@@ -2155,9 +2160,15 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             // an enum another file declares, whose constants live there. A constant, `values()`,
             // `valueOf` and `entries` are each reached through the entry the declaring file
             // exports.
-            IrExpr::EnumEntry { classifier, name } => {
-                self.dependency_enum_constant(classifier, &name)
-            }
+            IrExpr::EnumEntry {
+                self_receiver: Some(receiver),
+                ..
+            } => self.expression(receiver),
+            IrExpr::EnumEntry {
+                classifier,
+                name,
+                self_receiver: None,
+            } => self.dependency_enum_constant(classifier, &name),
             IrExpr::EnumValues { classifier } => self.dependency_enum_member(
                 classifier,
                 krusty::backend::enums::StaticMember::Values,
@@ -2305,6 +2316,17 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     && let Some(member) = self.struct_member_getter(*target) =>
             {
                 self.struct_member_read(member, *receiver, *result)
+            }
+            IrExpr::Checked(ref checked_op)
+                if let IrCheckedOperation::ExternalPropertyRead {
+                    target,
+                    receiver: None,
+                    result,
+                    ..
+                } = &**checked_op
+                    && let Some(function) = self.dereferencing_getter(*target) =>
+            {
+                self.dereferenced_c_read(&function, *result)
             }
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::ExternalPropertyWrite {
@@ -2792,7 +2814,7 @@ fn parameter_slot(ty: Ty) -> Ty {
 
 fn callee_kind(callee: &Callee) -> &'static str {
     match callee {
-        Callee::Local(_) => "local",
+        Callee::Local { .. } => "local",
         Callee::ClassStatic { .. }
         | Callee::ClassStaticWithDefaults { .. }
         | Callee::ClassStaticDefault { .. } => "class-static",

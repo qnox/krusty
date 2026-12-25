@@ -117,6 +117,15 @@ fn handoff(
                         self.target,
                         CompilationTarget::WasmJs | CompilationTarget::WasmWasi
                     ),
+                    number_reads: if matches!(
+                        self.target,
+                        CompilationTarget::WasmJs | CompilationTarget::WasmWasi
+                    ) {
+                        krusty::backend::number_reads::NumberReads::UnderFix
+                    } else {
+                        krusty::backend::number_reads::NumberReads::NonNullAlways
+                    },
+                    target_calls: None,
                 })
         }
 

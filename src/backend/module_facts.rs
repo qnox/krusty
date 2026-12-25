@@ -626,8 +626,10 @@ impl BackendModuleFacts {
                 type_param_variances,
                 value_underlying,
                 value_declaration,
-                // A source declaration is neither a mapped collection builtin nor a `FunctionN`.
-                role: None,
+                // A source declaration is neither a mapped collection builtin nor a `FunctionN`;
+                // only an `external` interface plays a role in a cast.
+                role: (is_interface && flags.has(crate::fir::DeclarationFlags::EXTERNAL))
+                    .then_some(crate::types::ClassifierRole::ExternalInterface),
                 companion: companion.clone(),
                 enum_entries_accessor: (kind == crate::libraries::TypeKind::Enum).then(|| {
                     EnumEntriesAccessor::from_member(
@@ -1545,19 +1547,11 @@ fn visit_default_realization(realization: &DefaultCallRealization, visit: &mut i
 
 fn visit_inline_plan(plan: &InlineBodyPlan, visit: &mut impl FnMut(Ty)) {
     if let InlineBodyPlan::InvokeLambda {
-        prologue,
-        cleanup,
-        recovery,
-        ..
+        prologue, cleanup, ..
     } = plan
     {
         for call in prologue.iter().chain(cleanup) {
             visit_callable(&call.callable, &mut *visit);
-        }
-        if let Some(recovery) = recovery {
-            visit(recovery.caught);
-            visit_member(&recovery.constructor, &mut *visit);
-            visit_callable(&recovery.failure.callable, &mut *visit);
         }
     }
 }

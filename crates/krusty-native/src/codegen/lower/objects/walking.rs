@@ -228,6 +228,9 @@ impl FileLowering<'_> {
         let mut iterable = false;
         let mut iterator = false;
         let mut text = false;
+        // A primitive iterator's `next()` is final, so its subclasses answer the walk through the
+        // abstract unboxed member instead: the member's own name is what the edge records.
+        let mut primitive_next = None;
         for edge in ir
             .function_overrides
             .get(&declaration.fq_name)
@@ -249,6 +252,17 @@ impl FileLowering<'_> {
                 // is `iterator`, and the descriptor thunk dispatches to it the same way.
                 (Some(CollectionShape::Sequence), "iterator") => iterable = true,
                 (Some(CollectionShape::Iterator), "hasNext" | "next") => iterator = true,
+                (Some(CollectionShape::Iterator), name)
+                    if crate::intrinsics::is_primitive_iterator_next_member(
+                        edge.overridden_owner,
+                        name,
+                        &edge.declared_parameters,
+                        edge.declared_result,
+                    ) =>
+                {
+                    iterator = true;
+                    primitive_next = Some(name);
+                }
                 (Some(CollectionShape::Text), "get" | "subSequence") => text = true,
                 _ => {}
             }
@@ -278,7 +292,7 @@ impl FileLowering<'_> {
         }
         if iterator {
             slots.has_next = self.walk_slot(class, "hasNext");
-            slots.next = self.walk_slot(class, "next");
+            slots.next = self.walk_slot(class, primitive_next.unwrap_or("next"));
             // Both or neither: a walk asks an iterator for `hasNext` AND `next`, and half a pair
             // would leave the other read as something this class is not.
             if slots.has_next == 0 || slots.next == 0 {
@@ -319,7 +333,7 @@ impl FileLowering<'_> {
                 .find(|(_, property)| property.name == name)
             {
                 if let Some(target) = crate::classes::local_property_target(self.ir, id, index) {
-                    let key = crate::classes::SlotKey::Getter(target);
+                    let key = krusty::backend::class_tables::AccessorRole::Getter.key(target);
                     return self.model.slot(class, &key).map_or(0, |slot| slot + 1);
                 }
             }
@@ -422,7 +436,8 @@ impl FileLowering<'_> {
                 {
                     return Err("a Collection.size override with a malformed signature".into());
                 }
-                let key = crate::classes::SlotKey::Getter(edge.implementation);
+                let key =
+                    krusty::backend::class_tables::AccessorRole::Getter.key(edge.implementation);
                 let slot = self
                     .model
                     .slot(class, &key)

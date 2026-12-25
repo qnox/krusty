@@ -91,7 +91,7 @@ pub(crate) use realization_facts::RealizationFacts;
 pub(crate) use representation::{
     boxed_value_class_carrier, boxed_value_class_underlying, instance_representation,
     is_boxed_value_class, nullable_value_class_is_boxed, provider_default_stub_value_class_box,
-    type_operation_internal_name,
+    type_operation_internal_name, unboxed_value_class_parameter,
 };
 use representation::{boxed_vc, erase, is_ref, nullable_is_boxed};
 use sole_property_concat::property_has_erased_generic_slot;
@@ -675,11 +675,7 @@ pub(crate) fn lower_value_classes(
     let mut renamed_functions = HashSet::default();
     // kotlinc names a property accessor's extension receiver after the property, not after the
     // accessor's mangled name.
-    let property_accessors: HashSet<u32> = ir
-        .local_property_layouts
-        .values()
-        .flat_map(krusty::ir::IrLocalPropertyLayout::accessor_functions)
-        .collect();
+    let property_accessors = mangled_calls::property_accessors(ir);
     for (fid, f) in ir.functions.iter_mut().enumerate() {
         let is_box_impl = f.name == "box-impl";
         // A USER value-class member function's body runs on the BOXED object; its value-class-typed
@@ -1057,6 +1053,7 @@ pub(crate) fn lower_value_classes(
                     let id = id as ExprId;
                     let is_suspend = ir.suspend_calls.contains_key(&id);
                     if let Some(boxed) = target
+                        .clone()
                         .and_then(|t| {
                             facts
                                 .override_results
@@ -1071,7 +1068,7 @@ pub(crate) fn lower_value_classes(
                     if dispatch_receiver.is_some()
                         && module_value_classes.contains_key(owner)
                         && !cls_by_name.contains_key(owner)
-                        && !vc_getters.reads(owner, name, *target)
+                        && !vc_getters.reads(owner, name, target.clone())
                     {
                         let impl_name =
                             vc_member_impl_name(name, params, ret, &callable_under, is_suspend);
@@ -1892,7 +1889,7 @@ pub(crate) fn lower_value_classes(
                 target,
                 ..
             } = &**call_callee
-                && vc_getters.reads(owner, name, *target) =>
+                && vc_getters.reads(owner, name, target.clone()) =>
             {
                 value_class_name(*owner, &under).map(|owner| Rw::Prop {
                     receiver: *receiver,
@@ -2123,6 +2120,7 @@ pub(crate) fn lower_value_classes(
                 index,
                 receiver,
                 args,
+                ..
             } if is_vc[*class as usize]
                 && let Some(fid) = any_member_calls::realized_static(ir, *class, *index) =>
             {
@@ -2131,12 +2129,12 @@ pub(crate) fn lower_value_classes(
                     fq[*class as usize],
                     fid,
                     args.clone(),
-                    Some(match source_function_params.get(fid as usize) {
-                        Some(declared) => declared.clone().into_boxed_slice(),
-                        None => declared_params[fid as usize][1..]
-                            .to_vec()
-                            .into_boxed_slice(),
-                    }),
+                    Some(
+                        source_function_params
+                            .get(fid as usize)
+                            .map_or_else(|| &declared_params[fid as usize][1..], Vec::as_slice)
+                            .into(),
+                    ),
                 ))
             }
             // `x.getV()` getter: identity on an unboxed value, `unbox-impl()` on a boxed one.
@@ -2563,13 +2561,11 @@ pub(crate) fn lower_value_classes(
                     {
                         strip.push((id, *arg));
                     } else if (!to_self && is_ref(type_operand))
-                        // `is X` on the unboxed value itself: the underlying is not an `X` instance, so
-                        // the `instanceof X` must run on the box, like the supertype case.
-                        || (to_self
-                            && matches!(
-                                op,
-                                krusty::ir::IrTypeOp::InstanceOf | krusty::ir::IrTypeOp::NotInstanceOf
-                            ))
+                        // `is T` on an unboxed value class always tests the box, never its carrier.
+                        || matches!(
+                            op,
+                            krusty::ir::IrTypeOp::InstanceOf | krusty::ir::IrTypeOp::NotInstanceOf
+                        )
                     {
                         ops.push((*arg, repr_ctx.box_op(*arg, x)));
                         if ir.written_casts.contains(&id)
@@ -2774,6 +2770,7 @@ pub(crate) fn lower_value_classes(
                 index,
                 receiver,
                 args,
+                ..
             } = &ir.exprs[id as usize]
             {
                 if is_vc[*class as usize] || !is_value_class_internal(fq[*class as usize], &under) {
@@ -2794,16 +2791,13 @@ pub(crate) fn lower_value_classes(
                 // unlike a free function where `Z` erases). So an UNBOXED `Z` arg at such a param must box.
                 if let Some(&fid) = ir.classes[*class as usize].methods.get(*index as usize) {
                     let params = ir.functions[fid as usize].params.clone();
-                    for (k, a) in args.clone().into_iter().enumerate() {
-                        let Some(a) = a else { continue };
-                        if let Some(fq_name) =
-                            params.get(k).and_then(|p| p.non_null().obj_internal())
+                    for (a, fq_name) in args.iter().enumerate().filter_map(|(k, a)| {
+                        Some(((*a)?, params.get(k)?.non_null().obj_internal()?))
+                    }) {
+                        if under.contains_key(&fq_name)
+                            && matches!(repr_ctx.repr(a), Repr::Unboxed(ref x) if x == &fq_name)
                         {
-                            if under.contains_key(&fq_name)
-                                && matches!(repr_ctx.repr(a), Repr::Unboxed(ref x) if x == &fq_name)
-                            {
-                                ops.push((a, repr_ctx.box_op(a, fq_name)));
-                            }
+                            ops.push((a, repr_ctx.box_op(a, fq_name)));
                         }
                     }
                 }
@@ -3305,7 +3299,7 @@ pub(crate) fn lower_value_classes(
                 BoxOp::Unbox(_) => "Unbox",
                 BoxOp::UnboxNull(_) => "UnboxNull",
                 BoxOp::Narrow(_) => "Narrow",
-                BoxOp::StringOf(_) => "StringOf",
+                BoxOp::StringOf(..) => "StringOf",
                 BoxOp::StringOfNull(_) => "StringOfNull",
             }
         );
@@ -3335,7 +3329,7 @@ pub(crate) fn lower_value_classes(
                 fresh += 1;
             }
             BoxOp::Narrow(x) => narrow_wrap(ir, id, x),
-            BoxOp::StringOf(x) => to_string_wrap(ir, id, x, &under),
+            BoxOp::StringOf(x, concat) => to_string_wrap(ir, id, concat, x, &under),
             BoxOp::StringOfNull(x) => {
                 to_string_wrap_nullable(ir, id, x, &under, fresh);
                 fresh += 1;
@@ -3352,31 +3346,26 @@ pub(crate) fn lower_value_classes(
     constructor_bodies::erase_delegation_targets(ir, &under);
 
     // Execute the storage realization decided above. A facade property marked erased takes the
-    // carrier, and its setter takes the mangled name a value-class PARAMETER always earns (the
-    // getter keeps its plain one: a value-class RESULT alone contributes no hash inside a file
-    // class). Its initializer is already the unboxed `constructor-impl(…)` step 4 left, so nothing
-    // boxes it back. Every other value-class-typed static keeps the boxed field, so its initializer
-    // is boxed to match — `box_tail` only boxes an unboxed `constructor-impl`/`unbox-impl` tail, so
-    // an already-boxed init is left untouched.
+    // carrier; every other value-class-typed static keeps the boxed field (`box_tail` only boxes
+    // an unboxed `constructor-impl`/`unbox-impl` tail). Facade setter mangling covers every value
+    // class in `callable_under` (built-in unsigned types included): a value-class parameter always
+    // contributes to the JVM setter name even when storage stays boxed or natively carried.
     for si in 0..ir.statics.len() {
-        let Some(x) = ir.statics[si]
-            .ty
+        let declared = ir.statics[si].ty;
+        if let Some(x) = declared
             .non_null()
             .obj_internal()
             .filter(|fq| under.contains_key(fq))
-        else {
-            continue;
-        };
-        let erased = ir.statics[si].erased_declared_ty.is_some();
-        let declared = ir.statics[si].ty;
-        if let Some(root) = ir.statics[si].init.filter(|_| !erased) {
-            box_tail(ir, root, x);
+        {
+            let erased = ir.statics[si].erased_declared_ty.is_some();
+            if let Some(root) = ir.statics[si].init.filter(|_| !erased) {
+                box_tail(ir, root, x);
+            }
+            if erased {
+                ir.statics[si].ty = erase(&declared, &under);
+            }
         }
-        let property = &mut ir.statics[si];
-        if erased {
-            property.ty = erase(&declared, &under);
-        }
-        accessor_names::stamp_facade_setter(ir, si as u32, declared, &under);
+        accessor_names::stamp_facade_setter(ir, si as u32, declared, &callable_under);
     }
 
     let lambda_implementation_ids: HashSet<u32> = ir

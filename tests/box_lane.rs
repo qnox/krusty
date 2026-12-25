@@ -538,10 +538,14 @@ fn open_klib_inputs(
         let native_target = krusty_native::NativeTarget::host()
             .ok_or_else(|| "the host has no Native target".to_string())?;
         let inputs = libraries.into_iter().chain(platform).collect::<Vec<_>>();
-        return krusty_native::NativeKlibInputs::open(
+        let platform_libraries =
+            krusty_native::PlatformLibraries::prebuilt(profile.release(), native_target)
+                .map_err(|error| error.to_string())?;
+        return krusty_native::NativeKlibInputs::open_with_platform(
             &inputs,
             native_target,
             krusty_native::signature_link(profile),
+            &platform_libraries,
         )
         .map(krusty_native::NativeKlibInputs::into_parts)
         .map_err(|error| error.to_string());
@@ -1518,8 +1522,8 @@ fn checked_outcome(file: &Path, result: &Outcome) -> Result<box_ratchet::Outcome
 
 #[test]
 fn an_owned_fixture_for_other_backends_is_outside_the_lane() {
-    let owned =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/box_regressions/multimodule/example.kt");
+    let owned = Path::new(krusty::toolchain::checkout_root())
+        .join("tests/box_regressions/multimodule/example.kt");
     let targeted = Outcome::SourceExcluded(TARGETED_AT_ANOTHER_BACKEND);
     assert!(outside_lane(&owned, &targeted));
     assert!(!outside_lane(&owned, &Outcome::SourceExcluded("muted")));
@@ -1529,7 +1533,7 @@ fn an_owned_fixture_for_other_backends_is_outside_the_lane() {
 
 #[test]
 fn cases_outside_the_lane_leave_the_scan_and_the_score() {
-    let regressions = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/box_regressions");
+    let regressions = Path::new(krusty::toolchain::checkout_root()).join("tests/box_regressions");
     let jvm_only = regressions.join("inlineScopes/a.kt");
     let jvm_only_too = regressions.join("inlineScopes/b.kt");
     let portable = regressions.join("portable.kt");
@@ -1559,8 +1563,8 @@ fn cases_outside_the_lane_leave_the_scan_and_the_score() {
 
 #[test]
 fn owned_fatal_outcomes_cannot_be_blessed_as_box_failures() {
-    let file =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/box_regressions/multimodule/example.kt");
+    let file = Path::new(krusty::toolchain::checkout_root())
+        .join("tests/box_regressions/multimodule/example.kt");
     for result in [
         Outcome::Harness("missing executable".into()),
         Outcome::CompilerPanic("panic".into()),

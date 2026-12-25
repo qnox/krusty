@@ -163,6 +163,9 @@ pub enum IrConstructorReferenceDeclaration {
     Module(crate::fir::DeclarationId),
     /// A dependency declaration, including one referenced from an imported inline body.
     External(crate::fir::ExternalCallableId),
+    /// A constructor of a class private to its library, which no provider publishes: the
+    /// constructor its construction selects by place, of the reference's classifier.
+    Local(IrConstructorTarget),
 }
 
 /// A language-defined classifier callable a reference reflects. The physical name and descriptor

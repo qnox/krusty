@@ -629,166 +629,42 @@ impl Checker<'_> {
             // fixes the nested call to `MutableSet<Module>` and finally fixes `C` to that exact type.
             // This is one constraint round over semantic signatures, independent of call/provider
             // spelling; no library classifier or function name is involved.
-            for (argument, &visible_parameter) in parameters.iter().enumerate() {
-                let Some(generic_sig) = self.unbound_contextual_result_signature(args[argument])
-                else {
-                    continue;
-                };
-                let Some(&parameter) = initial_shape.parameter_indices.get(visible_parameter)
-                else {
-                    continue;
-                };
-                if !candidate
-                    .call_sig
-                    .parameter_contributes_to_inference(parameter)
-                {
-                    continue;
-                }
-                let Some(&declared_parameter) = signature.params.get(parameter) else {
-                    continue;
-                };
-                // A spread or named array is the whole vararg array; any other argument is one
-                // element. The parameter view and the constraint below must agree on that.
-                let whole_array = whole_arrays.get(argument).copied().unwrap_or(false)
-                    || self.file.is_spread_arg(args[argument]);
-                let declared_parameter =
-                    if candidate.call_sig.vararg_index == Some(parameter) && !whole_array {
-                        declared_parameter
-                            .array_read_elem()
-                            .unwrap_or(declared_parameter)
-                    } else {
-                        declared_parameter
-                    };
-                let open_formal = nested_producer_bindings::open_variable(
-                    &signature,
-                    type_args,
-                    declared_parameter,
-                );
-                // An open outer variable that neither another argument, the expected result nor a
-                // declared bound constrains learns nothing from a producer whose own variable is
-                // open too: both stay postponed until an enclosing call's expectation fixes them.
-                if open_formal.is_some_and(|formal| {
-                    !bindings.contains_key(formal)
-                        && !expected_result_bindings
-                            .as_ref()
-                            .is_some_and(|result| result.contains_key(formal))
-                        && !nested_producer_bindings::has_declared_bound(&signature, formal)
-                }) {
-                    continue;
-                }
-                let nested_expected = nested_producer_bindings::producer_expectation(
-                    &signature,
-                    type_args,
-                    &bindings,
-                    declared_parameter,
-                );
-                crate::trace_compiler!(
-                    "resolve",
-                    "postponed argument call={call:?} parameter={parameter} expected={nested_expected:?} generic_ret={:?}",
-                    generic_sig.ret,
-                );
-                let concrete_nested =
-                    match crate::symbol_resolver::nested_result_from_concrete_parameter(
-                        &generic_sig,
-                        nested_expected,
-                        &signature.formals,
-                        |actual, bound| self.receiver_is_assignable(actual, bound),
-                    ) {
-                        Ok(result) => result,
-                        Err(()) => continue,
-                    };
-                let mut nested_bindings = if concrete_nested.is_some() {
-                    crate::symbol_resolver::GSigBinds::default()
-                } else {
-                    match crate::symbol_resolver::infer_generic_return_bindings_from_symbols(
-                        &source,
-                        &generic_sig,
-                        nested_expected,
-                        |actual, bound| self.receiver_is_assignable(actual, bound),
-                    ) {
-                        Some(bindings) => bindings,
-                        // The outer input may itself still be an inference variable. It cannot
-                        // constrain the nested producer yet, so Kotlin uses the nested call's bottom
-                        // instantiation and lets that concrete result constrain the outer variable.
-                        // A concrete but incompatible expectation remains a real failure.
-                        // With no concrete outer expectation, a nested producer contributes its
-                        // proper unconstrained result. That shared operation keeps concrete bounds
-                        // and prevents declaration-private variables from escaping this call.
-                        None if nested_expected.mentions_ty_param() => {
-                            crate::symbol_resolver::unconstrained_result_bindings(&generic_sig)
-                        }
-                        // An outer variable typed only by another argument's lower bound is not
-                        // fixed yet: the nested result becomes a second lower bound, and the
-                        // variable their common supertype.
-                        None if open_formal.is_some() => {
-                            let upper = open_formal.and_then(|formal| {
-                                expected_result_bindings.as_ref()?.get(formal).copied()
-                            });
-                            match nested_producer_bindings::open_variable_bindings(
-                                &source,
-                                &generic_sig,
-                                nested_expected,
-                                upper,
-                                |actual, bound| self.receiver_is_assignable(actual, bound),
-                            ) {
-                                Some(bindings) => bindings,
-                                None => continue,
-                            }
-                        }
-                        None => continue,
+            let postponed_inputs = parameters
+                .iter()
+                .enumerate()
+                .filter_map(|(argument, &visible_parameter)| {
+                    self.unbound_contextual_result_signature(args[argument])?;
+                    let &parameter = initial_shape.parameter_indices.get(visible_parameter)?;
+                    if !candidate
+                        .call_sig
+                        .parameter_contributes_to_inference(parameter)
+                    {
+                        return None;
                     }
-                };
-                nested_producer_bindings::enforce_declared_bounds(
-                    &generic_sig,
-                    &mut nested_bindings,
-                    |actual, bound| self.receiver_is_assignable(actual, bound),
-                );
-                crate::trace_compiler!(
-                    "resolve",
-                    "postponed argument call={call:?} parameter={parameter} nested_bindings={nested_bindings:?}",
-                );
-                let nested_actual = concrete_nested.unwrap_or_else(|| {
-                    crate::symbol_resolver::ty_subst_keep_unbound(generic_sig.ret, &nested_bindings)
-                });
-                let nested_constraints =
-                    crate::symbol_resolver::infer_generic_call_constraints_from_symbols(
-                        &source,
-                        &signature,
-                        [(parameter, nested_actual, whole_array)],
-                        candidate.call_sig.vararg_index,
-                    );
-                let mut inferred_nested = nested_constraints.bindings;
-                // A formal reached only through an input projection has no lower/equality
-                // evidence. The nested producer contributes Kotlin's most-specific bottom
-                // solution here; its readable upper is a bound, not a concrete outer binding.
-                for formal in nested_constraints.upper_only {
-                    inferred_nested
-                        .entry(crate::types::TyParamName::new(&formal))
-                        .or_insert(Ty::Nothing);
-                }
-                // The producer's result is a lower bound for a bare outer variable.
-                if open_formal.is_some() {
-                    nested_producer_bindings::join_lower_bounds(
-                        &source,
-                        &signature,
-                        &receiver_bindings,
-                        &mut bindings,
-                        &mut inferred_nested,
-                    );
-                }
-                crate::trace_compiler!(
-                    "resolve",
-                    "postponed argument call={call:?} parameter={parameter} nested_actual={nested_actual:?} outer_bindings={inferred_nested:?}",
-                );
-                crate::symbol_resolver::merge_call_argument_bindings(
-                    &source,
-                    &signature,
+                    signature.params.get(parameter)?;
+                    // A spread or named array is the whole vararg array; any other argument is one
+                    // element. The parameter view and the constraint must agree on that.
+                    let whole_array = whole_arrays.get(argument).copied().unwrap_or(false)
+                        || self.file.is_spread_arg(args[argument]);
+                    Some(postponed_producer_round::PostponedProducerInput {
+                        argument: args[argument],
+                        parameter,
+                        whole_array,
+                    })
+                })
+                .collect::<Vec<_>>();
+            self.apply_postponed_producers(
+                &postponed_producer_round::PostponedProducerContext {
+                    call,
+                    signature: &signature,
                     type_args,
-                    &receiver_bindings,
-                    &mut bindings,
-                    inferred_nested,
-                );
-            }
+                    receiver_bindings: &receiver_bindings,
+                    expected_result_bindings: expected_result_bindings.as_ref(),
+                    vararg_index: candidate.call_sig.vararg_index,
+                },
+                &postponed_inputs,
+                &mut bindings,
+            );
             // A projected-return input contributes only upper constraints. `Nothing` is the
             // placeholder an expected result can still replace (`select(Context<Any>()): String`).
             // An incompatible expected type must not turn `Context<out T>` passed to
@@ -1596,32 +1472,24 @@ impl Checker<'_> {
             );
         }
         // A producer argument its parameter's class cannot be reached from makes the candidate
-        // a misfit, kept only when it is the sole kind: a lone one still reports the mismatch.
-        if applicable
-            .iter()
-            .any(|candidate| !unreachable_results.contains(&candidate.2))
-        {
-            applicable.retain(|candidate| !unreachable_results.contains(&candidate.2));
-        }
-        // kotlinc ranks a candidate that takes a callable reference only by discarding its
-        // result (Unit adaptation) below one that takes the reference as it is.
-        if applicable
-            .iter()
-            .any(|candidate| !discarded_reference_results.contains(&candidate.2))
-        {
-            applicable.retain(|candidate| !discarded_reference_results.contains(&candidate.2));
-        }
+        // a misfit, and kotlinc ranks a candidate that takes a callable reference only by
+        // discarding its result (Unit adaptation) below one that takes it as it is. Each is kept
+        // only when it is the sole kind: a lone one still reports the mismatch.
+        call_applicability::retain_result_preferred(
+            &mut applicable,
+            |candidate| unreachable_results.contains(&candidate.2),
+            |candidate| discarded_reference_results.contains(&candidate.2),
+        );
         // kotlinc ranks a visibility error below every resolved candidate, on any tower rung: an
         // invisible candidate leaves the call to a visible one and is reported, or silenced by a
         // `@Suppress`, only when nothing visible applies. The invisible candidates then compete as
         // one group across scope levels (see `site_tower_rank`).
-        if applicable.iter().any(|(_, _, _, _, _, candidate, _, _)| {
-            self.candidate_visible(candidate, extension_receiver)
-        }) {
-            applicable.retain(|(_, _, _, _, _, candidate, _, _)| {
+        call_applicability::retain_preferred(
+            &mut applicable,
+            |(_, _, _, _, _, candidate, _, _)| {
                 self.candidate_visible(candidate, extension_receiver)
-            });
-        }
+            },
+        );
         // One scope holds every member of the receiver; a nearer declaration hides a farther one
         // only when it occupies the same override input slot (the family still lists an override
         // beside what it overrides), so an overload inherited from a farther supertype keeps
@@ -1688,12 +1556,10 @@ impl Checker<'_> {
                 .annotations
                 .contains(&low_priority_annotation)
         };
-        if applicable
-            .iter()
-            .any(|(_, _, _, _, _, candidate, _, _)| ordinary_priority(candidate))
-        {
-            applicable.retain(|(_, _, _, _, _, candidate, _, _)| ordinary_priority(candidate));
-        }
+        call_applicability::retain_preferred(
+            &mut applicable,
+            |(_, _, _, _, _, candidate, _, _)| ordinary_priority(candidate),
+        );
         call_applicability::retain_eager_fits(self.file, &mut applicable, |c| {
             !misfits.contains(&c.2)
         });
@@ -1703,22 +1569,16 @@ impl Checker<'_> {
         if has_context {
             applicable.retain(|(_, _, _, missing_context, _, _, _, _)| !missing_context);
         }
-        if applicable
-            .iter()
-            .any(|(_, _, index, ..)| !sam_converted.contains(index))
-        {
-            applicable.retain(|(_, _, index, ..)| !sam_converted.contains(index));
-        }
-        if applicable.iter().any(|(_, _, _, _, _, candidate, _, _)| {
-            candidate.kind == crate::libraries::FnKind::Member
-        }) {
-            // A conversion-free candidate beats one that needs lambda-to-SAM adaptation. Among
-            // candidates with the same adaptation cost, an applicable member keeps receiver-tower
-            // precedence over extensions.
-            applicable.retain(|(_, _, _, _, _, candidate, _, _)| {
-                candidate.kind == crate::libraries::FnKind::Member
-            });
-        }
+        call_applicability::retain_preferred(&mut applicable, |(_, _, index, ..)| {
+            !sam_converted.contains(index)
+        });
+        // A conversion-free candidate beats one that needs lambda-to-SAM adaptation. Among
+        // candidates with the same adaptation cost, an applicable member keeps receiver-tower
+        // precedence over extensions.
+        call_applicability::retain_preferred(
+            &mut applicable,
+            |(_, _, _, _, _, candidate, _, _)| candidate.kind == crate::libraries::FnKind::Member,
+        );
         let best = applicable
             .iter()
             .filter(|(_, _, _, missing_context, _, _, _, _)| !has_context || !*missing_context)
@@ -2039,5 +1899,16 @@ impl Checker<'_> {
         } else {
             CallableCandidateSelection::Selected(Box::new(selected))
         })
+    }
+
+    pub(super) fn report_inferred_empty_intersection_warnings(&mut self) {
+        for (call, warnings) in self.inferred_empty_intersection_warnings.take() {
+            if self.resolved_calls.contains_key(&call) {
+                let span = self.call_callee_name_span(call);
+                for (name, message) in warnings {
+                    self.diags.warning_named(span, name, message);
+                }
+            }
+        }
     }
 }

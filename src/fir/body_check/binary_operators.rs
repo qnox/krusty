@@ -179,17 +179,37 @@ impl BodyFirChecker<'_> {
             });
         }
 
-        let operands = lhs_ty
-            .nullable_primitive()
-            .filter(|primitive| *primitive == rhs_ty)
-            .map(|primitive| (lhs, rhs, primitive, true))
-            .or_else(|| {
-                rhs_ty
-                    .nullable_primitive()
-                    .filter(|primitive| *primitive == lhs_ty)
-                    .map(|primitive| (rhs, lhs, primitive, false))
-            });
-        let Some((nullable, primitive, primitive_ty, nullable_first)) = operands else {
+        let match_nullable_against_primitive =
+            |nullable_side, nullable_ty: Ty, primitive_side, primitive_ty: Ty, nullable_first| {
+                let nullable_prim = nullable_ty.nullable_primitive()?;
+                if nullable_prim == primitive_ty {
+                    return Some((
+                        nullable_side,
+                        primitive_side,
+                        nullable_prim,
+                        primitive_ty,
+                        nullable_first,
+                    ));
+                }
+                primitive_ty
+                    .is_numeric()
+                    .then(|| Ty::promote(nullable_prim, primitive_ty))
+                    .flatten()
+                    .filter(|&comparison| matches!(comparison, Ty::Float | Ty::Double))
+                    .map(|comparison| {
+                        (
+                            nullable_side,
+                            primitive_side,
+                            comparison,
+                            primitive_ty,
+                            nullable_first,
+                        )
+                    })
+            };
+        let operands = match_nullable_against_primitive(lhs, lhs_ty, rhs, rhs_ty, true)
+            .or_else(|| match_nullable_against_primitive(rhs, rhs_ty, lhs, lhs_ty, false));
+        let Some((nullable, primitive, comparison, primitive_source_ty, nullable_first)) = operands
+        else {
             return self.builtin_binary_expression(expression, source_operation, lhs, rhs);
         };
         // Unsigned values do not have one JVM slot. A parameter or property of `UInt` is the
@@ -197,19 +217,40 @@ impl BodyFirChecker<'_> {
         // Unboxing here would compare those as carriers and swap the source operands. The
         // comparison stays in source order; the JVM backend picks `areEqual`, `equals-impl`, or a
         // null-safe unbox from the slots it emits.
-        if primitive_ty.is_unsigned() {
+        if comparison.is_unsigned() {
             return self.builtin_binary_expression(expression, source_operation, lhs, rhs);
+        }
+        let comparison_span = self
+            .file
+            .expr_span(primitive)
+            .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+        let comparison_resolved = self.resolved_type(comparison_span, comparison)?;
+        let nullable_expr =
+            self.equality_operand(nullable, enhanced[usize::from(!nullable_first)])?;
+        let mut primitive_expr =
+            self.equality_operand(primitive, enhanced[usize::from(nullable_first)])?;
+        if primitive_source_ty != comparison {
+            let origin = self
+                .body
+                .expr(primitive_expr)
+                .map(|checked| checked.origin)
+                .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
+            primitive_expr = self.body.add_implicit_conversion(
+                primitive_expr,
+                comparison_resolved,
+                FirConversion {
+                    origin,
+                    kind: FirConversionKind::NumericWidening {
+                        to: comparison_resolved,
+                    },
+                },
+            );
         }
         Ok(FirExprKind::NullablePrimitiveComparison {
             operation,
-            nullable: self.equality_operand(nullable, enhanced[usize::from(!nullable_first)])?,
-            primitive: self.equality_operand(primitive, enhanced[usize::from(nullable_first)])?,
-            primitive_ty: self.resolved_type(
-                self.file
-                    .expr_span(primitive)
-                    .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?,
-                primitive_ty,
-            )?,
+            nullable: nullable_expr,
+            primitive: primitive_expr,
+            primitive_ty: comparison_resolved,
             nullable_first,
         })
     }
@@ -383,6 +424,7 @@ impl BodyFirChecker<'_> {
             lhs,
             rhs,
             zero_divisor,
+            source_operator: true,
         })
     }
 }

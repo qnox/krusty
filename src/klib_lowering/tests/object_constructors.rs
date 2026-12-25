@@ -125,6 +125,8 @@ fn singleton_contract(values: &[T]) -> KlibBodyClassContract {
         is_expect: false,
         is_external: false,
         primary_constructor: Some(constructor_signature(values)),
+        compiled_constructors: Default::default(),
+        struct_type: None,
     }
 }
 
@@ -166,7 +168,7 @@ fn an_object_constructor_taking_a_value_is_rejected_whatever_its_visibility() {
             matches!(
                 &declined,
                 KlibBodyDeclineReason::SignatureMismatch(detail)
-                    if detail == "an object's primary constructor takes a value"
+                    if detail == "a primary constructor is not its class's constructor, private for an enum class and taking no value for an object"
             ),
             "{declined:?}"
         );

@@ -139,8 +139,22 @@ pub(super) fn authenticate<'a, 'b>(
                 "the serialized class header has a non-class symbol",
             ));
         }
-        let (types, formals, outer) =
+        let (mut types, formals, outer) =
             bind_class_parameters(class, bodies, member.arena, member.class)?;
+        // A constructor or member may take a class private to its file as a parameter, which its
+        // provider names by that class's qualified name.
+        super::private_signature_classes::bind_with(
+            &mut types,
+            member.arena,
+            member.function,
+            &|signature| {
+                Ok(super::private_signature_classes::provider_name(
+                    bodies,
+                    &class.module,
+                    signature,
+                ))
+            },
+        )?;
         return Ok(ClassMemberHeader {
             bodies,
             contract: class,
@@ -203,10 +217,30 @@ fn receiver_named_class() -> &'static KlibIrClass {
     })
 }
 
-/// The raw header of `identity`, a private member of `class` that no provider records. Only
-/// members of its class call a private member, so the calling member's authenticated class is
-/// the authority: the callee must be a direct member of that exact class header (an accessor in
-/// the slot of its own shape), its receiver must name that exact class, and it must be private.
+/// Whether a class member with these declaration flags, in a class with these, is one its
+/// library's metadata does not publish: a private member, an internal one, or one of an internal
+/// class. Only bodies of the library call it.
+pub(crate) fn is_unpublished_member(member_flags: u64, class_flags: u64) -> bool {
+    use crate::metadata::semantic::declaration_visibility;
+    is_unpublished(
+        declaration_visibility(member_flags),
+        declaration_visibility(class_flags),
+    )
+}
+
+/// [`is_unpublished_member`] over the two declared visibilities.
+pub(super) fn is_unpublished(
+    member: crate::types::Visibility,
+    class: crate::types::Visibility,
+) -> bool {
+    use crate::types::Visibility;
+    matches!(member, Visibility::Private | Visibility::Internal) || class == Visibility::Internal
+}
+
+/// The raw header of `identity`, a private or internal member of `class` that no provider
+/// records. The declaring class's authenticated contract is the authority: the callee must be a
+/// direct member of that exact class header (an accessor in the slot of its own shape), its
+/// receiver must name that exact class, and it must be one only its library's bodies call.
 pub(super) fn authenticate_private_member<'a, 'b>(
     class: &'a KlibBodyClassContract,
     identity: &crate::libraries::KlibDependencyCallable,
@@ -229,11 +263,9 @@ pub(super) fn authenticate_private_member<'a, 'b>(
             "the serialized class header has a non-class symbol",
         ));
     }
-    if crate::metadata::semantic::declaration_visibility(member.function.base.flags)
-        != crate::types::Visibility::Private
-    {
+    if !is_unpublished_member(member.function.base.flags, member.class.base.flags) {
         return Err(mismatch(
-            "a class member without a provider record is not private",
+            "a class member without a provider record is neither private nor internal",
         ));
     }
     authenticate_receiver(class, member.arena, member.function)?;
@@ -261,9 +293,7 @@ pub(super) fn authenticate_private_member<'a, 'b>(
 /// The raw header of the private primary constructor of `class`, an object or an enum class,
 /// which no provider records: the class's own declaration creates every instance of it. The
 /// constructor must be a direct member of that exact class header; an enum class's is private and
-/// an object's takes no value. A compiler plugin may add an object whose constructor is public, as
-/// the Compose compiler does for its `ComposableSingletons` classes, so an object's visibility is
-/// the declaration's own.
+/// an object's takes no value.
 pub(super) fn authenticate_declared_instances_constructor<'a, 'b>(
     class: &'a KlibBodyClassContract,
     bodies: &'b KlibDeclarationBodies,
@@ -293,20 +323,17 @@ pub(super) fn authenticate_declared_instances_constructor<'a, 'b>(
         return Ok(None);
     };
     let object = class.kind == crate::libraries::TypeKind::Object;
-    if member.class.base.symbol.kind != KlibIrSymbolKind::Class || !member.function.constructor {
-        return Err(mismatch(
-            "a primary constructor is not a constructor of its class",
-        ));
-    }
-    if object && !member.function.regular_parameters.is_empty() {
-        return Err(mismatch("an object's primary constructor takes a value"));
-    }
-    if !object
-        && crate::metadata::semantic::declaration_visibility(member.function.base.flags)
-            != crate::types::Visibility::Private
+    // The constructor of an object a plugin generates, such as Compose's `ComposableSingletons`,
+    // is public: only an enum class's is private by definition.
+    let private = crate::metadata::semantic::declaration_visibility(member.function.base.flags)
+        == crate::types::Visibility::Private;
+    if member.class.base.symbol.kind != KlibIrSymbolKind::Class
+        || !member.function.constructor
+        || !(private || object)
+        || (object && !member.function.regular_parameters.is_empty())
     {
         return Err(mismatch(
-            "an enum class's primary constructor is not private",
+            "a primary constructor is not its class's constructor, private for an enum class and taking no value for an object",
         ));
     }
     let (types, formals, outer) = bind_class_parameters(class, bodies, member.arena, member.class)?;
@@ -371,6 +398,9 @@ fn bind_class_parameters<'b>(
             return Err(mismatch(
                 "the serialized class upper bounds disagree with its provider",
             ));
+        }
+        for (&id, &bound) in parameter.supertypes.iter().zip(&bounds) {
+            types.record_bound_classifier(arena, id, bound);
         }
         if !types.record_bounds(parameters.formals[index], parameters.bounds[index].clone())
             || !types.record_variance(parameters.formals[index], parameters.variances[index])

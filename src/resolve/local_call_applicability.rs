@@ -101,6 +101,22 @@ pub(super) fn score(
     })
 }
 
+/// Bound type arguments for a local function call in declaration-formal order.
+pub(super) fn bound_local_type_arguments(
+    signature: &Signature,
+    bindings: &crate::symbol_resolver::GSigBinds,
+) -> Box<[Ty]> {
+    let Some(generic) = signature.generic_sig.as_ref() else {
+        return Box::default();
+    };
+    generic
+        .formals
+        .iter()
+        .filter_map(|formal| bindings.get(formal.as_str()).copied())
+        .collect::<Vec<_>>()
+        .into_boxed_slice()
+}
+
 /// The syntactic call a lexical callable is being specialized for.
 pub(super) struct LexicalCallArguments<'a> {
     pub(super) args: &'a [ExprId],
@@ -161,16 +177,21 @@ impl<'a> Checker<'a> {
             .unwrap_or_else(|| (0..actuals.len()).collect());
             let explicit = self.resolved_explicit_type_args(scope, call);
             let mut bindings = crate::symbol_resolver::seeded_gsig_binds(&generic, &explicit);
-            let inferred = crate::symbol_resolver::infer_generic_call_bindings(
+            // Every argument, a bare enclosing type variable included, is a constraint of the
+            // one solve: a formal that several arguments bind takes their joint solution. A
+            // variable a postponed body call still owns is that frame's to commit, not evidence.
+            let source = self.fed_source();
+            let inferred = crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+                &source,
                 &generic,
                 parameters
                     .iter()
                     .copied()
                     .zip(actuals.iter().copied())
-                    // A constructed symbolic type is useful evidence (`Context<T>` can
-                    // bind a helper's `U`); only a bare foreign type variable is wholly
-                    // postponed. Declaration identity keeps same-spelled formals apart.
-                    .filter(|(_, actual)| !actual.is_ty_param())
+                    .filter(|(_, actual)| {
+                        !actual.is_ty_param()
+                            || self.postponed_type_variables_in(*actual).is_empty()
+                    })
                     .map(|(parameter, actual)| (parameter, actual, false)),
                 sig.vararg_index,
             );
@@ -279,6 +300,86 @@ enum class Mode {
                 .get(&call)
                 .map(|selected| selected.arguments()),
             Some([Some(Ty::String)].as_slice())
+        );
+    }
+
+    #[test]
+    fn local_context_parameter_call_binds_open_formal() {
+        let source = "\
+// LANGUAGE: +ContextParameters
+class Slot<V>(val value: V)
+fun Slot<String>.run(): String {
+    context(s: Slot<T>)
+    fun <T> pick(): Slot<T> = s
+    return pick().value
+}
+";
+        let mut diagnostics = DiagSink::new();
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("checked TypeInfo");
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let call = file
+            .expr_arena
+            .iter()
+            .enumerate()
+            .find_map(|(index, expr)| {
+                matches!(
+                    expr,
+                    Expr::Call { callee, .. }
+                        if matches!(file.expr(*callee), Expr::Name(name) if name == "pick")
+                )
+                .then_some(ExprId(index as u32))
+            })
+            .expect("pick call");
+        assert_eq!(
+            match info.resolved_calls.get(&call) {
+                Some(super::ResolvedCall::LocalFunction(local)) => {
+                    Some(local.type_arguments.as_ref())
+                }
+                _ => None,
+            },
+            Some([Ty::String].as_slice())
+        );
+    }
+
+    #[test]
+    fn local_call_binds_formal_from_an_enclosing_type_variable_argument() {
+        let source = "\
+fun <T> outer(outerValue: T): String {
+    fun <S : T> forward(value: S): String = \"$value\"
+    return forward(outerValue)
+}
+";
+        let mut diagnostics = DiagSink::new();
+        let (file, _, info) = crate::frontend::analyze_source_standalone(source, &mut diagnostics);
+        let info = info.expect("checked TypeInfo");
+        assert!(diagnostics.diags.is_empty(), "{:?}", diagnostics.diags);
+        let call = file
+            .expr_arena
+            .iter()
+            .enumerate()
+            .find_map(|(index, expr)| {
+                matches!(
+                    expr,
+                    Expr::Call { callee, .. }
+                        if matches!(file.expr(*callee), Expr::Name(name) if name == "forward")
+                )
+                .then_some(ExprId(index as u32))
+            })
+            .expect("forward call");
+        let Some(super::ResolvedCall::LocalFunction(local)) = info.resolved_calls.get(&call) else {
+            panic!("forward is not a resolved local function call");
+        };
+        // `S` is bound to the enclosing `T`, whose own bound is `Any?`; an unbound `S` would
+        // stay a type variable bounded by `T`.
+        let parameter = local.sig.params[0];
+        assert!(
+            matches!(
+                parameter.kind(),
+                crate::types::TyKind::TyParam(_, bound)
+                    if bound == Ty::nullable(Ty::obj("kotlin/Any"))
+            ),
+            "{parameter:?}"
         );
     }
 }

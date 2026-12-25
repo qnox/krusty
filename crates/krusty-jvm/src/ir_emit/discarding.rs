@@ -63,10 +63,16 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         // A discarded `Unit` is no code at all, so it marks no line either.
-        if !matches!(node, IrExpr::UnitInstance)
-            && crate::line_numbers::marks_line_at_start(self.ir, expression)
-        {
-            self.mark_expression_start(expression, code);
+        if !matches!(node, IrExpr::UnitInstance) {
+            if crate::line_numbers::marks_line_at_start(self.ir, expression) {
+                self.mark_expression_start(expression, code);
+            } else if crate::line_numbers::marks_line_before_operands(
+                self.ir,
+                self.default_call_operands,
+                expression,
+            ) {
+                self.mark_line_before_operands(expression, code);
+            }
         }
         self.mark_suspend_call_line(expression, code);
         if self.emit_discarded_safe_call(expression, node, code) {
@@ -115,8 +121,21 @@ impl Emitter<'_> {
                 // `nop`, even though the value itself is not materialized.
                 IrExpr::UnitInstance => {
                     if self.has_retained_mapped_inline_unit_line(expression) {
-                        self.mark_expression_start(expression, code);
-                        code.nop();
+                        let owned = self.transformer_owns_method();
+                        // A state machine's closing line goes on the jump its inlined frame
+                        // returns by, ahead of the `nop` the return owes it.
+                        let on_jump = owned
+                            && self
+                                .expression_start_line(expression, code)
+                                .is_some_and(|line| code.mark_line_on_trailing_jump(line));
+                        if !on_jump {
+                            self.mark_expression_start(expression, code);
+                        }
+                        if owned {
+                            self.owe_closing_nop(code);
+                        } else {
+                            code.nop();
+                        }
                     }
                     return;
                 }
@@ -176,6 +195,22 @@ impl Emitter<'_> {
                     };
                     let (stmts, value) = (stmts.clone(), *value);
                     self.emit_statement_block(*arg, stmts, value, code);
+                    return;
+                }
+                // A block coerced to a wider type, discarded: its own trailing value is discarded
+                // inside the block, before its locals end, as kotlinc coerces the value where the
+                // block produces it.
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } if matches!(self.ir.expr(*arg), IrExpr::Block { .. })
+                    && !self.is_transformed_block(*arg)
+                    && !self.ir.safe_calls.contains(arg)
+                    && !self.ir.is_inline_result_boundary(*arg)
+                    && !self.diverges(*arg) =>
+                {
+                    self.emit_discarding(*arg, code);
                     return;
                 }
                 // A property assignment is `Unit` even when the Java setter returns the receiver
@@ -645,7 +680,10 @@ mod tests {
 
         // 1. `!flag()`
         let c1 = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(flag_fn)),
+            callee: Box::new(Callee::Local {
+                function: flag_fn,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![],
         });
@@ -678,12 +716,18 @@ mod tests {
         );
 
         let ic0 = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(int_fn)),
+            callee: Box::new(Callee::Local {
+                function: int_fn,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![],
         });
         let ic1 = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(int_fn)),
+            callee: Box::new(Callee::Local {
+                function: int_fn,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![],
         });
@@ -691,12 +735,18 @@ mod tests {
         add_discard_test_fn(&mut ir, "discardCallIntLt", vec![], int_lt);
 
         let lc0 = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(long_fn)),
+            callee: Box::new(Callee::Local {
+                function: long_fn,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![],
         });
         let lc1 = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(long_fn)),
+            callee: Box::new(Callee::Local {
+                function: long_fn,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![],
         });
@@ -736,12 +786,18 @@ mod tests {
 
         // 5. `!(flag() && flag())`
         let c_first = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(flag_fn)),
+            callee: Box::new(Callee::Local {
+                function: flag_fn,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![],
         });
         let c_second = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(flag_fn)),
+            callee: Box::new(Callee::Local {
+                function: flag_fn,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: None,
             args: vec![],
         });

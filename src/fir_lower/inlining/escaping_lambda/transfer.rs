@@ -246,7 +246,12 @@ pub(in super::super) fn apply(
         ir.specialized_expansion_order
             .entry(specialized)
             .or_insert(copy);
-        if let Some(caller) = state.caller {
+        let caller_enclosure = if state.caller_is_default {
+            super::super::super::default_enclosure(state.caller)
+        } else {
+            state.caller
+        };
+        if let Some(caller) = caller_enclosure {
             ir.callable_reference_enclosures.insert(copy, caller);
         }
         let retained_inline_body = match ir.expr(copy) {
@@ -265,6 +270,7 @@ pub(in super::super) fn apply(
                 &mut inline_shape,
                 &inline_captures,
                 state.inline_callee_source_name,
+                Some(state.inline_template_function),
             )
             .expect("the plan validated the retained captured-lambda splice");
         }
@@ -1003,6 +1009,7 @@ fn specialized_lambda_function(
             &mut shape,
             inline_captures,
             state.inline_callee_source_name,
+            Some(state.inline_template_function),
         )
         .expect("the mutation-free plan validated every captured-lambda splice");
     }
@@ -1103,6 +1110,7 @@ fn splice_inline_captures(
     shape: &mut crate::ir::IrFunction,
     inline_captures: &[InlineCapture],
     inline_callee: &str,
+    inline_callee_fn: Option<crate::ir::FunId>,
 ) -> Option<()> {
     let old_arity = shape.params.len();
     assert!(
@@ -1187,6 +1195,7 @@ fn splice_inline_captures(
                 capture.lambda,
                 slots,
                 inline_callee,
+                inline_callee_fn,
                 &mut next_temporary,
             )?;
         }
@@ -1320,6 +1329,7 @@ fn splice_captured_lambda_invocation(
     lambda: ExprId,
     capture_slots: &[u32],
     inline_callee: &str,
+    inline_callee_fn: Option<crate::ir::FunId>,
     next_temporary: &mut u32,
 ) -> Option<()> {
     let (args, params) = match ir.expr(invocation).clone() {
@@ -1388,6 +1398,7 @@ fn splice_captured_lambda_invocation(
     ir.set_debug_local_provenance(
         marker,
         crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
+            callee: inline_callee_fn,
             implementation: impl_fn,
             depth: 0,
             default_entry: false,
@@ -1952,6 +1963,7 @@ fn remap_provenance(
                 }
             }),
         crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
+            callee,
             implementation,
             depth,
             default_entry,
@@ -1960,6 +1972,7 @@ fn remap_provenance(
             .copied()
             .map(
                 |implementation| crate::ir::IrDebugLocalProvenance::LambdaFrameMarker {
+                    callee,
                     implementation,
                     depth,
                     default_entry,
@@ -1972,7 +1985,8 @@ fn remap_provenance(
         | crate::ir::IrDebugLocalProvenance::InlineCallableReferenceParameter { .. }
         | crate::ir::IrDebugLocalProvenance::DeadDefaultBranch
         | crate::ir::IrDebugLocalProvenance::DefaultLambdaBranch
-        | crate::ir::IrDebugLocalProvenance::FunctionFrameMarker
+        | crate::ir::IrDebugLocalProvenance::DefaultLambdaParameter { .. }
+        | crate::ir::IrDebugLocalProvenance::FunctionFrameMarker { .. }
         | crate::ir::IrDebugLocalProvenance::AccessorFrameMarker { .. } => None,
     }
 }

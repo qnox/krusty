@@ -324,6 +324,9 @@ pub(super) fn collection_runtime_member(
     if let Some(member) = super::maps::set_runtime_member(file, ty, signature) {
         return Some(member);
     }
+    if let Some(member) = super::maps::map_runtime_member(file, ty, signature) {
+        return Some(member);
+    }
     let list = is_list(file, ty);
     if !(list || is_collection(file, ty)) {
         return None;
@@ -943,6 +946,34 @@ impl BodyLowering<'_, '_, '_> {
         Some(self.list_call(symbol, &carried, answer, receiver, operands, ret))
     }
 
+    /// The runtime entry point that answers one exact selected iteration declaration on a receiver
+    /// of type `receiver`: the runtime's own iteration protocol, which reaches a program class's
+    /// slots as well as the objects it makes. `None` for a member the protocol does not carry.
+    pub(super) fn iteration_protocol_member(
+        &self,
+        receiver: Ty,
+        signature: super::super::super::intrinsics::FunctionSignature<'_>,
+    ) -> Option<(&'static str, Vec<Ty>, Ty)> {
+        let declaration_shape = signature
+            .owner
+            .semantic_classifier()
+            .and_then(|owner| self.file.iteration_shape_of(Ty::obj_name(owner)))
+            .or_else(|| {
+                signature
+                    .receiver
+                    .and_then(|receiver| self.file.iteration_shape_of(receiver))
+            });
+        let result_shape = self.file.iteration_shape_of(signature.ret);
+        self.file.iteration_shape_of(receiver).and_then(|shape| {
+            super::super::super::intrinsics::iteration_runtime_member(
+                shape,
+                declaration_shape,
+                result_shape,
+                signature,
+            )
+        })
+    }
+
     /// The runtime entry point that answers one exact declaration on a receiver of type `ty`, which
     /// is `internal`: the iteration table keyed on the receiver representation and the complete
     /// declaration signature, then the scalar, map and `Comparable` tables.
@@ -958,27 +989,8 @@ impl BodyLowering<'_, '_, '_> {
         // declaration signature; the SCALAR one, keyed on the owner AND the parameter types, because that is
         // what tells `s[i]` from a member of the same name over something else; and the map one.
         let owner = super::super::super::intrinsics::DeclarationOwner::callable(internal, None);
-        let declaration_shape = signature
-            .owner
-            .semantic_classifier()
-            .and_then(|owner| self.file.iteration_shape_of(Ty::obj_name(owner)))
-            .or_else(|| {
-                signature
-                    .receiver
-                    .and_then(|receiver| self.file.iteration_shape_of(receiver))
-            });
-        let result_shape = self.file.iteration_shape_of(signature.ret);
         let (symbol, carried, answer) = self
-            .file
-            .iteration_shape_of(ty)
-            .and_then(|shape| {
-                super::super::super::intrinsics::iteration_runtime_member(
-                    shape,
-                    declaration_shape,
-                    result_shape,
-                    signature,
-                )
-            })
+            .iteration_protocol_member(ty, signature)
             .or_else(|| super::super::super::intrinsics::scalar_member(owner, name, params))
             .or_else(|| super::maps::runtime_symbol(self.file, internal, signature))
             // `Comparable.compareTo` is answered from the DESCRIPTOR rather than from a table
@@ -1037,6 +1049,29 @@ impl BodyLowering<'_, '_, '_> {
             return None;
         }
         let declared = self.file.implementors_of(internal);
+        // A `Map` read the runtime's thunks guard goes to the runtime entry point alone: an arm of
+        // this dispatch would hand the override an argument its bridge has not checked, and the
+        // thunk of `KType.map_members` is where the guard lives for a program class, whichever
+        // unit declares it. Each implementor of this file must reach such a table, its own or the
+        // one of a superclass.
+        let guarded = classifier_shapes::mapped_collection(self.file.classifiers, internal)
+            .is_some_and(|collection| {
+                super::super::super::intrinsics::map_thunk_guards_bridge(collection, name)
+            });
+        if guarded {
+            if !declared
+                .iter()
+                .all(|&class| self.file.reaches_map_members(class))
+            {
+                return None;
+            }
+            let runtime = RuntimeEntry {
+                symbol,
+                carried: &carried,
+                answer,
+            };
+            return Some(self.member_by_implementor(&[], runtime, receiver, args, ret));
+        }
         let implementors: Vec<ImplementorArm> = declared
             .iter()
             .filter_map(|&class| self.external_override_slot(class, target, signature.params))
@@ -1058,15 +1093,7 @@ impl BodyLowering<'_, '_, '_> {
             carried: &carried,
             answer,
         };
-        // A `Map` read the runtime's thunks guard goes to the runtime entry point alone: an arm of
-        // this dispatch would hand the override an argument its bridge has not checked, and the
-        // thunk of `KType.map_members` is where the guard lives for a program class.
-        let guarded = classifier_shapes::mapped_collection(self.file.classifiers, internal)
-            .is_some_and(|collection| {
-                super::super::super::intrinsics::map_thunk_guards_bridge(collection, name)
-            });
-        let arms: &[ImplementorArm] = if guarded { &[] } else { &implementors };
-        Some(self.member_by_implementor(arms, runtime, receiver, args, ret))
+        Some(self.member_by_implementor(&implementors, runtime, receiver, args, ret))
     }
 
     /// One of those, with the runtime entry point as the last arm.

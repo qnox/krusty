@@ -338,7 +338,7 @@ mod tests {
                 param_checks: Vec::new(),
             });
             let call = ir.add_expr(IrExpr::Call {
-                callee: Box::new(Callee::Local(function)),
+                callee: Box::new(Callee::local(function)),
                 dispatch_receiver: None,
                 args: Vec::new(),
             });
@@ -395,7 +395,7 @@ mod tests {
             param_checks: Vec::new(),
         });
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(function)),
+            callee: Box::new(Callee::local(function)),
             dispatch_receiver: None,
             args: Vec::new(),
         });

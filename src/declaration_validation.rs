@@ -130,8 +130,9 @@ pub(crate) fn enum_constructor_diagnostics(class: &ClassDecl) -> Vec<Declaration
         return Vec::new();
     }
     let primary = class
-        .primary_ctor_visibility_span
-        .filter(|_| class.primary_ctor_visibility != Visibility::Private)
+        .primary_ctor_modifiers
+        .visibility_span
+        .filter(|_| class.primary_ctor_modifiers.visibility != Visibility::Private)
         .and(class.primary_constructor_signature_span);
     let secondary = class
         .secondary_ctors
@@ -251,21 +252,21 @@ pub(crate) fn inline_constructor_parameter_diagnostics(
                 diagnostics.push(NamedDeclarationDiagnostic {
                     span: parameter.declaration_span,
                     name: crate::diag::names::INLINE_PROPERTY_WITH_BACKING_FIELD_DEPRECATION_ERROR,
-                    message: "inline property cannot have a backing field.",
+                    message: "Inline property cannot have a backing field.",
                     warning: false,
                 });
             }
             diagnostics.push(NamedDeclarationDiagnostic {
                 span: inline_span,
                 name: crate::diag::names::WRONG_MODIFIER_TARGET,
-                message: "modifier 'inline' is not applicable to 'value parameter'.",
+                message: "Modifier 'inline' is not applicable to 'value parameter'.",
                 warning: false,
             });
         } else if parameter.is_property {
             diagnostics.push(NamedDeclarationDiagnostic {
                 span: parameter.declaration_span,
                 name: crate::diag::names::INLINE_PROPERTY_WITH_BACKING_FIELD_DEPRECATION_WARNING,
-                message: "inline property cannot have a backing field.",
+                message: "Inline property cannot have a backing field.",
                 warning: true,
             });
         }

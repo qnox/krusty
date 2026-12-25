@@ -561,7 +561,7 @@ pub(super) fn function_type_descriptor(
                 function_check_descriptor(TypeCheckRole::FunctionOfArity(physical))
             })
         }
-        ClassifierRole::MappedCollection(_) => None,
+        ClassifierRole::MappedCollection(_) | ClassifierRole::ExternalInterface => None,
     }
 }
 
@@ -622,9 +622,8 @@ fn runtime_interface_descriptors(
             Some(ClassifierRole::FunctionOfArity(arity)) => {
                 function_check_descriptor(TypeCheckRole::FunctionOfArity(arity))
             }
-            Some(ClassifierRole::SuspendFunctionOfArity(_)) | None => {
-                standard_interface_descriptor(internal)
-            }
+            Some(ClassifierRole::SuspendFunctionOfArity(_) | ClassifierRole::ExternalInterface)
+            | None => standard_interface_descriptor(internal),
         }
     }
 
@@ -810,15 +809,25 @@ impl<'a> FileLowering<'a> {
             } else if slots.has_next != 0 && slots.next != 0 {
                 Some(CollectionShape::Iterator)
             } else {
-                None
+                self.library_superclass_walk_shape(id)
             };
             if let Some(shape) = shape {
                 let name = self.ir.classes[id as usize].fq_name;
                 self.walkable_classes.insert(name, shape);
             }
         }
-        let mut record = |owner: &TypeName, overridden| {
+        let mut record = |owner: &TypeName, overridden: TypeName| {
             if self.walkable_classes.contains_key(owner) {
+                return;
+            }
+            // An abstract class is never an object of its own: the concrete class below it that
+            // answers the abstract members is the one the runtime walks, and it is judged by its
+            // own overrides.
+            if self
+                .ir
+                .class_id_by_name(*owner)
+                .is_some_and(|id| self.ir.classes[id as usize].is_abstract)
+            {
                 return;
             }
             self.unwalkable_collections
@@ -844,6 +853,23 @@ impl<'a> FileLowering<'a> {
                 }
             }
         }
+    }
+
+    /// The shape a class is walked as through the library class it extends: one this file does
+    /// not declare, so its descriptor carries no thunk of its own, but whose own thunks the runtime
+    /// reads through the superclass chain (`KT_WALK`). A library class answering for an iterable
+    /// or an iterator walks its subclasses through their own `iterator()`, `hasNext` and `next`.
+    fn library_superclass_walk_shape(&self, class: ClassId) -> Option<CollectionShape> {
+        let mut at = class;
+        while let Some(parent) = self.model.layout(at).superclass {
+            at = parent;
+        }
+        let superclass = self.ir.classes[at as usize].superclass;
+        if self.ir.class_id_by_name(superclass).is_some() {
+            return None;
+        }
+        self.collection_shape(superclass)
+            .filter(|shape| matches!(shape, CollectionShape::Iterable | CollectionShape::Iterator))
     }
 
     pub(super) fn walkable_shape(&self, ty: Ty) -> Option<CollectionShape> {

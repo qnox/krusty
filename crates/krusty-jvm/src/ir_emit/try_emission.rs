@@ -466,7 +466,7 @@ impl Emitter<'_> {
         // exception table's `from` is that `nop`. `visitTry` marks the line before `saveStackBeforeTry`
         // and its region's start label is bound, so that label stands right before the `nop`, with
         // the save stores ahead of the protected region and the restores inside `try` and `catch`.
-        self.mark_expression_start(expression, code);
+        self.write_start_site(expression, crate::line_numbers::visit_try, code);
         if saves_stack {
             code.save_stack_before_try();
         }
@@ -895,6 +895,7 @@ impl Emitter<'_> {
         transfer: krusty::ir::ExprId,
         label: &Option<String>,
         brk: bool,
+        inline_return: bool,
         code: &mut CodeBuilder,
     ) {
         // A LABELED transfer names the loop the checker bound it to, and only that loop answers.
@@ -927,9 +928,8 @@ impl Emitter<'_> {
         } else {
             open.cont
         };
-        self.mark_expression_start(transfer, code);
-        let transfer_line = code.current_line();
-        code.nop();
+        self.write_start_site(transfer, crate::line_numbers::visit_break_continue, code);
+        let transfer_line = inline_return.then(|| code.current_line()).flatten();
         let cleanup = self.emit_transfer_finalizers(open.finalizer_depth, code);
         if cleanup.survives {
             self.finish_loop_transfer(
@@ -957,9 +957,6 @@ impl Emitter<'_> {
         code: &mut CodeBuilder,
     ) {
         if !code.is_dead() {
-            if let Some(line) = transfer_line {
-                code.mark_line(u32::from(line));
-            }
             code.pop_stack_to(entry_stack_height);
         }
         // Every break to an inline-return frame leaves that result on the stack. A path that
@@ -992,6 +989,14 @@ impl Emitter<'_> {
                         }
                     }
                 }
+            }
+        }
+        // Rewritten returns (`return` / `return@label` lowered to an inline-return frame break)
+        // restore their line at the physical jump after finalizers and any result reload,
+        // matching kotlinc's `visitReturn`. Ordinary loop `break` / `continue` pass `None`.
+        if !code.is_dead() {
+            if let Some(line) = transfer_line {
+                code.mark_line(u32::from(line));
             }
         }
         code.goto(target);
@@ -1152,6 +1157,7 @@ mod tests {
         let condition = ir.add_expr(IrExpr::Const(IrConst::Boolean(true)));
         let escape = ir.add_expr(IrExpr::Break {
             label: Some("elsewhere".into()),
+            inline_return: false,
         });
         let body = ir.add_expr(IrExpr::Block {
             stmts: vec![escape],
@@ -1184,5 +1190,84 @@ mod tests {
             run.emit_error().as_deref(),
             Some("break names a loop that is not open here: elsewhere"),
         );
+    }
+
+    #[test]
+    fn only_rewritten_inline_return_restores_its_line_after_finally() {
+        let lines_for = |inline_return: bool| -> Vec<u16> {
+            let mut ir = IrFile::default();
+            let zero = ir.add_expr(IrExpr::Const(IrConst::Int(0)));
+            let sink = ir.add_expr(IrExpr::Variable {
+                index: 0,
+                ty: Ty::Int,
+                init: Some(zero),
+                named: false,
+            });
+            let jump = ir.add_expr(IrExpr::Break {
+                label: Some("L".into()),
+                inline_return,
+            });
+            ir.set_statement_line(jump, 10);
+            let try_body = ir.add_expr(IrExpr::Block {
+                stmts: vec![jump],
+                value: None,
+            });
+            let fin_val = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+            let fin_set = ir.add_expr(IrExpr::SetValue {
+                var: 0,
+                value: fin_val,
+            });
+            ir.set_statement_line(fin_set, 12);
+            let finally = ir.add_expr(IrExpr::Block {
+                stmts: vec![fin_set],
+                value: None,
+            });
+            let guarded = ir.add_expr(IrExpr::Try {
+                body: try_body,
+                catches: vec![],
+                finally: Some(finally),
+                result: Ty::Unit,
+            });
+            let cond = ir.add_expr(IrExpr::Const(IrConst::Boolean(false)));
+            let loop_body = ir.add_expr(IrExpr::Block {
+                stmts: vec![guarded],
+                value: None,
+            });
+            let loop_expr = ir.add_expr(IrExpr::While {
+                cond,
+                body: loop_body,
+                update: None,
+                post_test: true,
+                label: Some("L".into()),
+                inline_return_frame: inline_return,
+            });
+            let fn_body = ir.add_expr(IrExpr::Block {
+                stmts: vec![sink, loop_expr],
+                value: None,
+            });
+            ir.add_fun(IrFunction {
+                name: "test".into(),
+                params: vec![],
+                ret: Ty::Unit,
+                body: Some(fn_body),
+                is_static: true,
+                dispatch_receiver: None,
+                param_checks: vec![],
+            });
+            let run = EmitRun::default();
+            let classes = emit_for_test(&ir, "Facade", &run).expect("emit class");
+            krusty::jvm::classreader::read_method_code(&classes[0].1, "test", "()V")
+                .expect("test code")
+                .lines
+                .into_iter()
+                .map(|(_, line)| line)
+                .collect()
+        };
+
+        // Source `break` (line 10) marks once before `finally` (line 12); both the exit `goto`
+        // and the catch handler's `finally` copy stay on line 12.
+        assert_eq!(lines_for(false), vec![10, 12]);
+        // Rewritten `return` (line 10) restores line 10 on the `goto` after `finally` (line 12).
+        assert_eq!(lines_for(true), vec![10, 12, 10, 12]);
     }
 }

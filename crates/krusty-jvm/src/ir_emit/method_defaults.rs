@@ -392,22 +392,6 @@ fn emit_default_store_narrowing(
     code.checkcast(class);
 }
 
-/// Name and descriptor of `function`'s `$default` bridge, the method a default lambda's
-/// `EnclosingMethod` names. `owner` is that bridge's class.
-pub(super) fn default_stub_method(ir: &IrFile, function: u32, owner: &str) -> (String, String) {
-    let declaration = &ir.functions[function as usize];
-    let result = jvm_declared_ty(&declaration.ret);
-    let parameters = if declaration.is_static {
-        static_default_stub_params(ir, function)
-    } else {
-        default_stub_params(ir, function, Ty::obj(owner))
-    };
-    (
-        format!("{}$default", declaration.name),
-        method_descriptor(&parameters, result),
-    )
-}
-
 pub(super) fn emit_omitted_default_placeholder(
     ir: &IrFile,
     cw: &mut ClassWriter,
@@ -1091,6 +1075,14 @@ impl Emitter<'_> {
             match arg {
                 Some(a) => {
                     let source = self.emit_operand_at_slot(*a, stub_params[i], code);
+                    // kotlinc converts each supplied reference argument to the stub parameter's
+                    // class, so a value of a narrower class is cast to it.
+                    if !boxed.contains_key(&i)
+                        && source.is_reference()
+                        && stub_params[i].is_reference()
+                    {
+                        self.coerce_reference_on_stack(source, stub_params[i], code);
+                    }
                     if let Some(vc) = boxed.get(&i) {
                         emit_box_impl(self.ir, self.cw, vc, code);
                     }
@@ -1261,6 +1253,7 @@ mod default_store_tests {
             operand: unit,
             check: NullCheck::Named {
                 message: "v!!".to_string(),
+                kotlin_property: None,
                 site: NullCheckSite::Value,
             },
         });

@@ -51,6 +51,7 @@ pub(super) enum T {
     NullableAny,
     NullableBoolean,
     NullableInt,
+    NullableDouble,
     NullableString,
     /// `Nothing?`, the type of `null`.
     NullableNothing,
@@ -135,6 +136,7 @@ impl T {
             T::NullableAny => "Any",
             T::NullableBoolean => "Boolean",
             T::NullableInt => "Int",
+            T::NullableDouble => "Double",
             T::NullableString => "String",
             T::NullableNothing => "Nothing",
             T::ListString | T::ListNullableAny | T::ListP => "List",
@@ -260,6 +262,7 @@ impl T {
             T::NullableAny
                 | T::NullableBoolean
                 | T::NullableInt
+                | T::NullableDouble
                 | T::NullableString
                 | T::NullableNothing
                 | T::NullableCharSequence
@@ -669,6 +672,22 @@ impl Body {
         type_arguments: &[T],
         ty: T,
     ) -> KlibIrExprId {
+        self.generic_call_omitting(
+            name,
+            arguments.into_iter().map(Some).collect(),
+            type_arguments,
+            ty,
+        )
+    }
+
+    /// [`Self::generic_call_with`] leaving the arguments `None` names to their defaults.
+    pub(super) fn generic_call_omitting(
+        &mut self,
+        name: &str,
+        arguments: Vec<Option<KlibIrExprId>>,
+        type_arguments: &[T],
+        ty: T,
+    ) -> KlibIrExprId {
         let signature = self.signatures[name].clone();
         let type_arguments = type_arguments
             .iter()
@@ -679,7 +698,7 @@ impl Body {
             KlibIrExprKind::Call {
                 access: KlibIrMemberAccess {
                     symbol: public_symbol(KlibIrSymbolKind::Function, signature),
-                    arguments: KlibIrArguments::Flat(arguments.into_iter().map(Some).collect()),
+                    arguments: KlibIrArguments::Flat(arguments),
                     type_arguments,
                     origin: None,
                 },

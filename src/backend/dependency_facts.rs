@@ -67,6 +67,11 @@ pub struct BackendCallableFact {
     /// Exact declarations this declaration overrides, as checked FIR froze them from the member
     /// hierarchy. A target keys a specially implemented language declaration on them.
     pub overridden_declarations: Box<[crate::types::OverriddenDeclaration]>,
+    /// The slot identities of the interface members a serialized class member overrides, from the
+    /// serialized declaration. A final class member that implements an interface member is
+    /// reached through that member's stub by any receiver of the class, including an object a
+    /// unit or module this one cannot see made.
+    pub overridden_interface_slots: Box<[Vec<u8>]>,
     /// For a member of a supertype of builtin classes (`CharSequence.length`, `Number.toLong`,
     /// `Comparable.compareTo`), or a property's getter of one, what each such class runs when a
     /// value of it is the receiver, as the member hierarchy proves. A target carrying the builtin
@@ -125,6 +130,12 @@ pub struct BackendCallableFact {
     pub default_parameters: crate::libraries::ParamFlags,
     /// Per logical parameter, whether its declared type is a function type annotated `@Composable`.
     pub composable_parameters: crate::libraries::ParamFlags,
+    /// The parameters the compiled entry takes after its source parameters, as the provider
+    /// published them; see [`ExternalCallableRealization::synthetic_parameters`].
+    pub synthetic_parameters: Box<[Ty]>,
+    /// Provider proof of the serialized parameters of a compiled KLIB function.
+    pub klib_compiled_function_parameters:
+        Option<std::sync::Arc<crate::libraries::KlibCompiledFunctionParameters>>,
     /// The applier scheme the compiled declaration records; see
     /// [`ExternalCallableRealization::target_scheme`].
     pub target_scheme: Option<Box<str>>,
@@ -134,6 +145,8 @@ pub struct BackendCallableFact {
     /// The JVM resolves a call to this declaration against the call site's descriptor
     /// (`MethodHandle.invoke`), as the provider recorded from the declaration.
     pub signature_polymorphic: bool,
+    /// The declaration's contract, as its provider decoded it.
+    pub contract: Option<std::sync::Arc<crate::libraries::Contract>>,
 }
 
 impl BackendCallableFact {
@@ -352,8 +365,10 @@ impl BackendCallableFact {
                 compiler_intrinsic: self.compiler_operation(),
                 range_construction: self.member_realization.range_construction(),
                 declaration_modifiers: self.klib_body_declaration_modifiers,
+                compiled_parameters: self.klib_compiled_function_parameters.as_deref(),
                 class_contract,
                 accessor: self.klib_body_accessor.as_ref(),
+                contract: self.contract.as_deref(),
             },
             singleton_dispatch,
             self.klib_body_companion_receiver.as_ref(),
@@ -391,6 +406,7 @@ mod tests {
             compiler_intrinsic: None,
             semantic_role: None,
             overridden_declarations: Box::new([]),
+            overridden_interface_slots: Box::new([]),
             builtin_implementations: Box::new([]),
             member_realization: MemberRealization::Dispatch,
             params: params.clone(),
@@ -425,9 +441,12 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
+            klib_compiled_function_parameters: None,
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
+            contract: None,
         }
     }
 
@@ -858,6 +877,7 @@ mod tests {
             compiler_intrinsic: None,
             semantic_role: None,
             overridden_declarations: Box::new([]),
+            overridden_interface_slots: Box::new([]),
             builtin_implementations: Box::new([]),
             member_realization: MemberRealization::Dispatch,
             params: vec![Ty::Int],
@@ -892,9 +912,12 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
+            klib_compiled_function_parameters: None,
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
+            contract: None,
         };
         assert!(fact.matches_dependency_body_call(&[Ty::Int], None, true));
         assert!(!fact.matches_dependency_body_call(&[Ty::Int], None, false));
@@ -1012,6 +1035,23 @@ pub struct CheckedBackendCallables {
 }
 
 impl CheckedBackendCallables {
+    /// The callables this file holds that `owner` declares, in identity order.
+    pub fn declared_by(
+        &self,
+        owner: TypeName,
+    ) -> impl Iterator<Item = (ExternalCallableId, &BackendCallableFact)> + '_ {
+        let mut declared: Vec<_> = self
+            .callables
+            .iter()
+            .filter(move |(_, callable)| {
+                callable.declaration_owner == Some(SemanticCallableOwner::Classifier(owner))
+            })
+            .map(|(&identity, callable)| (identity, callable))
+            .collect();
+        declared.sort_by_key(|&(identity, _)| identity);
+        declared.into_iter()
+    }
+
     /// The classifiers declaring the member callables this file selected: the classes whose
     /// layout a call of one of them dispatches through.
     pub fn declaring_classifiers(&self) -> impl Iterator<Item = TypeName> + '_ {
@@ -1497,6 +1537,23 @@ impl CheckedBackendCallables {
                 fact.overridden_declarations = overridden.clone();
             }
         }
+        for fact in facts.callables.values_mut() {
+            if fact.owner_is_interface || !fact.is_member_function() {
+                continue;
+            }
+            let Some(callable) = fact.dependency_callable.as_ref() else {
+                continue;
+            };
+            let slots = provider
+                .klib_overridden_callables(callable)
+                .iter()
+                .filter_map(|overridden| provider.external_callable_by_dependency(overridden))
+                .filter(|(_, realization)| realization.callable.owner_is_interface)
+                .filter_map(|(_, realization)| realization.dependency_callable)
+                .map(|linked| super::interface_identity::member_identity(&linked))
+                .collect::<Vec<_>>();
+            fact.overridden_interface_slots = slots.into_boxed_slice();
+        }
         Ok(facts)
     }
 
@@ -1776,9 +1833,11 @@ impl CheckedBackendCallables {
                 let declares_parameter_defaults = realization.declares_parameter_defaults;
                 let default_parameters = realization.default_parameters;
                 let composable_parameters = realization.composable_parameters;
+                let synthetic_parameters = realization.synthetic_parameters;
                 let target_scheme = realization.target_scheme;
                 let callable = realization.callable;
                 let signature_polymorphic = callable.signature_polymorphic;
+                let contract = callable.contract.clone();
                 let annotations = callable.annotations.into_boxed_slice();
                 slot.insert(BackendCallableFact {
                     name: callable.name,
@@ -1794,6 +1853,7 @@ impl CheckedBackendCallables {
                     compiler_intrinsic: callable.compiler_intrinsic,
                     semantic_role: callable.semantic_role,
                     overridden_declarations: Box::new([]),
+                    overridden_interface_slots: Box::new([]),
                     builtin_implementations: Box::new([]),
                     member_realization: callable.member_realization,
                     params: callable.params,
@@ -1827,9 +1887,13 @@ impl CheckedBackendCallables {
                     declares_parameter_defaults,
                     default_parameters,
                     composable_parameters,
+                    synthetic_parameters,
+                    klib_compiled_function_parameters: realization
+                        .klib_compiled_function_parameters,
                     target_scheme,
                     annotations,
                     signature_polymorphic,
+                    contract,
                 })
             }
         };

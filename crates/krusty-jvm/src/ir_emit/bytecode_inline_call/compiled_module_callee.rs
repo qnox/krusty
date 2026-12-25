@@ -129,9 +129,10 @@ fn visit_callee(
         return;
     }
     let mut nested = Vec::new();
-    // The callee's own body and the methods of the classes it declares, which are compiled with
-    // it and inline their own same-module callees.
-    let declared_methods = ir
+    // The callee's own body and the code of the classes it declares, which is compiled with it and
+    // inlines its own same-module callees: their methods, constructor code and property
+    // initializers.
+    let declared_classes = ir
         .classes
         .iter()
         .filter(|class| {
@@ -139,10 +140,23 @@ fn visit_callee(
                 crate::inner_classes::scope_within(ir, scope, &|owner| owner == function)
             })
         })
-        .flat_map(|class| class.methods.iter().copied());
+        .collect::<Vec<_>>();
+    let declared_methods = declared_classes
+        .iter()
+        .flat_map(|class| class.methods.iter().copied())
+        .filter_map(|function| ir.functions.get(function as usize)?.body);
+    let declared_initializers = declared_classes.iter().flat_map(|class| {
+        class.init_body.into_iter().chain(
+            class
+                .properties
+                .iter()
+                .filter_map(|property| property.initializer),
+        )
+    });
     let mut pending = std::iter::once(function)
-        .chain(declared_methods)
         .filter_map(|function| ir.functions.get(function as usize)?.body)
+        .chain(declared_methods)
+        .chain(declared_initializers)
         // The default expressions its `$default` stub evaluates inline their own callees too.
         .chain(
             ir.declared_param_defaults(function)
@@ -178,7 +192,9 @@ fn names_compiled_callee(ir: &IrFile, call: u32, function: u32) -> bool {
             callee: call_callee,
             dispatch_receiver: None,
             ..
-        } if let Callee::Local(callee)
+        } if let Callee::Local {
+            function: callee, ..
+        }
         | Callee::LocalDefault(callee)
         | Callee::ClassStatic {
             function: callee, ..
@@ -252,7 +268,11 @@ fn compile_callee(
         .or_else(|| {
             ir.foreign_inline_templates
                 .contains(&function)
-                .then(|| ir.functions[function as usize].dispatch_receiver)
+                .then(|| {
+                    ir.functions[function as usize]
+                        .dispatch_receiver
+                        .or_else(|| ir.companion_blocks.foreign_declaring_class(function))
+                })
                 .flatten()
         });
     let foreign = ir.foreign_inline_templates.contains(&function);

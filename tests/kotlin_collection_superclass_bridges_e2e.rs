@@ -422,3 +422,51 @@ fn an_interface_default_under_a_pure_implementation_takes_the_kotlin_slots_like_
         assert_eq!(declarations(&krusty), declarations(&reference), "{class}");
     }
 }
+
+const VALUE_CLASS_MAP_VALUES: &str =
+    include_str!("box_regressions/sourceSuperclassValueClassMapValues.kt");
+
+fn value_class_map_values() -> String {
+    VALUE_CLASS_MAP_VALUES.replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline")
+}
+
+/// A map value that is a value class takes the carrier in the entries and the final bridges that
+/// mention it as a non-null type (`getOrDefault-0ailtsU(String, int)`, the final
+/// `getOrDefault(Object, int)`), while the nullable `get` result stays the box. The erased
+/// `getOrDefault(Object, Object)` unboxes its default and boxes the carrier it answers.
+#[test]
+fn a_value_class_map_value_uses_the_carrier_in_the_inherited_bridges_like_kotlinc() {
+    common::assert_classes_identical_to_kotlinc(
+        "ValueClassMapValues",
+        &value_class_map_values(),
+        &["Sub"],
+    );
+}
+
+#[test]
+fn a_value_class_map_value_runs_like_kotlinc() {
+    common::expect_box_same_as_kotlinc(&value_class_map_values(), "ValueClassMapValuesRun");
+}
+
+/// PLATFORM-SPECIFIC: `Map.getOrDefault` is a JVM interface default that Kotlin/Native and Wasm
+/// lack, so the default's carrier reaching the bridges is only exercised here.
+#[test]
+fn a_value_class_map_value_default_reaches_the_bridges_through_the_map_interface() {
+    let program = format!(
+        "{}\nfun defaults(): String {{
+    val sub = Sub(mapOf(\"a\" to Key(1)))
+    val map: Map<String, Key> = sub
+    if (map.getOrDefault(\"b\", Key(7)).id != 7) return \"fail default\"
+    if (map.getOrDefault(\"a\", Key(7)).id != 1) return \"fail present\"
+    @Suppress(\"UNCHECKED_CAST\")
+    val erased = sub as Map<Any?, Any?>
+    if (erased.getOrDefault(3, 4) != 4) return \"fail foreign key\"
+    if (erased.getOrDefault(\"a\", Key(5)) != Key(1)) return \"fail erased\"
+    return \"OK\"
+}}
+",
+        value_class_map_values().replace("fun box(): String {", "fun boxShared(): String {")
+    )
+    .replace("fun defaults(): String {", "fun box(): String {\n    val shared = boxShared()\n    if (shared != \"OK\") return shared");
+    common::expect_box_same_as_kotlinc(&program, "ValueClassMapValueDefault");
+}

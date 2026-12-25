@@ -33,6 +33,15 @@ pub enum DiagnosticKind {
     /// fails, but the source is valid: kotlinc compiles it, so a build can hand the module to
     /// kotlinc instead of failing. Never a kotlinc diagnostic.
     PluginRefusal,
+    /// A broken compiler invariant: a phase found state an earlier phase guarantees it never
+    /// sees. The message describes the compiler, not the source, and kotlinc has no factory for
+    /// it, so it is never compared against a kotlinc diagnostic. Reported only through
+    /// [`DiagSink::internal_error`], which keeps every such site greppable.
+    InternalInvariant,
+    /// An error kotlinc's backend lowering reports for source the frontend accepted
+    /// (`staticCFunction` taking a capturing lambda). Its renderer prints the position and the
+    /// message, then one line for each position the message lists, and no source excerpt.
+    Lowering,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -86,6 +95,9 @@ pub struct Diagnostic {
     /// currently being processed — without it, a multi-file compile renders every error against the
     /// wrong file's source (bogus line numbers, foreign types). Single-file callers leave it 0.
     pub file: u32,
+    /// The positions a [`DiagnosticKind::Lowering`] message lists beneath its first line, each
+    /// with its text; empty for every other diagnostic.
+    pub notes: Vec<(Span, String)>,
 }
 
 /// How a named diagnostic is printed: by kotlinc's plain renderer, or with its name in front, as
@@ -348,6 +360,13 @@ impl DiagSink {
         self.error_kind(span, DiagnosticKind::Compiler, msg);
     }
 
+    /// Report a broken compiler invariant ([`DiagnosticKind::InternalInvariant`]). The compile
+    /// fails like any error, but the report names no kotlinc factory because the source is not at
+    /// fault. User-facing reports go through [`Self::error_named`] or [`Self::report_error`].
+    pub fn internal_error(&mut self, span: Span, msg: impl Into<String>) {
+        self.error_kind(span, DiagnosticKind::InternalInvariant, msg);
+    }
+
     /// Report a grammar error under kotlinc's `SYNTAX`, the name every parser and lexer error of
     /// its PSI carries. `msg` is the parser's description of what was expected.
     pub fn syntax_error(&mut self, span: Span, msg: impl Into<String>) {
@@ -378,6 +397,7 @@ impl DiagSink {
             msg,
             identity: None,
             file: self.current_file,
+            notes: Vec::new(),
         });
     }
 
@@ -408,6 +428,7 @@ impl DiagSink {
             msg: msg.into(),
             identity: None,
             file: self.current_file,
+            notes: Vec::new(),
         });
     }
 
@@ -480,6 +501,31 @@ impl DiagSink {
             msg,
             identity: None,
             file: self.current_file,
+            notes: Vec::new(),
+        });
+    }
+
+    /// Report an error from kotlinc's backend lowering ([`DiagnosticKind::Lowering`]): `msg`, then
+    /// `notes`, each a source position with its text.
+    pub fn lowering_error(
+        &mut self,
+        span: Span,
+        msg: impl Into<String>,
+        notes: Vec<(Span, String)>,
+    ) {
+        if !self.accepts(span) {
+            return;
+        }
+        self.diags.push(Diagnostic {
+            span,
+            editor_span: None,
+            severity: Severity::Error,
+            name: None,
+            kind: DiagnosticKind::Lowering,
+            msg: msg.into(),
+            identity: None,
+            file: self.current_file,
+            notes,
         });
     }
 
@@ -520,6 +566,7 @@ impl DiagSink {
             msg,
             identity,
             file: self.current_file,
+            notes: Vec::new(),
         });
     }
 
@@ -548,6 +595,7 @@ impl DiagSink {
             msg,
             identity: None,
             file: self.current_file,
+            notes: Vec::new(),
         });
     }
 
@@ -672,6 +720,13 @@ fn render_one(d: &Diagnostic, path: &str, src: &str, names: DiagnosticNames) -> 
     let (line, col) = line_col(src, d.span.lo);
     let sev = severity_word(d.severity);
     let mut out = format!("{path}:{line}:{col}: {sev}: {}\n", d.message(names));
+    if d.kind == DiagnosticKind::Lowering {
+        for (span, text) in &d.notes {
+            let (line, col) = line_col(src, span.lo);
+            out.push_str(&format!("    {path}:{line}:{col}: {text}\n"));
+        }
+        return out;
+    }
     out.push_str(&source_excerpt(src, d.span));
     out
 }
@@ -832,6 +887,21 @@ mod tests {
         assert_eq!(s.diags.len(), 2, "{:?}", s.diags);
         assert_eq!(s.diags[0].name, None);
         assert_eq!(s.diags[1].name, Some(names::DEPRECATION));
+    }
+
+    #[test]
+    fn an_internal_error_fails_the_compile_without_a_kotlinc_name() {
+        let mut s = DiagSink::new();
+        s.internal_error(
+            Span::new(1, 2),
+            "class storage has no checked classifier owner",
+        );
+
+        assert!(s.has_errors());
+        assert_eq!(s.diags.len(), 1);
+        assert_eq!(s.diags[0].kind, DiagnosticKind::InternalInvariant);
+        assert_eq!(s.diags[0].name, None);
+        assert_eq!(s.diags[0].severity, Severity::Error);
     }
 
     #[test]

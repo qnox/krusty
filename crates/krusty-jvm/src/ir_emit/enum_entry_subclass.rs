@@ -26,9 +26,8 @@ pub(super) fn emit_enum_entry_subclass(
     let superclass = c.superclass();
     let fq_name = c.fq_name();
     let signature_formatter = JvmSignatureFormatter::new(ir, env);
-    let mut cw = new_writer(&fq_name, &superclass, opts);
+    let mut cw = new_registered_writer(env, &fq_name, &superclass, opts);
     cw.set_access(0x0010 | 0x0020); // FINAL | SUPER (package-private)
-    env.inner_classes.register(&mut cw);
 
     // Entry-body PROPERTIES are private backing fields (read via synthesized getters, like kotlinc).
     for (field_index, field) in c.fields.iter().enumerate() {
@@ -143,7 +142,7 @@ pub(super) fn emit_enum_entry_subclass(
         let marker = Ty::obj("kotlin/jvm/internal/DefaultConstructorMarker");
         if !super_defaults.is_empty() {
             mark_entry(&mut ctor);
-            for mask in constructor_default_masks(super_defaults, c.super_ctor_params.len()) {
+            for mask in constructor_default_masks(super_defaults, c.super_ctor_params.len(), 0) {
                 ctor.push_int(mask, e.cw);
                 super_params.push(Ty::Int);
             }
@@ -221,7 +220,7 @@ pub(super) fn emit_enum_entry_subclass(
         byte_parity: true,
         owner_prefix: &OwnerConstructorPrefix::none(),
     };
-    for member in source_ordered_members(ir, c, None) {
+    for member in source_ordered_members(ir, c, None, Some(env.super_accessors)) {
         emit_scheduled_member(&members, member, &mut cw);
     }
     // Entry-body override edges are checked and frozen in Pass 1 like ordinary class overrides.

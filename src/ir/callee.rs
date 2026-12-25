@@ -18,10 +18,23 @@ pub enum IrCallOperator {
     In,
 }
 
+/// The forwarder of a delegating class a member call is bound to, by its applied signature. The
+/// class delegates the interface that declares the member (`class Storage : MutableMap<..> by
+/// delegate`), so kotlinc calls the class's own forwarder, signed with the delegation's applied
+/// types, and not the interface's member.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IrDelegatedForwarder {
+    pub parameters: Box<[Ty]>,
+    pub result: Ty,
+}
+
 /// The target of an `IrExpr::Call`. `Local` references a function defined in this IR file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Callee {
-    Local(FunId),
+    Local {
+        function: FunId,
+        type_arguments: Box<[Ty]>,
+    },
     /// A static method defined on a class in this IR file. Unlike [`Callee::Local`], whose owner is
     /// the file facade, this carries the declaring class explicitly. The `FunId` keeps the call tied
     /// to the function's semantic parameter/return types through backend ABI transformations.
@@ -53,6 +66,7 @@ pub enum Callee {
     LocalWithDefaults {
         function: FunId,
         defaults: Box<[u32]>,
+        type_arguments: Box<[Ty]>,
     },
     Intrinsic {
         operation: IrIntrinsic,
@@ -160,6 +174,9 @@ pub enum Callee {
         /// The source operator this convention call was written as, which kotlinc's IR gives the
         /// call as its statement origin; `None` for a call written as one.
         operator: Option<IrCallOperator>,
+        /// The delegating class's forwarder the checker bound this member call to, when the call
+        /// dispatches on a class that delegates the interface declaring the member.
+        delegated_forwarder: Option<Box<IrDelegatedForwarder>>,
     },
     /// A resolved classpath static method — `invokestatic owner.name:descriptor`. Used for stdlib
     /// extension/top-level functions resolved from the classpath (`StringsKt.repeat`, `RangesKt.until`),
@@ -305,7 +322,7 @@ pub enum IrSuperCallKind {
 }
 
 /// The member a [`Callee::Virtual`] dispatches to, as the frontend selected it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum IrVirtualTarget {
     /// A checker-selected current-module or dependency function.
     Function(crate::fir::ResolvedFunctionOverrideTarget),
@@ -313,9 +330,38 @@ pub enum IrVirtualTarget {
     PropertyGetter(crate::fir::ResolvedPropertyOverrideTarget),
     /// The setter of a checker-selected current-module or dependency property.
     PropertySetter(crate::fir::ResolvedPropertyOverrideTarget),
+    /// An interface-delegation function forwarder selected directly for a concrete receiver.
+    DelegatedFunction {
+        member: crate::fir::ResolvedDelegatedMemberId,
+        overridden: crate::fir::ResolvedFunctionOverrideTarget,
+        /// Checked type arguments for the forwarder's own declared type parameters.
+        type_arguments: Box<[crate::types::Ty]>,
+    },
+    /// The getter of an interface-delegation property forwarder selected for a concrete receiver.
+    DelegatedPropertyGetter {
+        member: crate::fir::ResolvedDelegatedMemberId,
+        overridden: crate::fir::ResolvedPropertyOverrideTarget,
+        /// Checked type arguments for the forwarder's own declared type parameters.
+        type_arguments: Box<[crate::types::Ty]>,
+    },
+    /// The setter of an interface-delegation property forwarder selected for a concrete receiver.
+    DelegatedPropertySetter {
+        member: crate::fir::ResolvedDelegatedMemberId,
+        overridden: crate::fir::ResolvedPropertyOverrideTarget,
+        /// Checked type arguments for the forwarder's own declared type parameters.
+        type_arguments: Box<[crate::types::Ty]>,
+    },
 }
 
 impl Callee {
+    /// A non-generic call to `function` defined in this IR file.
+    pub fn local(function: FunId) -> Self {
+        Self::Local {
+            function,
+            type_arguments: Box::default(),
+        }
+    }
+
     /// A virtual call that a target backend or a compiler plugin builds for its own realization.
     /// It names no frontend selection: the frontend selected no member for it.
     pub fn realized_virtual(
@@ -343,7 +389,7 @@ impl Callee {
     /// own list of local/static and ordinary/default variants.
     pub fn source_function(&self) -> Option<FunId> {
         match self {
-            Callee::Local(function)
+            Callee::Local { function, .. }
             | Callee::LocalWithDefaults { function, .. }
             | Callee::LocalDefault(function)
             | Callee::ClassStatic { function, .. }

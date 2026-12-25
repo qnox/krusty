@@ -119,7 +119,8 @@ impl BodyFirChecker<'_> {
             } else {
                 declared_ty
             };
-            let conversion = self.selected_type_conversion(component_ty, binding_ty, origin);
+            let conversion =
+                self.selected_stored_type_conversion(component, component_ty, binding_ty, origin);
             let target = self.bind_variable_with_declared_type(
                 name,
                 binding_ty,
@@ -180,6 +181,7 @@ impl BodyFirChecker<'_> {
                             extension_receiver: None,
                             context_arguments: Box::new([]),
                             substitutions: Box::new([]),
+                            delegated_forwarder: None,
                         });
                     }
                     self.index
@@ -207,6 +209,7 @@ impl BodyFirChecker<'_> {
                             extension_receiver: None,
                             context_arguments: Box::new([]),
                             substitutions: Box::new([]),
+                            delegated_forwarder: None,
                         });
                     }
                     let declaration = member.member.external_identity.ok_or_else(|| {
@@ -504,6 +507,7 @@ impl BodyFirChecker<'_> {
                     )?),
                     arguments: Box::new([]),
                     parameter_types: self.published_parameter_types(span, &local.sig.params)?,
+                    type_arguments: self.published_parameter_types(span, &local.type_arguments)?,
                 });
             }
             ResolvedCall::TopLevel(_)
@@ -522,6 +526,7 @@ impl BodyFirChecker<'_> {
             parameter_types: Box::new([]),
             arguments: Box::new([]),
             substitutions,
+            delegated_forwarder: None,
         }))
     }
 
