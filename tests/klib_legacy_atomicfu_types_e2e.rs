@@ -118,6 +118,32 @@ fun main() {
 }
 "#;
 
+const MUTEX: &str = r#"import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.*
+
+fun box(): String {
+    var counter = 0
+    val mutex = Mutex()
+    runBlocking {
+        repeat(2) {
+            launch {
+                repeat(100) {
+                    mutex.withLock {
+                        counter++
+                        yield()
+                    }
+                }
+            }
+        }
+    }
+    return if (counter == 200 && !mutex.isLocked) "OK" else "fail: $counter ${mutex.isLocked}"
+}
+
+fun main() {
+    print(box())
+}
+"#;
+
 /// `SemaphoreAndMutexImpl.<init>` fills its head and tail with a `SemaphoreSegment` whose field is
 /// the legacy `AtomicArray<T>`: a class of the library itself, not a body, names the foreign
 /// formal. A callable reference in a member's body names that private class in its wrapper's
@@ -128,6 +154,17 @@ fn a_callable_reference_wrapper_of_a_library_body_names_a_class_private_to_the_l
         return;
     };
     compilation.with_platform_posix().expect_ok("Semaphore");
+}
+
+/// Two coroutines lock one `Mutex` and suspend inside `withLock`. The library's
+/// `suspendCancellableCoroutine` is an inline function whose block lambda belongs to its template
+/// only, so the target declares no thunk for that function value. The program builds and runs.
+#[test]
+fn two_coroutines_lock_a_published_mutex() {
+    let Some(compilation) = Compilation::against_coroutines(MUTEX) else {
+        return;
+    };
+    compilation.with_platform_posix().expect_ok("Mutex");
 }
 
 #[test]

@@ -365,10 +365,22 @@ impl<'a> FileLowering<'a> {
 
     /// Declare a type and a thunk for every lambda in the file, before any body is compiled.
     pub(super) fn declare_lambdas(&mut self) -> Result<(), Unsupported> {
+        let emitted = self.reached_from_emitted_bodies();
         for index in 0..self.ir.exprs.len() {
             let Some(site) = closure_site(self, &self.ir.exprs[index]) else {
                 continue;
             };
+            // A function value of an inline-only implementation that no emitted body reaches is
+            // part of a template, or left behind by an expansion: every caller runs it in place,
+            // so it needs no thunk.
+            if self
+                .ir
+                .inline_only_fns
+                .contains(&site.as_ref().map_or(u32::MAX, |site| site.impl_fn))
+                && !emitted.contains(&(index as u32))
+            {
+                continue;
+            }
             let Site {
                 impl_fn,
                 captures,
@@ -1051,6 +1063,29 @@ impl<'a> FileLowering<'a> {
             implemented.push((identity, function));
         }
         Ok(implemented)
+    }
+
+    /// The expressions the bodies of the functions the unit emits reach.
+    fn reached_from_emitted_bodies(&self) -> std::collections::HashSet<u32> {
+        let mut seen = std::collections::HashSet::new();
+        let mut pending = Vec::new();
+        for (function, declaration) in self.ir.functions.iter().enumerate() {
+            let templated = self
+                .ir
+                .inline_only_fns
+                .contains(&(function as krusty::ir::FunId));
+            if let (false, Some(body)) = (templated, declaration.body) {
+                pending.push(body);
+            }
+        }
+        while let Some(expression) = pending.pop() {
+            if seen.insert(expression) {
+                krusty::ir::for_each_child(&self.ir.exprs, expression, &mut |child| {
+                    pending.push(child)
+                });
+            }
+        }
+        seen
     }
 
     /// Why a lambda's body function was not emitted, for a thunk that needs to call it.
