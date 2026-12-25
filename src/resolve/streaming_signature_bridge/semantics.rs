@@ -3276,10 +3276,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             .iter()
             .map(|argument| argument.ty.get())
             .collect::<Vec<_>>();
-        let type_arguments = type_arguments
-            .iter()
-            .map(|argument| argument.get())
-            .collect::<Vec<_>>();
+        let type_arguments = crate::fir::ResolvedTy::types(type_arguments);
         if spelling == "invoke" && type_arguments.is_empty() {
             if let Ok(result) = self.invoke_result(scope, origin, receiver, arguments, demand) {
                 return Ok(crate::fir::ResolvedMemberCall {
@@ -3345,7 +3342,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 mapped.family(projected.arguments()),
                 &type_arguments,
                 projected.callables(),
-                None,
+                expected.map(crate::fir::ResolvedTy::get),
             );
             crate::trace_compiler!(
                 "signature",
@@ -3372,6 +3369,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             );
             let result = projected::published_result(captures.as_ref(), result);
             let parameters = projected::published_parameters(captures.as_ref(), parameters);
+            let returned = Self::open_result(&selected, &type_arguments, expected, result);
             let postponed_bindings = projected.selected_bindings(&selected);
             let argument_types = mapped.selected_types(&selected);
             let parameter_by_argument = Self::selected_argument_parameters(
@@ -3394,7 +3392,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 );
                 let publication = projected::settled(captures.as_ref(), publication);
                 return Some((
-                    result,
+                    returned,
                     Some(member),
                     None,
                     argument_types,
@@ -3413,7 +3411,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             );
             let publication = projected::settled(captures.as_ref(), publication);
             Some((
-                result,
+                returned,
                 None,
                 selected.stable_declaration,
                 argument_types,
@@ -3702,10 +3700,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 arguments.len(),
             ));
         }
-        let type_arguments = type_arguments
-            .iter()
-            .map(|argument| argument.get())
-            .collect::<Vec<_>>();
+        let type_arguments = crate::fir::ResolvedTy::types(type_arguments);
         let call = ReceiverLevelCall {
             scope,
             spelling,
