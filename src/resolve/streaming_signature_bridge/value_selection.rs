@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::resolve::implicit_rungs::ImplicitRung;
+use crate::symbol_resolver::qualified_classifiers::ClassifierRootMode;
 
 /// The value a name selected, with the enum entry it denotes when the selected candidate is one.
 #[derive(Clone, Debug)]

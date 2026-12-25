@@ -26,7 +26,7 @@ pub(crate) fn contextual_candidate_parameters(
     });
     (
         resolver.contextual_call_parameters(selected, kinds, type_arguments, beside_reference),
-        crate::symbol_resolver::integer_literal_lower_bounds_beside(
+        crate::symbol_resolver::contextual_call_parameters::integer_literal_lower_bounds_beside(
             selected,
             kinds,
             beside_reference,
