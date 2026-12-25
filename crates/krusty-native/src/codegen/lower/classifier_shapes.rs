@@ -126,6 +126,28 @@ pub(super) fn is_number(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/Number"])
 }
 
+/// The runtime's own descriptor of a standard-library classifier whose instances the runtime makes.
+///
+/// Type identity at run time is one descriptor address per classifier, so a check against one of
+/// these, and an implementor's membership in one, name the descriptor the runtime stamps on its
+/// own objects. A nominal descriptor derived from the declaration is a second address for the same
+/// classifier, and the runtime would have to join the two by comparing their names.
+pub(super) fn runtime_provided_descriptor(internal: TypeName) -> Option<&'static str> {
+    const ROWS: &[(&str, &str)] = &[
+        ("kotlin/Comparable", "kt_type_comparable"),
+        ("kotlin/CharSequence", "kt_type_char_sequence"),
+        ("kotlin/text/StringBuilder", "kt_type_string_builder"),
+        ("kotlin/collections/ArrayList", "kt_type_mutable_list"),
+        ("kotlin/collections/HashMap", "kt_type_hash_map"),
+        (
+            "kotlin/collections/RandomAccess",
+            "kt_type_random_access_interface",
+        ),
+    ];
+    ROWS.iter()
+        .find_map(|(name, symbol)| is_identity(internal, &[name]).then_some(*symbol))
+}
+
 pub(super) fn is_char_sequence(internal: TypeName) -> bool {
     is_identity(internal, &["kotlin/CharSequence"])
 }
