@@ -651,6 +651,7 @@ fn realize_expressions(
                 ty: semantic_ret,
                 interface: false,
                 operation: Some(expression),
+                declaration: None,
             };
             continue;
         }
@@ -706,6 +707,7 @@ fn realize_expressions(
                         ty: semantic_ret,
                         interface: false,
                         operation,
+                        declaration: None,
                     };
                 }
                 ExternalCallableKind::InstanceFieldWrite if arguments.len() == 1 => {
@@ -2708,6 +2710,7 @@ mod tests {
             annotations: Box::new([]),
             signature_polymorphic: false,
             contract: None,
+            klib_compiled_function_parameters: None,
         };
 
         assert!(super::is_array_clone(

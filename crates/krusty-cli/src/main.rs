@@ -994,6 +994,8 @@ pub fn compile(opts: &cli::Options, stderr: Printed<'_>) -> Result<usize, Compil
     // module it looked in), never resolution.
     let session =
         krusty::features::Session::new(opts.language_settings.features.clone(), &opts.module_name);
+    let session =
+        session.with_actualization_past_frontend_errors(opts.actualizes_past_frontend_errors);
     let session = match opts.worker_threads {
         Some(threads) => session.with_worker_threads(threads),
         None => session,

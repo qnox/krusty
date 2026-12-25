@@ -1243,7 +1243,9 @@ impl BodyLowering<'_> {
         }
         let singleton_dispatch = linked.singleton_dispatch;
         let expanded = match &callee {
-            Callee::Local { function, .. } if self.ir.inline_only_fns.contains(function) => {
+            Callee::Local { function, .. } | Callee::LocalWithDefaults { function, .. }
+                if self.ir.inline_only_fns.contains(function) =>
+            {
                 Some(*function)
             }
             _ => None,
@@ -1976,6 +1978,7 @@ impl BodyLowering<'_> {
             ret,
             ty,
             |left, right| self.linker.same_type(left, right),
+            &|owner, index| self.linker.classifier_parameter_variance(owner, index),
         )?;
         let params = callee
             .params

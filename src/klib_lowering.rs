@@ -40,6 +40,7 @@ mod klib_types;
 mod lateinit_initialization;
 pub(crate) mod local_values;
 mod lowering_checkpoint;
+mod member_override_abi;
 mod object_instances;
 mod plugin_function;
 mod primitive_calls;
@@ -48,6 +49,7 @@ mod program_redeclarations;
 mod property_references;
 mod receiver_members;
 mod same_library_class;
+mod same_library_secondary;
 mod serialized_class_contract;
 mod site_containers;
 #[cfg(test)]

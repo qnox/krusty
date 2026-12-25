@@ -63,7 +63,7 @@ use crate::metadata::klib_ir::tree::{
     KlibIrTypeOperator, KlibIrVariableId,
 };
 use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSymbol};
-use crate::types::{Ty, TypeName};
+use crate::types::{Ty, TypeName, TypeVariance};
 
 type Lowered<T> = Result<T, KlibBodyDeclineReason>;
 
@@ -434,6 +434,13 @@ pub(super) trait CallLinker {
         false
     }
 
+    /// Whether `callee`, the getter of a member property, answers the same value each time the
+    /// library of the body being lowered reads it: the default getter of an immutable final
+    /// property that library declares. kotlinc smart casts a read of one after a `null` test.
+    fn reads_stable_property(&self, _callee: &crate::metadata::klib_ir::KlibIrSignature) -> bool {
+        false
+    }
+
     /// The classifier of the object a non-public object read names, installed in the unit with
     /// its one instance. Template linkers keep the refusal.
     fn link_local_object(
@@ -470,6 +477,16 @@ pub(super) trait CallLinker {
         _signature: &crate::metadata::klib_ir::KlibIrSignature,
     ) -> Lowered<()> {
         unsupported("a type of a file-private interface")
+    }
+
+    /// The host operation that constructs an instance of the external class private to this
+    /// library's file that `callee` names, linked as a call. `None` for any other constructor.
+    fn link_js_external_constructor(
+        &mut self,
+        _ir: &mut IrFile,
+        _callee: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Lowered<Option<LinkedCallee>> {
+        Ok(None)
     }
 
     /// The constructor a file-local construction invokes. Template linkers keep the refusal.
@@ -542,6 +559,7 @@ pub(super) trait CallLinker {
         &mut self,
         _ir: &mut IrFile,
         _callee: &KlibAccessorIdSignature,
+        _types: &KlibTypeParameters,
     ) -> Lowered<Option<EmittedProperty>> {
         Ok(None)
     }
@@ -618,6 +636,10 @@ pub(super) trait CallLinker {
     /// calling compilation's class model: what a star or `out` projection of that slot captures
     /// besides its own read type.
     fn classifier_parameter_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty>;
+
+    /// The declared variance of the classifier `owner`'s type parameter at `index` in the calling
+    /// compilation's class model.
+    fn classifier_parameter_variance(&self, owner: TypeName, index: usize) -> TypeVariance;
 
     /// Constructor generic bounds consume explicit hierarchy/full-formal evidence without
     /// changing the independent operand-coercion capability.
@@ -1471,6 +1493,13 @@ impl<'a> BodyLowering<'a> {
         }
         if site.is_some_and(|site| captures_star_projection(actual, expected, site)) {
             return Ok(lowered);
+        }
+        // A value typed through `out` projections of the arguments the call binds exactly (a
+        // lambda of `(K) -> Box<out Any>?` where the call bound `T` to `Any` expects
+        // `(K) -> Box<Any>?`) has the representation of the expected type.
+        if actual != expected && super::type_evidence::same_representation(actual, expected) {
+            let coerced = self.coercion(lowered, expected);
+            return Ok(self.typed(coerced, expected));
         }
         // A body a compiler plugin generates may use a value of a type parameter's declared bound
         // as a value of the parameter, as an atomicfu helper initializes a `T` from the `Any?` its

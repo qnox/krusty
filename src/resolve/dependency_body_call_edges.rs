@@ -451,6 +451,16 @@ impl BodyGraph {
         for widening in super::range_runtime::unsigned_widenings(source) {
             note_member(source, members, implementations, widening.function.function)?;
         }
+        // A target reads an asserted erased generic number through the selected `Number` member
+        // conversions (`IrNumberRuntime`); no body calls them.
+        for conversion in super::number_runtime::conversions(source) {
+            note_member(
+                source,
+                members,
+                implementations,
+                conversion.function.function,
+            )?;
+        }
         Ok(())
     }
 
