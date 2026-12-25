@@ -177,7 +177,7 @@ impl Checker<'_> {
     }
 
     /// The declared type of a smart-cast stable value that is the branch of a conditional whose
-    /// expectation a declaration gave (a return type or an initializer's type): kotlinc reads such
+    /// expectation a declaration's result gave (a return type): kotlinc reads such
     /// a branch at its declared type when the expectation accepts it, where a call argument keeps
     /// the branch's smart cast.
     pub(super) fn declared_branch_read(
@@ -189,6 +189,7 @@ impl Checker<'_> {
     ) -> Option<Ty> {
         let declared_conditional = self.expectation_frames.last().is_some_and(|frame| {
             frame.is_declared()
+                && !frame.feeds_flow()
                 && matches!(
                     self.file.expr(frame.expression()),
                     crate::ast::Expr::If { .. } | crate::ast::Expr::When { .. }

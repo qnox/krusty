@@ -1,5 +1,5 @@
 // A smart-cast stable value that is a branch of a conditional whose expected type a declaration
-// gave (a return type or a typed initializer) is read at its declared type: it needs no cast.
+// gave (a return type or an expression body's) is read at its declared type: it needs no cast.
 sealed interface Verdict
 class Deny(val reason: String) : Verdict
 class Allow(val id: Int) : Verdict
@@ -13,9 +13,10 @@ fun denied(x: Int): Verdict? {
 
 fun allowed(x: Int): Verdict? {
     val v: Verdict? = verdict(x)
-    val result: Verdict? = if (v is Allow) v else null
-    return result
+    return pick(v)
 }
+
+fun pick(v: Verdict?): Verdict? = if (v is Allow) v else null
 
 fun deniedByWhen(x: Int): Verdict? {
     val v: Verdict? = verdict(x)
@@ -27,11 +28,12 @@ fun deniedByWhen(x: Int): Verdict? {
 
 fun allowedByWhen(x: Int): Verdict? {
     val v: Verdict? = verdict(x)
-    val result: Verdict? = when {
-        v is Allow -> v
-        else -> null
-    }
-    return result
+    return pickByWhen(v)
+}
+
+fun pickByWhen(v: Verdict?): Verdict? = when {
+    v is Allow -> v
+    else -> null
 }
 
 fun box(): String {
