@@ -8644,12 +8644,26 @@ impl<'a> Checker<'a> {
                                         .flatten()
                                     {
                                         if let TyKind::Fun(signature) = expected.non_null().kind() {
-                                            return c.check_lambda_with_fixed_function_type_and_params_labeled(
+                                            // A result only the call's expected type solved
+                                            // bounds the lambda from above: it keeps its own.
+                                            let bounded = argument_lambda_shape.is_some_and(|shape| {
+                                                shape
+                                                    .argument_parameters
+                                                    .get(i)
+                                                    .copied()
+                                                    .and_then(Ty::fun_ret)
+                                                    .is_some_and(|result| {
+                                                        ty_mentions_param(
+                                                            result,
+                                                            &shape.expected_only_formals,
+                                                        )
+                                                    })
+                                            });
+                                            let parameters = &pts[i];
+                                            return c.check_lambda_against_expected_result_with_params(
                                                 scope,
                                                 a,
-                                                signature,
-                                                &pts[i],
-                                                signature.has_receiver,
+                                                (signature, parameters, signature.has_receiver, bounded),
                                                 call_fn_name.as_deref(),
                                             );
                                         }
@@ -10949,6 +10963,16 @@ impl<'a> Checker<'a> {
                                 label: call_fn_name.as_deref(),
                                 formals: &selected_lambda_formals,
                                 declared: declared_lambda_slot,
+                                expected_only: &expected_only_formals
+                                    .iter()
+                                    .copied()
+                                    .chain(
+                                        selected_lambda_shape
+                                            .iter()
+                                            .flat_map(|shape| shape.expected_only_formals.iter())
+                                            .copied(),
+                                    )
+                                    .collect::<Vec<_>>(),
                                 types: PostponedLambdaTypes {
                                     parameters: selected_params,
                                     expected: expected_type,

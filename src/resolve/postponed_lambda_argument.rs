@@ -25,6 +25,9 @@ pub(super) struct PostponedLambdaArgument<'a> {
     pub(super) formals: &'a [crate::types::TyParamName],
     /// The declared parameter this argument binds.
     pub(super) declared: Option<Ty>,
+    /// The formals only the call's expected result solved: each bounds a lambda's result from
+    /// above, and a lambda producing one keeps its own result type.
+    pub(super) expected_only: &'a [crate::types::TyParamName],
     pub(super) types: PostponedLambdaTypes,
     pub(super) context_count: usize,
     pub(super) suspend: bool,
@@ -136,11 +139,15 @@ impl Checker<'_> {
             label,
             formals,
             declared,
+            expected_only,
             types,
             context_count,
             suspend,
             inlining,
         } = lambda;
+        let bounded = declared
+            .and_then(Ty::fun_ret)
+            .is_some_and(|result| ty_mentions_param(result, expected_only));
         // Only the still-open declaration variables belong to the postponed frame; freshening a
         // formal already replaced by an enclosing type parameter turns that fixed caller identity
         // back into a callee-owned variable.
@@ -168,12 +175,10 @@ impl Checker<'_> {
             // gives a lambda literal its underlying function signature as its contextual shape.
             if let Some(TyKind::Fun(signature)) = expected.map(|ty| ty.non_null().kind()) {
                 return if fixed == expected {
-                    c.check_lambda_with_fixed_function_type_and_params_labeled(
+                    c.check_lambda_against_expected_result_with_params(
                         scope,
                         argument,
-                        signature,
-                        &parameters,
-                        receiver.is_some(),
+                        (signature, &parameters, receiver.is_some(), bounded),
                         label,
                     )
                 } else {

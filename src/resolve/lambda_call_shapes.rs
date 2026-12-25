@@ -1107,6 +1107,9 @@ impl Checker<'_> {
                     binds.insert(formal, actual);
                     expectation_binds.insert(formal, actual);
                     fixed_expectation_formals.insert(formal);
+                    // Nothing but the call's expected type solved it: it bounds the variable from
+                    // above, and a lambda producing it keeps its own result type.
+                    shape.expected_only_formals.push(formal);
                 }
             }
         }
@@ -1147,6 +1150,7 @@ impl Checker<'_> {
                         ) == Some(crate::types::TypeVariance::Invariant)
                     {
                         fixed_expectation_formals.insert(*formal);
+                        shape.expected_only_formals.retain(|only| only != formal);
                     }
                 }
             }
@@ -1813,7 +1817,15 @@ impl Checker<'_> {
                     .selected());
             }
         }
-        Ok(shaped.into_iter().next().map(|(_, shape)| shape))
+        // While several overloads shape the lambdas, the first one's result is not the selected
+        // callable's: a bound the expected type put on it is not proven for the call.
+        let shared = shaped.len() > 1;
+        Ok(shaped.into_iter().next().map(|(_, mut shape)| {
+            if shared {
+                shape.expected_only_formals.clear();
+            }
+            shape
+        }))
     }
 
     /// kotlinc's overload ambiguity for `call`. No candidate shapes the call's lambdas, so each is
@@ -2106,6 +2118,7 @@ impl Checker<'_> {
             ),
             expected_types: None,
             fixed_expected_types: None,
+            expected_only_formals: Vec::new(),
             receivers: None,
             context_counts: None,
             boxes_captures: None,

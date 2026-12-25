@@ -1040,6 +1040,34 @@ impl Checker<'_> {
         )
     }
 
+    /// `check_lambda_against_expected_result` over parameters the call specialized.
+    pub(super) fn check_lambda_against_expected_result_with_params(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        lambda: ExprId,
+        (signature, specialized_params, has_receiver, bounded): (
+            &'static crate::types::FnSig,
+            &[Ty],
+            bool,
+            bool,
+        ),
+        label: Option<&str>,
+    ) -> Ty {
+        let result_constraint =
+            self.lambda_result_constraint(scope, lambda, signature.ret, bounded);
+        self.check_lambda_with_function_type_and_params_mode_labeled(
+            scope,
+            lambda,
+            super::FunctionLambdaShape {
+                signature,
+                specialized_params,
+                has_receiver,
+                result_constraint,
+            },
+            label,
+        )
+    }
+
     /// The constraint a lambda's result takes under `result`. A result that only the call's
     /// expected type bounded stays a bound, as kotlinc 2.5 has it. Through 2.4 kotlinc commits
     /// the body's result to that bound only when the result is a bare name that the expected
