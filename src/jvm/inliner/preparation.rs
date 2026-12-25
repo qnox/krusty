@@ -19,8 +19,8 @@ const INLINED_LOCAL_SUFFIX: &str = "$iv";
 
 /// `prepareNode` for a call inlined into ordinary code. The values the call's lambdas capture become
 /// parameters after the body's own (`capturedParamsSize` words, which the body's locals move up
-/// by). An `@InlineOnly` body loses its local variables (nobody steps into it) here and its line
-/// numbers once the caller has folded its temporaries; any other body keeps both, its locals renamed by the old scheme (`x` → `x$iv`, `this` →
+/// by). An `@InlineOnly` body loses its line numbers and local variables (nobody steps into it),
+/// any other body keeps both, its locals renamed by the old scheme (`x` → `x$iv`, `this` →
 /// `this_$iv`). A body whose scopes are `numbered` already carries its new names, and only its
 /// `this` becomes the declaration-site `this_`.
 pub(super) fn prepare(
@@ -32,6 +32,8 @@ pub(super) fn prepare(
     let mut node = callee.clone();
     add_captured_parameters(&mut node, parameters);
     if inline_only {
+        node.nodes
+            .retain(|entry| !matches!(entry, Node::Line { .. }));
         node.local_variables.clear();
         return node;
     }
