@@ -591,9 +591,16 @@ fn a_program_against_a_krusty_built_interop_klib_links_and_calls_its_shared_libr
         .map(|(_, bytes)| bytes.as_slice())
         .collect::<Vec<_>>();
 
+    // The target C library follows the program's own library, offered to the link for names
+    // nothing else defines.
+    assert_eq!(
+        imports.last().map(|library| library.soname()),
+        Some("libc.so.6")
+    );
     assert_eq!(
         imports
             .iter()
+            .filter(|library| library.soname() != "libc.so.6")
             .map(|library| {
                 let exports = library.exports().into_iter().map(|(name, _)| name);
                 (library.soname(), exports.collect::<Vec<_>>())
