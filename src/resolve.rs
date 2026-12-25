@@ -42337,7 +42337,7 @@ impl<'a> Checker<'a> {
         if let Some(receiver_ref) = self.file.anon_fun_receivers.get(&e.0).cloned() {
             return self.check_anonymous_extension_function(scope, e, &receiver_ref, label);
         }
-        self.check_lambda_shape_with_postponed_diagnostics(scope, e, shape, label, mode)
+        self.check_lambda_shape_freezing_value_facts(scope, e, shape, label, mode)
     }
 
     pub(super) fn check_lambda_shape_with_postponed_diagnostics(
