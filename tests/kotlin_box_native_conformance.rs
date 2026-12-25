@@ -3746,3 +3746,9 @@ fn native_official_dependency_declares_a_local_suspend_function() {
         "DependencyBodyDeclaresALocalSuspendFunction",
     );
 }
+
+#[test]
+fn native_suspension_behind_a_coerced_statement_in_a_loop_runs() {
+    let source = include_str!("box_regressions/SuspensionBehindCoercedStatementInLoop.kt");
+    expect_native_klib_box(source, "SuspensionBehindCoercedStatementInLoop");
+}
