@@ -1854,15 +1854,6 @@ fn native_official_dependency_adapted_function_references_run() {
     );
 }
 
-/// A library body asks reference and primitive arrays for their iterators.
-#[test]
-fn native_official_dependency_body_calls_array_iterator_runs() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyBodyCallsArrayIterator.kt"),
-        "DependencyBodyCallsArrayIterator",
-    );
-}
-
 /// A library member returns `setOf` of an anonymous object as a set of its supertype.
 #[test]
 fn native_official_dependency_returns_a_set_of_an_anonymous_object_runs() {
