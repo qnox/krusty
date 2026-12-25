@@ -2939,7 +2939,10 @@ pub(crate) fn lower_value_classes(
                         && name != "constructor-impl"
                     {
                         if let Repr::Boxed(x) = repr_ctx.repr(*recv) {
-                            ops.push((*recv, BoxOp::Unbox(x)));
+                            let carried = Ty::obj_name(x);
+                            record_value_boundary(
+                                &mut ops, &ir.exprs, &repr_ctx, *recv, carried, &under,
+                            );
                         }
                     }
                 }
@@ -2965,7 +2968,10 @@ pub(crate) fn lower_value_classes(
                 if let IrExpr::Call { args, .. } = &ir.exprs[id as usize] {
                     if let Some(&a0) = args.first() {
                         if let Repr::Boxed(x) = repr_ctx.repr(a0) {
-                            ops.push((a0, BoxOp::Unbox(x)));
+                            let carried = Ty::obj_name(x);
+                            record_value_boundary(
+                                &mut ops, &ir.exprs, &repr_ctx, a0, carried, &under,
+                            );
                         }
                     }
                 }
