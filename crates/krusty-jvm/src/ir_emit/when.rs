@@ -327,7 +327,16 @@ impl Emitter<'_> {
             // boundary so folding the null test puts its pop before the fallback line mark.
             code.nop();
         }
-        let _ = emit_arm(self, null_result, selector_diverges, code);
+        // A folded chain's shared null exit is the innermost guard's `null`.
+        let chain_null = self.safe_call_chains.take_null_result(null_path);
+        // Only a plain `null` outcome is replaced; an elvis fused into the guard keeps its fallback.
+        let null_arm = chain_null
+            .filter(|_| {
+                !emission.is_stmt
+                    && matches!(self.ir.expr(null_result), IrExpr::Const(IrConst::Null))
+            })
+            .unwrap_or(null_result);
+        let _ = emit_arm(self, null_arm, selector_diverges, code);
         self.bind(emission.end, code);
         land_joined_value(
             emission.is_stmt,
