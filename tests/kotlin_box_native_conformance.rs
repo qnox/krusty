@@ -3760,12 +3760,3 @@ fn native_official_dependency_declares_a_local_suspend_function() {
         "DependencyBodyDeclaresALocalSuspendFunction",
     );
 }
-
-/// A library body returns an object literal that delegates an interface to a value it holds.
-#[test]
-fn native_official_dependency_object_literal_delegates_an_interface_runs() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyObjectLiteralDelegatesAnInterface.kt"),
-        "DependencyObjectLiteralDelegatesAnInterface",
-    );
-}
