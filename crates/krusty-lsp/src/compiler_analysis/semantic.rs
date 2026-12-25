@@ -3286,7 +3286,20 @@ impl<'a> SemanticClassifier<'a> {
         } else {
             self.type_token(label, receiver_span.lo)
         };
-        self.mark_exact(receiver_span, receiver_kind, receiver_modifiers);
+        // A `super` expression spans its `<Type>` and `@label` qualifiers; the receiver colour
+        // belongs to the keyword alone, the qualifiers are marked on their own tokens.
+        let keyword_end = if receiver.starts_with("super") {
+            receiver_span
+                .hi
+                .min(receiver_span.lo + "super".len() as u32)
+        } else {
+            receiver_span.hi
+        };
+        self.mark_exact(
+            Span::new(receiver_span.lo, keyword_end),
+            receiver_kind,
+            receiver_modifiers,
+        );
         if let Some(index) = self.parsed_label_index(owner, label) {
             let (kind, modifiers) = self.type_token(label, self.tokens[index].span.lo);
             let span = Span::new(self.tokens[index - 1].span.lo, self.tokens[index].span.hi);
