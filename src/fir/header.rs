@@ -1160,7 +1160,8 @@ fn extract_file_stub_inventory(
                     .with(
                         DeclarationFlags::HAS_VISIBILITY_MODIFIER,
                         property.has_visibility_modifier,
-                    ),
+                    )
+                    .with(DeclarationFlags::ACTUAL, property.is_actual),
             });
         }
         // Data-class component/copy callables participate in ordinary overload selection during

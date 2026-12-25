@@ -2837,3 +2837,44 @@ fn a_member_that_answers_an_expect_member_without_actual_is_named_actual_missing
         &["ACTUAL_MISSING", "ACTUAL_MISSING"],
     );
 }
+
+/// A constructor property that writes `actual` answers its expect member, and a body property that
+/// answers none is the class's own: neither is named, and an unmarked constructor property is named
+/// at its own name rather than at the first body property.
+#[test]
+fn a_constructor_property_is_marked_and_named_by_its_own_declaration() {
+    let (reference, krusty) = named_split_reports(
+        "NamedActualConstructorProperty",
+        &[(
+            "common.kt",
+            "interface Base { val capacity: Int }\nexpect abstract class Derived(capacity: Int) : Base {\n    final override val capacity: Int\n}\n",
+        )],
+        &[(
+            "platform.kt",
+            "actual abstract class Derived\nactual constructor(actual final override val capacity: Int) : Base {\n    private val instances = arrayOfNulls<Any?>(capacity)\n}\n",
+        )],
+    );
+    assert_eq!(krusty, reference, "the complete ledgers must agree");
+    assert!(
+        reference.is_empty(),
+        "a marked constructor property is accepted"
+    );
+}
+
+#[test]
+fn an_unmarked_constructor_property_is_named_actual_missing_at_its_name() {
+    assert_named_identical(
+        named_split_reports(
+            "NamedActualMissingConstructorProperty",
+            &[(
+                "common.kt",
+                "interface Base { val capacity: Int }\nexpect abstract class Derived(capacity: Int) : Base {\n    final override val capacity: Int\n}\n",
+            )],
+            &[(
+                "platform.kt",
+                "actual abstract class Derived\nactual constructor(final override val capacity: Int) : Base {\n    private val instances = arrayOfNulls<Any?>(capacity)\n}\n",
+            )],
+        ),
+        &["ACTUAL_MISSING"],
+    );
+}
