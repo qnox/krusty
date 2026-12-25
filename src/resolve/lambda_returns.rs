@@ -1040,6 +1040,28 @@ impl Checker<'_> {
         )
     }
 
+    /// Whether argument `index`'s declared result mentions a formal that only the call's expected
+    /// type solved. Such a result bounds the lambda from above and it keeps its own type, unless
+    /// the call is a delegate re-checked under its `getValue` receiver type.
+    pub(super) fn result_bounded_by_expected_only(
+        &self,
+        call: ExprId,
+        shape: Option<&crate::symbol_resolver::LambdaCallShape>,
+        index: usize,
+    ) -> bool {
+        self.delegate_receiver_expectation != Some(call)
+            && shape.is_some_and(|shape| {
+                let result = shape
+                    .argument_parameters
+                    .get(index)
+                    .copied()
+                    .and_then(Ty::fun_ret);
+                result.is_some_and(|result| {
+                    crate::types::ty_mentions_param(result, &shape.expected_only_formals)
+                })
+            })
+    }
+
     /// `check_lambda_against_expected_result` over parameters the call specialized.
     pub(super) fn check_lambda_against_expected_result_with_params(
         &mut self,
@@ -1224,4 +1246,19 @@ mod tests {
         scopes.leave_lambda(outer, outer_frame);
         assert_eq!(scopes.open_body_has_only_valueless_exits(outer_body), None);
     }
+}
+
+/// The formals only the call's expected type solved: its own and the selected lambda shape's.
+pub(super) fn expected_only_formals_of(
+    own: &[crate::types::TyParamName],
+    shape: Option<&crate::symbol_resolver::LambdaCallShape>,
+) -> Vec<crate::types::TyParamName> {
+    own.iter()
+        .copied()
+        .chain(
+            shape
+                .into_iter()
+                .flat_map(|shape| shape.expected_only_formals.iter().copied()),
+        )
+        .collect()
 }
