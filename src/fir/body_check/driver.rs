@@ -750,6 +750,13 @@ fn check_and_dispatch_property_body(
             property_storage_type: (work.kind == BodyKind::Initializer)
                 .then_some(property_storage_type)
                 .flatten(),
+            explicit_value_target: match work.kind {
+                BodyKind::Initializer => property.ty.is_some() || property_storage_type.is_some(),
+                BodyKind::Getter => {
+                    matches!(property.getter, Some(FunBody::Expr(_))) && property.ty.is_some()
+                }
+                _ => false,
+            },
             value_target: match work.kind {
                 BodyKind::Initializer => Some(property_storage_type.unwrap_or(signature.result)),
                 BodyKind::Getter if matches!(property.getter, Some(FunBody::Expr(_))) => {
@@ -1002,6 +1009,8 @@ fn check_and_dispatch_scheduled_function_body_in_session_with_source(
             span: function.span,
             expression: root,
             property_storage_type: None,
+            explicit_value_target: matches!(function.body, FunBody::Expr(_))
+                && function.ret.is_some(),
             value_target: matches!(function.body, FunBody::Expr(_)).then_some(signature.result),
         },
         CheckedBodySignature {
@@ -1133,6 +1142,7 @@ pub(crate) fn check_and_dispatch_signature_defaults_in_session(
             span: function.span,
             expression: None,
             property_storage_type: None,
+            explicit_value_target: false,
             value_target: None,
         },
         CheckedBodySignature {
