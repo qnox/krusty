@@ -459,7 +459,7 @@ jobs:
       # `tests/support/oracle.rs` keys each entry by the reference's identity and its inputs.
       - name: restore Kotlin Toolchain oracle output
         id: toolchain-oracle
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/restore-generation-cache
         with:
           path: target/cache/kotlin-toolchain-oracle
           key: kotlin-toolchain-oracle-${{ github.run_id }}-${{ github.run_attempt }}
@@ -901,7 +901,7 @@ jobs:
       # new or edited test then costs the one compile of its own fixture, not every recording.
       - name: restore recorded kotlinc bytes
         id: recorded-bytes
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/restore-generation-cache
         with:
           path: target/cache/class-dumps
           key: recorded-kotlinc-bytes-${{ steps.max-version.outputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -921,6 +921,11 @@ jobs:
         with:
           gradle: 'false'
       - *native-through-package-cache
+      # Every Maven jar a test fetches at run time (KSP's API, kotlin-compiler-embeddable, the
+      # serialization and atomicfu runtimes) comes from the package cache: Maven Central answered
+      # 429 to the plugin-host tests, which download in parallel.
+      - name: send the tests' Maven downloads through the package cache
+        run: echo "KRUSTY_MAVEN_REPOSITORY=https://cache:${PACKAGE_CACHE_TOKEN}@${PACKAGE_CACHE_URL#https://}/maven" >> "$GITHUB_ENV"
       - name: provision kotlinc, the box corpus and Native
         run: |
           set -euo pipefail
@@ -1047,7 +1052,10 @@ jobs:
         with:
           distribution: zulu
           java-version: '17.0.21+0.3.1'
-      - name: compiler plugin integration tests
+      # The plugin host's jars are fetched once here, in order, so the tests below never download:
+      # with KRUSTY_OFFLINE a jar that is not in the cache fails its test with the list of what is
+      # missing.
+      - name: provision the plugin host runtimes
         env:
           RUST_MIN_STACK: "134217728"
         run: |
@@ -1058,9 +1066,22 @@ jobs:
           source scripts/quiet-test-binary.sh
           phase_log_prefix=e2e
           export KRUSTY_BIN="$PWD/krusty"
+          run_test_binary plugin-host-provisioning "$KRUSTY_E2E_TIMEOUT_SECONDS" ./e2e-bin plugin_host_compiler_e2e::provisioning:: --include-ignored --test-threads=1
+      - name: compiler plugin integration tests
+        env:
+          RUST_MIN_STACK: "134217728"
+          KRUSTY_OFFLINE: "1"
+        run: |
+          set -euo pipefail
+          source scripts/test-gate-defaults.sh
+          source scripts/test-deadline.sh
+          source scripts/phase-timing.sh
+          source scripts/quiet-test-binary.sh
+          phase_log_prefix=e2e
+          export KRUSTY_BIN="$PWD/krusty"
           # The suite process has exited, so only each test's own kotlinc host (about 1.5 GiB) and the
-          # host's idle memory are reserved. `support::runtime` provisions the jars once per process,
-          # so parallel tests do not download them side by side.
+          # host's idle memory are reserved. The jars were provisioned by the step above, so the
+          # parallel tests download nothing.
           ignored_tests="$(./e2e-bin plugin_host_compiler_e2e:: --ignored --list --format=terse)"
           printf '%s\n' "$ignored_tests"
           grep -q ': test$' <<< "$ignored_tests"
@@ -1271,7 +1292,7 @@ jobs:
       - name: restore recorded kotlinc-native bytes
         if: matrix.target == 'native'
         id: native-recordings
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/restore-generation-cache
         with:
           path: target/cache/native-recordings
           key: recorded-kotlinc-native-bytes-${{ matrix.version }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1293,7 +1314,7 @@ jobs:
       - name: restore KLIB box reference bytes
         if: matrix.target != 'jvm'
         id: klib-recordings
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/restore-generation-cache
         with:
           path: target/cache/klib-references
           key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1325,7 +1346,7 @@ jobs:
       - name: restore recorded kotlinc bytes (${{ matrix.version }})
         if: matrix.target == 'jvm'
         id: recorded-bytes
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/restore-generation-cache
         with:
           path: target/cache/class-dumps
           key: recorded-kotlinc-bytes-conformance-${{ matrix.version }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1354,7 +1375,7 @@ jobs:
       # none yet, and only the entries that row read or compiled are saved or uploaded.
       - name: restore kotlinc box references (${{ matrix.version }})
         id: box-references
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/restore-generation-cache
         with:
           path: target/cache/ref-classes
           key: ${{ env.BOX_REFERENCES }}-${{ github.run_id }}-${{ github.run_attempt }}

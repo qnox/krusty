@@ -186,11 +186,13 @@ pub(super) fn default_property(
             setter_signature,
             format!("<set-{name}>"),
             vec![PreparedParameter {
+                origin: "DEFINED",
                 name: "<set-?>".to_owned(),
                 ty,
                 default: None,
                 vararg_element: None,
                 inline_modifier: crate::types::InlineParameterModifier::None,
+                assignable: false,
                 annotations: Vec::new(),
             }],
             Ty::Unit,
