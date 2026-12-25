@@ -53,7 +53,6 @@ pub(crate) use fake_overrides::emitted_body;
 mod initializer_capability_tests;
 pub(super) mod inline_functions;
 mod local_class;
-mod local_secondaries;
 mod member_accessors;
 use member_accessors::is_abstract_member;
 mod metadata_functions;
@@ -1440,6 +1439,10 @@ impl<'s> CallLinker for Linker<'_, 's> {
         fake_overrides::inherited_member(self, callee)
     }
 
+    fn file_private_class_name(&self, signature: &KlibIrSignature) -> Option<TypeName> {
+        super::same_library_class::classifier_name(&self.active_module, signature)
+    }
+
     fn link_local_function(
         &mut self,
         ir: &mut IrFile,
@@ -1599,6 +1602,21 @@ impl<'s> CallLinker for Linker<'_, 's> {
         )
     }
 
+    fn classifier_parameter_variance(
+        &self,
+        owner: TypeName,
+        index: usize,
+    ) -> crate::types::TypeVariance {
+        crate::assignable::TypeOracle::type_param_variance(
+            &super::same_library_class::MaterializedClassModel {
+                classes: self.local_classes,
+                public: self.sources.callees.class_type_oracle(),
+            },
+            owner,
+            index,
+        )
+    }
+
     fn link_constructor(
         &mut self,
         ir: &mut IrFile,
@@ -1733,6 +1751,7 @@ impl<'s> CallLinker for Linker<'_, 's> {
             if let Some(record) = super::same_library_class::declared_override(
                 identity,
                 self.sources.declarations,
+                self.sources.bodies,
                 supertypes,
                 property,
                 &|sub, owner| self.applied_supertype(sub, owner),

@@ -40,6 +40,7 @@ mod klib_types;
 mod lateinit_initialization;
 pub(crate) mod local_values;
 mod lowering_checkpoint;
+mod member_override_abi;
 mod object_instances;
 mod plugin_function;
 mod primitive_calls;
@@ -48,7 +49,6 @@ mod program_redeclarations;
 mod property_references;
 mod receiver_members;
 mod same_library_class;
-mod same_library_secondary;
 mod serialized_class_contract;
 mod site_containers;
 #[cfg(test)]
@@ -64,6 +64,7 @@ pub use callee_facts::KlibCalleeFacts;
 pub(crate) use callee_facts::{CallEdge, DeclaredInstancesInitialization};
 pub(crate) use class_headers::is_unpublished_member;
 pub(crate) use class_initialization::{
+    declaring_class_constructors, declaring_class_members, delegated_constructor_chain,
     delegated_superclass_constructor, initializing_constructors, value_class_overrides,
     InheritedDefault,
 };

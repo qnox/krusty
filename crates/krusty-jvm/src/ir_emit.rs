@@ -4100,7 +4100,7 @@ struct Emitter<'a> {
     /// The exact selector currently emitted by a safe-call guard. Its copied inline frame may
     /// need to adapt a value before the selector joins the null arm.
     active_safe_call_selector: Option<safe_calls::ActiveSafeCallSelector>,
-    /// Folded safe-call chain temporaries and non-null value-class guards across this body.
+    /// Folded safe-call chain exits, members and value-class guards across this body.
     safe_call_chains: safe_calls::SafeCallChainState,
     /// Every `Variable` index → the JVM type of the slot it owns (file-wide); a `value_ty(GetValue)`
     /// fallback for a slot not registered in `slots` (queried before its declaration emits, or after
@@ -5098,38 +5098,23 @@ impl<'a> Emitter<'a> {
         if !recv_ty.is_jvm_scalar() {
             unbox_prim_from(self.cw, code, recv_ty, owner_prim);
         }
+        let delta = if name == "inc" { 1 } else { -1 };
         match owner_prim {
             Ty::Long => {
-                code.push_long(1, self.cw);
-                if name == "inc" {
-                    code.ladd();
-                } else {
-                    code.lsub();
-                }
+                code.push_long(delta as i64, self.cw);
+                code.ladd();
             }
             Ty::Float => {
-                code.push_float(1.0, self.cw);
-                if name == "inc" {
-                    code.fadd();
-                } else {
-                    code.fsub();
-                }
+                code.push_float(delta as f32, self.cw);
+                code.fadd();
             }
             Ty::Double => {
-                code.push_double(1.0, self.cw);
-                if name == "inc" {
-                    code.dadd();
-                } else {
-                    code.dsub();
-                }
+                code.push_double(delta as f64, self.cw);
+                code.dadd();
             }
             _ => {
-                code.push_int(1, self.cw);
-                if name == "inc" {
-                    code.iadd();
-                } else {
-                    code.isub();
-                }
+                code.push_int(delta, self.cw);
+                code.iadd();
             }
         }
         let arithmetic_ty = owner_prim.int_arithmetic_repr();

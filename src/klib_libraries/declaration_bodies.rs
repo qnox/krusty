@@ -24,6 +24,7 @@ use crate::metadata::klib_ir::{
 use crate::types::{type_name_child, TypeName};
 
 mod body_facts;
+mod callee_reach;
 mod direct_member_slots;
 mod inheritance;
 mod js_external_members;
@@ -1071,7 +1072,9 @@ impl KlibDeclarationBodies {
         let signature = ir_signature(&identity.declaration);
         if let KlibDeclarationSignature::FileLocal { .. } = identity.declaration {
             let trees = &self.libraries[*self.modules.get(&identity.module)?];
-            let (arena, function) = trees.file_private_function(&signature)?;
+            // A member of a class private to its file is serialized under a file-local signature
+            // too: its tree declares it, as it declares a top-level function.
+            let (arena, function) = trees.file_local_declared_function(&signature)?;
             return Some((trees, arena, function));
         }
         let trees = &self.libraries[self.owner(&identity.module, &signature)?];
@@ -1796,12 +1799,7 @@ impl KlibDeclarationBodies {
         arena
             .call_symbols_in_body(function)
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
+            .filter_map(|declaration| self.reached_callee(&identity.module, &declaration))
             .collect()
     }
 
@@ -2208,12 +2206,7 @@ impl KlibDeclarationBodies {
             .callables
             .into_iter()
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
+            .filter_map(|declaration| self.host_or_linked_callee(module, &declaration))
             .collect();
         EmittedRootsReach { callables, objects }
     }
@@ -2292,11 +2285,12 @@ impl KlibDeclarationBodies {
                         })
                         .flatten(),
                 );
-                let mut roots = class_arena.class_member_roots(class);
+                let mut roots = class_arena.class_materialization_roots(class);
                 let delegations = class_arena.class_superclass_delegations(class);
                 delegations.iter().for_each(|delegation| {
-                    if let KlibIrExprKind::DelegatingConstructorCall(access) =
-                        &class_arena.expr(*delegation).kind
+                    if let Some(access) = class_arena
+                        .delegation(*delegation)
+                        .map(|(_, access)| access)
                     {
                         superclass_delegations.push(&access.symbol);
                     }
@@ -2347,12 +2341,7 @@ impl KlibDeclarationBodies {
             .emitted_callable_symbols_from(arena.class_initializer_roots(class), forms)
             .into_iter()
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
+            .filter_map(|declaration| self.host_or_linked_callee(&identity.module, &declaration))
             .collect()
     }
 

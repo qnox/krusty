@@ -63,7 +63,7 @@ use crate::metadata::klib_ir::tree::{
     KlibIrTypeOperator, KlibIrVariableId,
 };
 use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSymbol};
-use crate::types::{Ty, TypeName};
+use crate::types::{Ty, TypeName, TypeVariance};
 
 type Lowered<T> = Result<T, KlibBodyDeclineReason>;
 
@@ -502,6 +502,15 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// The name this unit gives the class private to its file `signature`. Template linkers
+    /// lower no such class.
+    fn file_private_class_name(
+        &self,
+        _signature: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Option<crate::types::TypeName> {
+        None
+    }
+
     fn link_local_function(
         &mut self,
         _ir: &mut IrFile,
@@ -619,6 +628,10 @@ pub(super) trait CallLinker {
     /// calling compilation's class model: what a star or `out` projection of that slot captures
     /// besides its own read type.
     fn classifier_parameter_bounds(&self, owner: TypeName, index: usize) -> Vec<Ty>;
+
+    /// The declared variance of the classifier `owner`'s type parameter at `index` in the calling
+    /// compilation's class model.
+    fn classifier_parameter_variance(&self, owner: TypeName, index: usize) -> TypeVariance;
 
     /// Constructor generic bounds consume explicit hierarchy/full-formal evidence without
     /// changing the independent operand-coercion capability.
@@ -1485,6 +1498,13 @@ impl<'a> BodyLowering<'a> {
         }
         if site.is_some_and(|site| captures_star_projection(actual, expected, site)) {
             return Ok(lowered);
+        }
+        // A value typed through `out` projections of the arguments the call binds exactly (a
+        // lambda of `(K) -> Box<out Any>?` where the call bound `T` to `Any` expects
+        // `(K) -> Box<Any>?`) has the representation of the expected type.
+        if actual != expected && super::type_evidence::same_representation(actual, expected) {
+            let coerced = self.coercion(lowered, expected);
+            return Ok(self.typed(coerced, expected));
         }
         // A body a compiler plugin generates may use a value of a type parameter's declared bound
         // as a value of the parameter, as an atomicfu helper initializes a `T` from the `Any?` its

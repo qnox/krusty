@@ -398,8 +398,21 @@ pub(super) fn declarations(
             // A private class's constructor delegates to a public superclass constructor, which
             // no call of its body names.
             state.pending.extend(
-                crate::klib_lowering::delegated_superclass_constructor(bodies, &identity)
+                crate::klib_lowering::delegated_constructor_chain(bodies, &identity)
+                    .into_iter()
                     .map(|superclass| (superclass, None)),
+            );
+            // A member of a class private to its library is lowered with the class's constructors.
+            state.pending.extend(
+                crate::klib_lowering::declaring_class_constructors(bodies, &identity)
+                    .into_iter()
+                    .map(|constructor| (constructor, None)),
+            );
+            // And the class's own members, which it is lowered with whole.
+            state.pending.extend(
+                crate::klib_lowering::declaring_class_members(bodies, &identity)
+                    .into_iter()
+                    .map(|member| (member, None)),
             );
             read_values(
                 platform,
@@ -1213,6 +1226,15 @@ fn walk_declared_instances(
     if !walk.objects.insert(class.classifier) {
         return Ok(());
     }
+    if let Some(initialization) = struct_companion_initialization(&class) {
+        walk.pending.extend(
+            initialization
+                .callees
+                .into_iter()
+                .map(|callee| (callee, Some(class.clone()))),
+        );
+        return Ok(());
+    }
     // The class is admitted against its superclass's constructor declaration, which the walk's own
     // facts do not select; every fact read of the admitted class below shares that admission.
     let superclasses = object_superclasses(platform, bodies, &class);
@@ -1555,8 +1577,8 @@ fn is_materialized_class_member(
 }
 
 /// The initialization edges of the object `class`, when its admitted initialization materializes
-/// it. Its private primary constructor has no provider declaration: the object's own members
-/// carry its class, and only its declaration creates its instance.
+/// it. The object's own members carry its class, and only its declaration creates its instance
+/// through its exact primary constructor.
 fn declared_instances_initialization(
     platform: &dyn SemanticPlatform,
     bodies: &KlibDeclarationBodies,
@@ -1566,10 +1588,26 @@ fn declared_instances_initialization(
     callees
         .object_initializations()
         .get_or_derive(class.classifier, callees, |frozen| {
+            if let Some(initialization) = struct_companion_initialization(class) {
+                return Ok(Some(initialization));
+            }
             let superclasses = object_superclasses(platform, bodies, class);
             let facts = with_realized_declarations(frozen.clone(), &superclasses);
             admitted_initialization(bodies, &facts, class)
         })
+}
+
+/// The initialization of an interop struct's generated companion: the `CStructVar.Type`
+/// constructor it delegates to with its size and alignment, which the unit builder synthesizes the
+/// object around, as Kotlin/Native does at link time.
+fn struct_companion_initialization(
+    class: &crate::libraries::KlibBodyClassContract,
+) -> Option<DeclaredInstancesInitialization> {
+    let struct_type = class.struct_type.as_ref()?;
+    Some(DeclaredInstancesInitialization {
+        callees: vec![struct_type.super_constructor.clone()],
+        objects: Vec::new(),
+    })
 }
 
 /// The declarations of the superclass constructors the object `class` delegates to, which its

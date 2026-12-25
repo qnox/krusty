@@ -16,6 +16,7 @@ pub(crate) struct MemberOverride {
     pub(crate) identity: KlibDependencyCallable,
     pub(crate) owner: TypeName,
     pub(crate) declared_parameters: Vec<Ty>,
+    pub(crate) declared_parameter_identities: Vec<crate::fir::ResolvedParameterIdentity>,
     pub(crate) declared_result: Ty,
     pub(crate) applied_parameters: Vec<Ty>,
     pub(crate) applied_result: Ty,
