@@ -1492,28 +1492,7 @@ impl<'a> FileLowering<'a> {
                         (rendered, cause)
                     }
                 };
-                // BOTH are written, the `null` cause included: an unwritten field is whatever the
-                // allocation left there, and the collector traces this one.
-                body.builder.ins().store(
-                    trusted(),
-                    message,
-                    this,
-                    model::EXTERNAL_BASE_FIELD_OFFSET as i32,
-                );
-                body.builder.ins().store(
-                    trusted(),
-                    cause,
-                    this,
-                    model::THROWABLE_CAUSE_OFFSET as i32,
-                );
-                // The stack the throwable was made on, taken where Kotlin/Native's `Throwable`
-                // takes it: once its own storage is written.
-                body.runtime_call_unchecked(
-                    "kt_throwable_capture_stack",
-                    &[any()],
-                    Ty::Unit,
-                    &[this],
-                )?;
+                body.write_throwable_base(this, message, cause)?;
             }
             // The prefix parameters that BACK a field, written after the base's constructor has
             // run — the same place the primary writes its own parameter-backed fields. A field
@@ -1906,28 +1885,7 @@ impl<'a> FileLowering<'a> {
                         (rendered, cause)
                     }
                 };
-                // BOTH are written, the `null` cause included: an unwritten field is whatever the
-                // allocation left there, and the collector traces this one.
-                body.builder.ins().store(
-                    trusted(),
-                    message,
-                    this,
-                    model::EXTERNAL_BASE_FIELD_OFFSET as i32,
-                );
-                body.builder.ins().store(
-                    trusted(),
-                    cause,
-                    this,
-                    model::THROWABLE_CAUSE_OFFSET as i32,
-                );
-                // The stack the throwable was made on, taken where Kotlin/Native's `Throwable`
-                // takes it: once its own storage is written.
-                body.runtime_call_unchecked(
-                    "kt_throwable_capture_stack",
-                    &[any()],
-                    Ty::Unit,
-                    &[this],
-                )?;
+                body.write_throwable_base(this, message, cause)?;
             }
             if !declaration.explicit_param_stores {
                 let mut next_field = 0;

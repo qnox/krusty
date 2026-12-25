@@ -68,10 +68,10 @@ pub(super) struct LoadedClassifier {
     /// only an exact dependency-identity join finds one.
     pub(super) private_externals: Vec<LoadedFunction>,
     pub(super) properties: Vec<LoadedProperty>,
-    /// The properties private to a class whose storage a target realizes itself
-    /// ([`retains_private_properties`]). Like a private constructor they name nothing in source:
+    /// The instance properties private to the class, whose storage a target may realize itself
+    /// (the stack a `Throwable` carries). Like a private constructor they name nothing in source:
     /// only an exact dependency-identity join finds one, which is how its library's own bodies
-    /// reach the storage.
+    /// reach the storage. Which of them a target realizes is that target's exact match.
     pub(super) private_properties: Vec<LoadedProperty>,
     /// Type aliases declared in this classifier's namespace.
     pub(super) type_aliases: Vec<AliasExpansion>,
@@ -117,18 +117,6 @@ impl LoadedClassifier {
     }
 }
 
-/// Whether the class `local` of `package` keeps its private properties for exact dependency
-/// joins. A target that lays out `kotlin.Throwable` itself realizes the storage its library's
-/// bodies read through private accessors (`stackTrace`, `stackTraceStrings`), so the standard
-/// library's own declaration of that class publishes them.
-fn retains_private_properties(
-    package: &[String],
-    local: &str,
-    compiler_builtin_owner: bool,
-) -> bool {
-    compiler_builtin_owner && package == ["kotlin"] && local == "Throwable"
-}
-
 /// The library a package fragment's classes are loaded for.
 #[derive(Clone, Copy)]
 pub(super) struct ClassOrigin<'a> {
@@ -136,6 +124,10 @@ pub(super) struct ClassOrigin<'a> {
     pub(super) module: Option<&'a str>,
     /// The KLIB is a C-interop library.
     pub(super) native_interop_library: bool,
+    /// The target lays out classes of this library itself, so it may realize the private storage
+    /// their own bodies read. The library then keeps its private instance properties for exact
+    /// dependency joins, and the target selects the ones it realizes.
+    pub(super) target_realizes_private_storage: bool,
     /// The library's serialized functions, which pair a member with its compiled entry.
     pub(super) compiled: &'a CompiledEntries,
 }
@@ -158,6 +150,7 @@ pub(super) fn load_package_classes(
     let ClassOrigin {
         module,
         native_interop_library,
+        target_realizes_private_storage,
         compiled,
     } = origin;
     let prefix = if package.is_empty() {
@@ -369,10 +362,9 @@ pub(super) fn load_package_classes(
         let mut properties = Vec::new();
         let mut associated_properties = Vec::new();
         let mut private_properties = Vec::new();
-        let retain_private = retains_private_properties(package, &local, compiler_builtin_owner);
         for declaration in std::mem::take(&mut class.properties) {
             let private = declaration.visibility == Visibility::Private;
-            if private && !(retain_private && !declaration.is_static) {
+            if private && !(target_realizes_private_storage && !declaration.is_static) {
                 continue;
             }
             let path = format!("{local}.{}", declaration.name);

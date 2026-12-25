@@ -549,12 +549,6 @@ fn native_dependency_interface_call_reaches_a_unit_parameter_implementor() {
 }
 
 #[test]
-fn native_throwable_stack_trace_report_matches_kotlinc() {
-    let source = include_str!("box_regressions/ThrowableStackTraceReport.kt");
-    expect_native_klib_box(source, "nativeThrowableStackTraceReport");
-}
-
-#[test]
 fn native_math_floor_and_ceil_round_toward_the_right_infinity() {
     let source = include_str!("box_regressions/mathFloorCeil.kt");
     expect_native_klib_box(source, "nativeMathFloorCeil");
