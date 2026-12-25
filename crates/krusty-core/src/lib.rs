@@ -24,7 +24,7 @@ mod type_name;
 pub mod types;
 
 pub use spelling::{
-    existing_type_name, existing_type_name_child, type_name, type_name_from,
+    existing_type_name, existing_type_name_child, multifile_facade_of, type_name, type_name_from,
     type_name_from_multifile_facade,
 };
 pub use type_name::{

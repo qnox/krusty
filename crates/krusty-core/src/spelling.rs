@@ -55,6 +55,26 @@ pub fn type_name_from_multifile_facade(names: &NameTree, part_id: NameId) -> Typ
     }
     name
 }
+/// The public multifile facade of the part class `part`: `CollectionsKt__CollectionsKt` is
+/// `CollectionsKt`. A class that is not a part is its own facade.
+pub fn multifile_facade_of(part: TypeName) -> TypeName {
+    let names = type_names();
+    let Some((facade_segment, _)) = names.segment(part.0).split_once("__") else {
+        return part;
+    };
+    if facade_segment.is_empty() {
+        return part;
+    }
+    let parent = names.parent(part.0).unwrap_or(NameTree::ROOT);
+    let Some((base, nested)) = split_nested_name(facade_segment) else {
+        return TypeName(names.child_of(parent, facade_segment));
+    };
+    let mut name = TypeName(names.child_of(parent, base));
+    for segment in nested_segments(nested) {
+        name = type_name_nested_child(name, segment);
+    }
+    name
+}
 /// The nested classifier segments of `nested`, split at `.` and `$`. A `$` right after a separator
 /// begins the next segment rather than separating an empty one, so kotlinc's `$$inlined$` copy
 /// (`A$f$$inlined$g$1`) keeps its own identity instead of collapsing onto `A$f$inlined$g$1`.
@@ -118,6 +138,18 @@ pub fn existing_type_name_child(parent: TypeName, segment: &str) -> Option<TypeN
 mod tests {
     use super::*;
     use crate::name_tree::NameTree;
+
+    #[test]
+    fn a_multifile_part_class_names_its_public_facade() {
+        assert_eq!(
+            multifile_facade_of(type_name("kotlin/collections/MapsKt__MapsKt")),
+            type_name("kotlin/collections/MapsKt")
+        );
+        assert_eq!(
+            multifile_facade_of(type_name("kotlin/collections/MapsKt")),
+            type_name("kotlin/collections/MapsKt")
+        );
+    }
 
     #[test]
     fn a_multifile_part_collapses_to_the_public_facade_identity() {

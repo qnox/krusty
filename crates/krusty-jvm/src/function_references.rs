@@ -159,15 +159,21 @@ fn external_reflection(
                 false,
             )
         }
-        // A Java static method is owned by its class, not by a file facade.
-        ExternalCallableKind::TopLevel | ExternalCallableKind::Extension => (
-            Some(callable.physical_owner),
-            physical_name.as_str(),
-            !matches!(
+        // A Java static method is owned by its class, not by a file facade. An inline-only
+        // function's body lives on a multifile part class that nothing can load, so kotlinc
+        // reflects the part's public facade.
+        ExternalCallableKind::TopLevel | ExternalCallableKind::Extension => {
+            let top_level = !matches!(
                 callable.declaration_owner,
                 Some(krusty::types::SemanticCallableOwner::Classifier(_))
-            ),
-        ),
+            );
+            let owner = if top_level {
+                krusty::types::multifile_facade_of(callable.physical_owner)
+            } else {
+                callable.physical_owner
+            };
+            (Some(owner), physical_name.as_str(), top_level)
+        }
         ExternalCallableKind::Member => (
             receiver.and_then(Ty::kotlin_class_internal),
             krusty::jvm::names::mapped_builtin_virtual_name(
