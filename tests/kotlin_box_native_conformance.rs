@@ -3755,3 +3755,12 @@ fn native_suspension_in_the_receiver_of_a_value_try_runs() {
     let source = include_str!("box_regressions/SuspensionInReceiverOfValueTry.kt");
     expect_native_klib_box(source, "SuspensionInReceiverOfValueTry");
 }
+
+/// A library body declares a local suspend function that captures a variable and suspends.
+#[test]
+fn native_official_dependency_declares_a_local_suspend_function() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyDeclaresALocalSuspendFunction.kt"),
+        "DependencyBodyDeclaresALocalSuspendFunction",
+    );
+}
