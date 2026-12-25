@@ -337,8 +337,15 @@ kotlinc VERSION=`just max-version`:
 platform-libraries VERSION=`just max-version`:
     #!/usr/bin/env bash
     set -euo pipefail
-    cargo build --profile gate -p krusty-cli --bin krusty
-    krusty="$PWD/target/gate/krusty"
+    # KRUSTY_BIN names a krusty binary built elsewhere (CI's tool-bins artifact), so a job that
+    # already has one never compiles the compiler again just to make libraries.
+    if [ -n "${KRUSTY_BIN:-}" ]; then
+      krusty="$KRUSTY_BIN"
+      [ -x "$krusty" ] || { echo "KRUSTY_BIN $krusty is not an executable krusty" >&2; exit 1; }
+    else
+      cargo build --profile gate -p krusty-cli --bin krusty
+      krusty="$PWD/target/gate/krusty"
+    fi
     out="$PWD/target/cache/platform-libraries"
     stamp="$out/{{VERSION}}/.made"
     digest="$(cat "$krusty" scripts/platform-libraries.sh | sha256sum | cut -d' ' -f1)"
