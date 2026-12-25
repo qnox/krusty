@@ -186,6 +186,7 @@ use candidate_display::{
     ambiguous_classifier_message, classifier_access_display_from_shape,
     inaccessible_classifier_message,
 };
+mod bare_type_arguments;
 mod capture_analysis;
 pub(crate) mod capture_field_order;
 mod capture_storage;
@@ -29866,53 +29867,6 @@ impl<'a> Checker<'a> {
             .map(|(_, expansion)| expansion)
     }
 
-    /// Resolve the type operand of `is`/`as`. Kotlin permits a generic typealias to be written as a
-    /// bare runtime type (`value is Alias`, `value as Alias`): every omitted alias parameter is a
-    /// star projection, while fixed components of the expansion remain exact. This is deliberately
-    /// separate from [`Self::type_ref_ty`], because an omitted argument in a declaration type is
-    /// still an arity error.
-    fn runtime_type_ref_ty(&mut self, scope: &CheckerScope<'_>, reference: &TypeRef) -> Ty {
-        let bare_alias = (reference.targs.is_empty()
-            && reference.arg.is_none()
-            && reference.fun_params.is_empty())
-        .then(|| {
-            scope
-                .type_alias(&reference.name)
-                .map(|alias| (alias.formals, alias.expansion))
-                .or_else(|| {
-                    self.scoped_source_alias_identity(scope, &reference.name)
-                        .and_then(|identity| self.source_alias_expansion(identity))
-                })
-                .filter(|(formals, _)| !formals.is_empty())
-        })
-        .flatten();
-        let Some((formals, expansion)) = bare_alias else {
-            return self.with_bare_outermost_type(reference, |checker| {
-                checker.type_ref_ty(scope, reference)
-            });
-        };
-
-        // Source alias parameters cannot declare bounds, so their star-projected readable upper
-        // bound is `Any?`, exactly as for an explicit `Alias<*>` application.
-        let star = Ty::star_projection(Ty::nullable(Ty::obj("kotlin/Any")));
-        let bindings = formals
-            .into_iter()
-            .map(|formal| (crate::types::TyParamName::from(formal), star))
-            .collect::<crate::symbol_resolver::GSigBinds>();
-        let mut resolved = crate::types::ty_subst_alias_expansion(expansion, &bindings);
-        if reference.definitely_non_null() {
-            resolved = definitely_non_null_ty(resolved);
-        }
-        if reference.nullable() && resolved != Ty::Error {
-            resolved = Ty::nullable(resolved);
-        }
-        if resolved != Ty::Error && !reference.is_import() {
-            self.resolved_type_tys
-                .insert((reference.span.lo, reference.span.hi), resolved);
-        }
-        resolved
-    }
-
     /// Resolve a type without emitting diagnostics (used for speculative smart-cast narrowing).
     fn type_ref_ty_silent(&self, scope: &CheckerScope<'_>, r: &TypeRef) -> Ty {
         let lexical_alias = scope.type_alias(&r.name).and_then(|alias| {
@@ -37007,6 +36961,12 @@ impl<'a> Checker<'a> {
             // unresolved reference.
             if !tt.contains_error() || function_shape.is_some() {
                 let operand_ty = self.type_test_operand_ty(scope, operand, ot);
+                if self
+                    .check_bare_rhs_type(scope, &ty, operand_ty, tt)
+                    .is_none()
+                {
+                    return Ty::Error;
+                }
                 let reified_target =
                     tt.non_null().is_ty_param() && scope.reified_tparam(&ty.name).is_some();
                 let erased = self.is_cast_erased(operand_ty, tt, reified_target);
@@ -37136,6 +37096,9 @@ impl<'a> Checker<'a> {
             // Cast validity and its result type are source semantics. Boxing, unboxing and a JVM
             // `checkcast` sequence are emission choices; a backend that cannot realize a valid cast
             // must fail in lowering instead of making the frontend reject Kotlin (`42 as T`).
+            let Some(tt) = self.check_bare_rhs_type(scope, &ty, operand_ty, tt) else {
+                return Ty::Error;
+            };
             // A safe cast `x as? T` has type `T?` — `null` on a runtime mismatch. For a primitive `T`
             // (`as? Int`) that nullable form is the boxed wrapper (`Int?`). A plain `x as T` keeps `T`.
             let tt = self.record_runtime_cast(scope, e, operand, operand_ty, tt, nullable);
