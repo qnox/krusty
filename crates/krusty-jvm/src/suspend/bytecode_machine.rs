@@ -27,7 +27,7 @@ use super::cps::{
     spliced_suspension_lambda_impls, TransformedMachine, TransformedSuspension,
 };
 use super::cps_returns::{ensure_fallthrough_return, return_tail_calls};
-use super::emission_facts::{ContinuationMetadata, MachineOutputs};
+use super::emission_facts::{ContinuationEnclosingMethod, ContinuationMetadata, MachineOutputs};
 use super::spill_layout::{suspension_points_in_order, SpillLayout};
 use super::{
     adopt_cps_signature, append_continuation, box_returns, build_continuation_class,
@@ -98,9 +98,21 @@ pub(super) fn route(
     // it as a fake one.
     let calls = suspensions
         .iter()
-        .filter(|suspension| !ir.is_unintercepted_suspension(suspension.call));
-    for suspension in calls.collect::<Vec<_>>() {
-        let continuation = ir.add_expr(IrExpr::CurrentContinuation);
+        .filter(|suspension| !ir.is_unintercepted_suspension(suspension.call))
+        .collect::<Vec<_>>();
+    let bound = super::function_continuation_bindings::bound_continuation_slots(
+        ir,
+        body,
+        &calls
+            .iter()
+            .map(|suspension| suspension.call)
+            .collect::<Vec<_>>(),
+    );
+    for suspension in calls {
+        let continuation = match bound.get(&suspension.call) {
+            Some(&slot) => ir.add_expr(IrExpr::GetValue(slot)),
+            None => ir.add_expr(IrExpr::CurrentContinuation),
+        };
         // A generated call that enters its line only where its operands begin (a reference
         // carrier's `invoke`) enters it at the continuation it now reads too.
         if let Some(line) = ir.dispatch_line(suspension.call) {
@@ -189,31 +201,33 @@ pub(super) fn route(
     // overridable member's is the `$suspendImpl` its body moves to, which takes the receiver first.
     let function = &ir.functions[fid as usize];
     let cps_params = super::physical_parameters(ir, fid, &function.params);
-    let (method, method_params, enclosing_function) =
+    let (method, method_params, enclosing_method) =
         match receiver.filter(|_| crate::suspend_impls::moves_to_suspend_impl(ir, fid)) {
-            Some(owner) => (
-                crate::suspend_impls::suspend_impl_name(&name),
-                std::iter::once(Ty::obj_name(owner))
-                    .chain(cps_params)
-                    .collect(),
-                None,
-            ),
-            None => (name, cps_params, Some(fid)),
+            Some(owner) => {
+                let impl_name = crate::suspend_impls::suspend_impl_name(&name);
+                (
+                    impl_name.clone(),
+                    std::iter::once(Ty::obj_name(owner))
+                        .chain(cps_params)
+                        .collect(),
+                    ContinuationEnclosingMethod::Named(impl_name),
+                )
+            }
+            None => (name, cps_params, ContinuationEnclosingMethod::Function(fid)),
         };
     // The arrays the transformer computes replace these when the continuation class is written.
     route.outputs.continuation_metadata.insert(
         krusty::types::type_name(&continuation_class),
         ContinuationMetadata {
-            m: method.clone(),
+            m: method,
             c: owner.replace('/', "."),
             v: 2,
             enclosing_class: owner,
-            enclosing_method: method,
+            enclosing_method,
             enclosing_descriptor: krusty::jvm::method_descriptors::ir_method_desc(
                 &method_params,
                 &function.ret,
             ),
-            enclosing_function,
             ..ContinuationMetadata::default()
         },
     );
@@ -406,7 +420,11 @@ pub(super) fn eligible_points(
 /// `$completion`. kotlinc's inliner finds the fake continuation there, and its transformer puts the
 /// real one in its place.
 fn binds_inline_continuation_operand(ir: &IrFile, declaration: ExprId) -> bool {
-    ir.invocation_operand_bindings.contains(&declaration)
+    (ir.invocation_operand_bindings.contains(&declaration)
+        || matches!(
+            ir.debug_local_provenance(declaration),
+            Some(krusty::ir::IrDebugLocalProvenance::InlineLambdaContinuation { depth: 1.. })
+        ))
         && matches!(
             ir.exprs[declaration as usize],
             IrExpr::Variable { init: Some(init), .. }

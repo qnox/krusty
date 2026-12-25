@@ -259,6 +259,7 @@ struct CheckedBodyRoot {
     span: Span,
     expression: Option<ExprId>,
     property_storage_type: Option<ResolvedTy>,
+    explicit_value_target: bool,
     value_target: Option<ResolvedTy>,
 }
 
@@ -339,6 +340,7 @@ fn check_expression_body_with_parameters_in_session(
             })?,
             expression: Some(root),
             property_storage_type: None,
+            explicit_value_target: false,
             value_target: None,
         },
         CheckedBodySignature {
@@ -369,6 +371,7 @@ fn check_body_unit_with_parameters_and_defaults(
         span: root_span,
         expression: root,
         property_storage_type,
+        explicit_value_target,
         value_target: root_value_target,
     } = body_root;
     let CheckedBodySignature {
@@ -383,6 +386,7 @@ fn check_body_unit_with_parameters_and_defaults(
         });
     }
     let mut checker = BodyFirChecker::new(unit, owner, root_span, origins, session);
+    checker.bind_missing_local_capture_environments(owner, root_span)?;
     if let Some(root) = root {
         let declaration = DeclarationId::from_raw(owner.raw());
         checker.property_reference_delegate =
@@ -448,7 +452,7 @@ fn check_body_unit_with_parameters_and_defaults(
         });
         let expression = match root_value_target {
             Some(_) if named_unit_function_effect => checker.expression(root)?,
-            Some(target) => checker.value_at_selected_boundary(root, target)?,
+            Some(target) => checker.root_value_at_boundary(root, target, explicit_value_target)?,
             None => checker.expression(root)?,
         };
         let statement = checker.body.add_statement(FirStatement {
@@ -501,7 +505,7 @@ fn bind_parameters_and_check_defaults(
             .is_some_and(|default| default.parameter == ordinal)
         {
             let default = defaults.next().expect("peeked constructor default");
-            let value = checker.value_at_selected_boundary(default.expression, parameter.ty)?;
+            let value = checker.value_at_coerced_boundary(default.expression, parameter.ty)?;
             let origin = checker.expression_origin(default.expression)?;
             checker.body.add_default_value(FirDefaultValue {
                 origin,
@@ -882,10 +886,11 @@ impl BodyFirChecker<'_> {
             declaration,
             enclosing_classifier,
         );
-        let mut class_context = enclosing_classifier
-            .and_then(|classifier| session.class_bodies.get(&classifier.declaration))
-            .cloned()
-            .unwrap_or_default();
+        let class_context = constructor_capture_bindings::initial_class_body_context(
+            index,
+            session,
+            enclosing_classifier,
+        );
         let indexed_enclosing_property = {
             let mut declaration = declaration;
             loop {
@@ -906,72 +911,6 @@ impl BodyFirChecker<'_> {
         let enclosing_property = properties::accessor_property(index, declaration)
             .or(class_context.enclosing_property)
             .or(indexed_enclosing_property);
-        let mut enclosing = enclosing_classifier
-            .and_then(|classifier| index.declaration_anchor(classifier.declaration))
-            .and_then(|anchor| anchor.owner);
-        let mut enclosing_depth = 1u32;
-        while let Some(classifier) =
-            enclosing.filter(|owner| index.classifier_header(*owner).is_some())
-        {
-            if let Some(outer) = session.class_bodies.get(&classifier) {
-                for (name, binding) in &outer.values {
-                    class_context
-                        .values
-                        .entry(name.clone())
-                        .or_insert(ClassCaptureBinding {
-                            enclosing_depth: binding
-                                .enclosing_depth
-                                .checked_add(enclosing_depth)
-                                .expect("too many enclosing local classifiers"),
-                            ..*binding
-                        });
-                }
-                class_context
-                    .capture_values
-                    .extend(outer.capture_values.iter().map(|(name, binding)| {
-                        (
-                            name.clone(),
-                            ClassCaptureBinding {
-                                enclosing_depth: binding
-                                    .enclosing_depth
-                                    .checked_add(enclosing_depth)
-                                    .expect("too many enclosing local classifiers"),
-                                ..*binding
-                            },
-                        )
-                    }));
-                for (statement, (depth, callable)) in &outer.callables {
-                    class_context.callables.entry(*statement).or_insert((
-                        depth
-                            .checked_add(enclosing_depth)
-                            .expect("too many enclosing local classifier bodies"),
-                        *callable,
-                    ));
-                }
-                class_context
-                    .receivers
-                    .extend(outer.receivers.iter().map(|binding| {
-                        ClassCaptureBinding {
-                            enclosing_depth: binding
-                                .enclosing_depth
-                                .checked_add(enclosing_depth)
-                                .expect("too many enclosing local classifiers"),
-                            semantic_receiver_depth: binding.semantic_receiver_depth.map(|depth| {
-                                depth
-                                    .checked_add(enclosing_depth)
-                                    .expect("too many enclosing receiver coordinates")
-                            }),
-                            ..*binding
-                        }
-                    }));
-            }
-            enclosing = index
-                .declaration_anchor(classifier)
-                .and_then(|anchor| anchor.owner);
-            enclosing_depth = enclosing_depth
-                .checked_add(1)
-                .expect("too many enclosing local classifiers");
-        }
         crate::trace_compiler!(
             "fir",
             "body capture context owner={:?} values={} delegates={} callables={} receivers={:?}",
@@ -1223,7 +1162,7 @@ impl BodyFirChecker<'_> {
             .expr_span(expression)
             .ok_or_else(|| self.failure(None, BodyCheckFailureKind::MissingSourceSpan))?;
         let target = self.resolved_type(span, Ty::Boolean)?;
-        self.value_at_selected_boundary(expression, target)
+        self.value_at_coerced_boundary(expression, target)
     }
 
     fn range_operation(kind: RangeKind) -> FirRangeOperation {
@@ -1670,10 +1609,9 @@ impl BodyFirChecker<'_> {
                                     self.concatenation_operand(*source, value)
                                 }
                             }
-                            TemplatePart::Str(value) => {
-                                let origin = self
-                                    .origins
-                                    .synthetic(cause, SyntheticOriginKind::StringTemplateLiteral);
+                            TemplatePart::Str(value, chunk, _) => {
+                                // kotlinc builds the constant at its text's own offsets.
+                                let origin = self.origins.source(self.source, *chunk);
                                 self.body.add_expr(FirExpr {
                                     origin,
                                     ty: ResolvedTy::new(Ty::String)
@@ -2381,6 +2319,7 @@ impl BodyFirChecker<'_> {
                 name,
                 ty,
                 init,
+                ..
             } => {
                 let initializer =
                     self.with_lambda_binding(name, |checker| checker.expression(*init))?;
@@ -2413,8 +2352,14 @@ impl BodyFirChecker<'_> {
                     return Err(self.failure(None, BodyCheckFailureKind::MissingSourceSpan));
                 };
                 let local_ty = self.resolved_type(type_span, local_ty)?;
-                let conversion =
-                    self.selected_value_conversion(*init, initializer, local_ty, origin)?;
+                let conversion = self.selected_boundary_conversion(
+                    *init,
+                    initializer,
+                    local_ty,
+                    origin,
+                    ty.is_some(),
+                    false,
+                )?;
                 FirStatementKind::Local {
                     target: self.bind_variable(name, local_ty, *is_var, false),
                     ty: local_ty,
@@ -2425,7 +2370,7 @@ impl BodyFirChecker<'_> {
                     conversion,
                 }
             }
-            Stmt::LocalLateinit { name, ty } => {
+            Stmt::LocalLateinit { name, ty, .. } => {
                 let local_ty = self.info.resolved_type(ty).ok_or_else(|| {
                     self.failure(Some(ty.span), BodyCheckFailureKind::UnresolvedTypeSyntax)
                 })?;
@@ -2453,12 +2398,7 @@ impl BodyFirChecker<'_> {
                         self.file.stmt_spans.get(statement.0 as usize).copied(),
                         object.as_ref(),
                     )?;
-                    FirExprKind::BackingFieldWrite {
-                        target,
-                        dispatch_receiver,
-                        value: self.expression(*value)?,
-                        conversion: None,
-                    }
+                    self.backing_field_write_kind(target, dispatch_receiver, *value, origin)?
                 } else if let Some(binding) = self.lexical_binding(name) {
                     match binding {
                         outer_values::LexicalBinding::LocalDelegate(delegate)
@@ -2470,14 +2410,13 @@ impl BodyFirChecker<'_> {
                             binding,
                         } => self.delegated_write(statement, enclosing_depth, *binding, *value)?,
                         outer_values::LexicalBinding::Local(binding) => {
-                            let checked = self.expression(*value)?;
                             let cause = self.expression_origin(*value)?;
+                            let (checked, conversion) =
+                                self.checked_assigned_value(*value, binding.ty, cause)?;
                             FirExprKind::ValueWrite {
                                 target: binding.value,
                                 value: checked,
-                                conversion: self.selected_value_conversion(
-                                    *value, checked, binding.ty, cause,
-                                )?,
+                                conversion,
                             }
                         }
                         outer_values::LexicalBinding::OuterValue {
@@ -2491,15 +2430,14 @@ impl BodyFirChecker<'_> {
                                 binding,
                                 name,
                             );
-                            let checked = self.expression(*value)?;
                             let cause = self.expression_origin(*value)?;
+                            let (checked, conversion) =
+                                self.checked_assigned_value(*value, binding.ty, cause)?;
                             FirExprKind::CapturedValueWrite {
                                 enclosing_depth,
                                 source: binding.value,
                                 value: checked,
-                                conversion: self.selected_value_conversion(
-                                    *value, checked, binding.ty, cause,
-                                )?,
+                                conversion,
                             }
                         }
                         outer_values::LexicalBinding::ClassValue(binding) => {
@@ -2511,8 +2449,11 @@ impl BodyFirChecker<'_> {
                                     ),
                                 ));
                             }
-                            let value = self.expression(*value)?;
-                            self.class_storage_shared_write_kind(binding, origin, value, None)?
+                            let (checked, conversion) =
+                                self.checked_assigned_value(*value, binding.ty, origin)?;
+                            self.class_storage_shared_write_kind(
+                                binding, origin, checked, conversion,
+                            )?
                         }
                     }
                 } else if let Some(StmtLowering::DeferredPropertyWrite {
@@ -2546,13 +2487,8 @@ impl BodyFirChecker<'_> {
                             .signature(header.declaration)
                             .map(|signature| signature.result)
                             .ok_or_else(missing_target)?;
-                        let checked_value = self.expression(*value)?;
-                        let conversion = self.selected_value_conversion(
-                            *value,
-                            checked_value,
-                            value_target,
-                            origin,
-                        )?;
+                        let (checked_value, conversion) =
+                            self.checked_assigned_value(*value, value_target, origin)?;
                         FirExprKind::PropertyWrite {
                             target: FirPropertyTarget::of_module(target),
                             dispatch_receiver,
@@ -2564,12 +2500,7 @@ impl BodyFirChecker<'_> {
                             delegated_forwarder: None,
                         }
                     } else {
-                        FirExprKind::BackingFieldWrite {
-                            target,
-                            dispatch_receiver,
-                            value: self.expression(*value)?,
-                            conversion: None,
-                        }
+                        self.backing_field_write_kind(target, dispatch_receiver, *value, origin)?
                     }
                 } else if let Some(property) =
                     self.source_property_write(statement, None, *value)?

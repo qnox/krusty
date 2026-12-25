@@ -2,6 +2,7 @@
 
 mod annotation_application;
 mod annotation_argument_provenance;
+pub mod applier_target;
 mod array_factories;
 pub(crate) mod builtin_declaration;
 pub mod builtin_member_realization;
@@ -39,6 +40,7 @@ pub(crate) mod intrinsic_const_numeric;
 pub(crate) mod intrinsic_const_string;
 mod klib_body_accessor;
 mod klib_body_class;
+mod klib_compiled_function;
 mod linear_memory;
 mod member_flags;
 mod member_handle;
@@ -75,8 +77,8 @@ pub(crate) use call_realization::KlibBodyCallableShape;
 pub use call_realization::KlibBodyCompanionReceiver;
 pub use call_realization::{
     CFunctionAbi, CStructMember, DefaultCallRealization, DirectCFunction, ExternalCallableKind,
-    ExternalCallableRealization, ExternalPropertyRealization, KlibBodyCallable,
-    KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
+    ExternalCallableRealization, ExternalDeclarationOrder, ExternalPropertyRealization,
+    KlibBodyCallable, KlibDeclarationSignature, KlibDependencyCallable, NonvirtualCallRealization,
     OverriddenCallKind, OverriddenCallRealization,
 };
 pub use call_sig::{map_call_sig_args, required_arity, COMPOSABLE_ANNOTATION};
@@ -115,6 +117,7 @@ pub use dependency_callable_signature::DependencyCallableSignature;
 pub use inline_kind::InlineKind;
 pub use klib_body_accessor::DependencyGetterSignature;
 pub(crate) use klib_body_accessor::{KlibAccessorRole, KlibBodyAccessor};
+pub use klib_compiled_function::KlibCompiledFunctionParameters;
 pub use krusty_core::enhanced_nullability::{EnhancedResult, TypeEnhancement};
 pub use param_flags::ParamFlags;
 pub use physical_parameter_plan::PhysicalParameterSlot;
@@ -152,14 +155,14 @@ pub(crate) use core_builtins::add_core_builtin_declarations;
 pub use generic_signature::{GenericReturnPolicy, GenericSig};
 pub use inline_body::{
     InlineBodyCall, InlineBodyCallReceiver, InlineBodyDefault, InlineBodyFrame, InlineBodyPlan,
-    InlineBodyRecovery, InlineBodySource, InlineBodyValue, InlineCollectionAppend,
-    InlineCollectionCapacity, InlineCollectionLocalNames, InlineIterationIndex,
-    InlineIterationTraversal,
+    InlineBodySource, InlineBodyValue, InlineCollectionAppend, InlineCollectionCapacity,
+    InlineCollectionLocalNames, InlineIterationIndex, InlineIterationTraversal,
 };
 #[cfg(test)]
 pub(crate) use klib_body_class::test_fixture as klib_body_class_fixture;
 pub(crate) use klib_body_class::{
-    KlibBodyClassContract, KlibBodyClassParameters, KlibClassStorage, KlibStoredField,
+    c_struct_var_type, CStructVarType, CompiledConstructorEntry, KlibBodyClassContract,
+    KlibBodyClassParameters, KlibClassStorage, KlibStoredField, STRUCT_TYPE,
 };
 pub use linear_memory::LinearMemoryOperation;
 pub use member_flags::LmFlags;
@@ -815,6 +818,18 @@ pub trait SemanticPlatform: crate::symbol_source::SymbolSource + Send + Sync {
         _property: &str,
     ) -> PropertySet {
         PropertySet::default()
+    }
+
+    /// The writable face of a read-only synthetic accessor `property` seen through a Kotlin
+    /// receiver whose scope declares the paired setter. Targets without accessor-property interop
+    /// return nothing.
+    fn kotlin_receiver_synthetic_setter(
+        &self,
+        _source: &dyn crate::symbol_source::SymbolSource,
+        _receiver: Ty,
+        _property: &PropertyInfo,
+    ) -> Option<PropertyInfo> {
+        None
     }
 
     /// Resolve a built-in type's SIMPLE name (`List`, `Map`, `Comparable`) to its front-end internal

@@ -97,11 +97,14 @@ impl super::Emitter<'_> {
             }
             // `break`/`continue` are `Nothing`-typed: in value position (e.g. `x ?: break`) they diverge
             // — emit the jump and push nothing; the consuming branch is dead past this point.
-            IrExpr::Break { label } => {
-                self.emit_loop_transfer(e, label, true, code);
+            IrExpr::Break {
+                label,
+                inline_return,
+            } => {
+                self.emit_loop_transfer(e, label, true, *inline_return, code);
             }
             IrExpr::Continue { label } => {
-                self.emit_loop_transfer(e, label, false, code);
+                self.emit_loop_transfer(e, label, false, false, code);
             }
             IrExpr::Const(constant) => constant_emission::emit(constant, code, self.cw),
             IrExpr::ForwardedSuperArgument { .. } => {
@@ -156,6 +159,7 @@ impl super::Emitter<'_> {
                 ty,
                 interface,
                 operation,
+                declaration,
             } => {
                 let (receiver, name, ty, interface, operation) = (
                     *receiver,
@@ -172,6 +176,7 @@ impl super::Emitter<'_> {
                         name: &name,
                         ty: &ty,
                         interface,
+                        declaration: *declaration,
                     },
                     code,
                 );
@@ -201,6 +206,7 @@ impl super::Emitter<'_> {
                         name: &name,
                         ty: &ty,
                         interface,
+                        declaration: None,
                     },
                     value,
                     code,
@@ -1383,11 +1389,7 @@ impl super::Emitter<'_> {
                 self.emit_enum_values(Ty::obj_name(*classifier), code);
             }
             IrExpr::EnumEntries { classifier } => {
-                let fq = classifier.render();
-                let m = self
-                    .cw
-                    .methodref(&fq, "getEntries", "()Lkotlin/enums/EnumEntries;");
-                code.invokestatic(m, 0, 1);
+                self.emit_enum_entries_property(*classifier, code);
             }
             IrExpr::ReifiedClassMarker {
                 name,

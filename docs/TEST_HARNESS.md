@@ -86,7 +86,12 @@ when the test step fails. These are outputs of the original attempt, not diagnos
 - `gate` is a Cargo *profile* (`--profile gate`), never a target directory. `--target-dir target/gate`
   or `CARGO_TARGET_DIR=target/gate` silently builds the *dev* profile into `target/gate/debug`; the
   harness refuses that shape. It also prunes orphan `*.rcgu.o` codegen temporaries (left by any rustc
-  killed mid-build) older than six hours before building — cargo never garbage-collects `target/`
+  killed mid-build) older than six hours before building, and old incremental sessions: per
+  `<profile>/incremental/<crate>-<hash>/` it keeps the newest finalized session and any younger than
+  `KRUSTY_TARGET_PRUNE_SESSION_HOURS` (default 24), and deletes the rest. It never touches a `-working`
+  session, a session whose rustc `s-<stamp>-<id>.lock` is held (probed with `flock -n`), a symlink, or
+  anything outside the target dir. `KRUSTY_TARGET_PRUNE_DRY_RUN=1` lists what would go without deleting
+  (`scripts/test-target-hygiene.sh`, run by `just lint-tests`). Cargo never garbage-collects `target/`
   itself, so stale profile/feature variants still need an occasional
   `cargo clean -p krusty -p krusty-cli -p krusty-lsp --profile gate` (drops only workspace crates,
   keeps third-party deps).
@@ -930,6 +935,25 @@ Performance-relevant harness state:
   stops another pool's server that has been idle for five seconds, or waits. A cold run that reaches
   every oracle at once otherwise holds six server JVMs beside the test process.
   `KRUSTY_SERVER_MEMORY_MIB=<n>` sets the budget, `0` removes it.
+- `scripts/smoke.sh` bounds cargo's job count (`CARGO_BUILD_JOBS`) by the memory free when each of
+  its cargo runs starts (`scripts/memory-workers.sh --available`, MemAvailable), at 2048 MiB a job
+  beside a 2048 MiB reservation. The footprint is measured: building every test binary the smoke
+  check runs peaked at 8.4 GiB of rustc resident memory with 4 jobs on a 4-CPU host, while the lib
+  tests are one process of 1.3 GiB. A 16 GiB host that is otherwise idle keeps one job per CPU; a
+  sandbox whose memory other builds share gets fewer jobs instead of the kernel's OOM kill. An
+  explicit `CARGO_BUILD_JOBS` is kept.
+- `scripts/smoke.sh` holds a machine-wide advisory lock (`flock` on
+  `${XDG_RUNTIME_DIR:-/tmp}/krusty-build.lock`, or `KRUSTY_BUILD_LOCK`) around each of its heavy cargo
+  runs (the test binaries, the CLI, the clippy baseline; `scripts/build-lock.sh`), so smoke runs that
+  share a machine build one after another instead of together: the job bound above looks at free
+  memory only when a build starts, and two builds that start while memory looks free are both killed.
+  A run that has to wait prints `smoke: waiting for another build ...`. The lock is on a file
+  descriptor, so the kernel drops it when its holder dies; it is held around a build, never across a
+  run, so conformance lanes are not queued behind another run's build. The wait is the length of the
+  build in front: minutes after a cold build, seconds after a warm incremental one, and a run that only
+  needs a warm rebuild still waits for a cold one ahead of it. `KRUSTY_SMOKE_NO_BUILD_LOCK=1` skips
+  the lock; a host without `flock` builds unlocked after a note. `run-tests.sh` and the dev loops do
+  not take it.
 - Directory classpath entries are shipped into the box runner's per-request classloader, so lib
   static state is fresh per `box()` call and runner JVMs are shared across tests.
 

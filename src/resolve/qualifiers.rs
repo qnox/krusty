@@ -1,6 +1,6 @@
 //! Left-to-right qualified-name resolution over the common symbol-source boundary.
 
-use crate::ast::ExprId;
+use crate::ast::{Expr, ExprId, File, IncDecAccess, Stmt};
 use crate::libraries::ClassifierDeclaration;
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::TypeName;
@@ -49,6 +49,9 @@ pub(super) enum QualifierError {
     UnresolvedSegment {
         expression: Option<ExprId>,
         name: String,
+        /// Zero-based position of the failing segment in a written type path. An expression chain
+        /// locates its segment by `expression` and has none.
+        segment: Option<u32>,
     },
     AmbiguousRoot {
         expression: Option<ExprId>,
@@ -59,6 +62,43 @@ pub(super) enum QualifierError {
 pub(super) enum QualifierInput<'a> {
     Expression(ExprId),
     Root(&'a str),
+}
+
+/// Collect the expanded `++`/`--` operands that evaluate to runtime values and must be bound once
+/// before the read and write.
+pub(super) fn incdec_runtime_operands(
+    file: &File,
+    access: &IncDecAccess,
+    mut resolve_qualifier: impl FnMut(ExprId) -> Result<ResolvedQualifier, QualifierError>,
+) -> Vec<ExprId> {
+    let index_access = matches!(
+        file.stmt(access.store),
+        Stmt::AssignIndex { .. } | Stmt::AssignSafeIndex { .. }
+    );
+    access
+        .operands
+        .iter()
+        .copied()
+        .filter(|operand| {
+            !matches!(file.expr(*operand), Expr::Name(name) if super::super_calls::is_super_qualifier(name))
+                && is_incdec_runtime_operand(resolve_qualifier(*operand), index_access)
+        })
+        .collect()
+}
+
+/// Whether an expanded `++`/`--` operand evaluates to a runtime value that must be bound once
+/// before the read and write. Property accesses treat a classifier prefix (`A.x++`, `Host.y++`)
+/// as a static qualifier; index accesses (`A[1]++`, `Host[1]++`, `m[Key]++`) evaluate object
+/// and companion classifiers as runtime singleton values.
+fn is_incdec_runtime_operand(
+    qualifier: Result<ResolvedQualifier, QualifierError>,
+    index_access: bool,
+) -> bool {
+    match qualifier {
+        Ok(ResolvedQualifier::Value) | Err(QualifierError::NotANameChain { .. }) => true,
+        Ok(ResolvedQualifier::Classifier(_)) => index_access,
+        Ok(ResolvedQualifier::Package(_)) | Err(_) => false,
+    }
 }
 
 pub(super) fn classifier_identity<S: SymbolSource + ?Sized>(
@@ -96,6 +136,7 @@ fn walk_qualifier_with_binding_identity<S: SymbolSource + ?Sized>(
     let mut declaration_identity = None;
     let mut classifier_segment = prefix.classifier().map(|_| first_segment.saturating_sub(1));
     for (offset, (segment_expression, segment)) in segments.iter().enumerate() {
+        let written = first_segment + u32::try_from(offset).expect("too many qualifier segments");
         prefix = match prefix {
             ResolvedQualifier::Value => {
                 return Ok((ResolvedQualifier::Value, None, classifier_segment))
@@ -105,9 +146,7 @@ fn walk_qualifier_with_binding_identity<S: SymbolSource + ?Sized>(
                 let record = source.classifier_symbols(namespace, segment);
                 if let Some(classifier) = record.classifier_name {
                     declaration_identity = record.classifier_declaration.clone();
-                    classifier_segment.get_or_insert(
-                        first_segment + u32::try_from(offset).expect("too many qualifier segments"),
-                    );
+                    classifier_segment.get_or_insert(written);
                     ResolvedQualifier::Classifier(classifier)
                 } else if let Some(child) = subpackage(source, package, segment) {
                     declaration_identity = None;
@@ -116,6 +155,7 @@ fn walk_qualifier_with_binding_identity<S: SymbolSource + ?Sized>(
                     return Err(QualifierError::UnresolvedSegment {
                         expression: *segment_expression,
                         name: segment.clone(),
+                        segment: Some(written),
                     });
                 }
             }
@@ -126,6 +166,7 @@ fn walk_qualifier_with_binding_identity<S: SymbolSource + ?Sized>(
                     return Err(QualifierError::UnresolvedSegment {
                         expression: *segment_expression,
                         name: segment.clone(),
+                        segment: Some(written),
                     });
                 };
                 declaration_identity = record.classifier_declaration.clone();
@@ -185,6 +226,7 @@ pub(super) fn walk_qualifier_namespace_facets_with_binding_identity<S: SymbolSou
     Err(QualifierError::UnresolvedSegment {
         expression: root_expression,
         name: root_name.to_string(),
+        segment: Some(0),
     })
 }
 
@@ -204,6 +246,7 @@ pub(super) fn qualifier_path<S: SymbolSource + ?Sized>(
         return Err(QualifierError::UnresolvedSegment {
             expression: None,
             name: String::new(),
+            segment: Some(0),
         });
     };
     let prefix = if let Some(classifier) = scoped_root {
@@ -218,6 +261,7 @@ pub(super) fn qualifier_path<S: SymbolSource + ?Sized>(
         return Err(QualifierError::UnresolvedSegment {
             expression: *root_expression,
             name: root_name.clone(),
+            segment: Some(0),
         });
     };
     walk_qualifier(source, prefix, &segments[1..])
@@ -269,6 +313,7 @@ pub(super) fn classifier_path_with_binding_identity<S: SymbolSource + ?Sized>(
         return Err(QualifierError::UnresolvedSegment {
             expression: None,
             name: String::new(),
+            segment: Some(0),
         });
     };
     let (prefix, root_declaration) = if let Some(classifier) = scoped_root {
@@ -293,6 +338,7 @@ pub(super) fn classifier_path_with_binding_identity<S: SymbolSource + ?Sized>(
             return Err(QualifierError::UnresolvedSegment {
                 expression: *root_expression,
                 name: root_name.clone(),
+                segment: Some(0),
             });
         }
     };
@@ -312,6 +358,7 @@ pub(super) fn classifier_path_with_binding_identity<S: SymbolSource + ?Sized>(
                     .find(|segment| !segment.is_empty())
                     .unwrap_or_default()
                     .to_string(),
+                segment: u32::try_from(segments.len().saturating_sub(1)).ok(),
             })
         }
     }
@@ -365,7 +412,82 @@ mod tests {
             Err(QualifierError::UnresolvedSegment {
                 expression: None,
                 name: "Tail".to_string(),
+                segment: Some(1),
             })
+        );
+    }
+
+    /// `A` at the root, `A.A` nested in it, and nothing else.
+    struct RepeatedNesting;
+
+    impl SymbolSource for RepeatedNesting {
+        fn package_exists(&self, _: TypeName, _: &str) -> bool {
+            false
+        }
+
+        fn symbols(
+            &self,
+            namespace: SymbolNamespace,
+            name: &str,
+        ) -> std::sync::Arc<crate::libraries::ResolvedSymbols> {
+            let classifier = |internal: &str| {
+                std::sync::Arc::new(crate::libraries::ResolvedSymbols {
+                    classifier_name: Some(crate::types::type_name(internal)),
+                    classifier_declaration: Some(ClassifierDeclaration::Ordinary(
+                        crate::types::type_name(internal),
+                    )),
+                    classifier: Some(std::sync::Arc::new(
+                        crate::libraries::LibraryType::declaration_header(),
+                    )),
+                    ..Default::default()
+                })
+            };
+            match (namespace, name) {
+                (SymbolNamespace::Package(package), "A") if package == TypeName::ROOT => {
+                    classifier("A")
+                }
+                (SymbolNamespace::Classifier(owner), "A")
+                    if owner == crate::types::type_name("A") =>
+                {
+                    classifier("A$A")
+                }
+                _ => std::sync::Arc::new(crate::libraries::ResolvedSymbols::default()),
+            }
+        }
+    }
+
+    fn failing_segment(path: &[&str]) -> (String, Option<u32>) {
+        let segments = path
+            .iter()
+            .map(|segment| (None, segment.to_string()))
+            .collect::<Vec<_>>();
+        match walk_qualifier_namespace_facets_with_binding_identity(
+            &RepeatedNesting,
+            Some(crate::types::type_name("A")),
+            None,
+            path[0],
+            &segments[1..],
+        ) {
+            Err(QualifierError::UnresolvedSegment { name, segment, .. }) => (name, segment),
+            other => panic!("expected an unresolved segment, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_failing_segment_is_located_by_position_not_by_spelling() {
+        // `A.Q.C` fails at its middle segment; `A.A.Z` after a repeated `A`; `A.A.A` fails at the
+        // second `A`, whose spelling the resolved first `A` shares.
+        assert_eq!(
+            failing_segment(&["A", "Q", "C"]),
+            ("Q".to_string(), Some(1))
+        );
+        assert_eq!(
+            failing_segment(&["A", "A", "Z"]),
+            ("Z".to_string(), Some(2))
+        );
+        assert_eq!(
+            failing_segment(&["A", "A", "A"]),
+            ("A".to_string(), Some(2))
         );
     }
 
@@ -431,6 +553,85 @@ mod tests {
                 )),
                 Some(1),
             )),
+        );
+    }
+
+    #[test]
+    fn incdec_runtime_operand_spills_classifiers_only_for_index_accesses() {
+        let classifier = crate::types::type_name("example/Singleton");
+        let package = crate::types::type_name("example");
+
+        assert!(is_incdec_runtime_operand(
+            Ok(ResolvedQualifier::Value),
+            false
+        ));
+        assert!(is_incdec_runtime_operand(
+            Ok(ResolvedQualifier::Value),
+            true
+        ));
+        assert!(is_incdec_runtime_operand(
+            Err(QualifierError::NotANameChain {
+                expression: ExprId(0),
+            }),
+            false,
+        ));
+        assert!(is_incdec_runtime_operand(
+            Err(QualifierError::NotANameChain {
+                expression: ExprId(0),
+            }),
+            true,
+        ));
+
+        assert!(!is_incdec_runtime_operand(
+            Ok(ResolvedQualifier::Classifier(classifier)),
+            false,
+        ));
+        assert!(is_incdec_runtime_operand(
+            Ok(ResolvedQualifier::Classifier(classifier)),
+            true,
+        ));
+
+        for index_access in [false, true] {
+            assert!(!is_incdec_runtime_operand(
+                Ok(ResolvedQualifier::Package(package)),
+                index_access,
+            ));
+            assert!(!is_incdec_runtime_operand(
+                Err(QualifierError::UnresolvedSegment {
+                    expression: None,
+                    name: "Missing".to_string(),
+                    segment: None,
+                }),
+                index_access,
+            ));
+            assert!(!is_incdec_runtime_operand(
+                Err(QualifierError::AmbiguousRoot {
+                    expression: None,
+                    name: "Clash".to_string(),
+                }),
+                index_access,
+            ));
+        }
+    }
+
+    #[test]
+    fn package_only_qualified_classifier_failure_reports_the_missing_tail() {
+        let result = walk_qualifier_namespace_facets_with_binding_identity(
+            &crate::libraries::EmptySymbolSource,
+            None,
+            None,
+            "kotlin",
+            &[(None, "Missing".to_string())],
+        )
+        .map(|(resolved, _, _)| resolved);
+
+        assert_eq!(
+            result,
+            Err(QualifierError::UnresolvedSegment {
+                expression: None,
+                name: "Missing".to_string(),
+                segment: Some(1),
+            })
         );
     }
 }

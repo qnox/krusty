@@ -11,6 +11,7 @@ mod analysis;
 mod annotation_publication;
 mod builtin_formals;
 mod retention;
+mod script_definition_lookup;
 mod signature_default_containers;
 mod signature_forward_references;
 mod streaming;
@@ -322,6 +323,164 @@ fn settle_generated_class_names_stays_fail_closed_without_released_syntax() {
             released_syntax: false,
         },
     ));
+}
+
+fn assert_single_unresolved_reference(
+    diagnostics: &DiagSink,
+    source: &str,
+    identifier: &str,
+    context: &str,
+) {
+    let start = source
+        .find(identifier)
+        .unwrap_or_else(|| panic!("{context}: missing `{identifier}` in source"))
+        as u32;
+    let actual: Vec<_> = diagnostics
+        .diags
+        .iter()
+        .map(|diag| {
+            (
+                diag.file,
+                diag.span,
+                diag.editor_span,
+                diag.severity,
+                diag.name,
+                diag.kind,
+                diag.msg.as_str(),
+            )
+        })
+        .collect();
+    let expected_msg = format!("Unresolved reference '{identifier}'.");
+    assert_eq!(
+        actual,
+        vec![(
+            0,
+            crate::diag::Span::new(start, start + identifier.len() as u32),
+            None,
+            crate::diag::Severity::Error,
+            Some(crate::diag::names::UNRESOLVED_REFERENCE),
+            crate::diag::DiagnosticKind::Compiler,
+            expected_msg.as_str(),
+        )],
+        "{context}: unexpected diagnostics"
+    );
+}
+
+#[test]
+fn local_classifier_inline_host_body_reports_errors_once() {
+    let source = "class Host {\n\
+                  fun brokenHost(): Int {\n\
+                      val obj = object {\n\
+                          var local = 1\n\
+                          inline fun run(block: () -> Int): Int {\n\
+                              local += 1\n\
+                              return block()\n\
+                          }\n\
+                      }\n\
+                      val unused: Int = missingValue\n\
+                      return obj.run { 40 }\n\
+                  }\n\
+              }\n";
+    let inputs = [SourceInput::kotlin(source).with_file_stem("LocalInlineHostDiag")];
+    let mut diagnostics = DiagSink::new();
+    let analysis = analyze_source_set_in_and_prepare(
+        &inputs,
+        crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+        &crate::features::Session::default(),
+        |_, _| {},
+        &mut diagnostics,
+    );
+    assert!(analysis.streamed.is_some(), "Pass 1 must finalize");
+    let _census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+    assert_single_unresolved_reference(&diagnostics, source, "missingValue", "LocalInlineHostDiag");
+}
+
+#[test]
+fn local_classifier_inline_member_reports_errors_once() {
+    // Ordinary-member errors alongside a valid inline method exercise the full Pass-1 -> Pass-2
+    // scratch capture probe and verify diagnostics inside local/anonymous classes are not doubled.
+    for (stem, source) in [
+        (
+            "AnonymousOrdinaryWithInlineDiag",
+            "class Host(private val tag: Int) {\n\
+                 fun broken(): Int {\n\
+                     val obj = object {\n\
+                         var local = 1\n\
+                         inline fun run(): Int = tag + local\n\
+                         fun fail(): Int = missingValue\n\
+                     }\n\
+                     return obj.run() + obj.fail()\n\
+                 }\n\
+             }\n",
+        ),
+        (
+            "LocalClassOrdinaryWithInlineDiag",
+            "class Host(private val tag: Int) {\n\
+                 fun broken(): Int {\n\
+                     class Local {\n\
+                         var local = 1\n\
+                         inline fun run(): Int = tag + local\n\
+                         fun fail(): Int = missingValue\n\
+                     }\n\
+                     val l = Local()\n\
+                     return l.run() + l.fail()\n\
+                 }\n\
+             }\n",
+        ),
+    ] {
+        let inputs = [SourceInput::kotlin(source).with_file_stem(stem)];
+        let mut diagnostics = DiagSink::new();
+        let analysis = analyze_source_set_in_and_prepare(
+            &inputs,
+            crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+            &crate::features::Session::default(),
+            |_, _| {},
+            &mut diagnostics,
+        );
+        assert!(analysis.streamed.is_some(), "{stem}: Pass 1 must finalize");
+        let _census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+        assert_single_unresolved_reference(&diagnostics, source, "missingValue", stem);
+    }
+
+    // Errors directly inside the inline method are reported once in Pass 1 and never doubled.
+    for (stem, source) in [
+        (
+            "AnonymousInlineDiag",
+            "class Host {\n\
+                 fun broken(): Int {\n\
+                     val obj = object {\n\
+                         var local = 1\n\
+                         inline fun run(): Int = missingInline + local\n\
+                     }\n\
+                     return obj.run()\n\
+                 }\n\
+             }\n",
+        ),
+        (
+            "LocalClassInlineDiag",
+            "class Host {\n\
+                 fun broken(): Int {\n\
+                     class Local {\n\
+                         var local = 1\n\
+                         inline fun run(): Int = missingInline + local\n\
+                     }\n\
+                     return Local().run()\n\
+                 }\n\
+             }\n",
+        ),
+    ] {
+        let inputs = [SourceInput::kotlin(source).with_file_stem(stem)];
+        let mut diagnostics = DiagSink::new();
+        let analysis = analyze_source_set_in_and_prepare(
+            &inputs,
+            crate::frontend::PlatformProvider::jvm(Box::new(EmptySymbolSource)),
+            &crate::features::Session::default(),
+            |_, _| {},
+            &mut diagnostics,
+        );
+        let _census = crate::compiler::check_frontend_only(analysis, &mut diagnostics);
+        assert_single_unresolved_reference(&diagnostics, source, "missingInline", stem);
+    }
 }
 
 #[test]
