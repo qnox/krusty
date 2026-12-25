@@ -22,7 +22,13 @@
 #      processes over the whole workspace exhaust a 16 GB machine). Cargo's job count is bounded by
 #      the memory the machine has free when each of these cargo runs starts (see cargo_jobs below),
 #      so a sandbox whose memory several builds share is not OOM-killed; an idle 16 GB, 4-CPU host
-#      still runs 4 jobs;
+#      still runs 4 jobs. Each of these cargo runs (the test binaries, the CLI, clippy) also holds a
+#      machine-wide advisory lock (scripts/build-lock.sh, `flock` on ${XDG_RUNTIME_DIR:-/tmp}/
+#      krusty-build.lock, dropped by the kernel when its holder dies), so the builds of concurrent smoke
+#      runs take turns and print `smoke: waiting for another build ...` instead of being OOM-killed
+#      together. The lock is held around a build only, never across a run, so conformance lanes are not
+#      queued behind another run's build; a warm build waits as long as the build in front of it
+#      (minutes, if that one is cold), and KRUSTY_SMOKE_NO_BUILD_LOCK=1 skips the wait;
 #   4. the lib tests of krusty and of the backend crates;
 #   5. the e2e modules (`tests/*_e2e.rs`) this change touches, and those that name a plugin whose
 #      source (`src/plugins/<name>/`) it touches, then the build-tools packaging
@@ -49,6 +55,7 @@
 # 7200), KRUSTY_SMOKE_DIAGNOSTICS=1 (always run the diagnostics lane),
 # KRUSTY_SMOKE_BYTE_IDENTITY=0 (sample the newest version's JVM lane too, skipping the whole-corpus
 # byte-identity run; its deadline is KRUSTY_SMOKE_BYTE_IDENTITY_TIMEOUT_SECONDS, default 3600),
+# KRUSTY_SMOKE_NO_BUILD_LOCK=1 (skip the machine-wide build lock, below),
 # KRUSTY_JDK_CACHE (where missing JDK 8, 11, 17, 21 and 25 are downloaded),
 set -euo pipefail
 
@@ -57,6 +64,7 @@ repo_root="$(cd "$script_dir/.." && pwd)"
 cd "$repo_root"
 source scripts/test-gate-defaults.sh
 source scripts/test-deadline.sh
+source scripts/build-lock.sh
 
 base="${1:-origin/master}"
 git rev-parse --verify --quiet "$base^{commit}" >/dev/null || {
@@ -280,10 +288,14 @@ for package in "${libs[@]}"; do build+=(-p "$package"); done
 step "building test binaries (${build[*]})"
 cargo_jobs
 artifacts="$(mktemp)"
-cargo test --no-run --profile gate "${build[@]}" --message-format=json \
-  | tee >(jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' >&2) \
-  | jq -r 'select(.reason == "compiler-artifact" and .executable != null)
-      | [.target.name, (.target.kind | join(",")), .executable] | @tsv' >"$artifacts"
+build_test_binaries() {
+  cargo_jobs
+  cargo test --no-run --profile gate "${build[@]}" --message-format=json \
+    | tee >(jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' >&2) \
+    | jq -r 'select(.reason == "compiler-artifact" and .executable != null)
+        | [.target.name, (.target.kind | join(",")), .executable] | @tsv' >"$artifacts"
+}
+with_build_lock build_test_binaries
 binary() { # <target name> <target kind>
   awk -F'\t' -v n="$1" -v k="$2" '$1 == n && $2 == k { path = $3 } END { print path }' "$artifacts"
 }
@@ -296,11 +308,14 @@ binary() { # <target name> <target kind>
 # first among them, so a lone CLI build compiled the compiler a second time. Here every unit is
 # already fresh and only the CLI's own crates compile and link. A run that builds no test target
 # (no lane, no e2e module) has no feature set to share, and the build is then its own.
+build_cli_binary() {
+  cargo_jobs
+  cargo build --profile gate "${build[@]}" -p krusty-cli --bin krusty
+}
 build_cli() {
   [ -z "${KRUSTY_BIN:-}" ] || return 0
   step "building the CLI (beside the test binaries' units)"
-  cargo_jobs
-  cargo build --profile gate "${build[@]}" -p krusty-cli --bin krusty
+  with_build_lock build_cli_binary
   export KRUSTY_BIN="${CARGO_TARGET_DIR:-$repo_root/target}/gate/krusty"
 }
 
@@ -311,8 +326,11 @@ finish_lint
 # OOM kill on a 16 GB machine even with one job each. So it runs here, once the build is done and
 # its rustc is gone, not beside it.
 step "clippy baseline on the merge with origin/master (after the build, never beside it)"
-cargo_jobs
-(cd "$merge_dir" && just clippy-baseline-check)
+clippy_baseline_check() {
+  cargo_jobs
+  (cd "$merge_dir" && just clippy-baseline-check)
+}
+with_build_lock clippy_baseline_check
 
 step "lib tests"
 for package in "${libs[@]}"; do
