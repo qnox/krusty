@@ -23,6 +23,9 @@ use crate::metadata::klib_ir::{
 };
 use crate::types::{type_name_child, TypeName};
 
+/// The origin a producer records for a property accessor it generates.
+pub(crate) const DEFAULT_PROPERTY_ACCESSOR: &str = "DEFAULT_PROPERTY_ACCESSOR";
+
 mod body_facts;
 mod direct_member_slots;
 mod inheritance;
@@ -1487,6 +1490,36 @@ impl KlibDeclarationBodies {
             }
         }
         found
+    }
+
+    /// Whether `signature` is the getter of a property its class declares `val` with the default
+    /// accessor and no override, in `module` itself. kotlinc smart casts a read of such a property
+    /// after a `null` test, as it does a local `val`, because nothing can change what the getter
+    /// answers; a property another module declares, a `var`, a custom or delegated getter, and an
+    /// overridable property do not qualify.
+    pub(crate) fn module_stable_property_getter(
+        &self,
+        module: &str,
+        signature: &KlibIrSignature,
+    ) -> bool {
+        let Some((arena, class)) = self.module_class_declaring(module, signature) else {
+            return false;
+        };
+        class.members.iter().any(|member| {
+            let KlibIrMember::Property(property) = member else {
+                return false;
+            };
+            let Some(getter) = property.getter.map(|getter| arena.function(getter)) else {
+                return false;
+            };
+            getter.base.symbol.signature == *signature
+                && getter.base.origin == DEFAULT_PROPERTY_ACCESSOR
+                && getter.dispatch_receiver.is_some()
+                && crate::metadata::semantic::declaration_modality(getter.base.flags)
+                    == crate::metadata::semantic::KotlinModality::Final
+                && property.setter.is_none()
+                && property.backing_field.is_some()
+        })
     }
 
     /// Whether the one public class `signature` serialized for `module` declares an enum's

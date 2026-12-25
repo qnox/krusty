@@ -30,6 +30,7 @@ impl JvmSignatureFormatter<'_> {
         if !retains_generic_type_use(*ty) {
             return None;
         }
+        let wildcards = self.boxed_generic_value_class_mode(*ty, wildcards);
         let signature = self.ty_at(ty, wildcards)?;
         (signature != super::super::ir_type_desc(ty)).then_some(signature)
     }

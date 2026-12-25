@@ -61,6 +61,9 @@ pub(super) struct LoadedClassifier {
     /// serialized identity (a delegation to a private primary constructor). They name nothing in
     /// source: only an exact dependency-identity join finds one.
     pub(super) private_constructors: Vec<LoadedConstructor>,
+    /// Whether the class is private, or nested in a private class: no source names it, so it is
+    /// published only for the exact dependency-identity join.
+    pub(super) hidden: bool,
     /// Instance members and member extensions.
     pub(super) functions: Vec<LoadedFunction>,
     /// The `external` functions private to the class, which its library's own bodies call by their
@@ -101,6 +104,7 @@ impl LoadedClassifier {
                     .map(|constructor| constructor.declaration.visibility)
             }),
             compiled_constructors: self.compiled_constructors.clone(),
+            hidden: self.hidden,
             struct_type: None,
         }
     }
@@ -170,6 +174,9 @@ pub(super) fn load_package_classes(
             .collect::<Vec<_>>();
         // The classes around each declaration, outermost first, as its signatures name them.
         let mut containers = Vec::with_capacity(chain_keys.len());
+        // A class private to its class, or nested in one, no source names: only its library's own
+        // bodies reach its members, by their exact identity.
+        let mut hidden = false;
         for (key, simple) in chain_keys.iter().zip(&segments) {
             let class = classes.get(key.as_str()).ok_or_else(|| {
                 unsignable(
@@ -178,13 +185,8 @@ pub(super) fn load_package_classes(
                     format!("enclosing class {key} is absent from its fragment"),
                 )
             })?;
-            if class.visibility == Visibility::Private {
-                break;
-            }
+            hidden |= class.visibility == Visibility::Private;
             containers.push((*simple, class.type_params.clone(), class.is_expect));
-        }
-        if containers.len() != chain_keys.len() {
-            continue;
         }
         let chain = containers
             .iter()
@@ -391,6 +393,7 @@ pub(super) fn load_package_classes(
                 native_interop_library,
                 compiler_builtin_owner,
                 shape,
+                hidden,
                 module: module.map(str::to_owned),
                 modality: class.modality,
                 is_value: crate::metadata::semantic::class_is_value(class.metadata_flags),

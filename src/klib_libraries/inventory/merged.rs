@@ -56,6 +56,9 @@ pub(super) struct MergedPackage {
     pub(super) functions: HashMap<TypeName, Vec<Arc<LoadedFunction>>>,
     pub(super) properties: HashMap<TypeName, Vec<Arc<LoadedProperty>>>,
     pub(super) classifiers: HashMap<TypeName, Arc<LoadedClassifier>>,
+    /// The classes private to their class, or nested in one, which no source names: only an exact
+    /// dependency identity finds a member of one.
+    pub(super) hidden_classifiers: HashMap<TypeName, Arc<LoadedClassifier>>,
     pub(super) type_aliases: HashMap<TypeName, AliasExpansion>,
     /// Companion extensions by the classifier they are named through.
     pub(super) companion_functions: HashMap<TypeName, Vec<CompanionExtension<Arc<LoadedFunction>>>>,
@@ -81,6 +84,7 @@ impl MergedPackage {
             functions: HashMap::default(),
             properties: HashMap::default(),
             classifiers: HashMap::default(),
+            hidden_classifiers: HashMap::default(),
             type_aliases: HashMap::default(),
             companion_functions: HashMap::default(),
             companion_properties: HashMap::default(),
@@ -150,6 +154,13 @@ impl MergedPackage {
             }
             for (classifier, loaded) in &package.classes {
                 let classifier = *classifier;
+                if loaded.hidden {
+                    inventory
+                        .hidden_classifiers
+                        .entry(classifier)
+                        .or_insert_with(|| loaded.clone());
+                    continue;
+                }
                 for function in loaded.functions.iter().chain(&loaded.associated_functions) {
                     inventory.intrinsics.insert(function);
                 }
@@ -564,7 +575,7 @@ impl MergedPackage {
                     (extension.placement(classifier), &extension.loaded)
                 }
                 PublishedFunction::Shared(Store::Member { classifier, index }) => {
-                    let loaded = &self.classifiers[&classifier];
+                    let loaded = self.identified_class(classifier, &identity.module);
                     (
                         crate::libraries::CallablePlacement::Member {
                             owner: classifier,
@@ -581,10 +592,26 @@ impl MergedPackage {
                         ),
                         access_owner: Some(classifier),
                     },
-                    &self.classifiers[&classifier].associated_functions[index],
+                    &self
+                        .identified_class(classifier, &identity.module)
+                        .associated_functions[index],
                 ),
             },
         )
+    }
+
+    /// The class of an exact dependency identity: the published or the hidden class that
+    /// `module` declares. Two modules may declare a class of one qualified name, so the name
+    /// alone does not identify it.
+    fn identified_class(&self, classifier: TypeName, module: &str) -> &LoadedClassifier {
+        [
+            self.classifiers.get(&classifier),
+            self.hidden_classifiers.get(&classifier),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|class| class.module.as_deref() == Some(module))
+        .expect("an identity indexes a class its module declares")
     }
 
     fn dependency_identities(&self) -> &DependencyIdentities {
@@ -592,7 +619,9 @@ impl MergedPackage {
             .get_or_init(|| DependencyIdentities::of(self))
     }
 
-    /// The class contract of `classifier`, the class a singleton edge dispatches to.
+    /// The class contract of the published class `classifier`, the class a singleton edge
+    /// dispatches to. A hidden class has none by name: only its exact dependency identity names it
+    /// (`dependency_declaring_class`).
     pub(super) fn class_body_contract(
         &self,
         classifier: TypeName,
@@ -618,7 +647,7 @@ impl MergedPackage {
             // A file-private function is top-level; no class declares one.
             crate::libraries::KlibDeclarationSignature::FileLocal { .. } => None,
         }?;
-        Some((owner, &self.classifiers[&owner]))
+        Some((owner, self.identified_class(owner, &identity.module)))
     }
 
     /// The constructor serialized under exactly `identity`, with the class that declares it.
@@ -637,7 +666,7 @@ impl MergedPackage {
         let (classifier, position) = self
             .dependency_identities()
             .constructor(&identity.module, signature)?;
-        let loaded = &self.classifiers[&classifier];
+        let loaded = self.identified_class(classifier, &identity.module);
         Some((
             classifier,
             loaded,
@@ -674,7 +703,10 @@ impl MergedPackage {
         let classifier = self
             .dependency_identities()
             .enum_member(&identity.module, &identity.declaration)?;
-        Some((classifier, &self.classifiers[&classifier]))
+        Some((
+            classifier,
+            self.identified_class(classifier, &identity.module),
+        ))
     }
 
     /// The property whose getter or setter is serialized under exactly `identity`, at its
@@ -706,7 +738,7 @@ impl MergedPackage {
                     (extension.placement(classifier), &extension.loaded, None)
                 }
                 Store::Member { classifier, index } => {
-                    let loaded = &self.classifiers[&classifier];
+                    let loaded = self.identified_class(classifier, &identity.module);
                     (
                         crate::libraries::CallablePlacement::Member {
                             owner: classifier,
@@ -717,7 +749,7 @@ impl MergedPackage {
                     )
                 }
                 Store::Associated { classifier, index } => {
-                    let loaded = &self.classifiers[&classifier];
+                    let loaded = self.identified_class(classifier, &identity.module);
                     (
                         super::super::classifier_records::block_member_placement(classifier),
                         &loaded.associated_properties[index],
