@@ -1443,3 +1443,44 @@ fn a_valued_body_ending_in_an_inlined_loop_before_its_blocks_return_lowers() {
         .expect("the return after the inlined loop is never reached");
     validated(unit.ir());
 }
+
+/// The expansion of a call of a suspend inline function replaces the call with its body, so the
+/// site is no longer a suspension point: the expanded body's own suspensions are the points the
+/// coroutine rewrite splits at, and a leftover registration makes it treat the whole body as one.
+#[test]
+fn an_expanded_call_site_is_no_longer_registered_as_a_suspension() {
+    use crate::types::Ty;
+
+    fn function(ret: Ty, body: u32) -> crate::ir::IrFunction {
+        crate::ir::IrFunction {
+            name: "f".to_owned(),
+            params: Vec::new(),
+            ret,
+            body: Some(body),
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: Vec::new(),
+        }
+    }
+
+    let mut ir = IrFile::default();
+    // suspend inline fun suspending() = 7
+    let seven = ir.add_expr(IrExpr::Const(IrConst::Int(7)));
+    let suspending = ir.add_fun(function(Ty::Int, seven));
+    ir.inline_only_fns.insert(suspending);
+    ir.suspend_funs.push(suspending);
+    ir.facts_mut(suspending).params = Some(crate::ir::FnParamInfo::source_names(Vec::new()));
+
+    let site = ir.exprs.len();
+    let call = ir.add_expr(IrExpr::Call {
+        callee: Box::new(Callee::local(suspending)),
+        dispatch_receiver: None,
+        args: Vec::new(),
+    });
+    ir.add_fun(function(Ty::Int, call));
+    ir.suspend_calls.insert(call, Ty::Int);
+    super::super::body_unit::inline_functions::expand_calls_from(&mut ir, site)
+        .expect("the call expands");
+    assert!(matches!(ir.expr(call), IrExpr::Block { .. }));
+    assert_eq!(ir.suspend_calls.get(&call), None);
+}
