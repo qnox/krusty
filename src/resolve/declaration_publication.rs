@@ -1459,10 +1459,8 @@ impl Checker<'_> {
             {
                 ret.apply(signature.ret, &mut spelling);
             }
-            if spelling == Spelled::default() {
-                self.lambda_result_spellings.remove(&expression);
-            } else {
-                self.lambda_result_spellings.insert(expression, spelling);
+            if let Some(facts) = self.lambda_body_facts.get_mut(&expression) {
+                facts.result_spelling = spelling;
             }
         }
         if fact.is_none() {

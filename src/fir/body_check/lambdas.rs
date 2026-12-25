@@ -84,7 +84,7 @@ impl BodyFirChecker<'_> {
                 .or_else(|| self.file.lambda_call_labels.get(&expression.0));
             (crate::fir::FirLambdaForm::Literal, label.cloned())
         };
-        let body_facts = self.info.lambda_body_facts.get(&expression).copied();
+        let body_facts = self.info.lambda_body_facts.get(&expression);
         body.mark_source_lambda(
             crate::fir::FirSourceLambda::new(
                 form,
@@ -95,10 +95,8 @@ impl BodyFirChecker<'_> {
                 label,
             )
             .with_result_spelling(
-                self.info
-                    .lambda_result_spellings
-                    .get(&expression)
-                    .cloned()
+                body_facts
+                    .map(|facts| facts.result_spelling.clone())
                     .unwrap_or_default(),
             ),
         );
