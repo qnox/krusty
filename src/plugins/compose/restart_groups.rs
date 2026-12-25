@@ -364,6 +364,8 @@ fn add_composer_parameters(ir: &mut IrFile, facts: &RestartableFunction) {
         .facts_mut(function)
         .params
         .get_or_insert_with(Default::default);
+    // `$composer` is a variable of the function whether or not it has a body that assigns it.
+    parameters.assignable.push(parameters.identities.len());
     parameters
         .identities
         .push(IrParameterIdentity::producer_value("$composer"));
@@ -1132,10 +1134,17 @@ fn pass_composer_to_member(
     *args = physical;
 }
 
+/// The type a parameter has once the plugin ran. A defaulted reference parameter is nullable, since
+/// a call that omits it passes `null` in its place (`ComposerParamTransformer`).
 fn physical_type(parameter: &TrackedParameter) -> Ty {
-    match (parameter.lambda, parameter.ty.kind()) {
+    let ty = match (parameter.lambda, parameter.ty.kind()) {
         (Some(_), TyKind::Fun(signature)) => runtime::composable_function_of(signature),
         _ => parameter.ty,
+    };
+    if parameter.default.is_some() && placeholder(parameter.ty) == IrConst::Null {
+        Ty::nullable(ty)
+    } else {
+        ty
     }
 }
 
