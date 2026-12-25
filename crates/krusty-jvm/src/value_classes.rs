@@ -619,7 +619,7 @@ pub(crate) fn lower_value_classes(
         })
         .collect();
 
-    let inline_declared_slots = inline_body_slots::declared_slots(ir, &under);
+    let inline_own_parameters = inline_body_slots::own_parameters(ir);
     let mut slot_types = slot_types;
     // The source parameters, before an override of a generic member takes some of them boxed.
     let declared_params = orig_params.clone();
@@ -871,7 +871,7 @@ pub(crate) fn lower_value_classes(
                 let physical_is_ref = f
                     .params
                     .get(k)
-                    .is_some_and(parameter_guards::holds_reference);
+                    .is_some_and(parameter_guards::parameter_holds_reference);
                 if chk.is_some() && (!physical_is_ref || declared_drops_guard) {
                     *chk = None;
                 }
@@ -1491,7 +1491,7 @@ pub(crate) fn lower_value_classes(
             s4_bodies.push((init, slots.clone()));
         }
     }
-    append_inline_body_scopes(ir, &mut s4_bodies, &slot_types, &inline_declared_slots);
+    append_inline_body_scopes(ir, &mut s4_bodies, &slot_types, &inline_own_parameters);
     // Map each reachable target expr to its body's slot map. A real lambda body belongs only to its
     // lifted function; traversing it from the enclosing `Lambda` expression would interpret the same
     // slot indices in the wrong function scope.
@@ -2477,7 +2477,7 @@ pub(crate) fn lower_value_classes(
             bodies.push((init, slots.clone()));
         }
     }
-    append_inline_body_scopes(ir, &mut bodies, &slot_types, &inline_declared_slots);
+    append_inline_body_scopes(ir, &mut bodies, &slot_types, &inline_own_parameters);
     sole_property_concat::keep_erased_parts(ir, callables, &sole_property_coercions, &under);
     for (root, slots) in &bodies {
         let root = *root;
