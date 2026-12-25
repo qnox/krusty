@@ -3272,6 +3272,8 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         let result_constraint = signature_call_result_constraint(signature_result_constraint);
         let expected =
             signature_result_constraint.map(crate::fir::SignatureCallResultConstraint::expected);
+        let declared_expected = signature_result_constraint
+            .and_then(crate::fir::SignatureCallResultConstraint::declared_expected);
         let ordinary_argument_types = arguments
             .iter()
             .map(|argument| argument.ty.get())
@@ -3342,7 +3344,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 mapped.family(projected.arguments()),
                 &type_arguments,
                 projected.callables(),
-                expected.map(crate::fir::ResolvedTy::get),
+                declared_expected.map(crate::fir::ResolvedTy::get),
             );
             crate::trace_compiler!(
                 "signature",
@@ -3369,7 +3371,7 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
             );
             let result = projected::published_result(captures.as_ref(), result);
             let parameters = projected::published_parameters(captures.as_ref(), parameters);
-            let returned = Self::open_result(&selected, &type_arguments, expected, result);
+            let returned = Self::open_result(&selected, &type_arguments, declared_expected, result);
             let postponed_bindings = projected.selected_bindings(&selected);
             let argument_types = mapped.selected_types(&selected);
             let parameter_by_argument = Self::selected_argument_parameters(
