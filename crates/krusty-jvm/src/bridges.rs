@@ -915,6 +915,7 @@ fn superclass_method_bridges(
             target_name,
             property_implementation: None,
             suspends: edge.suspend && !suspend_function_supertype,
+            forwarded_member: None,
         });
         if packed_arguments {
             if let Some(arrays) = argument_arrays.as_deref_mut() {
@@ -946,11 +947,11 @@ fn property_bridges(
     } = *facts;
     let internal_name = target.fq_name;
     for &edge in property_overrides {
-        let implementation_property = match edge.implementation {
-            krusty::fir::ResolvedPropertyOverrideTarget::Module(declaration) => {
+        let implementation_property = match edge.implementation.checked() {
+            Some(krusty::fir::ResolvedPropertyOverrideTarget::Module(declaration)) => {
                 ir.checked_properties.get(&declaration)
             }
-            krusty::fir::ResolvedPropertyOverrideTarget::External(_) => None,
+            _ => None,
         };
         let declared_here = match target.active_cid {
             Some(cid) => match edge.implementation_getter {
@@ -983,15 +984,16 @@ fn property_bridges(
         let target_getter = if let Some(function) = edge.implementation_getter {
             ir.functions[function as usize].name.clone()
         } else {
-            match edge.implementation {
-                krusty::fir::ResolvedPropertyOverrideTarget::Module(property) => {
+            match edge.implementation.checked() {
+                Some(krusty::fir::ResolvedPropertyOverrideTarget::Module(property)) => {
                     property_accessor(ir, property, false)
                         .map(|function| ir.functions[function as usize].name.clone())
                         .unwrap_or_else(|| source_getter.clone())
                 }
-                krusty::fir::ResolvedPropertyOverrideTarget::External(target) => {
+                Some(krusty::fir::ResolvedPropertyOverrideTarget::External(target)) => {
                     external_method_name(callables, target)?
                 }
+                None => return Err(SkipReason::Bridges),
             }
         };
         let sees_internal = sees_internal_member(
@@ -1008,12 +1010,12 @@ fn property_bridges(
             property_target_is_internal(ir, callables, edge.overridden, true)?;
         let internal_getter_bridge = sees_internal
             && overridden_getter_internal
-            && !property_target_is_internal(ir, callables, edge.implementation, false)?;
+            && !property_implementation_is_internal(ir, callables, edge, false)?;
         let internal_setter_bridge = sees_internal
             && edge.overridden_setter_value.is_some()
             && edge.implementation_mutable
             && overridden_setter_internal
-            && !property_target_is_internal(ir, callables, edge.implementation, true)?;
+            && !property_implementation_is_internal(ir, callables, edge, true)?;
         // Same rule as a method: an internal accessor belongs to a friend. Visibility decides
         // that, not a `$` in the JVM name. Another visible property of the Kotlin name does not
         // make this class the internal slot's override.
@@ -1035,7 +1037,7 @@ fn property_bridges(
         let getter_results =
             PropertyGetterResults::of(ir, callables, target, edge, override_results)?;
         let contexts = if target.active_cid.is_some() {
-            context_parameter_types(ir, edge.implementation)
+            implementation_context_parameter_types(ir, edge)
         } else {
             edge.implementation_contexts.clone()
         };
@@ -1106,12 +1108,12 @@ fn property_bridges(
             _ if declared_here => {
                 BridgeOrder::declared(implementation_property.map(|property| property.source_order))
             }
-            _ => BridgeOrder::inherited(match edge.implementation {
-                krusty::fir::ResolvedPropertyOverrideTarget::Module(property) => superclasses
+            _ => BridgeOrder::inherited(match edge.implementation.checked() {
+                Some(krusty::fir::ResolvedPropertyOverrideTarget::Module(property)) => superclasses
                     .module
                     .property_source_order(property)
                     .unwrap_or(u32::MAX),
-                krusty::fir::ResolvedPropertyOverrideTarget::External(_) => u32::MAX,
+                _ => u32::MAX,
             }),
         };
         let pushed_before = sink.bridges.len();
@@ -1183,8 +1185,36 @@ pub(super) fn value_class_result_difference(ir: &IrFile, declared: Ty, implement
         })
 }
 
-/// The context parameters the module property `target` declares, which its accessors take before
-/// the value.
+fn property_implementation_is_internal(
+    ir: &IrFile,
+    callables: &krusty::backend::CheckedBackendCallables,
+    edge: &krusty::ir::IrPropertyOverride,
+    setter: bool,
+) -> Result<bool, SkipReason> {
+    match edge.implementation.checked() {
+        Some(target) => property_target_is_internal(ir, callables, target, setter),
+        None => {
+            let accessor = if setter {
+                edge.implementation_setter
+            } else {
+                edge.implementation_getter
+            };
+            Ok(accessor.is_some_and(|function| function_is_internal(ir, function)))
+        }
+    }
+}
+
+fn implementation_context_parameter_types(
+    ir: &IrFile,
+    edge: &krusty::ir::IrPropertyOverride,
+) -> Vec<Ty> {
+    edge.implementation.checked().map_or_else(
+        || edge.implementation_contexts.clone(),
+        |target| context_parameter_types(ir, target),
+    )
+}
+
+/// The context parameters a module property's accessors take before its value.
 fn context_parameter_types(
     ir: &IrFile,
     target: krusty::fir::ResolvedPropertyOverrideTarget,
@@ -1244,6 +1274,7 @@ fn push_member_extension_accessor_bridges(
         target_name: None,
         property_implementation: None,
         suspends: false,
+        forwarded_member: None,
     };
     let mut accessors = vec![accessor(
         property_getter_name(&edge.name),
@@ -1397,6 +1428,7 @@ fn push_property_bridge(
             target_name,
             property_implementation: property_implementation(edge, BridgeAccessorRole::Getter),
             suspends: false,
+            forwarded_member: None,
         });
     }
     let Some(value) = edge
@@ -1470,6 +1502,7 @@ fn push_property_bridge(
             target_name: setter_target_name,
             property_implementation: property_implementation(edge, BridgeAccessorRole::Setter),
             suspends: false,
+            forwarded_member: None,
         });
     }
     Ok(())
@@ -1504,17 +1537,19 @@ impl PropertyGetterResults {
         let implementation_boxed = match edge.implementation_getter {
             Some(forwarder) => override_results.boxes(forwarder),
             None => {
-                boxes(edge.implementation, edge.implementation_type)?
-                    || (target.active_cid.is_none()
-                        && edge.implementation_owner == target.fq_name
-                        && target.property_overrides.iter().any(|other| {
-                            other.implementation_owner == target.fq_name
-                                && other.implementation == edge.implementation
-                                && crate::override_results::scalar_over_reference(
-                                    edge.implementation_type,
-                                    other.declared_type,
-                                )
-                        }))
+                boxes(
+                    edge.implementation.checked().ok_or(SkipReason::Bridges)?,
+                    edge.implementation_type,
+                )? || (target.active_cid.is_none()
+                    && edge.implementation_owner == target.fq_name
+                    && target.property_overrides.iter().any(|other| {
+                        other.implementation_owner == target.fq_name
+                            && other.implementation == edge.implementation
+                            && crate::override_results::scalar_over_reference(
+                                edge.implementation_type,
+                                other.declared_type,
+                            )
+                    }))
             }
         };
         Ok(Self {
@@ -1531,10 +1566,10 @@ fn property_implementation(
     edge: &krusty::ir::IrPropertyOverride,
     accessor: BridgeAccessorRole,
 ) -> Option<BridgePropertyImplementation> {
-    match edge.implementation {
-        krusty::fir::ResolvedPropertyOverrideTarget::Module(property) => {
+    match edge.implementation.checked() {
+        Some(krusty::fir::ResolvedPropertyOverrideTarget::Module(property)) => {
             Some(BridgePropertyImplementation { property, accessor })
         }
-        krusty::fir::ResolvedPropertyOverrideTarget::External(_) => None,
+        _ => None,
     }
 }

@@ -715,9 +715,7 @@ impl Checker<'_> {
                 span,
                 format!("overload resolution ambiguity for extension property '{name}'"),
             ),
-            PropertyReadAmbiguity::MissingContext => self
-                .diags
-                .error(span, format!("No context argument for '{name}' found.")),
+            PropertyReadAmbiguity::MissingContext => self.no_context_argument(span, name),
             PropertyReadAmbiguity::UnpublishedLocalProperty => self.diags.error(
                 span,
                 super::body_local_property_selection::unpublished_local_property_message(name),
