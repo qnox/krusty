@@ -12,10 +12,7 @@ fn the_exact_provider_operation_is_the_shared_string_read_capability() {
         member_operation(CompilerIntrinsic::StringLength),
         Some(IrIntrinsic::StringLength)
     );
-    for operation in [
-        CompilerIntrinsic::StringPlus,
-        CompilerIntrinsic::ArrayGet,
-    ] {
+    for operation in [CompilerIntrinsic::StringPlus, CompilerIntrinsic::ArrayGet] {
         assert_eq!(member_operation(operation), None);
     }
     for target in crate::WasmTarget::ALL {
