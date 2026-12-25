@@ -215,7 +215,40 @@ pub(crate) fn unlisted_constructor_type(
     }
 }
 
-pub(crate) fn open_constructor_result(
+/// The arguments of a source class's constructor result. Nothing in a constructor call with no
+/// explicit arguments and no expected type can solve the classifier's variables (`L()` for
+/// `class L<E>`): they stay open for the enclosing call, as for a classifier outside the class
+/// table, instead of completing from their bounds before that call has constrained them. Any other
+/// variable takes its binding, then its declared bound.
+pub(crate) fn constructor_result_arguments(
+    selected: &SelectedConstructorDeclaration,
+    owner: TypeName,
+    formals: &[String],
+    bounds: &[Ty],
+    bindings: &GSigBinds,
+    keeps_open: bool,
+) -> Vec<Ty> {
+    let open = keeps_open
+        .then(|| open_constructor_result(selected, owner))
+        .flatten();
+    formals
+        .iter()
+        .enumerate()
+        .map(|(index, formal)| {
+            open.and_then(|open| open.type_args().get(index).copied())
+                .or_else(|| bindings.get(formal.as_str()).copied())
+                .unwrap_or_else(|| {
+                    bounds
+                        .get(index)
+                        .copied()
+                        .filter(|bound| *bound != Ty::Error)
+                        .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
+                })
+        })
+        .collect()
+}
+
+fn open_constructor_result(
     selected: &SelectedConstructorDeclaration,
     owner: TypeName,
 ) -> Option<Ty> {
