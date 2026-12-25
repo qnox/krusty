@@ -325,7 +325,7 @@ fn formal_bound(
     match bounds.as_slice() {
         [] => Ty::nullable(Ty::obj("kotlin/Any")),
         [only] => *only,
-        _ => super::super::intersection_reduction::reduced(&bounds, subtype),
+        _ => super::super::intersection_inference::reduction::reduced(&bounds, subtype),
     }
 }
 
