@@ -1601,16 +1601,22 @@ impl Emitter<'_> {
     /// A lambda's captured value is read from the caller local it lives in, as kotlinc binds a
     /// captured local; any other captured value is evaluated into a temporary of the inline frame.
     fn capture_binding(&self, capture: u32, ty: Ty) -> Binding {
-        if self.captures_caller_local(capture) {
+        if self.captures_caller_local(capture, ty) {
             self.caller_local_binding(capture, ty)
         } else {
             Binding::Temporary
         }
     }
 
-    fn captures_caller_local(&self, capture: u32) -> bool {
+    fn captures_caller_local(&self, capture: u32, target: Ty) -> bool {
         self.reads_continuation_local(capture)
-            || matches!(self.ir.expr(capture), IrExpr::GetValue(value) if self.slots.contains_key(value))
+            || matches!(
+                self.ir.expr(capture),
+                IrExpr::GetValue(value)
+                    if self.slots.get(value).is_some_and(|&(_, local)| {
+                        self.unboxed_value_class(local, target).is_none()
+                    })
+            )
     }
 
     fn caller_local_binding(&self, argument: u32, parameter: Ty) -> Binding {
