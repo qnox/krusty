@@ -940,16 +940,41 @@ impl Expansion {
 /// `expression` without the coercions to a function type around it. A lambda coerced to another
 /// function type, as binding a generic callee's type arguments coerces it, is the same lambda:
 /// function types share one representation, so a parameter handed on through such a coercion is
-/// still handed on.
+/// still handed on. A producer that does not inline before it serializes casts the lambda or the
+/// parameter instead (`as (Any?) -> Unit`): that cast to a function type of the lambda's own
+/// arity, or of a function-typed parameter, always succeeds and leaves the value as it is.
 fn without_function_coercions(ir: &IrFile, mut expression: ExprId) -> ExprId {
     while let IrExpr::TypeOp {
-        op: IrTypeOp::ImplicitCoercion,
+        op,
         arg,
         type_operand,
         ..
     } = ir.expr(expression)
     {
-        if !matches!(type_operand.kind(), TyKind::Fun(_)) {
+        let TyKind::Fun(target) = type_operand.kind() else {
+            break;
+        };
+        let same_value = match (op, ir.expr(*arg)) {
+            (IrTypeOp::ImplicitCoercion, _) => true,
+            (
+                IrTypeOp::Cast,
+                IrExpr::Lambda {
+                    impl_fn,
+                    captures,
+                    sam: None,
+                    ..
+                },
+            ) => {
+                ir.functions[*impl_fn as usize]
+                    .params
+                    .len()
+                    .checked_sub(captures.len())
+                    == Some(target.params.len())
+            }
+            (IrTypeOp::Cast, IrExpr::GetValue(_)) => true,
+            _ => false,
+        };
+        if !same_value {
             break;
         }
         expression = *arg;
