@@ -15,7 +15,7 @@ use super::ir_tables::{
 use crate::fx_hash::HashMap;
 use crate::ir::IrConst;
 use crate::metadata::protobuf::Pb;
-use crate::types::Ty;
+use crate::types::{Ty, TyKind};
 
 const VARIABLE_SYMBOL: u64 = 8;
 /// A local function's flags: `local` visibility, `final` modality.
@@ -509,21 +509,18 @@ impl<'t> BodyEncoder<'t> {
         }
     }
 
-    /// A call's type argument as kotlinc writes it: a projection a call binds (`k: KClass<*>`
-    /// captured as `T`) is approximated to the type it bounds, as in `TYPE_ARG T: kotlin.Any`.
-    fn approximated(ty: Ty) -> Ty {
-        match ty.kind() {
-            crate::types::TyKind::InProjection(inner)
-            | crate::types::TyKind::OutProjection(inner)
-            | crate::types::TyKind::StarProjection(inner) => inner,
-            _ => ty,
-        }
-    }
-
+    /// A call's type arguments. The argument a call binds to the capture of a projection is
+    /// written as the type kotlinc approximates it by: `out T` is `T`, and a star is the bound of
+    /// its type parameter.
     fn type_arguments(&mut self, type_arguments: &[Ty], field: u32, into: &mut Pb) {
         let type_arguments = type_arguments
             .iter()
-            .map(|ty| u64::from(self.ty(Self::approximated(*ty))))
+            .map(|ty| match ty.kind() {
+                TyKind::OutProjection(inner) | TyKind::StarProjection(inner) => {
+                    u64::from(self.ty(inner))
+                }
+                _ => u64::from(self.ty(*ty)),
+            })
             .collect::<Vec<_>>();
         into.field_packed_varints(field, &type_arguments);
     }

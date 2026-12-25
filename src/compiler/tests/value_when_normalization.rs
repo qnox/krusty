@@ -20,8 +20,7 @@ fn converting_a_checked_exhaustive_when_without_else_preserves_its_proof() {
         unreachable!();
     };
     let original_branches = branches.clone();
-    let subject_failure = crate::features::Session::default()
-        .features()
+    let subject_failure = crate::features::LangFeatures::from_environment()
         .has("NoWhenBranchMatchedExceptionWithMessage");
     assert_eq!(original_branches.len(), 2 + usize::from(subject_failure));
     assert!(original_branches[..2]

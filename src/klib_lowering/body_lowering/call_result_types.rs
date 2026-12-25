@@ -58,9 +58,11 @@ pub(super) fn checked_call_result(
 /// - an argument the declaration spells as a nullable type parameter (`val <T : Any>
 ///   KSerializer<T>.nullable: KSerializer<T?>`) may be serialized as `in Nothing?`, the
 ///   approximation of the capture of an out-projected receiver (`KSerializer<out Any>`);
-/// - an argument the declaration itself spells as a star (the serialization plugin's
-///   `serializer(vararg)` is declared `KSerializer<*>`) may be serialized as that star, whatever
-///   argument the call applies.
+/// - an argument may be serialized as a star, whatever the declaration spells and the call applies
+///   (the serialization plugin's `serializer(vararg)` is declared `KSerializer<*>`, and the
+///   plugin types the call it synthesizes to a serializer such as `JsonNull.serializer()` by the
+///   star-projected `KSerializer`): a star projection is a supertype of every instantiation, so
+///   the serialized call type still admits the applied result.
 ///
 /// Each argument is compared on its own with `same_type`; a nested argument is never tolerated.
 fn writes_formal_arguments_as_one_representation(
@@ -120,7 +122,7 @@ fn writes_formal_arguments_as_one_representation(
                         (TyKind::TyParam(..), TyKind::OutProjection(inner)) => {
                             same_type(applied, inner)
                         }
-                        (TyKind::StarProjection(_), TyKind::StarProjection(_)) => true,
+                        (_, TyKind::StarProjection(_)) => true,
                         _ => false,
                     }
             })
@@ -387,8 +389,8 @@ mod tests {
         );
         assert_eq!(
             result(declared, applied, serializer(Ty::star_projection(any))),
-            disagreement,
-            "a star is not the applied argument"
+            Ok(serializer(Ty::star_projection(any))),
+            "a star admits the applied argument"
         );
     }
 
@@ -441,10 +443,12 @@ mod tests {
             result(declared, serializer(Ty::String), Ty::nullable(declared)),
             disagreement
         );
-        // A callee that declares the argument concretely never answers a star.
+        // The serialization plugin types the call it synthesizes by the star-projected serializer
+        // although its callee declares the argument concretely
+        // (`JsonNull.serializer(vararg)` calls `JsonNull.serializer(): KSerializer<JsonNull>`).
         assert_eq!(
             result(serializer(Ty::String), serializer(Ty::String), declared),
-            disagreement
+            Ok(declared)
         );
         // Each argument is its own: `Pair<String, Int>` is `Pair<*, Int>` where the callee declares
         // the first argument starred, and not `Pair<*, Long>`.

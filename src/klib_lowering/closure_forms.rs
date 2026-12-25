@@ -13,7 +13,9 @@ pub(super) fn source_form(origin: Option<&str>) -> Option<IrCapturingCallable> {
         Some("ANONYMOUS_FUNCTION") => Some(IrCapturingCallable::AnonymousFunction),
         // An adapted callable reference runs the function kotlinc synthesized for it: a closure
         // over the adapter's own parameters, which holds every conversion the reference applies.
-        Some(ADAPTER_ORIGIN) => Some(IrCapturingCallable::Lambda),
+        Some(ADAPTER_ORIGIN | SUSPEND_CONVERSION_ADAPTER_ORIGIN) => {
+            Some(IrCapturingCallable::Lambda)
+        }
         _ => None,
     }
 }
@@ -23,6 +25,10 @@ const ADAPTED_REFERENCE_ORIGIN: &str = "ADAPTED_FUNCTION_REFERENCE";
 
 /// The origin of the function an adapted callable reference invokes.
 const ADAPTER_ORIGIN: &str = "ADAPTER_FOR_CALLABLE_REFERENCE";
+
+/// The origin of the function that converts a function-typed value to a suspend function type: it
+/// forwards its invocation to the value, which the conversion binds.
+const SUSPEND_CONVERSION_ADAPTER_ORIGIN: &str = "ADAPTER_FOR_SUSPEND_CONVERSION";
 
 /// The conversions a function reference reports: suspend, `Unit` and `vararg`. A reference holding
 /// one of them, or filling a default argument, runs a function that converts its invocation.
@@ -48,7 +54,7 @@ pub(super) fn unbound_rich_reference(kind: &KlibIrExprKind) -> bool {
 pub(super) fn adapted_rich_reference(arena: &KlibIrArena, expression: &KlibIrExpr) -> bool {
     let KlibIrExprKind::RichFunctionReference {
         bound_values,
-        reflection_target: Some(_),
+        reflection_target,
         invoke,
         flags,
         origin,
@@ -57,14 +63,22 @@ pub(super) fn adapted_rich_reference(arena: &KlibIrArena, expression: &KlibIrExp
     else {
         return false;
     };
-    // Kotlin 2.3 marks the reference itself as adapted; 2.4 leaves that to its `invoke` function.
-    // At most one value is bound, as a receiver, and `invoke` takes it first.
-    bound_values.len() <= 1
-        && origin
+    let adapter = arena.function(*invoke).base.origin.as_str();
+    // A reference to a declaration is adapted by its own adapter. A function-typed value converted
+    // to a suspend function type has no declaration: its adapter forwards to the one bound value.
+    let adapts = if reflection_target.is_some() {
+        // Kotlin 2.3 marks the reference itself as adapted; 2.4 leaves that to its `invoke`.
+        origin
             .as_deref()
             .is_none_or(|origin| origin == ADAPTED_REFERENCE_ORIGIN)
+            && adapter == ADAPTER_ORIGIN
+    } else {
+        bound_values.len() == 1 && adapter == SUSPEND_CONVERSION_ADAPTER_ORIGIN
+    };
+    // At most one value is bound, as a receiver, and `invoke` takes it first.
+    adapts
+        && bound_values.len() <= 1
         && *flags & !(REFERENCE_CONVERSIONS | RESTRICTED_SUSPENSION) == 0
-        && arena.function(*invoke).base.origin == ADAPTER_ORIGIN
         && expression
             .ty
             .is_some_and(|ty| super::klib_types::closure_type_arity(arena, ty).is_some())
