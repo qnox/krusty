@@ -7,9 +7,10 @@ use krusty::types::Ty;
 
 /// Narrow one already-emitted reference operand when its physical target requires a JVM cast.
 ///
-/// A direct null literal has no runtime class to narrow: `aconst_null` satisfies every reference
-/// target, and kotlinc stores it without an otherwise-redundant `checkcast`. Non-null operands keep
-/// the narrowing required by their distinct physical descriptors.
+/// A direct null literal or null-typed operand (`aconst_null`, including after `Intrinsics.checkNotNull`)
+/// has no runtime class to narrow: it satisfies every reference target, and kotlinc stores or
+/// returns it without an otherwise-redundant `checkcast`. Operands typed as `java/lang/Void`
+/// (`Nothing?`) and non-null operands keep the narrowing required by their distinct descriptors.
 ///
 /// `restored_line` is the call's line when the operand is an inlined call realized in place. The
 /// inliner ends such a body with an entry for the call's line, so a cast that follows it belongs to
@@ -26,6 +27,7 @@ pub(super) fn emit(
     if !source.is_reference()
         || !target.is_reference()
         || krusty::jvm::names::same_type_descriptor(source, target)
+        || source == Ty::Null
         || matches!(operand, IrExpr::Const(IrConst::Null))
     {
         return false;
@@ -43,4 +45,45 @@ pub(super) fn emit(
     }
     code.checkcast(cw.class_ref(&internal));
     restored_line.is_some()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::emit;
+    use krusty::ir::{IrExpr, NullCheck};
+    use krusty::jvm::classfile::{ClassWriter, CodeBuilder};
+    use krusty::types::Ty;
+
+    #[test]
+    fn null_source_skips_redundant_checkcast_while_void_source_keeps_it() {
+        let null_assert = IrExpr::NotNullAssert {
+            operand: 0,
+            check: NullCheck::Source,
+        };
+        let mut cw = ClassWriter::new("Test", "java/lang/Object");
+
+        let mut null_code = CodeBuilder::new(0);
+        assert!(!emit(
+            &null_assert,
+            Ty::Null,
+            Ty::String,
+            None,
+            &mut cw,
+            &mut null_code
+        ));
+        assert!(null_code.bytes.is_empty());
+
+        let mut void_code = CodeBuilder::new(0);
+        emit(
+            &null_assert,
+            Ty::obj("java/lang/Void"),
+            Ty::String,
+            None,
+            &mut cw,
+            &mut void_code,
+        );
+        // checkcast (0xc0) + 2-byte constant-pool index
+        assert_eq!(void_code.bytes.first().copied(), Some(0xc0));
+        assert_eq!(void_code.bytes.len(), 3);
+    }
 }

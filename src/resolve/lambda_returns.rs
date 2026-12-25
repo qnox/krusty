@@ -97,6 +97,10 @@ pub(super) struct LambdaReturnScopes {
     pub(super) contextual_java_sam_constructor: Option<ExprId>,
     /// The last expressions of lambda bodies coerced to `Unit`, which kotlinc checks against it.
     pub(super) unit_coerced_tails: HashSet<ExprId>,
+    /// Returns written `return@name` that resolved to a call argument's implicit label, by the
+    /// start of the return, with that lambda. Whether the call is the built-in `suspend` is known
+    /// only once it is selected, so [`Checker::report_returns_to_builtin_suspend`] decides.
+    implicit_label_returns: HashMap<u32, (ExprId, Span)>,
 }
 
 impl Default for LambdaReturnScopes {
@@ -117,6 +121,7 @@ impl Default for LambdaReturnScopes {
             unit_from_exits: HashSet::default(),
             contextual_java_sam_constructor: None,
             unit_coerced_tails: HashSet::default(),
+            implicit_label_returns: HashMap::default(),
         }
     }
 }
@@ -384,6 +389,15 @@ impl Checker<'_> {
         span: Span,
         label_span: Option<Span>,
     ) {
+        if let (Some(ReturnTarget::Lambda(lambda)), Some(label_span)) = (target, label_span) {
+            if !self.file.lambda_labels.contains_key(&lambda.0)
+                && self.file.lambda_call_labels.contains_key(&lambda.0)
+            {
+                self.lambda_returns
+                    .implicit_label_returns
+                    .insert(span.lo, (lambda, Span::new(span.lo, label_span.hi)));
+            }
+        }
         if self.return_is_prohibited(target) {
             self.diags
                 .report_error(span, crate::diagnostic_wording::return_not_allowed());
@@ -907,18 +921,44 @@ impl Checker<'_> {
 }
 
 impl Checker<'_> {
+    /// Report each `return@suspend` that leaves a lambda only through the implicit label of the
+    /// built-in `suspend` call it is passed to (`RETURN_FOR_BUILT_IN_SUSPEND`).
+    pub(super) fn report_returns_to_builtin_suspend(&mut self) {
+        let mut returns: Vec<(ExprId, Span)> = self
+            .lambda_returns
+            .implicit_label_returns
+            .values()
+            .copied()
+            .collect();
+        returns.sort_by_key(|(_, span)| span.lo);
+        for (lambda, span) in returns {
+            let passed_to_builtin_suspend = self.resolved_calls.iter().any(|(call, resolved)| {
+                matches!(self.file.expr(*call), Expr::Call { args, .. } if args.contains(&lambda))
+                    && matches!(resolved, super::ResolvedCall::TopLevel(top_level)
+                        if top_level.callable.name == "suspend"
+                            && top_level.callable.declaration_owner
+                                == Some(crate::types::SemanticCallableOwner::Package(type_name("kotlin"))))
+            });
+            if passed_to_builtin_suspend {
+                self.diags.report_error(
+                    span,
+                    crate::diagnostic_wording::return_for_built_in_suspend(),
+                );
+            }
+        }
+    }
+
     /// Report a `return@label` whose label denotes no enclosing lambda.
     ///
-    /// The reference compiler words this `unresolved label.` and points at the `@` token rather than
+    /// The reference compiler words this `unresolved label.` and covers the `@label` rather than
     /// the `return` keyword, for an unknown name and for a name whose lambda does not enclose the
-    /// return alike. The `@` span is the parser's record; without it the only position available is
-    /// the whole statement or expression, which underlines the wrong thing.
+    /// return alike. The label's span is the parser's record; without it the only position available
+    /// is the whole statement or expression, which underlines the wrong thing.
     pub(super) fn report_unresolved_statement_label(&mut self, statement: StmtId) {
         let span = self
             .file
             .return_label_spans
             .statement(statement)
-            .map(|label| Span::new(label.lo, label.lo + 1))
             .unwrap_or(self.file.stmt_spans[statement.0 as usize]);
         self.diags
             .report_error(span, crate::diagnostic_wording::unresolved_label());
@@ -941,7 +981,6 @@ impl Checker<'_> {
             .file
             .return_label_spans
             .expression(expression)
-            .map(|label| Span::new(label.lo, label.lo + 1))
             .unwrap_or(self.span(expression));
         self.diags
             .report_error(span, crate::diagnostic_wording::unresolved_label());
@@ -1040,50 +1079,39 @@ impl Checker<'_> {
         )
     }
 
-    /// Whether argument `index`'s declared result mentions a formal that only the call's expected
-    /// type solved. Such a result bounds the lambda from above and it keeps its own type, unless
-    /// the call is a delegate re-checked under its `getValue` receiver type.
-    pub(super) fn result_bounded_by_expected_only(
-        &self,
-        call: ExprId,
-        shape: Option<&crate::symbol_resolver::LambdaCallShape>,
-        index: usize,
-    ) -> bool {
-        self.delegate_receiver_expectation != Some(call)
-            && shape.is_some_and(|shape| {
-                let result = shape
-                    .argument_parameters
-                    .get(index)
-                    .copied()
-                    .and_then(Ty::fun_ret);
-                result.is_some_and(|result| {
-                    crate::types::ty_mentions_param(result, &shape.expected_only_formals)
-                })
-            })
-    }
-
-    /// `check_lambda_against_expected_result` over parameters the call specialized.
-    pub(super) fn check_lambda_against_expected_result_with_params(
+    /// A lambda literal against the complete function type its call's shape fixed, with the inputs
+    /// the shape specialized. `bounded` holds, per source argument, which of those results only the
+    /// call's expected type fixed: those stay bounds, as in
+    /// [`Self::check_lambda_against_expected_result`].
+    pub(super) fn check_shaped_lambda_literal(
         &mut self,
         scope: &CheckerScope<'_>,
         lambda: ExprId,
-        (signature, specialized_params, has_receiver, bounded): (
-            &'static crate::types::FnSig,
-            &[Ty],
-            bool,
-            bool,
-        ),
+        (signature, specialized_params): (&'static crate::types::FnSig, &[Ty]),
+        (shape, argument): (Option<&crate::symbol_resolver::LambdaCallShape>, usize),
         label: Option<&str>,
     ) -> Ty {
-        let result_constraint =
-            self.lambda_result_constraint(scope, lambda, signature.ret, bounded);
+        let bounded = shape
+            .and_then(|shape| shape.bounded_results.as_ref())
+            .is_some_and(|bounded| bounded.get(argument) == Some(&true));
+        if !bounded {
+            return self.check_lambda_with_fixed_function_type_and_params_labeled(
+                scope,
+                lambda,
+                signature,
+                specialized_params,
+                signature.has_receiver,
+                label,
+            );
+        }
+        let result_constraint = self.lambda_result_constraint(scope, lambda, signature.ret, true);
         self.check_lambda_with_function_type_and_params_mode_labeled(
             scope,
             lambda,
             super::FunctionLambdaShape {
                 signature,
                 specialized_params,
-                has_receiver,
+                has_receiver: signature.has_receiver,
                 result_constraint,
             },
             label,
@@ -1130,6 +1158,21 @@ impl Checker<'_> {
             _ => false,
         }
     }
+}
+
+/// The formals only the call's expected type solved: its own and the selected lambda shape's.
+pub(super) fn expected_only_formals_of(
+    own: &[crate::types::TyParamName],
+    shape: Option<&crate::symbol_resolver::LambdaCallShape>,
+) -> Vec<crate::types::TyParamName> {
+    own.iter()
+        .copied()
+        .chain(
+            shape
+                .into_iter()
+                .flat_map(|shape| shape.expected_only_formals.iter().copied()),
+        )
+        .collect()
 }
 
 #[cfg(test)]
@@ -1246,19 +1289,4 @@ mod tests {
         scopes.leave_lambda(outer, outer_frame);
         assert_eq!(scopes.open_body_has_only_valueless_exits(outer_body), None);
     }
-}
-
-/// The formals only the call's expected type solved: its own and the selected lambda shape's.
-pub(super) fn expected_only_formals_of(
-    own: &[crate::types::TyParamName],
-    shape: Option<&crate::symbol_resolver::LambdaCallShape>,
-) -> Vec<crate::types::TyParamName> {
-    own.iter()
-        .copied()
-        .chain(
-            shape
-                .into_iter()
-                .flat_map(|shape| shape.expected_only_formals.iter().copied()),
-        )
-        .collect()
 }

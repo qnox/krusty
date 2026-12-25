@@ -1,6 +1,6 @@
 use crate::fir::{
     FirBinaryOperation, FirConstant, FirConversion, FirConversionKind, FirExprId, FirExprKind,
-    FirJumpKind, FirReceiver, FirTypeOperation, FirUnaryOperation, ResolvedTy,
+    FirJumpKind, FirReceiver, FirUnaryOperation, ResolvedTy,
 };
 use crate::ir::{Callee, ExprId, IrBinOp, IrCatch, IrConst, IrExpr, IrIntrinsic, IrTypeOp};
 use crate::types::Ty;
@@ -12,18 +12,32 @@ use super::{BodyLowering, CheckedWhen, FirLoweringFailure, LoweringState};
 /// well below one grown segment without paying `stacker`'s probe for every ordinary node.
 const EXPRESSION_STACK_CHECK_INTERVAL: u32 = 64;
 
+#[derive(Clone, Copy)]
+pub(super) enum BottomAssertionCoercion {
+    Boundary(Ty),
+    Direct(Ty),
+}
+
+impl BottomAssertionCoercion {
+    fn target(self) -> Ty {
+        match self {
+            Self::Boundary(target) | Self::Direct(target) => target,
+        }
+    }
+}
+
 impl BodyLowering<'_> {
-    /// Lower one expression, growing the stack when this recursion is about to outrun the current
-    /// segment.
-    ///
-    /// The checker bounds semantic nesting, but the bound is only survivable if the stack lasts
-    /// long enough to reach it, and lowering recurses over the same nesting with frames of its own.
-    /// The lowerer this pass replaced entered on a grown segment and re-checked per level for
-    /// exactly this reason; without it a deeply nested call chain exhausts a small embedder stack
-    /// and dies on the guard page instead of degrading.
     pub(super) fn expression(
         &mut self,
         expression_id: FirExprId,
+    ) -> Result<ExprId, FirLoweringFailure> {
+        self.lower_expression(expression_id, None)
+    }
+
+    pub(super) fn lower_expression(
+        &mut self,
+        expression_id: FirExprId,
+        bottom_assertion: Option<BottomAssertionCoercion>,
     ) -> Result<ExprId, FirLoweringFailure> {
         self.expression_depth = self
             .expression_depth
@@ -34,15 +48,21 @@ impl BodyLowering<'_> {
                 .expression_depth
                 .is_multiple_of(EXPRESSION_STACK_CHECK_INTERVAL);
         let result = if check_stack {
-            crate::wide_stack::on_wide_stack(|| self.expression_inner(expression_id))
+            crate::wide_stack::on_wide_stack(|| {
+                self.expression_inner(expression_id, bottom_assertion)
+            })
         } else {
-            self.expression_inner(expression_id)
+            self.expression_inner(expression_id, bottom_assertion)
         };
         self.expression_depth -= 1;
         result
     }
 
-    fn expression_inner(&mut self, expression_id: FirExprId) -> Result<ExprId, FirLoweringFailure> {
+    fn expression_inner(
+        &mut self,
+        expression_id: FirExprId,
+        bottom_assertion: Option<BottomAssertionCoercion>,
+    ) -> Result<ExprId, FirLoweringFailure> {
         match self.expression_state(expression_id) {
             Some(LoweringState::Lowered(expression)) => return Ok(expression),
             Some(LoweringState::Computing) => {
@@ -577,73 +597,23 @@ impl BodyLowering<'_> {
                 *reflective,
             )?,
             FirExprKind::TypeOperation {
-                operation: FirTypeOperation::NotNullAssertion,
+                operation: crate::fir::FirTypeOperation::NotNullAssertion,
                 operand,
                 target,
-            } => self.not_null_assertion_expression(*operand, target.get(), origin)?,
+            } => {
+                // A `!!` that is itself a bottom-typed expression adopts the non-null expected
+                // type its enclosing coercion carries.
+                let effective_target = bottom_assertion
+                    .map(BottomAssertionCoercion::target)
+                    .filter(|_| expression.ty.get() == Ty::Nothing)
+                    .unwrap_or(target.get());
+                self.not_null_assertion_expression(*operand, effective_target, origin)?
+            }
             FirExprKind::TypeOperation {
                 operation,
                 operand,
                 target,
-            } => {
-                let operand_id = *operand;
-                let operand_ty = self
-                    .body
-                    .expr(operand_id)
-                    .ok_or(FirLoweringFailure::MissingExpression(operand_id))?
-                    .ty
-                    .get();
-                let operand = self.expression(operand_id)?;
-                let operand = if operand_ty == Ty::Unit
-                    && !matches!(operation, FirTypeOperation::SafeCast(_))
-                {
-                    self.unit_value_after_effect(operand, true, origin)
-                } else {
-                    operand
-                };
-                match operation {
-                    FirTypeOperation::NotNullAssertion => {
-                        unreachable!("handled before lowering the operand")
-                    }
-                    FirTypeOperation::SafeCast(plan) => {
-                        self.safe_cast_expression(operand_id, target.get(), plan)?
-                    }
-                    FirTypeOperation::Is(plan) => self.type_test(
-                        false,
-                        operand,
-                        operand_ty,
-                        target.get(),
-                        plan.same_erased_upper_bound,
-                    ),
-                    FirTypeOperation::NotIs(plan) => self.type_test(
-                        true,
-                        operand,
-                        operand_ty,
-                        target.get(),
-                        plan.same_erased_upper_bound,
-                    ),
-                    FirTypeOperation::Cast(plan) => {
-                        let cast = self.ir.add_expr(
-                            IrExpr::type_op(
-                                lower_type_operation(*operation, target.get()),
-                                operand,
-                                target.get(),
-                            )
-                            .with_erased(plan.erased)
-                            .with_same_erased_upper_bound(plan.same_erased_upper_bound)
-                            .with_narrowed_operand(plan.narrowed_operand)
-                            .with_parameter_names(
-                                plan.parameter_names
-                                    .and_then(|id| self.body.cast_parameter_names(id))
-                                    .cloned()
-                                    .map(Box::new),
-                            ),
-                        );
-                        self.ir.written_casts.insert(cast);
-                        cast
-                    }
-                }
-            }
+            } => self.type_operation_expression(expression, *operation, *operand, target.get())?,
             FirExprKind::ImplicitConversion { value, conversion } => {
                 self.expression_with_conversion(*value, Some(*conversion))?
             }
@@ -1101,17 +1071,24 @@ impl BodyLowering<'_> {
                 if chained && start != 0 {
                     self.elvis_chain_start = Some(start);
                 }
-                let rhs = self.expression(*rhs);
+                let elvis_ty = bottom_assertion
+                    .filter(|_| expression.ty.get() == Ty::Nothing)
+                    .map(BottomAssertionCoercion::target)
+                    .unwrap_or_else(|| expression.ty.get());
+                let rhs = self.lower_expression(
+                    *rhs,
+                    bottom_assertion.map(|c| BottomAssertionCoercion::Direct(c.target())),
+                );
                 self.elvis_chain_start = None;
                 let rhs = rhs?;
-                let rhs = self.coerce_result(rhs, expression.ty.get());
+                let rhs = self.coerce_result(rhs, elvis_ty);
                 let lhs = self.ir.add_expr(IrExpr::GetValue(temporary));
-                let lhs = self.coerce_result(lhs, expression.ty.get());
+                let lhs = self.coerce_result(lhs, elvis_ty);
                 let result = self.ir.add_expr(IrExpr::When {
                     branches: vec![(Some(condition), rhs), (None, lhs)],
                     origin: crate::ir::IrWhenOrigin::Synthesized,
                 });
-                self.ir.set_logical_type(result, expression.ty.get());
+                self.ir.set_logical_type(result, elvis_ty);
                 // The fold's right-side condition marks the elvis's line. Where the right side is
                 // the chain's next link, kotlinc's chain marks that link's operand line there
                 // instead, and the last link marks the line the chain started on.
@@ -1260,8 +1237,14 @@ impl BodyLowering<'_> {
                 lines: self.body.expression_debug_lines(expression_id),
             })?,
             FirExprKind::Block { statements, result } => {
+                let trailing_coercion = match bottom_assertion {
+                    Some(BottomAssertionCoercion::Boundary(target)) => {
+                        Some(BottomAssertionCoercion::Direct(target))
+                    }
+                    _ => None,
+                };
                 let (block, unwrapped) =
-                    self.block_expression(expression_id, statements, *result)?;
+                    self.block_expression(expression_id, statements, *result, trailing_coercion)?;
                 if unwrapped {
                     self.set_expression_state(expression_id, LoweringState::Lowered(block));
                     return Ok(block);
@@ -1485,9 +1468,13 @@ impl BodyLowering<'_> {
                 lambda
             }
         };
-        self.ir.set_logical_type(lowered, expression.ty.get());
-        let lowered = crate::ir::complete_bottom_value(self.ir, lowered, expression.ty.get());
-        self.ir.set_logical_type(lowered, expression.ty.get());
+        let effective_ty = bottom_assertion
+            .filter(|_| expression.ty.get() == Ty::Nothing)
+            .map(BottomAssertionCoercion::target)
+            .unwrap_or_else(|| expression.ty.get());
+        self.ir.set_logical_type(lowered, effective_ty);
+        let lowered = crate::ir::complete_bottom_value(self.ir, lowered, effective_ty);
+        self.ir.set_logical_type(lowered, effective_ty);
         // A lambda's own provenance went to its node above; the references in its body carry
         // theirs.
         if !matches!(expression.kind, FirExprKind::Lambda { .. }) {
@@ -1693,9 +1680,14 @@ impl BodyLowering<'_> {
             }
         }
         self.record_declared_property_read(call, declared);
-        let coercion = self
-            .ir
-            .add_expr(IrExpr::type_op(IrTypeOp::ImplicitCoercion, call, result));
+        // A suspension point's result is resumed by the state machine, which peels its own result
+        // wrappers: no `Number` read applies to it.
+        let producer = self.operand_bound_calls.get(&call).copied().unwrap_or(call);
+        let suspends = self.ir.suspend_calls.contains_key(&producer);
+        let coercion = self.ir.add_expr(
+            IrExpr::type_op(IrTypeOp::ImplicitCoercion, call, result)
+                .with_leaves_number_read(suspends),
+        );
         self.ir.declaration_result_coercions.insert(coercion);
         coercion
     }
@@ -1738,6 +1730,11 @@ impl BodyLowering<'_> {
         let source_type = checked.ty.get();
         let origin = checked.origin;
         let value = expression;
+        if let Some(FirConversionKind::BottomNotNullAssertion { to }) =
+            conversion.map(|conversion| conversion.kind)
+        {
+            return self.lower_expression(value, Some(BottomAssertionCoercion::Boundary(to.get())));
+        }
         if let Some(FirConversionKind::Sam(sam)) = conversion.map(|conversion| conversion.kind) {
             let recorded = self.body.sam_conversion(sam);
             let direct_unit_method = recorded.is_some_and(|conversion| {
@@ -1871,11 +1868,23 @@ impl BodyLowering<'_> {
                 // already produce a value, which widens like any other reference.
                 self.unit_value_after_effect(expression, false, conversion_origin)
             }
-            FirConversionKind::NullabilityWidening { to } => self.ir.add_expr(IrExpr::type_op(
-                IrTypeOp::ImplicitCoercion,
-                expression,
-                to.get(),
-            )),
+            FirConversionKind::NullabilityWidening { to } => {
+                // The reference widened to `P?` keeps a `null` that a read as `P` would reject, so
+                // the declaration-result coercion beneath it is no `Number` read.
+                if self.ir.declaration_result_coercions.contains(&expression) {
+                    if let IrExpr::TypeOp {
+                        leaves_number_read, ..
+                    } = &mut self.ir.exprs[expression as usize]
+                    {
+                        *leaves_number_read = true;
+                    }
+                }
+                self.ir.add_expr(IrExpr::type_op(
+                    IrTypeOp::ImplicitCoercion,
+                    expression,
+                    to.get(),
+                ))
+            }
             // The bound a member was selected through names the call's dispatch class; the value
             // itself is not converted.
             FirConversionKind::BoundView { .. } => expression,
@@ -2069,6 +2078,11 @@ impl BodyLowering<'_> {
                 }
             }
             FirConversionKind::FunctionValue { .. } => unreachable!("converted above"),
+            FirConversionKind::BottomNotNullAssertion { .. } => {
+                return Err(FirLoweringFailure::UnsupportedConversion {
+                    origin: conversion_origin,
+                });
+            }
             FirConversionKind::CoerceToUnit => {
                 let positioned = source_type.canonical_semantic() != crate::types::Ty::Unit;
                 self.unit_value_after_effect(expression, positioned, conversion_origin)
@@ -2934,18 +2948,6 @@ fn lower_binary_operation(operation: FirBinaryOperation) -> IrBinOp {
         FirBinaryOperation::ShiftLeft => IrBinOp::Shl,
         FirBinaryOperation::ShiftRight => IrBinOp::Shr,
         FirBinaryOperation::UnsignedShiftRight => IrBinOp::Ushr,
-    }
-}
-
-fn lower_type_operation(operation: FirTypeOperation, target: crate::types::Ty) -> IrTypeOp {
-    match operation {
-        FirTypeOperation::Is(_) => IrTypeOp::InstanceOf,
-        FirTypeOperation::NotIs(_) => IrTypeOp::NotInstanceOf,
-        FirTypeOperation::Cast(_) => IrTypeOp::cast_to(target),
-        FirTypeOperation::SafeCast(_) => {
-            unreachable!("safe casts expand to checked control flow before common IR")
-        }
-        FirTypeOperation::NotNullAssertion => unreachable!("lowered as NotNullAssert"),
     }
 }
 
