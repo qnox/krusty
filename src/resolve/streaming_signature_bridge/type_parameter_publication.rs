@@ -5,7 +5,6 @@ use crate::libraries::GenericSig;
 use crate::types::Ty;
 
 use super::super::SymbolTable;
-use crate::diag::DiagnosticIdentity;
 
 /// A written bound: its type parameter, syntax, reference and the parameter's declared span.
 pub(super) type DeclaredBound = (String, crate::fir::HeaderTypeId, TypeRef, crate::diag::Span);
