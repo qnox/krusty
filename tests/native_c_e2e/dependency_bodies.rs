@@ -153,6 +153,82 @@ fn official_library(work: &Path, source: &str, arguments: &[String]) -> Option<P
     Some(library)
 }
 
+const STATIC_C_FUNCTION_HEADER: &str =
+    "@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)\n\nimport kotlinx.cinterop.*\n\n";
+
+/// Each program hands `staticCFunction` something kotlinc rejects, with the diagnostic kotlinc's
+/// frontend reports: its first sentence, then every use of a captured value, with no excerpt.
+const STATIC_C_FUNCTION_REJECTED: [(&str, &str, &str); 5] = [
+    (
+        "a captured local",
+        "fun f(): CPointer<CFunction<(Int) -> Int>> {\n    var x = 1\n    return staticCFunction<Int, Int> { it + x }\n}\n",
+        "main.kt:7:12: error: kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda, but captures at:\n    main.kt:7:45: x\n",
+    ),
+    (
+        "a captured this",
+        "class A {\n    val v = 2\n    fun f(): CPointer<CFunction<(Int) -> Int>> = staticCFunction<Int, Int> { it + v }\n}\n",
+        "main.kt:7:50: error: kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda, but captures at:\n    main.kt:7:83: <this>\n",
+    ),
+    (
+        "several uses of captured locals",
+        "fun f(x: Int, y: Int): CPointer<CFunction<(Int) -> Int>> =\n    staticCFunction<Int, Int> { x + x + y }\n",
+        "main.kt:6:5: error: kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda, but captures at:\n    main.kt:6:33: x\n    main.kt:6:37: x\n    main.kt:6:41: y\n",
+    ),
+    (
+        "a bound reference",
+        "class A { fun g(i: Int): Int = i }\n\nfun f(a: A): CPointer<CFunction<(Int) -> Int>> = staticCFunction(a::g)\n",
+        "main.kt:7:50: error: kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda, but captures at:\n    main.kt:7:66: a\n",
+    ),
+    (
+        "a function value that is not written as a literal",
+        "fun f(): CPointer<CFunction<(Int) -> Int>> {\n    val h = { i: Int -> i }\n    return staticCFunction(h)\n}\n",
+        "main.kt:7:12: error: kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda\n",
+    ),
+];
+
+#[test]
+fn static_c_function_rejects_what_captures_with_kotlincs_diagnostic() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    for (index, (what, body, expected)) in STATIC_C_FUNCTION_REJECTED.iter().enumerate() {
+        let source = format!("{STATIC_C_FUNCTION_HEADER}{body}");
+        let oracle = scratch.0.join(format!("oracle{index}"));
+        std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+        let main = oracle.join("main.kt");
+        std::fs::write(&main, &source).expect("write the rejected program");
+        let (official, _) = crate::reference_invocation_support::run_reference(
+            krusty::compilation_target::CompilationTarget::Native,
+            &oracle,
+            &[main],
+            &[],
+            true,
+        )
+        .expect("the Kotlin/Native distribution compiled the program");
+        let official_diagnostics = official
+            .stderr
+            .replace(&format!("{}/", oracle.display()), "")
+            .lines()
+            .filter(|line| !line.starts_with("Picked up") && !line.starts_with("warning:"))
+            .map(|line| format!("{line}\n"))
+            .collect::<String>();
+        assert_eq!(
+            official_diagnostics, *expected,
+            "kotlinc-native reports {what} this way"
+        );
+        let Err(diagnostics) = compile_consumer(target, std::slice::from_ref(&stdlib), &source)
+        else {
+            panic!("krusty accepted {what}");
+        };
+        assert_eq!(diagnostics, *expected, "krusty reports {what} like kotlinc");
+    }
+}
+
 /// What kotlinc-native's own program over the producer and consumer prints.
 fn official_program_output(work: &Path, producer: &str, consumer: &str) -> String {
     let library = work.join("lib.kt");
@@ -266,7 +342,7 @@ fn krusty_posix(scratch: &Path) -> PathBuf {
         .arg("cinterop")
         .arg("-def")
         .arg(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
+            Path::new(krusty::toolchain::checkout_root())
                 .join("tests/fixtures/native_cinterop/posix_pthread.def"),
         )
         .args(["-Xccall-mode", "direct"])
@@ -366,6 +442,84 @@ fn an_official_library_body_calls_platform_posix_served_by_the_runtime() {
         run_static(target, &scratch.0, &objects),
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
         "the runtime's own POSIX layer serves the library body's pthread_self"
+    );
+}
+
+// PLATFORM-SPECIFIC: `platform.posix` is the Kotlin/Native platform library.
+const STRUCT_SIZE_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+@file:Suppress(\"DEPRECATION_ERROR\")
+package lib
+
+import kotlinx.cinterop.alignOf
+import kotlinx.cinterop.sizeOf
+import kotlinx.cinterop.typeOf
+import platform.posix.pthread_mutex_t
+
+fun mutexSize(): Long = sizeOf<pthread_mutex_t>()
+
+fun mutexType(): Any = typeOf<pthread_mutex_t>()
+
+fun mutexAlign(): Int = alignOf<pthread_mutex_t>()
+";
+
+const STRUCT_SIZE_CONSUMER: &str = "\
+@file:Suppress(\"DEPRECATION_ERROR\")
+import kotlinx.cinterop.typeOf
+import lib.mutexAlign
+import lib.mutexSize
+import lib.mutexType
+import platform.posix.pthread_mutex_t
+
+@OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+fun box(): String {
+    if (mutexType() !== mutexType()) return \"typeOf is not one object per struct\"
+    if (mutexType() !== typeOf<pthread_mutex_t>()) return \"typeOf differs between modules\"
+    if (mutexType() !== pthread_mutex_t.Companion) return \"typeOf is not the companion\"
+
+    if (mutexSize() != 40L) return \"mutexSize is ${mutexSize()}\"
+    if (mutexAlign() != 8) return \"mutexAlign is ${mutexAlign()}\"
+    return \"OK\"
+}
+";
+
+#[test]
+fn an_official_library_body_reads_the_size_of_an_interop_struct_from_its_generated_companion() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    assert_eq!(
+        official_program_output(&oracle, STRUCT_SIZE_PRODUCER, STRUCT_SIZE_CONSUMER),
+        "OK\n",
+        "kotlinc-native answers the size and alignment this regression expects"
+    );
+    let producer = scratch.0.join("producer");
+    std::fs::create_dir_all(&producer).expect("create the producer directory");
+    let library = official_library(&producer, STRUCT_SIZE_PRODUCER, &[])
+        .expect("the Kotlin/Native distribution built the oracle");
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(posix),
+            KlibLibraryInput::dependency(library),
+        ],
+        STRUCT_SIZE_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "an interop struct's generated companion has no body: its `typeOf` is the \
+         `CStructVar.Type(size, align)` its `@CStruct.VarType` describes"
     );
 }
 
@@ -489,7 +643,7 @@ fn an_official_library_body_takes_the_address_of_an_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let structs = Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/native_cinterop/struct_fields.klib");
     let Some(library) = official_library(
         &scratch.0,
@@ -626,7 +780,7 @@ fn an_official_library_body_reads_and_writes_the_fields_of_an_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let structs = Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/native_cinterop/struct_fields.klib");
     let Some(library) = official_library(
         &scratch.0,
@@ -714,7 +868,7 @@ fn an_official_library_body_carries_an_interop_struct_through_a_type_parameter()
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let structs = Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/native_cinterop/struct_fields.klib");
     let Some(library) = official_library(
         &scratch.0,
@@ -788,7 +942,7 @@ fn an_official_library_body_compares_two_pointers_to_one_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let structs = Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/native_cinterop/struct_fields.klib");
     let Some(library) = official_library(
         &scratch.0,
@@ -851,7 +1005,7 @@ fn an_official_library_body_reads_the_address_of_an_interop_struct() {
         return require("the Native stdlib KLIB");
     };
     let scratch = Scratch::new();
-    let structs = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let structs = Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures/native_cinterop/struct_fields.klib");
     let Some(library) = official_library(
         &scratch.0,
@@ -1010,6 +1164,66 @@ fn an_official_library_body_calls_a_variadic_c_function_with_an_empty_pack() {
         VARIADIC_PRODUCER,
         VARIADIC_CONSUMER,
         "the library body passes an empty vararg pack to a variadic C function",
+    );
+}
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
+const SIZE_OF_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import kotlinx.cinterop.LongVar
+import kotlinx.cinterop.alignOf
+import kotlinx.cinterop.sizeOf
+
+fun longSize(): Long = sizeOf<LongVar>()
+
+fun longAlign(): Int = alignOf<LongVar>()
+";
+
+const SIZE_OF_LIBRARY_CONSUMER: &str = "\
+import lib.longAlign
+import lib.longSize
+
+fun box(): String {
+    if (longSize() != 8L) return \"longSize is ${longSize()}\"
+    if (longAlign() != 8) return \"longAlign is ${longAlign()}\"
+    return \"OK\"
+}
+";
+
+#[test]
+fn an_official_library_body_reads_the_companion_of_its_c_variable_type_argument() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, SIZE_OF_PRODUCER, SIZE_OF_LIBRARY_CONSUMER),
+        "OK\n",
+        "kotlinc-native answers the sizes this regression expects"
+    );
+    let producer = scratch.0.join("producer");
+    std::fs::create_dir_all(&producer).expect("create the producer directory");
+    let library = official_library(&producer, SIZE_OF_PRODUCER, &[])
+        .expect("the Kotlin/Native distribution built the oracle");
+    let objects = compile_consumer(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(library)],
+        SIZE_OF_LIBRARY_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "a library body's `typeOf<T>()` is the companion of `T`, laid out with its superclasses \
+         in the one unit that reads it"
     );
 }
 

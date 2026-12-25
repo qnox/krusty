@@ -459,7 +459,7 @@ jobs:
       # `tests/support/oracle.rs` keys each entry by the reference's identity and its inputs.
       - name: restore Kotlin Toolchain oracle output
         id: toolchain-oracle
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/restore-generation-cache
         with:
           path: target/cache/kotlin-toolchain-oracle
           key: kotlin-toolchain-oracle-${{ github.run_id }}-${{ github.run_attempt }}
@@ -901,7 +901,7 @@ jobs:
       # new or edited test then costs the one compile of its own fixture, not every recording.
       - name: restore recorded kotlinc bytes
         id: recorded-bytes
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/restore-generation-cache
         with:
           path: target/cache/class-dumps
           key: recorded-kotlinc-bytes-${{ steps.max-version.outputs.version }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1271,7 +1271,7 @@ jobs:
       - name: restore recorded kotlinc-native bytes
         if: matrix.target == 'native'
         id: native-recordings
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/restore-generation-cache
         with:
           path: target/cache/native-recordings
           key: recorded-kotlinc-native-bytes-${{ matrix.version }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1293,7 +1293,7 @@ jobs:
       - name: restore KLIB box reference bytes
         if: matrix.target != 'jvm'
         id: klib-recordings
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/restore-generation-cache
         with:
           path: target/cache/klib-references
           key: box-klib-references-${{ hashFiles('tests/box_klib_bytes/reference-format') }}-${{ runner.os }}-${{ runner.arch }}-${{ matrix.target }}-${{ matrix.version }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1325,7 +1325,7 @@ jobs:
       - name: restore recorded kotlinc bytes (${{ matrix.version }})
         if: matrix.target == 'jvm'
         id: recorded-bytes
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/restore-generation-cache
         with:
           path: target/cache/class-dumps
           key: recorded-kotlinc-bytes-conformance-${{ matrix.version }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -1354,7 +1354,7 @@ jobs:
       # none yet, and only the entries that row read or compiled are saved or uploaded.
       - name: restore kotlinc box references (${{ matrix.version }})
         id: box-references
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/restore-generation-cache
         with:
           path: target/cache/ref-classes
           key: ${{ env.BOX_REFERENCES }}-${{ github.run_id }}-${{ github.run_attempt }}

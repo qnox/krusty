@@ -13,7 +13,7 @@ pub(super) fn path(fingerprint: u128) -> PathBuf {
     std::env::var_os("KRUSTY_KLIB_REFERENCE_CACHE")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("target/cache/klib-references")
+            Path::new(krusty::toolchain::checkout_root()).join("target/cache/klib-references")
         })
         .join(format!("{fingerprint:032x}.zip"))
 }
