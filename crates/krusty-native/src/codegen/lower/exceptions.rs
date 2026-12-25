@@ -92,6 +92,29 @@ impl BodyLowering<'_, '_, '_> {
         Ok(self.builder.inst_results(call).first().copied())
     }
 
+    /// Write the base storage of a `Throwable` under construction, then capture the stack it was
+    /// made on, where Kotlin/Native's `Throwable` takes it. BOTH fields are written, the `null`
+    /// cause included: an unwritten field is whatever the allocation left there, and the
+    /// collector traces this one.
+    pub(super) fn write_throwable_base(
+        &mut self,
+        this: Value,
+        message: Value,
+        cause: Value,
+    ) -> Result<(), Unsupported> {
+        self.builder.ins().store(
+            trusted(),
+            message,
+            this,
+            model::EXTERNAL_BASE_FIELD_OFFSET as i32,
+        );
+        self.builder
+            .ins()
+            .store(trusted(), cause, this, model::THROWABLE_CAUSE_OFFSET as i32);
+        self.runtime_call_unchecked("kt_throwable_capture_stack", &[any()], Ty::Unit, &[this])?;
+        Ok(())
+    }
+
     /// Wrap the original cause still pending on an initializer's exception path.
     pub(super) fn wrap_pending_initialization_failure(&mut self) -> Result<(), Unsupported> {
         self.runtime_call_unchecked("kt_wrap_initialization_failure", &[], Ty::Unit, &[])?;
