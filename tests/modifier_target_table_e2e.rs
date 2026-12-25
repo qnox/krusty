@@ -1108,3 +1108,13 @@ fn full_value_classes_admits_a_value_object() {
         ],
     );
 }
+
+#[test]
+fn a_context_parameter_keeps_its_own_modifiers() {
+    common::expect_box_ok_with_stdlib(
+        "// LANGUAGE: +ContextParameters\n\
+         context(noinline ctx: () -> String) inline fun foo(): String = ctx()\n\
+         fun box(): String = context({ \"OK\" }) { foo() }\n",
+        "ContextParameterModifiers",
+    );
+}
