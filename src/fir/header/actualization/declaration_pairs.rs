@@ -122,8 +122,17 @@ pub(super) fn unmarked_actuals(
                 // A function or property of an `actual` class that answers an `expect` member
                 // without writing `actual`. A member of a classifier that did not itself write
                 // `actual` (the target of an `actual typealias`) is that classifier's own.
+                // A value class's only parameter property answers the expect's own, which kotlinc
+                // does not ask to be marked.
                 (Some(owner), DeclarationKind::Function | DeclarationKind::Property) => {
-                    writes_actual(owner)
+                    let is_value_parameter = headers
+                        .stub(pair.actual)
+                        .is_some_and(|stub| stub.flags.has(DeclarationFlags::PROPERTY_PARAMETER))
+                        && headers
+                            .stub(owner)
+                            .is_some_and(|stub| stub.flags.has(DeclarationFlags::VALUE_KEYWORD));
+                    !is_value_parameter
+                        && writes_actual(owner)
                         && headers
                             .stub(pair.actual)
                             .is_some_and(|stub| !stub.flags.has(DeclarationFlags::ACTUAL))

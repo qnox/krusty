@@ -3022,3 +3022,23 @@ fn an_unmarked_constructor_property_is_named_actual_missing_at_its_name() {
         &["ACTUAL_MISSING"],
     );
 }
+
+/// A value class's parameter property answers the expect's without `actual`, while another
+/// unmarked member of the same class still is named.
+#[test]
+fn a_value_class_parameter_property_needs_no_actual_but_its_other_members_do() {
+    assert_named_identical(
+        named_split_reports(
+            "NamedActualMissingValueClass",
+            &[(
+                "common.kt",
+                "@kotlin.jvm.JvmInline\nexpect value class V(val s: String) { fun foo(): Int }\n",
+            )],
+            &[(
+                "platform.kt",
+                "@kotlin.jvm.JvmInline\nactual value class V(val s: String) { fun foo(): Int = 1 }\n",
+            )],
+        ),
+        &["ACTUAL_MISSING"],
+    );
+}
