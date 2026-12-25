@@ -32,3 +32,14 @@ fn native_official_dependency_passes_a_star_projected_class() {
         "DependencyBodyPassesStarProjectedClass",
     );
 }
+
+/// A library call of a function-typed result over a starred receiver.
+#[test]
+fn native_official_dependency_member_over_a_starred_receiver_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "../box_regressions/multimodule/DependencyCallsAMemberOverAStarredReceiver.kt"
+        ),
+        "DependencyCallsAMemberOverAStarredReceiver",
+    );
+}
