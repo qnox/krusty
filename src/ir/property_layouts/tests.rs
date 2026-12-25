@@ -567,3 +567,32 @@ fn a_cyclic_copy_cannot_claim_a_default_property_by_its_spelling_or_ordinal() {
         Err("a virtual property without a stable declaration identity (`p/Copy.value`)".to_owned())
     );
 }
+
+#[test]
+fn generated_member_read_keeps_its_exact_property_when_copied() {
+    let (mut ir, _) = fixture();
+    let class = 0;
+    let declaration = &mut ir.classes[class];
+    // Storage and declaration have different ordinals.
+    declaration
+        .properties
+        .push(IrProperty::stored_value("other".into(), Ty::String, 0));
+    let receiver = ir.add_expr(IrExpr::GetValue(0));
+    let read = ir.add_generated_member_property_read(class as ClassId, 1, receiver);
+    let cloned = ir.add_expr(ir.expr(read).clone());
+
+    for expression in [read, cloned] {
+        let IrExpr::PropertyRead {
+            operation: Some(operation),
+            name,
+            declaration,
+            ..
+        } = ir.expr(expression)
+        else {
+            panic!("a member property read with a stable operation");
+        };
+        assert_eq!((*operation, name.as_str()), (read, "other"));
+        assert_eq!(*declaration, Some(1));
+        assert_eq!(ir.checked_type(expression), Some(Ty::String));
+    }
+}

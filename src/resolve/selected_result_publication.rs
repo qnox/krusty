@@ -591,7 +591,7 @@ impl CompactSelectedResultPublication {
                 let publication = values.iter().copied().skip(1).fold(first, meet_publication);
                 Some((crate::types::TyParamName::from(formal), publication))
             })
-            .collect::<HashMap<_, _>>();
+            .collect::<crate::types::TyParamBindings>();
         let published = publish_selected(self.declared, self.selected, &bindings);
         suppress_enhanced_flexibility(self.selected, published, &self.enhancement)
     }
@@ -737,7 +737,11 @@ pub(super) fn inherited_result(callable: &LibraryCallable, selected: Ty) -> Ty {
         callable.declared_ret,
         &callable.enhanced_result,
     );
-    let published = publish_selected(declared, selected, &HashMap::default());
+    let published = publish_selected(
+        declared,
+        selected,
+        &crate::types::TyParamBindings::default(),
+    );
     suppress_enhanced_flexibility(selected, published, &callable.enhanced_result.marks)
 }
 

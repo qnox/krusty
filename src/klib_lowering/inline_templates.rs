@@ -104,6 +104,14 @@ impl TemplateCallees<'_> {
         super::type_evidence::classifier_parameter_bounds(Some(self.hierarchy()), owner, index)
     }
 
+    fn classifier_parameter_variance(
+        &self,
+        owner: crate::types::TypeName,
+        index: usize,
+    ) -> crate::types::TypeVariance {
+        super::type_evidence::classifier_parameter_variance(Some(self.hierarchy()), owner, index)
+    }
+
     fn constructor_bound(
         &self,
         parameters: &super::klib_types::KlibTypeParameters,
@@ -282,6 +290,7 @@ fn lower<'a>(
             callable,
             declaration.formals,
             calls.callees.source,
+            calls.callees.declarations,
             arena,
             function,
         )?
@@ -294,11 +303,8 @@ fn lower<'a>(
             Some(calls.callees.declarations),
         )?
     };
-    let modes = expansion_modes(
-        header.params(),
-        header.extension_receiver_index(),
-        declaration.inline_modifiers,
-    )?;
+    let (modifiers, modes) =
+        compiled_expansion_modes(&header, declaration.inline_modifiers, Some(callable))?;
     let template = declare_function(ir, &header);
     if let Some(classifier) = header.receiver_slot() {
         let declared = &mut ir.functions[template as usize];
@@ -310,10 +316,7 @@ fn lower<'a>(
         .params
         .as_mut()
         .expect("a declared function publishes its parameters");
-    info.inline_modifiers = modifiers_with_receiver(
-        declaration.inline_modifiers,
-        header.extension_receiver_index(),
-    );
+    info.inline_modifiers = modifiers;
     info.expansion_modes = modes;
     sign_template(ir, template, declaration, function, &calls)?;
     let builtins = IrBuiltinOperators::new();
@@ -525,6 +528,54 @@ pub(super) fn expansion_modes(
             InlineExpansionMode::declared(receiver == Some(index), ty.is_fun(), modifier)
         })
         .collect())
+}
+
+/// Preserve the source inliner's decisions for its declaration's slots. A parameter appended by
+/// a producer is a value supplied by the compiled caller and has no source inline modifier.
+pub(super) fn compiled_expansion_modes(
+    header: &FunctionHeader,
+    modifiers: &[InlineParameterModifier],
+    callable: Option<KlibBodyCallable<'_>>,
+) -> Result<(Vec<InlineParameterModifier>, Vec<InlineExpansionMode>), KlibBodyDeclineReason> {
+    let compiled_callable = callable.filter(|callable| callable.compiled_parameters().is_some());
+    let appended = compiled_callable
+        .and_then(KlibBodyCallable::compiled_parameters)
+        .map_or(
+            0,
+            crate::libraries::KlibCompiledFunctionParameters::appended_count,
+        );
+    let declared_count = header.params().len().checked_sub(appended).ok_or_else(|| {
+        KlibBodyDeclineReason::SignatureMismatch(
+            "the compiled inline body is missing appended parameters".to_owned(),
+        )
+    })?;
+    let receiver = header.extension_receiver_index();
+    let source_params =
+        compiled_callable.map_or(&header.params()[..declared_count], KlibBodyCallable::params);
+    // A companion extension holds its implicit receiver outside the normalized source parameters.
+    let separate_receiver =
+        compiled_callable.is_some_and(|callable| callable.companion_receiver().is_some());
+    let source_receiver = if separate_receiver { None } else { receiver };
+    let mut modes = expansion_modes(source_params, source_receiver, modifiers)?;
+    if separate_receiver {
+        let index = receiver
+            .filter(|&index| index <= modes.len())
+            .ok_or_else(|| {
+                KlibBodyDeclineReason::SignatureMismatch(
+                    "the compiled inline body is missing its companion receiver".to_owned(),
+                )
+            })?;
+        modes.insert(index, InlineExpansionMode::Receiver);
+    }
+    if modes.len() != declared_count {
+        return Err(KlibBodyDeclineReason::SignatureMismatch(
+            "the compiled inline body has a different number of source parameters".to_owned(),
+        ));
+    }
+    let mut modifiers = modifiers_with_receiver(modifiers, receiver);
+    modes.resize(header.params().len(), InlineExpansionMode::Materialize);
+    modifiers.resize(header.params().len(), InlineParameterModifier::None);
+    Ok((modifiers, modes))
 }
 
 /// The modifiers aligned with every parameter: the extension receiver writes none.
@@ -839,6 +890,14 @@ impl CallLinker for TemplateCalls<'_, '_> {
         self.callees.classifier_parameter_bounds(owner, index)
     }
 
+    fn classifier_parameter_variance(
+        &self,
+        owner: crate::types::TypeName,
+        index: usize,
+    ) -> crate::types::TypeVariance {
+        self.callees.classifier_parameter_variance(owner, index)
+    }
+
     fn link_constructor(
         &mut self,
         _ir: &mut IrFile,
@@ -950,6 +1009,7 @@ impl CallLinker for TemplateCalls<'_, '_> {
             if let Some(record) = super::same_library_class::declared_override(
                 identity,
                 self.callees.source,
+                self.bodies,
                 supertypes,
                 property,
                 &|sub, owner| self.applied_supertype(sub, owner),

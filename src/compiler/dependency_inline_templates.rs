@@ -59,6 +59,11 @@ impl DependencyInlineTemplates for KlibInlineTemplates {
         }
         let bodies = self.platform.klib_dependency_body_facts()?;
         let selected = realization.klib_body_callable()?;
+        // Checked source calls carry the source operand frame. Only a call that has already gone
+        // through its producer plugin's call lowering can expand the compiled template.
+        if selected.compiled_parameters().is_some() {
+            return None;
+        }
         // An inline function expands from its prepared-inline copy, and a constructor, which is
         // never inline, from its declaration. The hierarchy the expansion reads is frozen from
         // the same copy, because the types of that body are the ones it checks.
