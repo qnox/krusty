@@ -39,6 +39,27 @@ impl super::Emitter<'_> {
         })
     }
 
+    /// Whether `operand` reads a `Splice` inline parameter of enclosing inline function `fid`.
+    fn reads_enclosing_splice_parameter(&self, fid: u32, mut operand: krusty::ir::ExprId) -> bool {
+        while let IrExpr::TypeOp {
+            op: IrTypeOp::ImplicitCoercion,
+            arg,
+            ..
+        } = self.ir.expr(operand)
+        {
+            operand = *arg;
+        }
+        let IrExpr::GetValue(value) = self.ir.expr(operand) else {
+            return false;
+        };
+        let receiver = usize::from(!self.ir.functions[fid as usize].is_static);
+        self.ir.facts(fid).params.as_ref().and_then(|info| {
+            (*value as usize)
+                .checked_sub(receiver)
+                .and_then(|parameter| info.expansion_modes.get(parameter))
+        }) == Some(&krusty::types::InlineExpansionMode::Splice)
+    }
+
     pub(super) fn emit_physical_value_node(
         &mut self,
         e: u32,
@@ -1161,16 +1182,28 @@ impl super::Emitter<'_> {
                         // A lowering that owned the call, even one that failed, is final: only a
                         // call no inline lowering applied to is called for real.
                         if spliced.owns_call() {
+                            self.note_spliced_suspension_call(e);
                             return;
                         }
                         // The selected declaration already owns fallback legality. `MustInline`
                         // includes both inaccessible `@InlineOnly` bodies and metadata-declared
                         // reified functions; a substitution map is only a specialization operand.
-                        // An operand elided because the body never reads it needs the splice too.
-                        let elided = args.iter().any(|&arg| {
-                            self.ir.is_unread_inline_operand(arg)
-                                || self.ir.inline_callable_reference_arguments.contains(&arg)
+                        // A declined splice is final when the call must inline, when an operand is
+                        // elided because the body never reads it, when an operand is an inline
+                        // callable reference, or when it forwards an enclosing `Splice` inline
+                        // parameter: a real call there leaves kotlinc's bytecode inliner with a
+                        // dangling parameter slot.
+                        let forwards_inline_param = self.function.is_some_and(|fid| {
+                            self.ir.inline_fns.contains(&fid)
+                                && args
+                                    .iter()
+                                    .any(|&arg| self.reads_enclosing_splice_parameter(fid, arg))
                         });
+                        let elided = forwards_inline_param
+                            || args.iter().any(|&arg| {
+                                self.ir.is_unread_inline_operand(arg)
+                                    || self.ir.inline_callable_reference_arguments.contains(&arg)
+                            });
                         if inline.must_inline() || elided {
                             krusty::trace_compiler!(
                                 "emit",

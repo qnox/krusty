@@ -14,8 +14,9 @@ use krusty::jvm::bytecode_passes::redundant_boxing::ValueClassDescriptors;
 use krusty::jvm::class_node::ClassNode;
 use krusty::jvm::inline::RegeneratedClass;
 use krusty::jvm::inliner::{
-    copy_sam_wrapper, regenerate, AnonymousObjects, CallSite, CallSiteSource, ClassNameGenerators,
-    InlineError, ObjectLambda, RegeneratedObject, Regeneration, RegenerationError,
+    copy_sam_wrapper, copy_when_mapping, regenerate, AnonymousObjects, CallSite, CallSiteSource,
+    ClassNameGenerators, InlineError, ObjectLambda, RegeneratedObject, Regeneration,
+    RegenerationError,
 };
 use krusty::jvm::reified_arguments::ReifiedArguments;
 use krusty::jvm::source_map::SourceMap;
@@ -605,6 +606,48 @@ impl AnonymousObjects for CallObjects<'_> {
         };
         state.calls.insert(call, object.clone());
         Ok(object)
+    }
+
+    fn regenerate_when_mapping(
+        &mut self,
+        class: &str,
+        field: &str,
+    ) -> Result<Option<String>, InlineError> {
+        let unsupported =
+            |reason| InlineError::Regeneration(RegenerationError::Unsupported(reason));
+        let site = self
+            .site
+            .as_ref()
+            .ok_or(unsupported("a table read inlined outside a named function"))?;
+        let owner = site.owner.clone().unwrap_or_else(|| self.owner.clone());
+        let bytes = self.bodies.class_file(class).ok_or(unsupported(
+            "a `$WhenMappings` class whose class file is not on the classpath",
+        ))?;
+        let original = ClassNode::read(&bytes)
+            .map_err(|_| unsupported("a `$WhenMappings` class that does not read"))?;
+        let kotlin_name = (!site.special).then(|| {
+            site.spliced_lambdas
+                .get(&self.call_expression)
+                .map_or(site.function.as_str(), String::as_str)
+        });
+        let mut names = self.run.regenerated_object_names.0.borrow_mut();
+        let object = names
+            .entry(owner.clone())
+            .or_default()
+            .for_function(&owner, kotlin_name)
+            .for_inlined_method(&self.callee)
+            .next_object()
+            .class()
+            .to_string();
+        let simple = class.rsplit('/').next().unwrap_or(class);
+        let new_class = format!("{object}$wm${simple}");
+        let copy = copy_when_mapping(&original, field, &new_class, self.version)
+            .map_err(InlineError::Regeneration)?;
+        self.run
+            .machine_classes
+            .borrow_mut()
+            .push((new_class.clone(), copy));
+        Ok(Some(new_class))
     }
 
     fn regenerate_singleton(

@@ -292,7 +292,9 @@ impl Emitter<'_> {
             );
             return InlineCallOutcome::NotApplicable;
         }
-        if !allow_owner_bridge && owner != methodref_owner(&body, name, descriptor).unwrap_or(owner)
+        let body_owner = body.defining_class.as_str();
+        if !allow_owner_bridge
+            && body_owner != methodref_owner(&body, name, descriptor).unwrap_or(body_owner)
         {
             krusty::trace_compiler!(
                 "splice",
@@ -335,7 +337,6 @@ impl Emitter<'_> {
             body: &body,
             reified,
             defaults: defaults.as_ref(),
-            same_module: false,
         };
         self.inline_call_with_body(&inline_call, base, code)
     }
@@ -674,12 +675,7 @@ impl Emitter<'_> {
         call: &ClasspathInlineCall<'_, '_>,
         code: &mut CodeBuilder,
     ) -> Option<()> {
-        let ClasspathInlineCall {
-            target,
-            args,
-            same_module,
-            ..
-        } = *call;
+        let ClasspathInlineCall { target, args, .. } = *call;
         if code.is_dead() {
             return Some(());
         }
@@ -694,7 +690,7 @@ impl Emitter<'_> {
                 return None;
             }
         };
-        if let Some(shape) = inliner::unsupported_shape(&callee, same_module) {
+        if let Some(shape) = inliner::unsupported_shape(&callee) {
             krusty::trace_compiler!("splice", "unified inliner declines {shape:?}");
             return None;
         }
@@ -2093,8 +2089,6 @@ pub(super) struct ClasspathInlineCall<'a, 't> {
     pub reified: &'a krusty::jvm::reified_arguments::ReifiedArguments,
     /// The masks of a default bridge call, which resolve the bridge's header before it is inlined.
     pub defaults: Option<&'a inliner::DefaultMasks>,
-    /// The body is the compiled body of a same-module inline function.
-    pub same_module: bool,
 }
 
 /// A call on its way through the port, with what the call site decided per parameter.
