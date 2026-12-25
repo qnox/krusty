@@ -162,9 +162,12 @@ bodies (accessors, bridges, default stubs, `$jvmStatic`/DefaultImpls forwarders,
 written directly as bytecode, each with its own marks from the `fn_*`, `ctor_*`, `prop_decl_lines`
 and `primary_ctor_lines` tables, where kotlinc builds IR with the declaration's offsets.
 
-The port is one module, `src/jvm/line_numbers.rs`, owning `lastLineNumber`, the no-line-number
-scope and the after-inline reset, with one entry point per kotlinc mark site above taking only the
-node's kind and its `source_line`/`end_line`. Emission calls it where kotlinc's visitor does. It
+The port is one module, `crates/krusty-jvm/src/line_numbers.rs`, over the mapper in
+`src/jvm/classfile/line_numbers/mapper.rs`, which already owns `lastLineNumber`, the no-line-number
+scope and the after-inline reset. The module gives each kotlinc mark site one entry point taking
+only the node's kind and its `source_line`/`end_line`: `line_numbers/sites.rs` has the sites that
+write an anchor (a Boolean `visitConst`, a source `visitWhen`, `visitBreakContinue`, `visitTry`),
+and the rest of the groups above follow. Emission calls it where kotlinc's visitor does. It
 replaces `mark_expression_start`, `mark_statement`, `mark_dispatch_line` and the compensations in
 `classfile/line_numbers.rs`, which keeps only the table and label normalization. It can land only
 once every node has its FIR expression's position: until then a receiver or operand without one

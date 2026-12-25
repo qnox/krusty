@@ -171,7 +171,8 @@ fn authenticate_role(
 /// The accessor of a non-generic class a library declares in its metadata alone, as an interop
 /// struct member: no IR is serialized for it, so the provider's selected declaration is the whole
 /// contract. The class is the receiver; the accessor takes no context, extension or type
-/// parameter of its own.
+/// parameter of its own. A top-level one is the getter of an interop C global, which reads with
+/// no receiver and no parameter; the provider declares only such getters in metadata alone.
 fn metadata_accessor(
     selected: KlibBodyCallable<'_>,
     role: KlibAccessorRole,
@@ -180,6 +181,34 @@ fn metadata_accessor(
     let accessor = selected
         .accessor()
         .ok_or_else(|| mismatch("a metadata accessor has no property identity"))?;
+    if selected.kind() == crate::libraries::ExternalCallableKind::TopLevel {
+        if role != KlibAccessorRole::Getter
+            || !selected.params().is_empty()
+            || selected.context_count() != 0
+            || !selected.type_parameters().is_empty()
+            || selected
+                .generic_signature()
+                .is_some_and(|generic| generic.receiver.is_some())
+        {
+            return Err(mismatch(
+                "a top-level metadata accessor is not a plain getter of no parameters",
+            ));
+        }
+        return Ok(LinkedAccessor {
+            property: accessor.property,
+            write: false,
+            receiver: None,
+            params: Vec::new(),
+            ret: selected.ret(),
+            context_count: 0,
+            extension_receiver: false,
+            class_type_parameters: Vec::new(),
+            callable: None,
+            type_parameters: Vec::new(),
+            type_parameter_bounds: Vec::new(),
+            reified_type_parameters: Vec::new(),
+        });
+    }
     let class = selected
         .class_contract()
         .filter(|_| selected.is_member())

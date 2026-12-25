@@ -70,7 +70,7 @@ impl<'a, B: Backend> EmissionSession<'a, B> {
     ) -> bool {
         let target = self.backend.compilation_target();
         if metadata.compilation_target() != target {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 format!(
                     "internal error: dependency metadata for {:?} cannot describe a {target:?} target module",
@@ -81,7 +81,7 @@ impl<'a, B: Backend> EmissionSession<'a, B> {
             return false;
         }
         if self.failed {
-            diags.error(
+            diags.internal_error(
                 Span::new(0, 0),
                 "internal error: cannot emit another module after this target emission session failed",
             );

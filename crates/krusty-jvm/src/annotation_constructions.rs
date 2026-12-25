@@ -346,6 +346,7 @@ fn annotation_implementation(
         type_params: Vec::new(),
         captured_type_params: Vec::new(),
         supertypes: Vec::new(),
+        interfaces_before_superclass: 0,
         properties: Vec::new(),
         fields: members
             .iter()
@@ -449,6 +450,7 @@ mod tests {
                 members: vec![("value".into(), Ty::String)],
                 defaults: vec![None],
                 scopes: vec![None],
+                external: true,
             },
         );
 

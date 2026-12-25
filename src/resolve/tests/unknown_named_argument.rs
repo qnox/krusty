@@ -12,21 +12,21 @@ fn unknown_named_argument_diagnostic_is_consistent_across_call_origins() {
             &[
                 "No value passed for parameter 'a'.",
                 "No value passed for parameter 'b'.",
-                "no parameter with name 'z' found.",
+                "No parameter with name 'z' found.",
             ],
         ),
         (
             "fun bad(): String = \"\".known(z = 1)",
             &[
                 "No value passed for parameter 'a'.",
-                "no parameter with name 'z' found.",
+                "No parameter with name 'z' found.",
             ],
         ),
         (
             "import test.tag\nfun bad(): String = \"\".tag(z = 1)",
             &[
                 "No value passed for parameter 'a'.",
-                "no parameter with name 'z' found.",
+                "No parameter with name 'z' found.",
             ],
         ),
         (
@@ -34,7 +34,7 @@ fn unknown_named_argument_diagnostic_is_consistent_across_call_origins() {
              fun bad(): Outer.Inner = Outer.Inner(z = 1)",
             &[
                 "No value passed for parameter 'a'.",
-                "no parameter with name 'z' found.",
+                "No parameter with name 'z' found.",
             ],
         ),
     ];
@@ -49,7 +49,7 @@ fn unknown_named_argument_diagnostic_is_consistent_across_call_origins() {
         let unknown = diagnostics
             .diags
             .iter()
-            .find(|diagnostic| diagnostic.msg == "no parameter with name 'z' found.")
+            .find(|diagnostic| diagnostic.msg == "No parameter with name 'z' found.")
             .expect("unknown-name diagnostic");
         assert_eq!(
             &source[unknown.span.lo as usize..unknown.span.hi as usize],

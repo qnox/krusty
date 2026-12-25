@@ -497,6 +497,11 @@ impl<'a> JvmSignatureFormatter<'a> {
     /// parameter is `in`, and a `Nothing?` result leaves the continuation raw. Any other result's
     /// nullability is not written (`String?` signs as `-Ljava/lang/String;`).
     pub(super) fn continuation(&self, result: Ty, wildcards: Wildcards) -> Option<String> {
+        // A starred result is read as its bound, as the function type's own result is.
+        let result = match result.kind() {
+            TyKind::StarProjection(bound) => bound,
+            _ => result,
+        };
         if let Some(continuation) = Self::nothing_continuation(result) {
             return Some(continuation.to_string());
         }
@@ -633,7 +638,6 @@ impl<'a> JvmSignatureFormatter<'a> {
             TyKind::InProjection(_)
             | TyKind::OutProjection(_)
             | TyKind::StarProjection(_)
-            | TyKind::Null
             | TyKind::Error => {
                 self.run.set_emit_error(format!(
                     "internal: invalid semantic method-signature type {ty:?}"
@@ -679,7 +683,7 @@ impl<'a> JvmSignatureFormatter<'a> {
         match ty.kind() {
             TyKind::STRING => Some("Ljava/lang/String;".to_string()),
             TyKind::Unit => Some("Lkotlin/Unit;".to_string()),
-            TyKind::Nothing => Some(ir_type_desc(ty)),
+            TyKind::Nothing | TyKind::Null => Some(ir_type_desc(ty)),
             TyKind::InProjection(inner) => Some(format!("-{}", self.ty_at(&inner, wildcards)?)),
             TyKind::OutProjection(inner) => Some(format!("+{}", self.ty_at(&inner, wildcards)?)),
             TyKind::Fun(signature) => self.function_ty(signature, wildcards),
@@ -794,5 +798,56 @@ impl<'a> JvmSignatureFormatter<'a> {
             }
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoClassifiers;
+
+    impl BackendClassifierSource for NoClassifiers {
+        fn classifier(
+            &self,
+            _classifier: TypeName,
+        ) -> Option<std::sync::Arc<krusty::backend::BackendClassifierFact>> {
+            None
+        }
+    }
+
+    #[test]
+    fn null_type_formats_without_emit_error() {
+        let ir = IrFile::default();
+        let run = EmitRun::default();
+        let formatter = JvmSignatureFormatter::with_symbols(&ir, &NoClassifiers, &run);
+        let expected = ir_type_desc(&Ty::Null);
+
+        assert_eq!(
+            formatter.method_ty(&Ty::Null, Wildcards::Declared),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            formatter.method_ty(&Ty::Null, Wildcards::Suppressed),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            formatter.ty_at(&Ty::Null, Wildcards::Generic),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            formatter.constructor_signature(&[
+                ConstructorParameter::Regular {
+                    ty: Ty::ty_param("T", Ty::obj("kotlin/Any")),
+                    descriptor: "Ljava/lang/Object;".to_string(),
+                },
+                ConstructorParameter::Regular {
+                    ty: Ty::Null,
+                    descriptor: expected.clone(),
+                },
+            ]),
+            Some(format!("(TT;{expected})V"))
+        );
+        assert_eq!(run.emit_error(), None);
     }
 }

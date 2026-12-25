@@ -338,7 +338,7 @@ fn emit_stmt(ir: &IrFile, e: u32, depth: usize, inst: bool, out: &mut String) {
                 out.push_str("}\n");
             }
         }
-        IrExpr::Break { label } => {
+        IrExpr::Break { label, .. } => {
             indent(depth, out);
             out.push_str(
                 &label
@@ -639,6 +639,7 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
             index,
             receiver,
             args,
+            ..
         } => {
             let fid = ir.classes[*class as usize].methods[*index as usize];
             let name = emitted_callable_name(ir, fid);
@@ -728,7 +729,7 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
             dispatch_receiver,
             args,
         } => match &**callee {
-            Callee::Local(fid) => {
+            Callee::Local { function: fid, .. } => {
                 let name = emitted_callable_name(ir, *fid);
                 format!("{}({})", name, emit_args(ir, args, inst))
             }
@@ -771,7 +772,9 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
                 let name = format!("{}$default", emitted_callable_name(ir, *fid));
                 format!("{}({})", name, emit_args(ir, args, inst))
             }
-            Callee::LocalWithDefaults { function, defaults } => {
+            Callee::LocalWithDefaults {
+                function, defaults, ..
+            } => {
                 let declaration = &ir.functions[*function as usize];
                 format!(
                     "{}({})",
@@ -808,6 +811,9 @@ fn emit_expr_node(ir: &IrFile, node: &IrExpr, inst: bool) -> String {
             Callee::ModuleDefaultEntry { .. } => unsupported_expression("ModuleDefaultEntry"),
             Callee::ModuleConstructorDefaultEntry { .. } => {
                 unsupported_expression("ModuleConstructorDefaultEntry")
+            }
+            Callee::DependencySupportEntry { .. } => {
+                unsupported_expression("DependencySupportEntry")
             }
             Callee::External { target, .. } => format!(
                 "__krusty_external_{}({})",
@@ -1342,6 +1348,7 @@ mod tests {
             type_params: Vec::new(),
             captured_type_params: Vec::new(),
             supertypes: Vec::new(),
+            interfaces_before_superclass: 0,
             properties: Vec::new(),
             fields: Vec::new(),
             field_annotations: Vec::new(),
@@ -1475,7 +1482,7 @@ mod tests {
             param_checks: vec![],
         });
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(0)),
+            callee: Box::new(Callee::local(0)),
             dispatch_receiver: None,
             args: vec![],
         });
@@ -1493,7 +1500,7 @@ mod tests {
             param_checks: vec![],
         });
         if let IrExpr::Call { callee, .. } = &mut ir.exprs[call as usize] {
-            **callee = Callee::Local(copy);
+            **callee = Callee::local(copy);
         }
         ir.facts_mut(source).source_name = Some("box".to_string());
         ir.specialized_functions.insert(

@@ -35,6 +35,24 @@ struct EmittedWalk<'a> {
     enum_entries: Vec<&'a KlibIrSymbol>,
     /// The declarations called with a `super` qualifier, which run without dispatch.
     supers: Vec<&'a KlibIrSymbol>,
+    /// The calls that name type arguments, with the callee and what each argument is.
+    typed_calls: Vec<&'a KlibIrMemberAccess>,
+}
+
+/// What a type argument of a call in an emitted body is.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum KlibTypeArgument<'a> {
+    /// A class, whatever its own type arguments.
+    Class(&'a KlibIrSymbol),
+    /// The `index`th type parameter of the function holding the call.
+    Parameter(usize),
+}
+
+/// A call in an emitted body that names type arguments.
+pub(crate) struct KlibTypedCall<'a> {
+    pub(crate) callee: &'a KlibIrSymbol,
+    /// `None` is an argument that is neither a class nor a type parameter of the holding function.
+    pub(crate) arguments: Vec<Option<KlibTypeArgument<'a>>>,
 }
 
 impl KlibIrArena {
@@ -158,6 +176,67 @@ impl KlibIrArena {
         self.emitted_walk(roots, forms, HashSet::default()).supers
     }
 
+    /// The calls of `function`'s emitted body that name type arguments, each argument read
+    /// against the type parameters of `function`: what a body binds a callee's type parameters to.
+    pub(crate) fn emitted_typed_calls<'a>(
+        &'a self,
+        function: &'a KlibIrFunction,
+        forms: EmittedCallForms,
+    ) -> Vec<KlibTypedCall<'a>> {
+        let parameter = |symbol: &KlibIrSymbol| {
+            function
+                .type_parameters
+                .iter()
+                .position(|candidate| &candidate.base.symbol == symbol)
+        };
+        self.emitted_function_walk(function, forms)
+            .typed_calls
+            .into_iter()
+            .map(|access| KlibTypedCall {
+                callee: &access.symbol,
+                arguments: access
+                    .type_arguments
+                    .iter()
+                    .map(|argument| {
+                        let KlibIrType::Simple { classifier, .. } = self.ty((*argument)?) else {
+                            return None;
+                        };
+                        Some(match parameter(classifier) {
+                            Some(index) => KlibTypeArgument::Parameter(index),
+                            None => KlibTypeArgument::Class(classifier),
+                        })
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// [`Self::emitted_typed_calls`] of the bodies reached from `roots`, as a class or file
+    /// initializer is, which has no type parameters of its own to bind.
+    pub(crate) fn emitted_typed_calls_from<'a>(
+        &'a self,
+        roots: Vec<KlibIrExprId>,
+        forms: EmittedCallForms,
+    ) -> Vec<KlibTypedCall<'a>> {
+        self.emitted_walk(roots, forms, HashSet::default())
+            .typed_calls
+            .into_iter()
+            .map(|access| KlibTypedCall {
+                callee: &access.symbol,
+                arguments: access
+                    .type_arguments
+                    .iter()
+                    .map(|argument| match self.ty((*argument)?) {
+                        KlibIrType::Simple { classifier, .. } => {
+                            Some(KlibTypeArgument::Class(classifier))
+                        }
+                        _ => None,
+                    })
+                    .collect(),
+            })
+            .collect()
+    }
+
     fn emitted_function_walk<'a>(
         &'a self,
         function: &'a KlibIrFunction,
@@ -210,11 +289,17 @@ impl KlibIrArena {
         let mut sams = Vec::new();
         let mut enum_entries = Vec::new();
         let mut supers = Vec::new();
+        let mut typed_calls = Vec::new();
         while let Some(id) = pending.pop() {
             if !expressions.insert(id) {
                 continue;
             }
             let expression = self.expr(id);
+            if let KlibIrExprKind::Call { access, .. } = &expression.kind {
+                if !access.type_arguments.is_empty() {
+                    typed_calls.push(access);
+                }
+            }
             if let KlibIrExprKind::Call {
                 access,
                 super_qualifier: Some(_),
@@ -268,6 +353,7 @@ impl KlibIrArena {
             sams,
             enum_entries,
             supers,
+            typed_calls,
         }
     }
 
