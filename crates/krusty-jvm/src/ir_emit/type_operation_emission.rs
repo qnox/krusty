@@ -1198,6 +1198,7 @@ impl Emitter<'_> {
                     | super::operand_representation::ErasedResult::Coerced { .. }
                     | super::operand_representation::ErasedResult::SharedCell { .. }
                     | super::operand_representation::ErasedResult::SharedCellAssertion
+                    | super::operand_representation::ErasedResult::OverriddenCall { .. }
             )
         ) {
             let physical = self.emit_consumed_operand(operand, code);

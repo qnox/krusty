@@ -155,6 +155,7 @@ impl Emitter<'_> {
                     | ErasedResult::CopiedSuspension { .. }
                     | ErasedResult::SharedCell { .. }
                     | ErasedResult::SharedCellAssertion
+                    | ErasedResult::OverriddenCall { .. }
             )
         ) || matches!(
             self.erased_reference_result(expression),
@@ -164,7 +165,7 @@ impl Emitter<'_> {
         ) || matches!(
             self.erased_reference_result(expression),
             Some(ErasedResult::BlockValue {
-                inner: ErasedBlockValue::Invocation,
+                inner: ErasedBlockValue::Invocation | ErasedBlockValue::OverriddenCall { .. },
                 ..
             })
         ) || matches!(
