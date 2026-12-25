@@ -523,6 +523,89 @@ fn an_official_library_body_reads_the_size_of_an_interop_struct_from_its_generat
     );
 }
 
+// PLATFORM-SPECIFIC: `platform.posix` is the Kotlin/Native platform library.
+const MUTEX_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import kotlinx.cinterop.Arena
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.ptr
+import platform.posix.*
+
+class Mutex {
+    private val arena = Arena()
+    private val mutex: pthread_mutex_t = arena.alloc()
+
+    init {
+        require(pthread_mutex_init(mutex.ptr, null) == 0)
+    }
+
+    fun <T> locked(block: () -> T): T {
+        pthread_mutex_lock(mutex.ptr)
+        try {
+            return block()
+        } finally {
+            pthread_mutex_unlock(mutex.ptr)
+        }
+    }
+
+    fun dispose() {
+        pthread_mutex_destroy(mutex.ptr)
+        arena.clear()
+    }
+}
+";
+
+const MUTEX_CONSUMER: &str = "\
+import lib.Mutex
+
+fun box(): String {
+    val mutex = Mutex()
+    val result = mutex.locked { \"OK\" }
+    mutex.dispose()
+    return result
+}
+";
+
+#[test]
+fn an_official_library_class_owns_a_posix_mutex_through_the_platform_library() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    assert_eq!(
+        official_program_output(&oracle, MUTEX_PRODUCER, MUTEX_CONSUMER),
+        "OK\n"
+    );
+    let producer = scratch.0.join("producer");
+    std::fs::create_dir_all(&producer).expect("create the producer directory");
+    let library = official_library(&producer, MUTEX_PRODUCER, &[])
+        .expect("the Kotlin/Native distribution built the oracle");
+    let posix = krusty_posix(&scratch.0);
+    let objects = compile_consumer(
+        target,
+        &[
+            stdlib,
+            KlibLibraryInput::dependency(posix),
+            KlibLibraryInput::dependency(library),
+        ],
+        MUTEX_CONSUMER,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "a library class allocates a `pthread_mutex_t` in an arena and locks through it"
+    );
+}
+
 #[test]
 fn an_official_library_body_calling_an_undeclared_interop_function_declines_exactly() {
     let Some(target) = host() else { return };
@@ -1316,6 +1399,46 @@ fn a_source_pins_an_array_and_reads_and_writes_through_its_element_address() {
         run_static(target, &scratch.0, &objects),
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
         "`usePinned` addresses the array's elements in place"
+    );
+}
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop` exists only in the Kotlin/Native stdlib.
+const MEM_SCOPED_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.IntVar
+import kotlinx.cinterop.alloc
+import kotlinx.cinterop.memScoped
+import kotlinx.cinterop.value
+
+fun box(): String = memScoped {
+    val x = alloc<IntVar>()
+    x.value = 42
+    if (x.value == 42) \"OK\" else \"fail: ${x.value}\"
+}
+";
+
+#[test]
+fn a_source_mem_scoped_allocates_and_reads_native_memory() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", MEM_SCOPED_CONSUMER),
+        "OK\n"
+    );
+    let objects = compile_consumer(target, &[stdlib], MEM_SCOPED_CONSUMER)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`memScoped {{ alloc<IntVar>() }}` allocates, writes and reads native memory"
     );
 }
 

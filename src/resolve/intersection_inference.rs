@@ -908,9 +908,7 @@ impl Checker<'_> {
         // (`T1 := X`): an unconstrained formal would otherwise default to its bound.
         // Only a result expressed through the callee's own formals qualifies: an open type
         // variable of some other call (`null ?: Mono.empty()`) stays uninferred.
-        if ret != Ty::Error
-            && !ret.mentions_pending()
-            && ty_mentions_param(ret, &signature.formals)
+        if ret != Ty::Error && !ret.mentions_pending() && ty_mentions_param(ret, &signature.formals)
         {
             let mut from_result = crate::symbol_resolver::GSigBinds::default();
             crate::symbol_resolver::unify_ty_from_symbols(
@@ -921,7 +919,7 @@ impl Checker<'_> {
             );
             let solved = bindings.clone();
             for (formal, actual) in from_result.iter() {
-                let carried = crate::symbol_resolver::ty_subst_keep_unbound(*actual, &solved);
+                let carried = crate::types::ty_subst_keep_unbound_closed(*actual, &solved);
                 if !ty_mentions_param(carried, &[*formal]) {
                     bindings.insert(*formal, carried);
                 }
@@ -929,14 +927,14 @@ impl Checker<'_> {
         }
         // The result still names a formal the checked function arguments just solved.
         if ret != Ty::Error && ty_mentions_param(ret, &signature.formals) {
-            ret = crate::symbol_resolver::ty_subst_keep_unbound(ret, &bindings);
+            ret = crate::types::ty_subst_keep_unbound_closed(ret, &bindings);
         }
         // The checked parameters of the selected call carry the same solution, so the emitted
         // dependency callable is instantiated at exactly the types the call was checked with.
         for &(parameter, _, _) in &checked_function_arguments {
             if let Some(declared) = selected.member.params.get_mut(parameter) {
                 if ty_mentions_param(*declared, &signature.formals) {
-                    *declared = crate::symbol_resolver::ty_subst_keep_unbound(*declared, &bindings);
+                    *declared = crate::types::ty_subst_keep_unbound_closed(*declared, &bindings);
                 }
             }
         }
