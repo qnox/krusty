@@ -549,9 +549,7 @@ impl Emitter<'_> {
 
     /// Whether `index` is the receiver temporary of a later link of a folded safe-call chain.
     fn is_chained_receiver(&self, index: u32) -> bool {
-        self.safe_call_exit_temporaries
-            .values()
-            .any(|temporaries| temporaries.contains(&index))
+        self.safe_call_chains.is_chained_receiver(index)
     }
 
     /// The holders of one inline lambda invocation's operands, which start `statements`; returns
@@ -597,7 +595,7 @@ impl Emitter<'_> {
         for &(declaration, index, semantic_ty, initializer, named) in &operands {
             let slot_ty = slot_type(self.ir, declaration, semantic_ty);
             let pending =
-                self.emit_initializer_value(declaration, initializer, named, slot_ty, code);
+                self.emit_initializer_value(declaration, initializer, named, slot_ty, false, code);
             stored.push((pending, index, semantic_ty, slot_ty));
         }
         // The stack holds every operand as its producer left it; each is narrowed to its slot as
@@ -632,7 +630,8 @@ impl Emitter<'_> {
         slot_ty: Ty,
         code: &mut CodeBuilder,
     ) {
-        let pending = self.emit_initializer_value(declaration, initializer, named, slot_ty, code);
+        let pending =
+            self.emit_initializer_value(declaration, initializer, named, slot_ty, true, code);
         self.narrow_initializer(pending, semantic_ty, slot_ty, code);
     }
 
@@ -643,17 +642,19 @@ impl Emitter<'_> {
         initializer: ExprId,
         named: bool,
         slot_ty: Ty,
+        defer_coercion: bool,
         code: &mut CodeBuilder,
     ) -> PendingInitializer {
         // A declaration without a source initializer holds the parser's zero placeholder. kotlinc's
         // `visitVariable` marks such a declaration before it pushes the default value.
         let default_value = is_deferred_zero(self.ir, declaration, initializer);
+        self.note_bound_continuation(declaration, initializer);
         if default_value {
             self.mark_declared_initializer_line(declaration, initializer, code);
         }
-        let source =
+        let adaptation =
             if emit_deferred_zero(self.ir, declaration, initializer, slot_ty, code, self.cw) {
-                slot_ty
+                PendingInitializerAdaptation::Slot(slot_ty)
             } else {
                 // Only a source declaration runs kotlinc's `visitVariable` line restoration.
                 // Call-operand holders and backend suspension temps are unnamed even when a
@@ -667,19 +668,19 @@ impl Emitter<'_> {
                     // at the slot after it marks the initializer's line, so an inlined call's
                     // erased result or `Unit.INSTANCE` is realized after the initializer line and
                     // before the declaration line.
-                    let source = match self.erased_scalar_result(initializer) {
+                    let adaptation = match self.erased_scalar_result(initializer) {
                         Some((call, slot)) => {
                             self.emit_deferred_coercion(initializer, call, code);
-                            slot
+                            PendingInitializerAdaptation::Slot(slot)
                         }
                         None => match self.deferred_unit_initializer_effect(initializer, slot_ty) {
                             Some(effect) => {
                                 self.emit_discarding(effect, code);
-                                if code.is_dead() {
+                                PendingInitializerAdaptation::Slot(if code.is_dead() {
                                     slot_ty
                                 } else {
                                     Ty::Unit
-                                }
+                                })
                             }
                             None => match self.conditional_distributing_to(initializer, slot_ty) {
                                 // The conditional's branches convert to the declared type where they
@@ -687,11 +688,13 @@ impl Emitter<'_> {
                                 Some(conditional) => {
                                     self.branch_casts.insert(conditional, slot_ty);
                                     let produced = self.emit_consumed_operand(initializer, code);
-                                    if self.branch_casts.remove(&conditional).is_none() {
-                                        slot_ty
-                                    } else {
-                                        produced
-                                    }
+                                    PendingInitializerAdaptation::Slot(
+                                        if self.branch_casts.remove(&conditional).is_none() {
+                                            slot_ty
+                                        } else {
+                                            produced
+                                        },
+                                    )
                                 }
                                 None => {
                                     let value_class_receiver = self
@@ -699,42 +702,49 @@ impl Emitter<'_> {
                                     let saved = self.operand_lines.suppress_unsigned_local_line;
                                     self.operand_lines.suppress_unsigned_local_line |=
                                         value_class_receiver;
-                                    let source = self.emit_consumed_operand(initializer, code);
+                                    let adaptation = self.emit_initializer_operand(
+                                        initializer,
+                                        defer_coercion,
+                                        code,
+                                    );
                                     self.operand_lines.suppress_unsigned_local_line = saved;
                                     if let Some((block, line)) =
                                         self.operand_lines.value_class_receiver_line.take()
                                     {
                                         self.mark_expression_line(block, line, code);
                                     }
-                                    source
+                                    adaptation
                                 }
                             },
                         },
                     };
                     self.declared_try = outer_try;
                     self.leave_declared_initializer(previous);
-                    source
+                    adaptation
                 } else if self.ir.destructuring_containers.contains(&declaration) {
                     // kotlinc declares the `<destruct>` container as a variable, so a `try`
                     // initializer's result reload returns to the declaration's line.
                     let declared_try = matches!(self.ir.expr(initializer), IrExpr::Try { .. })
                         .then_some(initializer);
                     let outer_try = std::mem::replace(&mut self.declared_try, declared_try);
-                    let source = self.emit_consumed_operand(initializer, code);
+                    let adaptation =
+                        self.emit_initializer_operand(initializer, defer_coercion, code);
                     self.declared_try = outer_try;
-                    source
+                    adaptation
                 } else if let Some((holder, elem, _)) = shared_cell_snapshot(self.ir, declaration) {
-                    self.emit_shared_cell_read(holder, elem, false, code)
+                    PendingInitializerAdaptation::Slot(
+                        self.emit_shared_cell_read(holder, elem, false, code),
+                    )
                 } else if let Some(uncast) = self
                     .erased_slot_smart_cast_operand(declaration, initializer, slot_ty)
                     .or_else(|| self.safe_cast_uncast_operand(declaration, initializer))
                 {
-                    self.emit_consumed_operand(uncast, code)
+                    PendingInitializerAdaptation::Slot(self.emit_consumed_operand(uncast, code))
                 } else if let Some(slot) = self.safe_cast_override_slot(declaration, initializer) {
                     self.erased_results.insert(initializer);
                     self.emit_value(initializer, code);
                     self.erased_results.remove(&initializer);
-                    slot
+                    PendingInitializerAdaptation::Slot(slot)
                 } else {
                     // An unnamed holder of a plain local argument is kotlinc's `genOrGetLocal`: the
                     // local is loaded with no line, and the call's line starts at the store of
@@ -744,16 +754,20 @@ impl Emitter<'_> {
                             && self.plain_local_operand(initializer);
                     let saved = self.operand_lines.suppress_unsigned_local_line;
                     self.operand_lines.suppress_unsigned_local_line |= plain_local;
-                    let source = self.emit_consumed_operand(initializer, code);
+                    let adaptation = self.emit_initializer_operand(
+                        initializer,
+                        defer_coercion && !plain_local,
+                        code,
+                    );
                     self.operand_lines.suppress_unsigned_local_line = saved;
-                    source
+                    adaptation
                 }
             };
         PendingInitializer {
             declaration,
             initializer,
             named,
-            source,
+            adaptation,
             default_value,
         }
     }
@@ -775,10 +789,9 @@ impl Emitter<'_> {
             declaration,
             initializer,
             named,
-            source,
+            adaptation,
             default_value,
         } = pending;
-        let semantic = self.ir.logical_type(initializer).unwrap_or(source);
         let marks_line = self.copied_operand_binding != Some(declaration)
             && !default_value
             && !is_defaulted_parameter(self.ir, declaration);
@@ -791,11 +804,27 @@ impl Emitter<'_> {
             {
                 self.mark_expression_line(initializer, line, code);
             } else {
-                self.mark_expression_start(initializer, code);
+                self.mark_initializer_start(initializer, code);
             }
         }
-        self.adapt_physical_operand(source, semantic, Some(semantic_ty), slot_ty, code);
-        self.coerce_invoke_parameter(declaration, source, semantic_ty, slot_ty, code);
+        match adaptation {
+            PendingInitializerAdaptation::Slot(source) => {
+                let semantic = self.ir.logical_type(initializer).unwrap_or(source);
+                self.adapt_physical_operand(source, semantic, Some(semantic_ty), slot_ty, code);
+                self.coerce_invoke_parameter(declaration, source, semantic_ty, slot_ty, code);
+            }
+            PendingInitializerAdaptation::ImplicitCoercion {
+                arg,
+                type_operand,
+                physical_arg,
+            } => {
+                self.emit_implicit_coercion(arg, type_operand, physical_arg, code);
+                let coerced = self.value_ty(initializer);
+                let semantic = self.ir.logical_type(initializer).unwrap_or(coerced);
+                self.adapt_physical_operand(coerced, semantic, Some(semantic_ty), slot_ty, code);
+                self.coerce_invoke_parameter(declaration, coerced, semantic_ty, slot_ty, code);
+            }
+        }
         if marks_line {
             self.mark_declaration_line(declaration, code);
         }
@@ -949,6 +978,119 @@ impl Emitter<'_> {
 }
 
 impl Emitter<'_> {
+    /// Emit `initializer`, deferring a top-level implicit coercion to [`Self::narrow_initializer`]
+    /// so `visitVariable` marks the initializer's line ahead of boxing, unboxing, or narrowing.
+    fn emit_initializer_operand(
+        &mut self,
+        initializer: ExprId,
+        defer_coercion: bool,
+        code: &mut CodeBuilder,
+    ) -> PendingInitializerAdaptation {
+        if defer_coercion {
+            if let Some((call, slot)) = self.erased_scalar_result(initializer) {
+                self.emit_deferred_coercion(initializer, call, code);
+                return PendingInitializerAdaptation::Slot(slot);
+            }
+            if let Some((arg, type_operand)) =
+                self.deferrable_initializer_coercion(initializer, code.stack_height())
+            {
+                let physical_arg = self.emit_deferred_initializer_coercion_operand(
+                    initializer,
+                    arg,
+                    type_operand,
+                    code,
+                );
+                return PendingInitializerAdaptation::ImplicitCoercion {
+                    arg,
+                    type_operand,
+                    physical_arg,
+                };
+            }
+        }
+        PendingInitializerAdaptation::Slot(self.emit_consumed_operand(initializer, code))
+    }
+
+    fn deferrable_initializer_coercion(
+        &self,
+        initializer: ExprId,
+        stack_height: i32,
+    ) -> Option<(ExprId, Ty)> {
+        let IrExpr::TypeOp {
+            op: krusty::ir::IrTypeOp::ImplicitCoercion,
+            arg,
+            type_operand,
+            ..
+        } = *self.ir.expr(initializer)
+        else {
+            return None;
+        };
+        if self.inline_coercions.is_deferred(initializer)
+            || self
+                .inline_result_coercion_owner(arg, stack_height)
+                .is_some()
+            || self.erased_results.contains(&initializer)
+            || self.ir.jvm_storage_coercions.contains(&initializer)
+            || self.erased_suspension_point(arg).is_some()
+            || self.transformed_result(arg).is_some()
+            || self
+                .conditional_distributing_to(arg, ir_ty_to_jvm(&stored_value_ty(type_operand)))
+                .is_some()
+            || self.erased_reference_result(initializer).is_some()
+            || crate::line_numbers::realizes_inlined_call(self.ir, initializer)
+            || crate::line_numbers::states_line_before_operands(
+                self.ir,
+                self.default_call_operands,
+                initializer,
+            )
+        {
+            return None;
+        }
+        Some((arg, type_operand))
+    }
+
+    fn emit_deferred_initializer_coercion_operand(
+        &mut self,
+        coercion: ExprId,
+        arg: ExprId,
+        type_operand: Ty,
+        code: &mut CodeBuilder,
+    ) -> Ty {
+        self.mark_value_expression_start(coercion, code);
+        let (physical_arg, _) = self.emit_implicit_coercion_operand(arg, type_operand, code);
+        if !code.is_dead() && self.operand_lines.omitted_evaluated_result_end != Some(coercion) {
+            if let Some(line) = self.ir.evaluated_result_end_line(coercion) {
+                self.mark_expression_line(coercion, line, code);
+                code.nop();
+            }
+        }
+        physical_arg
+    }
+
+    /// Mark `initializer`'s start line before variable narrowing/boxing. In-place expansions mark
+    /// after their operands during evaluation, so their post-evaluation narrowing mark still fires
+    /// here. The store re-marks a safe-call chain's start on its innermost selector.
+    fn mark_initializer_start(&mut self, initializer: ExprId, code: &mut CodeBuilder) {
+        let mut candidate = initializer;
+        loop {
+            let anchor = self
+                .safe_call_chain_start_anchor(candidate)
+                .unwrap_or(candidate);
+            if let Some(line) = self.expression_start_line(anchor, code) {
+                code.mark_line(line);
+                return;
+            }
+            let IrExpr::TypeOp {
+                op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                arg,
+                ..
+            } = *self.ir.expr(candidate)
+            else {
+                return;
+            };
+            candidate = arg;
+        }
+    }
+
     /// A checked `Unit` value materialization (`Block { stmts: [effect], value: Some(UnitInstance) }`
     /// with a positionless singleton) initializing a named reference local. kotlinc's
     /// `visitVariable` evaluates the effect first, marks the initializer's start line, materializes
@@ -1037,12 +1179,22 @@ impl Emitter<'_> {
     }
 }
 
+/// How a variable's evaluated initializer is adapted to its slot after marking its start line.
+enum PendingInitializerAdaptation {
+    Slot(Ty),
+    ImplicitCoercion {
+        arg: ExprId,
+        type_operand: Ty,
+        physical_arg: Ty,
+    },
+}
+
 /// An initializer's value on the stack as its producer left it, awaiting the narrowing to its slot.
 struct PendingInitializer {
     declaration: ExprId,
     initializer: ExprId,
     named: bool,
-    source: Ty,
+    adaptation: PendingInitializerAdaptation,
     default_value: bool,
 }
 
