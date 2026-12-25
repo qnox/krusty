@@ -254,6 +254,28 @@ fn wasi_throwable_names_follow_the_release() {
     );
 }
 
+/// Kotlin/Wasm 2.4's string conversions to `Double` and `Float` have no hexadecimal grammar.
+#[test]
+fn hexadecimal_floating_point_text_parses_on_wasm_from_2_5() {
+    use krusty::kotlin_version::{environment_release, Quirk, ReferenceProfile};
+
+    let has = ReferenceProfile::of_release(environment_release())
+        .has(Quirk::WasmStringToFloatingPointHasNoHexadecimalGrammar);
+    let defect = WasmDefect {
+        stem: "wasmHexadecimalFloatingPointText",
+        source: include_str!("kotlinc_defects/hexadecimalFloatingPointText.kt"),
+        observed: Observed::Answer(if has {
+            "none null none null"
+        } else {
+            "3.0 3.0 3.0 3.0"
+        }),
+        targets: BOTH,
+    };
+    for &target in defect.targets {
+        reproduces(&defect, target);
+    }
+}
+
 #[test]
 fn legacy_contextual_extension_receiver_runs_on_wasm() {
     use krusty::kotlin_version::{environment_release, Quirk, ReferenceProfile};
