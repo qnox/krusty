@@ -28747,12 +28747,6 @@ impl<'a> Checker<'a> {
         scope.local_narrowing(name)
     }
 
-    /// Whether `name` is already declared in the *innermost* (current) scope — a conflicting
-    /// redeclaration (kotlinc rejects it). A declaration in an *outer* scope is legal shadowing.
-    fn declared_in_current_scope(&self, scope: &CheckerScope<'_>, name: &str) -> bool {
-        scope.declared_here(name, Ns::Value)
-    }
-
     fn lookup_lexical_callable_overloads(
         &self,
         scope: &CheckerScope<'_>,
