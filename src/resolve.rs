@@ -1941,7 +1941,7 @@ struct LibraryConstructorOptions<'a> {
     selected: ConstructorPreselection<'a>,
 }
 
-pub type DestructureComponentTarget = Box<ResolvedOperatorCall>;
+pub use destructuring::DestructureComponentTarget;
 
 #[derive(Clone, Debug)]
 pub struct IteratorProtocolTarget {
