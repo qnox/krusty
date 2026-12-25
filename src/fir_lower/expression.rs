@@ -399,7 +399,14 @@ impl BodyLowering<'_> {
                         } => Some(physical_result.get()),
                     }
                 };
-                self.declaration_result(lowered, declared_result, expression.ty.get(), source_line)
+                let result = self.declaration_result(
+                    lowered,
+                    declared_result,
+                    expression.ty.get(),
+                    source_line,
+                );
+                self.record_intersection_read(result, call, expression.ty.get());
+                result
             }
             FirExprKind::ConstructorCall(call) => {
                 self.checked_constructor_call(call, expression.ty.get())?
@@ -1660,6 +1667,28 @@ impl BodyLowering<'_> {
             ordinal: provenance.ordinal,
             parents: provenance.parents.clone(),
         })
+    }
+
+    /// Record on a declaration-result coercion to an intersection the single type the checker
+    /// selected for it (`FirTypeSubstitution::reified_runtime`): the type a platform that casts
+    /// the read checks it at, as it erases the intersection.
+    fn record_intersection_read(&mut self, coercion: ExprId, call: &crate::fir::FirCall, ty: Ty) {
+        if !self.ir.declaration_result_coercions.contains(&coercion)
+            || !matches!(ty.non_null().kind(), crate::types::TyKind::Intersection(_))
+        {
+            return;
+        }
+        let Some(erasure) = call
+            .substitutions
+            .iter()
+            .find(|substitution| substitution.value.get().non_null() == ty.non_null())
+            .map(|substitution| substitution.reified_runtime.get())
+        else {
+            return;
+        };
+        if let IrExpr::TypeOp { erased, .. } = &mut self.ir.exprs[coercion as usize] {
+            *erased = Some(erasure);
+        }
     }
 
     /// Preserve the checked semantic conversion from a declaration's result to its call-site

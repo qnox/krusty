@@ -659,13 +659,14 @@ pub(super) fn carrier(ty: Ty) -> Result<Option<ValType>, Unsupported> {
     }))
 }
 
-/// Whether `ty` is an intersection whose every component is carried as a reference: its value is
-/// each of those types at once, so it is carried as one too.
+/// Whether `ty` is an intersection whose every component has a carrier: its value is each of those
+/// types at once, so it is carried as a reference, boxed where a component is a scalar, as an
+/// erased type variable's value is.
 fn is_reference_intersection(ty: Ty) -> bool {
     match ty.kind() {
         TyKind::Intersection(parts) => parts
             .iter()
-            .all(|&part| matches!(carrier(part), Ok(Some(REFERENCE)))),
+            .all(|&part| matches!(carrier(part), Ok(Some(_)))),
         _ => false,
     }
 }
