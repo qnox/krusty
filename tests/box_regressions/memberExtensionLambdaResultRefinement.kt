@@ -2,9 +2,7 @@
 
 class Scope {
     @OverloadResolutionByLambdaReturnType
-    @JvmName("pickAny")
     fun Int.pick(x: Any, f: () -> Int): String = "any"
-    @JvmName("pickString")
     fun Int.pick(x: String, f: () -> Double): String = "string"
 
     fun run(): String = with(1) { pick("s") { 3 } }
