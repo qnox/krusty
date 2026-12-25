@@ -39,6 +39,7 @@ pub(super) fn finish_analysis(
                         kind: krusty::diag::DiagnosticKind::Compiler,
                         msg: format!("analysis worker failed: {error}"),
                         file: 0,
+                        notes: Vec::new(),
                     }])
                 })
                 .collect()

@@ -1313,7 +1313,7 @@ impl ClassWriter {
         let written = self.written_method_lines();
         let mut failures = Vec::new();
         let coroutines = self.transform_coroutines(&mut failures);
-        failures.extend(self.fix_inline_call_stacks());
+        self.normalize_inline_call_stacks(&mut failures);
         let bytes = if failures.is_empty() {
             self.write(&written)
         } else {

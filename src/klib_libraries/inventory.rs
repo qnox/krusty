@@ -62,6 +62,9 @@ pub(super) struct ArchivePackageInput {
     pub(super) module: Option<String>,
     pub(super) intrinsic_platform: Option<TargetIntrinsicPlatform>,
     pub(super) native_interop_library: bool,
+    /// The serialized IR functions of the fragment's library, which pair a function with its
+    /// compiled entry.
+    pub(super) compiled: super::compiled_entries::CompiledEntries,
 }
 
 /// One package fragment before target-stdlib facts are attached.
@@ -287,6 +290,7 @@ impl PackageInventory {
                         module,
                         intrinsic_platform: None,
                         native_interop_library: false,
+                        compiled: Default::default(),
                     },
                 )
                 .collect(),
@@ -575,8 +579,35 @@ impl PackageInventory {
         &self,
         classifier: TypeName,
     ) -> Option<crate::libraries::KlibBodyClassContract> {
-        self.declaring_merged(classifier)?
-            .class_body_contract(classifier)
+        let mut contract = self
+            .declaring_merged(classifier)?
+            .class_body_contract(classifier)?;
+        contract.struct_type = self
+            .declaring_merged(classifier)
+            .and_then(|merged| merged.classifier(classifier))
+            .and_then(|class| self.struct_type(class));
+        Some(contract)
+    }
+
+    /// What the generated companion `class` of a Native interop struct initializes to, when its
+    /// qualified `@CStruct.VarType` and the library's `CStructVar.Type` constructor say so.
+    pub(super) fn struct_type(
+        &self,
+        class: &LoadedClassifier,
+    ) -> Option<crate::libraries::CStructVarType> {
+        let (size, align) = crate::libraries::c_struct_var_type(&class.shape.annotations)?;
+        let supertype = crate::types::type_name(crate::libraries::STRUCT_TYPE);
+        let declaring = self.declaring_merged(supertype)?.classifier(supertype)?;
+        Some(crate::libraries::CStructVarType {
+            size,
+            align,
+            super_constructor: KlibDependencyCallable {
+                module: declaring.module.clone()?,
+                declaration: crate::libraries::KlibDeclarationSignature::Public(
+                    declaring.primary_constructor.clone()?,
+                ),
+            },
+        })
     }
 
     /// The actual declaration container, joined by exact callable identity, not a classifier
@@ -608,6 +639,21 @@ impl PackageInventory {
     )> {
         self.declaring_dependency(identity)?
             .dependency_constructor(identity)
+    }
+
+    /// The one constructor published under `signature`, with the class that declares it.
+    pub(super) fn sole_constructor(
+        &self,
+        signature: &KlibPublicIdSignature,
+    ) -> Option<(
+        TypeName,
+        &LoadedClassifier,
+        &super::classifier_signatures::LoadedConstructor,
+    )> {
+        self.merged(declaring_package(&KlibDeclarationSignature::Public(
+            signature.clone(),
+        ))?)?
+        .sole_constructor(signature)
     }
 
     /// The enum class whose implicit `values`, `valueOf` or `entries` getter is serialized under

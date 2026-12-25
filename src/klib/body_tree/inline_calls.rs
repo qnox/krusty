@@ -82,6 +82,10 @@ impl Translation<'_> {
         let declaration = ir.functions.get(function as usize)?;
         if !ir.inline_fns.contains(&function)
             || ir.suspend_funs.contains(&function)
+            || ir
+                .signatures
+                .get(&function)
+                .is_some_and(|signature| !signature.type_params.is_empty())
             || declaration.dispatch_receiver.is_some()
             || ir.declared_parameters(function).context_count != 0
             || declaration.params.len() != operands.len()

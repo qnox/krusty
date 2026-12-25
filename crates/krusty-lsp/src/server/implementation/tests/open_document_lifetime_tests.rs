@@ -20,6 +20,7 @@ fn close_reopen_with_reused_version_discards_in_flight_batch() {
             kind: DiagnosticKind::Compiler,
             msg: "from stale batch".to_string(),
             file: 0,
+            notes: Vec::new(),
         }],
         ..DocumentAnalysis::empty()
     };

@@ -181,11 +181,19 @@ impl Emitter<'_> {
         // `inline` functions) and debug-range boundaries retain it.
         // An inlined expansion that ended on its own closing `nop` keeps the `Unit` it produced
         // under that line; the return takes its line at the physical return after it.
-        let after_frame_nop = code.ends_on_discarded_unit_after_anchor_nop();
+        // A method with its own state machine has no discarded `Unit` to leave the pair: the
+        // transformer took it, so the expansion ends on the `nop` alone.
+        let after_frame_nop = code.ends_on_discarded_unit_after_anchor_nop()
+            || (self.transformer_owns_method()
+                && self.owes_closing_nop(code)
+                && value.is_some_and(|value| matches!(self.ir.expr(value), IrExpr::UnitInstance)));
         let fallthrough_line = self.ir.fallthrough_return_line(returned);
         let deferred_line = fallthrough_line
             .or_else(|| value.and_then(|value| self.ir.source_line(value)))
             .filter(|_| after_frame_nop);
+        // The closing line's `nop` follows its mark ahead of the value, which then carries the
+        // return's own line at the physical return.
+        self.pay_closing_nop(code);
         // The coroutine transformer removes the closing line kotlinc writes ahead of a join that
         // only a branch reaches, when the code falling into that mark ended on a suspension
         // point that never returns.
