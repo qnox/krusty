@@ -10,7 +10,7 @@ fun box(): String {
     numbers.removeAll { it > 5 }
     if (numbers != listOf(1, 3, 5)) return "list removeAll: $numbers"
 
-    val running = hashMapOf("a" to 1, "b" to 2, "c" to 3, "d" to 4)
+    val running: MutableMap<String, Int> = hashMapOf("a" to 1, "b" to 2, "c" to 3, "d" to 4)
     running.values.removeAll { it % 2 == 0 }
     if (running.keys.sorted() != listOf("a", "c")) return "values removeAll: ${running.keys.sorted()}"
 
