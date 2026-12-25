@@ -6,13 +6,7 @@ interface Action {
 
 class Mark : Marker
 
-class Both : CharSequence, Action {
-    override val length: Int get() = 2
-
-    override fun get(index: Int): Char = 'a'
-
-    override fun subSequence(startIndex: Int, endIndex: Int): CharSequence = this
-
+class Both : CharSequence by "ab", Action {
     override fun run() {}
 }
 
