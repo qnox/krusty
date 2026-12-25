@@ -48,6 +48,9 @@ pub(crate) struct SplicedInlineBody {
     pub(crate) produced: SplicedResult,
     /// Each expression of the function's body, with its copy.
     pub(crate) copies: HashMap<ExprId, ExprId>,
+    /// The inline copies the expansion itself added while leaving the body's returns (the breaks
+    /// that replace them and the stores of their values), which no expression of the body owns.
+    pub(crate) synthesized: Vec<ExprId>,
 }
 
 pub(crate) enum SplicedResult {
@@ -219,6 +222,7 @@ pub(crate) fn splice_inline_body(
     let result_ty =
         crate::types::ty_subst_keep_unbound(ir.functions[function as usize].ret, bindings);
     let close_line = ir.function_position(function).close_line;
+    let first_synthesized = ir.exprs.len();
     let produced = finish_expansion(
         ir,
         FinishedCopy {
@@ -231,10 +235,15 @@ pub(crate) fn splice_inline_body(
         },
         next_temporary,
     )?;
+    let synthesized = (first_synthesized..ir.exprs.len())
+        .filter_map(|id| ExprId::try_from(id).ok())
+        .filter(|&id| ir.is_inline_copy(id))
+        .collect();
     Ok(SplicedInlineBody {
         statements,
         produced,
         copies: cloned,
+        synthesized,
     })
 }
 
@@ -313,6 +322,7 @@ fn finish_expansion(
     }
     let fallthrough = ir.add_expr(IrExpr::Break {
         label: Some(label.clone()),
+        inline_return: false,
     });
     let loop_body = ir.add_expr(IrExpr::Block {
         stmts: vec![cloned_root, fallthrough],

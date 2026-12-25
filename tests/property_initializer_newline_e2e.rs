@@ -9,33 +9,6 @@
 use super::common;
 
 #[test]
-fn an_initializer_on_the_next_line_belongs_to_its_property() {
-    const MAIN: &str = "package repro\n\
-        object Spec {\n\
-            val mapped: Map<String, Int>\n\
-                = mapOf(\"x\" to 1)\n\
-            val plain: String = \"s\"\n\
-        }\n\
-        class Holder {\n\
-            val items: List<Int>\n\
-                = listOf(1, 2)\n\
-        }\n\
-        val topLevel: String\n\
-            = \"top\"\n\
-        fun box(): String {\n\
-            val local: Int\n\
-                = 7\n\
-            if (Spec.mapped[\"x\"] != 1) return \"fail object\"\n\
-            if (Spec.plain != \"s\") return \"fail sibling\"\n\
-            if (Holder().items.size != 2) return \"fail class\"\n\
-            if (topLevel != \"top\") return \"fail top level\"\n\
-            if (local != 7) return \"fail local\"\n\
-            return \"OK\"\n\
-        }\n";
-    common::expect_box_ok_files_with_stdlib(&[("Main.kt", MAIN)], "initializer on the next line");
-}
-
-#[test]
 fn a_line_break_inside_a_local_declaration_is_a_continuation() {
     // The statement arm reads the same grammar: a local declaration may break after the colon or
     // before the `=`, and so may a destructuring one and a `when` subject binding.

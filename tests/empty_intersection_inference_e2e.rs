@@ -12,6 +12,7 @@ fn expect_method_matches(name: &str, src: &str, class: &str, method: &str) {
 }
 
 const INTERSECT: &str = "\
+// FIX_KOTLINC_DEFECTS: NativeEqualityReceiverIsNotChecked\n\
 class In<in K>\n\
 fun <E> intersect(vararg x: In<E>): E = null as E\n\
 fun witness(n: Int, s: String) { }\n\

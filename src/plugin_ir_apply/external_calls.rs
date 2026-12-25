@@ -471,6 +471,7 @@ impl BodyDecoder<'_, '_> {
                     target: property_id,
                     dispatch: FirPropertyDispatch::Ordinary,
                     receiver_ty,
+                    dispatch_type: receiver_ty,
                     parameters: &param_resolved,
                     result: result_resolved,
                     extension_receiver_parameter: None,
@@ -574,6 +575,30 @@ impl BodyDecoder<'_, '_> {
             .collect::<Result<Vec<_>, _>>()
             .map_err(|error| format!("unpublishable overridden result type: {error:?}"))?;
 
+        let signature = crate::fir::ExternalParameterSignature::from_selected(
+            realization.callable.declared_params.as_deref(),
+            realization.callable.inline,
+            &realization.callable.inline_modifiers,
+            if layout.extension {
+                crate::fir::ExternalReceiverParameter::RemoveFromDeclared {
+                    slot: realization.callable.context_count,
+                }
+            } else {
+                crate::fir::ExternalReceiverParameter::None
+            },
+        )
+        .map_err(|error| format!("malformed external call parameter signature: {error:?}"))?;
+        let declared_parameters = signature
+            .declared_parameters
+            .map(|declared| {
+                declared
+                    .into_iter()
+                    .map(ResolvedTy::new)
+                    .collect::<Result<Vec<_>, _>>()
+            })
+            .transpose()
+            .map_err(|error| format!("unpublishable declared parameter type: {error:?}"))?;
+
         let source_line = self.line_of(call_start);
         let expr = lower_plugin_external_call(
             self.index,
@@ -592,6 +617,8 @@ impl BodyDecoder<'_, '_> {
                 declared_receiver,
                 declaring_receiver,
                 parameters: &param_resolved,
+                declared_parameters: declared_parameters.as_deref(),
+                inline_modifiers: &signature.inline_modifiers,
                 result: result_resolved,
                 declared_result,
                 overridden_results: &overridden_results,

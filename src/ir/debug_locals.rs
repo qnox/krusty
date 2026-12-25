@@ -99,6 +99,13 @@ pub enum IrDebugLocalProvenance {
     /// default lambda that the expansion splices in place: it opens the callee's frame like an
     /// omitted default does, and restates no line.
     DefaultLambdaBranch,
+    /// A default lambda's value parameter, stored again inside the frame its splice opens: the
+    /// lambda is code of its own class, so its parameter is a local of the frame, declared after
+    /// the marker, not an operand bound before it. `depth` counts enclosing expansions as an
+    /// [`Self::InlineLambdaParameter`]'s does.
+    DefaultLambdaParameter {
+        depth: u32,
+    },
     /// The inline-depth marker a spliced lambda body opens with, after its parameters are bound.
     /// The retained source name is the inline callable the lambda was passed to; `implementation`
     /// leads to the lambda's [`IrLambdaOrigin`]. `depth` counts the enclosing expansions the
@@ -147,6 +154,9 @@ impl IrDebugLocalProvenance {
             } => Self::InlineLambdaContextParameter {
                 implementation,
                 parameter,
+                depth: depth.saturating_add(1),
+            },
+            Self::DefaultLambdaParameter { depth } => Self::DefaultLambdaParameter {
                 depth: depth.saturating_add(1),
             },
             Self::InlineLambdaContinuation { depth } => Self::InlineLambdaContinuation {

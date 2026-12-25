@@ -224,6 +224,8 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         floating_point_text_at_run_time: _,
         string_length_at_run_time: _,
         null_receiver_is_unchecked: _,
+        equality_receiver_is_unchecked: _,
+        primitive_bound_crashes: _,
         file_annotations: _,
         file_annotations_attached: _,
         functions: _,
@@ -250,7 +252,6 @@ fn expression_facts(ir: &mut IrFile, source: ExprId, target: ExprId, action: Exp
         function_overrides: _,
         checked_classifier_classes: _,
         local_class_name_provenance: _,
-        lambda_enclosures: _,
         lifting_sequences: _,
         lifting_sequence_source_order: _,
         lifted_functions: _,
@@ -630,7 +631,7 @@ mod tests {
         let mut ir = IrFile::default();
         let call_with = |ir: &mut IrFile, args: Vec<u32>| {
             ir.add_expr(IrExpr::Call {
-                callee: Box::new(Callee::Local(0)),
+                callee: Box::new(Callee::local(0)),
                 dispatch_receiver: None,
                 args,
             })
@@ -735,6 +736,7 @@ mod tests {
         let mut ir = IrFile::default();
         let argument = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
         let source_callee = Callee::External {
+            delegated_forwarder: None,
             target: crate::fir::ExternalCallableId::from_raw(3),
             default_provider: None,
             params: vec![Ty::Int],

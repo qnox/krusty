@@ -120,7 +120,7 @@ fn a_call_to_a_suspend_function_that_completes_in_place_passes_a_continuation() 
     let seven = ir.add_expr(IrExpr::Const(IrConst::Int(7)));
     let leaf = ir.add_fun(function(Vec::new(), Ty::Int, Some(seven)));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(leaf)),
+        callee: Box::new(Callee::local(leaf)),
         dispatch_receiver: None,
         args: Vec::new(),
     });
@@ -163,7 +163,7 @@ fn a_body_that_suspends_is_declined_before_any_signature_changes() {
     let mut ir = IrFile::default();
     let callee = ir.add_fun(function(Vec::new(), Ty::Int, None));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(callee)),
+        callee: Box::new(Callee::local(callee)),
         dispatch_receiver: None,
         args: Vec::new(),
     });
@@ -189,7 +189,7 @@ fn an_inline_only_body_that_suspends_needs_no_state_machine() {
     let mut ir = IrFile::default();
     let callee = ir.add_fun(function(Vec::new(), Ty::Int, None));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(callee)),
+        callee: Box::new(Callee::local(callee)),
         dispatch_receiver: None,
         args: Vec::new(),
     });
@@ -271,7 +271,10 @@ fn a_non_unit_loop_completes_through_the_return_it_already_has() {
     let mut ir = IrFile::default();
     let seven = ir.add_expr(IrExpr::Const(IrConst::Int(7)));
     let returned = ir.add_expr(IrExpr::Return(Some(seven)));
-    let exit = ir.add_expr(IrExpr::Break { label: None });
+    let exit = ir.add_expr(IrExpr::Break {
+        label: None,
+        inline_return: false,
+    });
     let loop_body = ir.add_expr(IrExpr::Block {
         stmts: vec![returned, exit],
         value: None,
@@ -323,7 +326,7 @@ fn a_unit_expression_body_runs_and_completes_with_unit() {
     let mut ir = IrFile::default();
     let g = ir.add_fun(function(Vec::new(), Ty::Unit, None));
     let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Local(g)),
+        callee: Box::new(Callee::local(g)),
         dispatch_receiver: None,
         args: Vec::new(),
     });
@@ -392,6 +395,7 @@ fn method_call_through_base(open_method: bool, open_class: bool) -> (IrFile, Exp
         index: 0,
         receiver,
         args: Vec::new(),
+        type_arguments: Box::default(),
     });
     let caller = ir.add_fun(function(
         vec![Ty::obj_name("Base".into())],

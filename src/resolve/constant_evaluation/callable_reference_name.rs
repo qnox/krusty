@@ -38,6 +38,7 @@ pub(in crate::resolve) fn selected_reference_name<'a>(
         ExprLowering::LocalFunction {
             stmt_id,
             bound_receiver,
+            ..
         }
         | ExprLowering::AdaptedLocalFunctionRef {
             stmt_id,

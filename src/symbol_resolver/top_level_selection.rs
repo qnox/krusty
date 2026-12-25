@@ -7,6 +7,7 @@
 
 use super::declaration_specificity::{
     discriminate_generics, retain_fixed_arity_among_equally_specific,
+    unique_by_declaration_specificity,
 };
 use super::overload_selection::low_priority_in_overload_resolution;
 use super::separately_mapped_selection::{
@@ -584,9 +585,7 @@ impl SymbolResolver<'_> {
                 }),
             o.call_sig.vararg_index,
         );
-        for (formal, actual) in inferred {
-            bindings.entry(formal).or_insert(actual);
-        }
+        bindings.bind_missing(inferred);
         if let Some(expected) = expected {
             if let Some(inferred_return) = infer_generic_return_bindings_from_symbols(
                 &self.src,
@@ -708,7 +707,22 @@ impl SymbolResolver<'_> {
             CandidateSelectionWithTies::None => {}
             selection => return selection,
         }
-        match discriminate_generics(
+        let resolve_declaration_tie =
+            |selection: CandidateSelectionWithTies<&'p Instantiated<'a>>| match selection {
+                CandidateSelectionWithTies::Ambiguous(tied) => {
+                    match unique_by_declaration_specificity(
+                        &self.src,
+                        &tied,
+                        |entry| entry.function,
+                        args.len(),
+                    ) {
+                        Some(selected) => CandidateSelectionWithTies::Selected(selected),
+                        None => CandidateSelectionWithTies::Ambiguous(tied),
+                    }
+                }
+                other => other,
+            };
+        match resolve_declaration_tie(discriminate_generics(
             unique_most_specific_with_conflicts_and_ties(
                 parsed.iter().filter_map(|entry| {
                     fixed_parameter_shape(&entry.params, &entry.fit_args, |_, param, arg| {
@@ -720,11 +734,11 @@ impl SymbolResolver<'_> {
                 |_, _| false,
             ),
             generic,
-        ) {
+        )) {
             CandidateSelectionWithTies::None => {}
             selection => return selection,
         }
-        discriminate_generics(
+        resolve_declaration_tie(discriminate_generics(
             unique_most_specific_with_conflicts_and_ties(
                 parsed.iter().filter_map(|entry| {
                     candidate_vararg_shape(
@@ -739,7 +753,7 @@ impl SymbolResolver<'_> {
                 |_, _| false,
             ),
             generic,
-        )
+        ))
     }
 }
 
@@ -755,4 +769,73 @@ fn tied_declarations<T>(tied: Vec<&Instantiated<'_>>) -> TopLevelSelection<T> {
             .map(|entry| entry.function.clone())
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SymbolResolver;
+    use crate::libraries::{
+        EmptySymbolSource, FnKind, FunctionInfo, GenericReturnPolicy, GenericSig, LibraryCallable,
+    };
+    use crate::symbol_resolver::CallArgKind;
+    use crate::types::{Ty, TyParamName};
+
+    fn generic_lazy_overload(formal: &str, first_param: Ty, descriptor: &str) -> FunctionInfo {
+        let bound = Ty::nullable(Ty::obj("kotlin/Any"));
+        let tp = Ty::ty_param(formal, bound);
+        let init = Ty::fun(Vec::new(), tp);
+        let ret = Ty::obj_args("kotlin/Lazy", &[tp]);
+        let callable = LibraryCallable::library(
+            "kotlin/LazyKt",
+            "lazy",
+            vec![first_param, init],
+            ret,
+            ret,
+            descriptor,
+        );
+        let mut info = FunctionInfo::plain(FnKind::TopLevel, None, callable);
+        info.generic_sig = Some(GenericSig {
+            formals: vec![TyParamName::new(formal)],
+            formal_bounds: vec![Vec::new()],
+            receiver: None,
+            params: vec![first_param, init],
+            ret,
+            return_policy: GenericReturnPolicy::Exact,
+        });
+        info
+    }
+
+    #[test]
+    fn postponed_lambda_top_level_overloads_with_distinct_formals_use_declaration_specificity() {
+        let mode_ty = Ty::obj("kotlin/LazyThreadSafetyMode");
+        let any_nullable = Ty::nullable(Ty::obj("kotlin/Any"));
+        let mode_overload = generic_lazy_overload(
+            "\0metadata-tp:110",
+            mode_ty,
+            "(Lkotlin/LazyThreadSafetyMode;Lkotlin/jvm/functions/Function0;)Lkotlin/Lazy;",
+        );
+        let lock_overload = generic_lazy_overload(
+            "\0metadata-tp:111",
+            any_nullable,
+            "(Ljava/lang/Object;Lkotlin/jvm/functions/Function0;)Lkotlin/Lazy;",
+        );
+
+        let resolver = SymbolResolver::new(&EmptySymbolSource);
+        let args = [
+            CallArgKind::Typed(mode_ty),
+            CallArgKind::LambdaLiteral(Ty::fun(Vec::new(), Ty::Error)),
+        ];
+        let (selected, _) = resolver
+            .select_top_level_function_candidates(
+                "lazy",
+                vec![lock_overload, mode_overload],
+                &args,
+                &[],
+            )
+            .expect("declaration specificity picks the mode overload over Any?");
+        assert_eq!(
+            selected.callable.descriptor,
+            "(Lkotlin/LazyThreadSafetyMode;Lkotlin/jvm/functions/Function0;)Lkotlin/Lazy;"
+        );
+    }
 }

@@ -30,6 +30,16 @@ pub(super) fn attach(file: &mut File, src: &str) {
         .iter()
         .map(|&span| span_line_at(span, span.lo))
         .collect();
+    // A template literal piece starts the offsets of its own constant, on the line its text starts.
+    for expr in &mut file.expr_arena {
+        if let Expr::Template(parts) = expr {
+            for part in parts {
+                if let crate::ast::TemplatePart::Str(_, span, line) = part {
+                    *line = span_line_at(*span, span.lo);
+                }
+            }
+        }
+    }
     file.expr_source_lines = file
         .expr_arena
         .iter()
@@ -170,6 +180,9 @@ pub(super) fn attach(file: &mut File, src: &str) {
                     if *offset != 0 {
                         *offset = line_at(*offset);
                     }
+                }
+                if let Some(base_span) = c.base_class_span {
+                    c.primary_ctor_lines.super_call_line = span_line_at(base_span, base_span.lo);
                 }
                 // A class's methods live INSIDE the class decl, not in `decl_arena` — walk them too,
                 // or every member method keeps line 0 and gets no `LineNumberTable`.

@@ -13,10 +13,10 @@ use crate::fx_hash::{HashMap, HashSet};
 
 use crate::fir::{
     CallableId, DeclarationFlags, DeclarationId, DeclarationKind, PropertyId,
-    ResolvedDelegatedMember, ResolvedFunctionOverrideTarget, ResolvedInterfaceDelegation,
-    ResolvedModuleIndex, ResolvedPropertyOverrideTarget,
+    ResolvedDelegatedMember, ResolvedDelegatedMemberId, ResolvedFunctionOverrideTarget,
+    ResolvedInterfaceDelegation, ResolvedModuleIndex, ResolvedPropertyOverrideTarget,
 };
-use crate::types::{SemanticCallRole, Ty, TypeName};
+use crate::types::{any_member::AnyMember, SemanticCallRole, Ty, TypeName};
 
 #[cfg(test)]
 #[path = "module_classes/forwarder_tests.rs"]
@@ -53,9 +53,20 @@ pub struct ModuleClass {
     pub(crate) forwarders: Box<[ModuleForwarder]>,
 }
 
+/// Which checked interface-delegation forwarder produced a [`ModuleForwarder`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DelegatedForwarderKey {
+    Function(ResolvedDelegatedMemberId),
+    PropertyGetter(ResolvedDelegatedMemberId),
+    PropertySetter(ResolvedDelegatedMemberId),
+}
+
 /// One forwarder an interface delegation generates.
 #[derive(Debug)]
 pub(crate) struct ModuleForwarder {
+    /// The checked interface-delegation member this forwarder realizes, when it comes from
+    /// interface delegation rather than superclass inheritance.
+    pub(crate) source: Option<DelegatedForwarderKey>,
     /// What it takes after the dispatch receiver and answers.
     pub(crate) parameters: Box<[Ty]>,
     pub(crate) result: Ty,
@@ -64,9 +75,9 @@ pub(crate) struct ModuleForwarder {
     /// The declarations it realizes, the delegated interface member first. A class member among
     /// them gives up its slot to the forwarder.
     pub(crate) realizes: Box<[ForwardedMember]>,
-    /// The language role of the member it realizes: an interface's redeclared `equals`,
-    /// `hashCode` or `toString` keeps `kotlin.Any`'s, so its forwarder answers at that fixed slot.
-    pub(crate) overridden_role: Option<SemanticCallRole>,
+    /// The `kotlin.Any` member it realizes: an interface's redeclared `equals`, `hashCode` or
+    /// `toString` keeps `kotlin.Any`'s, so its forwarder answers at that fixed slot.
+    pub(crate) any_member: Option<AnyMember>,
 }
 
 /// A declaration a forwarder realizes.
@@ -144,6 +155,8 @@ pub(crate) struct ModuleFunctionOverride {
     pub(crate) overridden: ResolvedFunctionOverrideTarget,
     pub(crate) overridden_is_interface: bool,
     pub(crate) overridden_role: Option<SemanticCallRole>,
+    /// The `kotlin.Any` member the overridden declaration is, from its declared signature.
+    pub(crate) any_member: Option<AnyMember>,
 }
 
 /// A property override edge of a class's own member.
@@ -372,6 +385,11 @@ impl ModuleClasses {
             .map(|(name, interface)| (*name, interface))
     }
 
+    #[cfg(test)]
+    pub(super) fn insert_interface_for_test(&mut self, name: TypeName, interface: ModuleInterface) {
+        self.interfaces.push((name, interface));
+    }
+
     /// Every type a class or interface member carries.
     pub fn carried_types(&self) -> impl Iterator<Item = Ty> + '_ {
         self.classes
@@ -490,6 +508,7 @@ impl ModuleClasses {
                     function_overrides: function_overrides(),
                     property_overrides: property_overrides(),
                     forwarders: forwarders(
+                        declaration,
                         &classifier.interface_delegations,
                         index.inherited_superclass_members(declaration),
                         represents,
@@ -581,6 +600,16 @@ fn function_override(edge: &crate::fir::ResolvedFunctionOverride) -> ModuleFunct
         overridden: edge.overridden,
         overridden_is_interface: edge.overridden_is_interface,
         overridden_role: edge.overridden_semantic_role,
+        any_member: AnyMember::declared_by_any(
+            &edge.name,
+            None,
+            &edge
+                .declared_parameters
+                .iter()
+                .map(|ty| ty.get())
+                .collect::<Vec<_>>(),
+            edge.declared_result.get(),
+        ),
     }
 }
 
@@ -790,16 +819,27 @@ fn interface_implementations(index: &ResolvedModuleIndex) -> HashSet<PropertyId>
 /// The forwarders `delegations` generate, in the order the declaring file creates them, then the
 /// ones forwarding a member inherited from a superclass the target lays out itself.
 fn forwarders(
+    classifier: DeclarationId,
     delegations: &[ResolvedInterfaceDelegation],
     inherited: &[crate::fir::ResolvedInheritedSuperclassMember],
     represents: &dyn Fn(TypeName) -> bool,
 ) -> Box<[ModuleForwarder]> {
     let mut forwarders = Vec::new();
-    for delegation in delegations {
-        for member in &delegation.members {
+    for (delegation_index, delegation) in delegations.iter().enumerate() {
+        let delegation_ordinal =
+            u32::try_from(delegation_index).expect("too many interface delegations");
+        for (member_index, member) in delegation.members.iter().enumerate() {
+            let member_id = ResolvedDelegatedMemberId {
+                classifier,
+                delegation: delegation_ordinal,
+                member: u32::try_from(member_index).expect("too many delegated members"),
+            };
             match member {
                 ResolvedDelegatedMember::Function(function) => {
-                    forwarders.push(function_forwarder(function));
+                    forwarders.push(function_forwarder(
+                        function,
+                        Some(DelegatedForwarderKey::Function(member_id)),
+                    ));
                 }
                 ResolvedDelegatedMember::Property(property) => {
                     // An accessor takes the context parameters, then a member extension's
@@ -821,6 +861,7 @@ fn forwarders(
                         .collect::<Vec<_>>();
                     let ty = property.ty.get();
                     forwarders.push(ModuleForwarder {
+                        source: Some(DelegatedForwarderKey::PropertyGetter(member_id)),
                         parameters: parameters.clone().into_boxed_slice(),
                         result: ty,
                         suspend: false,
@@ -828,11 +869,12 @@ fn forwarders(
                             .iter()
                             .map(|&p| ForwardedMember::Getter(p))
                             .collect(),
-                        overridden_role: None,
+                        any_member: None,
                     });
                     if property.setter.is_some() {
                         parameters.push(ty);
                         forwarders.push(ModuleForwarder {
+                            source: Some(DelegatedForwarderKey::PropertySetter(member_id)),
                             parameters: parameters.into_boxed_slice(),
                             result: Ty::Unit,
                             suspend: false,
@@ -840,7 +882,7 @@ fn forwarders(
                                 .iter()
                                 .map(|&p| ForwardedMember::Setter(p))
                                 .collect(),
-                            overridden_role: None,
+                            any_member: None,
                         });
                     }
                 }
@@ -851,14 +893,18 @@ fn forwarders(
         inherited
             .iter()
             .filter(|member| represents(member.superclass))
-            .map(|member| function_forwarder(&member.forwarder)),
+            .map(|member| function_forwarder(&member.forwarder, None)),
     );
     forwarders.into_boxed_slice()
 }
 
 /// The forwarder a delegated or inherited function generates.
-fn function_forwarder(function: &crate::fir::ResolvedDelegatedFunction) -> ModuleForwarder {
+fn function_forwarder(
+    function: &crate::fir::ResolvedDelegatedFunction,
+    source: Option<DelegatedForwarderKey>,
+) -> ModuleForwarder {
     ModuleForwarder {
+        source,
         parameters: function.call.parameters.iter().map(|ty| ty.get()).collect(),
         result: function.call.result.get(),
         suspend: function.call.suspend,
@@ -867,9 +913,17 @@ fn function_forwarder(function: &crate::fir::ResolvedDelegatedFunction) -> Modul
             .iter()
             .map(|declaration| ForwardedMember::Function(declaration.target))
             .collect(),
-        overridden_role: function
-            .overridden
-            .iter()
-            .find_map(|declaration| declaration.semantic_role),
+        any_member: function.overridden.iter().find_map(|declaration| {
+            AnyMember::declared_by_any(
+                &function.name,
+                None,
+                &declaration
+                    .parameters
+                    .iter()
+                    .map(|ty| ty.get())
+                    .collect::<Vec<_>>(),
+                declaration.result.get(),
+            )
+        }),
     }
 }

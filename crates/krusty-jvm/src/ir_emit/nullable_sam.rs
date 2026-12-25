@@ -34,7 +34,11 @@ impl<'a> Emitter<'a> {
         let &[capture_ty] = parameters.as_slice() else {
             unreachable!("a nullable SAM wrapper constructor takes its function");
         };
-        self.emit_nullable_sam_wrapper(code, &internal.render(), *function, capture_ty);
+        let arm_cast = self
+            .sam_wrapper_realizations
+            .nullable_arm_cast(expression)
+            .map(|interface| self.cw.class_ref(&interface.render()));
+        self.emit_nullable_sam_wrapper(code, &internal.render(), *function, capture_ty, arm_cast);
         true
     }
 
@@ -55,23 +59,41 @@ impl<'a> Emitter<'a> {
         let [function] = args else {
             unreachable!("a SAM wrapper is constructed from its function");
         };
-        self.emit_value(*function, code);
         // A literal realized as a class of its own is viewed as the function type it is stored as.
-        if matches!(
-            self.ir.exprs[*function as usize],
-            krusty::ir::IrExpr::New { .. }
-        ) {
+        let lambda_class = matches!(
+            &self.ir.exprs[*function as usize],
+            krusty::ir::IrExpr::New { internal, .. }
+                if self.ir.class_id_by_name(*internal)
+                    .is_some_and(|class| self.ir.classes[class as usize].lambda.is_some())
+        );
+        self.emit_value(*function, code);
+        if lambda_class {
             let function_type = self
                 .cw
                 .class_ref(&krusty::jvm::names::instanceof_internal_name(capture_ty));
             code.checkcast(function_type);
         }
+        // kotlinc views a value of another class (an object, a reference's carrier) as the function
+        // type when it reads the local back.
+        let view_as_function_type = !lambda_class
+            && krusty::jvm::names::instanceof_internal_name(self.value_ty(*function))
+                != krusty::jvm::names::instanceof_internal_name(capture_ty);
         let temp = self.frame.enter_temp(TempRole::LambdaCapture, capture_ty);
         let slot = temp.slot();
         super::store(capture_ty, slot, code);
-        self.emit_initialized_lambda_class(code, &internal.render(), &[capture_ty], |_, code| {
-            super::load(capture_ty, slot, code);
-        });
+        let function_type = krusty::jvm::names::instanceof_internal_name(capture_ty);
+        self.emit_initialized_lambda_class(
+            code,
+            &internal.render(),
+            &[capture_ty],
+            |emitter, code| {
+                super::load(capture_ty, slot, code);
+                if view_as_function_type {
+                    let function_type = emitter.cw.class_ref(&function_type);
+                    code.checkcast(function_type);
+                }
+            },
+        );
         self.frame.leave_temp(temp);
         true
     }
@@ -159,6 +181,7 @@ impl<'a> Emitter<'a> {
         internal: &str,
         function: u32,
         capture_ty: Ty,
+        arm_cast: Option<u16>,
     ) {
         debug_assert_eq!(slot_words(capture_ty), 1);
         self.emit_value(function, code);
@@ -172,6 +195,9 @@ impl<'a> Emitter<'a> {
         self.emit_initialized_lambda_class(code, internal, &[capture_ty], |_, code| {
             super::load(capture_ty, slot, code);
         });
+        if let Some(class) = arm_cast {
+            code.checkcast(class);
+        }
         // `<init>` leaves the instance. The null arm is empty until `aconst_null`, so the linear
         // stack height after the constructor does not describe that arm.
         code.goto(done);

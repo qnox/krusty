@@ -222,18 +222,7 @@ pub(super) fn realize_own_get(
         })
         .collect();
     ir.facts_mut(adapter).params = Some(krusty::ir::FnParamInfo::identities(identities));
-    let owners = ir
-        .classes
-        .iter()
-        .enumerate()
-        .filter(|(_, owner)| owner.methods.contains(&adapter))
-        .map(|(owner, _)| owner)
-        .collect::<Vec<_>>();
-    for owner in owners {
-        ir.classes[owner]
-            .methods
-            .retain(|&method| method != adapter);
-    }
+    ir.detach_class_method(adapter);
     let function = &mut ir.functions[adapter as usize];
     function.name = "get".to_string();
     function.params = params;

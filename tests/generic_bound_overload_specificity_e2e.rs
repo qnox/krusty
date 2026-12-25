@@ -48,3 +48,21 @@ fn an_enclosing_type_parameter_stays_rigid_in_the_comparison() {
         &[],
     );
 }
+
+/// Among candidates a call can take, the one that omits fewer defaulted parameters wins when
+/// neither is ruled out by specificity: `reference(column, 1)` leaves `unused` defaulted for one
+/// overload and nothing for the bounded one.
+#[test]
+fn a_bounded_overload_that_omits_no_default_beats_one_that_omits_a_default() {
+    const SOURCE: &str =
+        include_str!("box_regressions/boundedOverloadBeatsOverloadWithOmittedDefaults.kt");
+    common::expect_box_same_as_kotlinc(SOURCE, "bounded-overload-omitted-defaults");
+}
+
+/// The same ranking for top-level declarations, which select through the signature phase.
+#[test]
+fn a_top_level_bounded_overload_that_omits_no_default_beats_one_that_omits_a_default() {
+    const SOURCE: &str =
+        include_str!("box_regressions/boundedTopLevelOverloadBeatsOverloadWithOmittedDefaults.kt");
+    common::expect_box_same_as_kotlinc(SOURCE, "bounded-top-level-omitted-defaults");
+}

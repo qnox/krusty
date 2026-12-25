@@ -191,3 +191,53 @@ fn unbox_chain(ir: &IrFile, mut expression: u32) -> UnboxChain {
         }
     }
 }
+
+#[test]
+fn unit_materialization_is_positionless_while_non_unit_coercion_keeps_offsets() {
+    let ir = lower_single_source(
+        "fun sideEffect() {}\n\
+         fun nonUnit(): Int = 1\n\
+         fun consume(u: Unit) {}\n\
+         fun caller(flag: Boolean) {\n\
+             consume(sideEffect())\n\
+             if (flag) nonUnit()\n\
+         }\n",
+        "UnitCoercionPositionality",
+    );
+    let mut side_effect_units = 0usize;
+    let mut non_unit_coercions = 0usize;
+    for expr in &ir.exprs {
+        let IrExpr::Block {
+            stmts,
+            value: Some(unit),
+        } = expr
+        else {
+            continue;
+        };
+        let [effect] = stmts.as_slice() else {
+            continue;
+        };
+        if !matches!(ir.expr(*unit), IrExpr::UnitInstance) {
+            continue;
+        }
+        let IrExpr::Call { callee, .. } = ir.expr(*effect) else {
+            continue;
+        };
+        if let Callee::Local { function: fid, .. } = &**callee {
+            match ir.functions[*fid as usize].name.as_str() {
+                "sideEffect" => {
+                    assert_eq!(ir.source_line(*unit), None);
+                    assert_eq!(ir.start_line(*unit), None);
+                    side_effect_units += 1;
+                }
+                "nonUnit" => {
+                    assert!(ir.source_line(*unit).is_some());
+                    non_unit_coercions += 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(side_effect_units, 1);
+    assert_eq!(non_unit_coercions, 1);
+}

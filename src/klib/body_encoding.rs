@@ -15,7 +15,7 @@ use super::ir_tables::{
 use crate::fx_hash::HashMap;
 use crate::ir::IrConst;
 use crate::metadata::protobuf::Pb;
-use crate::types::Ty;
+use crate::types::{Ty, TyKind};
 
 const VARIABLE_SYMBOL: u64 = 8;
 /// A local function's flags: `local` visibility, `final` modality.
@@ -210,8 +210,8 @@ impl<'t> BodyEncoder<'t> {
                 operation.field_varint(2, u64::from(origin));
                 6
             }
-            BodyKind::SetValue { local, value } => {
-                operation.field_varint(1, self.value(ValueRef::Local(*local)));
+            BodyKind::SetValue { target, value } => {
+                operation.field_varint(1, self.value(*target));
                 let value = self.expression(body, *value);
                 operation.field_message(2, &value);
                 operation.field_varint(3, u64::from(self.tables.string("EQ")));
@@ -509,10 +509,18 @@ impl<'t> BodyEncoder<'t> {
         }
     }
 
+    /// A call's type arguments. The argument a call binds to the capture of a projection is
+    /// written as the type kotlinc approximates it by: `out T` is `T`, and a star is the bound of
+    /// its type parameter.
     fn type_arguments(&mut self, type_arguments: &[Ty], field: u32, into: &mut Pb) {
         let type_arguments = type_arguments
             .iter()
-            .map(|ty| u64::from(self.ty(*ty)))
+            .map(|ty| match ty.kind() {
+                TyKind::OutProjection(inner) | TyKind::StarProjection(inner) => {
+                    u64::from(self.ty(inner))
+                }
+                _ => u64::from(self.ty(*ty)),
+            })
             .collect::<Vec<_>>();
         into.field_packed_varints(field, &type_arguments);
     }
@@ -634,6 +642,9 @@ impl<'t> BodyEncoder<'t> {
             IrConst::Null => encoded.field_varint(1, 0),
             IrConst::Boolean(value) => encoded.field_varint(2, u64::from(*value)),
             IrConst::Char(value) => encoded.field_varint(3, u64::from(*value)),
+            IrConst::Byte(value) => encoded.field_varint(4, i64::from(*value) as u64),
+            IrConst::Short(value) => encoded.field_varint(5, i64::from(*value) as u64),
+            IrConst::Float(value) => encoded.field_fixed32(8, value.to_bits()),
             IrConst::Int(value) => encoded.field_varint(6, i64::from(*value) as u64),
             IrConst::Long(value) => encoded.field_varint(7, *value as u64),
             IrConst::Double(value) => encoded.field_fixed64(9, value.to_bits()),
