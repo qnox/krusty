@@ -107,6 +107,50 @@ pub(super) fn emitted_dependency_callables(
         .collect())
 }
 
+/// The members `source` calls with arguments left out whose defaults a declaration owns, by the
+/// identity of that declaration: each is reached through the entry that fills the defaults in,
+/// then dispatches on the receiver, as kotlinc's caller-side module builds it from the defaults
+/// the KLIB declares.
+pub(super) fn omitted_default_members(
+    source: &CheckedIrFile<'_>,
+) -> Result<Vec<KlibDependencyCallable>, String> {
+    let mut members = Vec::new();
+    for expression in crate::ir::emitted_body_roots(&source.ir)
+        .into_iter()
+        .flat_map(|root| crate::ir::value_namespace_expressions(&source.ir, root))
+    {
+        let IrExpr::Call { callee, .. } = source.ir.expr(expression) else {
+            continue;
+        };
+        let Callee::External {
+            target,
+            default_provider,
+            defaults,
+            ..
+        } = &**callee
+        else {
+            continue;
+        };
+        if defaults.is_empty() {
+            continue;
+        }
+        let provider = source
+            .callables
+            .callable(default_provider.unwrap_or(*target))
+            .ok_or("a call omitting arguments has no frozen provider fact")?;
+        if !provider.is_member_function() {
+            continue;
+        }
+        let Some(identity) = provider.dependency_callable.clone() else {
+            continue;
+        };
+        if !members.contains(&identity) {
+            members.push(identity);
+        }
+    }
+    Ok(members)
+}
+
 /// The dependency interface members the classes of `ir` inherit with a body and do not override.
 /// A target that dispatches through interface records calls each of them from its class's record,
 /// so they are emitted uses even though no expression of the file calls them.

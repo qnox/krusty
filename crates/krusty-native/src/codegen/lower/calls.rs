@@ -1366,6 +1366,7 @@ mod tests {
             singleton_extension_receiver: None,
             default_entry: None,
             dispatch_entry: None,
+            forwards_receiver: false,
         };
         assert_eq!(
             direct_dependency_export(Some(&export), Some(&export), &[])
