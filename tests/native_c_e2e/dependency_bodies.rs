@@ -280,6 +280,24 @@ fn compile_consumer_with_platform(
     consumer: &str,
     platform: &krusty_native::PlatformLibraries,
 ) -> Result<Vec<Vec<u8>>, String> {
+    let (objects, imports) = compile_consumer_with_imports(target, libraries, consumer, platform)?;
+    // `krusty cinterop` carries the target C library's exports in every library it makes: it is
+    // offered to the link, and imported only for a name nothing else defines.
+    assert!(
+        imports
+            .iter()
+            .all(|library| library.soname() == "libc.so.6"),
+        "the consumer is offered no library but the target C library"
+    );
+    Ok(objects)
+}
+
+fn compile_consumer_with_imports(
+    target: NativeTarget,
+    libraries: &[KlibLibraryInput],
+    consumer: &str,
+    platform: &krusty_native::PlatformLibraries,
+) -> Result<(Vec<Vec<u8>>, Vec<krusty_native::ImportLibrary>), String> {
     let (libraries, imports) = krusty_native::NativeKlibInputs::open_with_platform(
         libraries,
         target,
@@ -288,7 +306,6 @@ fn compile_consumer_with_platform(
     )
     .map(krusty_native::NativeKlibInputs::into_parts)
     .expect("open the consumer's KLIBs");
-    assert!(imports.is_empty(), "the consumer links no shared library");
     let inputs = [SourceInput::kotlin(consumer).with_file_stem("main")];
     let stems = ["main".to_owned()];
     let mut diags = DiagSink::new();
@@ -309,11 +326,14 @@ fn compile_consumer_with_platform(
     if !diags.diags.is_empty() {
         return Err(diags.render_all(&[("main.kt", consumer)], DiagnosticNames::Hidden));
     }
-    Ok(artifacts
-        .into_iter()
-        .filter(|(name, _)| name.ends_with(".o"))
-        .map(|(_, bytes)| bytes)
-        .collect())
+    Ok((
+        artifacts
+            .into_iter()
+            .filter(|(name, _)| name.ends_with(".o"))
+            .map(|(_, bytes)| bytes)
+            .collect(),
+        imports,
+    ))
 }
 
 /// Link `objects` as a static program and return what it prints.
@@ -1316,5 +1336,116 @@ fn a_source_pins_an_array_and_reads_and_writes_through_its_element_address() {
         run_static(target, &scratch.0, &objects),
         format!("{}OK", krusty_native::BOX_RESULT_FRAME),
         "`usePinned` addresses the array's elements in place"
+    );
+}
+
+/// A string converted by the C library's `iconv`, which only a dynamic image can call.
+const ICONV_SOURCE: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.iconv.*
+import platform.posix.malloc
+
+fun cString(vararg codes: Int): CPointer<ByteVar> {
+    val p = malloc((codes.size + 1).toULong())!!.reinterpret<ByteVar>()
+    for (i in codes.indices) p[i] = codes[i].toByte()
+    p[codes.size] = 0
+    return p
+}
+
+fun box(): String {
+    val cd = iconv_open(cString(0x49, 0x53, 0x4f, 0x2d, 0x38, 0x38, 0x35, 0x39, 0x2d, 0x31), cString(0x55, 0x54, 0x46, 0x2d, 0x38))
+    if (cd == null || cd.toLong() == -1L) return \"iconv_open failed\"
+    val input = cString(0x63, 0x61, 0x66, 0xc3, 0xa9)
+    val out = malloc(16u)!!.reinterpret<ByteVar>()
+    val inLeft = malloc(8u)!!.reinterpret<LongVar>()
+    inLeft.pointed.value = 5
+    val outLeft = malloc(8u)!!.reinterpret<LongVar>()
+    outLeft.pointed.value = 16
+    val inCell = malloc(8u)!!.reinterpret<LongVar>()
+    inCell.pointed.value = input.toLong()
+    val outCell = malloc(8u)!!.reinterpret<LongVar>()
+    outCell.pointed.value = out.toLong()
+    val rc = iconv(cd, inCell.reinterpret<CPointerVar<ByteVar>>(), inLeft.reinterpret<ULongVar>(), outCell.reinterpret<CPointerVar<ByteVar>>(), outLeft.reinterpret<ULongVar>())
+    var text = \"rc=\" + rc + \" bytes=\"
+    for (i in 0 until (16 - outLeft.pointed.value).toInt()) text += (out[i].toInt() and 0xff).toString() + \",\"
+    return text
+}
+";
+
+/// `PT_INTERP`, the program header that names a dynamic image's loader.
+fn names_a_loader(image: &[u8]) -> bool {
+    let half = |at: usize| u16::from_le_bytes([image[at], image[at + 1]]) as usize;
+    let offset = u64::from_le_bytes(image[0x20..0x28].try_into().expect("e_phoff")) as usize;
+    let (size, count) = (half(0x36), half(0x38));
+    (0..count).any(|index| {
+        let at = offset + index * size;
+        u32::from_le_bytes(image[at..at + 4].try_into().expect("p_type")) == 3
+    })
+}
+
+// PLATFORM-SPECIFIC: `platform.iconv` is a Kotlin/Native platform library, and the C library is
+// imported only by the Native linker.
+#[test]
+fn a_program_calling_iconv_links_the_c_library_and_prints_what_kotlinc_native_prints() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let Some(root) = crate::reference_recording_support::kotlin_native_root() else {
+        return require("the Kotlin/Native distribution");
+    };
+    let scratch = Scratch::new();
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    let expected = official_program_output(&oracle, "", ICONV_SOURCE);
+    assert_eq!(
+        expected, "rc=0 bytes=99,97,102,233,\n",
+        "kotlinc-native converts to Latin-1"
+    );
+    let stock = |name: &str| {
+        KlibLibraryInput::dependency(
+            root.join("klib/platform/linux_x64")
+                .join(format!("org.jetbrains.kotlin.native.platform.{name}")),
+        )
+    };
+    let platform = krusty_native::PlatformLibraries::prebuilt(
+        krusty::kotlin_version::environment_release(),
+        target,
+    )
+    .expect("the made platform libraries");
+    let (objects, imports) = compile_consumer_with_imports(
+        target,
+        &[stdlib, stock("posix"), stock("iconv")],
+        ICONV_SOURCE,
+        &platform,
+    )
+    .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    let objects = objects.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let image = krusty_native::link_program_with_libraries(&objects, &imports, target)
+        .expect("link the Native program");
+    assert!(
+        names_a_loader(&image),
+        "a program calling `iconv` is dynamic"
+    );
+    let executable = scratch.0.join("program");
+    std::fs::write(&executable, image).expect("write the Native program");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
+            .expect("make the Native program executable");
+    }
+    let output = common::run_freshly_written(Command::new(&executable).env_clear())
+        .expect("run the Native program");
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(output.stdout).expect("UTF-8 output"),
+        format!(
+            "{}{}",
+            krusty_native::BOX_RESULT_FRAME,
+            expected.trim_end_matches('\n')
+        ),
+        "the C library's `iconv` answers as it does in the program kotlinc-native builds"
     );
 }
