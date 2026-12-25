@@ -298,6 +298,17 @@ impl<'a> CommonIrBodySink<'a> {
         self.predeclare_functions(index)
     }
 
+    /// Consume retained Pass-1 inline FIR before ordinary Pass-2 bodies run. Local/anonymous
+    /// classifiers that own a capture environment wait for their Pass-2 enclosing host body to
+    /// establish constructor capture fields (or are materialized on demand as inline dependencies).
+    pub fn accept_initial_inline_bodies(
+        &mut self,
+        index: &ResolvedModuleIndex,
+        bodies: &InlineBodyStore,
+    ) -> Result<(), FirFileLoweringFailure> {
+        self.accept_inline_bodies_filtered(index, bodies, true)
+    }
+
     /// Consume retained Pass-1 inline FIR whose exact semantic owners are complete.
     ///
     /// The compiler invokes this before ordinary callers for already-complete declarations and
@@ -306,6 +317,15 @@ impl<'a> CommonIrBodySink<'a> {
         &mut self,
         index: &ResolvedModuleIndex,
         bodies: &InlineBodyStore,
+    ) -> Result<(), FirFileLoweringFailure> {
+        self.accept_inline_bodies_filtered(index, bodies, false)
+    }
+
+    fn accept_inline_bodies_filtered(
+        &mut self,
+        index: &ResolvedModuleIndex,
+        bodies: &InlineBodyStore,
+        defer_local_capture_owners: bool,
     ) -> Result<(), FirFileLoweringFailure> {
         self.ir
             .record_external_builtin_implementations(bodies.builtin_implementations())
@@ -324,7 +344,12 @@ impl<'a> CommonIrBodySink<'a> {
                     matches!(
                         semantic_owner(index, header.declaration),
                         SemanticOwner::Complete(_)
-                    )
+                    ) && (!defer_local_capture_owners
+                        || index.enclosing_classifier(header.declaration).is_none_or(
+                            |classifier| {
+                                !index.owns_local_capture_environment(classifier.declaration)
+                            },
+                        ))
                 })
             })
             .collect::<Vec<_>>();

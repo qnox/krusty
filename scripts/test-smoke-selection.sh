@@ -25,7 +25,7 @@ git config user.email fixture@example.invalid
 mkdir -p scripts tests/box_expected_failures/wasm-js-klib tests/box_expected_failures/native-klib \
     tests/box_expected_failures/jvm crates/krusty-wasm/src docs src/plugins/compose src/plugins/parcelize \
     tests/grouped_e2e
-cp "$source_scripts/smoke.sh" "$source_scripts/test-gate-defaults.sh" "$source_scripts/test-deadline.sh" scripts/
+cp "$source_scripts/smoke.sh" "$source_scripts/memory-workers.sh" "$source_scripts/test-gate-defaults.sh" "$source_scripts/test-deadline.sh" scripts/
 echo a >tests/box_expected_failures/wasm-js-klib/2.4.21.txt
 echo b >tests/box_expected_failures/native-klib/2.4.21.txt
 echo c >tests/box_expected_failures/jvm/2.4.21.txt
@@ -150,6 +150,25 @@ expect_jvm_scope "the newest version runs the whole corpus for byte identity" "2
 expect_jvm_scope "an older version runs the sample" "2.4.20 2.4.21" sampled
 KRUSTY_SMOKE_BYTE_IDENTITY=0 expect_jvm_scope "the byte-identity run can be turned off" \
     "2.4.21 2.4.21" sampled
+
+# The cargo job count: one per CPU, bounded by the memory free when the build starts. A stand-in
+# machine of 4 CPUs has the given MemAvailable (kB); the 16 GiB, 4-CPU host the budget was measured
+# on stays at 4 jobs, a shared one that others filled gets fewer, and never fewer than one.
+machine_root="$fixture/machine"
+mkdir -p "$machine_root/proc"
+for i in 0 1 2 3; do printf 'processor\t: %d\n\n' "$i" >>"$machine_root/proc/cpuinfo"; done
+expect_cargo_jobs() {
+    local scenario=$1 available_kib=$2 expected=$3 actual
+    printf 'MemTotal:       16357892 kB\nMemAvailable:   %s kB\n' "$available_kib" >"$machine_root/proc/meminfo"
+    actual=$(MEMORY_WORKERS_ROOT=$machine_root KRUSTY_SMOKE_PRINT_CARGO_JOBS=1 bash scripts/smoke.sh master)
+    [ "$actual" = "$expected" ] || fail "$scenario: expected '$expected' cargo jobs, got '$actual'"
+}
+expect_cargo_jobs "an idle 16 GiB host keeps one job per CPU" 15990000 4
+expect_cargo_jobs "8 GiB free holds three jobs beside the reservation" 8388608 3
+expect_cargo_jobs "5 GiB free holds one job" 5242880 1
+expect_cargo_jobs "a full host still builds, one job" 100000 1
+actual=$(CARGO_BUILD_JOBS=2 MEMORY_WORKERS_ROOT=$machine_root KRUSTY_SMOKE_PRINT_CARGO_JOBS=1 bash scripts/smoke.sh master)
+[ "$actual" = 2 ] || fail "an explicit CARGO_BUILD_JOBS is kept: got '$actual'"
 
 [ "$failures" -eq 0 ] || exit 1
 echo "smoke selection tests passed"

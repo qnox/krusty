@@ -210,8 +210,8 @@ impl<'t> BodyEncoder<'t> {
                 operation.field_varint(2, u64::from(origin));
                 6
             }
-            BodyKind::SetValue { local, value } => {
-                operation.field_varint(1, self.value(ValueRef::Local(*local)));
+            BodyKind::SetValue { target, value } => {
+                operation.field_varint(1, self.value(*target));
                 let value = self.expression(body, *value);
                 operation.field_message(2, &value);
                 operation.field_varint(3, u64::from(self.tables.string("EQ")));
