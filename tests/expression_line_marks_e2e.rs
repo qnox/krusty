@@ -965,6 +965,25 @@ fn a_reified_class_literal_leaves_its_line_to_the_member_read() {
 const CLASS_LITERAL_RECEIVER_LINE: &str =
     include_str!("box_regressions/classLiteralReceiverLine.kt");
 
+/// A local function's `$default` stub maps to the line its declaration starts on, as a top-level
+/// function's does, not to the line of an expression body that starts later.
+// PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.
+#[test]
+fn a_local_default_stub_maps_to_its_declaration_line() {
+    let source = LOCAL_DEFAULT_STUB_LINE;
+    common::byte_diff_against_kotlinc_cp(
+        "LocalDefaultStubLine",
+        source,
+        "LocalDefaultStubLineKt",
+        &[common::stdlib_jar()],
+    )
+    .expect("the reference kotlinc is provisioned")
+    .unwrap_or_else(|why| panic!("{why}"));
+    common::expect_box_same_as_kotlinc(source, "LocalDefaultStubLineBox");
+}
+
+const LOCAL_DEFAULT_STUB_LINE: &str = include_str!("box_regressions/localDefaultStubLine.kt");
+
 /// The loop of an array constructor is built without offsets, so its increment marks no line, even
 /// where a statement line is in effect around it.
 // PLATFORM-SPECIFIC: complete JVM class bytes and line tables; the whole runtime program is shared.

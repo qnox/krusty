@@ -48,6 +48,12 @@ pub(super) fn for_checked_unit(checker: &Checker<'_>) -> Result<Facts, ExternalC
         record_member(&mut facts, source, widening.function.function)?;
     }
 
+    // A target reads an asserted erased generic number through the selected `Number` member
+    // conversions (`IrNumberRuntime`); no source call need select them.
+    for conversion in super::number_runtime::conversions(source) {
+        record_member(&mut facts, source, conversion.function.function)?;
+    }
+
     if let Some(index) = checker.resolved_index {
         record_override_edges(&mut facts, index, source, checker.file_index)?;
     }

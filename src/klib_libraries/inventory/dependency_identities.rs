@@ -104,7 +104,11 @@ impl DependencyIdentities {
                 );
             }
         }
-        for (&classifier, class) in &inventory.classifiers {
+        for (&classifier, class) in inventory
+            .classifiers
+            .iter()
+            .chain(&inventory.hidden_classifiers)
+        {
             for (index, loaded) in class.functions.iter().enumerate() {
                 function(
                     &loaded.module,
@@ -152,7 +156,11 @@ impl DependencyIdentities {
                 );
             }
         }
-        for (&classifier, class) in &inventory.classifiers {
+        for (&classifier, class) in inventory
+            .classifiers
+            .iter()
+            .chain(&inventory.hidden_classifiers)
+        {
             for (index, loaded) in class.properties.iter().enumerate() {
                 property(
                     &loaded.module,
@@ -169,7 +177,11 @@ impl DependencyIdentities {
             }
         }
 
-        for (&classifier, class) in &inventory.classifiers {
+        for (&classifier, class) in inventory
+            .classifiers
+            .iter()
+            .chain(&inventory.hidden_classifiers)
+        {
             let Some(module) = &class.module else {
                 continue;
             };
