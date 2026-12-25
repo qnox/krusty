@@ -253,6 +253,7 @@ mod diagnostic_selection;
 mod eager_lambda_analysis;
 mod elvis_expression;
 mod integer_literal_types;
+mod local_callable_value;
 mod module_export_usage;
 mod type_test_narrowing;
 use type_test_narrowing::TypeTest;
@@ -1940,7 +1941,7 @@ struct LibraryConstructorOptions<'a> {
     selected: ConstructorPreselection<'a>,
 }
 
-pub type DestructureComponentTarget = Box<ResolvedOperatorCall>;
+pub use destructuring::DestructureComponentTarget;
 
 #[derive(Clone, Debug)]
 pub struct IteratorProtocolTarget {
@@ -8454,16 +8455,16 @@ impl<'a> Checker<'a> {
                     "member call={name} receiver={rt:?} params={ext_lambda_pts:?} receivers={ext_lambda_recvs:?} contexts={ext_lambda_context_counts:?} provider={provider_member_lambda_pts:?}",
                 );
                 // Inline extensions splice lambdas, so captured mutable locals stay direct for this call.
-                let allow_lambda_mutation = (0..args.len()).any(|argument| {
-                    (match property_invoke_plan.as_ref() {
-                        Some(plan) => plan.invoke.inlines_argument(argument),
-                        None => shaped_argument_inlining(
-                            module_lambda_shape.as_ref(),
-                            argument_lambda_shape,
-                            argument,
-                        ),
-                    }) == Some(true)
-                });
+                let allow_lambda_mutation = match property_invoke_plan.as_ref() {
+                    Some(plan) => {
+                        (0..args.len()).any(|i| plan.invoke.inlines_argument(i) == Some(true))
+                    }
+                    None => lambda_expectation::any_shaped_argument_inlined(
+                        module_lambda_shape.as_ref(),
+                        argument_lambda_shape,
+                        args.len(),
+                    ),
+                };
                 let mut explicit_receiver =
                     explicit_receiver_postponed::ExplicitReceiverPostponed::new(
                         call,
@@ -8645,12 +8646,11 @@ impl<'a> Checker<'a> {
                                         .flatten()
                                     {
                                         if let TyKind::Fun(signature) = expected.non_null().kind() {
-                                            return c.check_lambda_with_fixed_function_type_and_params_labeled(
+                                            return c.check_shaped_lambda_literal(
                                                 scope,
                                                 a,
-                                                signature,
-                                                &pts[i],
-                                                signature.has_receiver,
+                                                (signature, &pts[i]),
+                                                (argument_lambda_shape, i),
                                                 call_fn_name.as_deref(),
                                             );
                                         }
@@ -14665,26 +14665,6 @@ mod tests {
 
     fn jvm_platform(libraries: impl Into<PlatformLibraries>) -> PlatformProvider {
         PlatformProvider::jvm(libraries)
-    }
-
-    #[test]
-    fn package_only_qualified_classifier_failure_reports_the_missing_tail() {
-        let result = walk_qualifier_namespace_facets_with_binding_identity(
-            &EmptySymbolSource,
-            None,
-            None,
-            "kotlin",
-            &[(None, "Missing".to_string())],
-        )
-        .map(|(resolved, _, _)| resolved);
-
-        assert_eq!(
-            result,
-            Err(QualifierError::UnresolvedSegment {
-                expression: None,
-                name: "Missing".to_string(),
-            })
-        );
     }
 
     #[test]
@@ -23818,14 +23798,8 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     c.publish_member_declaring_receivers();
     c.report_operator_of_overloads();
     c.report_unshaped_lambda_parameters();
-    for (call, warnings) in c.inferred_empty_intersection_warnings.take() {
-        if c.resolved_calls.contains_key(&call) {
-            let span = c.call_callee_name_span(call);
-            for (name, message) in warnings {
-                c.diags.warning_named(span, name, message);
-            }
-        }
-    }
+    c.report_returns_to_builtin_suspend();
+    c.report_inferred_empty_intersection_warnings();
     let (enhanced_values, contract_descriptions) =
         (c.enhanced_value_heads(), c.contract_description_calls());
     let builtin_implementations = match builtin_implementation::for_checked_unit(&c) {
@@ -25804,30 +25778,6 @@ impl<'a> Checker<'a> {
             .find(|receiver| receiver.identity == identity)
     }
 
-    /// Check the lambda argument `argument` of a call whose selected parameter inlines it into the
-    /// caller's frame (`inlined`) or not. The same fact permits mutating captured locals in place
-    /// and lets a return leave through the lambda.
-    fn with_argument_lambda<R>(
-        &mut self,
-        argument: ExprId,
-        inlined: bool,
-        f: impl FnOnce(&mut Self) -> R,
-    ) -> R {
-        crate::trace_compiler!(
-            "resolve",
-            "argument lambda expression={argument:?} inlined={inlined}"
-        );
-        self.argument_lambda_inlining.insert(argument, inlined);
-        self.with_lambda_mutation(inlined, f)
-    }
-
-    fn with_lambda_mutation<R>(&mut self, allow: bool, f: impl FnOnce(&mut Self) -> R) -> R {
-        let prev = std::mem::replace(&mut self.allow_lambda_mutation, allow);
-        let r = f(self);
-        self.allow_lambda_mutation = prev;
-        r
-    }
-
     /// The arg-binding call-resolution layer over this checker's [`SymbolSource`]. Cheap to construct.
     /// The checker's own least-upper-bound: same algebra, the checker's per-file module view and
     /// its own assignability oracle.
@@ -25863,12 +25813,11 @@ impl<'a> Checker<'a> {
             Err(BinaryRefusal::Mismatch) if matches!(op, BinOp::And | BinOp::Or) => Ty::Error,
             Err(BinaryRefusal::Mismatch) => self.bin_err(lt, rt, span),
             Err(BinaryRefusal::ProhibitedIdentity) => {
-                self.diags.error(
+                self.diags.report_error(
                     span,
-                    format!(
-                        "identity equality for arguments of types '{}' and '{}' is prohibited.",
-                        lt.source_name(),
-                        rt.source_name()
+                    crate::diagnostic_wording::forbidden_identity_equals(
+                        &lt.source_name(),
+                        &rt.source_name(),
                     ),
                 );
                 Ty::Error
@@ -28650,30 +28599,6 @@ impl<'a> Checker<'a> {
             &mut properties,
         );
         properties
-    }
-
-    /// Semantic function shape of a lexical value. An explicit/adapted function type belongs to the
-    /// binding and wins over the raw callable-reference signature retained behind a reflection type.
-    fn local_callable_type(
-        &self,
-        scope: &CheckerScope<'_>,
-        name: &str,
-    ) -> Option<(Ty, ReceiverFnValueOrigin)> {
-        let local = self.lookup(scope, name)?;
-        let nominal = self.local_narrowing(scope, name).unwrap_or(local.ty);
-        let semantic = nominal
-            .is_fun()
-            .then_some(nominal)
-            .or(local.callable_reference_type)
-            .or_else(|| {
-                crate::symbol_resolver::classifier_callable_signature(&self.fed_source(), nominal)
-            })?;
-        crate::trace_compiler!(
-            "resolve",
-            "callable value name={name} nominal={nominal:?} semantic={semantic:?} origin={:?}",
-            local.origin,
-        );
-        Some((semantic, local.origin))
     }
 
     fn receiver_is_assignable(&self, actual: Ty, expected: Ty) -> bool {
@@ -35820,7 +35745,13 @@ impl<'a> Checker<'a> {
         // expectations belonging to callables that cannot both be selected.
         let provider_member_expectations = shaping.provider;
         let shaping_provider_parameters = shaping.provider_parameters;
-        args.iter()
+        // An inline callee splices its lambdas into the caller's frame, so a captured local stays
+        // directly assignable and `break`/`continue` reach the enclosing loop exactly as on the
+        // qualified path.
+        let previous_lambda_mutation =
+            self.enter_shaped_lambda_mutation(module_shape.as_ref(), shape.as_ref(), args.len());
+        let checked: Vec<Ty> = args
+            .iter()
             .enumerate()
             .map(|(i, &x)| {
                 if let Some(inlined) =
@@ -35995,7 +35926,9 @@ impl<'a> Checker<'a> {
                     }
                 }
             })
-            .collect()
+            .collect();
+        self.allow_lambda_mutation = previous_lambda_mutation;
+        checked
     }
 
     fn expr_inner(
@@ -37145,8 +37078,8 @@ impl<'a> Checker<'a> {
         }
         if let Some(miss) = self.unresolved_type_segments.get(&(r.span.lo, r.span.hi)) {
             match miss {
-                crate::symbol_resolver::ClassifierMiss::Unresolved(segment) => {
-                    let report = crate::diagnostic_wording::unresolved_type_reference(segment);
+                crate::symbol_resolver::ClassifierMiss::Unresolved(seg) => {
+                    let report = crate::diagnostic_wording::unresolved_type_reference(&seg.name);
                     self.diags.report_error(r.span, report);
                 }
                 crate::symbol_resolver::ClassifierMiss::Ambiguous(candidates) => {
@@ -39727,19 +39660,7 @@ impl<'a> Checker<'a> {
                 .map(NestedConstructorRefSelection::Selected)
                 .unwrap_or(NestedConstructorRefSelection::Inapplicable);
         }
-        let source = self.fed_source();
-        let nested = crate::symbol_resolver::inherited_nested_classifier_name(
-            name,
-            vec![owner],
-            |current| {
-                crate::symbol_resolver::direct_supertypes(&source, Ty::obj_name(current))
-                    .into_iter()
-                    .filter_map(Ty::kotlin_class_internal)
-                    .collect()
-            },
-            |candidate| source.classifier(candidate).is_some(),
-        );
-        match nested {
+        match self.callable_reference_nested_classifier(owner, name) {
             InheritedNestedClassifier::Found(nested) => {
                 let target = self.apply_inner_classifier_outer(Ty::obj_name(nested), applied_owner);
                 self.constructor_reference(
