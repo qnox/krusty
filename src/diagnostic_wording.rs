@@ -14,6 +14,142 @@ use crate::kotlin_version::{KotlinVersion, ReferenceProfile};
 pub(crate) const INAPPLICABLE_EAGER_INITIALIZATION: &str =
     "'@EagerInitialization' is only applicable to a top-level property with an initializer.";
 
+/// The platform as the module names of `NO_ACTUAL_FOR_EXPECT` and `AMBIGUOUS_ACTUALS` spell it.
+/// Kotlin 2.5 uses one display name for both Wasm targets.
+fn platform_display(
+    names_origin: bool,
+    target: crate::compilation_target::CompilationTarget,
+) -> &'static str {
+    use crate::compilation_target::CompilationTarget;
+
+    match target {
+        CompilationTarget::Jvm => "JVM",
+        CompilationTarget::Js => "JS",
+        CompilationTarget::Native => "Native",
+        CompilationTarget::WasmJs | CompilationTarget::WasmWasi if names_origin => "Wasm",
+        CompilationTarget::WasmJs => "wasm-js",
+        CompilationTarget::WasmWasi => "wasm-wasi",
+    }
+}
+
+/// Why an `expect` classifier and its `actual` are incompatible when they declare a different number
+/// of type parameters.
+pub(crate) const CLASS_TYPE_PARAMETER_COUNT_REASON: &str =
+    "the number of type parameters is different";
+
+/// One side of an expect/actual pair as kotlinc's IR actualizer names it: Kotlin 2.5 qualifies the
+/// declaration and says which module it comes from, Kotlin 2.4 names the declaration alone.
+fn actualizer_symbol(
+    role: &str,
+    name: &str,
+    package: Option<crate::types::TypeName>,
+    module: &str,
+    reference: ReferenceProfile,
+    target: crate::compilation_target::CompilationTarget,
+) -> String {
+    if !reference.at_least(KotlinVersion::V2_5_0) {
+        return format!("'{role}' declaration '{name}'");
+    }
+    let platform = platform_display(true, target);
+    let qualified = package
+        .filter(|&package| package != crate::types::TypeName::ROOT)
+        .map_or(std::borrow::Cow::Borrowed(name), |package| {
+            std::borrow::Cow::Owned(format!("{}.{name}", package.render().replace('/', ".")))
+        });
+    format!("'{role}' declaration '{qualified}' from '<{module}> for {platform}'")
+}
+
+/// The two declarations `EXPECT_ACTUAL_IR_INCOMPATIBILITY` is about, with the modules each is in.
+pub(crate) struct IrIncompatiblePair<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) package: Option<crate::types::TypeName>,
+    pub(crate) expect_module: &'a str,
+    pub(crate) actual_module: &'a str,
+}
+
+/// `EXPECT_ACTUAL_IR_INCOMPATIBILITY`, which kotlinc's IR actualizer reports for an `expect` whose
+/// `actual` it rejects. The text follows the actualizer's own template, with each declaration
+/// rendered as it renders the symbols of `NO_ACTUAL_FOR_EXPECT`.
+pub(crate) fn expect_actual_ir_incompatibility(
+    reference: ReferenceProfile,
+    pair: &IrIncompatiblePair<'_>,
+    reason: &str,
+    target: crate::compilation_target::CompilationTarget,
+) -> String {
+    let render =
+        |role, module| actualizer_symbol(role, pair.name, pair.package, module, reference, target);
+    format!(
+        "The following declarations are incompatible.\n  {}\n  {}\n  reason: {reason}",
+        render("expect", pair.expect_module),
+        render("actual", pair.actual_module),
+    )
+}
+
+/// `EXPECT_ACTUAL_IR_MISMATCH`, which kotlinc's IR actualizer reports for an `expect` callable whose
+/// same-named `actual` cannot be its counterpart at all. The text follows the actualizer's own
+/// template, with each declaration rendered as it renders the symbols of `NO_ACTUAL_FOR_EXPECT`.
+pub(crate) fn expect_actual_ir_mismatch(
+    reference: ReferenceProfile,
+    pair: &IrIncompatiblePair<'_>,
+    reason: &str,
+    target: crate::compilation_target::CompilationTarget,
+) -> String {
+    let render =
+        |role, module| actualizer_symbol(role, pair.name, pair.package, module, reference, target);
+    format!(
+        "The {} doesn't match the {} because {reason}.",
+        render("expect", pair.expect_module),
+        render("actual", pair.actual_module),
+    )
+}
+
+/// An `expect` member named the way kotlinc names it in `AMBIGUOUS_ACTUALS`.
+pub(crate) struct AmbiguousExpectName<'a> {
+    pub(crate) package: Option<crate::types::TypeName>,
+    pub(crate) owner: Option<&'a str>,
+    pub(crate) member: &'a str,
+}
+
+/// `AMBIGUOUS_ACTUALS` from IR actualization. Kotlin 2.5 qualifies the member from its package,
+/// says where the `expect` is declared and lists the modules of the competing `actual`s; 2.4 names
+/// the member alone and the module that declares the `expect`.
+pub(crate) fn ambiguous_actuals(
+    reference: ReferenceProfile,
+    name: &AmbiguousExpectName<'_>,
+    declaration_module: &str,
+    actual_module: &str,
+    target: crate::compilation_target::CompilationTarget,
+) -> String {
+    let names_origin = reference.at_least(KotlinVersion::V2_5_0);
+    let platform = platform_display(names_origin, target);
+    if names_origin {
+        let mut qualified = String::new();
+        if let Some(package) = name
+            .package
+            .filter(|&package| package != crate::types::TypeName::ROOT)
+        {
+            qualified.push_str(&package.render().replace('/', "."));
+            qualified.push('.');
+        }
+        if let Some(owner) = name.owner {
+            qualified.push_str(owner);
+            qualified.push('.');
+        }
+        qualified.push_str(name.member);
+        format!(
+            "The 'expect' declaration '{qualified}' from '<{declaration_module}> for {platform}' \
+             has several compatible 'actual' declarations in module(s): \
+             <{actual_module}> for {platform}."
+        )
+    } else {
+        format!(
+            "The 'expect' declaration '{}' has several compatible 'actual' declarations in \
+             module '<{declaration_module}> for {platform}'.",
+            name.member
+        )
+    }
+}
+
 /// `NO_ACTUAL_FOR_EXPECT` from IR actualization. Kotlin 2.5 qualifies the declaration name,
 /// names the two modules separately, and uses one display name for both Wasm targets.
 pub fn no_actual_for_expect(
@@ -24,17 +160,8 @@ pub fn no_actual_for_expect(
     compilation_module: &str,
     target: crate::compilation_target::CompilationTarget,
 ) -> String {
-    use crate::compilation_target::CompilationTarget;
-
     let names_origin = reference.at_least(KotlinVersion::V2_5_0);
-    let platform = match target {
-        CompilationTarget::Jvm => "JVM",
-        CompilationTarget::Js => "JS",
-        CompilationTarget::Native => "Native",
-        CompilationTarget::WasmJs | CompilationTarget::WasmWasi if names_origin => "Wasm",
-        CompilationTarget::WasmJs => "wasm-js",
-        CompilationTarget::WasmWasi => "wasm-wasi",
-    };
+    let platform = platform_display(names_origin, target);
     if names_origin {
         let name = package
             .filter(|&package| package != crate::types::TypeName::ROOT)
@@ -93,6 +220,14 @@ pub(crate) enum InapplicableJvmField {
     ValueClassType,
     InterfaceCompanion,
     MultifileTopLevelProperty,
+}
+
+/// `NO_CONTEXT_ARGUMENT` for the context parameter written `parameter`.
+pub(crate) fn no_context_argument(parameter: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::NO_CONTEXT_ARGUMENT,
+        message: format!("no context argument for '{parameter}' found."),
+    }
 }
 
 /// `INAPPLICABLE_JVM_FIELD`. Kotlin 2.5 quotes annotation names and rewords some reasons.
@@ -407,6 +542,17 @@ pub fn conflicting_overloads<S: AsRef<str>>(
         name: names::CONFLICTING_OVERLOADS,
         message,
     }
+}
+
+/// `REDECLARATION`: kotlinc's `renderMessage()`, listing each declaration of the group on its own
+/// line.
+pub fn redeclaration<S: AsRef<str>>(declarations: impl IntoIterator<Item = S>) -> String {
+    let mut message = String::from("Conflicting declarations:");
+    for declaration in declarations {
+        message.push('\n');
+        message.push_str(declaration.as_ref());
+    }
+    message
 }
 
 /// `UNSAFE_CALL`: a member that exists only on the non-null type, called on a nullable receiver.

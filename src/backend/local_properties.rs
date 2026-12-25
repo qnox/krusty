@@ -20,7 +20,7 @@ fn accessor_callee(ir: &IrFile, accessor: crate::ir::FunId) -> Callee {
             owner: ir.classes[class as usize].fq_name_id(),
             function: accessor,
         },
-        None => Callee::Local(accessor),
+        None => Callee::local(accessor),
     }
 }
 
@@ -340,6 +340,7 @@ fn property_read(
                     ty: *ty,
                     interface: *interface,
                     operation: Some(operation),
+                    declaration: None,
                 });
             }
             let class_declaration = &ir.classes[*class as usize];
@@ -634,7 +635,10 @@ fn resolved_member(
             }
         }
         (MemberPropertyAccess::Accessor(accessor), _) => IrExpr::Call {
-            callee: Box::new(Callee::Local(accessor)),
+            callee: Box::new(Callee::Local {
+                function: accessor,
+                type_arguments: Box::default(),
+            }),
             dispatch_receiver: Some(receiver),
             args: value.into_iter().collect(),
         },

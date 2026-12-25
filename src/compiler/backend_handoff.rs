@@ -208,6 +208,7 @@ pub(super) fn checked_ir_file<'a>(
         program_module_name: module.module_name,
         stems: module.stems,
         origins: module.origins,
+        plugins_realized: false,
     })
 }
 
@@ -265,9 +266,7 @@ pub(super) fn record_checked_klib_dependency_facts(
         represented,
         read_objects,
     )
-    .map_err(|identity| {
-        format!("checked KLIB body graph has no exact member facts for {identity:?}")
-    })?;
+    .map_err(|error| error.to_string())?;
     callables
         .record_klib_dependency_facts(checked)
         .map_err(|identity| {
@@ -294,13 +293,7 @@ pub(super) fn prepare_common_ir(
     }
     // The plugins realize what they declared at the handoff before any other preparation reads
     // it. A KLIB target names no JVM type descriptor for them.
-    crate::plugins::complete_enabled(
-        &mut file.ir,
-        file.native_plugins,
-        file.module_name,
-        |_| None,
-        &file.classifiers,
-    );
+    file.realize_plugins();
     crate::backend::source_atomic_fields::realize_source_atomic_fields(&mut file.ir, provider)
         .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
     if preparation.property_reference_values {
@@ -330,9 +323,9 @@ pub(super) fn prepare_common_ir(
         &mut file.dependency_exports,
     )
     .map_err(crate::backend::CommonIrPreparationError::Invariant)?;
-    if let Some(realize) = preparation.target_calls {
+    if let Some(calls) = preparation.target_calls {
         let type_of_targets = crate::backend::target_calls::type_of_targets(&file.ir, provider);
-        realize(
+        (calls.realize)(
             &mut file.ir,
             &crate::backend::target_calls::TargetCallFacts {
                 type_of_targets: &type_of_targets,

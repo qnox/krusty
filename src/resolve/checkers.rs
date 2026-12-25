@@ -12,21 +12,36 @@
 //! one module plus one entry in the set it belongs to.
 
 mod collection_literal;
-mod jvm_static;
+mod redeclaration;
 mod tailrec;
 
-pub(in crate::resolve) use crate::checker_registry::{Position, Reporter, SourceSpans};
+pub(in crate::resolve) use crate::checker_registry::{
+    FunctionHost, FunctionSubject, Position, Reporter, SourceSpans,
+};
 use crate::compilation_target::CompilationTarget;
 
-/// The declaration that holds a function, as far as the host-dependent checks are concerned.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::resolve) enum FunctionHost {
-    NamedObject,
-    Companion {
-        of_interface: bool,
-    },
-    /// Top level, a local scope, an anonymous object, an enum entry, or an ordinary classifier.
-    Elsewhere,
+/// What a declaration can conflict with: declarations of different spaces never do, even when they
+/// share a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(in crate::resolve) enum ConflictSpace {
+    /// The local variables one scope declares.
+    LocalVariables,
+    /// The value parameters of one parameter list.
+    ValueParameters,
+}
+
+/// One declaration of a conflicting group.
+pub(in crate::resolve) struct GroupedDeclaration {
+    /// The identifier that names the declaration.
+    pub(in crate::resolve) name: crate::diag::Span,
+    /// kotlinc's rendering of the declaration.
+    pub(in crate::resolve) display: String,
+}
+
+/// Declarations of one scope that share a name and a [`ConflictSpace`], in source order. A group
+/// always holds at least two.
+pub(in crate::resolve) struct ConflictGroup {
+    pub(in crate::resolve) declarations: Vec<GroupedDeclaration>,
 }
 
 /// A member of a class, as the class-level checks see it.
@@ -42,14 +57,6 @@ pub(in crate::resolve) struct ClassSubject {
     /// Whether the class's members can be overridden: it is open, abstract or an interface.
     pub(in crate::resolve) members_overridable: bool,
     pub(in crate::resolve) members: Vec<MemberSubject>,
-}
-
-/// A resolved function declaration.
-pub(in crate::resolve) struct FunctionSubject {
-    pub(in crate::resolve) spans: SourceSpans,
-    pub(in crate::resolve) host: FunctionHost,
-    pub(in crate::resolve) is_override: bool,
-    pub(in crate::resolve) is_public: bool,
 }
 
 /// What a typed expression is, as far as the expression checks go.
@@ -69,12 +76,14 @@ pub(in crate::resolve) struct ExpressionSubject {
 type ClassCheck = fn(&ClassSubject, &mut Reporter<'_>);
 type FunctionCheck = fn(&FunctionSubject, &mut Reporter<'_>);
 type ExpressionCheck = fn(&ExpressionSubject, &mut Reporter<'_>);
+type GroupCheck = fn(&ConflictGroup, &mut Reporter<'_>);
 
 /// The checks one platform runs, per subject kind.
 struct CheckSet {
     class: &'static [ClassCheck],
     function: &'static [FunctionCheck],
     expression: &'static [ExpressionCheck],
+    group: &'static [GroupCheck],
 }
 
 /// Checks every platform runs.
@@ -82,13 +91,15 @@ const COMMON_CHECKS: CheckSet = CheckSet {
     class: &[tailrec::check],
     function: &[],
     expression: &[collection_literal::check],
+    group: &[redeclaration::check],
 };
 
 /// Checks only a JVM compilation runs.
 const JVM_CHECKS: CheckSet = CheckSet {
     class: &[],
-    function: &[jvm_static::check],
+    function: crate::jvm::declaration_checks::FUNCTION_CHECKS,
     expression: &[],
+    group: &[],
 };
 
 /// The platform set for `target`, if it has one.
@@ -144,6 +155,21 @@ pub(in crate::resolve) fn check_expression(
     }
 }
 
+/// Run every conflict-group check that applies to `target`.
+pub(in crate::resolve) fn check_conflict_group(
+    target: CompilationTarget,
+    subject: &ConflictGroup,
+    reporter: &mut Reporter<'_>,
+) {
+    for check in COMMON_CHECKS.group.iter().chain(
+        platform_checks(target)
+            .into_iter()
+            .flat_map(|set| set.group),
+    ) {
+        check(subject, reporter);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,6 +188,7 @@ mod tests {
                 default: Span::new(10, 30),
                 modifiers: Vec::new(),
                 annotations: vec![(type_name("kotlin/jvm/JvmStatic"), Span::new(2, 12))],
+                name: None,
             },
             host,
             is_override: false,
@@ -187,11 +214,7 @@ mod tests {
 
     fn collection_literal(feature_unsupported: Option<&str>) -> ExpressionSubject {
         ExpressionSubject {
-            spans: SourceSpans {
-                default: Span::new(4, 9),
-                modifiers: Vec::new(),
-                annotations: Vec::new(),
-            },
+            spans: SourceSpans::at(Span::new(4, 9)),
             kind: ExpressionKind::CollectionLiteral {
                 feature_unsupported: feature_unsupported.map(str::to_string),
             },
@@ -262,6 +285,7 @@ mod tests {
             default: Span::new(1, 9),
             modifiers: vec![(ModifierKeyword::Tailrec, Span::new(2, 3))],
             annotations: Vec::new(),
+            name: None,
         };
         assert_eq!(
             spans.locate(Position::Modifier(ModifierKeyword::Tailrec)),
