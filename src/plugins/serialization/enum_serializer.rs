@@ -2,8 +2,8 @@
 
 use super::runtime_bindings::SerializationRuntime;
 use super::{
-    class_ty, type_name, Callee, ClassId, ExprId, InlineKind, IrConst, IrExpr, IrFile, IrTypeOp,
-    KtString, Ty, SERIALIZABLE_FQ,
+    class_ty, type_name, ClassId, ExprId, IrConst, IrExpr, IrFile, IrTypeOp, KtString, Ty,
+    SERIALIZABLE_FQ,
 };
 use crate::plugins::PluginContext;
 use crate::types::TypeName;
@@ -102,16 +102,8 @@ pub(super) fn emit_plain_enum_serializer(ir: &mut IrFile, plan: PlainEnumSeriali
 /// `[Ljava/lang/Enum;` is expected (arrays are covariant), but kotlinc still narrows with an
 /// explicit `checkcast` — so emit one.
 pub(super) fn enum_values_array(ir: &mut IrFile, classifier: TypeName) -> ExprId {
-    let values = ir.add_expr(IrExpr::Call {
-        callee: Box::new(Callee::Static {
-            owner: classifier,
-            name: "values".to_string(),
-            descriptor: format!("()[L{classifier};"),
-            inline: InlineKind::None,
-        }),
-        dispatch_receiver: None,
-        args: vec![],
-    });
+    let values = ir.add_expr(IrExpr::EnumValues { classifier });
+    ir.set_logical_type(values, Ty::array(Ty::obj_name(classifier)));
     ir.add_expr(IrExpr::type_op(
         IrTypeOp::Cast,
         values,
@@ -231,9 +223,10 @@ fn factory_call_with_names(
 #[cfg(test)]
 mod tests {
     use super::{
-        factory_call, type_name, Callee, IrConst, IrExpr, IrFile, KtString, SerializationRuntime,
+        factory_call, type_name, IrConst, IrExpr, IrFile, KtString, SerializationRuntime,
         SERIAL_NAME_FQ,
     };
+    use crate::ir::Callee;
     use crate::plugins::synthetic_class;
 
     fn retained_serial_name(internal: &str) -> crate::ir::FieldAnnotations {
