@@ -281,10 +281,7 @@ impl JvmLibraries {
         match plan {
             InlineBodyPlan::ReifiedTypeTest { .. } => {}
             InlineBodyPlan::InvokeLambda {
-                prologue,
-                cleanup,
-                recovery,
-                ..
+                prologue, cleanup, ..
             } => {
                 for call in prologue.iter_mut().chain(cleanup) {
                     let kind = match call.receiver {
@@ -293,18 +290,6 @@ impl JvmLibraries {
                         None => FnKind::TopLevel,
                     };
                     self.register_external_inline_dependency_callable(&mut call.callable, kind);
-                }
-                if let Some(recovery) = recovery {
-                    let owner = recovery
-                        .constructor
-                        .owner
-                        .expect("inline recovery constructor must name its classifier");
-                    recovery.constructor.external_identity = None;
-                    self.register_external_constructor(owner, &mut recovery.constructor);
-                    self.register_external_inline_dependency_callable(
-                        &mut recovery.failure.callable,
-                        FnKind::TopLevel,
-                    );
                 }
             }
             InlineBodyPlan::Iteration {
@@ -478,28 +463,6 @@ impl JvmLibraries {
             callable.params.get(lambda_parameter).copied().map(Ty::kind),
             Some(TyKind::Fun(lambda)) if lambda.params.len() == invoke_argument_slots.len()
         );
-        if semantic_lambda_matches {
-            if let Some(decoded) = recovery::decode(
-                &instructions,
-                &body.source_cp,
-                &offsets,
-                &body.handlers,
-                *invoke,
-                lambda_slot,
-                invoke_argument_slots,
-                parameter_slots,
-            ) {
-                return recovery::normalize(
-                    self,
-                    callable,
-                    decoded,
-                    lambda_parameter,
-                    invoke_argument_slots,
-                    parameter_slots,
-                    decode_unavailable,
-                );
-            }
-        }
         if exact_operands
             && exact_prelude
             && semantic_lambda_matches
@@ -518,7 +481,6 @@ impl JvmLibraries {
                     prologue: Vec::new(),
                     cleanup: Vec::new(),
                     cause: None,
-                    recovery: None,
                     defaults: Vec::new(),
                     result: return_parameter.map(InlineBodyValue::Parameter),
                 });
@@ -591,7 +553,6 @@ impl JvmLibraries {
                     cause: Some(Ty::nullable(Ty::obj(
                         crate::jvm::jvm_class_map::to_kotlin_internal(caught),
                     ))),
-                    recovery: None,
                     defaults: Vec::new(),
                     result: None,
                 });
@@ -655,7 +616,6 @@ mod tests {
             prologue,
             cleanup,
             cause,
-            recovery: None,
             defaults,
             result: None,
             ..
@@ -782,7 +742,6 @@ mod tests {
             prologue,
             cleanup,
             cause: None,
-            recovery: None,
             defaults,
             result: None,
             ..
