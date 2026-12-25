@@ -165,7 +165,7 @@ mod tests {
 
     const FIXTURE_ROLE: &str = "KRUSTY_CASE_WORKER_FIXTURE";
 
-    /// A worker that echoes a request over two lines, never answers `hang`, and aborts on `die`.
+    /// A worker that echoes a request over two lines, never answers `hang`, and crashes on `die`.
     #[test]
     #[ignore = "a fixture worker process of the worker-pool tests"]
     fn fixture_worker() {
@@ -173,7 +173,10 @@ mod tests {
             "hang" => loop {
                 std::thread::sleep(Duration::from_secs(3600));
             },
-            "die" => std::process::abort(),
+            // A crash that leaves no core file: `abort` hands the process to the host's core-dump
+            // handler, which on a loaded runner can outlast the two-second deadline and turn a
+            // dead worker into a timed-out one.
+            "die" => std::process::exit(134),
             other => format!("echo {other}\\\nline"),
         });
     }
@@ -193,7 +196,7 @@ mod tests {
         assert_eq!(workers.request("c"), echo("c"));
         assert!(
             matches!(workers.request("die"), Reply::Died(_)),
-            "an aborted worker is reported as dead"
+            "a crashed worker is reported as dead"
         );
         assert_eq!(workers.request("d"), echo("d"));
     }
