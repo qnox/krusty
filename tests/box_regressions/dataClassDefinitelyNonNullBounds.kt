@@ -1,8 +1,18 @@
 interface Marker
 
+interface Action {
+    fun run()
+}
+
 class Mark : Marker
 
-class Both : CharSequence by "ab", Runnable {
+class Both : CharSequence, Action {
+    override val length: Int get() = 2
+
+    override fun get(index: Int): Char = 'a'
+
+    override fun subSequence(startIndex: Int, endIndex: Int): CharSequence = this
+
     override fun run() {}
 }
 
@@ -12,7 +22,7 @@ data class DnnBound<T, U : T & Any>(val x: U, val y: T & Any)
 
 data class DnnExplicitBound<T : CharSequence?, U : T & Any, V : U>(val x: U, val y: V, val z: T & Any)
 
-data class DnnMultiBound<T>(val x: T & Any) where T : CharSequence?, T : Runnable?
+data class DnnMultiBound<T>(val x: T & Any) where T : CharSequence?, T : Action?
 
 data class NonNullFirst<T>(val x: T) where T : Marker, T : Any?
 

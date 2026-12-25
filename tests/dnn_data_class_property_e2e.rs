@@ -8,6 +8,10 @@ const SOURCE: &str = include_str!("box_regressions/dataClassDefinitelyNonNullBou
 #[test]
 fn dnn_data_class_properties_and_bounds_match_kotlinc() {
     for class in [
+        "Marker",
+        "Action",
+        "Mark",
+        "Both",
         "DnnProperty",
         "DnnBound",
         "DnnExplicitBound",
