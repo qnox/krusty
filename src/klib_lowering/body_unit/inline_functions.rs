@@ -522,6 +522,7 @@ impl Expansion {
                             "an inline call omits a parameter its function lacks".to_owned(),
                         )
                     })?;
+                    let ty = crate::types::ty_subst_keep_unbound(ty, &bindings.arguments);
                     Some(self.declare(ir, &mut statements, ty, copy)?)
                 }
             } else {
@@ -539,6 +540,9 @@ impl Expansion {
                 match (lambda, omits, parameter) {
                     (Some(slot), ..) => Some(slot),
                     (None, true, Some(ty)) => {
+                        // The local holds the argument at the parameter's type as this call
+                        // binds the function's type parameters.
+                        let ty = crate::types::ty_subst_keep_unbound(ty, &bindings.arguments);
                         Some(self.declare(ir, &mut statements, ty, argument)?)
                     }
                     (None, ..) => {
