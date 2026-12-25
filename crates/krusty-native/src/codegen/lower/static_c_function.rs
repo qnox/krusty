@@ -62,6 +62,12 @@ impl FileLowering<'_> {
         let ret = self.ir.functions[function as usize].ret;
         for ty in params.iter().chain([&ret]) {
             if matches!(self.carrier(*ty), Carrier::Ref)
+                // A function returning `Unit` is a C function returning `void`.
+                && !(*ty == ret
+                    && ty
+                        .non_null()
+                        .nominal_classifier()
+                        .is_some_and(|name| name.matches("kotlin/Unit")))
                 && !ty
                     .non_null()
                     .nominal_classifier()

@@ -523,6 +523,9 @@ fn checked_operation(operation: &mut IrCheckedOperation, names: &IdentityRemap<'
         }
         IrCheckedOperation::ForeignStructCall {
             parameters, result, ..
+        }
+        | IrCheckedOperation::IndirectCCall {
+            parameters, result, ..
         } => {
             tys(parameters, names);
             *result = ty(*result, names);

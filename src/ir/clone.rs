@@ -517,6 +517,12 @@ pub(crate) fn remap_direct_children(
                     .iter_mut()
                     .for_each(|value| *value = map(*value));
             }
+            IrCheckedOperation::IndirectCCall {
+                pointer, arguments, ..
+            } => {
+                *pointer = map(*pointer);
+                arguments.iter_mut().for_each(|value| *value = map(*value));
+            }
             IrCheckedOperation::ExternalPropertyRead {
                 receiver,
                 arguments,

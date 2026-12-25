@@ -112,6 +112,12 @@ impl BodyLowering<'_, '_, '_> {
             | IrExpr::Lambda { .. }
             | IrExpr::KClassLiteral { .. }
             | IrExpr::LocalPropertyReference(_) => any(),
+            // A call through a C function pointer answers at the C signature's result.
+            IrExpr::Checked(checked_op)
+                if let IrCheckedOperation::IndirectCCall { result, .. } = &**checked_op =>
+            {
+                *result
+            }
             IrExpr::Checked(checked_op)
                 if matches!(&**checked_op, IrCheckedOperation::PropertyReference { .. }) =>
             {

@@ -1804,3 +1804,55 @@ fn c_calls_pass_and_return_every_struct_class_by_value() {
         "every struct class crosses the C ABI as the C compiler's own functions expect"
     );
 }
+
+// PLATFORM-SPECIFIC: `kotlinx.cinterop.staticCFunction` and the `invoke` of a C function pointer
+// exist only in the Kotlin/Native stdlib.
+const C_FUNCTION_INVOKE_CONSUMER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+
+fun twice(value: Int): Int = value * 2
+
+fun apply(function: CPointer<CFunction<(Int) -> Int>>, value: Int): Int = function(value)
+
+fun box(): String {
+    val increment = staticCFunction<Int, Int> { it + 1 }
+    if (increment(41) != 42) return \"increment: ${increment(41)}\"
+    val mixed = staticCFunction<Int, Long, Double, Double> { a, b, c -> a + b + c }
+    if (mixed(1, 20L, 0.5) != 21.5) return \"mixed: ${mixed(1, 20L, 0.5)}\"
+    if (apply(staticCFunction(::twice), 21) != 42) return \"reference\"
+    val nothing = staticCFunction<Unit> { }
+    nothing()
+    val cell = nativeHeap.alloc<IntVar>()
+    val store = staticCFunction<CPointer<IntVar>, Int, Unit> { pointer, value -> pointer.pointed.value = value }
+    store(cell.ptr, 7)
+    val stored = cell.value
+    nativeHeap.free(cell)
+    return if (stored == 7) \"OK\" else \"store: $stored\"
+}
+";
+
+#[test]
+fn a_source_calls_a_c_function_pointer_through_its_invoke() {
+    let Some(target) = host() else { return };
+    let Some(stdlib) = stdlib() else {
+        return require("the Native stdlib KLIB");
+    };
+    let scratch = Scratch::new();
+    if crate::reference_recording_support::kotlin_native_root().is_none() {
+        return require("the Kotlin/Native distribution");
+    }
+    let oracle = scratch.0.join("oracle");
+    std::fs::create_dir_all(&oracle).expect("create the oracle directory");
+    assert_eq!(
+        official_program_output(&oracle, "", C_FUNCTION_INVOKE_CONSUMER),
+        "OK\n"
+    );
+    let objects = compile_consumer(target, &[stdlib], C_FUNCTION_INVOKE_CONSUMER)
+        .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
+    assert_eq!(
+        run_static(target, &scratch.0, &objects),
+        format!("{}OK", krusty_native::BOX_RESULT_FRAME),
+        "`invoke` calls a staticCFunction entry through its address with the C signature its type arguments name"
+    );
+}

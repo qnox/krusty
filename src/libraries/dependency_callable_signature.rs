@@ -125,6 +125,26 @@ impl DependencyCallableSignature<'_> {
                 .is_some_and(|class| class.matches("kotlinx/cinterop/CPointer"))
     }
 
+    /// `operator fun <P1, …, R> CPointer<CFunction<(P1, …) -> R>>.invoke(…): R`, which a
+    /// Kotlin/Native build answers with an indirect C call through the pointer's address. Every
+    /// arity is its own declaration; each takes the pointer as its extension receiver.
+    pub fn is_c_function_invoke(self) -> bool {
+        let Some(KlibDeclarationSignature::Public(signature)) = self.declaration else {
+            return false;
+        };
+        self.owner == SemanticCallableOwner::Package(type_name("kotlinx/cinterop"))
+            && self.name == "invoke"
+            && self.kind == ExternalCallableKind::Extension
+            && self.parameters.first().is_some_and(|receiver| {
+                !receiver.is_nullable()
+                    && receiver
+                        .nominal_classifier()
+                        .is_some_and(|class| class.matches("kotlinx/cinterop/CPointer"))
+            })
+            && signature.package().segments() == ["kotlinx", "cinterop"]
+            && signature.declaration().segments() == ["invoke"]
+    }
+
     /// `kotlinx.cinterop.typeOf<T>(): CVariable.Type`, which a Kotlin/Native build answers with
     /// the companion object of `T`.
     pub fn is_cvariable_type_of(self) -> bool {
