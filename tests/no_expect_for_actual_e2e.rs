@@ -2898,3 +2898,21 @@ fn a_value_class_parameter_property_needs_no_actual_but_its_other_members_do() {
         &["ACTUAL_MISSING"],
     );
 }
+
+#[test]
+fn an_inline_class_parameter_property_needs_no_actual_but_its_other_members_do() {
+    assert_named_identical(
+        named_split_reports(
+            "NamedActualMissingInlineClass",
+            &[(
+                "common.kt",
+                "expect inline class I(val x: Int) { fun foo(): Int }\n",
+            )],
+            &[(
+                "platform.kt",
+                "actual inline class I(val x: Int) { fun foo(): Int = x }\n",
+            )],
+        ),
+        &["ACTUAL_MISSING"],
+    );
+}

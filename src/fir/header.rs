@@ -1151,17 +1151,7 @@ fn extract_file_stub_inventory(
                 initialization_order: None,
                 kind: DeclarationKind::Property,
                 visibility: property.visibility,
-                flags: DeclarationFlags::default()
-                    .with(DeclarationFlags::PROPERTY_PARAMETER, true)
-                    .with(DeclarationFlags::MUTABLE, property.is_var)
-                    .with(DeclarationFlags::OPEN, property.is_open)
-                    .with(DeclarationFlags::FINAL_MODIFIER, property.is_final)
-                    .with(DeclarationFlags::OVERRIDE, property.is_override)
-                    .with(
-                        DeclarationFlags::HAS_VISIBILITY_MODIFIER,
-                        property.has_visibility_modifier,
-                    )
-                    .with(DeclarationFlags::ACTUAL, property.is_actual),
+                flags: property_flags::from_constructor_property(property),
             });
         }
         // Data-class component/copy callables participate in ordinary overload selection during
