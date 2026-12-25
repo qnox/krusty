@@ -18,7 +18,8 @@ use krusty_plugin_api::ksp::{
 };
 
 fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/krusty-plugin-host/tests/fixtures/ksp")
+    Path::new(krusty::toolchain::checkout_root())
+        .join("crates/krusty-plugin-host/tests/fixtures/ksp")
 }
 
 fn platform(paths: Vec<PathBuf>) -> PlatformProvider {
