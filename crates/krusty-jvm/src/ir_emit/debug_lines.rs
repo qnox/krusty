@@ -191,7 +191,12 @@ impl Emitter<'_> {
     /// its kind marks there, then a suspend callee's call line (see
     /// [`Self::mark_suspend_call_line`]).
     pub(super) fn mark_value_entry_lines(&mut self, expression: ExprId, code: &mut CodeBuilder) {
-        self.mark_value_expression_start(expression, code);
+        self.mark_safe_call_chain_start(expression, code);
+        // The innermost selector of a folded chain marks after its receiver is evaluated (its
+        // guard), not before it.
+        if !self.is_innermost_safe_call_chain_member(expression) {
+            self.mark_value_expression_start(expression, code);
+        }
         self.mark_suspend_call_line(expression, code);
     }
 
@@ -226,7 +231,7 @@ impl Emitter<'_> {
     }
 
     /// The suspend call `expression` is, or evaluates under casts of its result.
-    fn suspend_call_under_result_casts(&self, expression: ExprId) -> Option<ExprId> {
+    pub(super) fn suspend_call_under_result_casts(&self, expression: ExprId) -> Option<ExprId> {
         let mut current = expression;
         while let IrExpr::TypeOp {
             op: IrTypeOp::Cast | IrTypeOp::CastNonNull | IrTypeOp::ImplicitCoercion,
@@ -879,6 +884,7 @@ mod tests {
         ir.set_debug_local_provenance(
             marker,
             IrDebugLocalProvenance::LambdaFrameMarker {
+                callee: None,
                 implementation: 1,
                 depth: 0,
                 default_entry: false,

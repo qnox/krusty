@@ -116,7 +116,7 @@ pub(super) fn postponed_argument_constraint_is_satisfiable(
     );
     let mut shadowed_formals = crate::fx_hash::HashSet::default();
     for constraints in checker.postponed_call_constraints.iter().rev() {
-        let mut declared_bounds = HashMap::default();
+        let mut declared_bounds = crate::types::TyParamBindings::default();
         collect_declared_bounds(expected, &constraints.formals, &mut declared_bounds);
         collect_declared_bounds(actual, &constraints.formals, &mut declared_bounds);
 

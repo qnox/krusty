@@ -12,8 +12,8 @@ use krusty_wasm::WasmTarget;
 
 #[test]
 fn kotlinc_wasm_answers_ok_for_the_built_list_regression() {
-    let file =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/box_regressions/buildList.kt");
+    let file = std::path::Path::new(krusty::toolchain::checkout_root())
+        .join("tests/box_regressions/buildList.kt");
     let source = include_str!("box_regressions/buildList.kt");
     let stem = "wasmBuiltListReference";
     for target in [WasmTarget::Js, WasmTarget::Wasi] {

@@ -458,6 +458,23 @@ impl Emitter<'_> {
                         return self.erased_reference_result(*arg);
                     }
                 }
+                // A coercion to `Object` over another coercion (a suspend function's result slot
+                // over the body's value) changes nothing the JVM sees: the consumer of the slot
+                // is the one that narrows, so the inner coercion's erased result reaches it.
+                if jvm_is_erased_top(ir_ty_to_jvm(type_operand)) {
+                    let mut inner = *arg;
+                    while let IrExpr::TypeOp {
+                        op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                        arg: deeper,
+                        ..
+                    } = self.ir.expr(inner)
+                    {
+                        if let Some(result) = self.erased_reference_result(inner) {
+                            return Some(result);
+                        }
+                        inner = *deeper;
+                    }
+                }
                 // Keep the declaration-side erasure until the consumer chooses its physical type.
                 // This is not limited to `Object`: `T : Comparable<T>` arrives as `Comparable`.
                 // A String-only consumer casts that slot once to `String`; a consumer of the bound
