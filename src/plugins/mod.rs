@@ -898,6 +898,16 @@ pub trait IrPlugin: Send + Sync {
         false
     }
 
+    /// As [`Self::replaces_dependency_calls_of`], for a plugin that replaces the calls of single
+    /// functions of `owner` and leaves the rest to be inlined.
+    fn replaces_dependency_function(
+        &self,
+        _owner: crate::types::SemanticCallableOwner,
+        _name: &str,
+    ) -> bool {
+        false
+    }
+
     /// Whether this plugin lowers the calls of the inline dependency functions `owner` declares
     /// before they are serialized. A compilation that writes a library keeps other inline calls
     /// for the program that links it, but these it expands from their serialized bodies, so the
@@ -1667,6 +1677,18 @@ impl PluginHost {
         self.plugins
             .iter()
             .any(|plugin| plugin.replaces_dependency_calls_of(owner))
+    }
+
+    /// Whether a registered plugin [replaces the calls of the function `name` of
+    /// `owner`](IrPlugin::replaces_dependency_function).
+    pub fn replaces_dependency_function(
+        &self,
+        owner: crate::types::SemanticCallableOwner,
+        name: &str,
+    ) -> bool {
+        self.plugins
+            .iter()
+            .any(|plugin| plugin.replaces_dependency_function(owner, name))
     }
 
     /// Whether a registered plugin [lowers the inline calls of `owner`'s dependency
