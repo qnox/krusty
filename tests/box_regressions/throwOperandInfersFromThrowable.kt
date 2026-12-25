@@ -1,4 +1,4 @@
-fun <T> make(): T = RuntimeException("ok") as T
+fun <T> make(): T = RuntimeException("OK") as T
 
 fun fails(): Nothing = throw make()
 
