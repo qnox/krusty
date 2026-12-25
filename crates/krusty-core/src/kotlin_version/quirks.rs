@@ -392,6 +392,16 @@ quirks! {
         kind: Output,
         platforms: [],
     }
+    /// A callable reference to an `inline` function that is passed as an inline lambda argument
+    /// is inlined as an adapter lambda. From 2.5 kotlinc opens a frame of its own for that adapter,
+    /// `$i$f$<enclosing function>$<target>`, ahead of the lambda's `$i$a$` marker, which moves up one
+    /// slot.
+    InlineReferenceTargetOpensItsOwnFrame {
+        since: Some(KotlinVersion::V2_5_0),
+        fixed_in: None,
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// An invalid boxed value-class `operator equals` suggests a typed overload.
     /// From 2.5 only an inline value class receives the suggestion.
     BoxedValueClassEqualsSuggestsTypedOverload {

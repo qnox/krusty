@@ -715,6 +715,46 @@ impl Emitter<'_> {
             }))
     }
 
+    /// The name of the frame kotlinc 2.5 opens for the adapter of the callable reference
+    /// `argument` when its target is an inline function: the adapter's inline body opens that
+    /// function's own frame, which common lowering recorded as a frame marker.
+    fn inline_reference_frame_name(&self, argument: u32, inline_body: u32) -> Option<String> {
+        if !self
+            .ir
+            .reference
+            .has(krusty::kotlin_version::Quirk::InlineReferenceTargetOpensItsOwnFrame)
+        {
+            return None;
+        }
+        callable_reference_template(self.ir, argument)?;
+        let enclosing = self.function?;
+        let (callee, name) = self.inline_reference_target(inline_body)?;
+        Some(crate::debug_local_names::inline_reference_frame_name(
+            self.ir, enclosing, callee, &name,
+        ))
+    }
+
+    /// The inline function the adapter body calls: its declaration when it is a source function,
+    /// and the name it is called by. Looks through the lifted local functions an expansion calls.
+    fn inline_reference_target(&self, expression: u32) -> Option<(Option<u32>, String)> {
+        let mut pending = vec![expression];
+        while let Some(id) = pending.pop() {
+            if let IrExpr::Call { callee, .. } = self.ir.expr(id) {
+                match &**callee {
+                    Callee::Local { function, .. } if self.ir.inline_fns.contains(function) => {
+                        return Some((Some(*function), String::new()));
+                    }
+                    Callee::Static { name, inline, .. } if inline.can_inline() => {
+                        return Some((None, name.to_string()));
+                    }
+                    _ => {}
+                }
+            }
+            krusty::ir::for_each_child(&self.ir.exprs, id, &mut |child| pending.push(child));
+        }
+        None
+    }
+
     /// Compile the literal lambda `argument` of a call to the inline function `callee`, which route
     /// planning gave to the MethodInliner port ([`Self::lambda_splice_reason`] found no reason to
     /// splice it). An error is a broken invariant of that plan, never a cue to try another route.
@@ -819,8 +859,21 @@ impl Emitter<'_> {
             Some(slot) => self.continuation_slot.replace(slot),
             None => self.continuation_slot,
         };
-        self.frame.reserve_through(args_size + 1);
+        // kotlinc 2.5 opens a frame of its own for the adapter of a reference to an inline
+        // function, ahead of the lambda's marker.
+        let reference_frame = self.inline_reference_frame_name(argument, inline_body);
+        self.frame
+            .reserve_through(args_size + 1 + u16::from(reference_frame.is_some()));
         let mut scratch = CodeBuilder::new(args_size);
+        let mut reference_frame_entry = None;
+        if let Some(name) = reference_frame {
+            scratch.push_int(0, self.cw);
+            store(Ty::Int, args_size, &mut scratch);
+            let start = u16::try_from(scratch.bytes.len())
+                .map_err(|_| "an inline lambda's code is too long")?;
+            reference_frame_entry = Some((start, args_size, name));
+            args_size += 1;
+        }
         scratch.push_int(0, self.cw);
         store(Ty::Int, args_size, &mut scratch);
         let marker_start = u16::try_from(scratch.bytes.len())
@@ -1009,6 +1062,9 @@ impl Emitter<'_> {
                 local
             }));
             let add_marker = |scratch: &mut CodeBuilder| {
+                if let Some((start, slot, name)) = &reference_frame_entry {
+                    scratch.add_local_entry(*start, Some(end - *start), *slot, name, "I");
+                }
                 scratch.add_local_entry(
                     marker_start,
                     Some(end - marker_start),

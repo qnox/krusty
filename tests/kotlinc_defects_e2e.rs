@@ -1081,6 +1081,7 @@ fn defect(quirk: Quirk) -> Option<Defect> {
         | Quirk::NanResultFoldedToConstant
         | Quirk::StableDelegateCastReceiversAreInlined
         | Quirk::KlibReferenceAdapterParametersHaveAdapterOrigin
+        | Quirk::InlineReferenceTargetOpensItsOwnFrame
         | Quirk::NanOperandFoldedToConstant => None,
     }
 }
