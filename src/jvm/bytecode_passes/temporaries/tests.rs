@@ -717,9 +717,31 @@ fn a_catch_store_is_not_a_temporary() {
 }
 
 #[test]
-fn an_unrecognized_catch_entry_declines_the_rewrite() {
-    let code = Code::new(&[aload(0), op(POP), op(RETURN)]).handler(0, 2, 2);
+fn a_catch_store_behind_a_reified_marker_declines_the_rewrite() {
+    // The handler starts `iconst_0; ldc; reifiedOperationMarker; astore_2`: kotlinc takes that
+    // `astore` for the catch store, which this analysis does not model.
+    let code = Code::new(&[
+        aload(0),
+        astore(1),
+        aload(1),
+        op(ARETURN),
+        op(ICONST_0),
+        string(),
+        intrinsic("reifiedOperationMarker", "(ILjava/lang/String;)V"),
+        astore(2),
+        op(RETURN),
+    ])
+    .handler(0, 3, 4);
     assert_eq!(code.run(), None);
+}
+
+#[test]
+fn a_handler_that_starts_with_no_catch_store_does_not_hold_back_the_temporaries() {
+    // A protected range with no instruction of its own, left by a dead inline branch, has a
+    // handler that is whatever follows it; kotlinc only looks for a catch store there.
+    let code = Code::new(&[aload(0), astore(1), aload(1), op(ARETURN)]).handler(0, 0, 0);
+    let expected = code.insns(&[aload(0), op(ARETURN)]);
+    assert_eq!(code.run(), Some(expected));
 }
 
 #[test]

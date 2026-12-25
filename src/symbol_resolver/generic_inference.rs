@@ -21,6 +21,7 @@ mod declaration_comparison;
 pub(crate) use declaration_comparison::generic_declaration_accepts_parameters_of;
 mod intersection_fixation;
 pub(crate) use intersection_fixation::with_intersection_upper_types;
+mod constructor_result_seed;
 mod postponed_result;
 mod receiver_constraints;
 pub(crate) use receiver_constraints::unify_receiver_from_symbols;
@@ -45,6 +46,7 @@ pub(crate) use call_site_variables::{CallSiteVariableMap, CallSiteVariables};
 pub(crate) use conditional_result::{
     generic_return_expectation_from_sibling, has_result_only_formal,
 };
+pub(crate) use constructor_result_seed::seed_unbound_constructor_result_from_symbols;
 pub(crate) use postponed_result::{
     completed_constructor_result_arguments, instantiate_unconstrained_result,
     nested_result_from_concrete_parameter, solved_constructor_type_arguments,
@@ -307,151 +309,6 @@ pub(crate) fn infer_constructor_type_args_for_formals(
             })
             .collect(),
     )
-}
-
-/// Seed every unbound constructor formal from an expected applied supertype, or none of them.
-pub(crate) fn seed_unbound_constructor_result_from_symbols<S: AsRef<str>>(
-    source: &dyn SymbolSource,
-    owner: TypeName,
-    type_params: &[S],
-    type_param_bounds: &[Vec<Ty>],
-    expected: Option<Ty>,
-    bindings: &mut GSigBinds,
-) {
-    let Some(expected) = expected.filter(|expected| *expected != Ty::Error) else {
-        return;
-    };
-    let type_params = &crate::types::TyParamName::all(type_params);
-    // The expected type may name the constructed classifier directly while carrying type
-    // variables owned by the enclosing declaration. Generic return inference deliberately avoids
-    // treating same-shaped symbolic identities as ordinary lower-bound evidence, but constructor
-    // result inference crosses declaration ownership and must retain them exactly. Use the direct
-    // classifier constraint first, committing it only when it completes every still-unbound slot;
-    // the hierarchy walk below remains responsible for expected supertypes.
-    let mut direct = bindings.clone();
-    constrain_constructor_result(owner, type_params, Some(expected), &mut direct);
-    crate::trace_compiler!(
-        "expected_call",
-        "constructor result seed owner={owner:?} formals={type_params:?} expected={expected:?} existing={bindings:?} direct={direct:?}",
-    );
-    if type_params
-        .iter()
-        .all(|formal| direct.contains_key(formal.as_str()))
-    {
-        for formal in type_params {
-            if let Some(&seed) = direct.get(formal.as_str()) {
-                bindings.entry(*formal).or_insert(seed);
-            }
-        }
-        return;
-    }
-    let symbolic_arguments = type_params
-        .iter()
-        .enumerate()
-        .map(|(index, name)| {
-            let bound = type_param_bounds
-                .get(index)
-                .and_then(|bounds| bounds.first())
-                .copied()
-                .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")));
-            Ty::ty_param(name, bound)
-        })
-        .collect::<Vec<_>>();
-    let signature = GenericSig {
-        formals: crate::types::TyParamName::all(type_params),
-        formal_bounds: type_param_bounds.to_vec(),
-        receiver: None,
-        params: Vec::new(),
-        ret: Ty::obj_args_name(owner, &symbolic_arguments),
-        return_policy: crate::libraries::GenericReturnPolicy::Exact,
-    };
-    // Ordinary unification deliberately does not bind one declaration's inference variable to a
-    // different declaration's still-symbolic variable: argument inference must remain free to find
-    // concrete evidence later. An expected constructor result is different—it is a fixed contextual
-    // constraint, and its applied supertype may carry exactly such an enclosing variable
-    // (`Yield<T> : Values<T>` expected as `Values<TItem>`). Project the constructed type to the
-    // expected owner, then preserve those cross-declaration identities before checking the ordinary
-    // concrete-return path below.
-    if let Some(projected) = return_shape_at_expected_owner(source, signature.ret, expected) {
-        let symbolic = infer_generic_symbolic_return_constraints(
-            source,
-            projected,
-            expected,
-            &signature.formals,
-        );
-        crate::trace_compiler!(
-            "expected_call",
-            "constructor symbolic result owner={owner:?} projected={projected:?} expected={expected:?} bindings={:?} constrained={:?} conflicts={:?}",
-            symbolic.bindings,
-            symbolic.constrained_formals,
-            symbolic.conflicting_formals,
-        );
-        if symbolic.conflicting_formals.is_empty() {
-            let mut trial = bindings.clone();
-            for (formal, seed) in symbolic.bindings {
-                trial.entry(formal).or_insert(seed);
-            }
-            let complete = type_params
-                .iter()
-                .all(|formal| trial.contains_key(formal.as_str()));
-            let valid = complete
-                && generic_bindings_satisfy_bounds(&signature, &trial, |actual, bound| {
-                    let mut actual = actual.projection_inner().unwrap_or(actual);
-                    let mut seen = crate::fx_hash::HashSet::default();
-                    while let TyKind::TyParam(name, upper) | TyKind::Var(name, upper) =
-                        actual.kind()
-                    {
-                        if !seen.insert(name) {
-                            break;
-                        }
-                        actual = upper.projection_inner().unwrap_or(upper);
-                    }
-                    crate::assignable::is_assignable(
-                        &crate::assignable::TyCtx::new(),
-                        &SourceOracle(source),
-                        actual,
-                        bound,
-                    )
-                });
-            crate::trace_compiler!(
-                "expected_call",
-                "constructor symbolic trial={trial:?} bounds={:?} complete={complete} valid={valid}",
-                signature.formal_bounds,
-            );
-            if valid {
-                *bindings = trial;
-                return;
-            }
-        }
-    }
-    let Some(seeds) = infer_generic_return_bindings_from_symbols(
-        source,
-        &signature,
-        expected,
-        |actual, bound| {
-            crate::assignable::is_assignable(
-                &crate::assignable::TyCtx::new(),
-                &SourceOracle(source),
-                actual,
-                bound,
-            )
-        },
-    ) else {
-        return;
-    };
-    if !type_params
-        .iter()
-        .all(|formal| bindings.contains_key(formal.as_str()) || seeds.contains_key(formal.as_str()))
-    {
-        return;
-    }
-    for formal in type_params {
-        if let Some(&seed) = seeds.get(formal.as_str()) {
-            bindings
-                .entry(crate::types::TyParamName::new(formal))
-                .or_insert(seed);
-        }
-    }
 }
 
 /// Add the constructed value's expected type to the same inference bindings populated from
@@ -1123,6 +980,7 @@ pub(crate) fn merge_generic_bindings_from(
     inferred: GSigBinds,
 ) {
     bindings.retain(|_, actual| !actual.mentions_error());
+    let open = inferred.clone();
     for (formal, actual) in inferred {
         if actual.mentions_error() {
             continue;
@@ -1146,6 +1004,9 @@ pub(crate) fn merge_generic_bindings_from(
             || merge_inferred_ty(None, actual),
             |current| merge_inferred_ty_from_symbols(source, current, actual),
         );
+        if open.is_open(formal.as_str()) {
+            bindings.mark_open(formal);
+        }
         bindings.insert(formal, merged);
     }
     // Join bottom bindings against `where`-clause subtype constraints (`ifBlank { null }` binds
@@ -1197,6 +1058,7 @@ pub(crate) fn merge_call_argument_bindings(
     bindings: &mut GSigBinds,
     inferred: GSigBinds,
 ) {
+    let open = inferred.clone();
     for (formal, actual) in inferred {
         let Some(formal_index) = signature
             .formals
@@ -1253,6 +1115,9 @@ pub(crate) fn merge_call_argument_bindings(
                 |current| merge_inferred_ty_from_symbols(Some(source), current, actual),
             ),
         };
+        if open.is_open(formal.as_str()) {
+            bindings.mark_open(formal);
+        }
         bindings.insert(formal, merged);
     }
     // Direct declaration dependencies are stronger than an upper bound's erased/applied
@@ -1912,10 +1777,9 @@ pub(crate) fn infer_generic_call_bindings_with_receiver_from_symbols(
     let formals = inferred.upper_only.iter().cloned().collect::<Vec<_>>();
     for formal in formals {
         let binding = inferred.denotable_upper_binding(source, &formal);
-        inferred
-            .bindings
-            .entry(crate::types::TyParamName::new(&formal))
-            .or_insert(binding);
+        let formal = crate::types::TyParamName::new(&formal);
+        inferred.bindings.entry(formal).or_insert(binding);
+        inferred.bindings.mark_open(formal);
     }
     inferred.bindings
 }

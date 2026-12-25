@@ -233,13 +233,12 @@ pub(super) fn transform(ir: &mut IrFile) {
         let declaration = &mut ir.functions[taker.function as usize];
         for &(index, _) in &taker.parameters {
             if let TyKind::Fun(signature) = declaration.params[index + receiver].kind() {
-                declaration.params[index + receiver] =
-                    runtime::composable_function(&signature.params);
+                declaration.params[index + receiver] = runtime::composable_function_of(signature);
             }
         }
         if taker.returns_lambda {
             if let TyKind::Fun(signature) = declaration.ret.kind() {
-                declaration.ret = runtime::composable_function(&signature.params);
+                declaration.ret = runtime::composable_function_of(signature);
             }
         }
         ir.plugin_extended_signatures.insert(taker.function);
@@ -917,6 +916,7 @@ fn intrinsic_remember(
                 .collect();
         }
     }
+    // Keep the checked application result of remember with the rebound cache substitutions.
     ir.copy_types(site.call, cache);
     // kotlinc builds the expansion and its markers at the call's offsets.
     ir.copy_position(site.call, cache);
@@ -1017,10 +1017,17 @@ fn pass_composer_to_member(
     *args = physical;
 }
 
+/// The type a parameter has once the plugin ran. A defaulted reference parameter is nullable, since
+/// a call that omits it passes `null` in its place (`ComposerParamTransformer`).
 fn physical_type(parameter: &TrackedParameter) -> Ty {
-    match (parameter.lambda, parameter.ty.kind()) {
-        (Some(_), TyKind::Fun(signature)) => runtime::composable_function(&signature.params),
+    let ty = match (parameter.lambda, parameter.ty.kind()) {
+        (Some(_), TyKind::Fun(signature)) => runtime::composable_function_of(signature),
         _ => parameter.ty,
+    };
+    if parameter.default.is_some() && placeholder(parameter.ty) == IrConst::Null {
+        Ty::nullable(ty)
+    } else {
+        ty
     }
 }
 
@@ -1272,12 +1279,12 @@ fn changed_argument(
                 forwarded.extend(stable_reads(ir, stability, slot));
             }
             ArgumentState::Forwarded(parent) => {
-                let dirty = caller
-                    .dirty_int(parent / SLOTS_PER_INT as u32)
-                    .expect("a caller that passes on a parameter reads it");
+                // A traced result function forwards the mask it received, with no group that
+                // computes its own `$dirty`.
+                let changed = caller.decided(parent / SLOTS_PER_INT as u32);
                 let parent = parent % SLOTS_PER_INT as u32;
                 let mask = ir.add_expr(IrExpr::Const(IrConst::Int(bits_for_slot(SLOT_MASK, slot))));
-                let bits = ir.add_expr(IrExpr::GetValue(dirty));
+                let bits = ir.add_expr(IrExpr::GetValue(changed));
                 let shifted = match slot.cmp(&parent) {
                     std::cmp::Ordering::Equal => bits,
                     order => {
@@ -2041,6 +2048,7 @@ fn recompose_lambda(
             args,
         }),
     };
+    ir.set_logical_type(restart, ir.functions[function as usize].ret);
     let unit = ir.add_expr(IrExpr::UnitInstance);
     let result = ir.add_expr(IrExpr::Return(Some(unit)));
     let body = ir.add_expr(IrExpr::Block {
@@ -2109,6 +2117,8 @@ fn recompose_lambda(
         sam: None,
         inline_body: None,
     });
+    // The function value has updateScope's logical signature; its implementation returns boxed Unit.
+    ir.set_logical_type(lambda, runtime.update_scope.params[0]);
     ir.note_synthesized_lambda(lambda);
     let (sequence, source_order) = facts
         .lifting
@@ -2181,7 +2191,9 @@ fn composer_arity(values: usize) -> u8 {
 mod tests {
     use super::*;
     use crate::fir::ExternalCallableId;
+    use crate::ir::IrLiftingSequence;
     use crate::ir::{IrClass, IrGenericSig, IrTypeParameter};
+    use crate::plugins::runtime_declarations::record_requirements;
     use crate::plugins::runtime_declarations::BoundRuntimeFunction;
 
     fn dummy_bound() -> BoundRuntimeFunction {
@@ -2469,5 +2481,79 @@ mod tests {
             } if type_arguments.as_ref() == [formal_ty]
         ));
         assert_eq!(ir.validate_semantic_contracts(), Ok(()));
+    }
+
+    #[test]
+    fn recompose_lambda_publishes_its_function_type_and_restart_result() {
+        let mut ir = IrFile::default();
+        let function = ir.add_fun(IrFunction {
+            name: "Content".into(),
+            params: vec![Ty::nullable(runtime::composer()), Ty::Int],
+            ret: Ty::Unit,
+            body: None,
+            is_static: true,
+            dispatch_receiver: None,
+            param_checks: vec![None; 2],
+        });
+        let facts = RestartableFunction {
+            function,
+            restartable: true,
+            replace_group: false,
+            bodiless: false,
+            key: 0,
+            offsets: (0, 0),
+            source_information: None,
+            trace: None,
+            key_meta: false,
+            inferred_target: None,
+            applier_target: None,
+            opening_line: 0,
+            declaration_line: 0,
+            closing_line: 0,
+            parameters: Vec::new(),
+            receiver: false,
+            dispatch: false,
+            calls: Vec::new(),
+            branches: Vec::new(),
+            lifting: Some((
+                IrLiftingSequence {
+                    source: crate::fir::SourceFileId::from_raw(0),
+                    owner: "FixtureKt".into(),
+                    container: "Content".into(),
+                },
+                0,
+            )),
+        };
+
+        record_requirements(|runtime| {
+            let runtime = ComposeRuntime::bind(runtime)?;
+            let lambda = recompose_lambda(&mut ir, &runtime, &facts);
+            assert_eq!(ir.checked_type(lambda), Some(runtime::composable_lambda()));
+            let IrExpr::Lambda {
+                impl_fn, arity: 2, ..
+            } = ir.expr(lambda)
+            else {
+                panic!("a two-argument recomposition lambda");
+            };
+            let implementation = &ir.functions[*impl_fn as usize];
+            assert_eq!(
+                implementation.params,
+                [Ty::Int, runtime::composer(), Ty::Int]
+            );
+            assert_eq!(implementation.ret, Ty::obj("kotlin/Unit"));
+            let IrExpr::Block { stmts, .. } = ir.expr(implementation.body.expect("lambda body"))
+            else {
+                panic!("a recomposition body");
+            };
+            let [restart, _] = stmts.as_slice() else {
+                panic!("the restart call and the boxed Unit return");
+            };
+            assert!(matches!(
+                ir.expr(*restart),
+                IrExpr::Call { callee, .. } if matches!(&**callee, Callee::Local { function: id, .. } if *id == function)
+            ));
+            assert_eq!(ir.checked_type(*restart), Some(Ty::Unit));
+            Ok(())
+        });
     }
 }

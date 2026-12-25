@@ -400,6 +400,7 @@ mod tests {
             msg: "type mismatch".to_string(),
             identity: None,
             file: 0,
+            notes: Vec::new(),
         };
 
         let text = render_dump(&DumpInput {

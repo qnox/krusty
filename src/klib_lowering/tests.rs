@@ -11,6 +11,7 @@ mod captured_projections;
 mod checked_member_edges;
 mod closure_frames;
 mod closure_producers;
+mod compiled_property_abi;
 mod constructor_calls;
 mod constructor_contracts;
 mod constructor_exports;
@@ -565,7 +566,7 @@ fn render_node(ir: &IrFile, expression: ExprId) -> String {
                 render(ir, update)
             ))
         ),
-        IrExpr::Break { label } => format!("break{}", label_suffix(label.as_deref())),
+        IrExpr::Break { label, .. } => format!("break{}", label_suffix(label.as_deref())),
         IrExpr::Continue { label } => format!("continue{}", label_suffix(label.as_deref())),
         IrExpr::Throw { operand } => format!("throw {}", render(ir, *operand)),
         IrExpr::Try {

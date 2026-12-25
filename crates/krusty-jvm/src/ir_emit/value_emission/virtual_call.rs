@@ -344,6 +344,7 @@ impl super::super::Emitter<'_> {
             let initializes_owner = matches!(
                 self.ir.expr(recv),
                 IrExpr::ExternalStaticField { owner: field_owner, .. }
+                    | IrExpr::ExternalStaticInstance { owner: field_owner, .. }
                     if field_owner.matches(&owner)
             );
             if !krusty::ir::expr_runs_no_code(self.ir, recv) && !initializes_owner {
