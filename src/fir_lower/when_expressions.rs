@@ -125,7 +125,8 @@ impl BodyLowering<'_> {
         {
             let lowered = self.expression(branch)?;
             let first_conversion = self.ir.exprs.len();
-            let converted = self.unit_value_after_effect(lowered, false, coercion.origin);
+            let positioned = self.converted_type(branch, None)?.canonical_semantic() != Ty::Unit;
+            let converted = self.unit_value_after_effect(lowered, positioned, coercion.origin);
             self.ir
                 .settle_positions_of(first_conversion..self.ir.exprs.len(), lowered);
             return Ok(converted);
@@ -149,7 +150,8 @@ impl BodyLowering<'_> {
                 FirConversionKind::CoerceToUnit => {
                     let prev = lowered;
                     let first_conversion = self.ir.exprs.len();
-                    lowered = self.unit_value_after_effect(prev, false, outer.origin);
+                    let positioned = current_ty.canonical_semantic() != Ty::Unit;
+                    lowered = self.unit_value_after_effect(prev, positioned, outer.origin);
                     self.ir
                         .settle_positions_of(first_conversion..self.ir.exprs.len(), prev);
                     current_ty = Ty::Unit;
