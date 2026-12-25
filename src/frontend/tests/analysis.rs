@@ -2125,7 +2125,7 @@ fn preinferred_local_enum_keeps_its_semantic_owner() {
             .map(|diagnostic| diagnostic.msg.as_str())
             .collect::<Vec<_>>(),
         [
-            "modifier 'enum' is not applicable to 'local class'.",
+            "Modifier 'enum' is not applicable to 'local class'.",
             "Unresolved reference 'Missing'.",
             "Unresolved reference 'Choice'.",
         ]

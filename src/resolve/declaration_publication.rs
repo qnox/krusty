@@ -6,7 +6,7 @@
 //! asks a backend to reconstruct provider semantics.
 
 use super::{ty_mentions_param, Checker, Signature, TypeInfo};
-use crate::ast::ExprId;
+use crate::ast::{Expr, ExprId};
 use crate::fir::DeclarationId;
 use crate::fx_hash::HashMap;
 use crate::spelling::Spelled;
@@ -29,6 +29,10 @@ struct FlexibleValue {
     publication: Option<FlexiblePublication>,
     upper: Option<Ty>,
     shape: FlexibleShape,
+    /// The `@ParameterName` this occurrence carries as a type argument: kotlinc keeps a reflective
+    /// reference's parameter names on the types inference takes from it, so the name travels
+    /// with the value through a variable like any other attribute of that type.
+    parameter_name: Option<Box<str>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -52,7 +56,8 @@ struct FlexiblePublication {
 
 impl FlexibleValue {
     fn is_none(&self) -> bool {
-        self.publication.is_none()
+        self.parameter_name.is_none()
+            && self.publication.is_none()
             && self.upper.is_none()
             && match &self.shape {
                 FlexibleShape::None => true,
@@ -61,6 +66,64 @@ impl FlexibleValue {
                     params.iter().all(FlexibleValue::is_none) && ret.is_none()
                 }
             }
+    }
+
+    /// This fact with the parameter names `spelling` records on the arguments of `ty`, the checked
+    /// type of the value that owns them.
+    fn with_parameter_names(self, ty: Ty, spelling: &Spelled) -> Self {
+        if spelling
+            .args
+            .iter()
+            .all(|argument| argument.parameter_name.is_none())
+        {
+            return self;
+        }
+        let mut fact = if matches!(self.shape, FlexibleShape::None) {
+            Self::rigid_shape(ty)
+        } else {
+            self
+        };
+        let arguments = match &mut fact.shape {
+            FlexibleShape::Obj(_, arguments) => arguments.iter_mut().collect::<Vec<_>>(),
+            FlexibleShape::Fun { params, ret, .. } => params
+                .iter_mut()
+                .chain(std::iter::once(&mut **ret))
+                .collect(),
+            FlexibleShape::None => return fact,
+        };
+        for (argument, spelled) in arguments.into_iter().zip(&spelling.args) {
+            argument.parameter_name = spelled.parameter_name.clone();
+        }
+        fact
+    }
+
+    /// Only the parameter names of this fact, at the positions that carry them.
+    fn only_parameter_names(&self) -> Self {
+        let shape = match &self.shape {
+            FlexibleShape::None => FlexibleShape::None,
+            FlexibleShape::Obj(owner, arguments) => FlexibleShape::Obj(
+                *owner,
+                arguments.iter().map(Self::only_parameter_names).collect(),
+            ),
+            FlexibleShape::Fun {
+                context_count,
+                has_receiver,
+                params,
+                ret,
+            } => FlexibleShape::Fun {
+                context_count: *context_count,
+                has_receiver: *has_receiver,
+                params: params.iter().map(Self::only_parameter_names).collect(),
+                ret: Box::new(ret.only_parameter_names()),
+            },
+        };
+        FlexibleValue {
+            parameter_name: self.parameter_name.clone(),
+            source: self.source,
+            publication: None,
+            upper: None,
+            shape,
+        }
     }
 
     fn without_head(mut self) -> Self {
@@ -128,6 +191,12 @@ impl FlexibleValue {
                 (None, None)
             };
         FlexibleValue {
+            // kotlinc keeps the first candidate's name when every candidate carries one, and none
+            // when a candidate (a declared type) lacks it.
+            parameter_name: self
+                .parameter_name
+                .clone()
+                .filter(|_| other.parameter_name.is_some()),
             source: if self.source == other.source {
                 self.source
             } else {
@@ -202,6 +271,10 @@ impl FlexibleValue {
             _ => preferred_interval(self, other),
         };
         FlexibleValue {
+            parameter_name: self
+                .parameter_name
+                .clone()
+                .or_else(|| other.parameter_name.clone()),
             source: match (&self.shape, &other.shape) {
                 (FlexibleShape::None, _) => other.source.or(self.source),
                 (_, FlexibleShape::None) => self.source.or(other.source),
@@ -215,6 +288,9 @@ impl FlexibleValue {
     }
 
     fn apply(&self, ty: Ty, spelling: &mut Spelled) {
+        if let Some(name) = &self.parameter_name {
+            spelling.parameter_name = Some(name.clone());
+        }
         if let Some(upper) = self.upper {
             spelling.flexible_upper_bound = Some(upper);
         }
@@ -280,6 +356,7 @@ impl FlexibleValue {
     fn apply_to_inferred_declaration(&self, ty: Ty, spelling: &mut Spelled) {
         if let Some(publication) = &self.publication {
             FlexibleValue {
+                parameter_name: None,
                 source: Some(publication.lower),
                 publication: None,
                 upper: self.upper,
@@ -301,6 +378,7 @@ impl FlexibleValue {
             | TyKind::OutProjection(inner)
             | TyKind::StarProjection(inner) => Self::rigid_shape(inner),
             TyKind::Obj(owner, arguments) => FlexibleValue {
+                parameter_name: None,
                 source: Some(ty),
                 publication: None,
                 upper: None,
@@ -310,6 +388,7 @@ impl FlexibleValue {
                 ),
             },
             TyKind::Fun(signature) if !signature.suspend => FlexibleValue {
+                parameter_name: None,
                 source: Some(ty),
                 publication: None,
                 upper: None,
@@ -349,6 +428,7 @@ impl FlexibleValue {
             | TyKind::OutProjection(inner)
             | TyKind::StarProjection(inner) => Self::semantic(inner, upper_bound),
             TyKind::Obj(owner, arguments) => FlexibleValue {
+                parameter_name: None,
                 source: Some(ty),
                 publication: None,
                 upper: None,
@@ -362,6 +442,7 @@ impl FlexibleValue {
                 ),
             },
             TyKind::Fun(signature) if !signature.suspend => FlexibleValue {
+                parameter_name: None,
                 source: Some(ty),
                 publication: None,
                 upper: None,
@@ -429,6 +510,7 @@ impl FlexibleValue {
             // `T` was inferred as a function type) without reopening the Java declaration.
             let shape = FlexibleValue::rigid_shape(selected).shape;
             return FlexibleValue {
+                parameter_name: None,
                 source: Some(selected),
                 publication: upper.map(|_| FlexiblePublication {
                     lower: selected.platform_lower_bound(),
@@ -484,6 +566,7 @@ impl FlexibleValue {
             _ => FlexibleShape::None,
         };
         FlexibleValue {
+            parameter_name: None,
             source: (!matches!(&shape, FlexibleShape::None) || head.is_some()).then_some(selected),
             publication: head.map(|_| FlexiblePublication {
                 lower: selected.platform_lower_bound(),
@@ -516,6 +599,7 @@ impl FlexibleValue {
                     if owner == *fact_owner && arguments.len() == facts.len() =>
                 {
                     FlexibleValue {
+                        parameter_name: self.parameter_name.clone(),
                         source: self.source,
                         publication: self.publication.clone(),
                         upper: self.upper,
@@ -531,6 +615,7 @@ impl FlexibleValue {
                     }
                 }
                 _ => FlexibleValue {
+                    parameter_name: self.parameter_name.clone(),
                     source: self.source,
                     publication: self.publication.clone(),
                     upper: self.upper,
@@ -548,6 +633,7 @@ impl FlexibleValue {
                     && params.len() == signature.params.len() =>
                 {
                     FlexibleValue {
+                        parameter_name: self.parameter_name.clone(),
                         source: self.source,
                         publication: self.publication.clone(),
                         upper: self.upper,
@@ -566,6 +652,7 @@ impl FlexibleValue {
                     }
                 }
                 _ => FlexibleValue {
+                    parameter_name: self.parameter_name.clone(),
                     source: self.source,
                     publication: self.publication.clone(),
                     upper: self.upper,
@@ -748,6 +835,45 @@ impl Checker<'_> {
         fact: &FlexibleValue,
         constraints: &mut HashMap<String, Vec<FlexibleValue>>,
     ) {
+        // A function-typed parameter binds its variables from the components of the value's
+        // function type: a lambda's result is a type argument like any other.
+        if let (
+            TyKind::Fun(declared_signature),
+            TyKind::Fun(actual_signature),
+            FlexibleShape::Fun { params, ret, .. },
+        ) = (
+            declared.non_null().kind(),
+            actual.non_null().kind(),
+            &fact.shape,
+        ) {
+            if declared_signature.params.len() == actual_signature.params.len()
+                && declared_signature.params.len() == params.len()
+            {
+                for ((declared, actual), fact) in declared_signature
+                    .params
+                    .iter()
+                    .copied()
+                    .zip(actual_signature.params.iter().copied())
+                    .zip(params)
+                {
+                    self.constrain_flexible_parameters(
+                        formals,
+                        declared,
+                        actual,
+                        fact,
+                        constraints,
+                    );
+                }
+                self.constrain_flexible_parameters(
+                    formals,
+                    declared_signature.ret,
+                    actual_signature.ret,
+                    ret,
+                    constraints,
+                );
+                return;
+            }
+        }
         super::selected_result_publication::constrain_parameters(
             formals,
             declared,
@@ -1245,6 +1371,37 @@ impl Checker<'_> {
         )
     }
 
+    /// A lambda's type takes its result's parameter names, as its result is a type argument of the
+    /// function type (`idt { ::shout }` keeps the reference's names).
+    fn lambda_parameter_names(&self, lambda: ExprId, body: ExprId) -> FlexibleValue {
+        let tail = super::conditional_branch::branch_value_expression(self.file, body);
+        let result = self.flexible_value(tail).only_parameter_names();
+        let mut fact = FlexibleValue::rigid_shape(self.expr_types[lambda.0 as usize]);
+        match &mut fact.shape {
+            FlexibleShape::Fun { ret, .. } if !result.is_none() => {
+                **ret = result;
+                fact
+            }
+            _ => FlexibleValue::default(),
+        }
+    }
+
+    /// Check a lambda against its shape. A lambda passed to a call is not finalized as an
+    /// expression, so its value facts are frozen here, and a closed re-check replaces a probe's.
+    pub(super) fn check_lambda_shape_freezing_value_facts(
+        &mut self,
+        scope: &super::CheckerScope<'_>,
+        e: ExprId,
+        shape: super::LambdaShape<'_>,
+        label: Option<&str>,
+        mode: super::LambdaCheckMode,
+    ) -> Ty {
+        let checked =
+            self.check_lambda_shape_with_postponed_diagnostics(scope, e, shape, label, mode);
+        self.record_flexible_value(e);
+        checked
+    }
+
     /// Freeze the publication provenance of one expression immediately after checking it. This
     /// consumes only checked identities and decisions staged by the expression-owning checker:
     /// selected calls/constructors, local reads, and already-joined value-flow facts. It never
@@ -1259,12 +1416,20 @@ impl Checker<'_> {
             self.selected_call_flexible_publication(expression, call)
         } else if self.resolved_constructors.contains_key(&expression) {
             self.constructor_flexible_publication(expression)
+        } else if let Expr::Lambda { body, .. } = self.file.expr(expression) {
+            self.lambda_parameter_names(expression, *body)
         } else {
             FlexibleValue::default()
         };
         if self.flexible_values.nullable_results.contains(&expression) {
             fact = fact.without_head();
         }
+        // A reflective reference's parameter names are attributes of its type arguments: they
+        // travel with the value, so a variable bound from it keeps them.
+        let reference_type = self.expr_types[expression.0 as usize];
+        let mut names = Spelled::default();
+        self.record_reference_parameter_spelling(expression, reference_type, &mut names);
+        fact = fact.with_parameter_names(reference_type, &names);
         if fact.is_none() {
             self.flexible_values.expressions.remove(&expression);
         } else {
@@ -1304,7 +1469,6 @@ impl Checker<'_> {
         // Java interval; nested marks remain declaration attributes.
         result.clear_enhanced_flexible_upper_bounds(&enhancement);
         result.mark_enhanced(&enhancement.declared());
-        self.record_reference_parameter_spelling(value, ty, &mut result);
         if result.is_none() {
             return;
         }
@@ -1507,6 +1671,7 @@ mod tests {
     #[test]
     fn overlay_drops_conflicting_flexible_intervals_atomically() {
         let left = FlexibleValue {
+            parameter_name: None,
             source: Some(Ty::String),
             publication: Some(FlexiblePublication {
                 lower: Ty::String,
@@ -1516,6 +1681,7 @@ mod tests {
             shape: FlexibleShape::None,
         };
         let right = FlexibleValue {
+            parameter_name: None,
             source: Some(Ty::obj("sample/Other")),
             publication: Some(FlexiblePublication {
                 lower: Ty::obj("sample/Other"),
@@ -1533,6 +1699,7 @@ mod tests {
     #[test]
     fn meet_drops_both_faces_of_a_partially_matching_flexible_interval() {
         let interval = FlexibleValue {
+            parameter_name: None,
             source: Some(Ty::String),
             publication: Some(FlexiblePublication {
                 lower: Ty::String,
@@ -1542,6 +1709,7 @@ mod tests {
             shape: FlexibleShape::None,
         };
         let same_upper = FlexibleValue {
+            parameter_name: None,
             publication: Some(FlexiblePublication {
                 lower: Ty::obj("sample/Other"),
                 shape: FlexibleShape::None,
@@ -1549,6 +1717,7 @@ mod tests {
             ..interval.clone()
         };
         let same_lower = FlexibleValue {
+            parameter_name: None,
             upper: Some(Ty::String),
             ..interval.clone()
         };
@@ -1583,6 +1752,7 @@ mod tests {
         let any = Ty::nullable(Ty::obj("kotlin/Any"));
         let variable = Ty::ty_param("T", any);
         let nested = FlexibleValue {
+            parameter_name: None,
             source: Some(Ty::String),
             publication: None,
             upper: Some(Ty::String),
@@ -1593,6 +1763,7 @@ mod tests {
         let projected = FlexibleValue::rigid_shape(selected)
             .substitute(declared, &|name| (name == "T").then(|| nested.clone()));
         let expected_nested = FlexibleValue {
+            parameter_name: None,
             shape: FlexibleShape::Obj(Ty::String.obj_internal().unwrap(), Vec::new()),
             ..nested
         };
@@ -1610,12 +1781,14 @@ mod tests {
     #[test]
     fn joins_do_not_correlate_slots_from_different_classifier_identities() {
         let nested = FlexibleValue {
+            parameter_name: None,
             source: Some(Ty::String),
             publication: None,
             upper: Some(Ty::String),
             shape: FlexibleShape::None,
         };
         let left = FlexibleValue {
+            parameter_name: None,
             source: None,
             publication: None,
             upper: None,
@@ -1625,6 +1798,7 @@ mod tests {
             ),
         };
         let right = FlexibleValue {
+            parameter_name: None,
             source: None,
             publication: None,
             upper: None,
@@ -1641,12 +1815,14 @@ mod tests {
     fn substitution_does_not_correlate_slots_from_a_different_classifier() {
         let any = Ty::nullable(Ty::obj("kotlin/Any"));
         let nested = FlexibleValue {
+            parameter_name: None,
             source: Some(Ty::String),
             publication: None,
             upper: Some(Ty::String),
             shape: FlexibleShape::None,
         };
         let selected = FlexibleValue {
+            parameter_name: None,
             source: None,
             publication: None,
             upper: None,
@@ -1669,6 +1845,7 @@ mod tests {
         let initializer =
             FlexibleValue::selected(declared_list(variable), provider, &|lower| lower);
         let projected = FlexibleValue {
+            parameter_name: None,
             source: Some(current.non_null()),
             publication: initializer.publication.clone(),
             upper: None,

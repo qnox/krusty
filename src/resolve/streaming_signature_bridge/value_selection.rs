@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::resolve::implicit_rungs::ImplicitRung;
+use crate::symbol_resolver::qualified_classifiers::ClassifierRootMode;
 
 /// The value a name selected, with the enum entry it denotes when the selected candidate is one.
 #[derive(Clone, Debug)]
@@ -542,9 +543,7 @@ impl ProductionSignatureSemantics<'_> {
                 if let Some(parameter) =
                     self.demanded_enclosing_constructor_parameter(scope, spelling, demand)?
                 {
-                    return crate::fir::ResolvedTy::new(parameter)
-                        .map(SelectedValue::plain)
-                        .map_err(|_| Self::failure());
+                    return Self::resolved(parameter).map(SelectedValue::plain);
                 }
                 // The authoritative classifier operation owns lexical declaration, inherited,
                 // and file/import scope priority, including enum-entry-owned nested declarations.
@@ -562,9 +561,7 @@ impl ProductionSignatureSemantics<'_> {
                     );
                     return Err(Self::failure());
                 };
-                return crate::fir::ResolvedTy::new(value)
-                    .map(SelectedValue::plain)
-                    .map_err(|_| Self::failure());
+                return Self::resolved(value).map(SelectedValue::plain);
             }
         };
         if let Some(signature) = self.demanded_eager_source_signature(

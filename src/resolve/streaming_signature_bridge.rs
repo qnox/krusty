@@ -69,7 +69,6 @@ mod value_selection;
 mod vararg_constructor_property;
 
 use super::classifier_capture_types::*;
-use crate::symbol_resolver::qualified_classifiers::ClassifierRootMode;
 use bound_local_alias_templates::BoundLocalAliasTemplates;
 use implicit_context_candidates::SignatureImplicitReceiver;
 use value_selection::{SelectedEnumEntry, SelectedValue};
@@ -152,10 +151,6 @@ struct ExplicitContextCall {
 impl ProductionSignatureSemantics<'_> {
     fn failure() -> crate::fir::DiagnosticId {
         crate::fir::DiagnosticId::from_raw(0)
-    }
-
-    fn resolved(ty: Ty) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
-        crate::fir::ResolvedTy::new(ty).map_err(|_| Self::failure())
     }
 
     pub(super) fn classifier_signature(
