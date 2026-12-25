@@ -44,12 +44,15 @@ pub(crate) mod cps;
 pub(crate) use cps::{EmitTimeMachines, SuspendLambdaClass, TransformedMachine};
 mod debug_metadata;
 mod finally_linearization;
+mod function_continuation_bindings;
 use finally_linearization::{
     linearize_finally_returns, linearize_suspending_finally, separate_catches_from_finally,
 };
 mod emission_facts;
 pub(crate) use emission_facts::SuspendLoweringFacts;
-pub use emission_facts::{ContinuationMetadata, ContinuationMetadataMap};
+pub use emission_facts::{
+    ContinuationEnclosingMethod, ContinuationMetadata, ContinuationMetadataMap,
+};
 pub(crate) use emission_facts::{
     IntrinsicProbeContinuations, ProbedContinuation, SuspendedResultReturn, SuspendedResultReturns,
 };
@@ -587,9 +590,17 @@ pub(crate) fn lower_suspend(
             // resolves it to `$completion`) allocates exactly the slots the emitting pass will.
             let b = body.expect("a spliced-inline suspension implies a body");
             let mut recorded = Vec::new();
+            let bound = function_continuation_bindings::bound_continuation_slots(
+                ir,
+                b,
+                &spliced_suspensions,
+            );
             for &call in &spliced_suspensions {
                 let resumed_box = boxed_on_resume(ir, call, &suspend_set);
-                let cont = ir.add_expr(IrExpr::CurrentContinuation);
+                let cont = match bound.get(&call) {
+                    Some(&slot) => ir.add_expr(IrExpr::GetValue(slot)),
+                    None => ir.add_expr(IrExpr::CurrentContinuation),
+                };
                 if !append_continuation(ir, call, cont, outputs.default_call_operands) {
                     return false;
                 }
@@ -1334,12 +1345,11 @@ fn build_state_machine(
             c: cont_owner.replace('/', "."),
             v: 2,
             enclosing_class: cont_owner.clone(),
-            enclosing_method: fname.clone(),
+            enclosing_method: ContinuationEnclosingMethod::Function(fid),
             enclosing_descriptor: krusty::jvm::method_descriptors::ir_method_desc(
                 &physical_parameters(ir, fid, &ir.functions[fid as usize].params),
                 &ir.functions[fid as usize].ret,
             ),
-            enclosing_function: Some(fid),
         };
         continuation_metadata.insert(krusty::types::type_name(&cont_internal), metadata);
     }
@@ -1953,7 +1963,7 @@ impl Flat<'_> {
     /// a branch carrying such a jump gets its own state (where the jump becomes a tail `goto`).
     fn expr_has_loop_jump(&self, e: ExprId) -> bool {
         match &self.ir.exprs[e as usize] {
-            IrExpr::Break { label } | IrExpr::Continue { label } => match label {
+            IrExpr::Break { label, .. } | IrExpr::Continue { label } => match label {
                 None => true,
                 Some(l) => self
                     .loop_targets
@@ -1980,11 +1990,11 @@ impl Flat<'_> {
     /// so the buried jump reaches its `goto` instead of dangling at a dissolved loop label.
     fn expr_jumps_to_active_frame(&self, e: ExprId) -> bool {
         match &self.ir.exprs[e as usize] {
-            IrExpr::Break { label: Some(l) } | IrExpr::Continue { label: Some(l) } => self
+            IrExpr::Break { label: Some(l), .. } | IrExpr::Continue { label: Some(l) } => self
                 .loop_targets
                 .iter()
                 .any(|(fl, _, _)| fl.as_deref() == Some(l.as_str())),
-            IrExpr::Break { label: None } | IrExpr::Continue { label: None } => false,
+            IrExpr::Break { label: None, .. } | IrExpr::Continue { label: None } => false,
             IrExpr::Lambda { .. } => false,
             _ => {
                 let mut found = false;
@@ -2179,7 +2189,7 @@ impl Flat<'_> {
         for (cond, value) in branches {
             let mut bb: Vec<ExprId> = Vec::new();
             let jump = match &self.ir.exprs[*value as usize] {
-                IrExpr::Break { label } => Some((label.clone(), true)),
+                IrExpr::Break { label, .. } => Some((label.clone(), true)),
                 IrExpr::Continue { label } => Some((label.clone(), false)),
                 _ => None,
             };
@@ -2400,7 +2410,7 @@ impl Flat<'_> {
                     }
                 }
             }
-            if let IrExpr::Break { label } | IrExpr::Continue { label } =
+            if let IrExpr::Break { label, .. } | IrExpr::Continue { label } =
                 self.ir.exprs[stmt as usize].clone()
             {
                 let is_break = matches!(self.ir.exprs[stmt as usize], IrExpr::Break { .. });
@@ -2487,7 +2497,7 @@ impl Flat<'_> {
                             self.split_when_statement(branches, out, cur, &stmts[i + 1..], after);
                             return;
                         }
-                        IrExpr::Break { label } | IrExpr::Continue { label } => {
+                        IrExpr::Break { label, .. } | IrExpr::Continue { label } => {
                             let is_break =
                                 matches!(self.ir.exprs[control as usize], IrExpr::Break { .. });
                             if self.emit_loop_jump(&mut out, control, label.as_deref(), is_break) {

@@ -8,14 +8,16 @@
 
 use std::sync::Arc;
 
-use crate::fx_hash::HashSet;
+use crate::fx_hash::{HashMap, HashSet};
 use crate::libraries::{declared_type_alias, AliasExpansion};
 use crate::metadata::id_signature::KlibPublicIdSignature;
 use crate::types::{type_name_child, TypeName, Visibility};
 
-use super::super::classifier_signatures::{load_package_classes, LoadedClassifier};
+use super::super::classifier_signatures::{load_package_classes, ClassOrigin, LoadedClassifier};
+use super::super::compiled_entries::CompiledEntry;
 use super::super::declaration_signatures::{
-    load_package_function, load_package_property, KlibLibraryError, LoadedFunction, LoadedProperty,
+    load_package_function, load_package_property, pair_package_functions, KlibLibraryError,
+    LoadedFunction, LoadedProperty,
 };
 use super::super::target_intrinsics::TargetIntrinsicPlatform;
 use super::ArchivePackageInput;
@@ -58,14 +60,61 @@ pub(in super::super) fn load_packages(
     packages: Vec<ArchivePackageInput>,
     declared: &mut DeclaredSignatures,
 ) -> Result<Vec<LoadedPackage>, KlibLibraryError> {
+    let compiled_entries = pair_top_level_functions(&packages)?;
     packages
         .into_iter()
-        .map(|package| load_package(package, declared))
+        .zip(compiled_entries)
+        .map(|(package, entries)| load_package(package, entries, declared))
         .collect()
+}
+
+/// One archive can split the declarations of a package over several metadata fragments.
+/// Those fragments share ownership of the package's serialized IR entries.
+fn pair_top_level_functions(
+    fragments: &[ArchivePackageInput],
+) -> Result<Vec<Vec<Option<CompiledEntry>>>, KlibLibraryError> {
+    let mut group_by_package = HashMap::default();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for (index, fragment) in fragments.iter().enumerate() {
+        let group = *group_by_package
+            .entry((fragment.module.as_deref(), fragment.segments.as_slice()))
+            .or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+        groups[group].push(index);
+    }
+
+    let mut by_fragment = fragments.iter().map(|_| Vec::new()).collect::<Vec<_>>();
+    for indexes in groups {
+        let first = &fragments[indexes[0]];
+        let (owners, functions): (Vec<_>, Vec<_>) = indexes
+            .into_iter()
+            .flat_map(|index| {
+                fragments[index]
+                    .package
+                    .functions
+                    .iter()
+                    .filter(|function| function.visibility != Visibility::Private)
+                    .map(move |function| (index, function))
+            })
+            .unzip();
+        let compiled = pair_package_functions(
+            &first.segments,
+            first.native_interop_library,
+            &functions,
+            &first.compiled,
+        )?;
+        for (index, entry) in owners.into_iter().zip(compiled) {
+            by_fragment[index].push(entry);
+        }
+    }
+    Ok(by_fragment)
 }
 
 fn load_package(
     input: ArchivePackageInput,
+    entries: Vec<Option<CompiledEntry>>,
     declared: &mut DeclaredSignatures,
 ) -> Result<LoadedPackage, KlibLibraryError> {
     let ArchivePackageInput {
@@ -76,6 +125,7 @@ fn load_package(
         module,
         intrinsic_platform,
         native_interop_library,
+        compiled,
     } = input;
     let identity = package_identity(&segments);
     let mut type_aliases = Vec::new();
@@ -105,6 +155,7 @@ fn load_package(
         let loaded = authenticated_function(
             &segments,
             function,
+            None,
             crate::libraries::CallablePlacement::Package(identity),
             &AuthorityOf {
                 internal_friend,
@@ -128,10 +179,11 @@ fn load_package(
         native_interop_library,
     };
     let mut loaded_functions = Vec::new();
-    for function in functions {
+    for (function, entry) in functions.into_iter().zip(entries) {
         let function = authenticated_function(
             &segments,
             function,
+            entry,
             crate::libraries::CallablePlacement::Package(identity),
             &authority,
         )?;
@@ -166,8 +218,11 @@ fn load_package(
         declared,
         internal_friend,
         compiler_builtin_owner,
-        module.as_deref(),
-        native_interop_library,
+        ClassOrigin {
+            module: module.as_deref(),
+            native_interop_library,
+            compiled: &compiled,
+        },
     )?;
     for (classifier, loaded) in &mut classes {
         let member = crate::libraries::CallablePlacement::Member {
@@ -213,6 +268,7 @@ struct AuthorityOf<'a> {
 fn authenticated_function(
     segments: &[String],
     function: crate::metadata::semantic::KotlinFunction,
+    compiled: Option<CompiledEntry>,
     placement: crate::libraries::CallablePlacement,
     authority: &AuthorityOf<'_>,
 ) -> Result<LoadedFunction, KlibLibraryError> {
@@ -222,6 +278,7 @@ fn authenticated_function(
         authority.internal_friend,
         authority.module,
         authority.native_interop_library,
+        compiled,
     )?;
     loaded.compiler_builtin_owner = authority.compiler_builtin_owner;
     authenticate_in_place(segments, &mut loaded, placement, authority)?;
