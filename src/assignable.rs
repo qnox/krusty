@@ -944,6 +944,19 @@ fn same_flexible_type_with(comparison: ShapeComparison<'_>, left: Ty, right: Ty)
         }
         (TyKind::PlatformNullable(inner), _) => flexible_bound_matches(comparison, inner, right),
         (_, TyKind::PlatformNullable(inner)) => flexible_bound_matches(comparison, inner, left),
+        // A Java type variable written as a classifier argument (`Key<T!>`) is the parameter whose
+        // occurrence bound is platform: it spans `T & Any` to `T?`, so it is the same argument as
+        // the parameter spelled with either nullability.
+        (TyKind::TyParam(name, bound), _)
+            if bound.is_platform_nullable() && names_parameter_either_way(name, right) =>
+        {
+            true
+        }
+        (_, TyKind::TyParam(name, bound))
+            if bound.is_platform_nullable() && names_parameter_either_way(name, left) =>
+        {
+            true
+        }
         (TyKind::MutabilityFlexible(left), TyKind::MutabilityFlexible(right)) => {
             same_type_argument_with(comparison, left, right)
         }
@@ -953,6 +966,16 @@ fn same_flexible_type_with(comparison: ShapeComparison<'_>, left: Ty, right: Ty)
         (_, TyKind::MutabilityFlexible(inner)) => mutability_bound_matches(comparison, inner, left),
         _ => same_type_argument_with(comparison, left, right),
     }
+}
+
+/// Whether `ty` is the type parameter `name` or its nullable face, whatever occurrence bound it
+/// carries.
+fn names_parameter_either_way(name: crate::types::TyParamName, ty: Ty) -> bool {
+    let parameter = match ty.kind() {
+        TyKind::Nullable(inner) => inner,
+        _ => ty,
+    };
+    matches!(parameter.kind(), TyKind::TyParam(other, _) | TyKind::Var(other, _) if other == name)
 }
 
 /// `other` matches `inner` at either bound of its flexible interval: the retained lower bound,
