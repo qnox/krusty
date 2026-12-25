@@ -1162,6 +1162,34 @@ fn count_leading_zero_bits(
     })
 }
 
+/// The external `Int.countOneBits()` and `Long.countOneBits()` extensions of `kotlin`: no
+/// parameters, an `Int` result.
+fn count_one_bits(
+    placement: crate::libraries::CallablePlacement,
+    declaration: &KotlinFunction,
+    operand: Ty,
+) -> Option<KlibIntrinsicShape> {
+    let classifier = match operand {
+        Ty::Int => "kotlin/Int",
+        Ty::Long => "kotlin/Long",
+        _ => return None,
+    };
+    (placement == crate::libraries::CallablePlacement::Package(type_name("kotlin"))
+        && declaration.params.is_empty()
+        && declaration
+            .receiver
+            .as_ref()
+            .is_some_and(|receiver| exact_type(receiver, classifier))
+        && exact_type(&declaration.ret, "kotlin/Int"))
+    .then(|| KlibIntrinsicShape {
+        operation: CompilerIntrinsic::CountOneBits { operand },
+        kind: ExternalCallableKind::Extension,
+        receiver: Some(operand),
+        params: vec![operand],
+        ret: Ty::Int,
+    })
+}
+
 fn native(
     placement: crate::libraries::CallablePlacement,
     declaration: &KotlinFunction,
@@ -1229,6 +1257,8 @@ fn native(
             "Kotlin_Long_countLeadingZeroBits" => {
                 return count_leading_zero_bits(placement, declaration, Ty::Long)
             }
+            "Kotlin_Int_countOneBits" => return count_one_bits(placement, declaration, Ty::Int),
+            "Kotlin_Long_countOneBits" => return count_one_bits(placement, declaration, Ty::Long),
             "Kotlin_Char_isHighSurrogate" => {
                 return char_is_surrogate(placement, declaration, SurrogateHalf::High)
             }
@@ -2426,6 +2456,59 @@ mod tests {
                 )
                 .is_none(),
                 "the count is an `Int`"
+            );
+        }
+    }
+
+    #[test]
+    fn native_gc_unsafe_count_one_bits_requires_the_exact_entry_package_and_shape() {
+        let gc_unsafe = |callee: &str| AnnotationApplication {
+            identity: type_name("kotlin/native/internal/GCUnsafeCall"),
+            arguments: vec![(
+                "callee".to_owned(),
+                AnnotationArgument::String(callee.to_owned()),
+            )],
+        };
+        let native = Some(TargetIntrinsicPlatform::Native);
+        let kotlin = crate::libraries::CallablePlacement::Package(type_name("kotlin"));
+        let counter = |entry: &str, receiver: &str, result: &str| {
+            let mut function = declaration("countOneBits", &[], result, gc_unsafe(entry));
+            function.receiver = Some(KotlinType::class(receiver));
+            function
+        };
+        for (entry, receiver, operand) in [
+            ("Kotlin_Int_countOneBits", "kotlin/Int", Ty::Int),
+            ("Kotlin_Long_countOneBits", "kotlin/Long", Ty::Long),
+        ] {
+            assert_eq!(
+                authenticate(native, kotlin, &counter(entry, receiver, "kotlin/Int")),
+                Some(KlibIntrinsicShape {
+                    operation: CompilerIntrinsic::CountOneBits { operand },
+                    kind: ExternalCallableKind::Extension,
+                    receiver: Some(operand),
+                    params: vec![operand],
+                    ret: Ty::Int,
+                })
+            );
+            assert_eq!(
+                authenticate(
+                    native,
+                    crate::libraries::CallablePlacement::Package(type_name("spoof")),
+                    &counter(entry, receiver, "kotlin/Int"),
+                ),
+                None
+            );
+            assert_eq!(
+                authenticate(
+                    native,
+                    kotlin,
+                    &counter(entry, "kotlin/Short", "kotlin/Int")
+                ),
+                None
+            );
+            assert_eq!(
+                authenticate(native, kotlin, &counter(entry, receiver, "kotlin/Long")),
+                None
             );
         }
     }
