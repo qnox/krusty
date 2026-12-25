@@ -201,9 +201,7 @@ impl Checker<'_> {
             diagnostic.file == self.file_index
                 && class.span.lo <= diagnostic.span.lo
                 && diagnostic.span.hi <= class.span.hi
-                && diagnostic
-                    .msg
-                    .contains("cycle in supertypes and/or containing declarations")
+                && diagnostic.name == Some(crate::diag::names::CYCLIC_INHERITANCE_HIERARCHY)
         })
     }
 

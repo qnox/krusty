@@ -186,6 +186,16 @@ macro_rules! quirks {
 }
 
 quirks! {
+    /// A lambda result that is a bare name only the call's expected type resolves is committed to
+    /// that bound, so the body's value is cast to it, through Kotlin 2.4; 2.5 keeps the body's own
+    /// result type. Every other bounded result keeps its own type on both.
+    LambdaResultCommitsToExpectedBound {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [],
+        corpus_cases: [],
+    }
     /// A qualifier-only classifier hides an expected-type value of the same name (KT-80943).
     ContextSensitiveResolutionStopsAtClassifierWithoutValue {
         since: None,
@@ -1070,6 +1080,16 @@ quirks! {
         fixed_in: None,
         kind: PlatformBehavior,
         platforms: [Native, WasmJs],
+    }
+    /// Kotlin/Wasm 2.4's `String.toDouble`, `toFloat`, `toDoubleOrNull` and `toFloatOrNull` parse
+    /// a decimal grammar only, so a hexadecimal floating-point string (`"0x1.8p1"`) is a
+    /// `NumberFormatException` or `null`, where the JVM and Kotlin/Native parse it. Kotlin/Wasm 2.5
+    /// parses it. A library quirk, which only the Wasm backend tests.
+    WasmStringToFloatingPointHasNoHexadecimalGrammar {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: PlatformBehavior,
+        platforms: [WasmJs, WasmWasi],
     }
     /// The Kotlin/Native and Kotlin/Wasm `StringBuilder` checks a `subSequence` or `substring`
     /// range through `AbstractList.checkBoundsIndexes`: a start past the end is an
