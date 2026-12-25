@@ -41148,7 +41148,7 @@ impl<'a> Checker<'a> {
         let argument_names = self.file.call_arg_names.get(&e.0).map(Vec::as_slice);
         let shape = self.contextual_call_shape(
             scope,
-            &selected.applied_params(),
+            &self.flexible_applied_params(e, args, &selected),
             &selected.call_sig,
             selected.context_count,
             argument_names,

@@ -404,6 +404,147 @@ impl Checker<'_> {
     }
 }
 
+/// A lambda input the call solved to `solved` for the declared input `declared`: when `declared`
+/// is one of the call's `flexible` formals the input is the flexible `solved!`, the way kotlinc
+/// types a lambda over the elements of a Java collection, and any other input is unchanged.
+pub(super) fn flexible_input(
+    declared: Ty,
+    solved: Ty,
+    flexible: &[crate::types::TyParamName],
+) -> Ty {
+    match declared.kind() {
+        TyKind::TyParam(name, _) | TyKind::Var(name, _)
+            if flexible.iter().any(|formal| formal.as_str() == name)
+                && !solved.admits_null()
+                && !solved.is_platform_nullable() =>
+        {
+            Ty::platform_nullable(solved)
+        }
+        _ => solved,
+    }
+}
+
+/// The function type `applied` of a lambda parameter declared as `declared`, with the inputs of
+/// the call's `flexible` formals flexible.
+pub(super) fn flexible_function_inputs(
+    declared: Ty,
+    applied: Ty,
+    flexible: &[crate::types::TyParamName],
+) -> Ty {
+    if flexible.is_empty() {
+        return applied;
+    }
+    let (TyKind::Fun(declared), TyKind::Fun(signature)) =
+        (declared.non_null().kind(), applied.non_null().kind())
+    else {
+        return applied;
+    };
+    if declared.params.len() != signature.params.len() {
+        return applied;
+    }
+    let params = declared
+        .params
+        .iter()
+        .zip(&signature.params)
+        .map(|(&declared, &solved)| flexible_input(declared, solved, flexible))
+        .collect();
+    applied.rewrap_nullability(signature.with_components(params, signature.ret))
+}
+
+impl Checker<'_> {
+    /// The parameter types the selected call's lambda arguments are checked against once selection
+    /// has committed, with the lambda inputs of its flexible formals flexible. A call with named
+    /// arguments keeps them as selected: their order is not the declaration's.
+    pub(super) fn flexible_applied_params(
+        &self,
+        call: ExprId,
+        args: &[ExprId],
+        selected: &super::SelectedCallable,
+    ) -> Vec<Ty> {
+        let mut params = selected.applied_params().into_owned();
+        let declared = selected.semantic_params();
+        let named = self
+            .file
+            .call_arg_names
+            .get(&call.0)
+            .is_some_and(|names| names.iter().any(Option::is_some));
+        let (Some(generic), Some(receiver), false) = (
+            selected.generic_sig.as_ref(),
+            self.call_receiver(call),
+            named,
+        ) else {
+            return params;
+        };
+        let values = declared.get(selected.context_count..).unwrap_or_default();
+        let arguments = values
+            .iter()
+            .copied()
+            .zip(args.iter().copied())
+            .collect::<Vec<_>>();
+        let flexible = self.marked_type_parameters(
+            &generic.formals,
+            generic.receiver.map(|declared| (declared, receiver)),
+            &arguments,
+        );
+        for (applied, &declared) in params.iter_mut().skip(selected.context_count).zip(values) {
+            *applied = flexible_function_inputs(declared, *applied, &flexible);
+        }
+        params
+    }
+
+    /// The receiver expression of the written call `receiver.name(..)`.
+    pub(super) fn call_receiver(&self, call: ExprId) -> Option<ExprId> {
+        let crate::ast::Expr::Call { callee, .. } = self.file.expr(call) else {
+            return None;
+        };
+        let crate::ast::Expr::Member { receiver, .. } = self.file.expr(*callee) else {
+            return None;
+        };
+        Some(*receiver)
+    }
+
+    /// The callable's own type parameters that every value constraining them marks, as
+    /// `EnhancedNullability`: the receiver and the checked, non-lambda arguments, each paired with
+    /// the declared type it is passed to. A lambda's input of such a parameter is flexible
+    /// (`Int!`), as kotlinc gives `it` for `javaMap.values.removeAll { .. }`.
+    pub(super) fn marked_type_parameters(
+        &self,
+        formals: &[crate::types::TyParamName],
+        receiver: Option<(Ty, ExprId)>,
+        arguments: &[(Ty, ExprId)],
+    ) -> Vec<crate::types::TyParamName> {
+        if formals.is_empty() {
+            return Vec::new();
+        }
+        let mut constraints: HashMap<String, Vec<TypeEnhancement>> = HashMap::default();
+        let values = receiver.into_iter().chain(arguments.iter().copied());
+        for (declared, value) in values {
+            if matches!(self.file.expr(value), crate::ast::Expr::Lambda { .. }) {
+                continue;
+            }
+            let actual = self.expr_types[value.0 as usize];
+            if actual == Ty::Error || actual.mentions_pending() {
+                continue;
+            }
+            let marks = self.value_enhancement(value);
+            constrain(self, formals, declared, actual, &marks, &mut constraints);
+        }
+        formals
+            .iter()
+            .filter(|formal| {
+                constraints.get(formal.as_str()).is_some_and(|marks| {
+                    marks
+                        .iter()
+                        .skip(1)
+                        .fold(marks[0].clone(), |met, next| met.meet(next))
+                        .head()
+                })
+            })
+            .cloned()
+            .collect()
+    }
+}
+
 /// Bind a callable's own type parameters to the marks of the values its declared receiver and
 /// value parameters take. A parameter constrained by several values is marked only where all of
 /// them are; one constrained by none is left unbound.
