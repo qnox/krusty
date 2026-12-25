@@ -445,8 +445,7 @@ fn realized_receiver(
 struct ReceiverSite {
     container: Option<FunId>,
     written_in: Option<FunId>,
-    /// Whether a captured local of a realized value-class receiver is `$`-prefixed: lambda
-    /// literals do, local and anonymous functions keep it bare.
+    /// Whether `LocalDeclarationsLowering` `$`-prefixes a captured local of a value-class static.
     prefix_local_capture: bool,
 }
 
