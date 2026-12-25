@@ -425,9 +425,12 @@ pub fn expand(
                                 node: &mut numbered_lambdas[lambda],
                             }),
                         )?;
-                        // The lambda's body is the call's result: kotlinc's `MethodInliner` drops
-                        // the marker that said the result was an inline suspend call's.
-                        if follows_after_inline_suspend_marker(&node.nodes, at) {
+                        // The marker said the result was an inline suspend call's. A lambda body
+                        // that ends on a suspension point has that result, and kotlinc's coroutine
+                        // transformer consumes the marker with it; any other body leaves it.
+                        if follows_after_inline_suspend_marker(&node.nodes, at)
+                            && ends_on_suspension(&out.nodes)
+                        {
                             consumed_marker = 2;
                         }
                     }
@@ -474,6 +477,31 @@ fn follows_after_inline_suspend_marker(nodes: &[Node], at: usize) -> bool {
             if int_constant(push) == Some(SuspendMarker::AfterInlineSuspend as i32)
                 && is_suspend_inline_marker(call)
     )
+}
+
+/// Whether the code ends on the resume of a suspension point, ignoring the `Unit` the expansion
+/// leaves and discards after it and the inline call's closing marker.
+fn ends_on_suspension(nodes: &[Node]) -> bool {
+    for (at, node) in nodes.iter().enumerate().rev() {
+        match node {
+            Node::Insn(Insn::Op(NOP | POP) | Insn::Jump { op: GOTO, .. }) => {}
+            Node::Insn(Insn::Field {
+                op: GETSTATIC,
+                owner,
+                name,
+                ..
+            }) if owner == "kotlin/Unit" && name == "INSTANCE" => {}
+            Node::Insn(Insn::Method { owner, name, .. })
+                if owner == "kotlin/jvm/internal/InlineMarker" && name == "afterInlineCall" => {}
+            Node::Insn(_) if is_suspend_inline_marker(node) => {
+                return at >= 1
+                    && int_constant(&nodes[at - 1]) == Some(SuspendMarker::AfterSuspend as i32);
+            }
+            Node::Insn(_) => return false,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// A body with its lambdas expanded.

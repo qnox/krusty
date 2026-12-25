@@ -1144,6 +1144,11 @@ impl<'a> Body<'a> {
     pub(super) fn argument(&mut self, id: u32, param: Ty) -> Result<(), Unsupported> {
         self.value(id, param)?;
         self.unit_argument(param);
+        // A `Nothing?` slot keeps its reference carrier, but an argument that is itself a
+        // `Nothing` produced no value, so the unreachable store is typed with a null.
+        if param != Ty::Nothing && param.non_null() == Ty::Nothing && self.type_of(id)?.is_none() {
+            self.code.ref_null(NULL);
+        }
         Ok(())
     }
 
