@@ -1931,7 +1931,7 @@ impl BodyFirChecker<'_> {
                 delegation: u32::try_from(ordinal).map_err(|_| {
                     self.failure(Some(span), BodyCheckFailureKind::UnsupportedCallShape)
                 })?,
-                value: self.value_at_selected_boundary(delegation.value, resolved.interface)?,
+                value: self.value_at_coerced_boundary(delegation.value, resolved.interface)?,
             });
         }
         let super_arguments = self.anonymous_super_arguments(transient, class)?;

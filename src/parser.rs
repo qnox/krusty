@@ -42,6 +42,7 @@ mod nesting;
 mod primary_constructor_parameters;
 mod properties;
 mod qualified_type_arguments;
+mod qualified_type_name;
 mod return_labels;
 mod scripts;
 mod statements;
@@ -3232,54 +3233,14 @@ impl<'a> Parser<'a> {
                 Self::error_type_ref(span)
             }
         } else if self.at(TokenKind::Ident) {
-            let mut name = self.type_name_text();
-            let mut segment = 0;
-            self.bump();
-            // A qualified type name — a nested class `Outer.Inner` (registered as `Outer.Inner`) or a
-            // package-qualified type (`kotlin.reflect.KClass`). Consume the dotted path.
-            while self.at_qualified_type_segment() {
-                self.bump(); // '.'
-                name.push('.');
-                name.push_str(self.text());
-                self.bump();
-                segment += 1;
-            }
-            // Every classifier uses the same type-argument structure. Projection semantics belong to
-            // resolution; the parser retains exactly what was written.
-            let mut qualifier_arguments = Vec::new();
-            let mut targs = self.parse_segment_type_arguments(segment, &mut qualifier_arguments);
-            let arg = None;
-            // A generic-qualified nested type `Outer<A>.Inner<B>.Innermost<C>`: the dotted-path loop
-            // above stops at the `<` after `Outer`, so continue consuming `.Nested` segments. The
-            // final classifier's semantic application is ordered own arguments then captured
-            // arguments, nearest owner first: `[C, B, A]`. Descriptors erase these, but resolution
-            // must retain them so an inner classifier/property is specialized before FIR.
-            while self.at_qualified_type_segment() {
-                self.bump(); // '.'
-                name.push('.');
-                name.push_str(self.text());
-                self.bump(); // nested type name
-                segment += 1;
-                let mut segment_targs =
-                    self.parse_segment_type_arguments(segment, &mut qualifier_arguments);
-                segment_targs.extend(targs);
-                targs = segment_targs;
-            }
-            // The last segment's list is the classifier's own.
-            if let Some(own) = qualifier_arguments
-                .iter()
-                .find(|list: &&QualifierSegmentArguments| list.segment == segment)
-            {
-                self.file.type_argument_list_spans.insert(span, own.span);
-            }
-            qualifier_arguments.retain(|list: &QualifierSegmentArguments| list.segment != segment);
+            let (name, targs, qualifier_arguments) = self.parse_qualified_type_name(span);
             let nullable = self.eat_type_nullable(); // `T?`
             let base = TypeRef {
                 name,
                 flags: TrFlags::default()
                     .with_nullable(nullable)
                     .with_definitely_non_null(false),
-                arg,
+                arg: None,
                 targs,
                 span,
                 fun_params: Box::new([]),
