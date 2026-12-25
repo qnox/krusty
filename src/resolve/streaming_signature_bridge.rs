@@ -153,10 +153,6 @@ impl ProductionSignatureSemantics<'_> {
         crate::fir::DiagnosticId::from_raw(0)
     }
 
-    fn resolved(ty: Ty) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
-        crate::fir::ResolvedTy::new(ty).map_err(|_| Self::failure())
-    }
-
     pub(super) fn classifier_signature(
         &self,
         declaration: crate::fir::DeclarationId,
