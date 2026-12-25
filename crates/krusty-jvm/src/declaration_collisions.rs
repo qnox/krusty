@@ -4,6 +4,7 @@
 //! This pass runs only after representation passes have selected physical method names and types,
 //! so FIR and common lowering never depend on JVM descriptors.
 
+use crate::jvm_checks::DeclarationClash;
 use krusty::diag::{DiagSink, Span};
 use krusty::ir::{FunId, IrFile};
 use krusty::types::TyKind;
@@ -122,12 +123,14 @@ pub(super) fn validate(
         diags,
     );
     let slot_clash = diags.error_count() > errors_before;
-    let platform_clash = report_platform_declaration_clashes(ir, override_results, diags)
+    let mut log = Vec::new();
+    let platform_clash = report_platform_declaration_clashes(ir, override_results, &mut log)
         | slot_clash
-        | report_jvm_field_companion_alias_clashes(ir, diags)
-        | report_jvm_field_enum_entry_clashes(ir, diags)
-        | report_jvm_field_companion_block_const_clashes(ir, diags)
-        | report_delegated_property_array_clashes(ir, delegated_arrays, diags);
+        | report_jvm_field_companion_alias_clashes(ir, &mut log)
+        | report_jvm_field_enum_entry_clashes(ir, &mut log)
+        | report_jvm_field_companion_block_const_clashes(ir, &mut log)
+        | report_delegated_property_array_clashes(ir, delegated_arrays, &mut log);
+    crate::jvm_checks::report_declaration_clashes(ir, std::mem::take(&mut log), diags);
     let mut constructor_diagnostics = Vec::new();
     for (class_id, class) in ir.classes.iter().enumerate() {
         let mut reported = krusty::fx_hash::HashSet::default();
@@ -146,15 +149,17 @@ pub(super) fn validate(
             }
         }
         if let Err(message) = reject_duplicate_constructors(ir, class) {
-            report_clash(diags, Span::new(0, 0), message);
+            report_clash(&mut log, Span::new(0, 0), message);
+            crate::jvm_checks::report_declaration_clashes(ir, std::mem::take(&mut log), diags);
             return Err(());
         }
     }
     let constructor_clash = !constructor_diagnostics.is_empty();
     constructor_diagnostics.sort_by_key(|(span, _)| (span.lo, span.hi));
     for (span, message) in constructor_diagnostics {
-        report_clash(diags, span, message);
+        report_clash(&mut log, span, message);
     }
+    crate::jvm_checks::report_declaration_clashes(ir, std::mem::take(&mut log), diags);
     let package_clashes = match package_method_diagnostics::report(ir, override_results) {
         Ok(clashes) => clashes,
         Err(errors) => {
@@ -166,8 +171,9 @@ pub(super) fn validate(
     };
     let package_clash = !package_clashes.is_empty();
     for (span, message) in package_clashes {
-        report_clash(diags, span, message);
+        report_clash(&mut log, span, message);
     }
+    crate::jvm_checks::report_declaration_clashes(ir, std::mem::take(&mut log), diags);
     let local_function_clashes = match local_function_diagnostics::report(ir, override_results) {
         Ok(clashes) => clashes,
         Err(errors) => {
@@ -179,8 +185,9 @@ pub(super) fn validate(
     };
     let local_function_clash = !local_function_clashes.is_empty();
     for (span, message) in local_function_clashes {
-        report_clash(diags, span, message);
+        report_clash(&mut log, span, message);
     }
+    crate::jvm_checks::report_declaration_clashes(ir, std::mem::take(&mut log), diags);
     if platform_clash || package_clash || local_function_clash || constructor_clash {
         Err(())
     } else {
@@ -195,7 +202,7 @@ pub(super) fn validate(
 fn report_delegated_property_array_clashes(
     ir: &IrFile,
     delegated_arrays: &crate::property_references::DelegatedPropertyArrays,
-    diags: &mut DiagSink,
+    log: &mut Vec<DeclarationClash>,
 ) -> bool {
     let mut clashes = Vec::new();
     for (class_id, class) in ir.classes.iter().enumerate() {
@@ -244,7 +251,7 @@ fn report_delegated_property_array_clashes(
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        report_clash(diags, Span::new(offset, offset), message);
+        report_clash(log, Span::new(offset, offset), message);
     }
     found
 }
@@ -253,7 +260,7 @@ fn report_delegated_property_array_clashes(
 /// class's synthetic `Companion` alias. A same-signature declaration is therefore a platform
 /// declaration clash, unlike ordinary private companion backing storage, which kotlinc is free to
 /// disambiguate with a `$N` physical name.
-fn report_jvm_field_companion_alias_clashes(ir: &IrFile, diags: &mut DiagSink) -> bool {
+fn report_jvm_field_companion_alias_clashes(ir: &IrFile, log: &mut Vec<DeclarationClash>) -> bool {
     let mut clashes = Vec::new();
     for (class_id, class) in ir.classes.iter().enumerate() {
         let Some(companion) = class.companion_class else {
@@ -292,7 +299,7 @@ fn report_jvm_field_companion_alias_clashes(ir: &IrFile, diags: &mut DiagSink) -
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        report_clash(diags, Span::new(offset, offset), message);
+        report_clash(log, Span::new(offset, offset), message);
     }
     found
 }
@@ -300,7 +307,7 @@ fn report_jvm_field_companion_alias_clashes(ir: &IrFile, diags: &mut DiagSink) -
 /// An enum entry and a companion `@JvmField` are both public static fields on the enum class. When
 /// their full JVM signatures match, neither declaration may receive the private-storage `$N`
 /// disambiguation: both spellings are part of the Java-facing ABI.
-fn report_jvm_field_enum_entry_clashes(ir: &IrFile, diags: &mut DiagSink) -> bool {
+fn report_jvm_field_enum_entry_clashes(ir: &IrFile, log: &mut Vec<DeclarationClash>) -> bool {
     let mut clashes = Vec::new();
     for class in ir.classes.iter().filter(|class| class.is_enum) {
         let descriptor = format!("L{};", class.fq_name.render());
@@ -358,7 +365,7 @@ fn report_jvm_field_enum_entry_clashes(ir: &IrFile, diags: &mut DiagSink) -> boo
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        report_clash(diags, Span::new(offset, offset), message);
+        report_clash(log, Span::new(offset, offset), message);
     }
     found
 }
@@ -366,7 +373,10 @@ fn report_jvm_field_enum_entry_clashes(ir: &IrFile, diags: &mut DiagSink) -> boo
 /// A companion-block `const val` and a companion-object `@JvmField` are both public fields on the
 /// enclosing class. Neither public ABI may receive the backing-storage `$N` disambiguation used
 /// for an ordinary private block field, so an exact physical-signature collision is rejected.
-fn report_jvm_field_companion_block_const_clashes(ir: &IrFile, diags: &mut DiagSink) -> bool {
+fn report_jvm_field_companion_block_const_clashes(
+    ir: &IrFile,
+    log: &mut Vec<DeclarationClash>,
+) -> bool {
     let mut clashes = Vec::new();
     for (jvm_field_index, jvm_field) in ir.statics.iter().enumerate() {
         if !ir.is_jvm_field_static(jvm_field_index as u32) {
@@ -435,7 +445,7 @@ fn report_jvm_field_companion_block_const_clashes(ir: &IrFile, diags: &mut DiagS
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        report_clash(diags, Span::new(offset, offset), message);
+        report_clash(log, Span::new(offset, offset), message);
     }
     found
 }
@@ -563,7 +573,7 @@ fn property_accessor_declaration(
 fn report_platform_declaration_clashes(
     ir: &IrFile,
     override_results: &crate::override_results::OverrideResults,
-    diags: &mut DiagSink,
+    log: &mut Vec<DeclarationClash>,
 ) -> bool {
     let mut clashes = Vec::new();
     let delegate_getters = ir
@@ -957,7 +967,7 @@ fn report_platform_declaration_clashes(
     clashes.sort_by_key(|(offset, _)| *offset);
     let found = !clashes.is_empty();
     for (offset, message) in clashes {
-        report_clash(diags, Span::new(offset, offset), message);
+        report_clash(log, Span::new(offset, offset), message);
     }
     found
 }
@@ -1640,14 +1650,10 @@ fn member_method_is_inventoried(
             .any(|(&(owner, _), &marker)| owner == class.fq_name_id() && marker == function)
 }
 
-/// kotlinc's `CONFLICTING_JVM_DECLARATIONS`: two declarations of one class or file share a JVM
-/// signature. `message` is the platform declaration clash text.
-fn report_clash(diags: &mut DiagSink, span: Span, message: String) {
-    diags.error_named(
-        span,
-        krusty::diag::names::CONFLICTING_JVM_DECLARATIONS,
-        message,
-    );
+/// Record that two declarations of one class or file share a JVM signature, as the platform
+/// declaration clash text `message`. The `conflicting_jvm_declarations` check reports it.
+fn report_clash(log: &mut Vec<DeclarationClash>, span: Span, message: String) {
+    log.push(DeclarationClash { span, message });
 }
 
 fn clash_message(name: &str, descriptor: &str, declarations: &[String]) -> String {
@@ -1916,16 +1922,14 @@ mod tests {
         ir: &IrFile,
         override_results: &crate::override_results::OverrideResults,
     ) -> Vec<(Span, String)> {
-        let mut diagnostics = DiagSink::new();
+        let mut log = Vec::new();
         assert!(report_platform_declaration_clashes(
             ir,
             override_results,
-            &mut diagnostics,
+            &mut log,
         ));
-        diagnostics
-            .diags
-            .into_iter()
-            .map(|diagnostic| (diagnostic.span, diagnostic.msg))
+        log.into_iter()
+            .map(|clash| (clash.span, clash.message))
             .collect()
     }
 

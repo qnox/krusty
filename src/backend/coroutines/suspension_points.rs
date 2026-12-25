@@ -26,7 +26,8 @@ pub fn suspend_call_fid(ir: &IrFile, e: ExprId, suspend_set: &HashSet<u32>) -> O
         IrExpr::Call {
             callee: call_callee,
             ..
-        } if let Callee::Local(fid) | Callee::LocalDefault(fid) = &**call_callee
+        } if let Callee::Local { function: fid, .. } | Callee::LocalDefault(fid) =
+            &**call_callee
             && suspend_set.contains(fid) =>
         {
             Some(*fid)

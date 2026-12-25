@@ -121,3 +121,65 @@ fn a_subinterface_keeps_its_leftmost_inherited_default() {
 fn split_defaults_use_the_leftmost_provider_and_its_complete_mask() {
     assert_inherited_default("InheritedDefaultSplit", SPLIT_DEFAULTS, "Anull");
 }
+
+const INTERMEDIATE_CLASS_WITH_INTERFACE: &str =
+    include_str!("box_regressions/intermediateClassWithInterfaceDefault.kt");
+
+const OPEN_CLASS_HIERARCHY_WITH_INTERFACE: &str =
+    include_str!("box_regressions/openClassHierarchyWithInterfaceDefault.kt");
+
+const TWO_INTERMEDIATE_INTERFACES: &str =
+    include_str!("box_regressions/twoIntermediateInterfacesDefault.kt");
+
+fn assert_all_classes_byte_identical(name: &str, src: &str, classes: &[&str]) {
+    assert_eq!(
+        common::expect_box_run_with_stdlib(src, name),
+        "OK",
+        "{name}"
+    );
+    for class in classes {
+        common::byte_diff_against_kotlinc_cp(name, src, class, &[common::stdlib_jar()])
+            .expect("the reference kotlinc is provisioned")
+            .unwrap_or_else(|diff| panic!("{name}/{class} differs from kotlinc:\n{diff}"));
+    }
+}
+
+#[test]
+fn intermediate_class_override_plus_interface_matches_kotlinc_bytes() {
+    assert_all_classes_byte_identical(
+        "IntermediateClassWithInterfaceDefault",
+        INTERMEDIATE_CLASS_WITH_INTERFACE,
+        &[
+            "A",
+            "B",
+            "B2",
+            "C",
+            "IntermediateClassWithInterfaceDefaultKt",
+        ],
+    );
+}
+
+#[test]
+fn open_class_hierarchy_plus_interface_matches_kotlinc_bytes() {
+    assert_all_classes_byte_identical(
+        "OpenClassHierarchyDefault",
+        OPEN_CLASS_HIERARCHY_WITH_INTERFACE,
+        &["A", "B1", "B2", "C", "OpenClassHierarchyDefaultKt"],
+    );
+}
+
+#[test]
+fn two_intermediate_interface_overrides_match_kotlinc_bytes() {
+    assert_all_classes_byte_identical(
+        "TwoIntermediateInterfacesDefault",
+        TWO_INTERMEDIATE_INTERFACES,
+        &[
+            "A",
+            "B",
+            "A2",
+            "B2",
+            "C",
+            "TwoIntermediateInterfacesDefaultKt",
+        ],
+    );
+}

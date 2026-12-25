@@ -29,6 +29,8 @@ pub(super) enum NativePointerOperation {
     ToLong,
     /// `kotlin.native.internal.getNativeNullPtr(): NativePtr`: the zero address.
     Null,
+    /// `NativePtr.isNull(): Boolean`: whether the address is zero.
+    IsNull,
 }
 
 /// The pointer operation a callee is, by its complete declaration signature: the exact declaring
@@ -59,6 +61,11 @@ pub(super) fn pointer_operation(
             if class.matches(NATIVE_PTR) && ret == Ty::Long =>
         {
             Some(NativePointerOperation::ToLong)
+        }
+        (SemanticCallableOwner::Classifier(class), "isNull", [])
+            if class.matches(NATIVE_PTR) && ret == Ty::Boolean =>
+        {
+            Some(NativePointerOperation::IsNull)
         }
         (SemanticCallableOwner::Package(package), "getNativeNullPtr", [])
             if package.matches("kotlin/native/internal") && exactly(ret, NATIVE_PTR) =>
@@ -115,6 +122,16 @@ impl BodyLowering<'_, '_, '_> {
                     return Ok(None);
                 };
                 self.address_answer(value, ret)
+            }
+            (NativePointerOperation::IsNull, Some(pointer), []) => {
+                let Some(address) = self.address_operand(pointer)? else {
+                    return Ok(None);
+                };
+                if ret != Ty::Boolean {
+                    return Err(format!("a pointer null test answered as `{ret:?}`").into());
+                }
+                let zero = self.builder.ins().iconst(types::I64, 0);
+                Ok(Some(self.builder.ins().icmp(IntCC::Equal, address, zero)))
             }
             (NativePointerOperation::PlusLong, Some(pointer), [offset]) => {
                 let Some(address) = self.address_operand(pointer)? else {
@@ -262,6 +279,23 @@ mod tests {
         assert_eq!(
             pointer_operation(Some(internal), "getNativeNullPtr", None, &[], native_ptr()),
             Some(NativePointerOperation::Null)
+        );
+        assert_eq!(
+            pointer_operation(Some(pointer), "isNull", None, &[], Ty::Boolean),
+            Some(NativePointerOperation::IsNull)
+        );
+        // Another `isNull`: a different owner, a parameter, or another answer is not the test.
+        assert_eq!(
+            pointer_operation(Some(internal), "isNull", None, &[], Ty::Boolean),
+            None
+        );
+        assert_eq!(
+            pointer_operation(Some(pointer), "isNull", None, &[Ty::Int], Ty::Boolean),
+            None
+        );
+        assert_eq!(
+            pointer_operation(Some(pointer), "isNull", None, &[], Ty::Int),
+            None
         );
         assert_eq!(
             pointer_operation(
