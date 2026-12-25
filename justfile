@@ -49,7 +49,7 @@ ci: lint coverage-gate
 lint: lint-tests fmt-check legacy-baseline-check clippy-baseline-check
 
 # The scripts' own tests, split from `lint` so scripts/smoke.sh can run them beside the checks.
-lint-tests: attribution-tests smoke-selection-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
+lint-tests: attribution-tests smoke-selection-tests build-lock-tests versioning-tests runner-profile-tests memory-workers-tests rustc-without-pipelining-tests quiet-test-binary-tests release-tests legacy-ratchet-tests reference-cache-tests superseded-cache-tests outcome-set-merge-tests kotlinc-cache-tests clippy-findings-tests target-hygiene-tests
 
 # The harness's target-dir hygiene: pruning of old incremental sessions.
 target-hygiene-tests:
@@ -80,6 +80,10 @@ clippy-findings-tests:
 # The smoke check's lane selection, against a disposable repository with deleted and renamed paths.
 smoke-selection-tests:
     bash scripts/test-smoke-selection.sh
+
+# The smoke check's machine-wide build lock, with stand-in builds (no cargo).
+build-lock-tests:
+    bash scripts/test-build-lock.sh
 
 # Cheap release-version contracts, without a compiler build or reference-toolchain download.
 versioning-tests:
