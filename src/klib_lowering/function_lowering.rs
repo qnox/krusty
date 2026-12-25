@@ -82,13 +82,12 @@ impl FunctionHeader {
     /// This member's header as the header of the static function that takes its dispatch receiver
     /// as the first parameter, every value slot after it moved up by one. `None` for a header that
     /// has no plain dispatch receiver, or one a receiver parameter would change the meaning of
-    /// (context parameters, an extension receiver, a suspend function).
+    /// (context parameters, an extension receiver).
     pub(super) fn with_receiver_parameter(mut self) -> Option<FunctionHeader> {
         if self.receiver_slot.is_some()
             || self.value_receiver.is_some()
             || self.context_count != 0
             || self.extension_receiver
-            || self.suspend
         {
             return None;
         }
