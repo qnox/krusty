@@ -4696,6 +4696,9 @@ impl<'a> Emitter<'a> {
                         self.mark_expression_start(e, code);
                         let slot = self.activate_inline_return_frame_result(var, jt);
                         store(jt, slot, code);
+                        if let Some(returned) = self.inline_returns.take_lambda_return(e) {
+                            self.mark_lambda_return(returned, code);
+                        }
                     }
                 }
                 self.unassigned_values.remove(&var);

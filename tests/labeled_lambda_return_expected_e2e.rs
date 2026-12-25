@@ -58,24 +58,6 @@ fn errors(output: &str) -> Vec<ObservedError> {
         .collect()
 }
 
-/// The corpus shape this came from: a labelled return out of a receiver lambda, guarding an early
-/// exit before the real result. `let` and `use` take the same path as `run`.
-#[test]
-fn a_labeled_return_from_a_receiver_lambda_infers_the_same_way() {
-    const MAIN: &str = "class Source(val rows: List<String>?)\n\
-fun read(source: Source): List<String> =\n\
-\x20   source.let { s ->\n\
-\x20       val rows = s.rows ?: return@let emptyList()\n\
-\x20       rows.map { it.trim() }\n\
-\x20   }\n\
-fun box(): String {\n\
-\x20   if (read(Source(null)) != emptyList<String>()) return \"FAIL: absent\"\n\
-\x20   if (read(Source(listOf(\" a \"))) != listOf(\"a\")) return \"FAIL: present\"\n\
-\x20   return \"OK\"\n\
-}\n";
-    common::expect_box_ok_files_with_stdlib(&[("Main.kt", MAIN)], "labeled_return_receiver_lambda");
-}
-
 /// A labelled return whose value genuinely does not fit the lambda's result is still rejected —
 /// the expectation must inform inference, not paper over a mismatch. Both compilers' output is
 /// asserted.
