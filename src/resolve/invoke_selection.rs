@@ -1590,7 +1590,7 @@ impl Checker<'_> {
                             args,
                             arg_tys,
                         },
-                        &[],
+                        &explicit_type_args,
                         Some(receiver_ty),
                         result_constraint,
                         extensions.clone(),
@@ -1679,7 +1679,7 @@ impl Checker<'_> {
                                 call,
                                 super::intersection_inference::GenericCallCommitment {
                                     signature: &signature,
-                                    explicit_type_args: &[],
+                                    explicit_type_args: &explicit_type_args,
                                     parameter_indices: &shape.parameter_indices,
                                     call_sig: &shape.call_sig,
                                 },
@@ -1860,13 +1860,25 @@ impl Checker<'_> {
                 ) {
                     return Some(Ty::Error);
                 }
-                self.diags.error(
-                    span,
-                    self.inapplicable_member_candidates_message(
-                        CALLABLE_INVOKE_OPERATOR,
-                        &candidates,
-                    ),
-                );
+                let written = self
+                    .file
+                    .call_type_args
+                    .get(&call_args.call.0)
+                    .map_or(0, |list| list.len());
+                if !self.report_callable_type_argument_arity(
+                    call_args.call,
+                    CALLABLE_INVOKE_OPERATOR,
+                    written,
+                    &candidates,
+                ) {
+                    self.diags.error(
+                        span,
+                        self.inapplicable_member_candidates_message(
+                            CALLABLE_INVOKE_OPERATOR,
+                            &candidates,
+                        ),
+                    );
+                }
                 Some(Ty::Error)
             }
             InvokeResolution::Absent => None,
