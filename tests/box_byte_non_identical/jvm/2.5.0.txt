@@ -20,12 +20,8 @@ arrays/arrayConstructorWithNonInlineLambda.kt
 arrays/arraysOfInlineClass/arrayOfInlineClassOfArrayOfInlineClass.kt
 arrays/forInReversed/reversedOriginalUpdatedInLoopBody.kt
 arrays/genericArrayInObjectLiteralConstructor.kt
-arrays/inlineInitializer.kt
-arrays/kt42932.kt
 arrays/kt47483.kt
 arrays/kt503.kt
-arrays/kt945.kt
-arrays/multiArrayConstructors.kt
 arrays/primitiveArrays.kt
 arrays/stdlib.kt
 assert/alwaysEnable.kt
@@ -35,7 +31,6 @@ basics/spread_operator_0.kt
 basics/unchecked_cast6.kt
 bce/bceCases.kt
 bce/forEachIndexedTest.kt
-bce/inheritance.kt
 boxingOptimization/checkcastAndInstanceOf.kt
 boxingOptimization/checkcastAndInstanceOf2.kt
 boxingOptimization/kt5844.kt
@@ -64,7 +59,6 @@ callableReference/adaptedReferences/suspendConversion/inlineWithExtensionAsASupe
 callableReference/adaptedReferences/suspendConversion/inlineWithExtensionProperty.kt
 callableReference/adaptedReferences/suspendConversion/inlineWithParameters.kt
 callableReference/adaptedReferences/suspendConversion/propertyReferenceToSuspendFunction.kt
-callableReference/adaptedReferences/varargViewedAsArray.kt
 callableReference/adaptedReferences/varargViewedAsPrimitiveArray.kt
 callableReference/adaptedReferences/varargWithDefaultValue.kt
 callableReference/arrayConstructorArgument.kt
@@ -107,7 +101,6 @@ classes/kt1247.kt
 classes/kt2224.kt
 classes/kt471.kt
 classes/kt5347.kt
-classes/kt633.kt
 classes/kt723.kt
 classes/nestedInitBlocksWithLambda.kt
 closures/captureInSuperConstructorCall/constructorParameterAndLocalCapturedInLambdaInLocalClass.kt
@@ -171,8 +164,6 @@ controlStructures/forInArray/forInInlineClassArrayWithUpcast.kt
 controlStructures/kt2416.kt
 controlStructures/tryCatchInExpressions/nonLocalReturnInTryFinally.kt
 controlStructures/tryCatchInExpressions/splitTry.kt
-controlflow/for_loops_array_nullable.kt
-controlflow/for_loops_let_with_nullable.kt
 coroutines/32defaultParametersInSuspend.kt
 coroutines/await.kt
 coroutines/beginWithException.kt
@@ -289,10 +280,8 @@ coroutines/varSpilling/fakeInlinerVariables.kt
 coroutines/varSpilling/kt85203_2.kt
 coroutines/varSpilling/refinedIntTypesAnalysis.kt
 coroutines/varargCallFromSuspend.kt
-cycles/cycle_for.kt
 dataClasses/dnnInPropertyType.kt
 dataClasses/propertyOfDnnType.kt
-dataClasses/toString/arrayParams.kt
 deadCodeElimination/intersectingVariableRange.kt
 defaultArguments/captureInTailrec.kt
 defaultArguments/kt36853_nestedObject.kt
@@ -602,7 +591,6 @@ properties/privateAccessorOfOverriddenProperty.kt
 ranges/contains/inPrimitiveRange.kt
 ranges/contains/smartCastOnBothEndsGeneric.kt
 ranges/forInIndices/forInArrayListIndices.kt
-ranges/forInIndices/kt43159_GenericArray.kt
 ranges/kt37370.kt
 ranges/kt37370a.kt
 reflection/functions/genericOverriddenFunction.kt
@@ -707,7 +695,6 @@ regressions/valueClassWritableComputedProperty.kt
 regressions/valueClassWritablePropertyAcrossFiles.kt
 regressions/varargReferenceTypeVariableInput.kt
 regressions/wasmClassLiterals.kt
-reified/arraysReification/jaggedArray.kt
 reified/arraysReification/jaggedDeep.kt
 reified/callableReferenceInlinedFun.kt
 reified/callableReferenceInlinedFunFromOtherModule.kt
