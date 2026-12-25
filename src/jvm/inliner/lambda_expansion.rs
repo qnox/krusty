@@ -143,6 +143,10 @@ pub(super) struct Context<'a> {
     /// Whether the body is also kept as it was before each invoke of a function value the call
     /// does not inline was surrounded by suspend markers (see [`Expanded::unmarked`]).
     pub keep_unmarked: bool,
+    /// Whether the body is compiled in an inline function's own scope, where kotlinc's
+    /// `MethodInliner` drops the marker that said an expanded lambda's result was an inline
+    /// suspend call's (`mark(AFTER_INLINE_SUSPEND)`); a caller outside one keeps it.
+    pub in_inline_function: bool,
 }
 
 /// kotlinc's `calcMarkerShift`: past the last inline marker variable, in the slots the prepared
@@ -425,9 +429,9 @@ pub fn expand(
                                 node: &mut numbered_lambdas[lambda],
                             }),
                         )?;
-                        // The lambda's body is the call's result: kotlinc's `MethodInliner` drops
-                        // the marker that said the result was an inline suspend call's.
-                        if follows_after_inline_suspend_marker(&node.nodes, at) {
+                        if context.in_inline_function
+                            && follows_after_inline_suspend_marker(&node.nodes, at)
+                        {
                             consumed_marker = 2;
                         }
                     }
@@ -684,6 +688,7 @@ fn inline_lambda(
         inline_only: false,
         inline_markers: false,
         keep_unmarked: false,
+        in_inline_function: false,
     };
     let Expanded {
         mut node,

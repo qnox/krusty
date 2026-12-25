@@ -30,6 +30,9 @@ pub(super) struct MappedMembers {
     /// Signatures of the inline functions whose bodies the class's own code splices, in order, so
     /// a rollback of scratch code forgets the ones it recorded.
     callee_signatures: Vec<String>,
+    /// The descriptors of the member references the class's own code interned, in order, so a
+    /// rollback of scratch code keeps the nested classes they name.
+    mapped_descriptors: Vec<String>,
     /// Call-site descriptors for `InnerClasses` mention retention on specific member references
     /// where erased type-parameter positions are replaced by `Ljava/lang/Object;` instead of their
     /// declared upper bounds.
@@ -139,6 +142,20 @@ impl ClassWriter {
         self.members.callee_signatures.push(descriptor.to_string());
     }
 
+    /// How many member descriptors the class's own code has mapped, for a checkpoint.
+    pub(super) fn mapped_descriptor_count(&self) -> usize {
+        self.members.mapped_descriptors.len()
+    }
+
+    /// Map again, as inline callee signatures, the member descriptors the class's own code
+    /// mapped past the first `count`.
+    pub(super) fn keep_mapped_descriptors_since(&mut self, count: usize) {
+        let kept = self.members.mapped_descriptors.split_off(count);
+        for descriptor in kept {
+            self.members.callee_signatures.push(descriptor);
+        }
+    }
+
     /// How many inline callee signatures the class has recorded, for a checkpoint.
     pub(super) fn callee_signature_count(&self) -> usize {
         self.members.callee_signatures.len()
@@ -174,17 +191,26 @@ impl ClassWriter {
     }
 
     pub fn methodref(&mut self, class: &str, name: &str, desc: &str) -> u16 {
+        if !self.members.copying {
+            self.members.mapped_descriptors.push(desc.to_string());
+        }
         let index = self.with_class_origin(class, |pool| pool.methodref(class, name, desc));
         self.members.record(index)
     }
 
     pub fn interface_methodref(&mut self, class: &str, name: &str, desc: &str) -> u16 {
+        if !self.members.copying {
+            self.members.mapped_descriptors.push(desc.to_string());
+        }
         let index =
             self.with_class_origin(class, |pool| pool.interface_methodref(class, name, desc));
         self.members.record(index)
     }
 
     pub fn fieldref(&mut self, class: &str, name: &str, desc: &str) -> u16 {
+        if !self.members.copying {
+            self.members.mapped_descriptors.push(desc.to_string());
+        }
         let index = self.with_class_origin(class, |pool| pool.fieldref(class, name, desc));
         self.members.record(index)
     }
