@@ -562,7 +562,12 @@ impl Emitter<'_> {
                     key: expression,
                     slot,
                 }),
-                _ => None,
+                // A mutable captured variable's checked read stays in the cell's `Object` slot.
+                _ => matches!(
+                    self.ir.expr(*operand),
+                    krusty::ir::IrExpr::RefGet { elem, .. } if narrows_object(*elem)
+                )
+                .then_some(ErasedResult::SharedCellAssertion),
             },
             krusty::ir::IrExpr::InvokeFunction { ret, .. } => {
                 (!matches!(*ret, Ty::Unit | Ty::Nothing)
@@ -574,14 +579,6 @@ impl Emitter<'_> {
                     holder: *holder,
                     elem: *elem,
                 })
-            }
-            krusty::ir::IrExpr::NotNullAssert { operand, .. }
-                if matches!(
-                    self.ir.expr(*operand),
-                    krusty::ir::IrExpr::RefGet { elem, .. } if narrows_object(*elem)
-                ) =>
-            {
-                Some(ErasedResult::SharedCellAssertion)
             }
             _ => {
                 if self.boxed_call_result(expression).is_none() {
