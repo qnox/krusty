@@ -13599,9 +13599,12 @@ impl<'a> Checker<'a> {
                     if let Some(implications) = self.value_implications(scope, value, ty) {
                         scope.record_value_implications(path.clone(), implications);
                     }
-                    if let Some(narrowed) =
-                        self.assignment_narrowing(&name, ty, vt, self.span(value))
-                    {
+                    if let Some(narrowed) = self.assignment_narrowing(
+                        &name,
+                        ty,
+                        self.conditional_assignment_flow_type(value, vt),
+                        self.span(value),
+                    ) {
                         self.record_path_narrowing(scope, path, narrowed);
                     }
                 }
@@ -13661,7 +13664,8 @@ impl<'a> Checker<'a> {
                             self.update_enhanced_local(&local);
                             self.record_flexible_local_assignment(&local);
                         }
-                        let narrowing = self.assignment_narrowing(&name, lty, vt, target_span);
+                        let flow_ty = self.conditional_assignment_flow_type(value, vt);
+                        let narrowing = self.assignment_narrowing(&name, lty, flow_ty, target_span);
                         if compound {
                             self.set_local_narrow_preserving_implications(scope, &name, narrowing);
                         } else {
@@ -13687,7 +13691,7 @@ impl<'a> Checker<'a> {
                                 if self.closure_assignment_breaks_proof(
                                     &name,
                                     target_span,
-                                    vt,
+                                    flow_ty,
                                     cur.ty,
                                 ) {
                                     scope.decline_cast_at_binding(&name, cur.ty);
@@ -13911,7 +13915,7 @@ impl<'a> Checker<'a> {
                     self.report_val_reassignment(self.assignment_target_span(s));
                     return;
                 };
-                let value_ty = self.expr_expected(scope, value, property.ty);
+                let value_ty = self.expr_declared(scope, value, property.ty);
                 let value_ty =
                     self.recorded_expression_type_for_expected(scope, value, value_ty, property.ty);
                 self.expect_assignable(
@@ -22943,6 +22947,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         contextual_constructor_signatures: HashMap::default(),
         selected_generic_calls: HashMap::default(),
         inferred_expression_intersections: HashMap::default(),
+        conditional_joined_types: HashMap::default(),
         checked_read_intersections: HashMap::default(),
         intersection_override_calls: Default::default(),
         selected_value_smartcasts: HashMap::default(),
@@ -24843,6 +24848,7 @@ struct Checker<'a> {
     /// lexical intersection narrowing; checked FIR later carries only the selected concrete view.
     inferred_expression_intersections:
         HashMap<ExprId, intersection_inference::InferredIntersection>,
+    conditional_joined_types: HashMap<ExprId, Ty>,
     /// Calls whose result is the intersection of an intersection override's results. See
     /// [`TypeInfo::intersection_override_results`].
     intersection_override_calls: crate::fx_hash::HashSet<ExprId>,

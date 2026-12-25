@@ -183,6 +183,13 @@ impl Checker<'_> {
                         },
                         e,
                     );
+                    let result = conditional_branch::declared_conditional_result(
+                        self,
+                        e,
+                        fixed,
+                        result,
+                        conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
+                    );
                     self.record_flexible_join(e, [then_branch, eb], result, false);
                     self.complete_conditional_branches(
                         scope,

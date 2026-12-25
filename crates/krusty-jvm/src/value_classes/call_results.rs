@@ -42,9 +42,13 @@ impl<'a> CallTypes<'a> {
         }
     }
 
-    /// The realized JVM merge type of the exhaustive `when` at `id`, if it is one.
+    /// The realized JVM merge type of the value `when` or `if` at `id`, if recorded.
     pub(super) fn join_result(&self, id: u32) -> Option<Ty> {
-        self.joins.get(&id).copied()
+        self.joins
+            .get(&id)
+            .copied()
+            .or_else(|| self.constructions.physical_type(id))
+            .or_else(|| self.constructions.logical_type(id))
     }
 
     /// A same-file property declared as value class `X` whose representation is the unboxed

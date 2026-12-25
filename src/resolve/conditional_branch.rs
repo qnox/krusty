@@ -219,6 +219,51 @@ pub(super) fn try_branch_join(
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ConditionalAssignmentFlow {
+    PreserveJoined,
+    DeclaredOnly,
+}
+
+/// Resolve a standalone conditional's (`if`, `when`, `try`, elvis) result type when a declared
+/// expectation fixes its branches (see [`Checker::expectation_fixes_branches`]).
+///
+/// In kotlinc K2, a standalone conditional checked under a declared non-`Any`/`Any?`
+/// expectation `E` (`val x: E = …`, `x = …`, `return …`, lambda body with fixed result `E`)
+/// completes at `E` when its joined branch type is assignable to `E`, while assignment
+/// dataflow still narrows the target from the branches' own joined type when
+/// `assignment_flow` is [`ConditionalAssignmentFlow::PreserveJoined`].
+pub(super) fn declared_conditional_result(
+    checker: &mut Checker<'_>,
+    expression: ExprId,
+    fixed_expected: Option<Ty>,
+    joined: Ty,
+    assignment_flow: ConditionalAssignmentFlow,
+) -> Ty {
+    let Some(expected) = fixed_expected else {
+        return joined;
+    };
+    if matches!(joined, Ty::Nothing | Ty::Error)
+        || matches!(expected, Ty::Unit | Ty::Nothing | Ty::Error)
+        || joined == expected
+        || (joined.is_platform_nullable() && joined.non_null() == expected)
+        || (matches!(joined.kind(), TyKind::MutabilityFlexible(_)) && joined.non_null() == expected)
+    {
+        return joined;
+    }
+    if !checker.receiver_is_assignable(joined, expected) {
+        return joined;
+    }
+    if assignment_flow == ConditionalAssignmentFlow::PreserveJoined {
+        checker.conditional_joined_types.insert(expression, joined);
+    }
+    if joined.is_platform_nullable() && !expected.admits_null() {
+        Ty::platform_nullable(expected)
+    } else {
+        expected
+    }
+}
+
 /// Return the expression whose value a conditional branch produces.
 ///
 /// A branch written as a block (`if (c) { … } else { … }`) yields its trailing expression, and it
@@ -734,6 +779,16 @@ impl Checker<'_> {
             "conditional branch {branch:?} rebinds against sibling {sibling:?} as {expectation:?}"
         );
         recheck(self, expectation)
+    }
+
+    /// The branch-joined semantic type for assignment smart-cast flow when `expression` is a
+    /// standalone conditional whose own checked result was fixed to the target's declared type.
+    pub(super) fn conditional_assignment_flow_type(&self, expression: ExprId, fallback: Ty) -> Ty {
+        let value = branch_value_expression(self.file, expression);
+        self.conditional_joined_types
+            .get(&value)
+            .copied()
+            .unwrap_or(fallback)
     }
 }
 

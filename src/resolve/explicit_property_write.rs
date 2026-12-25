@@ -173,7 +173,7 @@ impl Checker<'_> {
         );
         let vt = match selection.expected_value_ty() {
             Some(expected) => {
-                let nominal = self.expr_expected(scope, value, expected);
+                let nominal = self.expr_declared(scope, value, expected);
                 self.recorded_expression_type_for_expected(scope, value, nominal, expected)
             }
             None => self.expr(scope, value),

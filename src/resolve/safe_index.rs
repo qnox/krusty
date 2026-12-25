@@ -346,7 +346,7 @@ impl Checker<'_> {
         expected: Option<Ty>,
     ) -> Ty {
         let typecheck = |checker: &mut Self, scope: &CheckerScope<'_>| match expected {
-            Some(expected) => checker.expr_expected(scope, value, expected),
+            Some(expected) => checker.expr_declared(scope, value, expected),
             None => checker.expr(scope, value),
         };
         if !safe {
