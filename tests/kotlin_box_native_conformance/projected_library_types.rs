@@ -75,3 +75,14 @@ fn native_official_dependency_type_parameter_result_through_a_star_runs() {
         "DependencyCallsATypeParameterResultThroughAStar",
     );
 }
+
+/// A suspend inline block of a library returns from an inline loop around it.
+#[test]
+fn native_official_dependency_suspend_inline_block_returns_from_an_inline_loop() {
+    run_native_against_official_producer(
+        include_str!(
+            "../box_regressions/multimodule/DependencySuspendInlineBlockReturnsFromAnInlineLoop.kt"
+        ),
+        "DependencySuspendInlineBlockReturnsFromAnInlineLoop",
+    );
+}

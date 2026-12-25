@@ -166,15 +166,15 @@ impl BodyLowering<'_> {
         symbol: &KlibIrSymbol,
         value: KlibIrExprId,
     ) -> Lowered<Option<ExprId>> {
-        let Some(frame) = self
+        let Some(position) = self
             .returnable_frames
             .iter()
-            .rev()
-            .find(|frame| &frame.symbol == symbol)
-            .cloned()
+            .rposition(|frame| &frame.symbol == symbol)
         else {
             return Ok(None);
         };
+        let frame = self.returnable_frames[position].clone();
+        self.exited_inherited_frame |= position < self.inherited_frames;
         let value = self.operand(value, frame.ty)?;
         let value = match frame.result {
             Some(var) => self.ir.add_expr(IrExpr::SetValue { var, value }),
