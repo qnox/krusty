@@ -1782,7 +1782,14 @@ impl<'s> CallLinker for Linker<'_, 's> {
         symbol: &KlibIrSymbol,
         member: super::function_type_invoke::InvokeImplementation<'_>,
     ) -> Result<(), KlibBodyDeclineReason> {
-        super::function_type_invoke::publish_override(self.sources.declarations, ir, symbol, member)
+        super::function_type_invoke::publish_overrides(
+            self.sources.declarations,
+            self.sources.bodies,
+            &self.active_module,
+            ir,
+            std::slice::from_ref(symbol),
+            member,
+        )
     }
 
     fn external_override(

@@ -1,6 +1,6 @@
 //! Materialized dependency storage and its private initialization frame in this closed unit.
 
-use super::super::function_type_invoke::{FunctionTypeInvoke, InvokeImplementation};
+use super::super::function_type_invoke::InvokeImplementation;
 use super::super::member_override_abi::MemberSignature;
 use super::*;
 use crate::fx_hash::HashSet;
@@ -1623,26 +1623,25 @@ impl<'u, 's> Linker<'u, 's> {
                 });
         }
         let suspend = ir.suspend_funs.contains(&declared);
-        for symbol in &function.overridden {
-            let Some(invoke) = FunctionTypeInvoke::of(self.sources.declarations, symbol)? else {
-                continue;
-            };
-            invoke.publish(
-                ir,
-                InvokeImplementation {
-                    implementation: Some(crate::fir::ResolvedFunctionOverrideTarget::External(
-                        implementation,
-                    )),
-                    function: Some(declared),
-                    owner: implementation_owner,
-                    name: &function.name,
-                    parameters: &params,
-                    parameter_identities: selected.parameter_identities(),
-                    result,
-                    suspend,
-                },
-            )?;
-        }
+        super::super::function_type_invoke::publish_overrides(
+            self.sources.declarations,
+            self.sources.bodies,
+            &identity.module,
+            ir,
+            &function.overridden,
+            InvokeImplementation {
+                implementation: Some(crate::fir::ResolvedFunctionOverrideTarget::External(
+                    implementation,
+                )),
+                function: Some(declared),
+                owner: implementation_owner,
+                name: &function.name,
+                parameters: &params,
+                parameter_identities: selected.parameter_identities(),
+                result,
+                suspend,
+            },
+        )?;
         if realized_earlier {
             // An earlier unit published this member; this unit's copy only completes the class's
             // table and is called through that export.
