@@ -462,6 +462,16 @@ pub(super) trait CallLinker {
         unsupported("a type of a file-private interface")
     }
 
+    /// The host operation that constructs an instance of the external class private to this
+    /// library's file that `callee` names, linked as a call. `None` for any other constructor.
+    fn link_js_external_constructor(
+        &mut self,
+        _ir: &mut IrFile,
+        _callee: &crate::metadata::klib_ir::KlibIrSignature,
+    ) -> Lowered<Option<LinkedCallee>> {
+        Ok(None)
+    }
+
     /// The constructor a file-local construction invokes. Template linkers keep the refusal.
     fn link_local_constructor(
         &mut self,
@@ -532,6 +542,7 @@ pub(super) trait CallLinker {
         &mut self,
         _ir: &mut IrFile,
         _callee: &KlibAccessorIdSignature,
+        _types: &KlibTypeParameters,
     ) -> Lowered<Option<EmittedProperty>> {
         Ok(None)
     }
@@ -1284,8 +1295,12 @@ impl<'a> BodyLowering<'a> {
                 catches,
                 finally,
             } => {
+                // A KLIB types a `try` by where it is used; checked FIR types one whose block and
+                // every `catch` leave the function as `Nothing`.
                 let ty = self.ty(expression, "`try`")?;
-                (self.try_expression(*result, catches, *finally, ty)?, ty)
+                let leaves = ty == Ty::Unit && self.terminates(id);
+                let lowered = self.try_expression(*result, catches, *finally, ty, leaves)?;
+                (lowered, if leaves { Ty::Nothing } else { ty })
             }
             KlibIrExprKind::Vararg {
                 element_type,
@@ -2018,7 +2033,13 @@ fn captures_star_projection(actual: Ty, expected: Ty, site: CaptureSite<'_>) -> 
         } else {
             have.is_in_projection() && alone_in_declaration
         };
-        if !capturable || !site.formals.contains(&name) || *want != bound {
+        // A construction typed `Holder<out Any>` reads the class parameter through that
+        // projection, which places the capture at its bound all the same.
+        let placed = match want.kind() {
+            crate::types::TyKind::OutProjection(inner) => inner,
+            _ => *want,
+        };
+        if !capturable || !site.formals.contains(&name) || placed != bound {
             return false;
         }
         captured = true;

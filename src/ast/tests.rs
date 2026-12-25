@@ -119,10 +119,10 @@ fn const_string_value_joins_a_template_in_code_units() {
     let low = file.add_expr(Expr::CharLit(0xDE00), span());
     let template = file.add_expr(
         Expr::Template(vec![
-            TemplatePart::Str(KtString::from("[")),
+            TemplatePart::Str(KtString::from("["), span(), 0),
             TemplatePart::Expr(high),
             TemplatePart::Expr(low),
-            TemplatePart::Str(KtString::from("]")),
+            TemplatePart::Str(KtString::from("]"), span(), 0),
         ]),
         span(),
     );

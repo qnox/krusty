@@ -119,7 +119,7 @@ fn property_getter_candidates(
                     ir.property_overrides
                         .values()
                         .flatten()
-                        .filter(|edge| edge.implementation == current)
+                        .filter(|edge| edge.implementation.checked() == Some(current))
                         .map(|edge| edge.overridden),
                 );
             }
@@ -753,7 +753,7 @@ fn fake_override_property_realization(
                     .property_overrides
                     .values()
                     .flatten()
-                    .filter(|edge| edge.implementation == current)
+                    .filter(|edge| edge.implementation == current.into())
                 {
                     if setter && edge.overridden_setter_value.is_none() {
                         continue;

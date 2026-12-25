@@ -183,11 +183,7 @@ impl Checker<'_> {
             return;
         };
         let subject = ExpressionSubject {
-            spans: SourceSpans {
-                default: self.span(expression),
-                modifiers: Vec::new(),
-                annotations: Vec::new(),
-            },
+            spans: SourceSpans::at(self.span(expression)),
             kind,
         };
         let mut reporter = Reporter::new(

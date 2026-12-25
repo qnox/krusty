@@ -418,18 +418,31 @@ impl FirBody {
                     Ok((span, implicit_receiver)) => {
                         let mut resolved = span
                             .and_then(|span| {
-                                expression_lines(file, span).or_else(|| {
-                                    destructure_spans.get(&span).map(|&(start, source)| {
-                                        FirExpressionDebugLines {
-                                            start,
-                                            source,
-                                            end: source,
-                                            start_offset: span.lo,
-                                            selector_offset: None,
-                                            positionless: false,
-                                        }
+                                expression_lines(file, span)
+                                    .or_else(|| {
+                                        file.template_piece_line_at_span(span).map(|line| {
+                                            FirExpressionDebugLines {
+                                                start: line,
+                                                source: line,
+                                                end: line,
+                                                start_offset: span.lo,
+                                                selector_offset: None,
+                                                positionless: false,
+                                            }
+                                        })
                                     })
-                                })
+                                    .or_else(|| {
+                                        destructure_spans.get(&span).map(|&(start, source)| {
+                                            FirExpressionDebugLines {
+                                                start,
+                                                source,
+                                                end: source,
+                                                start_offset: span.lo,
+                                                selector_offset: None,
+                                                positionless: false,
+                                            }
+                                        })
+                                    })
                             })
                             .unwrap_or_default();
                         if implicit_receiver && resolved.start != 0 {
