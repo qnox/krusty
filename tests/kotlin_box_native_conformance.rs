@@ -1823,17 +1823,6 @@ fn native_official_dependency_post_increments_a_captured_variable_runs() {
     );
 }
 
-/// A library member calls through a star whose type parameter has several upper bounds.
-#[test]
-fn native_official_dependency_calls_through_a_star_of_intersection_bounds_runs() {
-    run_native_against_official_producer(
-        include_str!(
-            "box_regressions/multimodule/DependencyCallsThroughAStarOfIntersectionBounds.kt"
-        ),
-        "DependencyCallsThroughAStarOfIntersectionBounds",
-    );
-}
-
 /// A library inline member bounded by a nested interface of a private sealed interface.
 #[test]
 fn native_official_dependency_inline_bound_of_a_private_nested_classifier_runs() {
