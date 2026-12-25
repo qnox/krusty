@@ -24,7 +24,9 @@ impl Emitter<'_> {
         else {
             unreachable!("emit_while is called on a loop");
         };
-        let loop_line = self.statement_line;
+        let loop_line = self
+            .statement_line
+            .filter(|_| !self.ir.is_positionless(expression));
         let start = code.new_label();
         let cont = code.new_label();
         let end = code.new_label();
@@ -211,7 +213,9 @@ impl Emitter<'_> {
         };
         let last = *stmts.last()?;
         match self.ir.expr(last) {
-            IrExpr::Break { label: Some(found) } if found == label => Some(last),
+            IrExpr::Break {
+                label: Some(found), ..
+            } if found == label => Some(last),
             _ => None,
         }
     }

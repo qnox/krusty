@@ -576,17 +576,10 @@ impl SelectsExternalMembers for InlineBodyPlan {
         match self {
             Self::ReifiedTypeTest { .. } => {}
             Self::InvokeLambda {
-                prologue,
-                cleanup,
-                recovery,
-                ..
+                prologue, cleanup, ..
             } => {
                 prologue.selected_external_members(record);
                 cleanup.selected_external_members(record);
-                if let Some(recovery) = recovery {
-                    recovery.constructor.selected_external_members(record);
-                    recovery.failure.selected_external_members(record);
-                }
             }
             Self::Iteration {
                 index, traversal, ..

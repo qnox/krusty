@@ -72,6 +72,8 @@ mod kotlinc_argument_conformance;
 mod krusty_case_workers;
 #[path = "common/mock_runtime.rs"]
 mod mock_runtime_support;
+#[path = "native_dependency_body_conversions.rs"]
+mod native_dependency_body_conversions;
 #[path = "plugin_box_corpus.rs"]
 mod plugin_box_corpus;
 #[path = "common/reference_targets/recorded_library.rs"]
