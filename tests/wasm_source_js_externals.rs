@@ -9,8 +9,8 @@ fn source_external_functions_run_against_the_javascript_host() {
         target: WasmTarget::Js,
     };
     assert!(focused_wasm_lane_available(&lane, "wasmSourceJsExternal"));
-    let fixture =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/wasm_source_js_external");
+    let fixture = Path::new(krusty::toolchain::checkout_root())
+        .join("tests/fixtures/wasm_source_js_external");
     let main = fixture.join("Main.kt");
     let host = fixture.join("Host.mjs");
     let source = std::fs::read_to_string(&main).unwrap();

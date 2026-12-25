@@ -175,6 +175,21 @@ pub(super) fn lower_pending_body<'a>(
                 )
                 .map(|()| lowered)
             }),
+            LocalBody::Delegation(secondary) => lowering
+                .reading_local_fields(&secondary.member)
+                .delegate_local(secondary, body.statements)
+                .and_then(|lowered| {
+                    publish_constructor_defaults(
+                        body.arena,
+                        function,
+                        &body.header,
+                        builtins,
+                        ir,
+                        linker,
+                        (secondary.member.class, Some(secondary.secondary)),
+                    )
+                    .map(|()| lowered)
+                }),
             LocalBody::Member(member) => lowering
                 .reading_local_fields(member)
                 .body(body.statements)

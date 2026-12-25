@@ -1726,6 +1726,7 @@ fn fusable_conversions(ir: &IrFile) -> krusty::fx_hash::HashMap<usize, usize> {
         let function_target = matches!(
             candidate.target,
             krusty::ir::IrCallableReferenceTarget::Module(_)
+                | krusty::ir::IrCallableReferenceTarget::Local { .. }
                 | krusty::ir::IrCallableReferenceTarget::External { .. }
                 | krusty::ir::IrCallableReferenceTarget::Classifier {
                     operation: krusty::ir::IrClassifierCallable::EnumValueOf,

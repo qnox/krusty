@@ -126,7 +126,7 @@ impl Emitter<'_> {
         stmts.iter().any(|&statement| {
             matches!(
                 self.ir.debug_local_provenance(statement),
-                Some(IrDebugLocalProvenance::FunctionFrameMarker)
+                Some(IrDebugLocalProvenance::FunctionFrameMarker { .. })
             )
         })
     }
@@ -183,7 +183,7 @@ fn plain_lambda_body_block(
         || inner_stmts.iter().any(|&statement| {
             matches!(
                 ir.debug_local_provenance(statement),
-                Some(krusty::ir::IrDebugLocalProvenance::FunctionFrameMarker)
+                Some(krusty::ir::IrDebugLocalProvenance::FunctionFrameMarker { .. })
             )
         })
     {
@@ -238,6 +238,7 @@ mod tests {
         ir.set_debug_local_provenance(
             marker,
             IrDebugLocalProvenance::LambdaFrameMarker {
+                callee: None,
                 implementation: 0,
                 depth: 0,
                 default_entry: false,

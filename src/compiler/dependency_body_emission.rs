@@ -1158,6 +1158,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
             program_module_name: anchor.program_module_name,
             stems: anchor.stems,
             origins: anchor.origins,
+            plugins_realized: false,
         };
 
         // Reserve only identities this concrete unit has already proved it will publish. The
@@ -1215,6 +1216,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
                 symbols.coroutine_runtime(),
                 symbols.enum_entries_factory(),
                 &dispatched_classes,
+                symbols.number_runtime(),
             ) {
                 release_unit_reservations(
                     support_state,

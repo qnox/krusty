@@ -49,7 +49,7 @@ use super::common_core::native_backend::{native_image, run_native_image, NativeB
 const RECORD_ORACLE: &str = "KRUSTY_RECORD_NATIVE_PROCESS_ORACLE";
 
 fn programs_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/native_process")
+    Path::new(krusty::toolchain::checkout_root()).join("tests/native_process")
 }
 
 fn oracle_version() -> KotlinVersion {
