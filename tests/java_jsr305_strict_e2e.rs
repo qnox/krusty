@@ -157,7 +157,8 @@ const DECLARED: &[(&str, &str)] = &[
          import javax.annotation.CheckForNull;\n\
          import javax.annotation.meta.TypeQualifierDefault;\n\
          import java.lang.annotation.*;\n\
-         @CheckForNull @TypeQualifierDefault(ElementType.FIELD)\n\
+         import static java.lang.annotation.ElementType.FIELD;\n\
+         @CheckForNull @TypeQualifierDefault(FIELD)\n\
          @Retention(RetentionPolicy.RUNTIME)\n\
          public @interface NullableFields {}\n",
     ),
@@ -246,5 +247,57 @@ fn each_annotation_takes_its_own_level() {
         &classpath,
         &["-Xjsr305=@lib.Maybe:strict"],
         &[&maybe, &migrated, &title],
+    );
+}
+
+/// The same declarations as Java sources of the compilation: the package default, a default and
+/// nicknames the sources declare themselves, and a class that carries them.
+#[test]
+fn java_sources_declare_nicknames_and_defaults_too() {
+    let mut sources = DECLARED.to_vec();
+    sources.push((
+        "other/package-info.java",
+        "@javax.annotation.ParametersAreNonnullByDefault\npackage other;\n",
+    ));
+    sources.push((
+        "other/Store.java",
+        "package other;\n\
+         public class Store {\n\
+         \x20   public void save(String s) {}\n\
+         \x20   public static final class Nested { public void save(String s) {} }\n\
+         }\n",
+    ));
+    let store = "Use.kt:12:44: null cannot be a value of a non-null type 'String'.";
+    let nested = "Use.kt:13:54: null cannot be a value of a non-null type 'String'.";
+    let kotlin = format!(
+        "{}fun store(store: other.Store) = store.save(null)\n\
+         fun nested(nested: other.Store.Nested) = nested.save(null)\n",
+        DECLARED_USE
+    );
+    sources.push(("Use.kt", &kotlin));
+    let result = common::compiler_diagnostics_with_shared_args(
+        &sources,
+        &[jsr305()],
+        &["-Xjsr305=strict".to_string()],
+    );
+    let expected = [
+        unsafe_call("2:39"),
+        "Use.kt:5:31: null cannot be a value of a non-null type 'String'.".to_string(),
+        unsafe_call("7:47"),
+        unsafe_call("8:56"),
+        unsafe_call("9:29"),
+        "Use.kt:11:20: null cannot be a value of a non-null type 'String'.".to_string(),
+        store.to_string(),
+        nested.to_string(),
+    ];
+    assert_eq!(result.krusty_code, 1, "{}", result.krusty_stderr);
+    assert_eq!(result.reference_code, 1, "{}", result.reference_stderr);
+    assert_eq!(
+        common::rendered_error_blocks(&result.reference_stderr, true),
+        expected
+    );
+    assert_eq!(
+        common::rendered_error_blocks(&result.krusty_stderr, true),
+        expected
     );
 }
