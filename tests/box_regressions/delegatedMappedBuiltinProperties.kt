@@ -1,3 +1,8 @@
+// TARGET_BACKEND: JVM
+// PLATFORM-SPECIFIC: delegating `CharSequence` and `Map.Entry` forwards each Kotlin property through
+// its JVM getter and a bridge method, a class shape that exists only on the JVM. Native and Wasm do
+// not yet emit the delegated `length` getter of a library `CharSequence` at all.
+
 interface Action {
     fun run(): String
 }
