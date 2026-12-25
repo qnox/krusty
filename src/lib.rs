@@ -89,4 +89,6 @@ pub mod worker_pool;
 #[cfg(test)]
 mod architecture;
 #[cfg(test)]
+mod klib_fixtures;
+#[cfg(test)]
 mod local_property_accessor_tests;

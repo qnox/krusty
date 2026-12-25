@@ -1,5 +1,5 @@
 //! PLATFORM-SPECIFIC: the Native consumer imports a KLIB that kotlinc-native 2.2.21 produced
-//! (`tests/fixtures/klib_private_member/holder.klib`, built from `Holder.kt` beside it). That
+//! (`tests/fixtures/klib_private_member/Holder.kt`, built at test time; no archive is committed). That
 //! compiler serializes a class's private inline member under a public identity, as kotlinx
 //! serialization 1.9.0's `StreamingJsonEncoder.composerAs` is, so the consumer lowers the
 //! library's own calls of a member no provider publishes. The portable program is
@@ -38,8 +38,14 @@ fn a_library_private_inline_member_is_emitted_with_the_class_that_calls_it() {
     let root = std::env::var_os("KRUSTY_KOTLIN_NATIVE")
         .map(std::path::PathBuf::from)
         .expect("the caller requires an official Native distribution");
-    let library = std::path::Path::new(krusty::toolchain::checkout_root())
-        .join("tests/fixtures/klib_private_member/holder.klib");
+    // kotlinc-native 2.2.21 is the release that serializes a class's private inline member under
+    // a public identity, so the library is built by that release, not by the harness's.
+    let library = crate::fixture_klib_native_support::native_library_klib(
+        "2.2.21",
+        "holder",
+        &[],
+        &[("Holder.kt", include_str!("fixtures/klib_private_member/Holder.kt"))],
+    );
     let libraries = KlibLibraries::open(&[
         KlibLibraryInput::platform_stdlib(
             root.join("klib/common/stdlib"),

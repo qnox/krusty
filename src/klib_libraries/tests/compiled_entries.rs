@@ -155,8 +155,7 @@ fn an_external_declaration_can_share_a_path_with_unclaimed_ir() {
 
 #[test]
 fn a_private_ir_member_at_the_same_path_does_not_claim_a_public_declaration() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_private_member/holder.klib");
+    let path = crate::klib_fixtures::private_member();
     let archive = KlibArchive::open(&path).expect("open the kotlinc fixture");
     let holder = archive
         .package_fragments()
