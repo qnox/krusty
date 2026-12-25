@@ -34,6 +34,9 @@ pub struct KlibBodyClassContract {
     pub(crate) primary_constructor: Option<KlibPublicIdSignature>,
     /// Visibility recorded by the producer for that exact primary declaration.
     pub(crate) primary_constructor_visibility: Option<Visibility>,
+    /// The class is private, or nested in a private class: no source names it, so only an exact
+    /// dependency identity reaches its members.
+    pub(crate) hidden: bool,
     /// Entries the provider paired after authenticating the plugin's parameter changes.
     pub(crate) compiled_constructors: Arc<[CompiledConstructorEntry]>,
     /// For the generated companion of a Native interop struct, which has no body: what its

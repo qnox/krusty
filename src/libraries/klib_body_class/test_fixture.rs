@@ -47,6 +47,7 @@ pub(crate) fn generic_member_declaration() -> (KlibBodyClassContract, KlibDepend
         is_external: false,
         primary_constructor: None,
         primary_constructor_visibility: None,
+        hidden: false,
         compiled_constructors: Default::default(),
     };
     (class, callable)

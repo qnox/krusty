@@ -329,8 +329,7 @@ fn admit<'a, 'b>(
                     }
                     if property.backing_field.is_some()
                         && accessor.body.is_some()
-                        && accessor.base.origin
-                            == super::function_lowering::DEFAULT_PROPERTY_ACCESSOR
+                        && accessor.base.origin == crate::klib_libraries::DEFAULT_PROPERTY_ACCESSOR
                         && accessor.overridden.is_empty()
                         && (!open
                             || crate::metadata::semantic::declaration_modality(accessor.base.flags)

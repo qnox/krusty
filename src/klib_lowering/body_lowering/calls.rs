@@ -1332,7 +1332,9 @@ impl BodyLowering<'_> {
         }
         let singleton_dispatch = linked.singleton_dispatch;
         let expanded = match &callee {
-            Callee::Local { function, .. } if self.ir.inline_only_fns.contains(function) => {
+            Callee::Local { function, .. } | Callee::LocalWithDefaults { function, .. }
+                if self.ir.inline_only_fns.contains(function) =>
+            {
                 Some(*function)
             }
             _ => None,

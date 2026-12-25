@@ -75,6 +75,7 @@ pub(crate) fn serialized_class_contract(
         is_external: crate::metadata::semantic::class_is_external(class.base.flags),
         primary_constructor,
         primary_constructor_visibility,
+        hidden: declaration_visibility(class.base.flags) == crate::types::Visibility::Private,
         compiled_constructors: Default::default(),
         struct_type: None,
     })

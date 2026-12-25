@@ -68,6 +68,7 @@ pub(crate) fn eliminate(
         dead_code_removed,
         &(0..0),
         keeps_markers,
+        false,
     )
 }
 
@@ -75,7 +76,13 @@ pub(crate) fn eliminate(
 /// hold the caller's variables the body reaches in place, which the caller reads after the body,
 /// so a store to one is never a temporary.
 pub(crate) fn eliminate_before_inlining(method: &mut MethodNode, owned: &Range<u16>) {
-    run(method, &BTreeSet::new(), false, false, owned, true);
+    run(method, &BTreeSet::new(), false, false, owned, true, false);
+}
+
+/// The same pass over a body a splice already put into its caller: the `nop`s the splice placed
+/// stay for the caller's own sweep, as kotlinc has none of them when it preprocesses the body.
+pub(crate) fn eliminate_spliced_body(method: &mut MethodNode, owned: &Range<u16>) {
+    run(method, &BTreeSet::new(), false, false, owned, true, true);
 }
 
 fn run(
@@ -85,6 +92,7 @@ fn run(
     dead_code_removed: bool,
     owned: &Range<u16>,
     keeps_markers: bool,
+    keeps_spliced_nops: bool,
 ) -> Option<Elimination> {
     // A body with suspend inline markers waits for its state machine: kotlinc leaves it untouched.
     let marked = method.nodes.iter().any(is_suspend_inline_marker);
@@ -93,6 +101,9 @@ fn run(
     }
     let original = method.nodes.clone();
     let mut body = Body::take(method);
+    if keeps_spliced_nops {
+        body.keep_present_nops();
+    }
     let rewritten = rewrite(
         &mut body,
         method,
