@@ -53,6 +53,9 @@ struct DependencyExport {
     /// The entry an ordinary call to an overridable member goes through, which dispatches on
     /// the receiver; [`Self::symbol`] stays the member's own body.
     dispatch_entry: Option<String>,
+    /// Whether the export is a forwarder of a bodyless member, which takes the member's receiver
+    /// as its first parameter: its default entry numbers that receiver among the masked operands.
+    forwards_receiver: bool,
 }
 
 /// One source function this target must publish for dependent source modules.
@@ -580,6 +583,7 @@ impl Backend for CraneliftBackend {
                     .singleton_extension_unread_receiver(callable),
                 default_entry: default_entry.clone(),
                 dispatch_entry: dispatch_entry.clone(),
+                forwards_receiver: file.ir.facts(callable).forwards_receiver,
             };
             if state
                 .dependency_symbols
@@ -642,6 +646,7 @@ impl Backend for CraneliftBackend {
                     singleton_extension_receiver: None,
                     default_entry: Some(default_entry.clone()),
                     dispatch_entry: None,
+                    forwards_receiver: false,
                 },
             );
             dependency_exports.insert(
