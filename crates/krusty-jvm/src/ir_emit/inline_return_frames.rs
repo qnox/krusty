@@ -369,7 +369,25 @@ impl Emitter<'_> {
         slot: u16,
         code: &mut CodeBuilder,
     ) {
+        // The `Unit` object a suspend callee's frame stores is materialized right after the lambda
+        // that produced it ends. kotlinc's lambda locals begin after that store, which keeps it:
+        // a store no local covers or precedes is a temporary the optimizer drops.
+        const GETSTATIC: u8 = 0xb2;
+        let materialized_at = code
+            .bytes
+            .len()
+            .checked_sub(3)
+            .filter(|&start| ty == Ty::obj("kotlin/Unit") && code.bytes[start] == GETSTATIC);
         store(ty, slot, code);
+        if let Some(start) = materialized_at {
+            let after = code.bytes.len() as u16;
+            code.repeat_inline_frame_locals(
+                (start as u16).saturating_sub(2)..=start as u16,
+                after,
+                1,
+            );
+            code.nop();
+        }
         if let Some(returned) = self.inline_returns.take_lambda_return(store_expression) {
             self.mark_lambda_return(returned, code);
         }
