@@ -17,7 +17,6 @@ use crate::resolve::selected_result_publication::{
     CompactSelectedResultPublication, SelectedMember, SelectedSignature,
 };
 
-mod cast_narrowing;
 mod constructor_expectations;
 mod result_approximation;
 mod result_constraints;
@@ -689,31 +688,12 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         if !self.project_graph_type_spelling_sites(graph, syntax, written) {
             return Err(Self::failure());
         }
-        // A classifier written without arguments that declares some is bare: the operand's type
-        // determines them, by the rule the body checker applies to the same written type.
-        let class = written.non_null();
         let module = crate::module_symbols::ModuleSymbols::for_file(self.table, scope.source.raw());
-        let source = self.source_over(&module);
-        let applied = match class.kotlin_class_internal() {
-            Some(name)
-                if class.type_args().is_empty()
-                    && self
-                        .with_resolver(scope, |resolver| resolver.classifier(name))
-                        .is_ok_and(|shape| !shape.type_params.is_empty()) =>
-            {
-                let proven = crate::symbol_resolver::apply_subtype_arguments_from_supertype(
-                    &source,
-                    class,
-                    operand.get().approximate_captures().non_null(),
-                );
-                if written.is_nullable() {
-                    Ty::nullable(proven)
-                } else {
-                    proven
-                }
-            }
-            _ => written,
-        };
+        let applied = crate::symbol_resolver::cast_target_with_operand_arguments(
+            &self.source_over(&module),
+            operand.get(),
+            written,
+        );
         crate::fir::ResolvedTy::new(applied).map_err(|_| Self::failure())
     }
 
@@ -3920,8 +3900,10 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         origin: crate::fir::OriginId,
         operands: &[crate::fir::ResolvedTy],
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
-        cast_narrowing::least_upper_bound(self.table, scope, origin, operands)
-            .map_err(|_| Self::failure())
+        crate::resolve::cast_narrowing::signature_evaluation::least_upper_bound(
+            self.table, scope, origin, operands,
+        )
+        .map_err(|_| Self::failure())
     }
 
     fn make_nullable(
@@ -3945,8 +3927,10 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         original: crate::fir::ResolvedTy,
         target: crate::fir::ResolvedTy,
     ) -> Result<crate::fir::ResolvedTy, crate::fir::DiagnosticId> {
-        cast_narrowing::narrow_successful_cast(self.table, scope, original, target)
-            .map_err(|_| Self::failure())
+        crate::resolve::cast_narrowing::signature_evaluation::narrow_successful_cast(
+            self.table, scope, original, target,
+        )
+        .map_err(|_| Self::failure())
     }
 
     fn call_proves_argument_non_null(

@@ -684,9 +684,11 @@ pub trait SignatureSemantics:
         scope: SignatureScope,
         origin: OriginId,
         syntax: HeaderTypeId,
-        operand: ResolvedTy,
+        _operand: ResolvedTy,
         graph: &SignatureGraph,
-    ) -> Result<ResolvedTy, DiagnosticId>;
+    ) -> Result<ResolvedTy, DiagnosticId> {
+        self.resolve_type(scope, origin, syntax, graph)
+    }
 
     fn select_value(
         &self,
