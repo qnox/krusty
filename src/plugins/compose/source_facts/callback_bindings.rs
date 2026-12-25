@@ -324,6 +324,7 @@ impl BodyScope<'_> {
                     path,
                     callee: None,
                     sibling: 0,
+                    variable: None,
                 },
                 direct_calls,
                 rejections,

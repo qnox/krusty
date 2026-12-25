@@ -11,6 +11,8 @@ queue:
   parallel-tries: 12
   auto-try-delay: 3m
   auto-try-drafts: true
+  find-suspects: watch
+  require-try-pass: true
 ci:
   required-check: ci-and-conformance
   pr-report: check-run

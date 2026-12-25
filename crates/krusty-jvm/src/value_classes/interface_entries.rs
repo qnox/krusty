@@ -79,6 +79,7 @@ pub(super) fn materialize(
                 target_name: None,
                 property_implementation: None,
                 suspends: false,
+                forwarded_member: None,
             });
         }
         targets.insert(implementation, name);
@@ -159,7 +160,9 @@ fn implementation_accessors(
     if edge.implementation_getter.is_some() || edge.implementation_setter.is_some() {
         return (edge.implementation_getter, edge.implementation_setter);
     }
-    let krusty::fir::ResolvedPropertyOverrideTarget::Module(property) = edge.implementation else {
+    let Some(krusty::fir::ResolvedPropertyOverrideTarget::Module(property)) =
+        edge.implementation.checked()
+    else {
         return (None, None);
     };
     match ir.local_property_layouts.get(&property) {

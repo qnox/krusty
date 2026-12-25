@@ -110,8 +110,9 @@ impl KeyPath<'_> {
         callee: &str,
         sibling: u32,
         argument: u32,
+        variable: Option<&str>,
     ) -> i32 {
-        java_string_hash(&self.lambda_path(lambda, callee, sibling, argument))
+        java_string_hash(&self.lambda_path(lambda, callee, sibling, argument, variable))
     }
 
     /// The path `lambda_key` hashes, which the declarations in the lambda extend.
@@ -121,12 +122,19 @@ impl KeyPath<'_> {
         callee: &str,
         sibling: u32,
         argument: u32,
+        variable: Option<&str>,
     ) -> String {
         let call = match sibling {
             0 => format!("call-{callee}"),
             n => format!("call-{callee}:{n}"),
         };
-        format!("fun-{lambda}/arg-{argument}/{call}/{}", self.path())
+        // A call that initializes a local is entered under the local (`DurableKeyTransformer`'s
+        // `visitVariable`), which makes it the only child of its own scope.
+        let variable = variable.map_or_else(String::new, |name| format!("/val-{name}"));
+        format!(
+            "fun-{lambda}/arg-{argument}/{call}{variable}/{}",
+            self.path()
+        )
     }
 }
 
@@ -189,11 +197,11 @@ mod tests {
             class: None,
         };
         assert_eq!(
-            card.lambda_key("$anonymous$()Unit", "Box", 0, 0),
+            card.lambda_key("$anonymous$()Unit", "Box", 0, 0, None),
             -300906309
         );
         assert_eq!(
-            card.lambda_key("$anonymous$()Unit", "Box", 1, 0),
+            card.lambda_key("$anonymous$()Unit", "Box", 1, 0, None),
             -1215453532
         );
     }
@@ -210,7 +218,7 @@ mod tests {
             class: None,
         };
         assert_eq!(
-            screen.lambda_key("String.$anonymous$()Unit", "Box", 0, 0),
+            screen.lambda_key("String.$anonymous$()Unit", "Box", 0, 0, None),
             -1501324879
         );
     }
@@ -227,7 +235,7 @@ mod tests {
             class: None,
         };
         let marker = |lambda, callee, sibling| {
-            placed_lambda_marker_key(screen.lambda_key(lambda, callee, sibling, 0), 2, 9)
+            placed_lambda_marker_key(screen.lambda_key(lambda, callee, sibling, 0, None), 2, 9)
         };
         assert_eq!(marker("Sc.$anonymous$()Unit", "Rcv", 0), 164465008);
         assert_eq!(marker("$anonymous$()Unit", "Plain", 0), -1634122829);

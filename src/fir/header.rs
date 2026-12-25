@@ -46,7 +46,7 @@ pub(crate) mod actualization;
 pub(crate) use actualization::AnnotationConstructorDefaults;
 pub use actualization::{
     actualization, actualized_declaration_pairs, matched_expect_declarations, Actualization,
-    ActualizationTypeBindings, ActualizedDeclarationPair, ExpectActualMismatches,
+    ActualizationTypeBindings, ActualizedDeclarationPair, AmbiguousExpect, ExpectActualMismatches,
     UnactualizedMembers,
 };
 
@@ -835,6 +835,7 @@ fn extract_file_stub_inventory(
             visibility: function.visibility,
             flags: DeclarationFlags::default()
                 .with(DeclarationFlags::INLINE, function.is_inline())
+                .with(DeclarationFlags::EXTERNAL, function.is_external())
                 .with(DeclarationFlags::FINAL, function.is_final())
                 .with(DeclarationFlags::OPEN, function.is_open())
                 .with(DeclarationFlags::OVERRIDE, function.is_override())
@@ -1105,8 +1106,11 @@ fn extract_file_stub_inventory(
                 signature_inference: None,
                 initialization_order: None,
                 kind: DeclarationKind::Constructor,
-                visibility: class.primary_ctor_visibility,
-                flags: DeclarationFlags::default(),
+                visibility: class.primary_ctor_modifiers.visibility,
+                flags: DeclarationFlags::default().with(
+                    DeclarationFlags::ACTUAL,
+                    class.primary_ctor_modifiers.is_actual,
+                ),
             });
         }
         if let Some(companion) = class.companion {

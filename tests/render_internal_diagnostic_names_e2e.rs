@@ -757,6 +757,59 @@ fun h(a: A) {}
                 "WrongTypeArgs.kt:7:10: error: [WRONG_NUMBER_OF_TYPE_ARGUMENTS] One type argument expected for 'typealias A<T> = List<T>'.",
             ],
         },
+        // A delegation call with an unknown named argument leaves its required parameters unfilled:
+        // kotlinc reports each at the `super` keyword, then the unknown name.
+        Case {
+            file: "DelegationMissing.kt",
+            source: "\
+open class A(val x: Int, val y: Int)
+class B : A {
+    constructor() : super(z = 1)
+}
+",
+            arguments: &[],
+            diagnostics: &[
+                "DelegationMissing.kt:3:21: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'x'.",
+                "DelegationMissing.kt:3:21: error: [NO_VALUE_FOR_PARAMETER] No value passed for parameter 'y'.",
+                "DelegationMissing.kt:3:27: error: [NAMED_PARAMETER_NOT_FOUND] No parameter with name 'z' found.",
+            ],
+        },
+        // A reference to an overloaded top-level function that nothing expected narrows: kotlinc
+        // reports the ambiguity on the name and lists every candidate.
+        Case {
+            file: "AmbiguousReference.kt",
+            source: "\
+fun foo(a: Int) {}
+fun foo(a: String) {}
+val r = ::foo
+fun use(f: (Int) -> Unit) {}
+fun g() { use(::foo) }
+",
+            arguments: &[],
+            diagnostics: &[
+                "AmbiguousReference.kt:3:11: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "fun foo(a: Int): Unit",
+                "fun foo(a: String): Unit",
+            ],
+        },
+        // A reference to a property name that two explicit imports bring in: kotlinc reports the
+        // ambiguity on the name and lists each property declaration.
+        Case {
+            file: "AmbiguousPropertyReference.kt",
+            source: "\
+import A.p
+import B.p
+object A { val p: Int = 1 }
+object B { val p: String = \"\" }
+val r = ::p
+",
+            arguments: &[],
+            diagnostics: &[
+                "AmbiguousPropertyReference.kt:5:11: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "val p: Int",
+                "val p: String",
+            ],
+        },
         // A block body that can reach its end where a value is required: kotlinc reports it at the
         // body's closing brace, for functions, accessors and local functions alike.
         Case {

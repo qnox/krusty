@@ -212,6 +212,12 @@ impl TypeName {
         type_names().path_cmp(self.name_id(), other.name_id())
     }
 
+    /// Lexicographic Kotlin FQ-name ordering (`pkg.Outer.Inner`), matching `kotlinc`'s
+    /// `ClassId.asSingleFqName().asString()` order without rendering.
+    pub fn fq_name_cmp(self, other: TypeName) -> std::cmp::Ordering {
+        type_names().fq_name_cmp(self.name_id(), other.name_id())
+    }
+
     /// Existing classifier nested directly in `self`, without rendering or interning a probe.
     pub fn existing_nested_child(self, nested: &str) -> Option<TypeName> {
         type_names()

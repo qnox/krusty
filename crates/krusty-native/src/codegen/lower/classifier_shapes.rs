@@ -809,7 +809,7 @@ impl<'a> FileLowering<'a> {
             } else if slots.has_next != 0 && slots.next != 0 {
                 Some(CollectionShape::Iterator)
             } else {
-                None
+                self.library_superclass_walk_shape(id)
             };
             if let Some(shape) = shape {
                 let name = self.ir.classes[id as usize].fq_name;
@@ -853,6 +853,23 @@ impl<'a> FileLowering<'a> {
                 }
             }
         }
+    }
+
+    /// The shape a class is walked as through the library class it extends: one this file does
+    /// not declare, so its descriptor carries no thunk of its own, but whose own thunks the runtime
+    /// reads through the superclass chain (`KT_WALK`). A library class answering for an iterable
+    /// or an iterator walks its subclasses through their own `iterator()`, `hasNext` and `next`.
+    fn library_superclass_walk_shape(&self, class: ClassId) -> Option<CollectionShape> {
+        let mut at = class;
+        while let Some(parent) = self.model.layout(at).superclass {
+            at = parent;
+        }
+        let superclass = self.ir.classes[at as usize].superclass;
+        if self.ir.class_id_by_name(superclass).is_some() {
+            return None;
+        }
+        self.collection_shape(superclass)
+            .filter(|shape| matches!(shape, CollectionShape::Iterable | CollectionShape::Iterator))
     }
 
     pub(super) fn walkable_shape(&self, ty: Ty) -> Option<CollectionShape> {
