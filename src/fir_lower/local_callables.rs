@@ -1054,23 +1054,39 @@ impl BodyLowering<'_> {
                         return self.class_storage_read(owner, field);
                     }
                 }
-                let slot = if depth == 0 {
-                    self.value_slot(capture.source.value().ok_or(
-                        FirLoweringFailure::MissingCapture {
-                            enclosing_depth: depth,
-                            source: capture.source,
-                        },
-                    )?)
+                let (slot, stability) = if depth == 0 {
+                    let value =
+                        capture
+                            .source
+                            .value()
+                            .ok_or(FirLoweringFailure::MissingCapture {
+                                enclosing_depth: depth,
+                                source: capture.source,
+                            })?;
+                    (
+                        self.value_slot(value),
+                        self.binding_stability.get(&value).copied(),
+                    )
                 } else {
-                    self.capture_slots
-                        .get(&(depth - 1, capture.source))
-                        .map(|capture| capture.slot)
-                        .ok_or(FirLoweringFailure::MissingCapture {
+                    let copy = self.capture_slots.get(&(depth - 1, capture.source)).ok_or(
+                        FirLoweringFailure::MissingCapture {
                             enclosing_depth: depth - 1,
                             source: capture.source,
-                        })?
+                        },
+                    )?;
+                    (
+                        copy.slot,
+                        (copy.stable && !copy.shared_cell)
+                            .then_some(crate::ir::IrBindingStability::Stable),
+                    )
                 };
-                Ok(self.ir.add_expr(IrExpr::GetValue(slot)))
+                // The lambda's captured value says whether its binding can change, which the
+                // Compose pass reads to tell a captured `val` from a `var`.
+                let read = self.ir.add_expr(IrExpr::GetValue(slot));
+                if let Some(stability) = stability {
+                    self.ir.binding_read_stability.insert(read, stability);
+                }
+                Ok(read)
             })
             .collect()
     }
