@@ -47,19 +47,13 @@ impl Checker<'_> {
                 None if lt == Ty::Nothing || self.branch_result_is_open(lhs) => {
                     self.expr(&rhs_scope, rhs)
                 }
-                // A call fallback is the elvis call's second argument: its result variable stays
-                // open and is rebound against the left below, so a lambda may still return the
-                // nullable `Info?` that `cached ?: run { lookup() }` joins to. Any other fallback
-                // (`n ?: 0`) takes the left's non-null type, as an integer literal needs.
-                None if matches!(
-                    self.file
-                        .expr(conditional_branch::branch_value_expression(self.file, rhs)),
-                    Expr::Call { .. }
-                ) =>
-                {
-                    self.expr(&rhs_scope, rhs)
+                // The fallback is the elvis call's second argument: typed open, then fitted to the
+                // left's type variable, so integer constants and lambda results take the left's
+                // type whatever syntax the fallback has.
+                None => {
+                    let open = self.expr(&rhs_scope, rhs);
+                    self.fit_fallback_to_left(&rhs_scope, rhs, lt, open)
                 }
-                None => self.expr_expected(&rhs_scope, rhs, lt),
             };
             let fixed = self.expectation_fixes_branches(scope, e, conditional_expected);
             let rhs_evidence = self.branch_sibling_type(rhs, rt);
@@ -119,8 +113,20 @@ impl Checker<'_> {
                     flows.push(CompletedFlow::capture(self, &rhs_scope));
                 }
                 CompletedFlow::publish_common(self, scope, &flows);
-                let joined =
-                    conditional_branch::join_types(self, scope, conditional_expected, lt, rt, e);
+                let joined = conditional_branch::join_adapted_branches(
+                    self,
+                    scope,
+                    conditional_expected,
+                    conditional_branch::BranchValue {
+                        expression: lhs,
+                        ty: lt,
+                    },
+                    conditional_branch::BranchValue {
+                        expression: rhs,
+                        ty: rt,
+                    },
+                    e,
+                );
                 self.record_flexible_join(e, [lhs, rhs], joined, true);
                 self.publish_conditional_intersection(e, [(lhs, lt), (rhs, rt)], joined);
                 joined
@@ -135,6 +141,29 @@ impl Checker<'_> {
             result
         };
         self.set(e, t)
+    }
+
+    /// Re-solve an open fallback against the left operand's type when its own result cannot be
+    /// the elvis result, as the elvis call's one type variable takes both operands' bounds. A
+    /// fallback that cannot take the left's type (`n ?: i` with an `Int` beside a `Long?`) keeps
+    /// its own type and joins with the left's.
+    fn fit_fallback_to_left(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        rhs: ExprId,
+        left: Ty,
+        open: Ty,
+    ) -> Ty {
+        if open == Ty::Error || self.receiver_is_assignable(open, Ty::nullable(left)) {
+            return open;
+        }
+        let diagnostics = self.diags.diags.len();
+        let fitted = self.expr_expected(scope, rhs, left);
+        if fitted != Ty::Error && self.diags.diags.len() == diagnostics {
+            return fitted;
+        }
+        self.diags.diags.truncate(diagnostics);
+        self.expr(scope, rhs)
     }
 
     /// What a non-null value of the left operand proves, recorded on `target`: a stable `x` is
