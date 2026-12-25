@@ -81,19 +81,6 @@ impl Checker<'_> {
         }
     }
 
-    /// Record the selected `get` operator of the subscript `index` over `receiver`. Its receiver
-    /// is the call's receiver like a written call's, so the marks of its type arguments reach the
-    /// element it produces.
-    pub(super) fn record_indexed_get(
-        &mut self,
-        index: ExprId,
-        receiver: ExprId,
-        target: super::ResolvedCall,
-    ) {
-        self.record_flexible_call_inputs(index, Some(receiver), false);
-        self.resolved_calls.insert(index, target);
-    }
-
     /// An extension call's explicit `receiver` is the argument of the extension's receiver
     /// parameter, and kotlinc's implicit not-null cast guards it like one: a Java value is checked
     /// where the DECLARED receiver (`Iterable<T>`) rejects `null`, against the receiver as the
@@ -182,6 +169,19 @@ impl Checker<'_> {
         if self.has_enhanced_call_result(value) {
             self.narrow_platform_value(expected, value, PlatformNarrowing::Declaration);
         }
+    }
+
+    /// Record the selected `get` operator of the subscript `index` over `receiver`. Its receiver
+    /// is the call's receiver like a written call's, so the marks of its type arguments reach the
+    /// element it produces.
+    pub(super) fn record_indexed_get(
+        &mut self,
+        index: ExprId,
+        receiver: ExprId,
+        target: super::ResolvedCall,
+    ) {
+        self.record_flexible_call_inputs(index, Some(receiver), false);
+        self.resolved_calls.insert(index, target);
     }
 
     /// Whether `e` produces an enhanced result: a call whose value carries `EnhancedNullability`,
