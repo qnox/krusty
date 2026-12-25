@@ -7,12 +7,14 @@ mod return_labels;
 mod span_index;
 mod statement_render;
 mod traversal;
+mod underscore_names;
 use crate::diag::Span;
 use crate::kt_string::KtString;
 use crate::types::{ContextParameterKind, Visibility};
 use retained_defaults::{retain_class_default_spans, retain_param_default_spans};
 pub(crate) use return_labels::ReturnLabelSpans;
 use traversal::{any_class_decl_expr, any_fun_decl_expr, any_property_decl_expr};
+pub(crate) use underscore_names::UnescapedUnderscoreNames;
 
 mod backing_field_reads;
 mod binary_reference_tokens;
@@ -1930,16 +1932,8 @@ pub struct File {
     /// checker types it as a `suspend (…) -> …` function type; the lowerer builds a
     /// `SuspendLambda` state machine for it instead of a plain `FunctionN` closure.
     pub suspend_lambdas: crate::fx_hash::HashSet<u32>,
-    /// `ExprId.0` of each name reference written as underscores only and without back-ticks (`_`,
-    /// `__`). Such a name is reserved: kotlinc reports its use once the reference resolves, so the
-    /// checker consults this syntax fact rather than re-reading the spelling.
-    pub unescaped_underscore_names: crate::fx_hash::HashSet<u32>,
-    /// Start offset of each name written as underscores only and without back-ticks where the parser
-    /// expected a name to declare. The checker reports such a declaration as reserved.
-    pub unescaped_underscore_declarations: crate::fx_hash::HashSet<u32>,
-    /// Names of type parameters written as underscores only and without back-ticks. Every type
-    /// parameter introduces its name, so unlike a local's bare `_` none is an unused binding.
-    pub unescaped_underscore_type_parameters: Vec<Span>,
+    /// Parser-recorded spelling facts for unescaped underscore-only names (`_`, `__`, …).
+    pub(crate) unescaped_underscore_names: UnescapedUnderscoreNames,
     /// The EXPLICIT label a lambda literal was written with (`list.forEach outer@{ … }`), keyed by the
     /// lambda's `ExprId.0`. A labelled lambda REPLACES the implicit label (the callee's name) a
     /// `return@name` inside it targets, so the splicer must register `outer`, not `forEach`. Absent ⇒
@@ -2118,8 +2112,7 @@ impl File {
         self.local_delegates = Default::default();
         self.anon_fun_receivers = Default::default();
         self.suspend_lambdas = Default::default();
-        self.unescaped_underscore_names = Default::default();
-        self.unescaped_underscore_type_parameters = Default::default();
+        self.unescaped_underscore_names.clear();
         self.lambda_labels = Default::default();
         self.lambda_call_labels = Default::default();
         self.destructuring = Default::default();

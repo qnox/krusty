@@ -9,14 +9,17 @@ use crate::ast::{ClassDecl, Decl, File, Param};
 use crate::diag::{DiagSink, Span};
 
 pub(super) fn check(file: &File, diagnostics: &mut DiagSink) {
-    for parameter in &file.unescaped_underscore_type_parameters {
+    for parameter in file.unescaped_underscore_names.type_parameters() {
         diagnostics.report_error(
             *parameter,
             crate::diagnostic_wording::underscore_is_reserved(),
         );
     }
     let mut report = |name: Span| {
-        if file.unescaped_underscore_declarations.contains(&name.lo) {
+        if file
+            .unescaped_underscore_names
+            .contains_declaration(name.lo)
+        {
             diagnostics.report_error(name, crate::diagnostic_wording::underscore_is_reserved());
         }
     };
