@@ -7,6 +7,22 @@
 use super::*;
 
 impl BodyFirChecker<'_> {
+    pub(super) fn selected_enum_entry_property(
+        &self,
+        selected: crate::resolve::EnumEntryProperty,
+    ) -> Option<PropertyId> {
+        let owner = selected.owner?;
+        if self.index.declaration_anchor(owner)?.kind != crate::fir::DeclarationKind::EnumEntry {
+            return None;
+        }
+        let declaration = self.index.owned_declaration(
+            owner,
+            crate::fir::DeclarationKind::Property,
+            selected.sibling,
+        )?;
+        self.index.property_for_declaration(declaration)
+    }
+
     pub(super) fn enum_entry_kind(
         &mut self,
         expression: ExprId,
