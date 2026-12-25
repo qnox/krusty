@@ -42,6 +42,7 @@ mod constructor_linking;
 mod declared_parameters;
 use declared_parameters::{parameter_defaults, parameter_vararg};
 mod default_forwarders;
+use default_forwarders::{parameter_defaults, parameter_vararg};
 mod enum_materialization;
 mod fake_overrides;
 mod file_private_functions;

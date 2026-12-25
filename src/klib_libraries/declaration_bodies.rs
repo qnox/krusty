@@ -1072,8 +1072,6 @@ impl KlibDeclarationBodies {
         let signature = ir_signature(&identity.declaration);
         if let KlibDeclarationSignature::FileLocal { .. } = identity.declaration {
             let trees = &self.libraries[*self.modules.get(&identity.module)?];
-            // A member of a class private to its file is serialized under a file-local signature
-            // too: its tree declares it, as it declares a top-level function.
             let (arena, function) = trees.file_local_declared_function(&signature)?;
             return Some((trees, arena, function));
         }
@@ -2288,10 +2286,7 @@ impl KlibDeclarationBodies {
                 let mut roots = class_arena.class_materialization_roots(class);
                 let delegations = class_arena.class_superclass_delegations(class);
                 delegations.iter().for_each(|delegation| {
-                    if let Some(access) = class_arena
-                        .delegation(*delegation)
-                        .map(|(_, access)| access)
-                    {
+                    if let Some((_, access)) = class_arena.delegation(*delegation) {
                         superclass_delegations.push(&access.symbol);
                     }
                 });
