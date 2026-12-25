@@ -742,13 +742,15 @@ fn forwarding_method(
     method
 }
 
-/// The operand is a lambda literal: an `invokedynamic` lambda or an instance of its own class.
+/// The operand is a lambda literal, an `invokedynamic` lambda or an instance of its own class, or
+/// the singleton of a function reference's class, which kotlinc builds the same way.
 fn is_lambda_literal(ir: &IrFile, value: ExprId) -> bool {
     match &ir.exprs[value as usize] {
         IrExpr::Lambda { .. } => true,
         IrExpr::New { internal, .. } => ir
             .class_id_by_name(*internal)
             .is_some_and(|class| ir.classes[class as usize].lambda.is_some()),
+        IrExpr::StaticInstance { owner, .. } => ir.classes[*owner as usize].func_ref.is_some(),
         _ => false,
     }
 }

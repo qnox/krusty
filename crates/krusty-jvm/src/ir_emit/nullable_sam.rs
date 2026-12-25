@@ -63,7 +63,7 @@ impl<'a> Emitter<'a> {
         // A literal realized as a class of its own is viewed as the function type it is stored as.
         if matches!(
             self.ir.exprs[*function as usize],
-            krusty::ir::IrExpr::New { .. }
+            krusty::ir::IrExpr::New { .. } | krusty::ir::IrExpr::StaticInstance { .. }
         ) {
             let function_type = self
                 .cw

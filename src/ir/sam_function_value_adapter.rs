@@ -14,8 +14,13 @@ impl IrFile {
     ) -> Option<(FunId, ExprId)> {
         // Only a Kotlin fun interface promises FunctionAdapter equality for a callable reference.
         // A Java SAM keeps the ordinary indy conversion kotlinc emits.
-        let function_adapter =
-            target.kotlin_interface && matches!(self.expr(function), IrExpr::CallableReference(_));
+        let projected_wrapper = self
+            .reference
+            .has(crate::kotlin_version::Quirk::ProjectedFunInterfaceReferenceNotFused)
+            && target.contravariant_parameters.contains(&true);
+        let function_adapter = target.kotlin_interface
+            && !projected_wrapper
+            && matches!(self.expr(function), IrExpr::CallableReference(_));
         target.function_adapter = function_adapter;
         target.wraps_function_value = !function_adapter;
         let arity = u8::try_from(target.parameters.len()).ok()?;

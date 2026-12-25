@@ -398,6 +398,15 @@ quirks! {
         kind: Output,
         platforms: [Jvm],
     }
+    /// A function reference converted to a fun interface whose converted slot is contravariantly
+    /// projected (`Consumer<in T>`) is wrapped by a separate adapter class, not fused with the
+    /// interface. Kotlin 2.5 fuses it like any other conversion.
+    ProjectedFunInterfaceReferenceNotFused {
+        since: None,
+        fixed_in: Some(KotlinVersion::V2_5_0),
+        kind: Output,
+        platforms: [Jvm],
+    }
     /// Nullable type checks put the non-null instance test before the null arm.
     NullableInstanceOfTestsNonNullFirst {
         since: None,
