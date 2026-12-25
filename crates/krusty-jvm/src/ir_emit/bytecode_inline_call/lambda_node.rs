@@ -1252,8 +1252,12 @@ impl Emitter<'_> {
                         Some(format!("${}", identity.source_name.as_ref()?))
                     }
                     krusty::ir::IrParameterRole::CapturedReceiver { ordinal } => {
-                        crate::capture_names::lifted_receiver(self.ir, impl_fn, ordinal as usize)
-                            .map(|(name, _)| name)
+                        crate::capture_names::lifted_receiver_field(
+                            self.ir,
+                            impl_fn,
+                            ordinal as usize,
+                        )
+                        .map(|(name, _)| name)
                     }
                     _ => None,
                 }
