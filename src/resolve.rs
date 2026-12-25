@@ -253,6 +253,7 @@ mod diagnostic_selection;
 mod eager_lambda_analysis;
 mod elvis_expression;
 mod integer_literal_types;
+mod local_callable_value;
 mod module_export_usage;
 mod type_test_narrowing;
 use type_test_narrowing::TypeTest;
@@ -23818,14 +23819,8 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
     c.publish_member_declaring_receivers();
     c.report_operator_of_overloads();
     c.report_unshaped_lambda_parameters();
-    for (call, warnings) in c.inferred_empty_intersection_warnings.take() {
-        if c.resolved_calls.contains_key(&call) {
-            let span = c.call_callee_name_span(call);
-            for (name, message) in warnings {
-                c.diags.warning_named(span, name, message);
-            }
-        }
-    }
+    c.report_returns_to_builtin_suspend();
+    c.report_inferred_empty_intersection_warnings();
     let (enhanced_values, contract_descriptions) =
         (c.enhanced_value_heads(), c.contract_description_calls());
     let builtin_implementations = match builtin_implementation::for_checked_unit(&c) {
@@ -28650,30 +28645,6 @@ impl<'a> Checker<'a> {
             &mut properties,
         );
         properties
-    }
-
-    /// Semantic function shape of a lexical value. An explicit/adapted function type belongs to the
-    /// binding and wins over the raw callable-reference signature retained behind a reflection type.
-    fn local_callable_type(
-        &self,
-        scope: &CheckerScope<'_>,
-        name: &str,
-    ) -> Option<(Ty, ReceiverFnValueOrigin)> {
-        let local = self.lookup(scope, name)?;
-        let nominal = self.local_narrowing(scope, name).unwrap_or(local.ty);
-        let semantic = nominal
-            .is_fun()
-            .then_some(nominal)
-            .or(local.callable_reference_type)
-            .or_else(|| {
-                crate::symbol_resolver::classifier_callable_signature(&self.fed_source(), nominal)
-            })?;
-        crate::trace_compiler!(
-            "resolve",
-            "callable value name={name} nominal={nominal:?} semantic={semantic:?} origin={:?}",
-            local.origin,
-        );
-        Some((semantic, local.origin))
     }
 
     fn receiver_is_assignable(&self, actual: Ty, expected: Ty) -> bool {

@@ -32,7 +32,7 @@ impl BodyFirChecker<'_> {
 
     /// The distinct plain (non-delegated) lexical bindings of `name`, nearest first: this body's
     /// scopes, then the values it captures from enclosing bodies.
-    fn lexical_binding_sources<'s>(
+    pub(super) fn lexical_binding_sources<'s>(
         &'s self,
         name: &'s str,
     ) -> impl Iterator<Item = (Option<u32>, LocalBinding)> + 's {

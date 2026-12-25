@@ -885,17 +885,17 @@ impl Emitter<'_> {
         self.transformed_suspensions.kept_for_inlining
     }
 
-    /// Record that call `e` was spliced in place rather than emitted as a real invoke, so it
-    /// opened no `BeforeSuspend` marker and must not emit a trailing `AfterSuspend`.
-    pub(super) fn note_spliced_suspension_call(&mut self, e: ExprId) {
-        self.transformed_suspensions.spliced.insert(e);
-    }
-
     /// Whether `e` is an invoke of an inline lambda parameter in a body kept for inlining: the
     /// inlining caller replaces it with the lambda's body, which may suspend, so the operands
     /// below it are held in locals as they are across any other suspension.
     pub(super) fn is_inlined_invoke(&self, e: ExprId) -> bool {
         self.transformed_suspensions.inlined.contains(&e)
+    }
+
+    /// Record that call `e` was spliced in place rather than emitted as a real invoke, so it
+    /// opened no `BeforeSuspend` marker and must not emit a trailing `AfterSuspend`.
+    pub(super) fn note_spliced_suspension_call(&mut self, e: ExprId) {
+        self.transformed_suspensions.spliced.insert(e);
     }
 
     /// Whether suspension point `e` is written between its markers.
