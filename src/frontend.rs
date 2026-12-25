@@ -27,6 +27,7 @@ pub(crate) use local_class_names::{
 };
 mod local_function_names;
 mod modifier_containing_declarations;
+mod modifier_pairs;
 mod no_expect_for_actual;
 mod plugin_declarations;
 mod published_declarations;
@@ -915,7 +916,7 @@ pub fn parse_source(src: &str, features: &LangFeatures, diags: &mut DiagSink) ->
 
 fn parse_source_kind(
     source: &SourceInput<'_>,
-    script_definition: &ScriptDefinition,
+    script_definition: Option<&ScriptDefinition>,
     features: &LangFeatures,
     diags: &mut DiagSink,
 ) -> (File, Vec<literal_spacing::SpacingError>) {
@@ -931,7 +932,7 @@ fn parse_source_kind(
             source.text,
             &tokens,
             source.file_stem,
-            script_definition,
+            script_definition.expect("a script source has its script definition"),
             features,
             diags,
         ),
@@ -1297,31 +1298,34 @@ where
     for (index, source) in sources.iter().enumerate() {
         diags.set_file(index as u32);
         let features = project_features.for_source(source.text);
-        let script_definition = source
-            .script_definition
-            .cloned()
-            .unwrap_or_else(|| ScriptDefinition::standard_for(features.reference()))
-            .on_classpath(|template| {
-                platform
-                    .platform
-                    .as_ref()
-                    .is_ok_and(|platform| platform.classifier(template).is_some())
-            });
+        // Only a script has a definition, and resolving it asks the classpath for its template.
+        let script_definition = (source.kind == SourceKind::KotlinScript).then(|| {
+            source
+                .script_definition
+                .cloned()
+                .unwrap_or_else(|| ScriptDefinition::standard_for(features.reference()))
+                .on_classpath(|template| {
+                    platform
+                        .platform
+                        .as_ref()
+                        .is_ok_and(|platform| platform.classifier(template).is_some())
+                })
+        });
         reparse_sources.sources.push(ReparseSource {
             kind: source.kind,
             is_common: source.is_common,
             fragment: source.fragment,
             text: source.text.into(),
             file_stem: source.file_stem.map(Into::into),
-            script_definition: (source.kind == SourceKind::KotlinScript)
-                .then(|| script_definition.clone()),
+            script_definition: script_definition.clone(),
             #[cfg(test)]
             parse_count: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
             released_before_collection: false,
         });
         let diagnostics_before = diags.diags.len();
-        let (mut file, spacing) = parse_source_kind(source, &script_definition, &features, diags);
+        let (mut file, spacing) =
+            parse_source_kind(source, script_definition.as_ref(), &features, diags);
         let parser_error = source.kind != SourceKind::Java
             && diags.diags[diagnostics_before..]
                 .iter()
