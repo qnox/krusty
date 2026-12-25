@@ -19,7 +19,15 @@ pub(super) fn factory_call(
 ) -> ExprId {
     let entry_serial_names = entry_serial_names(ir, class_id);
     let declares_serial_name = super::annotations::class_declares_serial_name(ir, class_id);
-    factory_call_with_names(ir, &entry_serial_names, declares_serial_name, name, enums)
+    let enum_class = Ty::obj_name(ir.classes[class_id as usize].fq_name);
+    factory_call_with_names(
+        ir,
+        enum_class,
+        &entry_serial_names,
+        declares_serial_name,
+        name,
+        enums,
+    )
 }
 
 /// The serializer kotlinc builds for an element whose type is a source enum WITHOUT a generated
@@ -82,6 +90,7 @@ pub(super) fn emit_plain_enum_serializer(ir: &mut IrFile, plan: PlainEnumSeriali
     let enums = enum_values_array(ir, plan.classifier);
     factory_call_with_names(
         ir,
+        Ty::obj_name(plan.classifier),
         &plan.entry_serial_names,
         plan.declares_serial_name,
         name,
@@ -149,6 +158,7 @@ fn entry_serial_names(ir: &IrFile, class_id: ClassId) -> Vec<Option<KtString>> {
 
 fn factory_call_with_names(
     ir: &mut IrFile,
+    enum_class: Ty,
     entry_serial_names: &[Option<KtString>],
     declares_serial_name: bool,
     name: ExprId,
@@ -159,7 +169,13 @@ fn factory_call_with_names(
     // mean “use that spelling”.
     if !declares_serial_name && entry_serial_names.iter().all(Option::is_none) {
         let runtime = SerializationRuntime::of(ir);
-        return SerializationRuntime::call(ir, &runtime.enum_simple, None, vec![name, enums]);
+        let call = SerializationRuntime::call(ir, &runtime.enum_simple, None, vec![name, enums]);
+        return SerializationRuntime::with_type_arguments(
+            ir,
+            call,
+            &runtime.enum_simple,
+            &[enum_class],
+        );
     }
 
     let names: Vec<ExprId> = entry_serial_names
@@ -197,7 +213,7 @@ fn factory_call_with_names(
     });
     let class_annotations = ir.add_expr(IrExpr::Const(IrConst::Null));
     let runtime = SerializationRuntime::of(ir);
-    SerializationRuntime::call(
+    let call = SerializationRuntime::call(
         ir,
         &runtime.enum_annotated,
         None,
@@ -208,7 +224,8 @@ fn factory_call_with_names(
             entry_annotations_array,
             class_annotations,
         ],
-    )
+    );
+    SerializationRuntime::with_type_arguments(ir, call, &runtime.enum_annotated, &[enum_class])
 }
 
 #[cfg(test)]
