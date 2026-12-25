@@ -871,14 +871,7 @@ pub(crate) fn lower_value_classes(
                 let physical_is_ref = f
                     .params
                     .get(k)
-                    .and_then(|parameter| {
-                        jvm_tys(std::slice::from_ref(parameter)).into_iter().next()
-                    })
-                    .is_some_and(|parameter| is_ref(&parameter));
-                // A flexible `T!` parameter holds its box whatever `T` is, so the guard a
-                // checked `EnhancedNullability` value carries stays.
-                let physical_is_ref =
-                    physical_is_ref || f.params.get(k).is_some_and(|t| t.is_platform_nullable());
+                    .is_some_and(parameter_guards::parameter_holds_reference);
                 if chk.is_some() && (!physical_is_ref || declared_drops_guard) {
                     *chk = None;
                 }
