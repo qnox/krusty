@@ -110,7 +110,6 @@ classes/kt5347.kt
 classes/kt633.kt
 classes/kt723.kt
 classes/nestedInitBlocksWithLambda.kt
-classes/typedDelegation.kt
 closures/captureInSuperConstructorCall/constructorParameterAndLocalCapturedInLambdaInLocalClass.kt
 closures/captureInSuperConstructorCall/localCapturedInAnonymousObjectInLocalClass2.kt
 closures/captureInSuperConstructorCall/localCapturedInLambdaInInnerClassInLocalClass.kt
