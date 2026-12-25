@@ -105,8 +105,10 @@ pub(super) fn same_type(classes: Option<&dyn TypeOracle>, left: Ty, right: Ty) -
         })
 }
 
-/// Whether `left` and `right` have one runtime representation, being one type but for `out`
-/// projections of their type arguments (`Box<out Any>` and `Box<Any>`).
+/// Whether `left` and `right` have one runtime representation: one classifier and arity whose type
+/// arguments differ in anything the targets erase (`Box<out Any>` and `Box<Any>`, `KClass<*>` and
+/// `KClass<out Any>`, `SegmentOrClosed<Segment<*>>` and `SegmentOrClosed<ChannelSegment<E>>`, the
+/// differences a producer leaves uncast). The arguments of an array stay part of its representation.
 ///
 /// This is not `same_type`: dropping `out` from an invariant slot changes what the type admits, so
 /// the two are different types. What makes the dropped projection harmless to a value is that every
@@ -134,12 +136,17 @@ pub(super) fn same_representation(left: Ty, right: Ty) -> bool {
         (TyKind::Obj(left_name, left_args), TyKind::Obj(right_name, right_args)) => {
             left_name == right_name
                 && left_args.len() == right_args.len()
-                && left_args
-                    .iter()
-                    .zip(right_args.iter())
-                    .all(|(left, right)| {
-                        same_representation(without_out(*left), without_out(*right))
-                    })
+                // An array's element type is its runtime class on the JVM; every other class
+                // argument is erased on all targets, so its instantiations share one representation.
+                && (!left_name.matches("kotlin/Array")
+                    || left_args
+                        .iter()
+                        .zip(right_args.iter())
+                        .all(|(left, right)| {
+                            matches!(left.kind(), TyKind::StarProjection(_))
+                                || matches!(right.kind(), TyKind::StarProjection(_))
+                                || same_representation(without_out(*left), without_out(*right))
+                        }))
         }
         _ => false,
     }
@@ -217,21 +224,31 @@ fn without_restated_variance(classes: &dyn TypeOracle, ty: Ty, flow: Flow) -> Ty
     }
 }
 
-/// Whether `ty` is held as a reference on every target: a class that is neither a primitive nor a
-/// value class, so its nullable and non-null values share one representation.
+/// Whether `ty` is held as a reference on every target: a function type, or a class that is neither
+/// a primitive nor a value class, so its nullable and non-null values share one representation.
 pub(super) fn held_as_reference(source: &dyn crate::symbol_source::SymbolSource, ty: Ty) -> bool {
     let ty = ty.non_null();
-    ty.obj_internal().is_some()
-        && ty.scalar_value_repr().is_none()
-        && ty
-            .obj_internal()
-            .and_then(|name| source.classifier(name))
-            .is_some_and(|class| class.value_underlying.is_none())
+    ty.is_fun()
+        || ty.obj_internal().is_some()
+            && ty.scalar_value_repr().is_none()
+            && ty
+                .obj_internal()
+                .and_then(|name| source.classifier(name))
+                .is_some_and(|class| class.value_underlying.is_none())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_function_value_is_held_as_a_reference_nullable_or_not() {
+        let action = Ty::fun(vec![Ty::obj("kotlin/Any")], Ty::Unit);
+        let source = crate::libraries::EmptySymbolSource;
+        assert!(held_as_reference(&source, action));
+        assert!(held_as_reference(&source, Ty::nullable(action)));
+        assert!(!held_as_reference(&source, Ty::Int));
+    }
 
     #[test]
     fn an_out_projection_of_an_argument_does_not_change_the_representation() {
@@ -251,13 +268,25 @@ mod tests {
             function(holder(Ty::out_projection(any))),
             function(holder(any))
         ));
-        // Another argument, another classifier or another nullability is another representation.
-        assert!(!same_representation(holder(string), holder(any)));
+        // A class argument is erased on every target: another instantiation of one class is one
+        // representation, as the value class a library's channel segments wrap shows
+        // (`SegmentOrClosed<Segment<*>>` and `SegmentOrClosed<ChannelSegment<E>>`).
+        assert!(same_representation(holder(string), holder(any)));
+        // An array keeps its element type as its runtime class, another classifier or another
+        // nullability is another representation.
+        let array = |element| Ty::obj_args("kotlin/Array", &[element]);
+        assert!(!same_representation(array(string), array(any)));
+        assert!(same_representation(array(string), array(string)));
         assert!(!same_representation(
             holder(any),
             Ty::obj_args("fixture/Other", &[any])
         ));
         assert!(!same_representation(holder(any), Ty::nullable(holder(any))));
+        // A star-projected argument is one representation with any other argument.
+        assert!(same_representation(
+            holder(Ty::star_projection(Ty::nullable(any))),
+            holder(Ty::out_projection(any))
+        ));
     }
 
     #[test]
