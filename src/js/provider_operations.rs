@@ -94,6 +94,7 @@ pub(super) fn realize(ir: &mut IrFile, callables: &CheckedBackendCallables) {
                     ty,
                     interface: false,
                     operation: None,
+                    declaration: None,
                 };
             }
             _ => {}

@@ -19,7 +19,10 @@
 #      touches scripts, the justfile or workflows, the script self-tests (`just lint-tests`);
 #   3. ONE cargo build of every test binary the later steps run, so the compiler is built once;
 #      then the clippy baseline, which waits for the build instead of running beside it (two rustc
-#      processes over the whole workspace exhaust a 16 GB machine);
+#      processes over the whole workspace exhaust a 16 GB machine). Cargo's job count is bounded by
+#      the memory the machine has free when each of these cargo runs starts (see cargo_jobs below),
+#      so a sandbox whose memory several builds share is not OOM-killed; an idle 16 GB, 4-CPU host
+#      still runs 4 jobs;
 #   4. the downloads the lib tests need and do not provision themselves (scripts/smoke-provision.sh:
 #      the plugin corpus jars and KLIB runtimes, the coroutines runtime, the target stdlib KLIBs;
 #      cached ones are skipped), then the lib tests of krusty and of the backend crates. A failed
@@ -159,6 +162,30 @@ if [ -n "${KRUSTY_SMOKE_PRINT_JVM_SCOPE:-}" ]; then
   exit 0
 fi
 
+# How many rustc processes cargo may run at once: one per CPU, but no more than the memory free
+# right now holds. The footprint is measured: building every test binary this script builds
+# (`cargo test --no-run --profile gate --lib -p krusty -p krusty-native -p krusty-wasm -p
+# krusty-jvm`) on a 4-CPU host peaked at 8.4 GiB of rustc resident memory in total with 4 jobs, so
+# 2048 MiB a job; the reservation covers the lint jobs that run beside the build (rustfmt peaked at
+# 0.7 GiB) and the host. The lib tests, by comparison, are one 1.3 GiB process. The free memory
+# (MemAvailable), not the total, is what counts: in a sandbox the agents' builds and test runs
+# share one memory limit, and the total says nothing about what another build left. An explicit
+# CARGO_BUILD_JOBS is the caller's choice and is kept. Asked again before each heavy cargo run.
+cargo_jobs_per_job_mib=2048
+cargo_jobs_reserved_mib=2048
+user_cargo_jobs="${CARGO_BUILD_JOBS:-}"
+cargo_jobs() {
+  [ -z "$user_cargo_jobs" ] || return 0
+  CARGO_BUILD_JOBS="$(bash scripts/memory-workers.sh --available "$cargo_jobs_per_job_mib" "$cargo_jobs_reserved_mib")"
+  export CARGO_BUILD_JOBS
+}
+# The job count alone, for the scenario test: no checks, no build.
+if [ "${KRUSTY_SMOKE_PRINT_CARGO_JOBS:-}" = 1 ]; then
+  cargo_jobs
+  printf '%s\n' "${CARGO_BUILD_JOBS:-}"
+  exit 0
+fi
+
 step "attribution and outcome lists ($fork..HEAD)"
 bash scripts/check-attribution.sh "$fork..HEAD"
 bash scripts/check-outcome-lists.sh "$fork" HEAD
@@ -258,6 +285,7 @@ for package in "${libs[@]}"; do build+=(-p "$package"); done
 [ -z "$lanes" ] || build+=(--test conformance)
 [ "${#e2e_modules[@]}" = 0 ] || build+=(--test e2e)
 step "building test binaries (${build[*]})"
+cargo_jobs
 artifacts="$(mktemp)"
 cargo test --no-run --profile gate "${build[@]}" --message-format=json \
   | tee >(jq -r 'select(.reason == "compiler-message") | .message.rendered // empty' >&2) \
@@ -278,6 +306,7 @@ binary() { # <target name> <target kind>
 build_cli() {
   [ -z "${KRUSTY_BIN:-}" ] || return 0
   step "building the CLI (beside the test binaries' units)"
+  cargo_jobs
   cargo build --profile gate "${build[@]}" -p krusty-cli --bin krusty
   export KRUSTY_BIN="${CARGO_TARGET_DIR:-$repo_root/target}/gate/krusty"
 }
@@ -289,6 +318,7 @@ finish_lint
 # OOM kill on a 16 GB machine even with one job each. So it runs here, once the build is done and
 # its rustc is gone, not beside it.
 step "clippy baseline on the merge with origin/master (after the build, never beside it)"
+cargo_jobs
 (cd "$merge_dir" && just clippy-baseline-check)
 
 # A download that fails does not stop the run: the lib tests that do not need it still run and a

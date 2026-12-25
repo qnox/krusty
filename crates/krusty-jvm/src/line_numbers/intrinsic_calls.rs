@@ -96,10 +96,25 @@ fn is_unsigned(ty: Ty) -> bool {
     ty.non_null().canonical_semantic().is_unsigned()
 }
 
-/// Whether `value` is the left value an elvis's temporary holds.
-fn is_elvis_operand(ir: &IrFile, value: ExprId) -> bool {
+/// Whether `value` is the left value an elvis's temporary holds, through any coercion around it.
+pub(crate) fn is_elvis_operand(ir: &IrFile, value: ExprId) -> bool {
     ir.elvis_temporaries.keys().any(|&temporary| {
-        matches!(ir.expr(temporary), IrExpr::Variable { init: Some(init), .. } if *init == value)
+        let IrExpr::Variable {
+            init: Some(mut init),
+            ..
+        } = *ir.expr(temporary)
+        else {
+            return false;
+        };
+        loop {
+            if init == value {
+                return true;
+            }
+            match ir.expr(init) {
+                IrExpr::TypeOp { arg, .. } => init = *arg,
+                _ => return false,
+            }
+        }
     })
 }
 
