@@ -185,7 +185,8 @@ fun box(): String {{\n\
 /// Both compilers reject, and their diagnostics are recorded exactly rather than compared, because
 /// they still disagree about the formal nothing fixes: both keep `P` bound from the RECEIVER and
 /// report the argument against `Plug<App, …>`, but kotlinc renders the unfixed `B` as
-/// `uninferred B (…)` and adds CANNOT_INFER for it, while krusty renders its bound `Any`.
+/// `uninferred B (…)` and adds CANNOT_INFER for it, while krusty binds `B` from the argument
+/// (`Cfg`), so the lambda body resolves and no second error follows.
 /// Converging that is its own work. What this fixture pins is that the call is refused, and by
 /// exactly these diagnostics, so a future change to the solve cannot start accepting it unnoticed.
 #[test]
@@ -210,22 +211,14 @@ fun probe() {{\n\
     assert_eq!(common::compiler_errors(&result.krusty_stdout), []);
     assert_eq!(
         common::compiler_errors(&result.krusty_stderr),
-        [
-            common::CompilerError {
-                file: "Main.kt".to_string(),
-                line: 31,
-                column: 19,
-                message: "argument type mismatch: actual type is 'OtherPlug', but \
-                          'Plug<App, Any>' was expected."
-                    .to_string(),
-            },
-            common::CompilerError {
-                file: "Main.kt".to_string(),
-                line: 31,
-                column: 32,
-                message: "unresolved reference 'json'.".to_string(),
-            },
-        ]
+        [common::CompilerError {
+            file: "Main.kt".to_string(),
+            line: 31,
+            column: 19,
+            message: "argument type mismatch: actual type is 'OtherPlug', but \
+                          'Plug<App, Cfg>' was expected."
+                .to_string(),
+        },]
     );
     assert_eq!(
         common::compiler_errors(&result.reference_stderr),

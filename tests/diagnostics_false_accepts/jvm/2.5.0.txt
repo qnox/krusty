@@ -407,7 +407,6 @@ compiler/testData/diagnostics/tests/inference/pcla/stubTypes/capturedTypesId.kt
 compiler/testData/diagnostics/tests/inference/reportNotEnoughTypeInformationErrorsOnBlockExpressions.kt
 compiler/testData/diagnostics/tests/inference/resolveWithUnknownLambdaParameterType.kt
 compiler/testData/diagnostics/tests/inference/samConversionTopLevelFeatureDisabled.kt
-compiler/testData/diagnostics/tests/inference/typeMismatchOnUninferred.kt
 compiler/testData/diagnostics/tests/inference/upperBounds/inferringVariableByMaterializeAndUpperBound.kt
 compiler/testData/diagnostics/tests/inference/violatingUpperBoundForSelfTypeError.kt
 compiler/testData/diagnostics/tests/initializedAfterRethrow.kt

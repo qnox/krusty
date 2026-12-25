@@ -99,7 +99,7 @@ mod tests {
         assert_eq!(declared_nonnull_return(param), Some(param));
         assert_eq!(
             declared_nonnull_return(param.definitely_non_null()),
-            Some(Ty::ty_param("T", Ty::obj("kotlin/Any")))
+            Some(param)
         );
         assert_eq!(
             declared_nonnull_return(Ty::from(TyKind::DefinitelyNotNull(param))),
