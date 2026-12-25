@@ -903,7 +903,15 @@ mod provisioning_tests {
         let dest = work.join("cache/9.9.8");
         std::fs::create_dir_all(&dest).expect("create the destination");
         let done = std::sync::atomic::AtomicBool::new(false);
+        // A failed provisioner must end the reader's polling, or the scope never returns.
+        struct StopReader<'a>(&'a std::sync::atomic::AtomicBool);
+        impl Drop for StopReader<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
         std::thread::scope(|scope| {
+            let _stop = StopReader(&done);
             let reader = scope.spawn(|| {
                 let mut sightings = 0u32;
                 while !done.load(std::sync::atomic::Ordering::SeqCst) {
@@ -1002,7 +1010,18 @@ mod provisioning_tests {
         let requests = AtomicUsize::new(0);
         let dest = work.join("cache/9.9.7");
         let served_url = format!("http://{address}/kotlin-compiler.zip");
+        // A provisioner that fails to start must still end the accept loop, or the scope never
+        // returns.
+        struct WakeServer<'a>(&'a AtomicUsize, std::net::SocketAddr);
+        impl Drop for WakeServer<'_> {
+            fn drop(&mut self) {
+                self.0.store(usize::MAX / 2, Ordering::SeqCst);
+                let _ = std::net::TcpStream::connect(self.1)
+                    .and_then(|mut stream| stream.write_all(b"x"));
+            }
+        }
         std::thread::scope(|scope| {
+            let _wake = WakeServer(&requests, address);
             scope.spawn(|| {
                 for stream in listener.incoming() {
                     let Ok(mut stream) = stream else { return };
@@ -1046,10 +1065,6 @@ mod provisioning_tests {
                 .map(|provisioner| provisioner.join().expect("provisioner"))
                 .collect();
             let downloads = requests.load(Ordering::SeqCst);
-            // Wake the accept loop first, so a failed assertion below cannot hang the scope.
-            requests.store(usize::MAX / 2, Ordering::SeqCst);
-            let _ =
-                std::net::TcpStream::connect(address).and_then(|mut stream| stream.write_all(b"x"));
             for output in outputs {
                 assert!(
                     output.status.success(),
