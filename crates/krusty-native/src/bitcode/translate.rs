@@ -208,8 +208,9 @@ impl Translation<'_> {
                 let ValueKind::Constant(constant) = &value.kind else {
                     continue;
                 };
-                let Some(ty) = self.clif_type(name, value.ty)? else {
-                    return fail(name, "a constant of type void");
+                // A constant that is not a scalar stays unmaterialized; using one is the error.
+                let Ok(Some(ty)) = self.clif_type(name, value.ty) else {
+                    continue;
                 };
                 let materialized = match constant {
                     ConstantValue::Integer(number) if ty.is_int() => {
@@ -224,7 +225,7 @@ impl Translation<'_> {
                     ConstantValue::Null | ConstantValue::Undefined if ty == types::F64 => {
                         builder.ins().f64const(0.0)
                     }
-                    _ => return fail(name, "a constant of a kind that is not supported yet"),
+                    _ => continue,
                 };
                 values.insert(id as ValueId, materialized);
             }
@@ -299,6 +300,9 @@ fn operand(
 ) -> Result<cranelift_codegen::ir::Value, TranslateError> {
     match values.get(&id) {
         Some(value) => Ok(*value),
-        None => fail(helper, "it uses a global, which is not supported yet"),
+        None => fail(
+            helper,
+            "it uses a global or a constant that is not a number, which is not supported yet",
+        ),
     }
 }

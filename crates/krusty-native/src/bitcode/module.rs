@@ -118,6 +118,9 @@ pub enum ConstantValue {
     Null,
     Undefined,
     Integer(i64),
+    /// A constant of a kind this decoder does not read (a string, an aggregate, an expression):
+    /// it keeps its place in the value numbering, and a body that uses it is the error.
+    Unsupported(u32),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -402,15 +405,15 @@ impl Decoder {
                 CST_CODE_UNDEF | CST_CODE_POISON => ConstantValue::Undefined,
                 CST_CODE_INTEGER => {
                     let encoded = record.operands.first().copied().unwrap_or(0);
-                    // Sign in the low bit, magnitude above it.
+                    // Sign in the low bit, magnitude above it; a negative zero is the minimum.
                     let magnitude = (encoded >> 1) as i64;
-                    ConstantValue::Integer(if encoded & 1 == 1 {
-                        -magnitude
-                    } else {
-                        magnitude
+                    ConstantValue::Integer(match (encoded & 1, magnitude) {
+                        (1, 0) => i64::MIN,
+                        (1, _) => -magnitude,
+                        _ => magnitude,
                     })
                 }
-                other => return unsupported(format!("constant record {other}")),
+                other => ConstantValue::Unsupported(other),
             };
             let Some(ty) = ty else {
                 return unsupported("a constant before its type");

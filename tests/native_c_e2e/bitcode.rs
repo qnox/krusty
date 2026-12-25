@@ -245,3 +245,74 @@ fn a_helper_with_more_than_calls_and_returns_is_an_error_that_names_it() {
         "cannot translate the C helper `missing`: the library has no such function"
     );
 }
+
+/// Bitcode of `source` for the host, or `None` when the C compiler cannot write it.
+fn bitcode_of(compiler: &str, scratch: &Scratch, source: &str) -> Option<Module> {
+    let path = scratch.0.join("module.c");
+    std::fs::write(&path, source).unwrap();
+    let bitcode = scratch.0.join("module.bc");
+    let made = std::process::Command::new(compiler)
+        .args(["-O1", "-c", "-emit-llvm", "-o"])
+        .arg(&bitcode)
+        .arg(&path)
+        .output()
+        .expect("run the C compiler");
+    made.status
+        .success()
+        .then(|| Module::parse(&std::fs::read(&bitcode).unwrap()).expect("decode the module"))
+}
+
+#[test]
+fn an_unrelated_string_constant_does_not_stop_a_helper_that_never_uses_it() {
+    let Some(compiler) = c_compiler() else {
+        return;
+    };
+    let Some(target) = NativeTarget::host() else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let Some(module) = bitcode_of(
+        &compiler,
+        &scratch,
+        "const char text[] = \"unrelated\";\nextern int foo(int);\nint wrapper(int a) { return foo(a); }\nconst char *name(void) { return text; }\n",
+    ) else {
+        return;
+    };
+    translate(&module, &["wrapper"], target).expect("a wrapper that never reads the string");
+    let error = translate(&module, &["name"], target).expect_err("a global is not read yet");
+    assert_eq!(
+        error.to_string(),
+        "cannot translate the C helper `name`: it uses a global or a constant that is not a number, which is not supported yet"
+    );
+}
+
+#[test]
+fn the_most_negative_64_bit_integer_keeps_its_value() {
+    let Some(compiler) = c_compiler() else {
+        return;
+    };
+    let Some(target) = NativeTarget::host() else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let Some(module) = bitcode_of(
+        &compiler,
+        &scratch,
+        "extern long take(long, long);\nlong minimum(void) { return take(-9223372036854775807L - 1, 3); }\n",
+    ) else {
+        return;
+    };
+    let object = translate(&module, &["minimum"], target).expect("translate");
+    let main = scratch.0.join("main.c");
+    std::fs::write(
+        &main,
+        "#include <stdio.h>\nlong minimum(void);\nlong take(long a, long b) { return a + b; }\nint main(void) { printf(\"%ld\\n\", minimum()); return 0; }\n",
+    )
+    .unwrap();
+    let translated = scratch.0.join("translated.o");
+    std::fs::write(&translated, object).unwrap();
+    assert_eq!(
+        run(&compiler, &[&translated, &main], &scratch.0.join("out")),
+        "-9223372036854775805\n"
+    );
+}
