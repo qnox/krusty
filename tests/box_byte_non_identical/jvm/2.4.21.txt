@@ -49,11 +49,8 @@ bridges/fakeOverrideWithSeveralSuperDeclarations.kt
 bridges/internalMethodOverrideInOtherModule.kt
 bridges/kt46389.kt
 bridges/kt74377.kt
-bridges/special.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
 callableReference/adaptedReferences/extensionFunctionAdaptedReferences.kt
-callableReference/adaptedReferences/inlineBound.kt
-callableReference/adaptedReferences/inlineVarargAndDefault.kt
 callableReference/adaptedReferences/innerConstructorToExtensionWithTypeParam.kt
 callableReference/adaptedReferences/localFunctionWithDefault.kt
 callableReference/adaptedReferences/suspendConversion/crossInline.kt
@@ -76,7 +73,6 @@ callableReference/bound/equals/nullableReceiverInEquals.kt
 callableReference/bound/genericValOnLHS.kt
 callableReference/bound/kCallableNameIntrinsic.kt
 callableReference/bound/kt15446.kt
-callableReference/bound/kt44636_localExtension.kt
 callableReference/callableReferenceOfCompanionConst.kt
 callableReference/function/constructorFromInnerClassWithTypeParam.kt
 callableReference/function/genericCallableReferenceWithReifiedTypeParam.kt
@@ -112,7 +108,6 @@ classes/kt5347.kt
 classes/kt633.kt
 classes/kt723.kt
 classes/nestedInitBlocksWithLambda.kt
-classes/typedDelegation.kt
 closures/captureInSuperConstructorCall/constructorParameterAndLocalCapturedInLambdaInLocalClass.kt
 closures/captureInSuperConstructorCall/localCapturedInAnonymousObjectInLocalClass2.kt
 closures/captureInSuperConstructorCall/localCapturedInLambdaInInnerClassInLocalClass.kt
@@ -152,9 +147,7 @@ contextParameters/explicitPassing.kt
 contextParameters/functionalType.kt
 contextParameters/invokeMultipleContextParametersOfSameType.kt
 contextParameters/kt51290.kt
-contextParameters/kt52213.kt
 contextParameters/kt52967.kt
-contextParameters/kt53551.kt
 contextParameters/kt65953.kt
 contextParameters/kt66368.kt
 contextParameters/suspendContextParemetersWithExtension.kt
@@ -234,7 +227,6 @@ coroutines/kt51718.kt
 coroutines/kt56407.kt
 coroutines/kt82803.kt
 coroutines/localDelegate.kt
-coroutines/localFunctions/named/defaultArgument.kt
 coroutines/localFunctions/named/stateMachine.kt
 coroutines/multiModule/inlineCrossModule.kt
 coroutines/multiModule/inlineMultiModule.kt
@@ -344,7 +336,6 @@ extensionProperties/genericContextOverride.kt
 finally/returnNullFromInlined.kt
 finally/someStuff.kt
 fir/functionsDifferInTypeParameterBounds3.kt
-fir/localInvokeExtension.kt
 fp/remainderMixedIntFp.kt
 fullValueClasses/construction.kt
 fullValueClasses/inapplicableTypes.kt
@@ -364,7 +355,6 @@ funInterface/suspendFunctionAndFunInterfaceSharedClassSplit.kt
 funInterface/typealiasedFunInterface.kt
 function/localFunction2.kt
 functions/functionExpression/functionExpression.kt
-functions/functionNtoString.kt
 functions/invoke/kt3190.kt
 functions/kt47449.kt
 functions/kt47527.kt
@@ -388,13 +378,11 @@ inference/kt49838.kt
 inference/noCoercionToUniForNullableLambdaReturnType.kt
 inference/overrideGenericDefaultMethod.kt
 inference/pcla/callableReferenceAndCoercionToUnit.kt
-inference/pcla/issues/kt41164.kt
 inference/pcla/issues/kt45083.kt
 inference/pcla/issues/kt48633.kt
 inference/pcla/issues/kt60291b.kt
 inference/pcla/issues/kt63840b.kt
 inference/pcla/issues/kt63840c.kt
-inference/pcla/issues/kt66272.kt
 inference/pcla/issues/kt76058.kt
 inference/pcla/memberScope.kt
 inference/pcla/oneParameter/oneTypeVariable/oneTypeInfoOrigin/sourceSinkFeedContexts/InsideLocalClass.kt
@@ -430,8 +418,6 @@ inlineClass/defaultEquals.kt
 inlineClasses/UIntArraySortExample.kt
 inlineClasses/UIntArraySortExampleGeneric.kt
 inlineClasses/UIntSafeAsInt.kt
-inlineClasses/boundCallableReferencePassedToInlineFunction.kt
-inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric.kt
 inlineClasses/boundCallableReferencePassedToInlineFunctionGeneric2.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric.kt
 inlineClasses/boxResultInlineClassOfConstructorCallGeneric2.kt
@@ -452,8 +438,6 @@ inlineClasses/checkBoxingForComplexClassHierarchy.kt
 inlineClasses/checkBoxingForComplexClassHierarchyGeneric.kt
 inlineClasses/checkBoxingForNonLocalAndLabeledReturns.kt
 inlineClasses/checkBoxingForNonLocalAndLabeledReturnsGeneric.kt
-inlineClasses/checkBoxingOnLocalVariableAssignments.kt
-inlineClasses/checkBoxingOnLocalVariableAssignmentsGeneric.kt
 inlineClasses/checkCastToInlineClass.kt
 inlineClasses/checkCastToInlineClassGeneric.kt
 inlineClasses/constructorCallableReferenceGeneric.kt
@@ -469,8 +453,6 @@ inlineClasses/genericUnderlyingValue/array.kt
 inlineClasses/genericUnderlyingValue/simple2.kt
 inlineClasses/hiddenConstructor/sealedClassConstructor.kt
 inlineClasses/hiddenConstructor/sealedClassConstructorGeneric.kt
-inlineClasses/initBlock.kt
-inlineClasses/initBlockGeneric.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClass.kt
 inlineClasses/inlineClassCollection/inlineMapOfInlineClassGeneric.kt
 inlineClasses/inlineClassesCheckCast.kt
@@ -507,7 +489,6 @@ inlineClasses/propertyDelegation/delegateCompanionVarToInlineClass.kt
 inlineClasses/propertyDelegation/delegateCompanionVarToInlineClassGeneric.kt
 inlineClasses/propertyDelegation/delegatePrivateCompanionVarToInlineClass.kt
 inlineClasses/propertyDelegation/delegatePrivateCompanionVarToInlineClassGeneric.kt
-inlineClasses/result/inlineMethodOnResult.kt
 inlineClasses/resultRunCatchingOrElse.kt
 inlineClasses/safeAsOfTypeParameterWithInlineClassBound.kt
 inlineClasses/safeAsOfTypeParameterWithInlineClassBoundGeneric.kt
@@ -515,8 +496,6 @@ inlineClasses/toStringCallingPrivateFunGeneric.kt
 inlineClasses/toStringOfUnboxedNullable.kt
 inlineClasses/toStringOfUnboxedNullableGeneric.kt
 inlineClasses/unboxGenericParameter/funInterface/resultAnyGeneric.kt
-inlineClasses/unboxParameterOfSuspendLambdaBeforeInvoke.kt
-inlineClasses/unboxParameterOfSuspendLambdaBeforeInvokeGeneric.kt
 inlineClasses/unboxResultParameterWhenCapturingToCrossinlineLambda.kt
 inlineClasses/valueClassInValueClass.kt
 innerClass/inCallableReferenceLHSclassReference.kt
@@ -596,9 +575,6 @@ reflection/functions/genericOverriddenFunction.kt
 reflection/kClassCompanion.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithInline.kt
 reflection/typeOf/nonReifiedTypeParameters/recursiveBoundWithoutInline.kt
-reflection/types/innerGenericArguments.kt
-reflection/types/typeArguments.kt
-reflection/types/useSiteVariance.kt
 regressions/FunctionValueWrongArityYieldsToReceiverMember.kt
 regressions/LambdaResultIntersectionArgument.kt
 regressions/LocalIntersectionArgument.kt
@@ -717,12 +693,8 @@ smartCasts/kt44932.kt
 smartCasts/multipleSmartCast.kt
 smartCasts/smartCastOnSuper.kt
 smartCasts/smartCastedGenericWhenSubjectInRangeCheck.kt
-specialBuiltins/bridgeNotEmptyMap.kt
 specialBuiltins/bridges.kt
-specialBuiltins/emptyMap.kt
-specialBuiltins/emptyStringMap.kt
 specialBuiltins/irrelevantRemoveAtOverride.kt
-specialBuiltins/notEmptyMap.kt
 specialBuiltins/redundantStubForSize.kt
 specialBuiltins/removeAtTwoSpecialBridges.kt
 statics/incInClassObject.kt
