@@ -2110,7 +2110,9 @@ fn a_dependencys_companion_extension_fails_in_the_jvm_lowering_until_fixed() {
     let fix = format!("-Xfix-kotlinc-defects={}", quirk.name());
     for source in [
         include_str!("box_regressions/multimodule/companionExtensionsFromDependency.kt"),
-        include_str!("box_regressions/multimodule/CompanionExtensionVersionOverloadsAcrossModules.kt"),
+        include_str!(
+            "box_regressions/multimodule/CompanionExtensionVersionOverloadsAcrossModules.kt"
+        ),
     ] {
         let case = Defect {
             source,
