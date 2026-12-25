@@ -103,6 +103,14 @@ impl BodyLowering<'_, '_, '_> {
             {
                 operation.result_type(super::arrays::stored_element(self.checked_type(*array)?)?)
             }
+            // A C call that moves a struct, and the entry C calls back through, answer the type the
+            // checker gave them: the value the lowering produced is that type's carrier.
+            IrExpr::Checked(checked_op)
+                if let IrCheckedOperation::ForeignStructCall { result, .. }
+                | IrCheckedOperation::StaticCStructEntry { result, .. } = &**checked_op =>
+            {
+                *result
+            }
             // The zero of the omitted parameter's own carrier.
             IrExpr::AbsentArgument { ty } => *ty,
             IrExpr::RefGet { elem, .. } | IrExpr::RefSet { elem, .. } => *elem,

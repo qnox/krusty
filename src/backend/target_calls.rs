@@ -21,6 +21,8 @@ pub struct TargetCallFacts<'a> {
     /// The stdlib functions that move a `CValue` to and from memory, selected by their exact
     /// declarations; absent when the stdlib declares neither.
     pub struct_bridge: Option<&'a StructBridge>,
+    /// The external callees of the file that are exactly `kotlinx.cinterop.staticCFunction`.
+    pub static_c_function_targets: &'a [ExternalCallableId],
     pub classifiers: &'a dyn BackendClassifierSource,
 }
 
@@ -166,4 +168,43 @@ pub fn struct_bridge(provider: &dyn SemanticPlatform) -> Option<StructBridge> {
             }))
         })?,
     })
+}
+
+/// The external callees `ir` calls that are exactly `kotlinx.cinterop.staticCFunction`.
+pub fn static_c_function_targets(
+    ir: &IrFile,
+    provider: &dyn SemanticPlatform,
+) -> Vec<ExternalCallableId> {
+    let mut seen = HashSet::default();
+    let mut targets = Vec::new();
+    for expression in &ir.exprs {
+        let IrExpr::Call { callee, .. } = expression else {
+            continue;
+        };
+        let Callee::External { target, .. } = &**callee else {
+            continue;
+        };
+        if !seen.insert(*target) {
+            continue;
+        }
+        if provider
+            .external_callable(*target)
+            .is_some_and(|realization| {
+                realization.declaration_owner.is_some_and(|owner| {
+                    DependencyCallableSignature {
+                        owner,
+                        name: &realization.callable.name,
+                        kind: realization.kind,
+                        parameters: &realization.callable.params,
+                        result: realization.callable.ret,
+                        declaration: realization.declaration_signature.as_ref(),
+                    }
+                    .is_static_c_function()
+                })
+            })
+        {
+            targets.push(*target);
+        }
+    }
+    targets
 }
