@@ -599,3 +599,18 @@ const LITERAL_OBJECT: &str =
 fn a_dependency_constructor_literal_reads_a_library_object() {
     atomicfu_consumer_runs(LITERAL_OBJECT, &[]);
 }
+
+const LOCAL_SUSPEND_FUNCTION: &str =
+    include_str!("box_regressions/multimodule/DependencyBodyDeclaresALocalSuspendFunction.kt");
+
+/// A library body declares a local suspend function that captures a variable and suspends.
+#[test]
+fn a_dependency_body_declares_a_local_suspend_function() {
+    atomicfu_consumer_runs(LOCAL_SUSPEND_FUNCTION, &[]);
+}
+
+/// The same, from a producer whose inline functions are kept uninlined.
+#[test]
+fn an_uninlined_dependency_body_declares_a_local_suspend_function() {
+    atomicfu_consumer_runs(LOCAL_SUSPEND_FUNCTION, &["-Xklib-ir-inliner=disabled"]);
+}

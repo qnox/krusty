@@ -3491,6 +3491,8 @@ fn wasm_links_a_library_s_value_classes_from_its_klib() {
     );
 }
 
+#[path = "wasm_dependency_projected_arguments.rs"]
+mod dependency_projected_arguments;
 #[test]
 fn wasm_library_overrides_a_member_of_a_private_nested_interface_runs() {
     let source = include_str!(
