@@ -3679,3 +3679,25 @@ fn wasm_library_constructor_literal_reads_a_library_object_runs() {
         );
     }
 }
+
+#[test]
+fn wasm_library_type_parameter_result_through_a_star_runs() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyCallsATypeParameterResultThroughAStar.kt"
+    );
+    let stem = "DependencyCallsATypeParameterResultThroughAStar";
+    super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library call of a type-parameter result through a star-projected receiver on {}",
+            target.name()
+        );
+    }
+}
