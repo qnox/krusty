@@ -50,8 +50,8 @@ impl HostedStatuses {
         let answered = source.module_headers().and_then(|sent| {
             plugin
                 .statuses(&sent.module)
-                .map(|statuses| sent.changes(statuses))
                 .map_err(|refusal| refusal.message)
+                .and_then(|statuses| sent.changes(statuses))
         });
         match answered {
             Ok(changes) => HostedStatuses { changes },
@@ -97,7 +97,19 @@ struct Sent {
 }
 
 impl Sent {
-    fn changes(&self, statuses: ModuleStatuses) -> HashMap<DeclarationId, Change> {
+    /// What differs between the headers sent and `statuses`, which must answer every one of them.
+    fn changes(&self, statuses: ModuleStatuses) -> Result<HashMap<DeclarationId, Change>, String> {
+        let complete = statuses.classes.len() == self.module.classes.len()
+            && statuses.callables.len() == self.module.callables.len()
+            && self
+                .module
+                .classes
+                .iter()
+                .zip(&statuses.classes)
+                .all(|(header, status)| status.members.len() == header.members.len());
+        if !complete {
+            return Err("the plugin host did not answer every declaration it was sent".to_string());
+        }
         let mut changes = HashMap::default();
         let mut record = |declaration, sent: &MemberHeader, got: MemberStatus| {
             let modality = (got.modality != sent.modality).then_some(got.modality);
@@ -145,7 +157,7 @@ impl Sent {
                 );
             }
         }
-        changes
+        Ok(changes)
     }
 }
 

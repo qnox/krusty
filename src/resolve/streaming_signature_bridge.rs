@@ -2160,30 +2160,6 @@ pub(crate) struct StreamedSignatureIndex {
 /// differently). A declaration that can never own a `Signature` (a property, a classifier, …)
 /// answers `None` at once. The scan alone was linear in the module and asked once per type
 /// reference resolved, i.e. quadratic in module size.
-/// The resolved annotation classes `stub` states, when signature collection recorded them.
-fn declared_annotations<'a>(
-    table: &'a SymbolTable,
-    headers: &crate::fir::StreamedHeaderModule,
-    classifier_types: &HashMap<crate::fir::DeclarationId, TypeName>,
-    stable_members: &'a stable_property_index::StableMemberIndex,
-    stub: &crate::fir::DeclarationStub,
-) -> Option<&'a [TypeName]> {
-    use crate::fir::DeclarationKind;
-    match stub.kind {
-        DeclarationKind::Function => {
-            stable_function_signature(table, headers, classifier_types, stub.id)
-                .map(|(signature, _)| signature.annotations.as_slice())
-        }
-        DeclarationKind::Property => stable_members.property_annotations(stub.id),
-        DeclarationKind::Constructor => stable_members.constructor_annotations(stub.id),
-        DeclarationKind::Classifier => classifier_types
-            .get(&stub.id)
-            .and_then(|name| table.class_with_declaration(*name, stub.id))
-            .map(|class| class.annotations.as_slice()),
-        _ => None,
-    }
-}
-
 fn stable_function_signature<'a>(
     table: &'a SymbolTable,
     headers: &crate::fir::StreamedHeaderModule,
@@ -3446,11 +3422,7 @@ pub(crate) fn finalized_streamed_signature_index(
             headers,
             table,
             classifier_types: &classifier_types,
-            annotations: &|stub| {
-                declared_annotations(table, headers, &classifier_types, &stable_members, stub)
-                    .unwrap_or_default()
-                    .to_vec()
-            },
+            annotations: &|stub| stable_members.stated(table, headers, &classifier_types, stub),
             suppressed: &suppressed_generated_callables,
             open_by_default: &open_by_default,
         },
@@ -3502,8 +3474,7 @@ pub(crate) fn finalized_streamed_signature_index(
         if let Some(provenance) = headers.local_class_name_provenance.get(&stub.id) {
             index.publish_local_class_name_provenance(stub.id, provenance.clone());
         }
-        let annotations =
-            declared_annotations(table, headers, &classifier_types, &stable_members, stub);
+        let annotations = stable_members.declared(table, headers, &classifier_types, stub);
         if let Some(annotations) = annotations {
             index.publish_declaration_annotations(stub.id, annotations.iter().copied());
             // The class arguments of those annotations, resolved with them. Grouped by annotation
