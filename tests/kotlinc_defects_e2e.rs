@@ -1437,9 +1437,7 @@ fn kotlinc_wasm_outcome(target: CompilationTarget, source: &str) -> Option<Outco
         // as the JavaScript error the runtime made of it.
         Err(error)
             if error.contains("WebAssembly.Exception")
-                || error
-                    .lines()
-                    .any(names_an_uncaught_kotlin_exception) =>
+                || error.lines().any(names_an_uncaught_kotlin_exception) =>
         {
             Outcome::Uncaught
         }
