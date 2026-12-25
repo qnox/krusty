@@ -2,6 +2,7 @@
 
 mod annotation_application;
 mod annotation_argument_provenance;
+pub mod applier_target;
 mod array_factories;
 pub(crate) mod builtin_declaration;
 pub mod builtin_member_realization;
@@ -46,6 +47,7 @@ mod member_records;
 mod metadata_normalization;
 mod native_memory;
 mod param_flags;
+mod parameter_identities;
 pub mod physical_parameter_plan;
 mod platform_abi;
 mod platform_contract;
@@ -151,14 +153,14 @@ pub(crate) use core_builtins::add_core_builtin_declarations;
 pub use generic_signature::{GenericReturnPolicy, GenericSig};
 pub use inline_body::{
     InlineBodyCall, InlineBodyCallReceiver, InlineBodyDefault, InlineBodyFrame, InlineBodyPlan,
-    InlineBodyRecovery, InlineBodySource, InlineBodyValue, InlineCollectionAppend,
-    InlineCollectionCapacity, InlineCollectionLocalNames, InlineIterationIndex,
-    InlineIterationTraversal,
+    InlineBodySource, InlineBodyValue, InlineCollectionAppend, InlineCollectionCapacity,
+    InlineCollectionLocalNames, InlineIterationIndex, InlineIterationTraversal,
 };
 #[cfg(test)]
 pub(crate) use klib_body_class::test_fixture as klib_body_class_fixture;
 pub(crate) use klib_body_class::{
-    KlibBodyClassContract, KlibBodyClassParameters, KlibClassStorage, KlibStoredField,
+    c_struct_var_type, CStructVarType, CompiledConstructorEntry, KlibBodyClassContract,
+    KlibBodyClassParameters, KlibClassStorage, KlibStoredField, STRUCT_TYPE,
 };
 pub use linear_memory::LinearMemoryOperation;
 pub use member_flags::LmFlags;

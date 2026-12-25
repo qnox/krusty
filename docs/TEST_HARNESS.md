@@ -930,6 +930,13 @@ Performance-relevant harness state:
   stops another pool's server that has been idle for five seconds, or waits. A cold run that reaches
   every oracle at once otherwise holds six server JVMs beside the test process.
   `KRUSTY_SERVER_MEMORY_MIB=<n>` sets the budget, `0` removes it.
+- `scripts/smoke.sh` bounds cargo's job count (`CARGO_BUILD_JOBS`) by the memory free when each of
+  its cargo runs starts (`scripts/memory-workers.sh --available`, MemAvailable), at 2048 MiB a job
+  beside a 2048 MiB reservation. The footprint is measured: building every test binary the smoke
+  check runs peaked at 8.4 GiB of rustc resident memory with 4 jobs on a 4-CPU host, while the lib
+  tests are one process of 1.3 GiB. A 16 GiB host that is otherwise idle keeps one job per CPU; a
+  sandbox whose memory other builds share gets fewer jobs instead of the kernel's OOM kill. An
+  explicit `CARGO_BUILD_JOBS` is kept.
 - Directory classpath entries are shipped into the box runner's per-request classloader, so lib
   static state is fresh per `box()` call and runner JVMs are shared across tests.
 

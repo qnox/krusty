@@ -158,6 +158,7 @@ mod tests {
             kind: DiagnosticKind::Compiler,
             msg: message.to_string(),
             file: 0,
+            notes: Vec::new(),
         }])
     }
 

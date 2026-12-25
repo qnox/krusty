@@ -145,8 +145,20 @@ fn declaration_maxima(
     // Declarations over no type parameter compare by their full types. A type variable has no
     // identity in that comparison (an enclosing declaration's parameter and a candidate's own
     // read alike), so a set with a generic declaration compares classifiers and leaves the rest
-    // to the generic signature steps that follow.
-    let full_types = generic.iter().all(|generic| !generic);
+    // to the generic signature steps that follow. A parameter that takes a lambda (a function type
+    // or a functional interface) is compared by its function shape, whose parameters are
+    // contravariant, so those sets also keep the classifier comparison for the steps that follow.
+    let takes_lambda = |ty: &Ty| super::sam::function_shape(src, *ty).is_some();
+    let full_types = generic.iter().all(|generic| !generic)
+        && !receivers
+            .iter()
+            .flatten()
+            .chain(
+                parameter_shapes
+                    .iter()
+                    .flat_map(|parameters| parameters.iter()),
+            )
+            .any(takes_lambda);
     let specificity_shapes = receivers
         .iter()
         .zip(parameter_shapes)

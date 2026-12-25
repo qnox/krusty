@@ -321,7 +321,7 @@ impl WhenCondition {
 
 #[derive(Clone, Debug)]
 pub enum TemplatePart {
-    Str(KtString),
+    Str(KtString, Span, u32),
     Expr(ExprId),
 }
 
@@ -331,6 +331,9 @@ pub enum Stmt {
     Local {
         is_var: bool,
         name: String,
+        /// Span of the name identifier, where kotlinc reports a conflicting declaration. A
+        /// generated local carries the span of the construct that introduced it.
+        name_span: Span,
         ty: Option<TypeRef>,
         init: ExprId,
     },
@@ -339,6 +342,8 @@ pub enum Stmt {
     /// (whose initializer is mandatory).
     LocalLateinit {
         name: String,
+        /// Span of the name identifier, like [`Stmt::Local::name_span`].
+        name_span: Span,
         ty: TypeRef,
     },
     /// `val`/`var name (: type)? by delegate` — a local delegated property. Reads route through the
@@ -347,6 +352,8 @@ pub enum Stmt {
     LocalDelegate {
         is_var: bool,
         name: String,
+        /// Span of the name identifier, like [`Stmt::Local::name_span`].
+        name_span: Span,
         ty: Option<TypeRef>,
         delegate: ExprId,
         /// Span of the `by` keyword. A diagnostic about the delegate's suitability AS a delegate is
@@ -887,8 +894,7 @@ impl FunDecl {
     pub fn is_companion_block_member(&self) -> bool {
         self.flags.has(FdFlags::IS_COMPANION_BLOCK_MEMBER)
     }
-    /// The `external` modifier. krusty does not implement an external body; the modifier is
-    /// recorded because a declaration diagnostic renders it.
+    /// Whether this declaration implements its body through the target's external linkage.
     #[inline]
     pub fn is_external(&self) -> bool {
         self.flags.has(FdFlags::IS_EXTERNAL)
@@ -1758,6 +1764,9 @@ pub struct File {
     /// them as mutable locals, since their initialization is an ordinary store; the checker's
     /// definite-assignment analysis allows that store exactly once.
     pub deferred_val_declarations: crate::fx_hash::HashSet<StmtId>,
+    /// Local declarations the parser made for a desugaring (an inc/dec's receiver, value and
+    /// original). No source declares them, so no redeclaration conflict involves them.
+    pub generated_locals: crate::fx_hash::HashSet<StmtId>,
     /// Name of each NAMED annotation argument, keyed by that argument's own `ExprId`
     /// (`@Deprecated("gone", level = HIDDEN)` → the `HIDDEN` expression maps to `"level"`).
     /// Sparse: a positional argument has no entry. Annotation elements have defaults and may be
@@ -2054,6 +2063,7 @@ impl File {
         self.stmt_lines = Vec::new();
         self.assignment_target_lines = Default::default();
         self.deferred_val_declarations = Default::default();
+        self.generated_locals = Default::default();
         self.value_operator_spans = Default::default();
         self.when_subject_variables = Default::default();
         // Both return-label span tables are keyed by the arenas released here.
@@ -2893,7 +2903,7 @@ impl File {
                 out.push_str("(template");
                 for p in parts {
                     match p {
-                        TemplatePart::Str(s) => out.push_str(&format!(" {s:?}")),
+                        TemplatePart::Str(s, ..) => out.push_str(&format!(" {s:?}")),
                         TemplatePart::Expr(e) => {
                             out.push(' ');
                             self.write_expr(*e, out);

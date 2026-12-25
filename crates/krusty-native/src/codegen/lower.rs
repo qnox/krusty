@@ -1614,7 +1614,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             } => {
                 self.bottom_value(producer, completion.diverges_when_discarded())?;
             }
-            IrExpr::Break { label } => {
+            IrExpr::Break { label, .. } => {
                 let index = self.loop_index(label.as_deref(), "break")?;
                 let target = self.loops[index].break_block;
                 self.run_finallys_for_jump(index)?;
@@ -2115,6 +2115,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 index,
                 receiver,
                 args,
+                ..
             } => self.method_call(class, index, receiver, &args),
             IrExpr::GetField {
                 receiver,
@@ -2813,7 +2814,7 @@ fn parameter_slot(ty: Ty) -> Ty {
 
 fn callee_kind(callee: &Callee) -> &'static str {
     match callee {
-        Callee::Local(_) => "local",
+        Callee::Local { .. } => "local",
         Callee::ClassStatic { .. }
         | Callee::ClassStaticWithDefaults { .. }
         | Callee::ClassStaticDefault { .. } => "class-static",
