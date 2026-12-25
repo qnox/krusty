@@ -2,7 +2,8 @@
 //! and the `cstubs.bc` of the stock platform libraries of a Kotlin/Native distribution.
 
 use super::interop::{c_compiler, Scratch};
-use krusty_native::bitcode::{parse, Block};
+use krusty_native::bitcode::{parse, translate, Block, Module};
+use krusty_native::NativeTarget;
 
 const IDENTIFICATION_BLOCK: u32 = 13;
 const MODULE_BLOCK: u32 = 8;
@@ -89,4 +90,229 @@ fn the_stock_platform_libraries_cstubs_read_with_one_body_per_defined_helper() {
         read += 1;
     }
     assert!(read > 0, "the distribution carries cstubs.bc");
+}
+
+/// Wrappers that only call and return, the shape of a stub-mode cinterop helper: pointers, 32 and
+/// 64 bit integers, doubles, a void call and a call that passes its own result on.
+const WRAPPERS: &str = "\
+extern int add(int, int);
+extern long scale(long, double);
+extern void record(const char *, int);
+extern double halve(double);
+extern void *identity(void *);
+int wrapper_add(int a, int b) { return add(a, b); }
+long wrapper_scale(long a, double b) { return scale(a, b); }
+void wrapper_record(const char *name, int value) { record(name, value); }
+double wrapper_quarter(double x) { return halve(halve(x)); }
+void *wrapper_identity(void *p) { return identity(p); }
+int wrapper_nested(int a) { return add(add(a, 1), a); }
+";
+
+const CALLEES: &str = "\
+#include <stdio.h>
+int add(int a, int b) { return a + b; }
+long scale(long a, double b) { return (long)(a * b); }
+void record(const char *name, int value) { printf(\"%s=%d\\n\", name, value); }
+double halve(double x) { return x / 2; }
+void *identity(void *p) { return p; }
+";
+
+const MAIN: &str = "\
+#include <stdio.h>
+int wrapper_add(int, int);
+long wrapper_scale(long, double);
+void wrapper_record(const char *, int);
+double wrapper_quarter(double);
+void *wrapper_identity(void *);
+int wrapper_nested(int);
+int main(void) {
+    int slot = 0;
+    printf(\"%d %ld %.3f %d\\n\", wrapper_add(40, 2), wrapper_scale(7, 2.5), wrapper_quarter(10.0),
+           wrapper_nested(5));
+    wrapper_record(\"x\", 9);
+    printf(\"%d\\n\", wrapper_identity(&slot) == &slot);
+    return 0;
+}
+";
+
+fn run(compiler: &str, files: &[&std::path::Path], out: &std::path::Path) -> String {
+    let status = std::process::Command::new(compiler)
+        .args(files)
+        .arg("-o")
+        .arg(out)
+        .output()
+        .expect("link the program");
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    let run = std::process::Command::new(out).output().expect("run");
+    assert!(run.status.success());
+    String::from_utf8(run.stdout).expect("utf-8 output")
+}
+
+#[test]
+fn translated_call_and_return_wrappers_behave_as_the_c_compilers_own() {
+    let Some(compiler) = c_compiler() else {
+        return;
+    };
+    let Some(target) = NativeTarget::host() else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let wrappers = scratch.0.join("wrappers.c");
+    std::fs::write(&wrappers, WRAPPERS).unwrap();
+    let callees = scratch.0.join("callees.c");
+    std::fs::write(&callees, CALLEES).unwrap();
+    let main = scratch.0.join("main.c");
+    std::fs::write(&main, MAIN).unwrap();
+    let bitcode = scratch.0.join("wrappers.bc");
+    let made = std::process::Command::new(&compiler)
+        .args(["-O1", "-c", "-emit-llvm", "-o"])
+        .arg(&bitcode)
+        .arg(&wrappers)
+        .output()
+        .expect("run the C compiler");
+    if !made.status.success() {
+        return;
+    }
+    let module = Module::parse(&std::fs::read(&bitcode).unwrap()).expect("decode the module");
+    let object = translate(
+        &module,
+        &[
+            "wrapper_add",
+            "wrapper_scale",
+            "wrapper_record",
+            "wrapper_quarter",
+            "wrapper_identity",
+            "wrapper_nested",
+        ],
+        target,
+    )
+    .expect("translate the wrappers");
+    let translated = scratch.0.join("translated.o");
+    std::fs::write(&translated, object).unwrap();
+    let from_c = run(
+        &compiler,
+        &[&wrappers, &callees, &main],
+        &scratch.0.join("from_c"),
+    );
+    let from_bitcode = run(
+        &compiler,
+        &[&translated, &callees, &main],
+        &scratch.0.join("from_bitcode"),
+    );
+    assert_eq!(from_c, "42 17 2.500 11\nx=9\n1\n");
+    assert_eq!(from_bitcode, from_c);
+}
+
+#[test]
+fn a_helper_with_more_than_calls_and_returns_is_an_error_that_names_it() {
+    let Some(compiler) = c_compiler() else {
+        return;
+    };
+    let Some(target) = NativeTarget::host() else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let source = scratch.0.join("branchy.c");
+    std::fs::write(
+        &source,
+        "int pick(int a) { return a > 3 ? a * 2 : a; }\nint plain(int a) { return pick(a); }\n",
+    )
+    .unwrap();
+    let bitcode = scratch.0.join("branchy.bc");
+    let made = std::process::Command::new(&compiler)
+        .args(["-O1", "-c", "-emit-llvm", "-o"])
+        .arg(&bitcode)
+        .arg(&source)
+        .output()
+        .expect("run the C compiler");
+    if !made.status.success() {
+        return;
+    }
+    let module = Module::parse(&std::fs::read(&bitcode).unwrap()).expect("decode the module");
+    let error = translate(&module, &["pick"], target).expect_err("a comparison is not read yet");
+    assert_eq!(error.helper, "pick");
+    assert_eq!(
+        error.to_string(),
+        "cannot translate the C helper `pick`: its integer or float comparison is not supported yet"
+    );
+    let error = translate(&module, &["missing"], target).expect_err("no such helper");
+    assert_eq!(
+        error.to_string(),
+        "cannot translate the C helper `missing`: the library has no such function"
+    );
+}
+
+/// Bitcode of `source` for the host, or `None` when the C compiler cannot write it.
+fn bitcode_of(compiler: &str, scratch: &Scratch, source: &str) -> Option<Module> {
+    let path = scratch.0.join("module.c");
+    std::fs::write(&path, source).unwrap();
+    let bitcode = scratch.0.join("module.bc");
+    let made = std::process::Command::new(compiler)
+        .args(["-O1", "-c", "-emit-llvm", "-o"])
+        .arg(&bitcode)
+        .arg(&path)
+        .output()
+        .expect("run the C compiler");
+    made.status
+        .success()
+        .then(|| Module::parse(&std::fs::read(&bitcode).unwrap()).expect("decode the module"))
+}
+
+#[test]
+fn an_unrelated_string_constant_does_not_stop_a_helper_that_never_uses_it() {
+    let Some(compiler) = c_compiler() else {
+        return;
+    };
+    let Some(target) = NativeTarget::host() else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let Some(module) = bitcode_of(
+        &compiler,
+        &scratch,
+        "const char text[] = \"unrelated\";\nextern int foo(int);\nint wrapper(int a) { return foo(a); }\nconst char *name(void) { return text; }\n",
+    ) else {
+        return;
+    };
+    translate(&module, &["wrapper"], target).expect("a wrapper that never reads the string");
+    let error = translate(&module, &["name"], target).expect_err("a global is not read yet");
+    assert_eq!(
+        error.to_string(),
+        "cannot translate the C helper `name`: it uses a global or a constant that is not a number, which is not supported yet"
+    );
+}
+
+#[test]
+fn the_most_negative_64_bit_integer_keeps_its_value() {
+    let Some(compiler) = c_compiler() else {
+        return;
+    };
+    let Some(target) = NativeTarget::host() else {
+        return;
+    };
+    let scratch = Scratch::new();
+    let Some(module) = bitcode_of(
+        &compiler,
+        &scratch,
+        "extern long take(long, long);\nlong minimum(void) { return take(-9223372036854775807L - 1, 3); }\n",
+    ) else {
+        return;
+    };
+    let object = translate(&module, &["minimum"], target).expect("translate");
+    let main = scratch.0.join("main.c");
+    std::fs::write(
+        &main,
+        "#include <stdio.h>\nlong minimum(void);\nlong take(long a, long b) { return a + b; }\nint main(void) { printf(\"%ld\\n\", minimum()); return 0; }\n",
+    )
+    .unwrap();
+    let translated = scratch.0.join("translated.o");
+    std::fs::write(&translated, object).unwrap();
+    assert_eq!(
+        run(&compiler, &[&translated, &main], &scratch.0.join("out")),
+        "-9223372036854775805\n"
+    );
 }

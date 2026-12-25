@@ -25,6 +25,7 @@ mod interop_type_of;
 #[cfg(feature = "test-support")]
 pub use driver_entries::DriverEntry;
 mod lower;
+pub(crate) use lower::isa_for;
 mod reference_identity;
 
 use reference_identity::ReferenceDeclaration;
