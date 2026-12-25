@@ -10,13 +10,13 @@ class Doubler : IntFunction {
 
 fun invocationOf(function: IntFunction): (Int) -> Int = function::invoke
 
-fun referenced(): Boolean = invocationOf(Doubler()) != null
+fun referenced(): Int = invocationOf(Doubler())(21)
 
 // MODULE: main(lib)
 // FILE: Consumer.kt
 package fixture.inheritedinvoke
 
 fun box(): String {
-    if (!referenced()) return "reference"
+    if (referenced() != 42) return "reference"
     return "OK"
 }
