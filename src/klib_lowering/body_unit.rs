@@ -40,6 +40,7 @@ mod class_construction;
 pub(super) use class_construction::OUTER_INSTANCE_FIELD;
 mod constructor_linking;
 mod default_forwarders;
+use default_forwarders::{parameter_defaults, parameter_vararg};
 mod enum_materialization;
 mod fake_overrides;
 mod file_private_functions;
@@ -2868,29 +2869,6 @@ fn selected_callable_for_header_purpose<'callable>(
             )
         })
     })
-}
-
-/// The position of `declaration`'s vararg parameter among the parameters its lowered function
-/// declares, in the order [`parameter_defaults`] lists them.
-fn parameter_vararg(declaration: &KlibIrFunction) -> Option<usize> {
-    declaration
-        .context_parameters
-        .iter()
-        .chain(&declaration.extension_receiver)
-        .chain(&declaration.regular_parameters)
-        .position(|parameter| parameter.vararg_element_type.is_some())
-}
-
-/// Whether each value parameter of `declaration`, in the order its lowered function declares
-/// them, has a serialized default a call may leave it to.
-fn parameter_defaults(declaration: &KlibIrFunction) -> Vec<bool> {
-    declaration
-        .context_parameters
-        .iter()
-        .chain(&declaration.extension_receiver)
-        .chain(&declaration.regular_parameters)
-        .map(|parameter| parameter.default_value.is_some())
-        .collect()
 }
 
 impl Linker<'_, '_> {
