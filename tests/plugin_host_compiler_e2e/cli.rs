@@ -346,13 +346,14 @@ import org.jetbrains.kotlin.fir.symbols.impl.FirClassLikeSymbol
 import org.jetbrains.kotlin.name.FqName
 
 private val OPEN = DeclarationPredicate.create { annotated(FqName("demo.Open")) }
+private val OVERRIDING = DeclarationPredicate.create { annotated(FqName("demo.Overriding")) }
 
 private fun open(status: FirDeclarationStatus) =
     FirDeclarationStatusImpl(status.visibility, Modality.OPEN).apply { isOverride = status.isOverride }
 
 class Opening(session: FirSession) : FirStatusTransformerExtension(session) {
     override fun FirDeclarationPredicateRegistrar.registerPredicates() {
-        register(OPEN)
+        register(OPEN, OVERRIDING)
     }
 
     // A member asks through its class, which the transformer is given.
@@ -372,8 +373,12 @@ class Opening(session: FirSession) : FirStatusTransformerExtension(session) {
         function: FirNamedFunction,
         containingClass: FirClassLikeSymbol<*>?,
         isLocal: Boolean,
-    ): FirDeclarationStatus =
-        if (session.predicateBasedProvider.matches(OPEN, function)) open(status) else status
+    ): FirDeclarationStatus = when {
+        session.predicateBasedProvider.matches(OPEN, function) -> open(status)
+        session.predicateBasedProvider.matches(OVERRIDING, function) ->
+            FirDeclarationStatusImpl(status.visibility, status.modality).apply { isOverride = true }
+        else -> status
+    }
 
     override fun transformStatus(
         status: FirDeclarationStatus,
@@ -422,6 +427,26 @@ fun box(): String {
     return service.run() + service.name
 }
 "#;
+
+/// The plugin makes this function an `override` of nothing.
+const ORPHAN_SOURCE: &str = r#"package demo
+
+annotation class Overriding
+
+class Alone {
+    @Overriding
+    fun suffix(): String = ""
+}
+"#;
+
+/// The errors in `stderr`, each with its file named without the directory.
+fn errors(stderr: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stderr)
+        .lines()
+        .filter(|line| line.contains(": error: "))
+        .map(|line| line[line.rfind('/').map_or(0, |slash| slash + 1)..].to_string())
+        .collect()
+}
 
 #[test]
 #[ignore = "downloads kotlin-compiler-embeddable"]
@@ -493,4 +518,31 @@ fn krusty_cli_applies_a_hosted_status_transformer_as_kotlinc_does() {
     };
     assert_eq!(run(&kotlinc_out), "OK");
     assert_eq!(run(&krusty_out), "OK");
+
+    let orphan = root.join("Orphan.kt");
+    std::fs::write(&orphan, ORPHAN_SOURCE).unwrap();
+    let kotlinc = support::kotlinc_output(
+        &runtime,
+        &[stdlib_jar(&runtime)],
+        &kotlinc_out,
+        &[&orphan],
+        &[OsStr::new(&plugin_flag)],
+    );
+    let krusty = Command::new(crate::common::krusty_binary())
+        .args([
+            &plugin_flag,
+            &format!("-Xkotlin-reference-version={version}"),
+            "-cp",
+            &stdlib_jar(&runtime).display().to_string(),
+            "-d",
+            &krusty_out.display().to_string(),
+            &orphan.display().to_string(),
+        ])
+        .output()
+        .expect("run krusty CLI with a status plugin");
+    assert_eq!(kotlinc.status.code(), Some(1));
+    assert_eq!(krusty.status.code(), Some(1));
+    let expected = ["Orphan.kt:7:9: error: 'suffix' overrides nothing."];
+    assert_eq!(errors(&kotlinc.stderr), expected);
+    assert_eq!(errors(&krusty.stderr), expected);
 }
