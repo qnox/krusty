@@ -915,6 +915,7 @@ fn superclass_method_bridges(
             target_name,
             property_implementation: None,
             suspends: edge.suspend && !suspend_function_supertype,
+            forwarded_member: None,
         });
         if packed_arguments {
             if let Some(arrays) = argument_arrays.as_deref_mut() {
@@ -1273,6 +1274,7 @@ fn push_member_extension_accessor_bridges(
         target_name: None,
         property_implementation: None,
         suspends: false,
+        forwarded_member: None,
     };
     let mut accessors = vec![accessor(
         property_getter_name(&edge.name),
@@ -1426,6 +1428,7 @@ fn push_property_bridge(
             target_name,
             property_implementation: property_implementation(edge, BridgeAccessorRole::Getter),
             suspends: false,
+            forwarded_member: None,
         });
     }
     let Some(value) = edge
@@ -1499,6 +1502,7 @@ fn push_property_bridge(
             target_name: setter_target_name,
             property_implementation: property_implementation(edge, BridgeAccessorRole::Setter),
             suspends: false,
+            forwarded_member: None,
         });
     }
     Ok(())
