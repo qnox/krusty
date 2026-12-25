@@ -176,12 +176,21 @@ impl Checker<'_> {
             // gives a lambda literal its underlying function signature as its contextual shape.
             if let Some(TyKind::Fun(signature)) = expected.map(|ty| ty.non_null().kind()) {
                 return if fixed == expected {
-                    c.check_lambda_against_expected_result_with_params(
-                        scope,
-                        argument,
-                        (signature, &parameters, receiver.is_some(), bounded),
-                        label,
-                    )
+                    {
+                        let result_constraint =
+                            c.lambda_result_constraint(scope, argument, signature.ret, bounded);
+                        c.check_lambda_with_function_type_and_params_mode_labeled(
+                            scope,
+                            argument,
+                            super::FunctionLambdaShape {
+                                signature,
+                                specialized_params: &parameters,
+                                has_receiver: receiver.is_some(),
+                                result_constraint,
+                            },
+                            label,
+                        )
+                    }
                 } else {
                     c.check_lambda_with_function_type_and_params_labeled(
                         scope,

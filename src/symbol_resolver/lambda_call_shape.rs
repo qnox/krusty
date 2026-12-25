@@ -31,6 +31,10 @@ pub struct LambdaCallShape {
     /// The formals only the call's expected result solved, among [`Self::generic_formals`]: the
     /// expectation bounds each from above, so a lambda producing one keeps its own result type.
     pub expected_only_formals: Vec<crate::types::TyParamName>,
+    /// Per source argument, whether every result formal of its [`Self::fixed_expected_types`]
+    /// entry was fixed by the call's expected type alone. Such a result is only an upper bound on
+    /// what the lambda returns, so the lambda keeps its own result type.
+    pub bounded_results: Option<Vec<bool>>,
     pub receivers: Option<Vec<Option<Ty>>>,
     pub context_counts: Option<Vec<usize>>,
     /// Per source argument, whether the selected parameter requires a materialized capture.
