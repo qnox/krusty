@@ -8,8 +8,11 @@ fn the_exact_provider_operation_is_the_shared_string_read_capability() {
         member_operation(CompilerIntrinsic::StringGet),
         Some(IrIntrinsic::StringGet)
     );
+    assert_eq!(
+        member_operation(CompilerIntrinsic::StringLength),
+        Some(IrIntrinsic::StringLength)
+    );
     for operation in [
-        CompilerIntrinsic::StringLength,
         CompilerIntrinsic::StringPlus,
         CompilerIntrinsic::ArrayGet,
     ] {
