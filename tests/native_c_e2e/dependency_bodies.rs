@@ -1851,3 +1851,53 @@ fun box(): String {
         "the C library's exit runs the handler after the answer"
     );
 }
+
+/// The runtime's own thread (`Worker.start`) runs a job that calls `iconv`.
+const ICONV_WORKER_SOURCE: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.iconv.*
+import platform.posix.*
+import kotlin.concurrent.AtomicInt
+
+fun cString(vararg codes: Int): CPointer<ByteVar> {
+    val p = malloc((codes.size + 1).toULong())!!.reinterpret<ByteVar>()
+    for (i in codes.indices) p[i] = codes[i].toByte()
+    p[codes.size] = 0
+    return p
+}
+
+fun convertedSum(): Int {
+    val cd = iconv_open(cString(0x49, 0x53, 0x4f, 0x2d, 0x38, 0x38, 0x35, 0x39, 0x2d, 0x31), cString(0x55, 0x54, 0x46, 0x2d, 0x38))
+    val input = cString(0x63, 0x61, 0x66, 0xc3, 0xa9)
+    val out = malloc(16u)!!.reinterpret<ByteVar>()
+    val inLeft = malloc(8u)!!.reinterpret<LongVar>()
+    inLeft.pointed.value = 5
+    val outLeft = malloc(8u)!!.reinterpret<LongVar>()
+    outLeft.pointed.value = 16
+    val inCell = malloc(8u)!!.reinterpret<LongVar>()
+    inCell.pointed.value = input.toLong()
+    val outCell = malloc(8u)!!.reinterpret<LongVar>()
+    outCell.pointed.value = out.toLong()
+    iconv(cd, inCell.reinterpret<CPointerVar<ByteVar>>(), inLeft.reinterpret<ULongVar>(), outCell.reinterpret<CPointerVar<ByteVar>>(), outLeft.reinterpret<ULongVar>())
+    var sum = 0
+    for (i in 0 until (16 - outLeft.pointed.value).toInt()) sum += out[i].toInt() and 0xff
+    return sum
+}
+
+val cell = AtomicInt(0)
+
+@OptIn(kotlin.native.concurrent.ObsoleteWorkersApi::class)
+fun box(): String {
+    val worker = kotlin.native.concurrent.Worker.start()
+    worker.executeAfter(0L, { cell.value = convertedSum() })
+    worker.requestTermination(true).result
+    return \"worker=\" + cell.value + \" main=\" + convertedSum()
+}
+";
+
+/// A thread the runtime starts itself (`kt_thread_start`) calls `iconv` in a dynamic program.
+#[test]
+fn a_worker_thread_calls_iconv_in_a_dynamic_program() {
+    dynamic_program_prints_what_kotlinc_native_prints(ICONV_WORKER_SOURCE, "worker=531 main=531\n");
+}
