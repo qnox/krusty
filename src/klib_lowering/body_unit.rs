@@ -53,6 +53,7 @@ pub(crate) use fake_overrides::emitted_body;
 mod initializer_capability_tests;
 pub(super) mod inline_functions;
 mod local_class;
+mod local_secondaries;
 mod member_accessors;
 mod metadata_functions;
 mod outside_members;
@@ -1587,6 +1588,21 @@ impl<'s> CallLinker for Linker<'_, 's> {
         // A class this library keeps private is known to its materialization alone, as it is to
         // `is_subtype`; every other classifier is the calling compilation's.
         crate::assignable::TypeOracle::type_param_upper_bounds(
+            &super::same_library_class::MaterializedClassModel {
+                classes: self.local_classes,
+                public: self.sources.callees.class_type_oracle(),
+            },
+            owner,
+            index,
+        )
+    }
+
+    fn classifier_parameter_variance(
+        &self,
+        owner: TypeName,
+        index: usize,
+    ) -> crate::types::TypeVariance {
+        crate::assignable::TypeOracle::type_param_variance(
             &super::same_library_class::MaterializedClassModel {
                 classes: self.local_classes,
                 public: self.sources.callees.class_type_oracle(),

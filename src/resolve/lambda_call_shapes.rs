@@ -464,6 +464,7 @@ impl Checker<'_> {
             candidate.call_sig.lambda_receiver_params,
         );
         let semantic = candidate.semantic_signature();
+        let mut bounded_formals = Vec::new();
         let mut binds = self.mapped_generic_call_bindings(
             candidate,
             None,
@@ -481,9 +482,10 @@ impl Checker<'_> {
                 .ok()?;
             // Result context completes open variables; explicit, receiver and ordinary-argument
             // bindings remain authoritative and final applicability checks their compatibility.
-            for (formal, actual) in inferred {
-                binds.entry(formal).or_insert(actual);
-            }
+            // A variable only this bound solved stays open to the lambdas that produce it: the
+            // expected type is an upper constraint on it, not its value.
+            bounded_formals =
+                super::lambda_returns::merge_expected_result_bindings(&mut binds, None, inferred);
         }
         let is_packed = |index: usize, parameter| {
             is_packed_vararg_argument(
@@ -539,7 +541,7 @@ impl Checker<'_> {
                 } else {
                     param
                 };
-                functional_argument_expectation(
+                let mut expectation = functional_argument_expectation(
                     self.libraries,
                     &self.fed_source(),
                     &candidate.call_sig,
@@ -547,7 +549,12 @@ impl Checker<'_> {
                     parameter_index,
                     param,
                     Some(&semantic),
-                )
+                )?;
+                expectation.result_bounded = matches!(
+                    packed_vararg_element(declared, packed).non_null().kind(),
+                    TyKind::Fun(function) if crate::types::ty_mentions_param(function.ret, &bounded_formals)
+                );
+                Some(expectation)
             })
             .collect();
         let selected_parameters = argument_parameters

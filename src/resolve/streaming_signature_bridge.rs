@@ -558,7 +558,7 @@ impl ProductionSignatureSemantics<'_> {
                     Some(self.record_source_diagnostic(
                         scope.owner,
                         origin,
-                        format!("no context argument for '{name}: {ty}' found."),
+                        crate::diagnostic_wording::no_context_argument(&format!("{name}: {ty}")),
                     ))
                 };
                 let named = self.record_source_diagnostic(
@@ -616,10 +616,10 @@ impl ProductionSignatureSemantics<'_> {
             return Some(self.record_source_diagnostic(
                 scope.owner,
                 origin,
-                format!(
-                    "no context argument for '{name}: {}' found.",
+                crate::diagnostic_wording::no_context_argument(&format!(
+                    "{name}: {}",
                     ty.source_name()
-                ),
+                )),
             ));
         }
         // A unique same-module declaration may be structurally callable yet fail only its
