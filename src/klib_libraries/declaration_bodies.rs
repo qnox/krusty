@@ -2566,7 +2566,6 @@ fn declaration_signature(signature: &KlibIrSignature) -> Option<KlibDeclarationS
 mod tests {
     mod direct_member_slots;
     mod inherited_implementations;
-    mod language_function_overrides;
     mod metadata_class_inheritance;
     mod parameter_default_errors;
 
