@@ -7263,7 +7263,7 @@ impl<'a> Checker<'a> {
                     let scratch = !self.discover_anonymous_captures;
                     let diagnostics = self.diags.diags.len();
                     self.discover_anonymous_captures = true;
-                    let saved = self.take_body_state();
+                    let saved = self.take_anonymous_object_body_state();
                     let rechecks_completed =
                         std::mem::replace(&mut self.rechecks_completed_local_methods, true);
                     self.set_anonymous_lexical_class_context(declaration);
@@ -7368,7 +7368,7 @@ impl<'a> Checker<'a> {
                     {
                         self.checked_local_class_declarations.insert(declaration);
                     }
-                    let saved = self.take_body_state();
+                    let saved = self.take_anonymous_object_body_state();
                     self.set_anonymous_lexical_class_context(declaration);
                     self.check_class(scope, &class, declaration);
                     self.restore_body_state(saved);
@@ -13067,6 +13067,7 @@ impl<'a> Checker<'a> {
             }
             Stmt::LocalFun(f) => {
                 let f = f.clone();
+                self.reject_local_function_in_inline_body(&f);
                 self.with_scoped_capture_identities(|c| c.check_local_fun(scope, &f, s));
             }
             Stmt::LocalTypeAlias(alias) => {
@@ -25147,6 +25148,8 @@ struct BodyState {
     lexical_class_context: Vec<TypeName>,
     exact_anonymous_class_roots: crate::fx_hash::HashSet<TypeName>,
     non_private_inline_depth: u32,
+    /// The enclosing `inline` body depth set aside for an anonymous object's body.
+    suspended_inline_body_depth: Option<u32>,
 }
 
 enum MemberSlotCall {
@@ -25550,6 +25553,14 @@ impl<'a> Checker<'a> {
     /// as if no body were open. Checking a local class enters a fresh set of bodies part-way through
     /// an enclosing one; without this, the class's last member would leave its expected return, its
     /// receiver and its mutation summary behind for the rest of the enclosing body.
+    /// [`Self::take_body_state`] for an anonymous object's body, which kotlinc does not treat as part
+    /// of the enclosing `inline` body: its members may declare local functions.
+    fn take_anonymous_object_body_state(&mut self) -> BodyState {
+        let mut saved = self.take_body_state();
+        saved.suspended_inline_body_depth = Some(self.inline_access.take_inline_body_depth());
+        saved
+    }
+
     fn take_body_state(&mut self) -> BodyState {
         BodyState {
             ret_ty: std::mem::replace(&mut self.ret_ty, Ty::Unit),
@@ -25580,6 +25591,7 @@ impl<'a> Checker<'a> {
             lexical_class_context: std::mem::take(&mut self.lexical_class_context),
             exact_anonymous_class_roots: std::mem::take(&mut self.exact_anonymous_class_roots),
             non_private_inline_depth: self.inline_access.take_non_private_inline_depth(),
+            suspended_inline_body_depth: None,
         }
     }
 
@@ -25603,6 +25615,9 @@ impl<'a> Checker<'a> {
         self.exact_anonymous_class_roots = saved.exact_anonymous_class_roots;
         self.inline_access
             .restore_non_private_inline_depth(saved.non_private_inline_depth);
+        if let Some(depth) = saved.suspended_inline_body_depth {
+            self.inline_access.restore_inline_body_depth(depth);
+        }
     }
 
     fn reset_body_mutations(&mut self, body: Option<ExprId>) {

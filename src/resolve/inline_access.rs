@@ -19,6 +19,8 @@ pub(super) struct InlineAccessState {
     /// How many non-private inline functions or accessors are active (bodies whose call sites may
     /// inline outside the declaring class).
     non_private_inline_depth: u32,
+    /// How many `inline` functions or accessors of any visibility are being checked.
+    inline_body_depth: u32,
     /// Calls already reported for the public-API access rule.
     reported_public_api_calls: HashSet<ExprId>,
     /// Inline-parameter reads already reported as illegal usages.
@@ -31,6 +33,7 @@ pub(super) struct InlineBodyFrame {
     public_api_access: bool,
     effective_public_api: bool,
     non_private_inline: bool,
+    inline_body: bool,
 }
 
 impl InlineAccessState {
@@ -46,6 +49,14 @@ impl InlineAccessState {
     /// explicit backing-field types and rejects non-public-API calls inside them.
     pub(super) fn take_non_private_inline_depth(&mut self) -> u32 {
         std::mem::replace(&mut self.non_private_inline_depth, 0)
+    }
+
+    pub(super) fn take_inline_body_depth(&mut self) -> u32 {
+        std::mem::take(&mut self.inline_body_depth)
+    }
+
+    pub(super) fn restore_inline_body_depth(&mut self, depth: u32) {
+        self.inline_body_depth = depth;
     }
 
     pub(super) fn restore_non_private_inline_depth(&mut self, depth: u32) {
@@ -97,6 +108,7 @@ impl Checker<'_> {
         let public_api_access = Self::is_public_api_for_inline_access(visibility, annotations);
         let effective_public_api = public_api_access && self.enclosing_classes_are_public_api();
         let non_private_inline = visibility != Visibility::Private;
+        self.inline_access.inline_body_depth += 1;
         if public_api_access {
             self.inline_access.public_api_depth += 1;
         }
@@ -110,6 +122,7 @@ impl Checker<'_> {
             public_api_access,
             effective_public_api,
             non_private_inline,
+            inline_body: true,
         }
     }
 
@@ -171,6 +184,9 @@ impl Checker<'_> {
     }
 
     pub(super) fn leave_inline_body(&mut self, frame: InlineBodyFrame) {
+        if frame.inline_body {
+            self.inline_access.inline_body_depth -= 1;
+        }
         if frame.public_api_access {
             self.inline_access.public_api_depth -= 1;
         }
@@ -180,6 +196,27 @@ impl Checker<'_> {
         if frame.non_private_inline {
             self.inline_access.non_private_inline_depth -= 1;
         }
+    }
+
+    /// Whether the body being checked is inside an `inline` function or accessor of any visibility.
+    pub(super) fn in_inline_body(&self) -> bool {
+        self.inline_access.inline_body_depth != 0
+    }
+
+    /// kotlinc does not yet support a function declared inside an `inline` body. The report spans
+    /// the `fun` keyword, which starts the declaration's span.
+    pub(super) fn reject_local_function_in_inline_body(&mut self, function: &FunDecl) {
+        if !self.in_inline_body() {
+            return;
+        }
+        let keyword = Span {
+            lo: function.span.lo,
+            hi: function.span.lo + "fun".len() as u32,
+        };
+        self.diags.report_error(
+            keyword,
+            crate::diagnostic_wording::local_function_in_inline(),
+        );
     }
 
     pub(super) fn in_effective_public_api_inline(&self) -> bool {
