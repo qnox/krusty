@@ -189,13 +189,29 @@ impl Emitter<'_> {
             )?;
             // kotlinc places a bound reference as a lambda that captures its receiver at the
             // receiver expression's own type, not at the class that declares the member, so a
-            // synthetic accessor on the receiver's class takes it without a cast.
+            // synthetic accessor on the receiver's class takes it without a cast. Keep an erased
+            // value-class carrier when the adapter's bound-receiver parameter was unboxed from a
+            // value class, so a boxed receiver (for example after `!!` or a smart cast) unboxes
+            // into that carrier before the inline frame begins.
             if let IrExpr::CallableReference(reference) = self.ir.expr(argument) {
-                if let (Some(receiver), Some(capture)) =
-                    (reference.bound_receiver, literal.capture_types.last_mut())
-                {
+                let bound_index = reference.captures.len();
+                if let (Some(receiver), Some(capture)) = (
+                    reference.bound_receiver,
+                    literal.capture_types.get_mut(bound_index),
+                ) {
+                    let unboxed_value_class_capture = self
+                        .ir
+                        .vc_declared_sigs
+                        .get(&impl_fn)
+                        .and_then(|(_, params, _)| params.get(bound_index))
+                        .is_some_and(|&declared| {
+                            self.unboxed_value_class(declared, *capture).is_some()
+                        });
                     let receiver = self.value_ty(receiver);
-                    if capture.is_reference() && receiver.is_reference() {
+                    if !unboxed_value_class_capture
+                        && capture.is_reference()
+                        && receiver.is_reference()
+                    {
                         *capture = receiver;
                     }
                 }
@@ -500,7 +516,7 @@ impl Emitter<'_> {
     }
 
     /// The value class of Kotlin type `semantic` when `carrier` is its unboxed representation.
-    fn unboxed_value_class(
+    pub(super) fn unboxed_value_class(
         &self,
         semantic: Ty,
         carrier: Ty,
@@ -688,7 +704,7 @@ impl Emitter<'_> {
             .iter()
             .zip(&lambda.capture_types)
             .all(|(&capture, &ty)| {
-                !self.captures_caller_local(capture)
+                !self.captures_caller_local(capture, ty)
                     || !matches!(
                         self.caller_local_binding(capture, ty),
                         Binding::CallerLocal {
