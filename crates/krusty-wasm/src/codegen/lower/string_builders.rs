@@ -65,6 +65,8 @@ enum Member {
     DeleteAt,
     Length,
     Get,
+    /// `set(index, value)`: one unit in use replaced.
+    Set,
     /// `setLength(newLength)`: a shorter count drops units, a longer one appends NUL units.
     SetLength,
     /// `toString()`: the units in use, as a string.
@@ -139,6 +141,7 @@ fn member(fact: &BackendCallableFact) -> Option<Member> {
         ("deleteAt", [Ty::Int]) if fact.ret == builder_type() => Some(Member::DeleteAt),
         ("<get-length>", []) if fact.ret == Ty::Int => Some(Member::Length),
         ("get", [Ty::Int]) if fact.ret == Ty::Char => Some(Member::Get),
+        ("set", [Ty::Int, Ty::Char]) if fact.ret == Ty::Unit => Some(Member::Set),
         ("reverse", []) if fact.ret == builder_type() => Some(Member::Reverse),
         ("setLength", [Ty::Int]) if fact.ret == Ty::Unit => Some(Member::SetLength),
         ("toString", []) if fact.ret == Ty::String => Some(Member::ToString),
@@ -233,6 +236,7 @@ impl Body<'_> {
             append_char,
             length,
             get,
+            set,
             insert_string,
             delete_at,
             reverse,
@@ -243,6 +247,7 @@ impl Body<'_> {
             builders.append_char,
             builders.length,
             builders.get,
+            builders.set,
             builders.insert_string,
             builders.delete_at,
             builders.reverse,
@@ -400,6 +405,18 @@ impl Body<'_> {
                 self.code.local_tee(offset).local_get(builder).call(length);
                 self.throw_unless_index_below()?;
                 self.code.local_get(builder).local_get(offset).call(get);
+            }
+            (Member::Set, [index, value]) => {
+                // `StringBuilder.set` throws for an index outside the units in use; both operands
+                // are evaluated first.
+                let (builder, offset) = (self.local(REFERENCE), self.local(ValType::I32));
+                self.code.local_set(builder);
+                self.value(*index, Ty::Int)?;
+                self.code.local_tee(offset).local_get(builder).call(length);
+                self.throw_unless_index_below()?;
+                self.code.local_get(builder).local_get(offset);
+                self.value(*value, Ty::Char)?;
+                self.code.call(set);
             }
             _ => return Err("a StringBuilder call with malformed operands".into()),
         }

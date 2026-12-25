@@ -1504,6 +1504,14 @@ pub(super) fn scalar_member(
                 };
                 return Some((symbol, vec![reference, Ty::Int, reference], reference));
             }
+            // `sb[index] = value` replaces one UTF-16 unit and answers nothing.
+            ("set", [Ty::Int, Ty::Char]) if owner.classifier_matches("kotlin/text/StringBuilder") => {
+                return Some((
+                    "kt_string_builder_set",
+                    vec![reference, Ty::Int, Ty::Char],
+                    Ty::Unit,
+                ));
+            }
             // `sb.deleteAt(index)` removes one UTF-16 unit and answers the builder itself.
             ("deleteAt", [Ty::Int]) if owner.classifier_matches("kotlin/text/StringBuilder") => {
                 return Some((
