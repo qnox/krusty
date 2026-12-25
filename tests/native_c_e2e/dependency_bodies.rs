@@ -1686,21 +1686,27 @@ fn qsort_sorts_through_a_static_c_function_comparator() {
     let Some(stdlib) = stdlib() else {
         return require("the Native stdlib KLIB");
     };
-    let scratch = Scratch::new();
-    if crate::reference_recording_support::kotlin_native_root().is_none() {
+    let Some(root) = crate::reference_recording_support::kotlin_native_root() else {
         return require("the Kotlin/Native distribution");
-    }
+    };
+    let scratch = Scratch::new();
     let oracle = scratch.0.join("oracle");
     std::fs::create_dir_all(&oracle).expect("create the oracle directory");
     assert_eq!(official_program_output(&oracle, "", QSORT_CONSUMER), "OK\n");
-    let version = std::env::var("KRUSTY_LANGUAGE_VERSION").unwrap_or_else(|_| "2.4.21".into());
-    let posix = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-        "crates/krusty-native/platform/{version}/linux_x64/org.jetbrains.kotlin.native.platform.posix.klib"
-    ));
-    let objects = compile_consumer(
+    let stock_posix = root
+        .join("klib/platform")
+        .join("linux_x64")
+        .join("org.jetbrains.kotlin.native.platform.posix");
+    let platform = krusty_native::PlatformLibraries::prebuilt(
+        krusty::kotlin_version::environment_release(),
         target,
-        &[stdlib, KlibLibraryInput::dependency(posix)],
+    )
+    .expect("the carried platform libraries");
+    let objects = compile_consumer_with_platform(
+        target,
+        &[stdlib, KlibLibraryInput::dependency(stock_posix)],
         QSORT_CONSUMER,
+        &platform,
     )
     .unwrap_or_else(|diagnostics| panic!("{diagnostics}"));
     assert_eq!(
