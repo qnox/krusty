@@ -1344,7 +1344,7 @@ fn cross_check(
             // value parameter under a placeholder name, though the producer generated the accessor
             // and its serialized declaration says the value has none. The declaration is the
             // authority on a generated accessor, so its unnamed value is the identity.
-            if function.base.origin == crate::klib_libraries::DEFAULT_PROPERTY_ACCESSOR
+            if generates_setter_value(function)
                 && identity == ResolvedParameterIdentity::setter_value(None)
                 && matches!(chosen, ResolvedParameterIdentity::Source(_))
             {
