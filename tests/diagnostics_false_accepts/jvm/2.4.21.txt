@@ -232,7 +232,6 @@ compiler/testData/diagnostics/tests/controlFlowAnalysis/uninitializedQualifiedEn
 compiler/testData/diagnostics/tests/controlStructures/catchInnerClassesOfGenerics.kt
 compiler/testData/diagnostics/tests/controlStructures/catchReifiedTypeForbidden.kt
 compiler/testData/diagnostics/tests/controlStructures/catchingLocalClassesCapturingTypeParameters.kt
-compiler/testData/diagnostics/tests/controlStructures/ifWhenToAnyComplexExpressions.kt
 compiler/testData/diagnostics/tests/controlStructures/returnFromLambdaInDefaultArgument.kt
 compiler/testData/diagnostics/tests/coroutines/callableReference/invokeOutideSuspend.kt
 compiler/testData/diagnostics/tests/coroutines/suspendFunctionAsSupertype/kSuspendFunctionN/simple.kt
