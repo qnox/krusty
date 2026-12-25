@@ -37,6 +37,12 @@ pub(super) fn composable_function(parameters: &[Ty]) -> Ty {
     with_composer_frame(parameters, Ty::Unit, 0, false)
 }
 
+/// The composer and change mask extend the callback's parameter list. Its result keeps the
+/// checked type at the `invoke` boundary.
+pub(super) fn composable_callback(parameters: &[Ty], result: Ty) -> Ty {
+    with_composer_frame(parameters, result, 0, false)
+}
+
 /// The type `ComposerParamTransformer` gives a composable function-typed parameter declared as
 /// `signature`: its shape kept, so a receiver is still the `@ExtensionFunctionType` first
 /// argument, its result kept at the `invoke` boundary, and the caller's composer and `$changed`
