@@ -4374,9 +4374,8 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Whether code emitted here reaches a private member through the declaring class's bridge: it
-    /// belongs to another source class, or it is an inline body that other classes copy. Generated
-    /// holders have no source owner and therefore always use the bridge.
+    /// Whether a private member is reached through its class's bridge: from another source class or
+    /// a generated holder (which has no source owner), or from an inline body other classes copy.
     fn reaches_through_bridge(&self, owner: TypeName, function: u32) -> bool {
         (self.static_owner != Some(StaticOwner::Class(owner)) || self.export_private_calls)
             && self
