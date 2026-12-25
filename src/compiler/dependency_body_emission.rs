@@ -1644,7 +1644,14 @@ fn prepare_bodyless_externals(
                     return false;
                 }
             }
-            emitted.callables.clone()
+            // A constructor of a class private to its library delegates through constructors no
+            // call of its body names; each is an edge, so it is authenticated and given its
+            // external like any other.
+            let mut callables = emitted.callables.clone();
+            callables.extend(crate::klib_lowering::delegated_constructor_chain(
+                bodies, &identity,
+            ));
+            callables
         };
         let mut edges = edges;
         // The objects the body reads are materialized with the members dispatch reaches on them.
@@ -1693,6 +1700,15 @@ fn prepare_bodyless_externals(
             }
         }
         for callee in edges {
+            // A member of a class private to its library is lowered with the constructors of that
+            // class, which no call names and no provider publishes.
+            let constructors = crate::klib_lowering::declaring_class_constructors(bodies, &callee);
+            prep.pending
+                .extend(constructors.into_iter().filter(|constructor| {
+                    platform
+                        .external_callable_by_dependency(constructor)
+                        .is_none()
+                }));
             if !prep.prepare_edge(callee) {
                 return false;
             }
@@ -1951,15 +1967,17 @@ impl BodylessExternalPreparation<'_, '_> {
                 return false;
             }
         }
-        // An abstract member of a non-public interface of its own library has no provider
-        // declaration: the unit installs the interface with that member, which every call of it
-        // dispatches through. A private member the provider publishes (an external its runtime
-        // implements) is that declaration instead.
-        if self.bodies.is_library_private(&callee)
+        // An abstract member of a non-public interface of its own library, or of a class private to
+        // its library file, has no provider declaration: the unit lowers that classifier whole, so
+        // the member is a slot of its dispatch table, which every call of it dispatches through. A
+        // private member the provider publishes (an external its runtime implements) is that
+        // declaration instead.
+        if (self.bodies.is_library_private(&callee)
             && self
                 .platform
                 .external_callable_by_dependency(&callee)
-                .is_none()
+                .is_none())
+            || self.bodies.is_abstract_member_of_local_class(&callee)
         {
             return true;
         }

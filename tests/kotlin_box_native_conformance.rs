@@ -21,6 +21,10 @@ use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 use super::box_lane::{self, Lane, ModuleCase, Outcome};
 use super::box_ratchet::Platform;
 
+#[path = "kotlin_box_native_conformance/function_type_classes.rs"]
+mod function_type_classes;
+#[path = "kotlin_box_native_conformance/library_function_references.rs"]
+mod library_function_references;
 #[path = "kotlin_box_native_conformance/projected_library_types.rs"]
 mod projected_library_types;
 
@@ -1851,41 +1855,12 @@ fn native_official_dependency_reads_a_nullable_top_level_property_initialized_by
     );
 }
 
-/// A library body holds function references that kotlinc adapts to their expected function type.
-#[test]
-fn native_official_dependency_adapted_function_references_run() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyAdaptedFunctionReferences.kt"),
-        "DependencyAdaptedFunctionReferences",
-    );
-}
-
 /// A library member returns `setOf` of an anonymous object as a set of its supertype.
 #[test]
 fn native_official_dependency_returns_a_set_of_an_anonymous_object_runs() {
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyReturnsSetOfAnonymousObject.kt"),
         "DependencyReturnsSetOfAnonymousObject",
-    );
-}
-
-/// A library body returns and calls an unbound reference to an extension function.
-#[test]
-fn native_official_dependency_lowers_an_unbound_reference_to_an_extension_function() {
-    run_native_against_official_producer(
-        include_str!(
-            "box_regressions/multimodule/DependencyReferencesExtensionFunctionAsReflectiveType.kt"
-        ),
-        "DependencyReferencesExtensionFunctionAsReflectiveType",
-    );
-}
-
-/// A library body adapts a reference bound to an extension function's receiver.
-#[test]
-fn native_official_dependency_bound_adapter_binds_the_extension_receiver_runs() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyBoundAdapterOverExtensionReceiver.kt"),
-        "DependencyBoundAdapterOverExtensionReceiver",
     );
 }
 
@@ -2172,6 +2147,16 @@ fn native_official_dependency_interface_call_leaving_defaults_runs_the_default_e
             "box_regressions/multimodule/DependencyBodyCallsInterfaceMemberLeavingDefaults.kt"
         ),
         "DependencyBodyCallsInterfaceMemberLeavingDefaults",
+    );
+}
+
+/// A library body passes a star-projected class value where its own unchecked cast named the
+/// class with an argument.
+#[test]
+fn native_official_dependency_passes_a_star_projected_class() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyPassesStarProjectedClass.kt"),
+        "DependencyBodyPassesStarProjectedClass",
     );
 }
 
@@ -3585,15 +3570,6 @@ fn native_official_dependency_override_of_an_interface_member_takes_its_defaults
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults.kt"),
         "DependencyBodyCallsAnOverrideOfAnInterfaceMemberLeavingDefaults",
-    );
-}
-
-/// A library body adapts a function value's `invoke` reference to a `Unit`-returning function type.
-#[test]
-fn native_official_dependency_adapts_a_function_value_invoke() {
-    run_native_against_official_producer(
-        include_str!("box_regressions/multimodule/DependencyBodyAdaptsAFunctionValueInvoke.kt"),
-        "DependencyBodyAdaptsAFunctionValueInvoke",
     );
 }
 

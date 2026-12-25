@@ -404,8 +404,21 @@ pub(super) fn declarations(
             // A private class's constructor delegates to a public superclass constructor, which
             // no call of its body names.
             state.pending.extend(
-                crate::klib_lowering::delegated_superclass_constructor(bodies, &identity)
+                crate::klib_lowering::delegated_constructor_chain(bodies, &identity)
+                    .into_iter()
                     .map(|superclass| (superclass, None)),
+            );
+            // A member of a class private to its library is lowered with the class's constructors.
+            state.pending.extend(
+                crate::klib_lowering::declaring_class_constructors(bodies, &identity)
+                    .into_iter()
+                    .map(|constructor| (constructor, None)),
+            );
+            // And the class's own members, which it is lowered with whole.
+            state.pending.extend(
+                crate::klib_lowering::declaring_class_members(bodies, &identity)
+                    .into_iter()
+                    .map(|member| (member, None)),
             );
             read_values(
                 platform,

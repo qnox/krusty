@@ -24,6 +24,7 @@ use crate::metadata::klib_ir::{
 use crate::types::{type_name_child, TypeName};
 
 mod body_facts;
+mod callee_reach;
 mod direct_member_slots;
 mod inheritance;
 mod js_external_members;
@@ -277,6 +278,8 @@ pub(crate) struct EmittedBody {
     /// The calls of the body that name type arguments, for the classes and type parameters they
     /// bind: what the body makes a callee's type parameters.
     pub(crate) typed_calls: Vec<EmittedTypedCall>,
+    /// The declarations the member functions of the local classes the body materializes override.
+    pub(crate) local_class_overridden: Vec<KlibIrSymbol>,
 }
 
 /// A call of an emitted body that names type arguments.
@@ -325,6 +328,7 @@ struct EmittedBodyInventory<'a> {
     superclass_delegations: Vec<&'a KlibIrSymbol>,
     inherited_defaults: Vec<(KlibDependencyCallable, Vec<KlibDependencyCallable>)>,
     inherited_class_bodies: Vec<KlibDependencyCallable>,
+    local_class_overridden: Vec<&'a KlibIrSymbol>,
 }
 
 impl KlibDeclarationBodies {
@@ -1068,7 +1072,7 @@ impl KlibDeclarationBodies {
         let signature = ir_signature(&identity.declaration);
         if let KlibDeclarationSignature::FileLocal { .. } = identity.declaration {
             let trees = &self.libraries[*self.modules.get(&identity.module)?];
-            let (arena, function) = trees.file_private_function(&signature)?;
+            let (arena, function) = trees.file_local_declared_function(&signature)?;
             return Some((trees, arena, function));
         }
         let trees = &self.libraries[self.owner(&identity.module, &signature)?];
@@ -1795,12 +1799,7 @@ impl KlibDeclarationBodies {
         arena
             .call_symbols_in_body(function)
             .filter_map(|symbol| declaration_signature(&symbol.signature))
-            .filter_map(
-                |declaration| match self.linked_origin(&identity.module, &declaration) {
-                    KlibCalleeOrigin::Exact(callee) => Some(callee),
-                    KlibCalleeOrigin::Missing | KlibCalleeOrigin::Ambiguous => None,
-                },
-            )
+            .filter_map(|declaration| self.reached_callee(&identity.module, &declaration))
             .collect()
     }
 
@@ -1994,6 +1993,11 @@ impl KlibDeclarationBodies {
             super_callables,
             superclass_delegations,
             inherited_defaults: inventory.inherited_defaults,
+            local_class_overridden: inventory
+                .local_class_overridden
+                .into_iter()
+                .cloned()
+                .collect(),
         })
     }
 
@@ -2231,6 +2235,7 @@ impl KlibDeclarationBodies {
         let mut inherited_defaults = Vec::new();
         let mut inherited_class_bodies = Vec::new();
         let mut superclass_delegations = Vec::new();
+        let mut local_class_overridden = Vec::new();
         let (mut next_symbol, mut next_object) = (0, 0);
         loop {
             let local = if let Some(symbol) = symbols.get(next_symbol).copied() {
@@ -2268,12 +2273,22 @@ impl KlibDeclarationBodies {
                         }
                     }
                 }
-                let mut roots = class_arena.class_member_roots(class);
+                local_class_overridden.extend(
+                    class
+                        .members
+                        .iter()
+                        .filter_map(|member| match member {
+                            KlibIrMember::Function(function) => {
+                                Some(&class_arena.function(*function).overridden)
+                            }
+                            _ => None,
+                        })
+                        .flatten(),
+                );
+                let mut roots = class_arena.class_materialization_roots(class);
                 let delegations = class_arena.class_superclass_delegations(class);
                 delegations.iter().for_each(|delegation| {
-                    if let KlibIrExprKind::DelegatingConstructorCall(access) =
-                        &class_arena.expr(*delegation).kind
-                    {
+                    if let Some((_, access)) = class_arena.delegation(*delegation) {
                         superclass_delegations.push(&access.symbol);
                     }
                 });
@@ -2295,6 +2310,7 @@ impl KlibDeclarationBodies {
             superclass_delegations,
             inherited_defaults,
             inherited_class_bodies,
+            local_class_overridden,
         }
     }
 

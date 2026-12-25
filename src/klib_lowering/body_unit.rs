@@ -40,9 +40,11 @@ mod class_construction;
 pub(super) use class_construction::OUTER_INSTANCE_FIELD;
 mod constructor_linking;
 mod default_forwarders;
+use default_forwarders::{parameter_defaults, parameter_vararg};
 mod enum_materialization;
 mod fake_overrides;
 mod file_private_functions;
+mod function_invocation;
 mod host_imports;
 mod inherited_defaults;
 mod js_externals;
@@ -53,13 +55,14 @@ pub(crate) use fake_overrides::emitted_body;
 mod initializer_capability_tests;
 pub(super) mod inline_functions;
 mod local_class;
-mod local_secondaries;
 mod member_accessors;
+use member_accessors::is_abstract_member;
 mod metadata_functions;
 mod outside_members;
 mod pending_bodies;
 use pending_bodies::{lower_pending_body, PendingBody, PendingInitialization};
 mod private_members;
+use private_members::register_class_method;
 mod program_linking;
 mod replacement;
 mod sam_placement;
@@ -1438,6 +1441,10 @@ impl<'s> CallLinker for Linker<'_, 's> {
         fake_overrides::inherited_member(self, callee)
     }
 
+    fn file_private_class_name(&self, signature: &KlibIrSignature) -> Option<TypeName> {
+        super::same_library_class::classifier_name(&self.active_module, signature)
+    }
+
     fn link_local_function(
         &mut self,
         ir: &mut IrFile,
@@ -1543,6 +1550,10 @@ impl<'s> CallLinker for Linker<'_, 's> {
     ) -> bool {
         self.declared_classes().is_subtype(parameters, sub, sup)
             || super::callable_references::function_supertype(sub, sup)
+    }
+
+    fn inherits_function_invocation(&self, callee: &KlibPublicIdSignature, arity: usize) -> bool {
+        self.inherits_function_supertype_invocation(callee, arity)
     }
 
     fn is_subtype_over(
@@ -1755,6 +1766,22 @@ impl<'s> CallLinker for Linker<'_, 's> {
             }
         }
         Ok(overrides)
+    }
+
+    fn publish_function_type_invoke(
+        &self,
+        ir: &mut IrFile,
+        symbol: &KlibIrSymbol,
+        member: super::function_type_invoke::InvokeImplementation<'_>,
+    ) -> Result<(), KlibBodyDeclineReason> {
+        super::function_type_invoke::publish_overrides(
+            self.sources.declarations,
+            self.sources.bodies,
+            &self.active_module,
+            ir,
+            std::slice::from_ref(symbol),
+            member,
+        )
     }
 
     fn external_override(
@@ -2733,15 +2760,6 @@ impl<'s> Linker<'_, 's> {
     }
 }
 
-/// Record `function` as a method of the materialized `class`, once. A member no class table
-/// numbers (a final or private one) still belongs to its class, so a call of it runs it directly.
-fn register_class_method(ir: &mut IrFile, class: crate::ir::ClassId, function: FunId) {
-    if !ir.classes[class as usize].methods.contains(&function) {
-        ir.classes[class as usize].methods.push(function);
-        ir.note_class_method(class, function);
-    }
-}
-
 /// The statements of the body `function` serializes.
 fn block_statements(
     function: &KlibIrFunction,
@@ -2861,29 +2879,6 @@ fn selected_callable_for_header_purpose<'callable>(
     })
 }
 
-/// The position of `declaration`'s vararg parameter among the parameters its lowered function
-/// declares, in the order [`parameter_defaults`] lists them.
-fn parameter_vararg(declaration: &KlibIrFunction) -> Option<usize> {
-    declaration
-        .context_parameters
-        .iter()
-        .chain(&declaration.extension_receiver)
-        .chain(&declaration.regular_parameters)
-        .position(|parameter| parameter.vararg_element_type.is_some())
-}
-
-/// Whether each value parameter of `declaration`, in the order its lowered function declares
-/// them, has a serialized default a call may leave it to.
-fn parameter_defaults(declaration: &KlibIrFunction) -> Vec<bool> {
-    declaration
-        .context_parameters
-        .iter()
-        .chain(&declaration.extension_receiver)
-        .chain(&declaration.regular_parameters)
-        .map(|parameter| parameter.default_value.is_some())
-        .collect()
-}
-
 impl Linker<'_, '_> {
     /// The calling compilation's class model, with the classes the active module keeps private
     /// known by their serialized headers and the unit's materialized classes.
@@ -2983,13 +2978,6 @@ type PrimitiveSelection = for<'f> fn(
     Option<super::primitive_calls::CommonPrimitiveCall>,
     KlibBodyDeclineReason,
 >;
-
-/// Whether `declaration` is an abstract member: a dispatch slot its class declares, with no body.
-fn is_abstract_member(declaration: &KlibIrFunction) -> bool {
-    declaration.body.is_none()
-        && crate::metadata::semantic::declaration_modality(declaration.base.flags)
-            == crate::metadata::semantic::KotlinModality::Abstract
-}
 
 impl<'s> Linker<'_, 's> {
     /// Whether a dependency callable the unit realizes outside it is linked by its published
