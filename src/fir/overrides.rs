@@ -17,6 +17,8 @@ use crate::types::TypeName;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ResolvedParameterIdentity {
     Source(Box<str>),
+    /// A compiler-generated value parameter named by the serialized declaration's producer.
+    ProducerValue(Box<str>),
     /// The declaration/provider publishes no source name for this parameter. The ordinal is stable
     /// semantic position only. A target may format it on a platform surface whose contract requires
     /// a positional name; source and reflection metadata must keep it unnamed.
@@ -91,6 +93,7 @@ pub struct ResolvedPropertyOverride {
     pub implementation_owner: TypeName,
     /// Exact declaration being overridden, independent of its source spelling.
     pub overridden: ResolvedPropertyOverrideTarget,
+    pub overridden_external_property: Option<super::ExternalPropertyId>,
     pub overridden_owner: TypeName,
     pub overridden_is_interface: bool,
     pub name: Box<str>,

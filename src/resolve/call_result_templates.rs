@@ -90,6 +90,28 @@ impl Checker<'_> {
             return self.call_result_can_bind_expected(*lhs, Ty::nullable(expected))
                 || self.call_result_can_bind_expected(*rhs, expected);
         }
+        if matches!(
+            self.file.expr(expression),
+            Expr::If {
+                else_branch: Some(_),
+                ..
+            } | Expr::When { .. }
+        ) {
+            // A conditional completes as one call whose branches are its lower bounds, so the
+            // expectation reaches every terminal value (`s.ret(if (c) KL() else KL())` against
+            // `KL<String>`). A conditional that is no value of its own, like a `when` without an
+            // `else`, is its own terminal and binds nothing here.
+            let mut values = Vec::new();
+            super::conditional_branch::terminal_value_expressions(
+                self.file,
+                expression,
+                &|_| false,
+                &mut values,
+            );
+            return values.into_iter().any(|value| {
+                value != expression && self.call_result_can_bind_expected(value, expected)
+            });
+        }
         if let Expr::SafeCall { receiver, .. } = self.file.expr(expression) {
             let receiver = self.expr_types[receiver.0 as usize];
             if receiver.is_reference() && !expected.admits_null() {
@@ -603,6 +625,40 @@ impl Checker<'_> {
         }))
     }
 
+    /// Whether `argument` is a conditional with a call among its terminal values. kotlinc
+    /// completes a conditional as one call, so an expectation-free pre-check of the argument would
+    /// complete those branches too early and report them (`s.put(if (c) Box() else Box())` against
+    /// `Box<String>`). The selection of a call is not recorded before it is checked, so the shape
+    /// is read from the syntax.
+    pub(super) fn conditional_has_call_value(&self, argument: ExprId) -> bool {
+        if !matches!(
+            self.file.expr(argument),
+            Expr::If {
+                else_branch: Some(_),
+                ..
+            } | Expr::When { .. }
+        ) {
+            return false;
+        }
+        let mut values = Vec::new();
+        super::conditional_branch::terminal_value_expressions(
+            self.file,
+            argument,
+            &|_| false,
+            &mut values,
+        );
+        values
+            .into_iter()
+            .any(|value| value != argument && matches!(self.file.expr(value), Expr::Call { .. }))
+    }
+
+    /// Whether `argument` leaves a call result open until its parameter is selected: a generic
+    /// call with an unbound result formal, or a conditional with a call among its values.
+    pub(super) fn argument_result_is_open(&self, argument: ExprId) -> bool {
+        self.unbound_call_result_signature(argument).is_some()
+            || self.conditional_has_call_value(argument)
+    }
+
     /// A selected call whose generic result still contains declaration-owned variables. Expected-type
     /// inference consumes this retained declaration; it never repeats lookup from the callee syntax.
     pub(super) fn unbound_call_result_signature(
@@ -807,29 +863,35 @@ impl Checker<'_> {
                         .any(shape_mentions_result_formal)
                 })
             }
-            ResolvedConstructor::PlainSlots { member, slots, .. } => {
-                member.generic_sig.as_ref().is_some_and(|generic| {
-                    slots.iter().enumerate().any(|(parameter, argument)| {
-                        argument.is_some()
-                            && generic
-                                .params
-                                .get(parameter)
-                                .copied()
-                                .is_some_and(shape_mentions_result_formal)
-                    })
+            ResolvedConstructor::PlainSlots {
+                member,
+                argument_slots,
+                ..
+            } => member.generic_sig.as_ref().is_some_and(|generic| {
+                argument_slots.iter().any(|&slot| {
+                    generic
+                        .params
+                        .get(slot)
+                        .copied()
+                        .is_some_and(shape_mentions_result_formal)
                 })
-            }
-            ResolvedConstructor::Synthetic { ctor, args, .. } => ctor
+            }),
+            ResolvedConstructor::Synthetic {
+                ctor,
+                argument_slots,
+                ..
+            } => ctor
                 .declaration
                 .generic_sig
                 .as_ref()
                 .is_some_and(|generic| {
-                    generic
-                        .params
-                        .iter()
-                        .take(args.len())
-                        .copied()
-                        .any(shape_mentions_result_formal)
+                    argument_slots.iter().any(|&slot| {
+                        generic
+                            .params
+                            .get(slot)
+                            .copied()
+                            .is_some_and(shape_mentions_result_formal)
+                    })
                 }),
         };
         fn is_declaration_fallback(

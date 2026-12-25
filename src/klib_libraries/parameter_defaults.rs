@@ -11,8 +11,12 @@ use crate::fx_hash::{HashMap, HashSet};
 
 use crate::libraries::DefaultValue;
 use crate::metadata::id_signature::KlibPublicIdSignature;
-use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrExprId, KlibIrExprKind, KlibIrFunction};
-use crate::metadata::klib_ir::{KlibIrConstant, KlibIrModuleTrees, KlibIrSignature};
+use crate::metadata::klib_ir::tree::{
+    KlibIrArena, KlibIrArguments, KlibIrExprId, KlibIrExprKind, KlibIrFunction,
+};
+use crate::metadata::klib_ir::{
+    KlibIrConstant, KlibIrModuleTrees, KlibIrSignature, KlibIrSymbolKind,
+};
 
 /// The declarations whose IR a compilation reads for defaults: those metadata marks as having a
 /// parameter with a default. A declaration it does not mark has no default to read, so its tree
@@ -32,6 +36,14 @@ impl DefaultSelection {
         };
         self.defaulted
             .insert((module.to_owned(), signature.clone()));
+    }
+
+    /// Add what `other` selects.
+    #[cfg(test)]
+    pub(super) fn absorb(&mut self, other: DefaultSelection) {
+        self.defaulted.extend(other.defaulted);
+        self.authoritative_functions
+            .extend(other.authoritative_functions);
     }
 
     fn selects(&self, module: &str, signature: &KlibIrSignature) -> bool {
@@ -72,7 +84,32 @@ pub(super) struct DeclaredDefaults {
 struct DefaultsSource {
     trees: Arc<KlibIrModuleTrees>,
     signature: KlibIrSignature,
-    read: OnceLock<Vec<Option<DefaultValue>>>,
+    read: OnceLock<ReadDefaults>,
+}
+
+/// What a declaration's IR gives for each value parameter: the closed constant it denotes, and
+/// the annotation construction it denotes when that needs its annotation class to close. Both are
+/// empty when no parameter has one.
+#[derive(Default)]
+struct ReadDefaults {
+    constants: Vec<Option<DefaultValue>>,
+    annotations: Vec<Option<AnnotationConstruction>>,
+}
+
+/// A default that constructs an annotation: the constructor it calls and the value of each
+/// argument it writes. An annotation class supplies its member types and the declaration defaults
+/// of the members it omits, so the construction closes only where the class is published.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct AnnotationConstruction {
+    pub(super) constructor: KlibPublicIdSignature,
+    /// The written arguments by the declaration ordinal of the member each one sets.
+    pub(super) arguments: Vec<(usize, ConstructionArgument)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum ConstructionArgument {
+    Constant(DefaultValue),
+    Annotation(AnnotationConstruction),
 }
 
 impl DeclaredDefaults {
@@ -80,10 +117,13 @@ impl DeclaredDefaults {
     #[cfg(test)]
     fn known(values: Vec<Option<DefaultValue>>) -> Self {
         let read = OnceLock::new();
-        let _ = read.set(if values.iter().any(Option::is_some) {
-            values
-        } else {
-            Vec::new()
+        let _ = read.set(ReadDefaults {
+            constants: if values.iter().any(Option::is_some) {
+                values
+            } else {
+                Vec::new()
+            },
+            annotations: Vec::new(),
         });
         Self {
             source: Some(Arc::new(DefaultsSource {
@@ -96,24 +136,40 @@ impl DeclaredDefaults {
 
     /// One entry per value parameter; empty when the declaration has no constant default.
     pub(super) fn get(&self) -> Vec<Option<DefaultValue>> {
-        let Some(source) = &self.source else {
-            return Vec::new();
-        };
-        source
-            .read
-            .get_or_init(|| {
-                let defaults = source
-                    .trees
-                    .function(&source.signature)
-                    .map(|(arena, function)| value_parameter_defaults(arena, function))
-                    .unwrap_or_default();
-                if defaults.iter().any(Option::is_some) {
-                    defaults
+        self.read()
+            .map(|read| read.constants.clone())
+            .unwrap_or_default()
+    }
+
+    /// One entry per value parameter: the annotation construction its default is. Empty when no
+    /// parameter's default constructs an annotation.
+    pub(super) fn annotation_constructions(&self) -> Vec<Option<AnnotationConstruction>> {
+        self.read()
+            .map(|read| read.annotations.clone())
+            .unwrap_or_default()
+    }
+
+    fn read(&self) -> Option<&ReadDefaults> {
+        let source = self.source.as_ref()?;
+        Some(source.read.get_or_init(|| {
+            let Some((arena, function)) = source.trees.function(&source.signature) else {
+                return ReadDefaults::default();
+            };
+            let constants = value_parameter_defaults(arena, function);
+            let annotations = value_parameter_annotations(arena, function);
+            ReadDefaults {
+                constants: if constants.iter().any(Option::is_some) {
+                    constants
                 } else {
                     Vec::new()
-                }
-            })
-            .clone()
+                },
+                annotations: if annotations.iter().any(Option::is_some) {
+                    annotations
+                } else {
+                    Vec::new()
+                },
+            }
+        }))
     }
 }
 
@@ -140,35 +196,37 @@ pub(super) struct ParameterDefaults {
 }
 
 impl ParameterDefaults {
-    /// Record that `module` declares each function `trees` declares, and that the defaults of
-    /// those `selection` selects are read from `trees`.
-    pub(super) fn add_library(
+    /// Record that `module` declares `signature` when `trees` declares it, and that its defaults
+    /// are read from `trees` when `selection` selects it.
+    pub(super) fn add_function(
         &mut self,
         module: &str,
         trees: &Arc<KlibIrModuleTrees>,
+        signature: &KlibIrSignature,
         selection: &DefaultSelection,
         compiler_builtin_owner: bool,
     ) {
-        for signature in trees.function_signatures() {
-            let defaults = if selection.selects(module, signature) {
-                DeclaredDefaults {
-                    source: Some(Arc::new(DefaultsSource {
-                        trees: Arc::clone(trees),
-                        signature: signature.clone(),
-                        read: OnceLock::new(),
-                    })),
-                }
-            } else {
-                DeclaredDefaults::default()
-            };
-            self.record_selected(
-                module,
-                signature.clone(),
-                defaults,
-                selection,
-                compiler_builtin_owner,
-            );
+        if !trees.declares_function(signature) {
+            return;
         }
+        let defaults = if selection.selects(module, signature) {
+            DeclaredDefaults {
+                source: Some(Arc::new(DefaultsSource {
+                    trees: Arc::clone(trees),
+                    signature: signature.clone(),
+                    read: OnceLock::new(),
+                })),
+            }
+        } else {
+            DeclaredDefaults::default()
+        };
+        self.record_selected(
+            module,
+            signature.clone(),
+            defaults,
+            selection,
+            compiler_builtin_owner,
+        );
     }
 
     fn record_selected(
@@ -245,6 +303,65 @@ fn value_parameter_defaults(
     (0..function.regular_parameters.len())
         .map(|parameter| parameter_default(arena, function, parameter)?.constant)
         .collect()
+}
+
+/// One entry per value parameter: the annotation construction its default is, if it is one.
+fn value_parameter_annotations(
+    arena: &KlibIrArena,
+    function: &KlibIrFunction,
+) -> Vec<Option<AnnotationConstruction>> {
+    (0..function.regular_parameters.len())
+        .map(|parameter| {
+            let expression = parameter_default(arena, function, parameter)?.expression;
+            annotation_construction(arena, expression)
+        })
+        .collect()
+}
+
+/// The construction `expression` is, when it calls a constructor and every argument it writes is a
+/// constant or itself such a construction. Any other argument leaves the construction open.
+fn annotation_construction(
+    arena: &KlibIrArena,
+    expression: KlibIrExprId,
+) -> Option<AnnotationConstruction> {
+    let KlibIrExprKind::ConstructorCall { access, .. } = &arena.expr(expression).kind else {
+        return None;
+    };
+    if access.symbol.kind != KlibIrSymbolKind::Constructor {
+        return None;
+    }
+    let KlibIrSignature::Public(constructor) = &access.symbol.signature else {
+        return None;
+    };
+    let values = match &access.arguments {
+        KlibIrArguments::Flat(values) => values.as_slice(),
+        KlibIrArguments::Split {
+            dispatch_receiver: None,
+            extension_receiver: None,
+            values,
+        } => values.as_slice(),
+        KlibIrArguments::Split { .. } => return None,
+    };
+    let mut arguments = Vec::new();
+    for (ordinal, value) in values.iter().enumerate() {
+        let Some(value) = value else {
+            continue;
+        };
+        let argument = match &arena.expr(*value).kind {
+            KlibIrExprKind::Const(constant) => {
+                ConstructionArgument::Constant(constant_value(constant))
+            }
+            KlibIrExprKind::ConstructorCall { .. } => {
+                ConstructionArgument::Annotation(annotation_construction(arena, *value)?)
+            }
+            _ => return None,
+        };
+        arguments.push((ordinal, argument));
+    }
+    Some(AnnotationConstruction {
+        constructor: constructor.clone(),
+        arguments,
+    })
 }
 
 fn constant_value(constant: &KlibIrConstant) -> DefaultValue {
@@ -754,7 +871,7 @@ mod tests {
         let mut selection = DefaultSelection::default();
         selection.insert(Some("fixture"), public);
         let mut defaults = ParameterDefaults::default();
-        defaults.add_library("fixture", &trees, &selection, false);
+        defaults.add_function("fixture", &trees, &signature, &selection, false);
         let declared = defaults.of(Some("fixture"), &signature);
         assert_eq!(trees.decoded_tree_count(), 0, "recording reads no IR");
         let _ = declared.get();

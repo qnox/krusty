@@ -922,7 +922,8 @@ pub(super) fn resolved_local_variable(
     function_name: &str,
 ) -> Option<String> {
     match identity {
-        krusty::fir::ResolvedParameterIdentity::Source(name) => Some(name.to_string()),
+        krusty::fir::ResolvedParameterIdentity::Source(name)
+        | krusty::fir::ResolvedParameterIdentity::ProducerValue(name) => Some(name.to_string()),
         krusty::fir::ResolvedParameterIdentity::Unnamed { .. } => None,
         krusty::fir::ResolvedParameterIdentity::InterfaceDelegationValue { ordinal } => {
             Some(format!("p{ordinal}"))
@@ -1606,7 +1607,6 @@ mod tests {
             inline_origin: false,
             requires_reification: false,
             extension_receiver_label: receiver_label.map(str::to_owned),
-            default_stub_owner: None,
             invoke: function,
             function_type: Ty::obj("demo/ExtSam"),
             raw_supertype: false,

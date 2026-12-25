@@ -70,7 +70,12 @@ fn a_call_of_a_dependency_function_lowers_its_callee_into_the_unit() {
             crate::ir::IrExpr::Call {
                 callee: call_callee,
                 ..
-            } if let crate::ir::Callee::Local(callee) = &**call_callee => Some(*callee),
+            } if let crate::ir::Callee::Local {
+                function: callee, ..
+            } = &**call_callee =>
+            {
+                Some(*callee)
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -109,7 +114,7 @@ fn a_generic_local_call_publishes_its_declared_result() {
             matches!(
                 expression,
                 crate::ir::IrExpr::Call { callee, .. }
-                    if matches!(**callee, crate::ir::Callee::Local(function) if function == id)
+                    if matches!(**callee, crate::ir::Callee::Local { function, .. } if function == id)
             )
         })
         .expect("the call") as u32;
@@ -151,7 +156,12 @@ fn overlapping_roots_share_their_transitive_callee_when_selected_in_reverse_orde
             crate::ir::IrExpr::Call {
                 callee: call_callee,
                 ..
-            } if let crate::ir::Callee::Local(callee) = &**call_callee => Some(*callee),
+            } if let crate::ir::Callee::Local {
+                function: callee, ..
+            } = &**call_callee =>
+            {
+                Some(*callee)
+            }
             _ => None,
         })
         .collect::<Vec<_>>();
@@ -223,6 +233,24 @@ fn a_call_cycle_links_back_to_the_declared_function() {
     assert_eq!(unit.ir().functions.len(), 2);
     assert_eq!(lowered_body(&unit, a), source_body(source, "a", 1));
     assert_eq!(lowered_body(&unit, b), source_body(source, "b", 1));
+}
+
+#[test]
+fn a_contract_block_is_removed_from_a_body_as_kotlinc_does() {
+    const SHAPES: [Shape; 1] = [("a", &[T::Int], T::Int)];
+    let demo = demo(&SHAPES, |_, body| {
+        let a = body.param(0);
+        let contract = operator(&["kotlin", "contracts"], None, "contract", &[]).0;
+        let block = body.call_signature(contract, Vec::new(), None, T::Unit);
+        Some(vec![KlibIrStatement::Expression(block), body.ret(a)])
+    });
+    let mut unit = DependencyBodyUnit::default();
+    let a = demo.lower(&mut unit, "a", &[]).expect("lowers");
+    validated(unit.ir());
+    assert_eq!(
+        lowered_body(&unit, a),
+        source_body("fun a(a: Int): Int {\n return a\n}\n", "a", 1)
+    );
 }
 
 #[test]
@@ -833,6 +861,104 @@ fn a_condition_proven_local_under_an_implicit_cast_narrows_as_source_does() {
     );
 }
 
+/// A branch that is a read of a value its condition proves non-null is that value's smart cast, as
+/// the source's branch is; a block of that one read is the same read.
+#[test]
+fn a_proven_read_as_a_branch_result_narrows_as_source_does() {
+    let form = |wrapped: bool| {
+        demo(&[("f", &[T::NullableString], T::String)], |_, body| {
+            let initial = body.param(0);
+            let (variable, symbol) = body.val(T::NullableString, initial);
+            let checked = body.get(&symbol, T::NullableString);
+            let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+            let equals = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+            let condition = body.builtin(not(), vec![equals], Some("EXCLEQ"));
+            let mut branch = body.get(&symbol, T::NullableString);
+            if wrapped {
+                branch = body.block(vec![KlibIrStatement::Expression(branch)], T::NullableString);
+            }
+            let fallback = body.string("");
+            let guarded = body.when_("IF", vec![(condition, branch)], fallback, T::String);
+            Some(vec![variable, body.ret(guarded)])
+        })
+    };
+    assert_eq!(
+        lowered_f(&form(false)),
+        source_body(
+            "fun f(a: String?): String {\n val g = a\n return if (g != null) g else \"\"\n}\n",
+            "f",
+            1
+        )
+    );
+    assert_eq!(
+        lowered_f(&form(true)),
+        "scope {scope {val v1: String? = v0!: String?; return@Some(0) when[Ne.Structural(v1!: \
+         String?, Null: Null): Boolean -> Cast<String>({ => v1!: String?}: String?): String, \
+         else -> String(\"\"): String]: String: Nothing}: Nothing}"
+    );
+}
+
+#[test]
+fn an_ieee754_equality_reads_a_proven_non_null_operand_at_its_floating_point_type() {
+    let proven = || {
+        demo(
+            &[("f", &[T::Double, T::NullableDouble], T::Boolean)],
+            |_, body| {
+                let (a, b) = (body.param(0), body.param(1));
+                let equal = body.builtin(ieee754equals("Double"), vec![a, b], Some("EQEQ"));
+                let checked = body.param(1);
+                let null = body.constant(T::NullableNothing, KlibIrConstant::Null);
+                let absent = body.builtin(eqeq(), vec![checked, null], Some("EQEQ"));
+                let condition = body.builtin(not(), vec![absent], Some("EXCLEQ"));
+                let otherwise = body.boolean(false);
+                let guarded = body.when_("IF", vec![(condition, equal)], otherwise, T::Boolean);
+                Some(vec![body.ret(guarded)])
+            },
+        )
+    };
+    assert_eq!(
+        lowered_f(&proven()),
+        "scope {scope {return@Some(0) when[Ne.Structural(v1!: Double?, Null: Null): Boolean -> \
+         Eq.Ieee754(v0!: Double, ImplicitCoercion<Double>(v1!: Double?): Double): Boolean, \
+         else -> Boolean(false): Boolean]: Boolean: Nothing}: Nothing}"
+    );
+}
+
+#[test]
+fn an_ieee754_equality_reads_an_operand_a_type_test_proved() {
+    let demo = demo(
+        &[("f", &[T::Double, T::NullableAny], T::Boolean)],
+        |_, body| {
+            let (a, b) = (body.param(0), body.param(1));
+            let proved = body.type_operator(KlibIrTypeOperator::ImplicitCast, b, T::Double);
+            let equal = body.builtin(ieee754equals("Double"), vec![a, proved], Some("EQEQ"));
+            Some(vec![body.ret(equal)])
+        },
+    );
+    assert_eq!(
+        lowered_f(&demo),
+        "scope {scope {return@Some(0) Eq.Ieee754(v0!: Double, \
+         ImplicitCoercion<Double>(v1!: kotlin/Any?): Double): Boolean: Nothing}: Nothing}"
+    );
+}
+
+#[test]
+fn an_ieee754_equality_of_an_unproven_nullable_operand_declines() {
+    let demo = demo(
+        &[("f", &[T::Double, T::NullableDouble], T::Boolean)],
+        |_, body| {
+            let (a, b) = (body.param(0), body.param(1));
+            let equal = body.builtin(ieee754equals("Double"), vec![a, b], Some("EQEQ"));
+            Some(vec![body.ret(equal)])
+        },
+    );
+    let decline = demo.declined("f", &[]);
+    assert!(
+        decline.starts_with("the KLIB body of `demo.f`"),
+        "an operand no null test proves is not coerced to its non-null type: {decline}"
+    );
+}
+
 #[test]
 fn an_equality_the_checker_would_classify_otherwise_declines() {
     let ints = binary(&[T::Int, T::Int], |body, a, b| {
@@ -856,14 +982,14 @@ fn an_equality_the_checker_would_classify_otherwise_declines() {
 #[test]
 fn a_not_in_of_a_membership_call_negates_the_call() {
     const SHAPES: [Shape; 2] = [("has", &[T::Int], T::Boolean), ("f", &[T::Int], T::Boolean)];
-    let lowered = |origin: Option<&'static str>| {
+    let lowered = |outer_origin: Option<&'static str>, inner_origin: Option<&'static str>| {
         let demo = demo(&SHAPES, move |name, body| {
             let a = body.param(0);
             let value = match name {
                 "f" => {
                     let signature = body.signatures["has"].clone();
-                    let has = body.call_signature(signature, vec![a], origin, T::Boolean);
-                    body.builtin(not(), vec![has], origin)
+                    let has = body.call_signature(signature, vec![a], inner_origin, T::Boolean);
+                    body.builtin(not(), vec![has], outer_origin)
                 }
                 _ => body.boolean(true),
             };
@@ -875,9 +1001,11 @@ fn a_not_in_of_a_membership_call_negates_the_call() {
         lowered_body(&unit, f)
     };
     // `x !in c` is `!c.contains(x)`, as the bare negation of the same call lowers.
-    assert_eq!(lowered(Some("NOT_IN")), lowered(None));
+    let plain_negation = lowered(None, None);
+    assert_eq!(lowered(Some("NOT_IN"), Some("NOT_IN")), plain_negation);
+    assert_eq!(lowered(Some("NOT_IN"), Some("IN")), plain_negation);
     assert_eq!(
-        lowered(Some("NOT_IN")),
+        plain_negation,
         "scope {scope {return@Some(0) negation Eq(call has(v0!: Int): Boolean, \
          Boolean(false)): Boolean: Nothing}: Nothing}"
     );
@@ -1200,6 +1328,53 @@ fn klib_ordinary_upcast_uses_explicit_class_evidence() {
     assert_eq!(
         lowered_body(&supported, function),
         source_body("fun f(a: String): Any { return a }", "f", 1)
+    );
+}
+
+/// A function value used as a function type of the same arity whose arguments it does not fit
+/// (`(CharSequence) -> Unit` as `(Any) -> Unit`) is the class used as its function type that a
+/// producer plugin serializes without a cast; one of another arity is no function of that type
+/// and declines.
+#[test]
+fn a_function_class_adapts_to_a_function_type_of_its_arity_only() {
+    let build = |name: &str, body: &mut Body| {
+        if name != "f" {
+            return Some(Vec::new());
+        }
+        let value = body.param(0);
+        let call = body.call("g", vec![value], T::Unit);
+        Some(vec![KlibIrStatement::Expression(call)])
+    };
+    let demo_same = demo(
+        &[
+            ("g", &[T::Function1AnyUnit], T::Unit),
+            ("f", &[T::Function1CharSequenceUnit], T::Unit),
+        ],
+        build,
+    );
+    // The class model: a function type is an instance of its function classifier.
+    struct FunctionClasses;
+    impl crate::assignable::TypeOracle for FunctionClasses {
+        fn direct_supertypes(&self, ty: Ty) -> Vec<Ty> {
+            vec![crate::libraries::function_classifiers::supertype_classifier(ty)]
+        }
+    }
+    let facts = KlibCalleeFacts::default().with_type_oracle(&FunctionClasses);
+    let mut unit = DependencyBodyUnit::default();
+    unit.lower_function(demo_same.callable("f"), &demo_same.bodies, &facts)
+        .expect("a function of the same arity adapts to the function type");
+    validated(unit.ir());
+
+    let demo_other = demo(
+        &[
+            ("g", &[T::Function1AnyUnit], T::Unit),
+            ("f", &[T::Function0Int], T::Unit),
+        ],
+        build,
+    );
+    assert_eq!(
+        demo_other.declined("f", &[]),
+        "the KLIB body of `demo.f` (it converts a value implicitly)"
     );
 }
 
@@ -2386,6 +2561,39 @@ fn a_check_not_null_widened_to_a_non_null_supertype_lowers_and_rejects_mismatch(
         } if *type_operand == Ty::obj("kotlin/Any")
     )));
 
+    let nullable_form = demo(
+        &[("f", &[T::NullableString], T::NullableString)],
+        |_, body| {
+            let a = body.param(0);
+            let string_ty = body.ty(T::String);
+            let call = body.expr(
+                T::NullableString,
+                KlibIrExprKind::Call {
+                    access: KlibIrMemberAccess {
+                        symbol: public_symbol(KlibIrSymbolKind::Function, check_not_null.clone()),
+                        arguments: KlibIrArguments::Flat(vec![Some(a)]),
+                        type_arguments: vec![Some(string_ty)],
+                        origin: None,
+                    },
+                    super_qualifier: None,
+                },
+            );
+            Some(vec![body.ret(call)])
+        },
+    );
+    let mut nullable_unit = DependencyBodyUnit::default();
+    nullable_unit
+        .lower_function(nullable_form.callable("f"), &nullable_form.bodies, &facts)
+        .expect("a CHECK_NOT_NULL typed as the nullable form of its type argument lowers");
+    validated(nullable_unit.ir());
+    assert!(nullable_unit.ir().exprs.iter().any(|expr| matches!(
+        expr,
+        crate::ir::IrExpr::NotNullAssert {
+            check: crate::ir::NullCheck::Source,
+            ..
+        }
+    )));
+
     let nullable_result = demo(&[("f", &[T::NullableString], T::NullableAny)], |_, body| {
         let a = body.param(0);
         let string_ty = body.ty(T::String);
@@ -2403,10 +2611,15 @@ fn a_check_not_null_widened_to_a_non_null_supertype_lowers_and_rejects_mismatch(
         );
         Some(vec![body.ret(call)])
     });
-    assert_eq!(
-        nullable_result.declined("f", &[]),
-        "the KLIB body of `demo.f` (its serialized declaration disagrees with the selected one: `CHECK_NOT_NULL` is typed apart from its type argument)"
-    );
+    let mut nullable_result_unit = DependencyBodyUnit::default();
+    nullable_result_unit
+        .lower_function(
+            nullable_result.callable("f"),
+            &nullable_result.bodies,
+            &facts,
+        )
+        .expect("a CHECK_NOT_NULL typed as a nullable supertype of its type argument lowers");
+    validated(nullable_result_unit.ir());
 
     let unrelated_result = demo(&[("f", &[T::NullableString], T::Int)], |_, body| {
         let a = body.param(0);

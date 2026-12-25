@@ -1,10 +1,10 @@
 //! Generation of a serializer method and its serialized-class write helper.
 
 use super::constructed_standard_serializers::constructed_standard_serializer;
+use super::synthesized_accessor::GetterReference;
 use super::{
     build_field_serializer_instance, class_ty, contextual_serializer_for, declare_runtime_call,
     declared_serializer_of, encode_element_method, is_nullable, property_is_contextual,
-    virtual_iface,
 };
 use crate::ir::{Callee, ClassId, ExprId, IrConst, IrExpr, IrFile};
 use crate::libraries::InlineKind;
@@ -35,10 +35,14 @@ fn record_serialize_lines(
 /// The target descriptor of an overridable property's getter, which `write$Self` must call.
 /// The getter is chosen by the property's modality, so a target that cannot describe its result
 /// is an unsupported representation, never a reason to read the field instead.
-fn overridable_getter_descriptor(ctx: &PluginContext, property: &str, ty: &Ty) -> String {
-    super::ty_descriptor(ctx, ty).unwrap_or_else(|| {
+fn overridable_getter_reference(ctx: &PluginContext, property: &str, ty: &Ty) -> GetterReference {
+    // A target that names the getter by its property spells no descriptor for it.
+    if ctx.property_bound_getters() {
+        return GetterReference::BoundToProperty;
+    }
+    GetterReference::Described(super::ty_descriptor(ctx, ty).unwrap_or_else(|| {
         panic!("the target describes no getter result for overridable serialized property `{property}`")
-    })
+    }))
 }
 
 /// The parameters of a serializable class's `write$Self`: the instance, the composite encoder and
@@ -69,25 +73,13 @@ fn encode_serializable_element(
     output: ExprId,
     args: [ExprId; 4],
 ) -> ExprId {
-    let call = ir.add_expr(IrExpr::Call {
-        callee: Box::new(virtual_iface(
-            "kotlinx/serialization/encoding/CompositeEncoder",
-            method,
-            "(Lkotlinx/serialization/descriptors/SerialDescriptor;ILkotlinx/serialization/SerializationStrategy;Ljava/lang/Object;)V",
-        )),
-        dispatch_receiver: Some(output),
-        args: args.to_vec(),
-    });
-    ir.call_declared_params.insert(
-        call,
-        Box::new([
-            class_ty("kotlinx/serialization/descriptors/SerialDescriptor"),
-            Ty::Int,
-            class_ty("kotlinx/serialization/SerializationStrategy"),
-            Ty::nullable(class_ty("kotlin/Any")),
-        ]),
-    );
-    call
+    super::runtime_bindings::SerializationRuntime::of(ir).codec_call(
+        ir,
+        super::runtime_bindings::COMPOSITE_ENCODER,
+        method,
+        output,
+        args.to_vec(),
+    )
 }
 
 /// The elements a class inherits from its serializable superclass, which the superclass's own
@@ -234,13 +226,13 @@ impl SerializeBody<'_> {
                 .map(|property| (property.name.clone(), property.getter));
             let read = match overridable {
                 Some((name, declared_getter)) => {
-                    let descriptor = overridable_getter_descriptor(ctx, &name, ty);
+                    let reference = overridable_getter_reference(ctx, &name, ty);
                     super::synthesized_accessor::getter(
                         ir,
                         receiver,
                         serialized_name,
                         &name,
-                        descriptor,
+                        reference,
                         (foo_id, field),
                         declared_getter,
                     )
@@ -251,11 +243,10 @@ impl SerializeBody<'_> {
                     index: field,
                 }),
             };
-            // An unsigned value is held as its signed carrier; the read is boxed as the
-            // unsigned type it is.
-            if ty.is_unsigned() {
-                ir.set_logical_type(read, *ty);
-            }
+            // The read has the property's declared type. An unsigned value is held as its signed
+            // carrier and is boxed as the unsigned type it is; a comparison of the read names its
+            // scalar type from this.
+            ir.set_logical_type(read, *ty);
             read
         };
         // The superclass's `write$Self` writes the inherited elements first, from the same object
@@ -694,7 +685,16 @@ mod tests {
     )]
     fn an_overridable_property_without_a_getter_descriptor_is_not_read_from_its_field() {
         // The default context's target describes no type, as an unsupported representation would.
-        overridable_getter_descriptor(&PluginContext::default(), "name", &Ty::String);
+        overridable_getter_reference(&PluginContext::default(), "name", &Ty::String);
+    }
+
+    #[test]
+    fn a_property_bound_target_names_the_getter_by_its_property() {
+        let ctx = PluginContext::default().with_property_bound_getters();
+        assert!(matches!(
+            overridable_getter_reference(&ctx, "name", &Ty::String),
+            GetterReference::BoundToProperty
+        ));
     }
 
     #[test]

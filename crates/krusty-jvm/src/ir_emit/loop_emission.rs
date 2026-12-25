@@ -24,7 +24,9 @@ impl Emitter<'_> {
         else {
             unreachable!("emit_while is called on a loop");
         };
-        let loop_line = self.statement_line;
+        let loop_line = self
+            .statement_line
+            .filter(|_| !self.ir.is_positionless(expression));
         let start = code.new_label();
         let cont = code.new_label();
         let end = code.new_label();
@@ -156,6 +158,12 @@ impl Emitter<'_> {
             code.goto(start);
         }
         self.loop_stack.pop();
+        if label
+            .as_deref()
+            .is_some_and(|frame| self.has_inline_return_result(frame))
+        {
+            self.inline_returns.note_frame_exit(code.is_dead());
+        }
         if let Some(fallthrough) = brace_fallthrough {
             self.bind(fallthrough, code);
         } else {
@@ -187,14 +195,18 @@ impl Emitter<'_> {
         };
         let last = *stmts.last()?;
         match self.ir.expr(last) {
-            IrExpr::Break { label: Some(found) } if found == label => Some(last),
+            IrExpr::Break {
+                label: Some(found), ..
+            } if found == label => Some(last),
             _ => None,
         }
     }
 
-    /// `endUnreferencedDoWhileLocals`: a local the `do…while` body declares may be undeclared when
-    /// a `continue` reaches the condition, so unless the condition reads it, its range ends where
-    /// the condition starts. The update is part of kotlinc's condition.
+    /// `endUnreferencedDoWhileLocals`: any open local at or below this loop's block depth (including
+    /// locals inside a transparent callable-scope block such as a `tailrec` body, matching
+    /// `close_scope_locals`) may be undeclared when a `continue` reaches the condition, so unless
+    /// the condition reads it, its range ends where the condition starts. The update is part of
+    /// kotlinc's condition.
     fn end_unreferenced_do_while_locals(
         &mut self,
         condition: [Option<ExprId>; 2],
@@ -215,7 +227,7 @@ impl Emitter<'_> {
         let end = code.bytes.len().min(u16::MAX as usize) as u16;
         let depth = self.block_depth;
         for local in &mut self.open_locals {
-            if local.depth == depth && !read.contains(&local.slot) {
+            if local.depth >= depth && !read.contains(&local.slot) {
                 local.explicit_end.get_or_insert(end);
             }
         }

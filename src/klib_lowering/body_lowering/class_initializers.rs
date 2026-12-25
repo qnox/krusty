@@ -62,33 +62,44 @@ impl<'a> BodyLowering<'a> {
                 secondary.default_parameters = omitted;
             }
         }
-        let mut stmts = Vec::new();
-        for step in &plan.steps {
-            let statement = match step {
-                InitializationStep::Field { index, value } => {
-                    let receiver = self.read(
-                        &plan
-                            .header
-                            .class
-                            .this_receiver
-                            .as_ref()
-                            .expect("the plan authenticated its instance receiver")
-                            .base
-                            .symbol,
-                    )?;
-                    self.initializer_store(
-                        &plan.field_declarations[*index as usize].base.symbol,
-                        receiver,
-                        *value,
-                    )?
-                }
-                InitializationStep::Block(statements) => self.block(statements)?,
-            };
-            stmts.push(statement);
-        }
+        let stmts = self.initialization_statements(&plan.steps, |lowering, index, value| {
+            let receiver = lowering.read(
+                &plan
+                    .header
+                    .class
+                    .this_receiver
+                    .as_ref()
+                    .expect("the plan authenticated its instance receiver")
+                    .base
+                    .symbol,
+            )?;
+            lowering.initializer_store(
+                &plan.field_declarations[index as usize].base.symbol,
+                receiver,
+                value,
+            )
+        })?;
         let body = self.ir.add_expr(IrExpr::Block { stmts, value: None });
         self.ir.callable_scopes.insert(body);
         Ok(body)
+    }
+
+    /// The statements of initialization `steps`, in order: an anonymous initializer lowers as its
+    /// statement list, and a field's initializer as the store `store` makes of it into field
+    /// `index`. A class and an object literal share this one lowering of their steps.
+    pub(in super::super) fn initialization_statements(
+        &mut self,
+        steps: &[InitializationStep<'_>],
+        mut store: impl FnMut(&mut Self, u32, KlibIrExprId) -> Lowered<ExprId>,
+    ) -> Lowered<Vec<ExprId>> {
+        let mut stmts = Vec::with_capacity(steps.len());
+        for step in steps {
+            stmts.push(match step {
+                InitializationStep::Field { index, value } => store(self, *index, *value)?,
+                InitializationStep::Block(statements) => self.block(statements)?,
+            });
+        }
+        Ok(stmts)
     }
 
     /// The arguments of each constant of the materialized enum `class`, in declaration order,
@@ -161,24 +172,11 @@ impl<'a> BodyLowering<'a> {
             .zip(&declared.fields)
             .map(|(field, declared)| (&field.base.symbol, declared.ty, declared.is_final()))
             .collect::<Vec<_>>();
-        let crate::ir::CtorDelegateTarget::This { target_params, .. } =
-            &declared.secondary_ctors[secondary].delegate
-        else {
-            return Err(mismatch(
-                "a delegation within the class reaches another class's constructor",
-            ));
-        };
-        let target = target_params.clone();
         // The target's parameters follow the constructor prefix, the outer instance an inner
         // class's delegation reaches with, which the constructor passes on unchanged.
         let arguments = arguments
             .get(usize::from(member.outer.is_some())..)
             .ok_or_else(|| mismatch("an inner class's delegation passes no outer instance"))?;
-        if target.len() != arguments.len() {
-            return Err(mismatch(
-                "a delegation within the class passes another number of arguments",
-            ));
-        }
         self.instance_storage = Some(super::instance_storage::InstanceStorageFrame::member(
             class,
             member.declaring,
@@ -188,6 +186,48 @@ impl<'a> BodyLowering<'a> {
             false,
         ));
         self = self.reading_outer_instance(class, member.outer);
+        self.delegation_arguments(class, secondary, arguments)?;
+        self.body(statements)
+    }
+
+    /// A secondary constructor of a file-local class delegating to another of its constructors:
+    /// the delegation's arguments become the arguments of the class's secondary constructor, then
+    /// its own statements run as a member of the class does. The frame already reads the class's
+    /// fields.
+    pub(in super::super) fn delegate_local(
+        mut self,
+        delegation: &super::super::same_library_class::LocalSecondaryBody<'a>,
+        statements: &'a [KlibIrStatement],
+    ) -> Lowered<ExprId> {
+        self.delegation_arguments(
+            delegation.member.class,
+            delegation.secondary,
+            &delegation.arguments,
+        )?;
+        self.body(statements)
+    }
+
+    /// The arguments the class's secondary constructor `secondary` passes the constructor of the
+    /// class it delegates to, lowered in the constructor's frame.
+    fn delegation_arguments(
+        &mut self,
+        class: ClassId,
+        secondary: usize,
+        arguments: &[Option<crate::metadata::klib_ir::tree::KlibIrExprId>],
+    ) -> Lowered<()> {
+        let crate::ir::CtorDelegateTarget::This { target_params, .. } =
+            &self.ir.classes[class as usize].secondary_ctors[secondary].delegate
+        else {
+            return Err(mismatch(
+                "a delegation within the class reaches another class's constructor",
+            ));
+        };
+        let target = target_params.clone();
+        if target.len() != arguments.len() {
+            return Err(mismatch(
+                "a delegation within the class passes another number of arguments",
+            ));
+        }
         // The arguments read the constructor's own parameters, which this frame numbers as the
         // constructor does.
         let mut lowered = Vec::with_capacity(arguments.len());
@@ -201,7 +241,7 @@ impl<'a> BodyLowering<'a> {
         let delegating = &mut self.ir.classes[class as usize].secondary_ctors[secondary];
         delegating.delegate_args = lowered;
         delegating.default_parameters = omitted;
-        self.body(statements)
+        Ok(())
     }
 
     /// The operand of a delegation's parameter `ordinal` of type `ty` it leaves to the
@@ -225,6 +265,7 @@ impl<'a> BodyLowering<'a> {
                 plan.declaring,
                 plan.receiver_ty,
                 &plan.fields,
+                plan.value,
             ),
         );
         self = self.reading_outer_instance(plan.class, plan.outer);
@@ -255,6 +296,9 @@ impl<'a> BodyLowering<'a> {
         let mut stmts = Vec::new();
         for step in &plan.steps {
             let statement = match step {
+                // A value class's box stores the value its construction receives: only its
+                // initializer blocks run.
+                InitializationStep::Field { .. } if plan.value => continue,
                 InitializationStep::Field { index, value } => {
                     let receiver = self.read(plan.receiver_symbol)?;
                     self.initializer_store(plan.fields[*index as usize].symbol, receiver, *value)?
@@ -279,9 +323,39 @@ impl<'a> BodyLowering<'a> {
             member.receiver,
             &member.fields,
             member.properties.clone(),
+            member.value,
         ));
         self.reading_outer_instance(member.class, member.outer)
             .designating_within(member.enclosing.clone())
+    }
+
+    /// The enclosing receiver a member of an inner class hands to a closure or an object literal
+    /// when it captures `symbol`, the outer class's `this`, which the member reads from its
+    /// outer-instance field: that field's type and the receiver it captures as. `None` when
+    /// `symbol` is not that outer instance.
+    pub(in super::super) fn outer_instance_capture(
+        &self,
+        symbol: &KlibIrSymbol,
+    ) -> Lowered<Option<(Ty, crate::ir::IrCapturedReceiver)>> {
+        let Some(field) = self
+            .captures
+            .get(symbol)
+            .copied()
+            .filter(|field| field.outer_instance)
+        else {
+            return Ok(None);
+        };
+        let ty = self.ir.classes[field.class as usize].fields[field.index as usize].ty;
+        let classifier = ty
+            .kotlin_class_internal()
+            .ok_or_else(|| mismatch("an outer instance has no declared classifier"))?;
+        Ok(Some((
+            ty,
+            crate::ir::IrCapturedReceiver::Enclosing {
+                owner: None,
+                classifier,
+            },
+        )))
     }
 
     /// An inner class's bodies read the outer class's `this` from the field its constructor

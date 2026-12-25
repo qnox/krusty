@@ -69,7 +69,7 @@ pub(super) fn define_override_bridges(
                 (
                     (parameters.to_vec(), result),
                     (implementation.params.clone(), implementation.ret),
-                    Some(target_slot),
+                    target_slot,
                     Some(target),
                 )
             }

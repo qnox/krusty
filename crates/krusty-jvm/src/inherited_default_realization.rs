@@ -76,10 +76,33 @@ pub(crate) fn inherited_realization_jvm_name(
     )
 }
 
+/// The diagnostic for a file the JVM emitter must decline: one that is not ready for emission, or
+/// one that inherits a dependency default through an interface of this module, whose own
+/// `$DefaultImpls` holder kotlinc forwards to and krusty does not write.
+pub(crate) fn decline_reason(
+    ir: &IrFile,
+    callables: &krusty::backend::CheckedBackendCallables,
+) -> Option<String> {
+    if let Some(reason) = krusty::jvm::emission_readiness::decline_reason(ir) {
+        return Some(reason);
+    }
+    let (_, interface) = callables.first_source_intermediate_default()?;
+    Some(format!(
+        "krusty: JVM emission declined the file: a dependency default inherited through the \
+         interface `{}` of this module is not forwarded through that interface's own \
+         `$DefaultImpls`",
+        interface.render()
+    ))
+}
+
 /// Where a class's compatibility forwarder sends its call.
 pub(crate) enum ForwarderRealization<'a> {
-    /// The dependency's receiver-first holder static, its only body.
-    DependencyHolder(&'a krusty::libraries::NonvirtualCallRealization),
+    /// The dependency's receiver-first holder static, its only body: the one the interface the
+    /// default is inherited through republishes it as, else the declaring interface's own.
+    DependencyHolder {
+        holder: &'a krusty::libraries::NonvirtualCallRealization,
+        republished: bool,
+    },
     /// This module's body under `disable`: every interface between the class and the declaration
     /// republishes it on its own holder, so the forwarder calls the holder of the direct
     /// superinterface it is inherited through.
@@ -100,12 +123,26 @@ pub(crate) fn forwarder_realization<'a>(
     use krusty::fir::InheritedDefaultBody;
     match (&default.body, jvm_default) {
         (InheritedDefaultBody::DependencyHolder(declaration), _) => {
-            Some(ForwarderRealization::DependencyHolder(
-                callables
-                    .callable_declaration(*declaration)
-                    .and_then(|callable| callable.nonvirtual_realization.as_deref())
-                    .expect("a dependency holder default has frozen nonvirtual facts"),
-            ))
+            use krusty::backend::InheritedDefaultHolder;
+            let holder = match callables
+                .inherited_default_holder(*declaration, default.dispatch_interface)
+                .expect("a dependency holder default has a frozen holder decision")
+            {
+                InheritedDefaultHolder::Republished(holder) => (holder, true),
+                InheritedDefaultHolder::Declaring => (
+                    callables
+                        .callable_declaration(*declaration)
+                        .and_then(|callable| callable.nonvirtual_realization.as_deref())
+                        .expect("a dependency holder default has frozen nonvirtual facts"),
+                    false,
+                ),
+                // No forwarder is written: emission declines the file.
+                InheritedDefaultHolder::SourceIntermediate => return None,
+            };
+            Some(ForwarderRealization::DependencyHolder {
+                holder: holder.0,
+                republished: holder.1,
+            })
         }
         (InheritedDefaultBody::Module, JvmDefaultMode::Disable) => {
             Some(ForwarderRealization::DispatchHolder)
@@ -197,6 +234,7 @@ pub(crate) fn inherited_default_bridges(
             module_name_bridge: false,
             property_implementation: None,
             suspends: false,
+            forwarded_member: None,
         });
     }
     bridges

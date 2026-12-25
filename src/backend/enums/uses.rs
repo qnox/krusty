@@ -24,7 +24,7 @@ pub(super) fn rewrite(ir: &mut IrFile, realized: &HashMap<TypeName, Realized>) {
 
 /// Every root a use can sit under, before any realization: each emitted body, each default, and
 /// each enum constant's arguments. An orphan or inline-template node sits under none of them.
-pub(in super::super) fn emitted_use_roots(ir: &IrFile) -> Vec<ExprId> {
+pub fn emitted_use_roots(ir: &IrFile) -> Vec<ExprId> {
     let mut roots = roots(ir);
     roots.extend(entry_arguments(ir));
     roots
@@ -125,7 +125,18 @@ fn values_of(expression: &IrExpr) -> Option<TypeName> {
 
 fn rewrite_one(ir: &mut IrFile, realized: &HashMap<TypeName, Realized>, expression: ExprId) {
     let replacement = match ir.expr(expression) {
-        IrExpr::EnumEntry { classifier, name } => {
+        IrExpr::EnumEntry {
+            self_receiver: Some(receiver),
+            ..
+        } => IrExpr::Block {
+            stmts: Vec::new(),
+            value: Some(*receiver),
+        },
+        IrExpr::EnumEntry {
+            classifier,
+            name,
+            self_receiver: None,
+        } => {
             let classifier = *classifier;
             let Some(enum_class) = realized.get(&classifier) else {
                 return;
@@ -153,7 +164,7 @@ fn rewrite_one(ir: &mut IrFile, realized: &HashMap<TypeName, Realized>, expressi
             let classifier = entries_of(node).expect("matched above");
             match realized.get(&classifier) {
                 Some(enum_class) => IrExpr::Call {
-                    callee: Box::new(Callee::Local(enum_class.entries)),
+                    callee: Box::new(Callee::local(enum_class.entries)),
                     dispatch_receiver: None,
                     args: Vec::new(),
                 },
@@ -167,7 +178,7 @@ fn rewrite_one(ir: &mut IrFile, realized: &HashMap<TypeName, Realized>, expressi
                 return;
             };
             IrExpr::Call {
-                callee: Box::new(Callee::Local(enum_class.values)),
+                callee: Box::new(Callee::local(enum_class.values)),
                 dispatch_receiver: None,
                 args: Vec::new(),
             }
@@ -179,7 +190,7 @@ fn rewrite_one(ir: &mut IrFile, realized: &HashMap<TypeName, Realized>, expressi
                 return;
             };
             IrExpr::Call {
-                callee: Box::new(Callee::Local(enum_class.value_of)),
+                callee: Box::new(Callee::local(enum_class.value_of)),
                 dispatch_receiver: None,
                 args: vec![*arg],
             }

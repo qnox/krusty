@@ -5,6 +5,7 @@
 //! choice: member accesses remain semantic [`IrExpr::PropertyRead`] / [`IrExpr::PropertyWrite`]
 //! nodes for the selected backend to realize.
 
+use super::class_tables::{member_property_access, AccessorRole, MemberPropertyAccess};
 use crate::fir::PropertyId;
 use crate::ir::{
     Callee, ExprId, IrCheckedOperation, IrExpr, IrFile, IrLocalPropertyLayout, IrVirtualTarget,
@@ -19,7 +20,7 @@ fn accessor_callee(ir: &IrFile, accessor: crate::ir::FunId) -> Callee {
             owner: ir.classes[class as usize].fq_name_id(),
             function: accessor,
         },
-        None => Callee::Local(accessor),
+        None => Callee::local(accessor),
     }
 }
 
@@ -39,7 +40,29 @@ struct CheckedPropertyAccess<'a> {
     operation: ExprId,
 }
 
+/// How a plain member access (no receiver or context parameters beyond its dispatch receiver) is
+/// expressed once realized.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MemberAccess {
+    /// A semantic [`IrExpr::PropertyRead`]/[`IrExpr::PropertyWrite`] the target resolves itself.
+    Semantic,
+    /// Exactly one of an accessor call (direct, or through the accessor's dispatch slot) or a
+    /// storage access, as `member_property_access` selects it. Every target dispatches a
+    /// dispatched accessor through its own table, so the choice needs no per-target slot answer.
+    Resolved,
+    /// As [`Self::Resolved`], for a target that has no accessor table: a property with a declared
+    /// accessor is reached by that accessor's name, any other by its storage.
+    ResolvedByAccessor,
+}
+
 pub fn realize(ir: &mut IrFile) -> Result<Vec<RealizedLocalPropertyAccess>, PropertyId> {
+    realize_with(ir, MemberAccess::Semantic)
+}
+
+pub fn realize_with(
+    ir: &mut IrFile,
+    members: MemberAccess,
+) -> Result<Vec<RealizedLocalPropertyAccess>, PropertyId> {
     let mut realized = Vec::new();
     for raw in 0..ir.exprs.len() {
         let operation = raw as ExprId;
@@ -59,6 +82,7 @@ pub fn realize(ir: &mut IrFile) -> Result<Vec<RealizedLocalPropertyAccess>, Prop
                 };
                 let replacement = property_read(
                     ir,
+                    members,
                     &layout,
                     CheckedPropertyAccess {
                         dispatch_receiver: *dispatch_receiver,
@@ -85,6 +109,7 @@ pub fn realize(ir: &mut IrFile) -> Result<Vec<RealizedLocalPropertyAccess>, Prop
                 };
                 let replacement = property_write(
                     ir,
+                    members,
                     &layout,
                     CheckedPropertyAccess {
                         dispatch_receiver: *dispatch_receiver,
@@ -135,6 +160,18 @@ pub fn realize(ir: &mut IrFile) -> Result<Vec<RealizedLocalPropertyAccess>, Prop
                 _ => {}
             }
         }
+        // A resolved read of a `lateinit` static is guarded where it is read. A target that has no
+        // guard node to emit (JavaScript) keeps the plain storage read.
+        let replacement = match replacement {
+            IrExpr::GetStatic(index)
+                if members == MemberAccess::Resolved && ir.statics[index as usize].is_lateinit =>
+            {
+                let name = ir.statics[index as usize].name.clone();
+                let operand = ir.add_expr(IrExpr::GetStatic(index));
+                IrExpr::LateinitCheck { operand, name }
+            }
+            other => other,
+        };
         // A positionless dispatch receiver is the call's own start, so it takes the call's line.
         // A leading context argument does not: kotlinc reads that parameter with no offsets, and
         // the next operand (or the invoke) marks the line. Painting the argument would open the
@@ -166,6 +203,7 @@ pub fn realize(ir: &mut IrFile) -> Result<Vec<RealizedLocalPropertyAccess>, Prop
 
 fn property_read(
     ir: &IrFile,
+    members: MemberAccess,
     layout: &IrLocalPropertyLayout,
     access: CheckedPropertyAccess<'_>,
 ) -> Result<IrExpr, PropertyId> {
@@ -270,12 +308,30 @@ fn property_read(
             getter,
             ty,
             context_parameters,
+            property,
             ..
         } => {
             if context_arguments.len() != context_parameters.len() || extension_receiver.is_some() {
                 return Err(target);
             }
             let receiver = dispatch_receiver.ok_or(target)?;
+            if context_arguments.is_empty() && members != MemberAccess::Semantic {
+                return resolved_member(
+                    ir,
+                    MemberTarget {
+                        class: *class,
+                        property: *property,
+                        owner: *owner,
+                        name,
+                        ty: *ty,
+                        target,
+                    },
+                    AccessorRole::Getter,
+                    members,
+                    receiver,
+                    None,
+                );
+            }
             if context_arguments.is_empty() {
                 return Ok(IrExpr::PropertyRead {
                     receiver: Some(receiver),
@@ -284,6 +340,7 @@ fn property_read(
                     ty: *ty,
                     interface: *interface,
                     operation: Some(operation),
+                    declaration: None,
                 });
             }
             let class_declaration = &ir.classes[*class as usize];
@@ -313,6 +370,7 @@ fn property_read(
 
 fn property_write(
     ir: &IrFile,
+    members: MemberAccess,
     layout: &IrLocalPropertyLayout,
     access: CheckedPropertyAccess<'_>,
     value: ExprId,
@@ -373,6 +431,7 @@ fn property_write(
             })
         }
         IrLocalPropertyLayout::Member {
+            class,
             owner,
             interface,
             name,
@@ -380,6 +439,7 @@ fn property_write(
             ty,
             mutable,
             context_parameters,
+            property,
             ..
         } => {
             if context_arguments.len() != context_parameters.len()
@@ -389,6 +449,23 @@ fn property_write(
                 return Err(target);
             }
             let receiver = dispatch_receiver.ok_or(target)?;
+            if context_arguments.is_empty() && members != MemberAccess::Semantic {
+                return resolved_member(
+                    ir,
+                    MemberTarget {
+                        class: *class,
+                        property: *property,
+                        owner: *owner,
+                        name,
+                        ty: *ty,
+                        target,
+                    },
+                    AccessorRole::Setter,
+                    members,
+                    receiver,
+                    Some(value),
+                );
+            }
             if context_arguments.is_empty() {
                 return Ok(IrExpr::PropertyWrite {
                     receiver: Some(receiver),
@@ -477,6 +554,106 @@ fn property_write(
             })
         }
     }
+}
+
+struct MemberTarget<'a> {
+    class: crate::ir::ClassId,
+    property: u32,
+    owner: TypeName,
+    name: &'a str,
+    ty: Ty,
+    target: PropertyId,
+}
+
+/// The one realization of a plain member read (`value: None`) or write: a call of the accessor
+/// the access dispatches through or calls directly, or the property's backing field.
+fn resolved_member(
+    ir: &IrFile,
+    member: MemberTarget<'_>,
+    role: AccessorRole,
+    members: MemberAccess,
+    receiver: ExprId,
+    value: Option<ExprId>,
+) -> Result<IrExpr, PropertyId> {
+    let MemberTarget {
+        class,
+        property,
+        owner,
+        name,
+        ty,
+        target,
+    } = member;
+    let declared = ir.classes[class as usize]
+        .properties
+        .get(property as usize)
+        .ok_or(target)?;
+    let declared_accessor = match role {
+        AccessorRole::Getter => declared.getter,
+        AccessorRole::Setter => declared.setter,
+    };
+    let (access, name) = if members == MemberAccess::ResolvedByAccessor {
+        match (declared_accessor, declared.backing_field) {
+            (Some(accessor), _) => (
+                MemberPropertyAccess::Dispatch(()),
+                ir.functions[accessor as usize].name.as_str(),
+            ),
+            (None, Some(field)) => (MemberPropertyAccess::Field(field), name),
+            (None, None) => return Err(target),
+        }
+    } else {
+        (
+            member_property_access(ir, class, property as usize, role, |_| Some(()))
+                .ok_or(target)?,
+            name,
+        )
+    };
+    Ok(match (access, value) {
+        (MemberPropertyAccess::Dispatch(()), _) => {
+            let virtual_target = match role {
+                AccessorRole::Getter => IrVirtualTarget::PropertyGetter(
+                    crate::fir::ResolvedPropertyOverrideTarget::Module(target),
+                ),
+                AccessorRole::Setter => IrVirtualTarget::PropertySetter(
+                    crate::fir::ResolvedPropertyOverrideTarget::Module(target),
+                ),
+            };
+            IrExpr::Call {
+                callee: Box::new(Callee::Virtual {
+                    owner,
+                    name: name.to_owned(),
+                    descriptor: String::new(),
+                    params: Some(match value {
+                        None => (Vec::new(), ty),
+                        Some(_) => (vec![ty], Ty::Unit),
+                    }),
+                    interface: ir.classes[class as usize].is_interface,
+                    module_target: None,
+                    target: Some(virtual_target),
+                }),
+                dispatch_receiver: Some(receiver),
+                args: value.into_iter().collect(),
+            }
+        }
+        (MemberPropertyAccess::Accessor(accessor), _) => IrExpr::Call {
+            callee: Box::new(Callee::Local {
+                function: accessor,
+                type_arguments: Box::default(),
+            }),
+            dispatch_receiver: Some(receiver),
+            args: value.into_iter().collect(),
+        },
+        (MemberPropertyAccess::Field(index), None) => IrExpr::GetField {
+            receiver,
+            class,
+            index,
+        },
+        (MemberPropertyAccess::Field(index), Some(value)) => IrExpr::SetField {
+            receiver,
+            class,
+            index,
+            value,
+        },
+    })
 }
 
 fn static_dispatch_matches(

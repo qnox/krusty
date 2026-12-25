@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 const AGGREGATE: &str = "ci-and-conformance";
 
 fn workflow() -> String {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(krusty::toolchain::checkout_root());
     fs::read_to_string(root.join(".github/workflows/ci.yml")).expect("read ci workflow")
 }
 
@@ -53,22 +53,27 @@ fn run_script(job: &str) -> String {
     script
 }
 
-/// The aggregate's result variables, in the order its log names them.
-const RESULT_VARIABLES: [&str; 11] = [
+/// The aggregate's result variables, in the order its log names them: job results, then the
+/// outcomes of the checks folded into `plugin-host` and `tool-checks`.
+const RESULT_VARIABLES: [&str; 15] = [
     "CI_RESULT",
     "LINT_RESULT",
     "PLUGIN_HOST_RESULT",
+    "PLUGIN_HOST_TESTS",
+    "GRADLE_PLUGIN_BUILD",
+    "MAVEN_PLUGIN_BUILD",
+    "ANALYSIS_API",
     "E2E_RESULT",
     "CONFORMANCE_RESULT",
-    "GRADLE_PLUGIN_RESULT",
     "GRADLE_RESULT",
-    "MAVEN_RESULT",
-    "BUILD_TOOLS_RESULT",
-    "ANALYSIS_API_RESULT",
-    "BAZEL_RESULT",
+    "TOOL_CHECKS_RESULT",
+    "BUILD_TOOLS",
+    "MAVEN_VERIFY",
+    "BAZEL_8_4_2",
+    "BAZEL_9_3_1",
 ];
 
-fn run_predicate(script: &str, results: [&str; 11]) -> std::process::Output {
+fn run_predicate(script: &str, results: [&str; 15]) -> std::process::Output {
     let mut child = Command::new("bash")
         .arg("-s")
         .env_clear()
@@ -92,8 +97,8 @@ fn run_predicate(script: &str, results: [&str; 11]) -> std::process::Output {
 fn aggregate_passes_only_when_every_merge_gate_succeeded() {
     let workflow = workflow();
     let script = run_script(job(&workflow, AGGREGATE));
-    let run = |results: [&str; 11]| run_predicate(&script, results);
-    let success = ["success"; 11];
+    let run = |results: [&str; 15]| run_predicate(&script, results);
+    let success = ["success"; 15];
     let output = run(success);
     assert!(
         output.status.success(),
@@ -102,7 +107,7 @@ fn aggregate_passes_only_when_every_merge_gate_succeeded() {
     );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        "ci: success\nlint: success\nplugin-host: success\ne2e: success\nconformance: success\nbuild-gradle-plugin: success\ngradle: success\nmaven: success\nbuild-tools: success\nanalysis-api: success\nbazel: success\n",
+        "ci: success\nlint: success\nplugin-host: success\n  plugin host tests: success\n  Gradle plugin build: success\n  Maven plugin build: success\n  Analysis API session provider: success\ne2e: success\nconformance: success\ngradle: success\ntool-checks: success\n  build-tools: success\n  Maven verify goal: success\n  Bazel 8.4.2: success\n  Bazel 9.3.1: success\n",
         "the log names every dependency result"
     );
 
@@ -110,14 +115,18 @@ fn aggregate_passes_only_when_every_merge_gate_succeeded() {
         "ci",
         "lint",
         "plugin-host",
+        "plugin host tests",
+        "Gradle plugin build",
+        "Maven plugin build",
+        "Analysis API session provider",
         "e2e",
         "conformance",
-        "build-gradle-plugin",
         "gradle",
-        "maven",
+        "tool-checks",
         "build-tools",
-        "analysis-api",
-        "bazel",
+        "Maven verify goal",
+        "Bazel 8.4.2",
+        "Bazel 9.3.1",
     ];
     for (gate, index) in gates.into_iter().zip(0..) {
         for result in ["failure", "cancelled", "skipped", ""] {
@@ -130,9 +139,36 @@ fn aggregate_passes_only_when_every_merge_gate_succeeded() {
             );
             assert_eq!(
                 String::from_utf8_lossy(&output.stderr),
-                "lint, plugin host tests, the own test suites (including KLIB implementation coverage), e2e, conformance (including KLIB semantics), every Gradle gate, the Maven goal, every build-tools lane, the Analysis API session provider, and every Bazel lane must succeed\n",
+                "lint, plugin host tests, the Gradle and Maven plugin builds, the Analysis API session provider, the own test suites (including KLIB implementation coverage), e2e, conformance (including KLIB semantics), every Gradle gate, every build-tools lane, the Maven goal, and every Bazel lane must succeed\n",
                 "{gate}={result:?}"
             );
         }
+    }
+}
+
+/// The older JDKs serve only the JVM row's corpora, so every other target row installs JDK 25 alone.
+#[test]
+fn only_the_jvm_conformance_row_installs_the_older_jdks() {
+    let workflow = workflow();
+    let conformance = job(&workflow, "conformance");
+    let setups: Vec<&str> = conformance
+        .split("\n      - ")
+        .filter(|step| step.contains("actions/setup-java@"))
+        .collect();
+    assert_eq!(setups.len(), 2, "one JDK step per row kind: {setups:#?}");
+    let jvm = setups
+        .iter()
+        .find(|step| step.contains("if: matrix.target == 'jvm'"))
+        .expect("a JVM-only JDK step");
+    for release in ["8.0.", "11.0.", "17.0.", "21.0.", "25.0."] {
+        assert!(jvm.contains(release), "the JVM row installs {release}");
+    }
+    let other = setups
+        .iter()
+        .find(|step| step.contains("if: matrix.target != 'jvm'"))
+        .expect("a step for the other targets");
+    assert!(other.contains("25.0.5"), "the other rows install JDK 25");
+    for release in ["8.0.", "11.0.", "17.0.", "21.0."] {
+        assert!(!other.contains(release), "the other rows skip {release}");
     }
 }
