@@ -340,12 +340,12 @@ impl CodeBuilder {
     /// The closing line is about to be written again at a join behind a branch that cannot fall
     /// through: the entry a state machine keeps and a body without one does not.
     pub fn note_closing_rejoin(&mut self) {
-        self.rejoin_line_pcs.push(self.bytes.len() as u16);
+        self.dead_line.rejoin_pcs.push(self.bytes.len() as u16);
     }
 
     /// The offsets [`Self::note_closing_rejoin`] recorded.
     pub(crate) fn closing_rejoin_pcs(&self) -> &[u16] {
-        &self.rejoin_line_pcs
+        &self.dead_line.rejoin_pcs
     }
 
     /// Whether reachable code resumes right here after dead code and nothing was emitted since:
@@ -614,6 +614,9 @@ pub(super) struct DeadLine {
     never_returning_run: bool,
     /// The dead run that ended at `joined_at` started right after a call that never returns.
     joined_after_never_returning: bool,
+    /// Offsets where a join behind a branch that cannot fall through writes the closing line
+    /// again, as a state machine's resumption does; a body that needs no state machine drops them.
+    rejoin_pcs: Vec<u16>,
 }
 
 impl DeadLine {
