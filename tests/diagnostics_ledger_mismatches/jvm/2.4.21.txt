@@ -90,7 +90,6 @@ compiler/testData/diagnostics/tests/SupertypeListChecks.kt
 compiler/testData/diagnostics/tests/SyntaxErrorInTestHighlighting.kt
 compiler/testData/diagnostics/tests/TraitOverrideObjectMethods.kt
 compiler/testData/diagnostics/tests/TraitWithConstructor.kt
-compiler/testData/diagnostics/tests/TypeInference.kt
 compiler/testData/diagnostics/tests/TypeMismatchOnOverrideWithSyntaxErrors.kt
 compiler/testData/diagnostics/tests/Underscore.kt
 compiler/testData/diagnostics/tests/UnderscoreOld.kt
@@ -638,9 +637,6 @@ compiler/testData/diagnostics/tests/classObjects/nestedClassInPrivateClassObject
 compiler/testData/diagnostics/tests/classObjects/selfCallsInCompanionSuperConstructor_error.kt
 compiler/testData/diagnostics/tests/classObjects/typeParametersInAnnonymousObject.kt
 compiler/testData/diagnostics/tests/classObjects/typeParametersInObject.kt
-compiler/testData/diagnostics/tests/classpathSubstitution/cyclicSupertype.kt
-compiler/testData/diagnostics/tests/classpathSubstitution/cyclicSupertype2.kt
-compiler/testData/diagnostics/tests/classpathSubstitution/cyclicSupertypeBetweenModules.kt
 compiler/testData/diagnostics/tests/collectionLiteralInLambdaReturningAnnotation.kt
 compiler/testData/diagnostics/tests/collectionLiterals/cfg/clArgumentInfluencesOverload.kt
 compiler/testData/diagnostics/tests/collectionLiterals/cfg/contractFromInsideCollectionLiteral.kt
@@ -1324,19 +1320,13 @@ compiler/testData/diagnostics/tests/crvFull/syntheticMembers.kt
 compiler/testData/diagnostics/tests/crvFull/voidOverrides.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/classIndirectlyInheritsNested.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/classInheritsNested.kt
-compiler/testData/diagnostics/tests/cyclicHierarchy/commonSupertypeForCyclicAndUsualTypes.kt
-compiler/testData/diagnostics/tests/cyclicHierarchy/commonSupertypeForCyclicTypes.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/cyclicHierarchy.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/javaJavaCycle.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/javaJavaNested.kt
-compiler/testData/diagnostics/tests/cyclicHierarchy/javaKotlinJavaCycle.kt
-compiler/testData/diagnostics/tests/cyclicHierarchy/kotlinJavaCycle.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/kotlinJavaKotlinCycle.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/kotlinJavaNestedCycle.kt
-compiler/testData/diagnostics/tests/cyclicHierarchy/kt303.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/objectInheritsNested.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/twoClassesWithNestedCycle.kt
-compiler/testData/diagnostics/tests/cyclicHierarchy/withTypeAlias.kt
 compiler/testData/diagnostics/tests/cyclicHierarchy/withTypeAlias2.kt
 compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPhase1_incompatibleAnnotations.kt
 compiler/testData/diagnostics/tests/dataClassNonPublicConstructor/deprecationPhase1_inlineFun.kt
@@ -1455,7 +1445,6 @@ compiler/testData/diagnostics/tests/declarationChecks/nonExpansiveInheritanceRes
 compiler/testData/diagnostics/tests/declarationChecks/packageDeclarationModifiers.kt
 compiler/testData/diagnostics/tests/declarationChecks/propertyInPackageHasNoInheritVisibility.kt
 compiler/testData/diagnostics/tests/declarationChecks/sealedOnMembers.kt
-compiler/testData/diagnostics/tests/declarationChecks/unambiguousObjectExpressionType.kt
 compiler/testData/diagnostics/tests/declarationChecks/valVarFunctionParameter.kt
 compiler/testData/diagnostics/tests/defaultArguments/inheritedDefaultValue.kt
 compiler/testData/diagnostics/tests/defaultArguments/inheritedDefaultValueWithIntersectionOverride.kt
@@ -2012,7 +2001,6 @@ compiler/testData/diagnostics/tests/extraCheckers/unused/localVariable.kt
 compiler/testData/diagnostics/tests/extraCheckers/unused/manyLocalVariables.kt
 compiler/testData/diagnostics/tests/extraCheckers/unused/valueIsNeverRead.kt
 compiler/testData/diagnostics/tests/fakeExpression.kt
-compiler/testData/diagnostics/tests/fakeRecursiveSupertype.kt
 compiler/testData/diagnostics/tests/fakeRecursiveTypealias.kt
 compiler/testData/diagnostics/tests/falseAlwaysTrueIsCheck.kt
 compiler/testData/diagnostics/tests/falseNegativeDuplicateDefaultValues1.kt
@@ -2910,7 +2898,6 @@ compiler/testData/diagnostics/tests/inlineClasses/reservedMembersAndConstructsIn
 compiler/testData/diagnostics/tests/inlineClasses/reservedMethodsInInterfaces.kt
 compiler/testData/diagnostics/tests/inlineClasses/synchronizedForbidden.kt
 compiler/testData/diagnostics/tests/inlineClasses/typedEqualsOperatorDeclarationCheck.kt
-compiler/testData/diagnostics/tests/inlineClasses/typedEqualsOperatorModifierInInlineClass.kt
 compiler/testData/diagnostics/tests/inlineClasses/unsignedLiteralsWithoutArtifactOnClasspath.kt
 compiler/testData/diagnostics/tests/inlineClasses/varargsOnParametersOfInlineClassType.kt
 compiler/testData/diagnostics/tests/inlineDeprecationsOnImplicitCalls.kt
@@ -3626,7 +3613,6 @@ compiler/testData/diagnostics/tests/multiplatform/expectTailrec.kt
 compiler/testData/diagnostics/tests/multiplatform/fullValueClasses/expectValueClassWithNoPrimaryConstructor.kt
 compiler/testData/diagnostics/tests/multiplatform/fullValueClasses/multiFieldWithoutFeature.kt
 compiler/testData/diagnostics/tests/multiplatform/fullValueClasses/valueClassNotFinal.kt
-compiler/testData/diagnostics/tests/multiplatform/generic/typeParameterBoundsDifferentOrderActualMissing.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/actualClassWithDefaultValuesInAnnotationViaTypealias.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/actualClassWithDifferentConstructors.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/actualMethodInExpectClass.kt
@@ -5813,7 +5799,6 @@ compiler/testData/diagnostics/testsWithStdLib/pcla/unsafeAssignment_noReport.kt
 compiler/testData/diagnostics/testsWithStdLib/pcla/upperBoundViolation.kt
 compiler/testData/diagnostics/testsWithStdLib/pcla/upperBoundViolation_noReporting.kt
 compiler/testData/diagnostics/testsWithStdLib/problems.kt
-compiler/testData/diagnostics/testsWithStdLib/problems/KJKComplexHierarchyNestedLoop.kt
 compiler/testData/diagnostics/testsWithStdLib/problems/NamedParameterInConcurrentMap.kt
 compiler/testData/diagnostics/testsWithStdLib/problems/SpecialCallsWithLambdas.kt
 compiler/testData/diagnostics/testsWithStdLib/problems/TypeVariablesInWrappedSamCall.kt
@@ -5861,7 +5846,6 @@ compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBa
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldWithJvmField.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldWithNestedSubstitution.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldWithTypeParameter.kt
-compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineAccessors.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineAndEffectiveVisibility.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineInEnumEntry.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineWithAnonymousFunction.kt
@@ -5873,7 +5857,6 @@ compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBa
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineWithAnonymousType.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineWithPublishedApi.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineWithVisibilityFromOverriddenFun.kt
-compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlines.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsWithDelegates.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsWithKMP.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitFieldAndBodylessAccessor.kt
