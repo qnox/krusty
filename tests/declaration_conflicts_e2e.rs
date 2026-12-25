@@ -286,3 +286,32 @@ fn enum_entries_list_the_other_entries_of_their_group() {
         ],
     );
 }
+
+#[test]
+fn primary_constructor_parameters_conflict_in_one_parameter_list() {
+    assert_conflicts(
+        "class C2(a: Int, a: String)\nclass C3(vararg b: Int, b: String = \"\", c: Int)\n",
+        &[
+            (
+                1,
+                10,
+                "[REDECLARATION] Conflicting declarations:\na: Int\na: String",
+            ),
+            (
+                1,
+                18,
+                "[REDECLARATION] Conflicting declarations:\na: Int\na: String",
+            ),
+            (
+                2,
+                17,
+                "[REDECLARATION] Conflicting declarations:\nvararg b: Int\nb: String = ...",
+            ),
+            (
+                2,
+                25,
+                "[REDECLARATION] Conflicting declarations:\nvararg b: Int\nb: String = ...",
+            ),
+        ],
+    );
+}
