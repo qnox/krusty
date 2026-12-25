@@ -28,7 +28,7 @@ impl std::fmt::Display for GradleError {
 
 /// The Gradle plugin project shipped next to this crate. Callers pass it to [`GradleBuild`].
 pub fn repository_plugin_project() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tools/krusty-gradle")
+    Path::new(krusty::toolchain::checkout_root()).join("tools/krusty-gradle")
 }
 
 /// One `./gradlew` invocation whose Kotlin compiles exec krusty.
@@ -1052,8 +1052,8 @@ tasks.register<JavaExec>("runJvm") {
         );
         std::env::set_var("KRUSTY_PLUGIN_REPOSITORY", &repository);
         std::env::set_var("KRUSTY_PLUGIN_VERSION", &fixture.plugin_version);
-        let init_script = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../scripts/oss-corpus/krusty.init.gradle");
+        let init_script = Path::new(krusty::toolchain::checkout_root())
+            .join("scripts/oss-corpus/krusty.init.gradle");
         let output = GradleBuild::new(root, repository_plugin_project(), &fixture.proxy)
             .plugin_repository(&repository)
             .init_script(init_script)
@@ -2120,8 +2120,8 @@ fun main() {
             let user_home = std::env::var_os("KRUSTY_GRADLE_USER_HOME")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| {
-                    Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("../../target/cache/gradle-user-home")
+                    Path::new(krusty::toolchain::checkout_root())
+                        .join("target/cache/gradle-user-home")
                 });
             std::fs::create_dir_all(&user_home).expect("gradle user home");
             std::env::set_var("GRADLE_USER_HOME", &user_home);
@@ -2513,7 +2513,7 @@ exit "$status"
             return bin;
         }
         let version = gradle_version();
-        let cache = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/cache");
+        let cache = Path::new(krusty::toolchain::checkout_root()).join("target/cache");
         let bin = cache.join(format!("gradle-{version}/bin/gradle"));
         if bin.is_file() {
             return bin;

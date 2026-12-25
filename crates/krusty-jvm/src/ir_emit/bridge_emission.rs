@@ -652,22 +652,24 @@ fn emit_bridge(
     // keeps only the runtime-visible ones: the binary-retained annotations, the plugin's own
     // among them, stay on the function.
     let target_annotations = entry.is_none().then(|| {
-        b.target_function.and_then(|function| {
-            let annotations = ir.function_annotations.get(&function)?;
-            Some(if ir.plugin_extended_signatures.contains(&function) {
-                std::borrow::Cow::Owned(krusty::ir::DeclarationAnnotations::new(
-                    annotations
-                        .iter()
-                        .filter(|annotation| {
-                            annotation.retention == krusty::types::AnnotationRetention::Runtime
-                        })
-                        .cloned()
-                        .collect(),
-                ))
-            } else {
-                std::borrow::Cow::Borrowed(annotations)
+        b.target_function
+            .or(b.forwarded_member)
+            .and_then(|function| {
+                let annotations = ir.function_annotations.get(&function)?;
+                Some(if ir.plugin_extended_signatures.contains(&function) {
+                    std::borrow::Cow::Owned(krusty::ir::DeclarationAnnotations::new(
+                        annotations
+                            .iter()
+                            .filter(|annotation| {
+                                annotation.retention == krusty::types::AnnotationRetention::Runtime
+                            })
+                            .cloned()
+                            .collect(),
+                    ))
+                } else {
+                    std::borrow::Cow::Borrowed(annotations)
+                })
             })
-        })
     });
     let target_annotations = target_annotations.flatten();
     if let Some(annotations) = target_annotations.as_deref() {
