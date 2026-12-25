@@ -737,3 +737,107 @@ pub fn cached_native_library_file(
     let bytes = native_library(&root, name, arguments, sources)?;
     publish(&cached, &bytes)
 }
+
+/// The platform a Compose library is compiled for.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ComposeTarget {
+    Js,
+    WasmJs,
+}
+
+/// The library `kotlinc-js` or `kotlinc-wasm` of the distribution at `lib` produces from `sources`
+/// (file name, text) with the distribution's own Compose compiler plugin, against its standard
+/// library and `libraries` (the Compose runtime KLIBs), then `arguments`. Source paths inside the
+/// archive are the file names.
+pub fn compose_library(
+    lib: &Path,
+    target: ComposeTarget,
+    name: &str,
+    arguments: &[&str],
+    libraries: &[PathBuf],
+    sources: &[(&str, &str)],
+) -> Result<Vec<u8>, String> {
+    let _one_at_a_time = PRODUCERS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let work = scratch("compose-library");
+    for (file, text) in sources {
+        std::fs::write(work.join(file), text).map_err(|error| error.to_string())?;
+    }
+    let (tool, stdlib) = match target {
+        ComposeTarget::Js => ("kotlinc-js", "kotlin-stdlib-js.klib"),
+        ComposeTarget::WasmJs => ("kotlinc-wasm", "kotlin-stdlib-wasm-js.klib"),
+    };
+    let mut classpath = vec![lib.join(stdlib).into_os_string()];
+    classpath.extend(
+        libraries
+            .iter()
+            .map(|library| library.clone().into_os_string()),
+    );
+    let mut command = Command::new(lib.with_file_name("bin").join(tool));
+    command.current_dir(&work);
+    match target {
+        ComposeTarget::Js => {
+            command.arg("-Xir-produce-klib-file");
+        }
+        ComposeTarget::WasmJs => {
+            command.arg("-Xwasm-target=wasm-js");
+        }
+    }
+    let output = command
+        .arg(format!(
+            "-Xplugin={}",
+            lib.join("compose-compiler-plugin.jar").display()
+        ))
+        .arg(format!("-Xklib-relative-path-base={}", work.display()))
+        .args(arguments)
+        .args(["-ir-output-name", name, "-ir-output-dir"])
+        .arg(&work)
+        .arg("-libraries")
+        .arg(std::env::join_paths(classpath).map_err(|error| error.to_string())?)
+        .args(sources.iter().map(|(file, _)| file))
+        .output()
+        .map_err(|error| format!("run {tool}: {error}"))?;
+    let result = if output.status.success() {
+        std::fs::read(work.join(format!("{name}.klib"))).map_err(|error| error.to_string())
+    } else {
+        Err(format!(
+            "{tool} could not build {name}:\n{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    };
+    let _ = std::fs::remove_dir_all(&work);
+    result
+}
+
+/// [`compose_library`] kept in the fixture cache, for a caller with no recording of its own (the
+/// library's unit tests). The compiler starts once per distinct input.
+pub fn cached_compose_library_file(
+    release: &str,
+    target: ComposeTarget,
+    name: &str,
+    arguments: &[&str],
+    libraries: &[PathBuf],
+    sources: &[(&str, &str)],
+) -> Result<PathBuf, String> {
+    let mut identity = format!(
+        "compose-library;release={release};target={target:?};name={name};args={arguments:?}"
+    );
+    for library in libraries {
+        identity.push_str(&format!(";library={:?}", library.file_name()));
+    }
+    for (file, text) in sources {
+        identity.push_str(&format!("|{file}={text}"));
+    }
+    let cached = fixture_cache().join(format!("{:016x}.klib", fnv1a(identity.as_bytes())));
+    if cached.is_file() {
+        return Ok(cached);
+    }
+    let lib = kotlinc_lib(release)
+        .ok_or_else(|| format!("the Kotlin {release} distribution is not provisioned"))?;
+    publish(
+        &cached,
+        &compose_library(&lib, target, name, arguments, libraries, sources)?,
+    )
+}

@@ -19,11 +19,7 @@ site/public/krusty.png  # site brand image
 tests/fixtures/klib_compiled_inline/compileInline.klib  # test KLIB input
 tests/fixtures/klib_compiled_member_override/compiledMemberOverride.klib  # test KLIB input
 tests/fixtures/klib_compiled_property/compiledProperty.klib  # test KLIB input
-tests/fixtures/klib_composable_parameter_flags/host.klib  # test KLIB input
-tests/fixtures/klib_compose/composable.klib  # test KLIB input
 tests/fixtures/klib_compose/composable_constructor.klib  # test KLIB input
-tests/fixtures/klib_compose/composable_pre24.klib  # test KLIB input
-tests/fixtures/klib_compose_split_entries/split.klib  # test KLIB input
 crates/krusty-native/platform/2.4.21/linux_x64/org.jetbrains.kotlin.native.platform.iconv.klib  # platform KLIB built by scripts/platform-libraries.sh
 crates/krusty-native/platform/2.4.21/linux_x64/org.jetbrains.kotlin.native.platform.posix.klib  # platform KLIB built by scripts/platform-libraries.sh
 crates/krusty-native/platform/2.5.0/linux_x64/org.jetbrains.kotlin.native.platform.iconv.klib  # platform KLIB built by scripts/platform-libraries.sh
