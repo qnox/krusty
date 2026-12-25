@@ -1118,3 +1118,19 @@ fn an_inline_member_calls_a_generic_member_of_its_own_class() {
     );
     validated(&ir);
 }
+
+#[test]
+fn a_template_calling_an_inline_function_with_a_lambda_parameter_links_it() {
+    let Some(root) = distribution_root() else {
+        return;
+    };
+    let libraries = stdlib(&root);
+    let selected = kotlin_function(&libraries, "mapCatching");
+    let mut ir = IrFile::default();
+    let template = template(&mut ir, &libraries, &selected)
+        .unwrap_or_else(|decline| panic!("mapCatching: {decline}"));
+    // `mapCatching` calls `runCatching`, whose lambda parameter splices. The nested call is linked
+    // into the template instead of declining the whole template.
+    assert!(ir.inline_fns.contains(&template.function));
+    validated(&ir);
+}
