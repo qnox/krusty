@@ -1621,7 +1621,6 @@ compiler/testData/diagnostics/tests/delegation/memberHidesSupertypeOverride/seve
 compiler/testData/diagnostics/tests/delegation/memberHidesSupertypeOverride/simple.kt
 compiler/testData/diagnostics/tests/delegation/memberHidesSupertypeOverride/simpleProp.kt
 compiler/testData/diagnostics/tests/delegation/multipleDelegationRegression.kt
-compiler/testData/diagnostics/tests/delegationTypeMismatch.kt
 compiler/testData/diagnostics/tests/deparenthesize/ParenthesizedVariable.kt
 compiler/testData/diagnostics/tests/deparenthesize/checkDeparenthesizedType.kt
 compiler/testData/diagnostics/tests/dependentContext.kt
