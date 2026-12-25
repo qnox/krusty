@@ -40,10 +40,11 @@ pub struct IrLiftingEntry {
 
 impl super::IrFile {
     /// Place `implementation`, a lambda a compiler plugin generates in a declaration's body, as the
-    /// last callable lifted out of that declaration's sequence, so a target names it as it names
-    /// a source lambda written after the others there (kotlinc's IR plugins run before its
-    /// lowering lifts lambdas). The caller makes sure every callable already in the sequence is
-    /// one of the declaration's own lambdas, numbered directly by the sequence, or nested in one.
+    /// last callable lifted out of that declaration, so a target names it as it names a source
+    /// lambda written after the others there (kotlinc's IR plugins run before its lowering lifts
+    /// lambdas). Overloads that share the sequence are lifted in source order, one declaration
+    /// after another: the lambda follows every callable of the declarations written up to and
+    /// including its own, and precedes those of the declarations after it.
     pub(crate) fn place_generated_lambda(
         &mut self,
         sequence: IrLiftingSequence,
@@ -53,11 +54,22 @@ impl super::IrFile {
     ) {
         let entries = self.lifting_sequences.entry(sequence.clone()).or_default();
         let position = entries.keys().max().map_or(0, |last| last + 1);
+        let written_through = declaring_function(container);
         let order = entries
             .values()
+            .filter(|entry| {
+                entry
+                    .container
+                    .and_then(declaring_function)
+                    .zip(written_through)
+                    .is_some_and(|(written, through)| written <= through)
+            })
             .map(|entry| entry.order + 1)
             .max()
             .unwrap_or(0);
+        for entry in entries.values_mut().filter(|entry| entry.order >= order) {
+            entry.order += 1;
+        }
         entries.insert(
             position,
             IrLiftingEntry {
@@ -140,38 +152,6 @@ impl super::IrFile {
         }
     }
 
-    /// Whether a callable other than the lambdas implemented by `implementations` is lifted along
-    /// `sequence`. The accessors of a local delegated property are the declaration's own callables,
-    /// numbered by the sequence itself ahead of a lambda a plugin generates, as a source lambda is.
-    pub(crate) fn lifts_other_than(
-        &self,
-        sequence: &IrLiftingSequence,
-        implementations: &[super::FunId],
-    ) -> bool {
-        let mut excluded = implementations
-            .iter()
-            .filter_map(|implementation| self.lifted_functions.get(implementation))
-            .filter(|(lifted, _)| lifted == sequence)
-            .filter_map(|(_, site)| Some(site.path.first()?.position))
-            .collect::<Vec<_>>();
-        let Some(entries) = self.lifting_sequences.get(sequence) else {
-            return false;
-        };
-        // A callable written in one of those lambdas goes with it.
-        while let Some(nested) = entries.iter().find_map(|(position, entry)| {
-            (!excluded.contains(position)
-                && entry.scope.is_some_and(|scope| excluded.contains(&scope)))
-            .then_some(*position)
-        }) {
-            excluded.push(nested);
-        }
-        entries.iter().any(|(position, entry)| {
-            !excluded.contains(position)
-                && entry.kind
-                    != crate::lifting_provenance::LiftingCallableKind::LocalDelegatedPropertyAccessor
-        })
-    }
-
     /// Move `implementation`, a source lambda a compiler plugin takes out of the body it is
     /// written in, to `container`, as the only callable lifted along `sequence`. kotlinc's IR
     /// plugins run before its lowering lifts lambdas, so the body it leaves numbers what remains
@@ -241,5 +221,74 @@ impl super::IrFile {
                     .into_boxed_slice();
             }
         }
+    }
+}
+
+/// The function whose body an enclosure is, which orders the declarations of one sequence.
+fn declaring_function(enclosure: super::IrEnclosure) -> Option<super::FunId> {
+    match enclosure {
+        super::IrEnclosure::Function(function)
+        | super::IrEnclosure::DefaultFunction(function)
+        | super::IrEnclosure::VersionWrapper { function, .. } => Some(function),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{IrEnclosure, IrFile};
+
+    fn sequence() -> IrLiftingSequence {
+        IrLiftingSequence {
+            source: crate::fir::SourceFileId::from_raw(0),
+            owner: "file".into(),
+            container: "content".into(),
+        }
+    }
+
+    fn source_lambda(ir: &mut IrFile, position: u32, order: u32, function: super::super::FunId) {
+        ir.lifting_sequences.entry(sequence()).or_default().insert(
+            position,
+            IrLiftingEntry {
+                kind: crate::lifting_provenance::LiftingCallableKind::Lambda,
+                name: None,
+                lifted: true,
+                scope: None,
+                container: Some(IrEnclosure::Function(function)),
+                order,
+            },
+        );
+    }
+
+    #[test]
+    fn a_generated_lambda_follows_the_lambdas_of_the_overloads_written_before_it() {
+        let mut ir = IrFile::default();
+        // `content(a)` writes one lambda and `content(b)` writes one; each then gets its own
+        // recomposition lambda, the first placed while the second overload's lambda exists.
+        source_lambda(&mut ir, 0, 0, 3);
+        source_lambda(&mut ir, 1, 1, 4);
+        ir.place_generated_lambda(sequence(), 0, IrEnclosure::Function(3), 10);
+        ir.place_generated_lambda(sequence(), 0, IrEnclosure::Function(4), 11);
+        let entries = &ir.lifting_sequences[&sequence()];
+        let order_of = |position: u32| entries[&position].order;
+        let [first, first_generated, second, second_generated] = [0, 2, 1, 3].map(order_of);
+        assert_eq!(
+            [first, first_generated, second, second_generated],
+            [0, 1, 2, 3]
+        );
+    }
+
+    #[test]
+    fn a_generated_lambda_of_a_declaration_with_no_lambda_of_its_own_keeps_source_order() {
+        let mut ir = IrFile::default();
+        source_lambda(&mut ir, 0, 0, 3);
+        source_lambda(&mut ir, 1, 1, 5);
+        ir.place_generated_lambda(sequence(), 0, IrEnclosure::Function(4), 10);
+        let entries = &ir.lifting_sequences[&sequence()];
+        assert_eq!(
+            [0, 2, 1].map(|position| entries[&position].order),
+            [0, 1, 2]
+        );
     }
 }
