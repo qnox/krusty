@@ -844,7 +844,11 @@ impl Emitter<'_> {
                 }
                 IrExpr::Block {
                     value: Some(inner), ..
-                } if !crate::line_numbers::realizes_inlined_call(self.ir, returned) => inner,
+                } if !crate::line_numbers::realizes_inlined_call(self.ir, returned)
+                    && !self.opens_function_frame(returned) =>
+                {
+                    inner
+                }
                 IrExpr::TypeOp {
                     op: krusty::ir::IrTypeOp::ImplicitCoercion,
                     arg,

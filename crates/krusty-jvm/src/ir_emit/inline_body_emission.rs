@@ -122,6 +122,8 @@ impl Emitter<'_> {
         // of the same index must load the body's slot instead of consuming it.
         let saved_resident = self.stack_resident_value.take();
         let saved_initializer_class = self.constructor_initializer_class.take();
+        // The guarded parameters are the host function's values, numbered in its namespace.
+        let saved_checked_parameters = std::mem::take(&mut self.checked_parameters);
         let saved_var_types = std::mem::replace(
             &mut self.var_types,
             collect_body_var_types(self.ir, std::iter::once(inline_body)),
@@ -139,6 +141,7 @@ impl Emitter<'_> {
         let result = within(self);
         self.inline_lambda_aliases = saved_aliases;
         self.constructor_initializer_class = saved_initializer_class;
+        self.checked_parameters = saved_checked_parameters;
         self.slots = saved_slots;
         self.var_types = saved_var_types;
         self.boxed_scalar_values = saved_boxed_scalars;
