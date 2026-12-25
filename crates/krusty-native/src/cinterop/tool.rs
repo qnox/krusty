@@ -233,7 +233,8 @@ fn build_below_sysroot(
         .list("linkerOpts", "linux", konan_target)
         .map_err(|error| CinteropError(format!("linkerOpts: {error}")))?;
     linker_words.extend(options.linker_options.iter().cloned());
-    let imports = link_facts::capture(&LinkerOptions::parse(&linker_words)?, options.target)?;
+    let mut imports = link_facts::capture(&LinkerOptions::parse(&linker_words)?, options.target)?;
+    imports.extend(link_facts::target_c_library(&sysroot, options.target)?);
 
     let mut writer = interop_library(InteropRequest {
         def: &def,
