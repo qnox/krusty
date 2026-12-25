@@ -2899,7 +2899,6 @@ compiler/testData/diagnostics/tests/inlineClasses/unsignedLiteralsWithoutArtifac
 compiler/testData/diagnostics/tests/inlineClasses/varargsOnParametersOfInlineClassType.kt
 compiler/testData/diagnostics/tests/inlineDeprecationsOnImplicitCalls.kt
 compiler/testData/diagnostics/tests/inlineEnumEntries.kt
-compiler/testData/diagnostics/tests/inlineFunctionContextBug.kt
 compiler/testData/diagnostics/tests/inner/accessingToJavaNestedClass.kt
 compiler/testData/diagnostics/tests/inner/accessingToKotlinNestedClass.kt
 compiler/testData/diagnostics/tests/inner/annotationInInnerClass.kt
