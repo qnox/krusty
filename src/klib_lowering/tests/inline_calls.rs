@@ -22,7 +22,8 @@ fn callers(ir: &IrFile, callee: FunId) -> Vec<FunId> {
         let mut pending = vec![body];
         while let Some(expression) = pending.pop() {
             if let IrExpr::Call { callee: called, .. } = ir.expr(expression) {
-                if **called == Callee::Local(callee) {
+                if matches!(&**called, Callee::Local { function: target, .. } if *target == callee)
+                {
                     found.push(function as FunId);
                     break;
                 }
@@ -835,7 +836,7 @@ fn a_call_of_an_inline_function_leaving_an_argument_to_its_default_is_expanded()
         matches!(
             expression,
             IrExpr::Call { callee, .. }
-                if matches!(**callee, Callee::Local(f) | Callee::LocalWithDefaults { function: f, .. } if f == g)
+                if matches!(**callee, Callee::Local { function: f, .. } | Callee::LocalWithDefaults { function: f, .. } if f == g)
         )
     });
     assert!(!calls_g, "no call of the inline function remains");
@@ -981,6 +982,61 @@ fn a_generic_inline_function_is_expanded_at_the_call_s_type_arguments() {
             .map(|(_, function)| function)
             .collect::<Vec<_>>(),
         vec![caller]
+    );
+}
+
+/// kotlinc's `inline fun <P> g(a: P, b: P = a): P = b` and `fun caller(x: String): String = g(x)`:
+/// the call binds `P`, and the locals the expansion declares hold the supplied argument and the
+/// omitted default at that type rather than at `P`.
+#[test]
+fn a_generic_inline_call_leaving_an_argument_to_its_default_binds_its_type_arguments() {
+    let demo = demo_inlining(
+        &[
+            ("g", &[T::P, T::P], T::P),
+            ("caller", &[T::String], T::String),
+        ],
+        &["g"],
+        |name, body| match name {
+            "g" => {
+                let earlier = body.param(0);
+                body.default(1, earlier);
+                let result = body.param(1);
+                Some(vec![body.ret(result)])
+            }
+            _ => {
+                let argument = body.param(0);
+                let call = body.generic_call_omitting(
+                    "g",
+                    vec![Some(argument), None],
+                    &[T::String],
+                    T::String,
+                );
+                Some(vec![body.ret(call)])
+            }
+        },
+    );
+    let mut unit = DependencyBodyUnit::default();
+    let caller = demo
+        .lower(&mut unit, "caller", &["caller", "g"])
+        .expect("the defaulted generic call expands");
+    let ir = unit.ir();
+    validated(ir);
+    assert_eq!(
+        ir.inline_call_type_arguments.len(),
+        1,
+        "the call binds the function's type parameter"
+    );
+    let declarations = reached(ir, caller)
+        .into_iter()
+        .filter_map(|expression| match expression {
+            IrExpr::Variable { ty, .. } => Some(*ty),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        declarations,
+        vec![crate::types::Ty::String, crate::types::Ty::String],
+        "the supplied argument and the omitted parameter are held at the argument type"
     );
 }
 

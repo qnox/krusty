@@ -129,6 +129,7 @@ impl BodyLowering<'_> {
         }
         lowered.push(self.ir.add_expr(IrExpr::Break {
             label: Some(label.clone()),
+            inline_return: false,
         }));
         let body = self.ir.add_expr(IrExpr::Block {
             stmts: lowered,
@@ -181,6 +182,7 @@ impl BodyLowering<'_> {
         };
         let exit = self.ir.add_expr(IrExpr::Break {
             label: Some(frame.label),
+            inline_return: true,
         });
         Ok(Some(self.ir.add_expr(IrExpr::Block {
             stmts: vec![value, exit],

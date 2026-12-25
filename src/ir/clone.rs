@@ -186,11 +186,13 @@ fn give_copied_lambdas_their_own_identity(
                 }
             }),
             Some(IrDebugLocalProvenance::LambdaFrameMarker {
+                callee,
                 implementation,
                 depth,
                 default_entry,
             }) => own.get(&implementation).map(|&implementation| {
                 IrDebugLocalProvenance::LambdaFrameMarker {
+                    callee,
                     implementation,
                     depth,
                     default_entry,
@@ -815,7 +817,6 @@ fn copy_function_implementation_facts(
         ir.lambda_inferred_results
             .insert(target, ty_subst_keep_unbound(result, bindings));
     }
-    copy_map!(lambda_enclosures);
     copy_map!(lambda_sam_signature);
     if let Some((parameters, result)) = ir.lambda_sam_signature.get_mut(&target) {
         for parameter in parameters.iter_mut() {

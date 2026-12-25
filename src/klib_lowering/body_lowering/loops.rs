@@ -616,7 +616,10 @@ impl BodyLowering<'_> {
         Ok(self.ir.add_expr(if resume {
             IrExpr::Continue { label }
         } else {
-            IrExpr::Break { label }
+            IrExpr::Break {
+                label,
+                inline_return: false,
+            }
         }))
     }
 }

@@ -58,7 +58,7 @@ impl<'s> Linker<'_, 's> {
             },
             receiver: None,
             parameter_defaults: vec![false; params.len()],
-            vararg: None,
+            vararg: selected.vararg_index(),
             params,
             ret: selected.ret(),
             context_count: 0,

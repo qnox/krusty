@@ -651,6 +651,7 @@ fn realize_expressions(
                 ty: semantic_ret,
                 interface: false,
                 operation: Some(expression),
+                declaration: None,
             };
             continue;
         }
@@ -706,6 +707,7 @@ fn realize_expressions(
                         ty: semantic_ret,
                         interface: false,
                         operation,
+                        declaration: None,
                     };
                 }
                 ExternalCallableKind::InstanceFieldWrite if arguments.len() == 1 => {
@@ -2320,7 +2322,11 @@ fn align_inline_modifiers(
 
 /// Whether the selected physical callee is the standard library's `KClass<T>.java` getter,
 /// kotlinc's `JavaClassProperty` intrinsic.
-fn is_java_class_property(owner: &krusty::types::TypeName, name: &str, descriptor: &str) -> bool {
+pub(crate) fn is_java_class_property(
+    owner: &krusty::types::TypeName,
+    name: &str,
+    descriptor: &str,
+) -> bool {
     *owner == krusty::types::type_name("kotlin/jvm/JvmClassMappingKt")
         && name == "getJavaClass"
         && descriptor == "(Lkotlin/reflect/KClass;)Ljava/lang/Class;"
@@ -2698,10 +2704,12 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
             target_scheme: None,
             annotations: Box::new([]),
             signature_polymorphic: false,
             contract: None,
+            klib_compiled_function_parameters: None,
         };
 
         assert!(super::is_array_clone(

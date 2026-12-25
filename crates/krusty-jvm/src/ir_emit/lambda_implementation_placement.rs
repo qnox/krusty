@@ -19,7 +19,7 @@ fn implementation_edge(ir: &IrFile, expression: ExprId) -> Option<FunId> {
         IrExpr::Call {
             callee: call_callee,
             ..
-        } if let Callee::Local(function) = &**call_callee
+        } if let Callee::Local { function, .. } = &**call_callee
             && ir.specialized_functions.contains_key(function) =>
         {
             Some(*function)
@@ -197,8 +197,30 @@ pub(crate) fn reparent_lambda_impls(ir: &mut IrFile) {
 /// body only after the body has been consumed into its call site. A must-inline implementation the
 /// discovery emit found a real closure for is rescued: that closure calls it.
 pub(super) fn standalone_method_is_elided(ir: &IrFile, fid: u32, env: &super::EmitEnv) -> bool {
-    (ir.inline_only_fns.contains(&fid) && !env.run.rescued_lambdas.borrow().contains(&fid))
-        || env.run.dead_lambdas.borrow().contains(&fid)
+    let (dead, rescued) = (
+        env.run.dead_lambdas.borrow(),
+        env.run.rescued_lambdas.borrow(),
+    );
+    LambdaElision {
+        dead: &dead,
+        rescued: &rescued,
+    }
+    .elides(ir, fid)
+}
+
+/// The lambda implementations the emission pass in progress writes no method for: the ones a
+/// discovery pass found dead, and the inline-only ones no inline call rescued.
+#[derive(Clone, Copy)]
+pub(super) struct LambdaElision<'a> {
+    pub(super) dead: &'a krusty::fx_hash::HashSet<u32>,
+    pub(super) rescued: &'a krusty::fx_hash::HashSet<u32>,
+}
+
+impl LambdaElision<'_> {
+    pub(super) fn elides(self, ir: &IrFile, fid: u32) -> bool {
+        (ir.inline_only_fns.contains(&fid) && !self.rescued.contains(&fid))
+            || self.dead.contains(&fid)
+    }
 }
 
 #[cfg(test)]
@@ -265,7 +287,7 @@ mod tests {
         );
 
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -293,7 +315,7 @@ mod tests {
         source_lambda(&mut ir, implementation);
 
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -334,7 +356,7 @@ mod tests {
             },
         );
         let direct = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -438,7 +460,7 @@ mod tests {
         );
 
         let direct = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(implementation)),
+            callee: Box::new(Callee::local(implementation)),
             dispatch_receiver: None,
             args: Vec::new(),
         });
@@ -509,7 +531,7 @@ mod tests {
         ir.lambda_own_params_from.insert(adapter, 0);
 
         let call = ir.add_expr(IrExpr::Call {
-            callee: Box::new(Callee::Local(adapter)),
+            callee: Box::new(Callee::local(adapter)),
             dispatch_receiver: None,
             args: Vec::new(),
         });

@@ -532,7 +532,10 @@ fn specialized_class(
             .collect::<Vec<_>>(),
         &lambdas,
         class_name,
-        expansion.site.inline_callee_source_name,
+        InlineFrameCallee {
+            source_name: expansion.site.inline_callee_source_name,
+            function: module_inline_function(ir, expansion.site.inline_callee),
+        },
     )?;
     let field_count = u32::try_from(ir.classes[class_id as usize].fields.len())
         .map_err(|_| malformed(class_name))?
@@ -890,6 +893,11 @@ fn publish_property_members(
                 edge.implementation_getter = getter;
                 edge.implementation_setter = setter;
                 edge.implementation_owner = target_name;
+                if let crate::ir::IrPropertyImplementation::Lexical { owner, .. } =
+                    &mut edge.implementation
+                {
+                    *owner = target_name;
+                }
             }
             copied.push(edge);
         }
@@ -905,6 +913,7 @@ fn publish_property_members(
 /// once every body has been consumed. This clones those functions onto the copy, appends the
 /// backing fields materialized with them, and fills property-override accessors from the clone map.
 pub(super) fn publish_accessors(
+    index: &crate::fir::ResolvedModuleIndex,
     ir: &mut crate::ir::IrFile,
 ) -> Result<(), super::super::FirLoweringFailure> {
     let mut done = HashSet::<ClassId>::default();
@@ -921,13 +930,14 @@ pub(super) fn publish_accessors(
         pending.sort_unstable();
         for copy_id in pending {
             done.insert(copy_id);
-            publish_one_copy(ir, copy_id)?;
+            publish_one_copy(index, ir, copy_id)?;
         }
     }
     Ok(())
 }
 
 fn publish_one_copy(
+    index: &crate::fir::ResolvedModuleIndex,
     ir: &mut crate::ir::IrFile,
     copy_id: ClassId,
 ) -> Result<(), super::super::FirLoweringFailure> {
@@ -1077,7 +1087,7 @@ fn publish_one_copy(
     };
     let regenerated = specialize(ir, nested, &spec.bindings, &spec.reified_bindings, &site)?;
     rename_regenerated_classes(ir, copy_id, &regenerated, &spec, &site);
-    retarget_copied_property_calls(ir, copy_id, source, source_name, &clones)?;
+    retarget_copied_property_calls(index, ir, copy_id, source, source_name, &clones)?;
     finalize_construction_signature(ir, copy_id, &spec, source_name)?;
     synchronize_copy_constructions(ir, copy_id, source_name)?;
     if let Some(record) = ir.specialized_anonymous_classes.get_mut(&copy_id) {
@@ -1229,6 +1239,7 @@ fn specialization_descends_from(
 /// A field-backed access keeps its checked operation and records the copy as its dispatch class,
 /// which projects the declaration's layout onto the copy's own storage in every backend.
 fn retarget_copied_property_calls(
+    index: &crate::fir::ResolvedModuleIndex,
     ir: &mut crate::ir::IrFile,
     copy_id: ClassId,
     source: ClassId,
@@ -1258,7 +1269,7 @@ fn retarget_copied_property_calls(
             IrExpr::Call {
                 callee: call_callee,
                 ..
-            } if let crate::ir::Callee::Local(function) = &**call_callee
+            } if let crate::ir::Callee::Local { function, .. } = &**call_callee
                 && ir.specialized_functions.contains_key(function) =>
             {
                 Some(*function)
@@ -1280,63 +1291,76 @@ fn retarget_copied_property_calls(
             operations.push(expression);
         }
     }
+    let context = CopiedPropertyContext {
+        copy_id,
+        source,
+        source_name,
+        lineage: &lineage,
+        clones,
+    };
     for expression in operations {
-        retarget_property_operation(
-            ir,
-            expression,
-            copy_id,
-            source,
-            source_name,
-            &lineage,
-            clones,
-        )?;
+        retarget_property_operation(index, ir, expression, &context)?;
     }
     Ok(())
 }
 
-fn retarget_property_operation(
-    ir: &mut crate::ir::IrFile,
-    expression: ExprId,
+struct CopiedPropertyContext<'a> {
     copy_id: ClassId,
     source: ClassId,
     source_name: TypeName,
-    lineage: &[(ClassId, TypeName)],
-    clones: &HashMap<FunId, FunId>,
+    lineage: &'a [(ClassId, TypeName)],
+    clones: &'a HashMap<FunId, FunId>,
+}
+
+fn retarget_property_operation(
+    module_index: &crate::fir::ResolvedModuleIndex,
+    ir: &mut crate::ir::IrFile,
+    expression: ExprId,
+    context: &CopiedPropertyContext<'_>,
 ) -> Result<(), super::super::FirLoweringFailure> {
+    let &CopiedPropertyContext {
+        copy_id,
+        source,
+        source_name,
+        lineage,
+        clones,
+    } = context;
     let IrExpr::Checked(operation) = ir.expr(expression).clone() else {
         return Ok(());
     };
-    let (target, dispatch_receiver, extension_receiver, context_arguments, value) = match *operation
-    {
-        crate::ir::IrCheckedOperation::PropertyRead {
-            target,
-            dispatch_receiver,
-            extension_receiver,
-            context_arguments,
-            ..
-        } => (
-            target,
-            dispatch_receiver,
-            extension_receiver,
-            context_arguments,
-            None,
-        ),
-        crate::ir::IrCheckedOperation::PropertyWrite {
-            target,
-            dispatch_receiver,
-            extension_receiver,
-            context_arguments,
-            value,
-            ..
-        } => (
-            target,
-            dispatch_receiver,
-            extension_receiver,
-            context_arguments,
-            Some(value),
-        ),
-        _ => return Ok(()),
-    };
+    let (target, dispatch_receiver, extension_receiver, context_arguments, substitutions, value) =
+        match *operation {
+            crate::ir::IrCheckedOperation::PropertyRead {
+                target,
+                dispatch_receiver,
+                extension_receiver,
+                context_arguments,
+                substitutions,
+            } => (
+                target,
+                dispatch_receiver,
+                extension_receiver,
+                context_arguments,
+                substitutions,
+                None,
+            ),
+            crate::ir::IrCheckedOperation::PropertyWrite {
+                target,
+                dispatch_receiver,
+                extension_receiver,
+                context_arguments,
+                value,
+                substitutions,
+            } => (
+                target,
+                dispatch_receiver,
+                extension_receiver,
+                context_arguments,
+                substitutions,
+                Some(value),
+            ),
+            _ => return Ok(()),
+        };
     let Some(layout) = copied_property_layout(ir, target, lineage) else {
         return Ok(());
     };
@@ -1378,6 +1402,12 @@ fn retarget_property_operation(
     if let Some(function) = accessor {
         let cloned =
             cloned_lineage_method(ir, function, declaring_class, source, clones, source_name)?;
+        let type_arguments = super::super::source_calls::checked_ir_call_type_arguments(
+            ir,
+            module_index,
+            cloned,
+            &substitutions,
+        )?;
         let index = ir.classes[copy_id as usize]
             .methods
             .iter()
@@ -1396,6 +1426,7 @@ fn retarget_property_operation(
             index,
             receiver,
             args,
+            type_arguments,
         };
         return Ok(());
     }
@@ -1612,11 +1643,11 @@ fn copied_property_accessors(
 ) -> Result<(Option<FunId>, Option<FunId>), super::super::FirLoweringFailure> {
     // A source property's accessors are materialized from its layout. A property lowered from a
     // dependency body has no source layout: the edge records every accessor it has.
-    let (layout_getter, layout_setter) = match edge.implementation {
-        crate::fir::ResolvedPropertyOverrideTarget::Module(_) => {
+    let (layout_getter, layout_setter) = match edge.implementation.checked() {
+        Some(crate::fir::ResolvedPropertyOverrideTarget::Module(_)) => {
             layout_accessors(ir, edge, source, source_name, cloned)?
         }
-        crate::fir::ResolvedPropertyOverrideTarget::External(_) => (None, None),
+        _ => (None, None),
     };
     let getter = match edge.implementation_getter {
         Some(function) => Some(require_clone(function, cloned, source_name)?),
@@ -1636,7 +1667,9 @@ fn layout_accessors(
     source_name: TypeName,
     cloned: &HashMap<FunId, FunId>,
 ) -> Result<(Option<FunId>, Option<FunId>), super::super::FirLoweringFailure> {
-    let crate::fir::ResolvedPropertyOverrideTarget::Module(property) = edge.implementation else {
+    let Some(crate::fir::ResolvedPropertyOverrideTarget::Module(property)) =
+        edge.implementation.checked()
+    else {
         return Err(malformed(source_name));
     };
     let Some(layout) = ir.local_property_layouts.get(&property) else {
@@ -2085,6 +2118,13 @@ fn inline_lambda(ir: &crate::ir::IrFile, expression: ExprId) -> Option<(u32, Exp
     }
 }
 
+/// The inline callee an anonymous-object lambda splice names in its debug frame marker.
+#[derive(Clone, Copy)]
+struct InlineFrameCallee<'a> {
+    source_name: &'a str,
+    function: Option<FunId>,
+}
+
 /// Inline a lambda into the copy when every use is a call of its capture field.
 ///
 /// A capture-free lambda with no value slots is spliced at each call as it is, binding the call's
@@ -2099,7 +2139,7 @@ fn consume_trivially_spliceable_lambdas(
     pending_property_roots: &[ExprId],
     lambdas: &[InlineLambdaArgument],
     class_name: TypeName,
-    inline_callee: &str,
+    inline_callee: InlineFrameCallee<'_>,
 ) -> Result<u32, super::super::FirLoweringFailure> {
     let before = ir.classes[class as usize].fields.len();
     let mut removals = Vec::new();
@@ -2230,7 +2270,7 @@ fn inline_lambda_into_field_invokes(
     pending_property_roots: &[ExprId],
     field: u32,
     lambda: &InlineLambdaArgument,
-    inline_callee: &str,
+    inline_callee: InlineFrameCallee<'_>,
 ) -> Result<bool, super::super::FirLoweringFailure> {
     let Some(invocations) =
         capturing_lambdas::capturing_field_invocations(ir, class, pending_property_roots, field)
