@@ -13,12 +13,17 @@ use krusty_plugin_api::ir::ClassName;
 pub(super) fn put_headers(payload: &mut Vec<u8>, headers: &ModuleHeaders) {
     put_list(payload, &headers.classes, |payload, header| {
         put_class(payload, &header.name);
+        payload.push(u8::from(header.local_name.is_some()));
+        if let Some(names) = &header.local_name {
+            put_list(payload, names, |payload, name| put_str(payload, name));
+        }
         payload.push(match header.kind {
             ClassKind::Class => 0,
             ClassKind::Interface => 1,
             ClassKind::Object => 2,
             ClassKind::Enum => 3,
             ClassKind::Annotation => 4,
+            ClassKind::AnonymousObject => 5,
         });
         put_visibility(payload, header.visibility);
         put_modality(payload, header.modality);
@@ -53,6 +58,7 @@ fn put_visibility(payload: &mut Vec<u8>, visibility: Visibility) {
         Visibility::Internal => 1,
         Visibility::Protected => 2,
         Visibility::Private => 3,
+        Visibility::Local => 4,
     });
 }
 

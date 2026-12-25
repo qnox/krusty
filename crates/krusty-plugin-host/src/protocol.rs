@@ -666,6 +666,7 @@ mod tests {
                 package: "demo".into(),
                 classes: vec!["Service".into()],
             },
+            local_name: Some(vec!["Service".into()]),
             kind: ClassKind::Interface,
             visibility: Visibility::Internal,
             modality: Some(Modality::Open),
@@ -698,6 +699,9 @@ mod tests {
         write_request(&mut frame, &Request::FirStatus(&headers)).unwrap();
         let mut expected = vec![FIR_STATUS, 0, 0, 0, 1];
         put_str(&mut expected, "demo");
+        expected.extend_from_slice(&1u32.to_be_bytes());
+        put_str(&mut expected, "Service");
+        expected.push(1);
         expected.extend_from_slice(&1u32.to_be_bytes());
         put_str(&mut expected, "Service");
         expected.extend_from_slice(&[1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]);

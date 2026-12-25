@@ -682,6 +682,7 @@ fn header(
 ) -> ClassHeader {
     ClassHeader {
         name: demo(name),
+        local_name: None,
         kind,
         visibility: Visibility::Public,
         modality: None,
