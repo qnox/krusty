@@ -65,7 +65,7 @@ fn synthesized_companion(contribution: ContributedCompanion) -> ClassSig {
         annotation_class_arguments: Vec::new(),
         generated_nested_classifiers: Vec::new(),
         props: Vec::new(),
-        declared_props: HashMap::default(),
+        declared_props: Default::default(),
         contextual_props: HashMap::default(),
         constants: HashMap::default(),
         member_ext_props: HashMap::default(),
