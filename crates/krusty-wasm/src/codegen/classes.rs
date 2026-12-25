@@ -1957,6 +1957,7 @@ mod tests {
                 synthetic_parameters: Default::default(),
                 target_scheme: None,
                 companion_extension: false,
+                klib_compiled_function_parameters: None,
             },
         };
         let callables = CheckedBackendCallables::freeze(&ir, &provider).expect("freeze override");

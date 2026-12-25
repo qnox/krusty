@@ -21,6 +21,7 @@ struct BodyContract {
     companion_receiver: Option<KlibBodyCompanionReceiver>,
     type_parameters: Box<[crate::types::Ty]>,
     declaration_modifiers: Option<KlibBodyDeclarationModifiers>,
+    compiled_parameters: Option<std::sync::Arc<crate::libraries::KlibCompiledFunctionParameters>>,
 }
 
 /// The declaration recorded the first time a signature is published.
@@ -113,6 +114,7 @@ impl ExternalIdentities {
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
             synthetic_parameters: Default::default(),
+            klib_compiled_function_parameters: None,
             target_scheme: None,
             companion_extension: false,
         });
@@ -143,6 +145,7 @@ impl ExternalIdentities {
                 internal_friend: loaded.internal_friend,
                 module: loaded.module.as_deref(),
                 body: BodyContract {
+                    compiled_parameters: loaded.compiled_parameters.clone(),
                     vararg_index: function.call_sig.vararg_index.map(|index| {
                         index
                             + usize::from(
@@ -194,6 +197,7 @@ impl ExternalIdentities {
                 module: loaded.module.as_deref(),
                 body: BodyContract {
                     vararg_index: None,
+                    compiled_parameters: loaded.compiled_getter.clone(),
                     companion_receiver: companion_receiver.clone(),
                     parameter_defaults: None,
                     declaration_modifiers: Some(KlibBodyDeclarationModifiers::accessor(
@@ -233,6 +237,7 @@ impl ExternalIdentities {
                     module: loaded.module.as_deref(),
                     body: BodyContract {
                         vararg_index: None,
+                        compiled_parameters: loaded.compiled_setter.clone(),
                         companion_receiver,
                         parameter_defaults: None,
                         declaration_modifiers: Some(KlibBodyDeclarationModifiers::accessor(
@@ -443,6 +448,7 @@ impl ExternalIdentities {
             klib_body_companion_receiver: body.companion_receiver,
             klib_body_type_parameters: body.type_parameters,
             klib_body_declaration_modifiers: body.declaration_modifiers,
+            klib_compiled_function_parameters: body.compiled_parameters,
             klib_body_class_contract: None,
             klib_body_accessor: None,
             klib_body_vararg_index: body.vararg_index,
