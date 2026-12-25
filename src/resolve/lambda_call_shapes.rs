@@ -60,6 +60,16 @@ pub(super) struct UntypedLambdaCall<'a> {
     pub(super) expected: Option<Ty>,
 }
 
+/// What a known call's generic signature already binds before its arguments are checked.
+#[derive(Default)]
+pub(super) struct KnownCallGenericBindings {
+    pub(super) bindings: crate::symbol_resolver::GSigBinds,
+    /// Formals bound only by a projected (`out`/`in`) occurrence of the expected result.
+    pub(super) projected_result_formals: crate::fx_hash::HashSet<crate::types::TyParamName>,
+    /// Formals bound by the expected result alone, with no argument evidence.
+    pub(super) expected_only_formals: Vec<crate::types::TyParamName>,
+}
+
 pub(super) struct KnownCallGenericInputs<'a> {
     pub(super) call: ExprId,
     pub(super) args: &'a [ExprId],
@@ -476,6 +486,7 @@ impl Checker<'_> {
             candidate.call_sig.lambda_receiver_params,
         );
         let semantic = candidate.semantic_signature();
+        let mut bounded_formals = Vec::new();
         let mut binds = self.mapped_generic_call_bindings(
             candidate,
             None,
@@ -493,9 +504,10 @@ impl Checker<'_> {
                 .ok()?;
             // Result context completes open variables; explicit, receiver and ordinary-argument
             // bindings remain authoritative and final applicability checks their compatibility.
-            for (formal, actual) in inferred {
-                binds.entry(formal).or_insert(actual);
-            }
+            // A variable only this bound solved stays open to the lambdas that produce it: the
+            // expected type is an upper constraint on it, not its value.
+            bounded_formals =
+                super::lambda_returns::merge_expected_result_bindings(&mut binds, None, inferred);
         }
         let is_packed = |index: usize, parameter| {
             is_packed_vararg_argument(
@@ -551,7 +563,7 @@ impl Checker<'_> {
                 } else {
                     param
                 };
-                functional_argument_expectation(
+                let mut expectation = functional_argument_expectation(
                     self.libraries,
                     &self.fed_source(),
                     &candidate.call_sig,
@@ -559,7 +571,12 @@ impl Checker<'_> {
                     parameter_index,
                     param,
                     Some(&semantic),
-                )
+                )?;
+                expectation.result_bounded = matches!(
+                    packed_vararg_element(declared, packed).non_null().kind(),
+                    TyKind::Fun(function) if crate::types::ty_mentions_param(function.ret, &bounded_formals)
+                );
+                Some(expectation)
             })
             .collect();
         let selected_parameters = argument_parameters
@@ -1707,24 +1724,18 @@ impl Checker<'_> {
         &mut self,
         scope: &CheckerScope<'_>,
         inputs: KnownCallGenericInputs<'_>,
-    ) -> Result<
-        (
-            crate::symbol_resolver::GSigBinds,
-            crate::fx_hash::HashSet<crate::types::TyParamName>,
-        ),
-        (),
-    > {
+    ) -> Result<KnownCallGenericBindings, ()> {
         if let Some(bindings) = inputs.adapted_outer {
-            return Ok((bindings, crate::fx_hash::HashSet::default()));
+            return Ok(KnownCallGenericBindings {
+                bindings,
+                ..KnownCallGenericBindings::default()
+            });
         }
         let Some(generic) = inputs
             .known_sig
             .and_then(|signature| signature.generic_sig.as_ref())
         else {
-            return Ok((
-                crate::symbol_resolver::GSigBinds::default(),
-                crate::fx_hash::HashSet::default(),
-            ));
+            return Ok(KnownCallGenericBindings::default());
         };
         let mut bindings = crate::symbol_resolver::GSigBinds::default();
         if let Some(type_arguments) = self
@@ -1754,6 +1765,7 @@ impl Checker<'_> {
             )
         });
         let mut projected_expected = crate::symbol_resolver::GSigBinds::default();
+        let mut expected_only_formals = Vec::new();
         if let Some(expected) = inputs.expected {
             let result_bindings = match self.contextual_lambda_result_bindings(generic, expected) {
                 Ok(bindings) => bindings,
@@ -1784,13 +1796,15 @@ impl Checker<'_> {
                 expected,
                 &result_bindings,
             );
-            for (formal, actual) in result_bindings {
-                if unprojected.contains(formal.as_str()) {
-                    bindings.entry(formal).or_insert(actual);
-                } else {
-                    projected_expected.insert(formal, actual);
-                }
-            }
+            let (unprojected_bindings, projected): (Vec<_>, Vec<_>) = result_bindings
+                .into_iter()
+                .partition(|(formal, _)| unprojected.contains(formal.as_str()));
+            projected_expected.extend(projected);
+            expected_only_formals = super::lambda_returns::merge_expected_result_bindings(
+                &mut bindings,
+                argument_inferred.as_ref(),
+                unprojected_bindings,
+            );
         }
         if let Some(shape) = inputs.known_call_shape {
             for (parameter, actual) in shape
@@ -1814,7 +1828,11 @@ impl Checker<'_> {
                 projected_result_formals.insert(formal);
             }
         }
-        Ok((bindings, projected_result_formals))
+        Ok(KnownCallGenericBindings {
+            bindings,
+            projected_result_formals,
+            expected_only_formals,
+        })
     }
 
     /// The lambda call shape of a receiver-less call: a top-level overload's, else, for a semantic

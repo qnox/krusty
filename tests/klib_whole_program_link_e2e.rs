@@ -13,7 +13,7 @@ use krusty::klib_libraries::{KlibLibraryInput, KlibStdlibSemantics};
 use crate::common;
 
 fn fixture(directory: &str, name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
+    Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures")
         .join(directory)
         .join("native")
