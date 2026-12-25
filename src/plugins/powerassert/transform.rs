@@ -4,8 +4,7 @@
 //! A condition form this does not cover yet is rejected, never compiled without its diagram.
 
 use crate::ir::{
-    Callee, ExprId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrFile, IrFunction, IrTypeOp,
-    IrWhenOrigin,
+    Callee, ExprId, IrBinOp, IrCheckedOperation, IrConst, IrExpr, IrFile, IrTypeOp, IrWhenOrigin,
 };
 use crate::parser::comment_binding::skip_trivia;
 use crate::plugins::PluginSourceView;
@@ -19,6 +18,10 @@ pub(super) struct Extraction<'a, 'b> {
     pub source: &'a PluginSourceView<'b>,
     /// The next free local.
     pub next: u32,
+    /// The call being rewritten.
+    pub call: ExprId,
+    /// How many temporaries the call has declared.
+    pub temporaries: u32,
     /// Whether the condition has more than one path.
     pub branched: bool,
     pub statements: Vec<ExprId>,
@@ -77,7 +80,7 @@ enum Draw {
 
 /// What the condition's value leads to once a path through it has been evaluated.
 pub(super) type Finish<'f, 'a, 'b> =
-    dyn Fn(&mut Extraction<'a, 'b>, ExprId) -> Result<ExprId, &'static str> + 'f;
+    dyn FnMut(&mut Extraction<'a, 'b>, ExprId) -> Result<ExprId, &'static str> + 'f;
 
 impl<'a, 'b> Extraction<'a, 'b> {
     /// Evaluate `condition` and run `finish` on its value, once on every path through its `&&` and
@@ -86,26 +89,28 @@ impl<'a, 'b> Extraction<'a, 'b> {
     pub fn paths(
         &mut self,
         condition: ExprId,
-        finish: &Finish<'_, 'a, 'b>,
+        finish: &mut Finish<'_, 'a, 'b>,
     ) -> Result<ExprId, &'static str> {
         let evaluated = self.statements.len();
         let drawn = (self.marks.len(), self.values.len());
         let value = match self.short_circuit(condition) {
+            // kotlinc's plugin reads `a && b` as `when { a -> b; true -> false }` and `a || b`
+            // as `when { a -> true; true -> b }`, and makes the call in every branch.
             Some((left, right, stops_when)) => {
                 self.branched = true;
-                let branch = |extraction: &mut Extraction<'a, 'b>, left_value: ExprId| {
+                let mut branch = |extraction: &mut Extraction<'a, 'b>, left_value: ExprId| {
                     let holds = extraction.again(left_value)?;
                     let drawn = (extraction.marks.len(), extraction.values.len());
-                    let stopped = finish(extraction, left_value)?;
-                    extraction.forget(drawn);
-                    let outer = std::mem::take(&mut extraction.statements);
-                    let continued = extraction.paths(right, finish);
-                    extraction.statements = outer;
-                    let continued = continued?;
-                    let (then, otherwise) = if stops_when {
-                        (stopped, continued)
+                    let then = if stops_when {
+                        extraction.constant_path(None, true, finish)?
                     } else {
-                        (continued, stopped)
+                        extraction.nested_path(None, right, finish)?
+                    };
+                    extraction.forget(drawn);
+                    let otherwise = if stops_when {
+                        extraction.nested_path(Some(true), right, finish)?
+                    } else {
+                        extraction.constant_path(Some(true), false, finish)?
                     };
                     let fork = extraction.ir.add_expr(IrExpr::When {
                         branches: vec![(Some(holds), then), (None, otherwise)],
@@ -114,7 +119,7 @@ impl<'a, 'b> Extraction<'a, 'b> {
                     extraction.ir.set_logical_type(fork, Ty::Unit);
                     Ok(fork)
                 };
-                self.paths(left, &branch)?
+                self.paths(left, &mut branch)?
             }
             None => {
                 // Every path evaluates its own copy of what it reaches.
@@ -135,6 +140,94 @@ impl<'a, 'b> Extraction<'a, 'b> {
         });
         self.ir.set_logical_type(block, Ty::Unit);
         Ok(block)
+    }
+
+    /// The path through a branch of an `&&` or `||` that evaluates `condition`, after storing
+    /// the branch's own `guard` condition.
+    fn nested_path(
+        &mut self,
+        guard: Option<bool>,
+        condition: ExprId,
+        finish: &mut Finish<'_, 'a, 'b>,
+    ) -> Result<ExprId, &'static str> {
+        let outer = std::mem::take(&mut self.statements);
+        if let Some(guard) = guard {
+            self.constant_temporary(guard);
+        }
+        // The guard and the condition's temporaries share one scope, as in kotlinc's plugin.
+        let value = self
+            .paths(condition, finish)
+            .map(|path| match &self.ir.exprs[path as usize] {
+                IrExpr::Block {
+                    stmts,
+                    value: Some(value),
+                } => {
+                    let value = *value;
+                    self.statements.extend_from_slice(stmts);
+                    value
+                }
+                _ => path,
+            });
+        self.branch_block(outer, value)
+    }
+
+    /// The path through a branch whose value is the constant `result`.
+    fn constant_path(
+        &mut self,
+        guard: Option<bool>,
+        result: bool,
+        finish: &mut Finish<'_, 'a, 'b>,
+    ) -> Result<ExprId, &'static str> {
+        let outer = std::mem::take(&mut self.statements);
+        if let Some(guard) = guard {
+            self.constant_temporary(guard);
+        }
+        // kotlinc passes the branch's result on as a read of its temporary.
+        let local = self.constant_temporary(result);
+        let read = self.ir.add_expr(IrExpr::GetValue(local));
+        self.ir.copy_position(self.call, read);
+        let value = finish(self, read);
+        self.branch_block(outer, value)
+    }
+
+    /// The statements of one branch followed by `value`, restoring the statements around it.
+    fn branch_block(
+        &mut self,
+        outer: Vec<ExprId>,
+        value: Result<ExprId, &'static str>,
+    ) -> Result<ExprId, &'static str> {
+        let stmts = std::mem::replace(&mut self.statements, outer);
+        let mut stmts = stmts;
+        stmts.push(value?);
+        let block = self.ir.add_expr(IrExpr::Block { stmts, value: None });
+        self.ir.set_logical_type(block, Ty::Unit);
+        Ok(block)
+    }
+
+    fn constant_temporary(&mut self, value: bool) -> u32 {
+        let constant = self.ir.add_expr(IrExpr::Const(IrConst::Boolean(value)));
+        self.ir.copy_position(self.call, constant);
+        let local = self.next;
+        self.next += 1;
+        self.declare_temporary(local, Ty::Boolean, constant);
+        local
+    }
+
+    fn declare_temporary(&mut self, local: u32, ty: Ty, init: ExprId) {
+        let declaration = self.ir.add_expr(IrExpr::Variable {
+            index: local,
+            ty,
+            init: Some(init),
+            named: true,
+        });
+        // The names kotlinc's plugin gives its temporaries.
+        self.ir
+            .value_names
+            .insert(declaration, format!("tmp{}_Explain", self.temporaries));
+        self.temporaries += 1;
+        // kotlinc's plugin declares its temporaries at the call.
+        self.ir.copy_position(self.call, declaration);
+        self.statements.push(declaration);
     }
 
     /// The operands of the `&&` or `||` at `expression`, and the left value that decides it.
@@ -161,7 +254,9 @@ impl<'a, 'b> Extraction<'a, 'b> {
         match self.ir.exprs[value as usize] {
             ref read @ (IrExpr::GetValue(_) | IrExpr::Const(_)) => {
                 let read = read.clone();
-                Ok(self.ir.add_expr(read))
+                let read = self.ir.add_expr(read);
+                self.ir.copy_position(value, read);
+                Ok(read)
             }
             _ => Err("this condition"),
         }
@@ -177,6 +272,8 @@ impl<'a, 'b> Extraction<'a, 'b> {
     pub fn extract(&mut self, expression: ExprId) -> Result<(), &'static str> {
         let draw = self.visit(expression)?;
         let drawn = match draw {
+            // kotlinc's plugin stores a constant operand too, without drawing it.
+            Draw::Nothing if matches!(self.ir.exprs[expression as usize], IrExpr::Const(_)) => None,
             Draw::Nothing => return Ok(()),
             Draw::Ordered => None,
             Draw::At(offset) => Some(offset),
@@ -187,14 +284,11 @@ impl<'a, 'b> Extraction<'a, 'b> {
         let moved = self.ir.add_expr(self.ir.exprs[expression as usize].clone());
         self.ir.copy_types(expression, moved);
         self.ir.copy_position(expression, moved);
-        let declaration = self.ir.add_expr(IrExpr::Variable {
-            index: local,
-            ty,
-            init: Some(moved),
-            named: false,
-        });
-        self.statements.push(declaration);
+        self.declare_temporary(local, ty, moved);
         self.ir.exprs[expression as usize] = IrExpr::GetValue(local);
+        // A read of a temporary is at the call, like its declaration.
+        self.ir.clear_position(expression);
+        self.ir.copy_position(self.call, expression);
         if let Some(offset) = drawn {
             self.marks.push(Mark {
                 offset,
@@ -427,6 +521,23 @@ impl<'a, 'b> Extraction<'a, 'b> {
         }
         Ok(match &self.ir.exprs[expression as usize] {
             IrExpr::Equality { .. } => Ty::Boolean,
+            IrExpr::StringConcat(..) => Ty::String,
+            IrExpr::Const(constant) => match constant {
+                IrConst::Boolean(_) => Ty::Boolean,
+                IrConst::Byte(_) => Ty::Byte,
+                IrConst::Short(_) => Ty::Short,
+                IrConst::Int(_) => Ty::Int,
+                IrConst::Long(_) => Ty::Long,
+                IrConst::Float(_) => Ty::Float,
+                IrConst::Double(_) => Ty::Double,
+                IrConst::Char(_) => Ty::Char,
+                IrConst::String(_) => Ty::String,
+                IrConst::UByte(_) => Ty::UByte,
+                IrConst::UShort(_) => Ty::UShort,
+                IrConst::UInt(_) => Ty::UInt,
+                IrConst::ULong(_) => Ty::ULong,
+                IrConst::Null => return Err("a `null` operand"),
+            },
             _ => return Err("an expression of a type it does not record"),
         })
     }
@@ -449,24 +560,5 @@ impl<'a, 'b> Extraction<'a, 'b> {
             parts,
             crate::ir::IrConcatForm::Template,
         ))
-    }
-
-    /// A `private static` function returning `body`, taking `params`.
-    pub fn function(&mut self, name: String, params: Vec<Ty>, ret: Ty, body: ExprId) -> u32 {
-        let returns = self.ir.add_expr(IrExpr::Return(Some(body)));
-        let block = self.ir.add_expr(IrExpr::Block {
-            stmts: vec![returns],
-            value: None,
-        });
-        let param_checks = vec![None; params.len()];
-        self.ir.add_fun(IrFunction {
-            name,
-            params,
-            ret,
-            body: Some(block),
-            is_static: true,
-            dispatch_receiver: None,
-            param_checks,
-        })
     }
 }

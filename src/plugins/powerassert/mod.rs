@@ -8,12 +8,9 @@
 mod diagram;
 mod transform;
 
-use crate::ir::{
-    Callee, ExprId, IrEnclosure, IrExpr, IrFile, IrGeneratedDeclarationDebug,
-    IrGeneratedFunctionPublication, IrLiftingSequence, IrParameterIdentity, IrValueCapture,
-};
+use crate::ir::{Callee, ExprId, IrExpr, IrFile};
 use crate::plugins::cli::PluginOption;
-use crate::plugins::runtime_declarations::{PluginRuntime, RuntimeOverloads};
+use crate::plugins::runtime_declarations::{PluginLambda, PluginRuntime, RuntimeOverloads};
 use crate::plugins::{IrPlugin, PluginRejection, PluginSourceView};
 use crate::types::{FnSig, Ty, TyKind, TypeName};
 
@@ -240,6 +237,8 @@ fn transform_call(
         ir,
         source,
         next,
+        call: site.call,
+        temporaries: 0,
         branched: false,
         statements: Vec::new(),
         marks: Vec::new(),
@@ -262,17 +261,16 @@ fn transform_call(
     let call = site.call;
     let enclosing = site.enclosing;
     let paths = {
-        let finish = move |extraction: &mut transform::Extraction<'_, '_>, value: ExprId| {
+        let mut finish = move |extraction: &mut transform::Extraction<'_, '_>, value: ExprId| {
             let values = extraction.values.clone();
-            let mut captured = values.iter().map(|&(_, ty)| ty).collect::<Vec<_>>();
             let mut captures = values
                 .iter()
-                .map(|&(local, _)| extraction.ir.add_expr(IrExpr::GetValue(local)))
+                .enumerate()
+                .map(|(ordinal, &(local, ty))| (local, ty, format!("tmp{ordinal}_Explain")))
                 .collect::<Vec<_>>();
             let prefix = written.map(|(local, ty)| {
-                let parameter = captured.len() as u32;
-                captured.push(ty);
-                captures.push(extraction.ir.add_expr(IrExpr::GetValue(local)));
+                let parameter = captures.len() as u32;
+                captures.push((local, ty, "message".to_string()));
                 let func = extraction.ir.add_expr(IrExpr::GetValue(parameter));
                 extraction.ir.add_expr(IrExpr::InvokeFunction {
                     func,
@@ -283,28 +281,17 @@ fn transform_call(
                 })
             });
             let body = extraction.message(span, prefix);
-            let name = format!(
-                "{}$power_assert",
-                extraction.ir.functions[enclosing as usize].name
-            );
-            let parameters = captured.len();
-            let implementation = extraction.function(name, captured, Ty::String, body);
-            let sequence = IrLiftingSequence {
-                source: extraction.source.source,
-                owner: "file".into(),
-                container: extraction.ir.functions[enclosing as usize]
-                    .name
-                    .as_str()
-                    .into(),
-            };
-            let lambda = publish_lambda(
+            let (lambda, implementation) = runtime.lambda(
                 extraction.ir,
-                sequence,
-                enclosing,
-                implementation,
-                parameters,
-                captures,
-            );
+                PluginLambda {
+                    at: call,
+                    enclosing: extraction.ir.functions[enclosing as usize].name.clone(),
+                    captures,
+                    body,
+                    result: Ty::String,
+                },
+            )?;
+            place_in_owner(extraction.ir, enclosing, implementation);
             let passed = extraction.again(value)?;
             let rewritten = extraction.ir.add_expr(IrExpr::Call {
                 callee: callee.clone(),
@@ -315,7 +302,7 @@ fn transform_call(
             extraction.ir.copy_position(call, rewritten);
             Ok(rewritten)
         };
-        extraction.paths(condition, &finish)?
+        extraction.paths(condition, &mut finish)?
     };
     ir.exprs[site.call as usize] = IrExpr::Block {
         stmts: hoisted,
@@ -324,60 +311,14 @@ fn transform_call(
     Ok(())
 }
 
-/// The function value over `implementation`, placed as a lambda of the enclosing function.
-fn publish_lambda(
-    ir: &mut IrFile,
-    sequence: IrLiftingSequence,
-    enclosing: u32,
-    implementation: u32,
-    parameters: usize,
-    captures: Vec<ExprId>,
-) -> ExprId {
-    ir.set_method_visibility(implementation, crate::types::Visibility::Private);
-    let capture = IrValueCapture {
-        declaration: crate::ir::IrCapturedDeclaration::Parameter,
-        capturer: crate::ir::IrCapturingCallable::Lambda,
-        crossinline_parameter: None,
-    };
-    let parameter_identities = (0..parameters as u32)
-        .map(|ordinal| {
-            IrParameterIdentity::captured_value(Some(format!("p{ordinal}")), ordinal, capture)
-        })
-        .collect();
-    let publication = IrGeneratedFunctionPublication {
-        function: implementation,
-        parameter_identities,
-        metadata: None,
-        debug: IrGeneratedDeclarationDebug::LocalsOnly,
-    };
-    // A lambda of a member is a member of that class; the facade's private functions are not
-    // accessible from it.
-    let owner = ir
+/// A lambda of a member function is a member of that class: the file facade's private functions
+/// are not accessible from it.
+fn place_in_owner(ir: &mut IrFile, enclosing: u32, implementation: u32) {
+    if let Some(class) = ir
         .classes
-        .iter()
-        .position(|class| class.methods.contains(&enclosing));
-    match owner {
-        Some(owner) => {
-            let name = ir.classes[owner].fq_name;
-            ir.classes[owner].methods.push(implementation);
-            ir.publish_generated_debug_member(name, publication);
-        }
-        None => ir.publish_generated_facade_function(publication),
+        .iter_mut()
+        .find(|class| class.methods.contains(&enclosing))
+    {
+        class.methods.push(implementation);
     }
-    let lambda = ir.add_expr(IrExpr::Lambda {
-        impl_fn: implementation,
-        arity: 0,
-        captures,
-        sam: None,
-        inline_body: None,
-    });
-    ir.set_logical_type(lambda, Ty::fun(Vec::new(), Ty::String));
-    ir.note_synthesized_lambda(lambda);
-    ir.place_generated_lambda(
-        sequence,
-        0,
-        IrEnclosure::Function(enclosing),
-        implementation,
-    );
-    lambda
 }
