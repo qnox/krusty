@@ -2976,6 +2976,7 @@ fn checked_operation_name(operation: &krusty::ir::IrCheckedOperation) -> &'stati
         IrCheckedOperation::PropertyReference { .. } => "PropertyReference",
         IrCheckedOperation::ForeignStructCall { .. } => "ForeignStructCall",
         IrCheckedOperation::StaticCStructEntry { .. } => "StaticCStructEntry",
+        IrCheckedOperation::IndirectCCall { .. } => "IndirectCCall",
     }
 }
 
