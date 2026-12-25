@@ -1813,7 +1813,7 @@ impl Checker<'_> {
                 shaped
                     .iter()
                     .map(|(overload, _)| (*overload).clone())
-                    .collect(),
+                    .collect::<Vec<_>>(),
             );
             let positions = match selection {
                 Some(
