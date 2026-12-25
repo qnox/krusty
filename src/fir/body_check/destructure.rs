@@ -55,18 +55,17 @@ impl BodyFirChecker<'_> {
             )?;
             // A selected `const val` is its constant: the destructured value is evaluated once by
             // the declaration, so the entry needs no receiver of its own.
-            let component_kind =
-                if let Some(constant) = self.info.resolved_destructure_constant(statement, index) {
-                    FirExprKind::Constant(crate::fir::library_constant_value(constant))
-                } else {
-                    self.destructure_component_call(
-                        statement,
-                        initializer_source,
-                        initializer,
-                        *target,
-                        entry_origin,
-                    )?
-                };
+            let component_kind = if let Some(constant) = target.compile_time_constant.as_ref() {
+                FirExprKind::Constant(crate::fir::library_constant_value(constant))
+            } else {
+                self.destructure_component_call(
+                    statement,
+                    initializer_source,
+                    initializer,
+                    *target.operator,
+                    entry_origin,
+                )?
+            };
             // A folded `const val` is still the read of the entry's named property: kotlinc marks
             // its source line as it does the read's.
             let is_property_read = matches!(

@@ -7,6 +7,40 @@
 use super::*;
 use crate::ast::DestructureProperty;
 
+/// Checked decision for one destructuring entry: the selected `componentN` or property accessor
+/// call, plus the compile-time constant when a name-based entry reads a `const val`.
+#[derive(Clone, Debug)]
+pub struct DestructureComponentTarget {
+    pub operator: Box<ResolvedOperatorCall>,
+    pub compile_time_constant: Option<crate::libraries::LibraryConst>,
+}
+
+impl DestructureComponentTarget {
+    pub(super) fn call(operator: ResolvedOperatorCall) -> Self {
+        Self {
+            operator: Box::new(operator),
+            compile_time_constant: None,
+        }
+    }
+}
+
+impl std::ops::Deref for DestructureComponentTarget {
+    type Target = ResolvedOperatorCall;
+
+    fn deref(&self) -> &Self::Target {
+        &self.operator
+    }
+}
+
+impl super::selected_external_members::SelectsExternalMembers for DestructureComponentTarget {
+    fn selected_external_members(
+        &self,
+        record: &mut dyn FnMut(super::selected_external_members::SelectedExternal),
+    ) {
+        self.operator.selected_external_members(record);
+    }
+}
+
 impl Checker<'_> {
     pub(super) fn stmt_destructure(
         &mut self,
@@ -48,25 +82,26 @@ impl Checker<'_> {
                     .flow_intersection_member_receiver(scope, init, property_name)
                     .or_else(|| self.type_parameter_member_receiver(scope, it, property_name))
                     .unwrap_or(it);
-                let target = self
-                    .select_property_member(property_receiver, property_name)
-                    .map(|member| {
-                        Box::new(ResolvedOperatorCall::new(
-                            ResolvedCall::Member(member),
-                            None,
-                        ))
-                    });
-                match target {
-                    Some(target) => {
+                match self.select_property_member(property_receiver, property_name) {
+                    Some(member) => {
                         // A `const val` is folded as in an ordinary member read.
-                        if let Ok(Some(PropertyReadSelection::Member(selected))) =
-                            self.select_property_read(scope, property_receiver, property_name)
-                        {
-                            if let Some(constant) = selected.compile_time_constant {
-                                self.resolved_destructure_constants
-                                    .insert((s, idx), constant);
+                        let compile_time_constant = match self.select_property_read(
+                            scope,
+                            property_receiver,
+                            property_name,
+                        ) {
+                            Ok(Some(PropertyReadSelection::Member(selected))) => {
+                                selected.compile_time_constant
                             }
-                        }
+                            _ => None,
+                        };
+                        let target = DestructureComponentTarget {
+                            operator: Box::new(ResolvedOperatorCall::new(
+                                ResolvedCall::Member(member),
+                                None,
+                            )),
+                            compile_time_constant,
+                        };
                         let component = target.ret();
                         let t = entry_types
                             .as_ref()
@@ -242,6 +277,6 @@ impl Checker<'_> {
                 span,
                 Some(span),
             )?
-            .map(Box::new))
+            .map(DestructureComponentTarget::call))
     }
 }
