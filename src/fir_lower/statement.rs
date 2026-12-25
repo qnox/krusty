@@ -1,8 +1,8 @@
 use crate::fir::{
-    FirExprKind, FirLocalClassCapture, FirLocalClassCaptureSource, FirStatementId,
-    FirStatementKind, FirValueParameterName,
+    FirExprId, FirExprKind, FirLocalClassCapture, FirLocalClassCaptureSource, FirStatementId,
+    FirStatementKind, FirValueParameterName, LocalValueId, ResolvedTy,
 };
-use crate::ir::{ExprId, IrCtorArg, IrDebugLocalProvenance, IrExpr, IrField};
+use crate::ir::{ExprId, IrConst, IrCtorArg, IrDebugLocalProvenance, IrExpr, IrField};
 
 use super::{BodyLowering, FirLoweringFailure, LoweringState};
 
@@ -30,7 +30,7 @@ impl BodyLowering<'_> {
             FirStatementKind::Local {
                 target,
                 ty,
-                mutable: _,
+                mutable,
                 lateinit,
                 deferred,
                 initializer,
@@ -39,6 +39,13 @@ impl BodyLowering<'_> {
                 let init = initializer
                     .map(|initializer| self.expression_with_conversion(initializer, *conversion))
                     .transpose()?;
+                if !*mutable && !*lateinit && !*deferred {
+                    if let Some(empty) =
+                        self.try_fold_constant_temporary(statement_id, *target, *ty, init)
+                    {
+                        return Ok(empty);
+                    }
+                }
                 if let Some(initializer) = init {
                     self.ir.mark_early_inline_result_adaptation(initializer);
                 }
@@ -240,6 +247,109 @@ impl BodyLowering<'_> {
 }
 
 impl BodyLowering<'_> {
+    /// Fold an unnamed, immutable, unshared temporary whose lowered initializer is an
+    /// `IrExpr::Const` of the same canonical semantic type, so reads reuse the constant and the
+    /// declaration statement is dropped.
+    fn try_fold_constant_temporary(
+        &mut self,
+        statement_id: FirStatementId,
+        target: LocalValueId,
+        ty: ResolvedTy,
+        init: Option<ExprId>,
+    ) -> Option<ExprId> {
+        if !self.body.is_foldable_temporary(target)
+            || self.body.debug_value_name(target).is_some()
+            || self.shared_local_type(target).is_some()
+        {
+            return None;
+        }
+        let init = init?;
+        if !matches!(self.ir.expr(init), IrExpr::Const(_)) {
+            return None;
+        }
+        let compatible = matches!(self.ir.expr(init), IrExpr::Const(IrConst::Null))
+            || self.ir.logical_type(init).is_some_and(|init_ty| {
+                init_ty.canonical_semantic() == ty.get().canonical_semantic()
+            });
+        if !compatible {
+            return None;
+        }
+        self.folded_constant_temporaries.insert(target, init);
+        self.folded_temporary_statements.insert(statement_id);
+        let empty = self.ir.add_expr(IrExpr::Block {
+            stmts: Vec::new(),
+            value: None,
+        });
+        self.set_statement_state(statement_id, LoweringState::Lowered(empty));
+        Some(empty)
+    }
+
+    pub(super) fn block_expression(
+        &mut self,
+        expression_id: FirExprId,
+        statements: &[FirStatementId],
+        result: Option<FirExprId>,
+    ) -> Result<(ExprId, bool), FirLoweringFailure> {
+        let mut lowered_statements = Vec::new();
+        let mut folded_any = false;
+        for statement in statements.iter().copied() {
+            let lowered = self.statement(statement)?;
+            if self.folded_temporary_statements.contains(&statement) {
+                folded_any = true;
+                continue;
+            }
+            if matches!(
+                self.body
+                    .statement(statement)
+                    .map(|statement| &statement.kind),
+                Some(crate::fir::FirStatementKind::Destructure { .. })
+            ) {
+                let IrExpr::Block { stmts, value: None } = self.ir.expr(lowered) else {
+                    return Err(FirLoweringFailure::MalformedDestructureLowering {
+                        origin: self
+                            .body
+                            .statement(statement)
+                            .expect("a checked block statement must exist")
+                            .origin,
+                    });
+                };
+                lowered_statements.extend(stmts.iter().copied());
+            } else {
+                lowered_statements.push(lowered);
+            }
+        }
+        let value = result.map(|result| self.expression(result)).transpose()?;
+        if folded_any
+            && lowered_statements.is_empty()
+            && !self.body.is_postfix_update(expression_id)
+        {
+            if let Some(value) = value {
+                return Ok((value, true));
+            }
+        }
+        if let (Some(result_fir), Some(lowered_value)) = (result, value) {
+            // The parser represents a block's final expression separately from its
+            // statement list, but it is still a source statement for debug mapping.
+            // Carry the checked line fact onto the lowered root just as ordinary FIR
+            // statements do; emission only consumes this map.
+            let line = self.body.expression_debug_lines(result_fir).source;
+            if line != 0 {
+                self.ir.set_statement_line(lowered_value, line);
+            }
+        }
+        let block = self.ir.add_expr(IrExpr::Block {
+            stmts: lowered_statements,
+            value,
+        });
+        if self.body.is_postfix_update(expression_id) {
+            self.ir.postfix_updates.insert(block);
+        }
+        if self.root_block == Some(expression_id) {
+            self.lowered_root_block = Some(block);
+        }
+        Ok((block, false))
+    }
+
     fn interface_delegation_initializer(
         &mut self,
         declaration: crate::fir::DeclarationId,
@@ -256,6 +366,7 @@ impl BodyLowering<'_> {
         {
             return Err(FirLoweringFailure::MissingLocalClass(declaration));
         }
+        let delegate_line = resolved.delegate_line;
         let class = self
             .ir
             .checked_classifier_classes
@@ -287,12 +398,16 @@ impl BodyLowering<'_> {
             return Err(FirLoweringFailure::MissingLocalClass(declaration));
         }
         let receiver = self.ir.add_expr(IrExpr::GetValue(0));
-        Ok(self.ir.add_expr(IrExpr::SetField {
+        let store = self.ir.add_expr(IrExpr::SetField {
             receiver,
             class,
             index: field,
             value,
-        }))
+        });
+        if let Some(line) = delegate_line {
+            self.ir.set_source_line(store, line);
+        }
+        Ok(store)
     }
 
     fn local_class_declaration(
@@ -520,6 +635,7 @@ impl BodyLowering<'_> {
                     receiver,
                     crossinline_parameter,
                     inlined: false,
+                    shared_cell: capture.shared_cell,
                 }),
                 provenance: crate::ir::IrCtorParameterProvenance::Capture,
                 capture_identity: capture.capture_identity,

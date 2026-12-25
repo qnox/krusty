@@ -434,3 +434,53 @@ fn a_sam_lambda_with_written_parameter_types_fits_the_method_like_kotlinc() {
         &[],
     );
 }
+
+#[test]
+fn virtual_inline_members_and_inline_constructor_parameters_match_kotlinc() {
+    common::assert_errors_match_kotlinc(
+        &[(
+            "VirtualInlineMembers.kt",
+            "enum class VirtualEnumFun {\n\
+             \x20   A {\n\
+             \x20       override fun foo(s: () -> String): String = s() + s()\n\
+             \x20   };\n\
+             \x20   open inline fun foo(s: () -> String): String = s()\n\
+             \x20   inline fun okFinal(s: () -> String): String = s()\n\
+             }\n\
+             enum class VirtualEnumVal {\n\
+             \x20   A {\n\
+             \x20       override val foo: String get() = \"foo1\"\n\
+             \x20       override val bar: String get() = \"bar1\"\n\
+             \x20   };\n\
+             \x20   open val foo: String\n\
+             \x20       inline get() = \"foo\"\n\
+             \x20   open inline val bar: String\n\
+             \x20       get() = \"bar\"\n\
+             }\n\
+             enum class InlineCtorParam(open inline val bar: String) {\n\
+             \x20   A(\"super\") {\n\
+             \x20       override val bar: String get() = super.bar + \"!\"\n\
+             \x20   };\n\
+             \x20   open inline val baz: String get() = \"baz\"\n\
+             }\n\
+             interface VirtualInterface {\n\
+             \x20   inline fun bad() {}\n\
+             \x20   private inline fun okPrivate() {}\n\
+             \x20   val p: Int\n\
+             \x20       inline get() = 1\n\
+             \x20   private val pp: Int\n\
+             \x20       inline get() = 1\n\
+             }\n\
+             open class OpenHierarchy : VirtualInterface {\n\
+             \x20   override inline fun bad() {}\n\
+             \x20   final override inline fun okFinalOverride() {}\n\
+             \x20   open inline fun badOpen() {}\n\
+             }\n\
+             class FinalHierarchy : VirtualInterface {\n\
+             \x20   override inline fun bad() {}\n\
+             \x20   inline fun okFinal() {}\n\
+             }\n",
+        )],
+        &[],
+    );
+}

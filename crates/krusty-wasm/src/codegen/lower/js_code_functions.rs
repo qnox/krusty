@@ -2,17 +2,23 @@
 //! turns into a JavaScript function the wasm-js host supplies (see `crate::js_code`).
 
 use krusty::backend::{BackendCompilerIntrinsic, CheckedBackendCallables};
-use krusty::ir::{Callee, ExprId, FunId, IrConst, IrExpr, IrFile};
+use krusty::ir::{Callee, DependencySupportEntry, ExprId, FunId, IrConst, IrExpr, IrFile};
 use krusty::types::Ty;
 
 use super::super::super::js_code::{arrow_function, Crossing};
 use super::Unsupported;
 
+/// How a `js("...")` wrapper runs its library file's initializer first.
+pub(super) enum JsDependencyInitializer {
+    Local(FunId),
+    External(DependencySupportEntry),
+}
+
 /// The JavaScript a function's body is, and how its parameters reach it.
 pub(super) struct JsCodeFunction {
     pub(super) code: String,
     pub(super) crossings: Vec<Crossing>,
-    pub(super) dependency_initializer: Option<FunId>,
+    pub(super) dependency_initializer: Option<JsDependencyInitializer>,
 }
 
 /// The JavaScript function `function` is, when its body is one `js(code)` call that it returns or
@@ -72,7 +78,7 @@ fn body_code(
     ir: &IrFile,
     callables: &CheckedBackendCallables,
     root: ExprId,
-) -> Option<(String, bool, Option<FunId>)> {
+) -> Option<(String, bool, Option<JsDependencyInitializer>)> {
     // Common lowering keeps both the callable scope and the written block.
     let mut statement = root;
     let mut dependency_initializer = None;
@@ -88,13 +94,22 @@ fn body_code(
                 else {
                     return None;
                 };
-                let Callee::Local(initializer) = &**callee else {
-                    return None;
-                };
-                if !args.is_empty() || !ir.dependency_file_initializers.contains(initializer) {
+                if !args.is_empty() {
                     return None;
                 }
-                dependency_initializer = Some(*initializer);
+                dependency_initializer = Some(match &**callee {
+                    Callee::Local {
+                        function: initializer,
+                        ..
+                    } if ir.dependency_file_initializers.contains(initializer) => {
+                        JsDependencyInitializer::Local(*initializer)
+                    }
+                    Callee::DependencySupportEntry {
+                        entry: entry @ DependencySupportEntry::FileInitializer { .. },
+                        ..
+                    } => JsDependencyInitializer::External(entry.clone()),
+                    _ => return None,
+                });
                 *statement
             }
             _ => return None,

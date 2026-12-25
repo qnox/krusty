@@ -71,6 +71,22 @@ impl Body<'_> {
         Ok(())
     }
 
+    /// Slot 0 of a constructor is `this`; every constructor parameter that receives a shared-capture
+    /// holder seeds that cell slot so nested captures or constructor bodies can read and write it.
+    pub(super) fn shared_cell_constructor_parameters(
+        &mut self,
+        class: ClassId,
+        parameter_count: usize,
+    ) -> Result<(), Unsupported> {
+        for index in 0..parameter_count {
+            if let Some(elem) = self.ir.constructor_shared_cell_element(class, index) {
+                let cell = self.cell_type(elem)?;
+                self.cells.insert(index as u32 + 1, cell);
+            }
+        }
+        Ok(())
+    }
+
     /// Only an authenticated receiving parameter permits passing the holder itself.
     pub(super) fn function_argument(
         &mut self,
@@ -92,16 +108,20 @@ impl Body<'_> {
         }
     }
 
-    /// Declare value `index` as the cell `init` (an [`IrExpr::RefNew`]) creates.
+    /// Declare value `index` as the cell `init` yields: one an [`IrExpr::RefNew`] creates, or the
+    /// one a shared class capture field stores.
     pub(super) fn shared_cell_variable(
         &mut self,
         index: u32,
         init: u32,
     ) -> Result<(), Unsupported> {
-        let IrExpr::RefNew { elem, .. } = self.ir.expr(init).clone() else {
+        let Some(elem) = self.ir.shared_cell_element(init) else {
             return Err("a shared cell declared without its cell".to_string());
         };
-        let cell = self.new_cell(init)?;
+        let cell = match self.ir.expr(init) {
+            IrExpr::RefNew { .. } => self.new_cell(init)?,
+            _ => self.cell_holder(init, elem)?,
+        };
         let local = self.local(ValType::nullable(cell));
         self.code.local_set(local);
         self.values.insert(index, (local, elem));
@@ -371,7 +391,7 @@ mod tests {
             })
         } else {
             ir.add_expr(IrExpr::Call {
-                callee: Box::new(Callee::Local(function)),
+                callee: Box::new(Callee::local(function)),
                 dispatch_receiver: None,
                 args: vec![holder],
             })
@@ -442,6 +462,65 @@ mod tests {
         assert_eq!(
             lower_handoff(Some(Ty::Int), true, true).unwrap_err(),
             "a function value with a shared parameter outside its captures"
+        );
+    }
+
+    #[test]
+    fn a_fieldless_shared_capture_prefix_parameter_seeds_the_constructor_cell() {
+        let mut ir = IrFile::default();
+        let holder = ir.add_expr(IrExpr::GetValue(1));
+        let read = ir.add_expr(IrExpr::RefGet {
+            holder,
+            elem: Ty::Int,
+        });
+        let one = ir.add_expr(IrExpr::Const(IrConst::Int(1)));
+        let write = ir.add_expr(IrExpr::RefSet {
+            holder,
+            elem: Ty::Int,
+            value: one,
+        });
+        ir.set_logical_type(write, Ty::Unit);
+        let init_body = ir.add_expr(IrExpr::Block {
+            stmts: vec![read, write],
+            value: None,
+        });
+        let mut class = krusty::ir::IrClass::synthetic(krusty::types::type_name("HolderUser"));
+        class.init_body = Some(init_body);
+        class.ctor_args = vec![krusty::ir::IrCtorArg {
+            name: None,
+            context_kind: krusty::types::ContextParameterKind::None,
+            ty: Ty::Int,
+            declared_ty: None,
+            is_field: false,
+            field_index: None,
+            has_default: false,
+            is_vararg: false,
+            type_param: None,
+            check: None,
+            anonymous_super_forward: None,
+            provenance: krusty::ir::IrCtorParameterProvenance::Capture,
+            capture: Some(krusty::ir::IrConstructorCapture {
+                source_name: "count".into(),
+                receiver: None,
+                crossinline_parameter: None,
+                inlined: false,
+                shared_cell: true,
+            }),
+            capture_identity: None,
+        }];
+        class.constructor_prefix_count = 1;
+        ir.add_class(class);
+        let properties = krusty::backend::local_properties::realize(&mut ir)
+            .expect("no local delegated properties");
+        let mut started = super::super::super::Started::new(
+            WasmTarget::Wasi,
+            crate::codegen::library_behavior::of(
+                krusty::kotlin_version::ReferenceProfile::default(),
+            ),
+        );
+        assert_eq!(
+            super::super::lower_alone(&ir, &properties, &mut started).map(|_| ()),
+            Ok(())
         );
     }
 }

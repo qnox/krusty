@@ -334,6 +334,7 @@ pub(super) fn append_lifted_captures(
                         receiver: None,
                         crossinline_parameter: None,
                         inlined: true,
+                        shared_cell: false,
                     }),
                     provenance: crate::ir::IrCtorParameterProvenance::Capture,
                     capture_identity: None,

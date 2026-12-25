@@ -5,7 +5,9 @@
 //! identity. Neither common lowering nor a backend searches annotations or declaration spellings.
 
 use crate::libraries::{CFunctionAbi, CallablePlacement, DirectCFunction};
-use crate::metadata::semantic::{AnnotationApplication, AnnotationArgument, KotlinFunction};
+use crate::metadata::semantic::{
+    AnnotationApplication, AnnotationArgument, KotlinFunction, KotlinProperty,
+};
 use crate::types::type_name;
 
 use super::declaration_signatures::{unsignable, KlibLibraryError};
@@ -67,6 +69,54 @@ pub(super) fn authenticate(
     } else {
         function
     }))
+}
+
+/// The C function a top-level interop property's getter calls and dereferences, from the
+/// `@CCall.Direct` whose name is `*function`: the form cinterop writes for a macro that is a
+/// dereferenced call (`errno`). A property without that application has none; any other shape
+/// carrying one is not a dereference getter and declines the declaration.
+pub(super) fn authenticate_dereference(
+    package: &[String],
+    native_interop_library: bool,
+    declaration: &KotlinProperty,
+) -> Result<Option<DirectCFunction>, KlibLibraryError> {
+    let identity = type_name(CCALL_DIRECT);
+    let mut matches = declaration
+        .getter_modifiers
+        .annotation_applications
+        .iter()
+        .filter(|annotation| annotation.identity == identity);
+    let Some(annotation) = matches.next() else {
+        return Ok(None);
+    };
+    let fail = |detail: &str| unsignable(package, &declaration.name, detail);
+    let Some(function) = exact_name(annotation).and_then(|name| name.strip_prefix('*')) else {
+        // An expression no C function evaluates: the getter has no direct form.
+        return Ok(None);
+    };
+    if matches.next().is_some() {
+        return Err(fail("duplicate `@CCall.Direct` applications"));
+    }
+    if !native_interop_library {
+        return Err(fail(
+            "`@CCall.Direct` is present outside a Native interop KLIB",
+        ));
+    }
+    if !declaration.getter_modifiers.is_external
+        || declaration.is_var
+        || declaration.receiver.is_some()
+        || declaration.context_count != 0
+        || declaration.is_static
+        || function.is_empty()
+        || !function
+            .chars()
+            .all(|c| c == '_' || c.is_ascii_alphanumeric())
+    {
+        return Err(fail(
+            "`@CCall.Direct` dereferences a C function for something other than a read-only top-level property",
+        ));
+    }
+    Ok(Some(DirectCFunction::dereferenced(function)))
 }
 
 /// The declaration facts that decide whether a Kotlin/Native standard library function is bound
@@ -398,6 +448,7 @@ mod tests {
             name: "T".to_owned(),
             id,
             nullable: false,
+            type_annotations: Box::default(),
         }];
         assert_eq!(
             authenticate(&["fixture".to_owned()], true, placement(), &generic)

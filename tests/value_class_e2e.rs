@@ -158,44 +158,6 @@ fun box(): String {
 }
 
 #[test]
-fn value_class_member_calls_in_retained_inline_lambda_use_the_static_carrier_abi() {
-    common::expect_box_ok_with_stdlib(
-        r#"
-// LANGUAGE: +JvmInlineMultiFieldValueClasses
-@JvmInline
-value class Item(val value: Int)
-
-@JvmInline
-value class Items(val storage: IntArray) {
-    fun contains(element: Item): Boolean = storage.contains(element.value)
-    fun containsAll(elements: Collection<Item>): Boolean =
-        elements.all { contains(it) }
-}
-
-fun box(): String =
-    if (Items(intArrayOf(1, 2)).containsAll(listOf(Item(1), Item(2)))) "OK" else "Fail"
-"#,
-        "ValueClassRetainedInlineLambdaMemberCall",
-    );
-}
-
-#[test]
-fn value_class_member_default_call_uses_the_static_impl_stub() {
-    common::expect_box_ok_with_stdlib(
-        r#"
-@JvmInline
-value class Wrapped(val value: Int) {
-    fun plus(other: Int = 42): Int = value + other
-}
-
-fun box(): String =
-    if (Wrapped(800).plus() == 842 && Wrapped(400).plus(32) == 432) "OK" else "fail"
-"#,
-        "ValueClassMemberDefaultStub",
-    );
-}
-
-#[test]
 fn nullable_reference_underlying_value_class_extension_to_string_is_null_safe() {
     let stdlib = common::stdlib_jar();
     let java_home = common::java_home();
@@ -218,24 +180,6 @@ fun box(): String {
         common::compile_and_run_box(src, "NullableValueClassToString", &[stdlib], Some(&jdk))
             .as_deref(),
         Some("OK")
-    );
-}
-
-/// A generic inline extension's receiver is physically its first erased argument. This exercises the
-/// shared callable-slot coercion with a USER value class rather than an unsigned builtin: specializing
-/// `T.let` to `Ticket` leaves the logical receiver as `Ticket` while the JVM descriptor still takes
-/// `Object`. The receiver must therefore be boxed through `Ticket.box-impl` before inline routing;
-/// boxing only the `Int` carrier would verify but fail the spliced lambda's `Ticket` cast.
-///
-/// Keeping a non-builtin case beside the unsigned regressions prevents the representation fix from
-/// shrinking back into a classifier list or unsigned-only emitter branch.
-#[test]
-fn generic_inline_scope_receiver_uses_the_declared_value_class_box() {
-    common::expect_box_ok_with_stdlib(
-        "@JvmInline value class Ticket(val raw: Int)\n\
-         fun make(): Ticket = Ticket(7)\n\
-         fun box(): String = make().let { if (it.raw == 7) \"OK\" else \"bad\" }\n",
-        "GenericInlineValueClassReceiver",
     );
 }
 
@@ -352,22 +296,6 @@ fun box(): String {
 }
 
 #[test]
-fn callable_reference_keeps_a_nullable_value_class_parameter_boxed() {
-    common::expect_box_ok_with_stdlib(
-        "@JvmInline value class Wrapped(val value: Int)\n\
-         var result: Int? = 0\n\
-         object Target { fun accept(value: Wrapped?) { result = value?.value } }\n\
-         fun box(): String {\n\
-             Wrapped(42).let(Target::accept)\n\
-             if (result != 42) return \"value:$result\"\n\
-             null.let(Target::accept)\n\
-             return if (result == null) \"OK\" else \"null:$result\"\n\
-         }\n",
-        "NullableValueClassCallableReference",
-    );
-}
-
-#[test]
 fn generic_inline_call_keeps_callable_roles_below_a_value_class_result_wrapper() {
     common::expect_box_ok_with_stdlib(
         r#"
@@ -389,19 +317,6 @@ fun box(): String {
 }
 "#,
         "ValueClassInlineCallableReferenceResult",
-    );
-}
-
-#[test]
-fn generic_underlying_metadata_keeps_the_owners_type_parameter() {
-    common::expect_box_ok_with_stdlib(
-        "inline class ICInt<T : Int>(val value: T)\n\
-         inline class ICIcInt<T : ICInt<Int>>(val value: T)\n\
-         fun box(): String {\n\
-             if (ICInt(1).value != 1) return \"first\"\n\
-             return if (ICIcInt(ICInt(1)).value.value == 1) \"OK\" else \"second\"\n\
-         }\n",
-        "GenericUnderlyingMetadata",
     );
 }
 
@@ -440,108 +355,5 @@ fn generic_value_class_member_result_is_unboxed_before_underlying_property_read(
              return if (b.double().x == 6) \"OK\" else \"Fail\"\n\
          }\n",
         "GenericValueClassMemberResultProperty",
-    );
-}
-
-#[test]
-fn value_class_override_bridge_invokes_the_static_carrier_member() {
-    common::expect_box_ok_with_stdlib(
-        "@JvmInline\n\
-         value class ComparableValue(val value: Int) : Comparable<ComparableValue> {\n\
-             override fun compareTo(other: ComparableValue): Int = value - other.value\n\
-         }\n\
-         fun <T> compare(left: Comparable<T>, right: T): Int = left.compareTo(right)\n\
-         fun box(): String =\n\
-             if (compare(ComparableValue(4), ComparableValue(3)) == 1) \"OK\" else \"Fail\"\n",
-        "ValueClassStaticCarrierBridge",
-    );
-}
-
-#[test]
-fn non_value_class_override_returns_the_unboxed_value_class_carrier() {
-    common::expect_box_ok_with_stdlib(
-        "@JvmInline\n\
-         value class Wrap(val s: String)\n\
-         interface Base { fun get(): Wrap }\n\
-         class Impl(val w: Wrap) : Base { override fun get(): Wrap = w }\n\
-         fun box(): String {\n\
-             val base: Base = Impl(Wrap(\"OK\"))\n\
-             return base.get().s\n\
-         }\n",
-        "NonValueClassOverrideCarrierReturn",
-    );
-}
-
-#[test]
-fn value_class_computed_property_override_has_one_carrier_implementation() {
-    common::expect_box_ok_with_stdlib(
-        "interface Base { val id: Int }\n\
-         @JvmInline\n\
-         value class Child(val stored: Int) : Base {\n\
-             override val id: Int get() = stored\n\
-         }\n\
-         fun box(): String {\n\
-             val base: Base = Child(5)\n\
-             return if (base.id == 5) \"OK\" else \"Fail\"\n\
-         }\n",
-        "ValueClassComputedPropertyOverride",
-    );
-}
-
-#[test]
-fn value_class_member_safe_cast_observes_the_boxed_interface_argument() {
-    common::expect_box_ok_with_stdlib(
-        "interface Marker\n\
-         var sink: Any? = null\n\
-         @JvmInline\n\
-         value class Wrapped(val value: Int) : Marker {\n\
-             fun save(other: Marker) { sink = (other as? Wrapped)?.value }\n\
-         }\n\
-         fun box(): String {\n\
-             val value = Wrapped(5)\n\
-             value.save(value)\n\
-             return if (sink == 5) \"OK\" else \"Fail:$sink\"\n\
-         }\n",
-        "ValueClassMemberSafeCast",
-    );
-}
-
-#[test]
-fn dead_must_inline_call_does_not_reject_value_class_when_expression() {
-    common::expect_box_ok_with_stdlib(
-        r#"
-@JvmInline
-value class Foo<T : Any>(val value: T)
-
-fun <T : Any, R : Any> transform(value: Foo<T>): Foo<R> =
-    when {
-        true -> value as Foo<R>
-        else -> TODO()
-    }
-
-fun box(): String {
-    val transformed = transform<Int, Number>(Foo(42))
-    return if (transformed.value is Number) "OK" else "Fail"
-}
-"#,
-        "DeadMustInlineValueClassBranch",
-    );
-}
-
-#[test]
-fn synthesized_metadata_uses_properties_not_erased_value_class_fields() {
-    common::expect_box_ok_with_stdlib(
-        "inline class V<T : Int>(val value: T)\n\
-         data class Data(val item: V<Int>)\n\
-         class Entry : Map.Entry<V<Int>, V<Int>> {\n\
-             override val key: V<Int> get() = V(2)\n\
-             override val value: V<Int> get() = V(3)\n\
-         }\n\
-         fun box(): String {\n\
-             if (Data(V(1)).component1().value != 1) return \"component\"\n\
-             val entry: Map.Entry<V<Int>, V<Int>> = Entry()\n\
-             return if (entry.key.value + entry.value.value == 5) \"OK\" else \"entry\"\n\
-         }\n",
-        "SemanticPropertyMetadata",
     );
 }

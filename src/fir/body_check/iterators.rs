@@ -72,6 +72,12 @@ impl BodyFirChecker<'_> {
         let has_next =
             self.iterator_protocol_call(span, origin, &protocol.has_next, iterator_ty)?;
         let mut next = self.iterator_protocol_call(span, origin, &protocol.next, iterator_ty)?;
+        let receiver_next = protocol
+            .receiver_next
+            .as_deref()
+            .map(|selected| self.iterator_protocol_call(span, origin, selected, iterable_ty))
+            .transpose()?
+            .map(Box::new);
         if iterator_enhanced {
             iterator.result_check = self.protocol_result_check(&protocol.iterator);
         }
@@ -95,6 +101,7 @@ impl BodyFirChecker<'_> {
             iterator: Box::new(iterator),
             has_next: Box::new(has_next),
             next: Box::new(next),
+            receiver_next,
         })
     }
 
@@ -111,6 +118,7 @@ impl BodyFirChecker<'_> {
             self.body
                 .add_platform_narrowing(crate::fir::FirPlatformNarrowing {
                     message: Some(message),
+                    kotlin_property: None,
                     site: crate::fir::FirPlatformNarrowingSite::Value,
                 }),
         )

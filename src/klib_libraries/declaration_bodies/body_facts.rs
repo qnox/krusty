@@ -31,22 +31,33 @@ impl<T> BodyFacts<T> {
         identity: &KlibDependencyCallable,
         derive: impl FnOnce() -> T,
     ) -> Arc<T> {
+        match self.try_get_or_derive(identity, || Ok::<_, std::convert::Infallible>(derive())) {
+            Ok(fact) => fact,
+            Err(never) => match never {},
+        }
+    }
+
+    pub(super) fn try_get_or_derive<E>(
+        &self,
+        identity: &KlibDependencyCallable,
+        derive: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Arc<T>, E> {
         if let Some(fact) = self
             .facts
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(identity)
         {
-            return Arc::clone(fact);
+            return Ok(Arc::clone(fact));
         }
-        let derived = Arc::new(derive());
-        Arc::clone(
+        let derived = Arc::new(derive()?);
+        Ok(Arc::clone(
             self.facts
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .entry(identity.clone())
                 .or_insert(derived),
-        )
+        ))
     }
 }
 

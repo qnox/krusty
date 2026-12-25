@@ -13,6 +13,7 @@ use crate::ir::{
 };
 use crate::types::{Ty, TyKind};
 
+mod argument_boundaries;
 mod arithmetic_result_types;
 mod callable_body_returns;
 mod catch_clauses;
@@ -337,6 +338,7 @@ fn disabled_assertion_drops_its_unlowered_operand_graph() {
                 conversion: None,
             }]),
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         }),
     });
     let root = body.add_statement(FirStatement {
@@ -536,6 +538,7 @@ fn checked_call_keeps_stable_target_and_final_argument_mapping() {
                 },
             ]),
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         }),
     });
     let statement = body.add_statement(FirStatement {
@@ -597,6 +600,8 @@ fn external_default_call_keeps_only_supplied_common_operands() {
                 declared_receiver: None,
                 declaring_receiver: None,
                 parameters: Box::new([resolved(Ty::Int), resolved(Ty::String)]),
+                declared_parameters: None,
+                inline_modifiers: Box::new([]),
                 result: resolved(Ty::String),
                 declared_result: None,
                 overridden_results: Box::new([]),
@@ -624,6 +629,7 @@ fn external_default_call_keeps_only_supplied_common_operands() {
                 },
             ]),
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         }),
     });
     let statement = body.add_statement(FirStatement {
@@ -654,6 +660,7 @@ fn external_property_function_reference_is_materialized_without_lookup() {
     let target = FirPropertyReferenceTarget::External {
         reflection_owner: Some(resolved(Ty::String)),
         getter: Box::new(FirPropertyTarget::External {
+            dispatch_type: None,
             property,
             receiver: Some(resolved(Ty::String)),
             parameters: Box::new([]),
@@ -769,6 +776,7 @@ fn external_member_extension_property_uses_published_receiver_coordinate() {
         ty: resolved(Ty::String),
         kind: FirExprKind::PropertyRead {
             target: FirPropertyTarget::External {
+                dispatch_type: None,
                 property,
                 receiver: Some(resolved(dispatch_ty)),
                 parameters: Box::new([resolved(Ty::Int)]),
@@ -789,6 +797,7 @@ fn external_member_extension_property_uses_published_receiver_coordinate() {
             }),
             context_arguments: Box::new([]),
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         },
     });
     let statement = body.add_statement(FirStatement {
@@ -843,6 +852,7 @@ fn external_super_property_dispatch_survives_common_lowering() {
         ty: resolved(Ty::Int),
         kind: FirExprKind::PropertyRead {
             target: FirPropertyTarget::External {
+                dispatch_type: None,
                 property,
                 receiver: Some(resolved(receiver_ty)),
                 parameters: Box::new([]),
@@ -863,6 +873,7 @@ fn external_super_property_dispatch_survives_common_lowering() {
             extension_receiver: None,
             context_arguments: Box::new([]),
             substitutions: Box::new([]),
+            delegated_forwarder: None,
         },
     });
     let statement = body.add_statement(FirStatement {
@@ -900,7 +911,7 @@ fn consuming_sink_realizes_positional_same_file_calls_without_checked_wrappers()
             callee: call_callee,
             args,
             ..
-        } if matches!(&**call_callee, crate::ir::Callee::Local(_) if args.len() == 1))));
+        } if matches!(&**call_callee, crate::ir::Callee::Local { .. } if args.len() == 1))));
     assert!(!ir
         .exprs
         .iter()
@@ -964,7 +975,7 @@ fn suspending_call_operand_stays_a_direct_constructor_argument() {
                 IrExpr::Call {
                     callee: call_callee,
                     ..
-                } if matches!(&**call_callee, crate::ir::Callee::Local(function) if *function == next))
+                } if matches!(&**call_callee, crate::ir::Callee::Local { function, .. } if *function == next))
         })
         .expect("checked suspend call") as u32;
     // kotlinc keeps `1` on the stack across the suspension (its FixStack saves and restores it),
@@ -1034,7 +1045,7 @@ fn same_file_named_call_spills_in_source_order_before_parameter_reordering() {
                 IrExpr::Call {
                     callee: call_callee,
                     ..
-                } if matches!(&**call_callee, crate::ir::Callee::Local(target) if *target == selected))
+                } if matches!(&**call_callee, crate::ir::Callee::Local { function: target, .. } if *target == selected))
             .then_some((wrapper as u32, (*call, stmts.clone())))
         })
         .expect("named call normalization block");
@@ -1050,7 +1061,10 @@ fn same_file_named_call_spills_in_source_order_before_parameter_reordering() {
                 IrExpr::Call {
                     callee: call_callee,
                     ..
-                } if let crate::ir::Callee::Local(target) = &**call_callee => {
+                } if let crate::ir::Callee::Local {
+                    function: target, ..
+                } = &**call_callee =>
+                {
                     ir.functions[*target as usize].name.as_str()
                 }
                 other => panic!("unexpected named argument initializer: {other:?}"),
@@ -1126,7 +1140,7 @@ fn same_file_generic_and_extension_calls_consume_semantic_substitutions_and_rece
             callee: call_callee,
             args,
             ..
-        } if matches!(&**call_callee, crate::ir::Callee::Local(_) if args.len() == 1))));
+        } if matches!(&**call_callee, crate::ir::Callee::Local { .. } if args.len() == 1))));
     assert!(!generic
         .exprs
         .iter()
@@ -1151,7 +1165,7 @@ fn same_file_generic_and_extension_calls_consume_semantic_substitutions_and_rece
             callee: call_callee,
             args,
             ..
-        } if matches!(&**call_callee, crate::ir::Callee::Local(target) if *target == extension_function && args.len() == 2))));
+        } if matches!(&**call_callee, crate::ir::Callee::Local { function: target, .. } if *target == extension_function && args.len() == 2))));
     assert!(!extension
         .exprs
         .iter()
@@ -1249,34 +1263,19 @@ fn member_extension_generic_signatures_keep_the_extension_receiver_parameter() {
 }
 
 #[test]
-fn extension_access_lowers_to_a_bound_function_wrapper_without_lookup() {
+fn an_invoked_extension_access_calls_the_function_value_with_its_receiver() {
     let ir = lower_single_source(
         "class A\n\
          val action: Any.() -> String = { \"OK\" }\n\
          fun box(): String = A().(action)()\n",
         "ExtensionBinding",
     );
-    let wrapper = ir
-        .functions
-        .iter()
-        .position(|function| function.name.starts_with("$fir_extension_bind_"))
-        .expect("bound extension wrapper") as u32;
-    assert_eq!(ir.functions[wrapper as usize].params.len(), 2);
-    assert!(ir.functions[wrapper as usize].params[0].is_fun());
-    assert_eq!(
-        ir.functions[wrapper as usize].params[1],
-        Ty::obj("kotlin/Any")
+    assert!(
+        !ir.functions
+            .iter()
+            .any(|function| function.name.starts_with("$fir_extension_bind_")),
+        "an invoked binding needs no bound wrapper"
     );
-    assert_eq!(ir.functions[wrapper as usize].ret, Ty::String);
-    assert!(ir.exprs.iter().any(|expression| matches!(
-        expression,
-        IrExpr::Lambda {
-            impl_fn,
-            arity: 0,
-            captures,
-            ..
-        } if *impl_fn == wrapper && captures.len() == 2
-    )));
     assert!(ir.exprs.iter().any(|expression| matches!(
         expression,
         IrExpr::InvokeFunction { args, params, ret, .. }
@@ -1362,6 +1361,7 @@ fn local_function_is_lifted_once_and_receives_its_checked_capture() {
             extension_receiver: None,
             arguments: Box::new([]),
             parameter_types: Box::new([]),
+            type_arguments: Box::new([]),
         },
     });
     let call_statement = body.add_statement(FirStatement {
@@ -1385,7 +1385,7 @@ fn local_function_is_lifted_once_and_receives_its_checked_capture() {
     else {
         panic!("local call must retain its lifted function and bound environment")
     };
-    let crate::ir::Callee::Local(function) = &**call_callee else {
+    let crate::ir::Callee::Local { function, .. } = &**call_callee else {
         panic!("local call must retain its lifted function and bound environment")
     };
     assert_eq!(*function, 0);
@@ -1514,7 +1514,7 @@ fn local_default_call_keeps_semantic_omission_without_abi_placeholders() {
             ..
         } if matches!(&**call_callee, crate::ir::Callee::LocalWithDefaults {
                 function,
-                defaults,
+                defaults, ..
             } if *function == selected
             && defaults.as_ref() == [1]
             && args.len() == 2))));
@@ -1547,7 +1547,7 @@ fn local_vararg_call_materializes_array_at_checked_parameter_slot() {
             callee: call_callee,
             args,
             ..
-        } if matches!(&**call_callee, crate::ir::Callee::Local(function) if *function == sum
+        } if matches!(&**call_callee, crate::ir::Callee::Local { function, .. } if *function == sum
             && matches!(args.as_slice(), [array]
                 if matches!(ir.expr(*array), IrExpr::Vararg { elements, .. } if elements.len() == 2))))));
 }
@@ -1576,7 +1576,7 @@ fn local_extension_call_materializes_selected_receiver_slot() {
             callee: call_callee,
             args,
             ..
-        } if matches!(&**call_callee, crate::ir::Callee::Local(function) if *function == tag && args.len() == 2))));
+        } if matches!(&**call_callee, crate::ir::Callee::Local { function, .. } if *function == tag && args.len() == 2))));
 }
 
 #[test]
@@ -2253,7 +2253,7 @@ fn named_call_passes_constants_and_vals_in_place_when_reordered() {
                 IrExpr::Call {
                     callee: call_callee,
                     ..
-                } if matches!(&**call_callee, crate::ir::Callee::Local(target) if *target == selected))
+                } if matches!(&**call_callee, crate::ir::Callee::Local { function: target, .. } if *target == selected))
             .then_some((stmts.clone(), *call))
         })
         .expect("named call normalization block");
@@ -2925,6 +2925,83 @@ fn common_ir_sink_prepares_inline_bodies_before_ordinary_callers() {
     assert_eq!(sink.attached_body_count(), 2);
     sink.finish(&index, |_| false).unwrap();
     assert!(no_inline_insertions.is_empty());
+}
+
+#[test]
+fn spliced_immediate_suspend_lambda_keeps_empty_line_and_skips_continuation() {
+    let ir = lower_single_source(
+        r#"
+            suspend fun ping(): String = "OK"
+            suspend fun empty(): String {
+                suspend {}()
+                return ping()
+            }
+            suspend fun withBody(): String = suspend {
+                val a = ping()
+                a
+            }()
+        "#,
+        "SplicedImmediateSuspendLambda",
+    );
+
+    let lambdas: Vec<_> = ir.lambda_origins.keys().copied().collect();
+    assert_eq!(lambdas.len(), 2, "two immediate suspend lambdas");
+    for lambda_fn in lambdas {
+        assert!(ir.inline_only_fns.contains(&lambda_fn));
+        assert!(ir.functions[lambda_fn as usize].body.is_none());
+        assert!(!ir.lifted_functions.contains_key(&lambda_fn));
+    }
+    assert!(
+        ir.exprs
+            .iter()
+            .all(|expr| !matches!(expr, IrExpr::CurrentContinuation)),
+        "direct immediate suspend splice must not bind CurrentContinuation"
+    );
+
+    let ping_id = ir
+        .functions
+        .iter()
+        .position(|function| function.name == "ping")
+        .expect("ping function") as u32;
+    let mut direct_blocks: Vec<_> = ir
+        .fir_origins
+        .iter()
+        .filter_map(|(&expr, origin)| {
+            matches!(
+                origin,
+                crate::ir::IrNodeOrigin::Synthetic {
+                    kind: crate::fir::SyntheticOriginKind::DirectInvokeBlock,
+                    ..
+                }
+            )
+            .then_some(expr)
+        })
+        .collect();
+    direct_blocks.sort_unstable();
+    assert_eq!(
+        direct_blocks.len(),
+        2,
+        "both immediate suspend lambdas must lower to DirectInvokeBlock"
+    );
+    assert!(
+        ir.source_line(direct_blocks[0]).is_some(),
+        "empty DirectInvokeBlock should preserve its source line"
+    );
+    assert!(
+        ir.source_line(direct_blocks[1]).is_none(),
+        "non-empty DirectInvokeBlock clears its own source line"
+    );
+    assert!(
+        !ir.suspend_calls.is_empty()
+            && ir.suspend_calls.keys().all(|&call| {
+                matches!(
+                    ir.expr(call),
+                    IrExpr::Call { callee, .. }
+                        if matches!(&**callee, Callee::Local { function: id, .. } if *id == ping_id)
+                )
+            }),
+        "outer InvokeFunction must be removed from suspend_calls while inner ping() stays"
+    );
 }
 
 pub(super) fn resolved(ty: Ty) -> ResolvedTy {

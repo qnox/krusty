@@ -52,6 +52,31 @@ pub struct SecondaryCtor {
     pub visibility_written: bool,
 }
 
+/// Modifiers written on a class's primary constructor header (`actual private constructor(...)`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PrimaryConstructorModifiers {
+    /// The PRIMARY constructor's declared visibility (`class C protected constructor(…)`) —
+    /// `Public` when unmodified. Carried into `@Metadata` `Constructor.flags`; a protected one
+    /// also reaches the JVM `<init>` access flags.
+    pub visibility: Visibility,
+    /// Span of an explicit primary-constructor visibility modifier. The data-copy visibility
+    /// migration diagnostic points at the modifier rather than the whole constructor.
+    pub visibility_span: Option<Span>,
+    /// Whether the primary constructor wrote `actual` (`actual class C actual constructor()`).
+    /// Like every other member it actualizes, or fails to, independently of its class.
+    pub is_actual: bool,
+}
+
+impl Default for PrimaryConstructorModifiers {
+    fn default() -> Self {
+        Self {
+            visibility: Visibility::Public,
+            visibility_span: None,
+            is_actual: false,
+        }
+    }
+}
+
 /// The source lines a class's PRIMARY constructor declaration owns. The parser stores each token's
 /// OFFSET and the post-pass that fills `ClassDecl::decl_line` rewrites it to its 1-based line, like
 /// [`SecondaryCtor::delegation_line`]; 0 = not written.
@@ -67,6 +92,21 @@ pub struct PrimaryCtorLines {
     pub decl_line: u32,
     /// The parameter list's closing `)`. kotlinc maps the `$default` overload's `return` here.
     pub close_line: u32,
+    /// The supertype delegation's own line (`base_class_span`), where kotlinc maps an inner
+    /// class's implicit outer receiver passed to an inner superclass constructor.
+    pub super_call_line: u32,
+}
+
+impl PrimaryCtorLines {
+    /// Construct from parser offsets before debug line mapping fills `super_call_line`.
+    pub fn parsed(open_line: u32, decl_line: u32, close_line: u32) -> Self {
+        Self {
+            open_line,
+            decl_line,
+            close_line,
+            super_call_line: 0,
+        }
+    }
 }
 
 /// How a secondary constructor delegates: to another constructor of the same class (`this(...)`),

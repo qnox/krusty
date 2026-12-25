@@ -111,6 +111,17 @@ fn an_inline_script_function_compiles_like_kotlinc() {
 }
 
 #[test]
+fn an_inline_constructor_parameter_inside_a_script_class_is_rejected_like_kotlinc() {
+    common::assert_errors_match_kotlinc(
+        &[(
+            "bad_inline_ctor_param.kts",
+            "class Bad(inline val x: Int)\n",
+        )],
+        &[],
+    );
+}
+
+#[test]
 fn delegated_script_properties_have_no_dispatch_receiver_like_kotlinc() {
     assert_script_matches_kotlin(
         "delegated.kts",
