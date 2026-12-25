@@ -70,7 +70,6 @@ delegatedProperty/valByMapDelegatedProperty.kt
 delegation/kt30102_comparable.kt
 enum/defaultCtor/noPrimaryConstructor.kt
 enum/enumEntriesNameClashes.kt
-extensionProperties/genericContextOverride.kt
 fakeOverride/intersectionInLocal.kt
 fir/multipleDefaultsFalsePositiveDelegation.kt
 fullValueClasses/construction.kt
