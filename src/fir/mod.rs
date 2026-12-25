@@ -17,6 +17,7 @@ mod capture;
 mod char_sequence_protocol;
 mod constant_operations;
 pub mod coverage;
+mod declaration_kind_and_owner;
 mod declaration_stub;
 mod declared_receiver;
 mod delegate_calls;

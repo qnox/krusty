@@ -285,6 +285,7 @@ for package in "${libs[@]}"; do build+=(-p "$package"); done
 [ -z "$lanes" ] || build+=(--test conformance)
 [ "${#e2e_modules[@]}" = 0 ] || build+=(--test e2e)
 step "building test binaries (${build[*]})"
+cargo_jobs
 artifacts="$(mktemp)"
 build_test_binaries() {
   cargo_jobs

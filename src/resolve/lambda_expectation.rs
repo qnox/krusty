@@ -398,6 +398,9 @@ pub(super) struct FunctionalArgumentExpectation {
     /// remains open until this call's inference solves it. Other type parameters belong to an
     /// enclosing declaration and are fixed inside the body being checked.
     callee_formals: Vec<crate::types::TyParamName>,
+    /// The result is only bounded by the call's expected type: its variable was solved by that
+    /// bound alone, so the body sees it as a hint and the call keeps the variable open.
+    pub(super) result_bounded: bool,
 }
 
 impl FunctionalArgumentExpectation {
@@ -466,6 +469,7 @@ pub(super) fn functional_argument_expectation(
                     sam_conversion: false,
                     inlined,
                     callee_formals,
+                    result_bounded: false,
                 })
             }
             _ if has_receiver => {
@@ -501,6 +505,7 @@ pub(super) fn functional_argument_expectation(
                     sam_conversion: false,
                     inlined,
                     callee_formals,
+                    result_bounded: false,
                 })
             }
             _ => {
@@ -516,6 +521,7 @@ pub(super) fn functional_argument_expectation(
                         sam_conversion: false,
                         inlined,
                         callee_formals,
+                        result_bounded: false,
                     });
                 }
                 let sam = crate::symbol_resolver::semantic_sam_signature(sam_source, target)?;
@@ -535,6 +541,7 @@ pub(super) fn functional_argument_expectation(
                     sam_conversion: true,
                     inlined,
                     callee_formals,
+                    result_bounded: false,
                 })
             }
         }
@@ -558,6 +565,7 @@ mod tests {
                 .iter()
                 .map(|formal| crate::types::TyParamName::new(formal))
                 .collect(),
+            result_bounded: false,
         }
     }
 
