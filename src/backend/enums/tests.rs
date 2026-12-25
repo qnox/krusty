@@ -611,6 +611,7 @@ fn the_enum_entries_intrinsic_calls_the_entries_getter() {
         callee: Box::new(Callee::Intrinsic {
             operation: crate::ir::IrIntrinsic::EnumEntries {
                 classifier: Ty::obj_name(shade),
+                inline_dependency: None,
             },
             ret: super::initializer::entries_type(shade),
         }),
@@ -645,6 +646,7 @@ fn another_files_enum_entries_keep_one_use_node() {
         callee: Box::new(Callee::Intrinsic {
             operation: crate::ir::IrIntrinsic::EnumEntries {
                 classifier: Ty::obj_name(elsewhere),
+                inline_dependency: None,
             },
             ret: super::initializer::entries_type(elsewhere),
         }),

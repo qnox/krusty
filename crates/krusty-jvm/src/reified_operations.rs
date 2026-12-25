@@ -738,7 +738,7 @@ fn expression_reified_parameters(
                 krusty::ir::IrIntrinsic::TypeOf { ty: classifier }
                 | krusty::ir::IrIntrinsic::EnumValueOf { classifier, .. }
                 | krusty::ir::IrIntrinsic::EnumValues { classifier, .. }
-                | krusty::ir::IrIntrinsic::EnumEntries { classifier },
+                | krusty::ir::IrIntrinsic::EnumEntries { classifier, .. },
             ..
         } = &**call_callee =>
         {
@@ -1097,6 +1097,7 @@ mod tests {
             callee: Box::new(krusty::ir::Callee::Intrinsic {
                 operation: krusty::ir::IrIntrinsic::EnumEntries {
                     classifier: parameter_ty,
+                    inline_dependency: None,
                 },
                 ret: Ty::obj("kotlin/enums/EnumEntries"),
             }),

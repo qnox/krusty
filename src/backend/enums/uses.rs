@@ -98,7 +98,7 @@ fn entries_of(expression: &IrExpr) -> Option<TypeName> {
         IrExpr::EnumEntries { classifier } => Some(*classifier),
         IrExpr::Call { callee, .. } => match &**callee {
             Callee::Intrinsic {
-                operation: IrIntrinsic::EnumEntries { classifier },
+                operation: IrIntrinsic::EnumEntries { classifier, .. },
                 ..
             } => named_enum(*classifier),
             _ => None,

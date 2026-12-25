@@ -55,6 +55,9 @@ pub enum IrIntrinsic {
     /// specialization turns it into the exact enum classifier without reopening resolution.
     EnumEntries {
         classifier: Ty,
+        /// The selected standard-library declaration, which a library body that holds this
+        /// operation is serialized as a call of.
+        inline_dependency: Option<crate::fir::ExternalCallableId>,
     },
     /// Kotlin's compiler-supplied `typeOf<T>()`. `ty` is the complete selected type argument,
     /// including nullability, arguments, and projections. It may name a declaration-owned reified
@@ -117,13 +120,13 @@ impl IrIntrinsic {
         match self {
             Self::EnumValueOf { classifier, .. }
             | Self::EnumValues { classifier, .. }
-            | Self::EnumEntries { classifier } => Some(classifier),
+            | Self::EnumEntries { classifier, .. } => Some(classifier),
             _ => None,
         }
     }
 
-    /// The enum and standard-library declaration of an `enumValueOf` or `enumValues`
-    /// operation that a library body is serialized as a call of.
+    /// The enum and standard-library declaration of an `enumValueOf`, `enumValues` or
+    /// `enumEntries` operation that a library body is serialized as a call of.
     pub fn enum_reflection_call(self) -> Option<(Ty, crate::fir::ExternalCallableId)> {
         match self {
             Self::EnumValueOf {
@@ -131,6 +134,10 @@ impl IrIntrinsic {
                 inline_dependency: Some(identity),
             }
             | Self::EnumValues {
+                classifier,
+                inline_dependency: Some(identity),
+            }
+            | Self::EnumEntries {
                 classifier,
                 inline_dependency: Some(identity),
             } => Some((classifier, identity)),

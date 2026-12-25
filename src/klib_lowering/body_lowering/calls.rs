@@ -1523,7 +1523,7 @@ impl BodyLowering<'_> {
         }
     }
 
-    /// A call of `enumValueOf<T>(name)` or `enumValues<T>()`: the common
+    /// A call of `enumValueOf<T>(name)`, `enumValues<T>()` or `enumEntries<T>()`: the common
     /// operation on the enum the type argument names, which inline specialization binds when the
     /// argument is a reified parameter of the body.
     fn enum_reflection_call(
@@ -1566,11 +1566,15 @@ impl BodyLowering<'_> {
         let operation = match selected.operation {
             EnumReflection::ValueOf => IrIntrinsic::EnumValueOf {
                 classifier,
-                inline_dependency: None,
+                inline_dependency: selected.identity,
             },
             EnumReflection::Values => IrIntrinsic::EnumValues {
                 classifier,
-                inline_dependency: None,
+                inline_dependency: selected.identity,
+            },
+            EnumReflection::Entries => IrIntrinsic::EnumEntries {
+                classifier,
+                inline_dependency: selected.identity,
             },
         };
         let call = self.ir.add_expr(IrExpr::Call {
