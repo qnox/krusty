@@ -73,9 +73,10 @@ pub enum IrDebugLocalProvenance {
     /// ordinal is semantic provenance; each backend owns the physical `pN`-style spelling.
     InlineCallableReferenceParameter { ordinal: u32 },
     /// The inline-depth marker an inline function's expansion opens with, after its operands are
-    /// bound. The retained source name is the expanded callable's. It never grows with nesting: a
+    /// bound. `callee` names the expanded function in common IR when available (`None` for an
+    /// external inline expansion with no local declaration). It never grows with nesting: a
     /// debugger reads it as the name of the frame it opens, wherever that frame was cloned to.
-    FunctionFrameMarker,
+    FunctionFrameMarker { callee: Option<FunId> },
     /// The inline-depth marker a property accessor's expansion opens with. It is a
     /// [`Self::FunctionFrameMarker`] whose frame is named by the accessor's own JVM name, which a
     /// written `@JvmName` selects; common lowering records only which accessor was expanded.
@@ -94,11 +95,13 @@ pub enum IrDebugLocalProvenance {
     /// [`Self::InlineLambdaParameter`]'s does.
     DefaultLambdaParameter { depth: u32 },
     /// The inline-depth marker a spliced lambda body opens with, after its parameters are bound.
-    /// The retained source name is the inline callable the lambda was passed to; `implementation`
-    /// leads to the lambda's [`IrLambdaOrigin`]. `depth` counts the enclosing expansions the
-    /// splice was cloned into, as an ordinary inline value's does. `default_entry` records that the
-    /// call ran the callable's default entry, which kotlinc names its frames after.
+    /// The retained source name is the inline callable the lambda was passed to, and `callee`
+    /// identifies its local IR declaration when available; `implementation` leads to the lambda's
+    /// [`IrLambdaOrigin`]. `depth` counts the enclosing expansions the splice was cloned into, as
+    /// an ordinary inline value's does. `default_entry` records that the call ran the callable's
+    /// default entry, which kotlinc names its frames after.
     LambdaFrameMarker {
+        callee: Option<FunId>,
         implementation: FunId,
         depth: u32,
         default_entry: bool,
@@ -141,10 +144,12 @@ impl IrDebugLocalProvenance {
                 callee,
             },
             Self::LambdaFrameMarker {
+                callee,
                 implementation,
                 depth,
                 default_entry,
             } => Self::LambdaFrameMarker {
+                callee,
                 implementation,
                 depth: depth.saturating_add(1),
                 default_entry,
@@ -171,7 +176,7 @@ impl IrDebugLocalProvenance {
             | Self::InlineCallableReferenceParameter { .. }
             | Self::DeadDefaultBranch
             | Self::DefaultLambdaBranch
-            | Self::FunctionFrameMarker
+            | Self::FunctionFrameMarker { .. }
             | Self::AccessorFrameMarker { .. } => self,
         }
     }
@@ -181,7 +186,7 @@ impl IrDebugLocalProvenance {
     pub fn is_inline_marker(self) -> bool {
         matches!(
             self,
-            Self::FunctionFrameMarker
+            Self::FunctionFrameMarker { .. }
                 | Self::AccessorFrameMarker { .. }
                 | Self::LambdaFrameMarker { .. }
         )

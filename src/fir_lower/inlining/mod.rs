@@ -1188,7 +1188,7 @@ impl BodyLowering<'_> {
             self.splice_inline_lambda(
                 invocation,
                 LambdaParameterBinding::Declared {
-                    callee: Some(&callee),
+                    callee: Some((Some(function), &callee)),
                     default_entry: callee_default_entry && supplied,
                     default_lambda: (!supplied)
                         .then(|| {
@@ -1279,8 +1279,12 @@ impl BodyLowering<'_> {
             operand_declarations.push(declaration);
         }
         // kotlinc opens the expansion's frame once its operands are bound.
-        operand_declarations
-            .push(self.inline_marker(callee, IrDebugLocalProvenance::FunctionFrameMarker));
+        operand_declarations.push(self.inline_marker(
+            callee,
+            IrDebugLocalProvenance::FunctionFrameMarker {
+                callee: Some(function),
+            },
+        ));
 
         // An expansion whose ONLY return is its tail needs neither a result local nor the loop that
         // carries a non-local return out: the value is simply the body's value, which is what kotlinc
@@ -1892,7 +1896,7 @@ impl BodyLowering<'_> {
         // Once its parameters are bound, the body opens its own frame, named after the inline
         // callable it was passed to.
         if let LambdaParameterBinding::Declared {
-            callee: Some(callee),
+            callee: Some((callee_fn, callee)),
             default_entry,
             default_lambda,
             ..
@@ -1901,6 +1905,7 @@ impl BodyLowering<'_> {
             let marker = self.inline_marker(
                 callee.to_owned(),
                 IrDebugLocalProvenance::LambdaFrameMarker {
+                    callee: callee_fn,
                     implementation: impl_fn,
                     depth: 0,
                     default_entry,
