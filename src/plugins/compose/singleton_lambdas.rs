@@ -298,7 +298,7 @@ fn read_from_singletons(ir: &mut IrFile, lambda: &ComposableLambda, class: Class
     let read = ir.add_generated_member_property_read(class, property, instance);
     ir.mark_positionless(instance);
     ir.mark_positionless(read);
-    let IrExpr::Call { args, .. } = &mut ir.exprs[lambda.call as usize] else {
+    let IrExpr::Call { args, .. } = &mut ir.exprs[lambda.argument_call() as usize] else {
         unreachable!("a singleton lambda is a call's argument");
     };
     let argument = args
