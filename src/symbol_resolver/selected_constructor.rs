@@ -389,7 +389,7 @@ pub(crate) fn bind_alias_constructor_result(
     }) {
         return None;
     }
-    let result = super::ty_subst_keep_unbound(expansion, &bindings);
+    let result = crate::types::ty_subst_formals(expansion, formals, &bindings);
     let arguments = formals
         .iter()
         .map(|formal| bindings.get(formal.as_str()).copied())
