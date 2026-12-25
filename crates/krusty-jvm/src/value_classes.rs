@@ -1053,6 +1053,7 @@ pub(crate) fn lower_value_classes(
                     let id = id as ExprId;
                     let is_suspend = ir.suspend_calls.contains_key(&id);
                     if let Some(boxed) = target
+                        .clone()
                         .and_then(|t| {
                             facts
                                 .override_results
@@ -1067,7 +1068,7 @@ pub(crate) fn lower_value_classes(
                     if dispatch_receiver.is_some()
                         && module_value_classes.contains_key(owner)
                         && !cls_by_name.contains_key(owner)
-                        && !vc_getters.reads(owner, name, *target)
+                        && !vc_getters.reads(owner, name, target.clone())
                     {
                         let impl_name =
                             vc_member_impl_name(name, params, ret, &callable_under, is_suspend);
@@ -1888,7 +1889,7 @@ pub(crate) fn lower_value_classes(
                 target,
                 ..
             } = &**call_callee
-                && vc_getters.reads(owner, name, *target) =>
+                && vc_getters.reads(owner, name, target.clone()) =>
             {
                 value_class_name(*owner, &under).map(|owner| Rw::Prop {
                     receiver: *receiver,
@@ -2119,6 +2120,7 @@ pub(crate) fn lower_value_classes(
                 index,
                 receiver,
                 args,
+                ..
             } if is_vc[*class as usize]
                 && let Some(fid) = any_member_calls::realized_static(ir, *class, *index) =>
             {
@@ -2127,12 +2129,12 @@ pub(crate) fn lower_value_classes(
                     fq[*class as usize],
                     fid,
                     args.clone(),
-                    Some(match source_function_params.get(fid as usize) {
-                        Some(declared) => declared.clone().into_boxed_slice(),
-                        None => declared_params[fid as usize][1..]
-                            .to_vec()
-                            .into_boxed_slice(),
-                    }),
+                    Some(
+                        source_function_params
+                            .get(fid as usize)
+                            .map_or_else(|| &declared_params[fid as usize][1..], Vec::as_slice)
+                            .into(),
+                    ),
                 ))
             }
             // `x.getV()` getter: identity on an unboxed value, `unbox-impl()` on a boxed one.
@@ -2559,13 +2561,11 @@ pub(crate) fn lower_value_classes(
                     {
                         strip.push((id, *arg));
                     } else if (!to_self && is_ref(type_operand))
-                        // `is X` on the unboxed value itself: the underlying is not an `X` instance, so
-                        // the `instanceof X` must run on the box, like the supertype case.
-                        || (to_self
-                            && matches!(
-                                op,
-                                krusty::ir::IrTypeOp::InstanceOf | krusty::ir::IrTypeOp::NotInstanceOf
-                            ))
+                        // `is T` on an unboxed value class always tests the box, never its carrier.
+                        || matches!(
+                            op,
+                            krusty::ir::IrTypeOp::InstanceOf | krusty::ir::IrTypeOp::NotInstanceOf
+                        )
                     {
                         ops.push((*arg, repr_ctx.box_op(*arg, x)));
                         if ir.written_casts.contains(&id)
@@ -2770,6 +2770,7 @@ pub(crate) fn lower_value_classes(
                 index,
                 receiver,
                 args,
+                ..
             } = &ir.exprs[id as usize]
             {
                 if is_vc[*class as usize] || !is_value_class_internal(fq[*class as usize], &under) {
@@ -2790,16 +2791,13 @@ pub(crate) fn lower_value_classes(
                 // unlike a free function where `Z` erases). So an UNBOXED `Z` arg at such a param must box.
                 if let Some(&fid) = ir.classes[*class as usize].methods.get(*index as usize) {
                     let params = ir.functions[fid as usize].params.clone();
-                    for (k, a) in args.clone().into_iter().enumerate() {
-                        let Some(a) = a else { continue };
-                        if let Some(fq_name) =
-                            params.get(k).and_then(|p| p.non_null().obj_internal())
+                    for (a, fq_name) in args.iter().enumerate().filter_map(|(k, a)| {
+                        Some(((*a)?, params.get(k)?.non_null().obj_internal()?))
+                    }) {
+                        if under.contains_key(&fq_name)
+                            && matches!(repr_ctx.repr(a), Repr::Unboxed(ref x) if x == &fq_name)
                         {
-                            if under.contains_key(&fq_name)
-                                && matches!(repr_ctx.repr(a), Repr::Unboxed(ref x) if x == &fq_name)
-                            {
-                                ops.push((a, repr_ctx.box_op(a, fq_name)));
-                            }
+                            ops.push((a, repr_ctx.box_op(a, fq_name)));
                         }
                     }
                 }

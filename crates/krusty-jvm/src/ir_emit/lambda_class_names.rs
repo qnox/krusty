@@ -25,7 +25,10 @@ fn function_owner(ir: &IrFile, function: u32, facade: &str) -> Option<String> {
         // or facade that file declares it in.
         None if ir.foreign_inline_templates.contains(&function) => Some(
             match (
-                ir.functions.get(function as usize)?.dispatch_receiver,
+                ir.functions
+                    .get(function as usize)?
+                    .dispatch_receiver
+                    .or_else(|| ir.companion_blocks.foreign_declaring_class(function)),
                 ir.foreign_template_facade(function),
             ) {
                 (Some(owner), _) | (None, Some(owner)) => {
@@ -47,6 +50,7 @@ fn semantic_owner(
     let class = match specialization.caller {
         Some(
             IrEnclosure::Function(function)
+            | IrEnclosure::DefaultFunction(function)
             | IrEnclosure::VersionWrapper { function, .. }
             | IrEnclosure::Lambda(function),
         ) => {
@@ -57,6 +61,7 @@ fn semantic_owner(
         }
         Some(
             IrEnclosure::Constructor { class, .. }
+            | IrEnclosure::DefaultConstructor { class, .. }
             | IrEnclosure::ClassInitializer(class)
             | IrEnclosure::Classifier(class),
         ) => Some(class),

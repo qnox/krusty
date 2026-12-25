@@ -374,7 +374,7 @@ pub(super) fn score_with_declaration(
         context_only_result
             .then_some(usize::from(contextual_call_result))
             .or_else(|| {
-                let fit = checker.member_argument_score(expected, semantic_actual)?;
+                let fit = checker.member_argument_score(Some(scope), expected, semantic_actual)?;
                 let inferred_fit = declared.is_some_and(|declared| {
                     declared.names_own_variable(
                         parameter,
@@ -409,7 +409,11 @@ pub(super) fn score_with_declaration(
                     .is_fun()
                     .then(|| {
                         checker
-                            .generic_function_constructor_arg_fits(expected, semantic_actual)
+                            .generic_function_constructor_arg_fits(
+                                Some(scope),
+                                expected,
+                                semantic_actual,
+                            )
                             .then_some(1)
                     })
                     .flatten()
@@ -643,6 +647,30 @@ pub(super) fn score_with_declaration(
         discards_reference_result: discards_reference_result.get(),
         unreachable_result: unreachable_result_seen.get(),
     })
+}
+
+/// Keep the candidates `preferred` accepts, unless it accepts none: a ranking that only demotes a
+/// candidate never leaves the call without one, so a lone demoted candidate still reports its own
+/// mismatch. Every "kept only when it is the sole kind" step of overload selection is this rule.
+pub(super) fn retain_preferred<T>(candidates: &mut Vec<T>, preferred: impl Fn(&T) -> bool) {
+    if candidates.iter().any(&preferred) {
+        candidates.retain(preferred);
+    }
+}
+
+/// The result-reachability preferences of overload selection, in kotlinc's order: a candidate
+/// whose result-only producer cannot reach its parameter's class, then one that takes a callable
+/// reference only by discarding the reference's own result, is kept only when no other kind is.
+/// Ordinary calls and member extensions both rank by this one operation.
+pub(super) fn retain_result_preferred<T>(
+    candidates: &mut Vec<T>,
+    unreachable_result: impl Fn(&T) -> bool,
+    discards_reference_result: impl Fn(&T) -> bool,
+) {
+    retain_preferred(candidates, |candidate| !unreachable_result(candidate));
+    retain_preferred(candidates, |candidate| {
+        !discards_reference_result(candidate)
+    });
 }
 
 /// Under `+EagerLambdaAnalysis` a lambda's analyzed result discriminates the applicable

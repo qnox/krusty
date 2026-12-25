@@ -28,7 +28,7 @@ fn assert_contains(src: &str, needle: &str) {
 fn duplicate_local_declaration_rejected() {
     assert_contains(
         "fun f() {\n    val x = 1\n    val x = 2\n    println(x)\n}\n",
-        "conflicting local declaration",
+        "conflicting declarations:\nlocal val x: Int\nlocal val x: Int",
     );
 }
 

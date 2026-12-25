@@ -328,7 +328,7 @@ impl BodyLowering<'_, '_, '_> {
             // the owner is a JVM placement fact, and there is no flat facade here for it to be
             // placed differently from. A local function declared inside a member is the shape that
             // arrives this way.
-            Callee::Local(function) | Callee::ClassStatic { function, .. } => {
+            Callee::Local { function, .. } | Callee::ClassStatic { function, .. } => {
                 let mut arguments = match dispatch_receiver {
                     None => Vec::new(),
                     Some(receiver) => {
@@ -442,7 +442,14 @@ impl BodyLowering<'_, '_, '_> {
                         );
                     }
                 }
-                self.virtual_call(*owner, name, params.as_ref(), *target, receiver, args)
+                self.virtual_call(
+                    *owner,
+                    name,
+                    params.as_ref(),
+                    target.clone(),
+                    receiver,
+                    args,
+                )
             }
             Callee::Special {
                 owner,
@@ -530,8 +537,11 @@ impl BodyLowering<'_, '_, '_> {
                 // from the spelling, and neither has to be: the contract carries the Kotlin name
                 // beside it. Where it does not, the member declines rather than being guessed at.
                 let name = realization
-                    .reflection_name
-                    .clone()
+                    .klib_body_accessor
+                    .as_ref()
+                    .filter(|accessor| !accessor.is_setter())
+                    .map(|accessor| accessor.property_name().to_string())
+                    .or_else(|| realization.reflection_name.clone())
                     .unwrap_or_else(|| realization.name.clone());
                 // Intrinsic identity is the declaration's signature, not the types produced by
                 // call-site substitution. `compareTo<String>(...)`, for example, still names the

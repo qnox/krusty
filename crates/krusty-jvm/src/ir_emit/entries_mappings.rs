@@ -96,7 +96,7 @@ fn write_class(
     env: &EmitEnv,
     opts: &EmitOptions,
 ) -> Vec<u8> {
-    let mut cw = new_writer(internal, "java/lang/Object", opts);
+    let mut cw = new_registered_writer(env, internal, "java/lang/Object", opts);
     cw.set_access(0x1031); // PUBLIC | FINAL | SUPER | SYNTHETIC
     cw.reserve_method_name("<clinit>");
     cw.reserve_descriptor("()V");
@@ -132,7 +132,6 @@ fn write_class(
         );
     }
     // The owner may itself be nested (an object expression), which the file's nest declares.
-    env.inner_classes.register(&mut cw);
     cw.add_inner_class(inner_class_spec(owner));
     metadata_policy::finish_public_synthetic_class(cw, env)
 }

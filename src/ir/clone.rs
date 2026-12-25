@@ -815,7 +815,6 @@ fn copy_function_implementation_facts(
         ir.lambda_inferred_results
             .insert(target, ty_subst_keep_unbound(result, bindings));
     }
-    copy_map!(lambda_enclosures);
     copy_map!(lambda_sam_signature);
     if let Some((parameters, result)) = ir.lambda_sam_signature.get_mut(&target) {
         for parameter in parameters.iter_mut() {
@@ -1065,6 +1064,7 @@ mod tests {
         let mut ir = IrFile::default();
         let receiver = ir.add_expr(super::super::IrExpr::UnitInstance);
         let callee = super::super::Callee::External {
+            delegated_forwarder: None,
             target: crate::fir::ExternalCallableId::from_raw(7),
             default_provider: None,
             params: Vec::new(),

@@ -20,7 +20,8 @@ use super::class_vtable::same_representation;
 use super::members::function_key;
 use super::module_interfaces::{MemberDeclaration, ModuleInterfaces};
 use super::module_slots::PlanKey;
-use super::{ClassTable, LaidOutSuperclass, Representation, Slot, SlotKey, Unsupported};
+use super::AccessorRole;
+use super::{ClassTable, LaidOutSuperclass, Representation, Slot, ThrowableMember, Unsupported};
 
 /// What one interface table entry holds.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -432,12 +433,12 @@ impl Filler<'_> {
                     for setter in [false, true] {
                         let (from, to) = if setter {
                             (
-                                SlotKey::Setter(edge.implementation),
+                                AccessorRole::Setter.key(edge.implementation),
                                 PlanKey::Setter(overridden),
                             )
                         } else {
                             (
-                                SlotKey::Getter(edge.implementation),
+                                AccessorRole::Getter.key(edge.implementation),
                                 PlanKey::Getter(overridden),
                             )
                         };
@@ -448,7 +449,9 @@ impl Filler<'_> {
                             Some(&slot) => slot,
                             None => {
                                 // A member of the superclass another file laid out: its table
-                                // already holds it, at the slot that file recorded.
+                                // already holds it, at the slot that file recorded. One of a
+                                // runtime exception's own (`message`, `cause`) stands at the slot
+                                // every such table shares.
                                 let Some(slot) = table
                                     .laid_out_superclass
                                     .filter(|_| {
@@ -457,8 +460,27 @@ impl Filler<'_> {
                                     .and_then(|superclass| {
                                         self.laid_out[&superclass]
                                             .members
-                                            .get(&PlanKey::accessor(edge.implementation, setter))
+                                            .get(&PlanKey::accessor(
+                                                edge.implementation.checked()?,
+                                                setter,
+                                            ))
                                             .copied()
+                                    })
+                                    .or_else(|| {
+                                        if setter {
+                                            return None;
+                                        }
+                                        let Some(ResolvedPropertyOverrideTarget::External(getter)) =
+                                            edge.implementation.checked()
+                                        else {
+                                            return None;
+                                        };
+                                        let member = self
+                                            .representation
+                                            .dependency_callable(getter)
+                                            .and_then(ThrowableMember::of_declaration)?;
+                                        ((member.slot() as usize) < table.vtable.len())
+                                            .then_some(member.slot())
                                     })
                                 else {
                                     continue;

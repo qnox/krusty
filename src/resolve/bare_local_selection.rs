@@ -5,10 +5,10 @@ use super::*;
 
 pub(super) enum BareLocalSelection {
     None,
-    Direct(LexicalCallable),
+    Direct(Box<LexicalCallable>),
     Extension {
         receiver: ImplicitReceiver,
-        selected: SelectedLocalExtension,
+        selected: Box<SelectedLocalExtension>,
     },
     Ambiguous,
 }
@@ -74,7 +74,7 @@ impl Checker<'_> {
                 return if selected.next().is_some() {
                     BareLocalSelection::Ambiguous
                 } else {
-                    BareLocalSelection::Direct(candidate)
+                    BareLocalSelection::Direct(Box::new(candidate))
                 };
             }
 
@@ -96,10 +96,7 @@ impl Checker<'_> {
                         return BareLocalSelection::Ambiguous;
                     }
                     LocalExtensionSelection::Selected(selected) => {
-                        return BareLocalSelection::Extension {
-                            receiver,
-                            selected: *selected,
-                        };
+                        return BareLocalSelection::Extension { receiver, selected };
                     }
                 }
             }

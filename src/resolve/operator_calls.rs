@@ -709,6 +709,11 @@ impl<'a> Checker<'a> {
                     );
                     let ret = selected.signature.ret;
                     let generic = self.local_operator_generic_facts(&selected);
+                    let type_arguments =
+                        super::local_call_applicability::bound_local_type_arguments(
+                            &selected.signature,
+                            &selected.bindings,
+                        );
                     return Some(SelectedOperator {
                         ret,
                         call: ResolvedCall::LocalFunction(Box::new(ResolvedLocalFunctionCall {
@@ -717,6 +722,7 @@ impl<'a> Checker<'a> {
                             provided_arg_count: arg_exprs.len(),
                             context_args: selected.context_args,
                             receiver: None,
+                            type_arguments,
                         })),
                         type_arguments: OperatorTypeArguments::Local(generic),
                     });
@@ -1264,8 +1270,9 @@ impl Checker<'_> {
                         Visibility::PackagePrivate => "package-private",
                         Visibility::Public => "public",
                     };
-                    self.diags.error(
+                    self.diags.error_named(
                         span,
+                        crate::diag::names::INVISIBLE_REFERENCE,
                         format!(
                             "cannot access '{name}': it is {visibility} in '{}'",
                             owner.render()
@@ -1395,6 +1402,10 @@ impl Checker<'_> {
                     return Err(());
                 }
                 let generic = self.local_operator_generic_facts(&selected);
+                let type_arguments = super::local_call_applicability::bound_local_type_arguments(
+                    &selected.signature,
+                    &selected.bindings,
+                );
                 return Ok(Some(ResolvedOperatorCall::new(
                     ResolvedCall::LocalFunction(Box::new(ResolvedLocalFunctionCall {
                         stmt_id: selected.statement,
@@ -1402,6 +1413,7 @@ impl Checker<'_> {
                         provided_arg_count: 0,
                         context_args: selected.context_args,
                         receiver: None,
+                        type_arguments,
                     })),
                     generic,
                 )));

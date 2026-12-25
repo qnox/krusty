@@ -487,6 +487,22 @@ impl MergedPackage {
             .flatten()
     }
 
+    /// The getters of `module`'s top-level properties that read a C global through the address a
+    /// C function returns. An interop library declares them in its metadata alone: it
+    /// serializes no IR for them.
+    pub(super) fn dereferencing_getter_signatures<'a>(
+        &'a self,
+        module: &'a str,
+    ) -> impl Iterator<Item = KlibAccessorIdSignature> + 'a {
+        self.properties
+            .values()
+            .flatten()
+            .filter(move |property| {
+                property.getter_dereference.is_some() && property.module.as_deref() == Some(module)
+            })
+            .map(|property| property.getter.clone())
+    }
+
     /// The classes of the Native interop library `module`, each with its direct supertypes. The
     /// library serializes no IR for them, so a member one inherits is found through these.
     pub(super) fn interop_class_supertypes<'a>(
@@ -572,19 +588,7 @@ impl MergedPackage {
         classifier: TypeName,
     ) -> Option<crate::libraries::KlibBodyClassContract> {
         let class = self.classifiers.get(&classifier)?;
-        Some(crate::libraries::KlibBodyClassContract {
-            module: class.module.clone()?,
-            signature: class.signature.clone(),
-            classifier,
-            parameters: class.type_parameters.klib_body_parameters(),
-            kind: class.shape.kind,
-            modality: class.modality,
-            is_value: class.is_value,
-            is_inner: class.shape.outer_instance.is_some(),
-            is_expect: class.expect,
-            is_external: class.is_external,
-            primary_constructor: class.primary_constructor.clone(),
-        })
+        Some(class.body_contract(classifier, class.module.clone()?))
     }
 
     /// The actual declaration container, joined by exact callable identity, not a classifier
@@ -629,6 +633,26 @@ impl MergedPackage {
             loaded,
             loaded.declared_constructors().nth(position)?,
         ))
+    }
+
+    /// The one constructor this package publishes under `signature`, whichever module declares
+    /// it, with its class. `None` when no constructor or more than one carries it.
+    pub(super) fn sole_constructor(
+        &self,
+        signature: &KlibPublicIdSignature,
+    ) -> Option<(
+        TypeName,
+        &LoadedClassifier,
+        &super::super::classifier_signatures::LoadedConstructor,
+    )> {
+        let mut declared = self.classifiers.iter().flat_map(|(identity, classifier)| {
+            classifier
+                .declared_constructors()
+                .filter(|constructor| constructor.signature == *signature)
+                .map(move |constructor| (*identity, classifier.as_ref(), constructor))
+        });
+        let sole = declared.next()?;
+        declared.next().is_none().then_some(sole)
     }
 
     /// The enum class whose implicit `values`, `valueOf` or `entries` getter is serialized under

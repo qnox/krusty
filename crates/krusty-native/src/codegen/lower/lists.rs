@@ -324,6 +324,9 @@ pub(super) fn collection_runtime_member(
     if let Some(member) = super::maps::set_runtime_member(file, ty, signature) {
         return Some(member);
     }
+    if let Some(member) = super::maps::map_runtime_member(file, ty, signature) {
+        return Some(member);
+    }
     let list = is_list(file, ty);
     if !(list || is_collection(file, ty)) {
         return None;
@@ -1046,6 +1049,29 @@ impl BodyLowering<'_, '_, '_> {
             return None;
         }
         let declared = self.file.implementors_of(internal);
+        // A `Map` read the runtime's thunks guard goes to the runtime entry point alone: an arm of
+        // this dispatch would hand the override an argument its bridge has not checked, and the
+        // thunk of `KType.map_members` is where the guard lives for a program class, whichever
+        // unit declares it. Each implementor of this file must reach such a table, its own or the
+        // one of a superclass.
+        let guarded = classifier_shapes::mapped_collection(self.file.classifiers, internal)
+            .is_some_and(|collection| {
+                super::super::super::intrinsics::map_thunk_guards_bridge(collection, name)
+            });
+        if guarded {
+            if !declared
+                .iter()
+                .all(|&class| self.file.reaches_map_members(class))
+            {
+                return None;
+            }
+            let runtime = RuntimeEntry {
+                symbol,
+                carried: &carried,
+                answer,
+            };
+            return Some(self.member_by_implementor(&[], runtime, receiver, args, ret));
+        }
         let implementors: Vec<ImplementorArm> = declared
             .iter()
             .filter_map(|&class| self.external_override_slot(class, target, signature.params))
@@ -1067,15 +1093,7 @@ impl BodyLowering<'_, '_, '_> {
             carried: &carried,
             answer,
         };
-        // A `Map` read the runtime's thunks guard goes to the runtime entry point alone: an arm of
-        // this dispatch would hand the override an argument its bridge has not checked, and the
-        // thunk of `KType.map_members` is where the guard lives for a program class.
-        let guarded = classifier_shapes::mapped_collection(self.file.classifiers, internal)
-            .is_some_and(|collection| {
-                super::super::super::intrinsics::map_thunk_guards_bridge(collection, name)
-            });
-        let arms: &[ImplementorArm] = if guarded { &[] } else { &implementors };
-        Some(self.member_by_implementor(arms, runtime, receiver, args, ret))
+        Some(self.member_by_implementor(&implementors, runtime, receiver, args, ret))
     }
 
     /// One of those, with the runtime entry point as the last arm.

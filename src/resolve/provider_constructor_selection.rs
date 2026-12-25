@@ -353,6 +353,10 @@ impl Checker<'_> {
                 let explicit_bindings =
                     crate::symbol_resolver::seeded_gsig_binds(signature, &explicit_type_arguments);
                 let mut enclosing_context_formals = crate::fx_hash::HashSet::default();
+                let mut postponed_inputs = Vec::new();
+                // Formals a postponed lambda or callable reference still has to constrain: its
+                // result is evidence a producer's result cannot pre-empt.
+                let mut deferred_lambda_formals = crate::fx_hash::HashSet::default();
                 let mut actuals = Vec::with_capacity(args.len());
                 for (source, (&argument, &parameter)) in
                     args.iter().zip(&argument_slots).enumerate()
@@ -389,7 +393,14 @@ impl Checker<'_> {
                         .is_some_and(|element| {
                             self.lambda_awaits_unshaped_analysis(argument, element)
                         });
-                    if unshaped_lambda {
+                    // A lambda that writes every parameter type has its function shape in its
+                    // own syntax: `Pair(1, { it: Int -> it.toString() })` is `(Int) -> String`
+                    // evidence for the constructor's variables, as it is for a function call.
+                    let explicit_lambda = self.lambda_syntax_fixes_function_shape(
+                        argument,
+                        self.functional_parameter_shape(element),
+                    );
+                    if unshaped_lambda || explicit_lambda {
                         let natural = self.check_unshaped_argument(
                             scope,
                             argument,
@@ -399,6 +410,11 @@ impl Checker<'_> {
                         continue;
                     }
                     if is_lambda && !checked_lambda {
+                        for formal in &signature.formals {
+                            if ty_mentions_param(symbolic, std::slice::from_ref(formal)) {
+                                deferred_lambda_formals.insert(*formal);
+                            }
+                        }
                         continue;
                     }
                     let mut declared = symbolic;
@@ -453,6 +469,7 @@ impl Checker<'_> {
                             }
                         }
                         if carries_enclosing_context {
+                            postponed_inputs.push((argument, parameter, whole_array));
                             continue;
                         }
                     }
@@ -652,6 +669,39 @@ impl Checker<'_> {
                             expected,
                             |actual, bound| self.receiver_is_assignable(actual, bound),
                         );
+                    }
+                }
+                // A postponed producer's result constrains the constructor's open variables
+                // exactly as it does for a function call: the same round solves it against the
+                // parameter's expectation and joins lower bounds into a common supertype.
+                let postponed_producers = postponed_inputs
+                    .iter()
+                    .map(|&(argument, parameter, whole_array)| {
+                        super::postponed_producer_round::PostponedProducerInput {
+                            argument,
+                            parameter,
+                            whole_array,
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                let before_producers = bindings.clone();
+                self.apply_postponed_producers(
+                    &super::postponed_producer_round::PostponedProducerContext {
+                        call,
+                        signature,
+                        type_args: &explicit_type_arguments,
+                        receiver_bindings: &crate::symbol_resolver::GSigBinds::default(),
+                        expected_result_bindings: None,
+                        vararg_index: call_sig.vararg_index,
+                    },
+                    &postponed_producers,
+                    &mut bindings,
+                );
+                // A producer's result must not fix a variable a postponed lambda still has to
+                // constrain; that variable completes after the lambda is analysed.
+                for formal in &deferred_lambda_formals {
+                    if !before_producers.contains_key(formal.as_str()) {
+                        bindings.remove(formal.as_str());
                     }
                 }
                 // Without independent evidence, a constructor variable that supplies context to a

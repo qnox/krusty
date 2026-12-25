@@ -474,9 +474,10 @@ impl<'a> FileLowering<'a> {
         Ok(())
     }
 
-    /// Declare a type for every reference to a read-only property of a dependency class whose
-    /// getter this file emits: the object answers `get` through that getter, and `name` with the
-    /// property's declared spelling. One type per getter and boundness.
+    /// Declare a type for every reference to a property of a dependency class whose accessors
+    /// this file emits: the object answers `get` through the getter, `set` through the setter of a
+    /// mutable property, and `name` with the property's declared spelling. One type per getter
+    /// and boundness.
     pub(super) fn declare_emitted_property_references(&mut self) -> Result<(), Unsupported> {
         let mut emitted: HashMap<(FunId, bool), ReferenceItems> = HashMap::default();
         for index in 0..self.ir.exprs.len() {
@@ -489,6 +490,7 @@ impl<'a> FileLowering<'a> {
                         reflection_owner,
                         name,
                         getter,
+                        setter,
                         property_type,
                     },
                 dispatch_receiver,
@@ -497,31 +499,43 @@ impl<'a> FileLowering<'a> {
             else {
                 continue;
             };
-            let (name, getter, ty, bound) = (
+            let (name, getter, setter, ty, bound) = (
                 name.to_string(),
                 *getter,
+                *setter,
                 property_type.get(),
                 *dispatch_receiver,
             );
-            let Some(owner) = reflection_owner.get().obj_internal() else {
-                continue;
+            let access = match reflection_owner {
+                // The getter is a method of the class: it dispatches on the instance the
+                // reference binds or is handed.
+                Some(owner) => {
+                    let Some(owner) = owner.get().obj_internal() else {
+                        continue;
+                    };
+                    Access::ReceiverAccessor {
+                        getter,
+                        setter,
+                        owner: Some(owner),
+                        extension: false,
+                        contexts: 0,
+                    }
+                }
+                // A top-level property's getter takes nothing.
+                None => Access::Accessor {
+                    getter,
+                    setter,
+                    receiver: false,
+                },
             };
             let Some(arity) = recorded_arity(&self.ir.exprs[index]) else {
                 continue;
             };
             let site = Site {
                 name,
-                // The getter is a method of the class: it dispatches on the instance the
-                // reference binds or is handed.
-                access: Access::ReceiverAccessor {
-                    getter,
-                    setter: None,
-                    owner: Some(owner),
-                    extension: false,
-                    contexts: 0,
-                },
+                access,
                 ty,
-                mutable: false,
+                mutable: setter.is_some(),
                 bound,
                 contexts: 0,
                 arity,

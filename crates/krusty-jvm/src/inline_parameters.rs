@@ -478,6 +478,7 @@ mod tests {
             declares_parameter_defaults: false,
             default_parameters: Default::default(),
             composable_parameters: Default::default(),
+            synthetic_parameters: Default::default(),
             target_scheme: None,
         }
     }
@@ -492,6 +493,7 @@ mod tests {
     ) -> ExprId {
         ir.add_expr(IrExpr::Call {
             callee: Box::new(Callee::External {
+                delegated_forwarder: None,
                 target,
                 default_provider: None,
                 params: vec![Ty::Unit; args.len()],

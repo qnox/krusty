@@ -509,6 +509,44 @@ fn a_body_constructs_a_non_public_class_of_its_own_library() {
 }
 
 #[test]
+fn a_file_private_class_binds_to_the_name_its_provider_publishes() {
+    let Some((_directory, libraries)) = produce_library(
+        "providername",
+        "package fixture\nprivate class Hidden(val value: Int)\nfun make(value: Int): Int = Hidden(value).value\n",
+    ) else {
+        return;
+    };
+    let bodies = libraries.declaration_bodies();
+    let module = bodies
+        .module_names()
+        .find(|module| *module == "providername")
+        .expect("the produced library is a body module");
+    let (_, class) = bodies
+        .module_local_class_where(module, |signature| {
+            matches!(signature, KlibIrSignature::FileLocal { .. })
+        })
+        .expect("the one class private to its file");
+    let signature = class.base.symbol.signature.clone();
+    // The same-library binding names the class by its file and slot, which no provider
+    // publishes; a constructor header authenticated against its provider needs the qualified
+    // name the provider does.
+    assert_eq!(
+        super::super::same_library_class::classifier(bodies, module, &signature),
+        Ok(Some(
+            super::super::same_library_class::classifier_name(module, &signature).unwrap()
+        ))
+    );
+    assert_eq!(
+        super::super::private_signature_classes::provider_name(bodies, module, &signature),
+        Some(crate::types::type_name("fixture/Hidden"))
+    );
+    assert_eq!(
+        super::super::private_signature_classes::provider_name(bodies, "other", &signature),
+        None
+    );
+}
+
+#[test]
 fn a_non_public_class_of_another_library_stays_refused() {
     let (facts, caller) = selected_demo_module("demo", &[MAKE], &["make"], |_, body| {
         let constructed = hidden_construction(body);
@@ -786,7 +824,7 @@ fn official_klib_initializes_a_private_class_and_calls_its_members() {
         .iter()
         .filter_map(|expression| match expression {
             IrExpr::Call { callee, .. } => match callee.as_ref() {
-                crate::ir::Callee::Local(function) => {
+                crate::ir::Callee::Local { function, .. } => {
                     Some(ir.functions[*function as usize].name.clone())
                 }
                 _ => None,
@@ -1114,7 +1152,8 @@ fn an_erased_factory_freezes_only_the_private_classes_its_body_constructs() {
     let callable = selected.klib_body_callable().unwrap();
     assert_eq!(callable.ret(), Ty::obj("kotlin/Any"));
     let emitted =
-        crate::klib_lowering::emitted_body(libraries.declaration_bodies(), callable.identity());
+        crate::klib_lowering::emitted_body(libraries.declaration_bodies(), callable.identity())
+            .unwrap();
     let roots = &emitted.hierarchy_roots;
     assert!(roots.contains(&crate::types::type_name("fixture/Leaf")));
     assert!(!roots.contains(&crate::types::type_name("fixture/Unused")));
@@ -1423,7 +1462,9 @@ fn a_constructed_class_of_its_own_tree_contributes_its_member_callees() {
     let make = demo.callable("make").identity().clone();
     let helper = demo.callable("helper").identity().clone();
     assert_eq!(
-        crate::klib_lowering::emitted_body(&demo.bodies, &make).callables,
+        crate::klib_lowering::emitted_body(&demo.bodies, &make)
+            .unwrap()
+            .callables,
         vec![helper]
     );
 }
@@ -1455,7 +1496,9 @@ fn a_colliding_file_local_symbol_of_another_component_contributes_nothing() {
     let ordinary = demo_with(&shapes, vec![helper_calling_class(helper)], build);
     let make = ordinary.callable("make").identity().clone();
     assert_eq!(
-        crate::klib_lowering::emitted_body(&ordinary.bodies, &make).callables,
+        crate::klib_lowering::emitted_body(&ordinary.bodies, &make)
+            .unwrap()
+            .callables,
         vec![ordinary.callable("helper").identity().clone()]
     );
     // The other component serializes the same constructing body but no class at those
@@ -1464,7 +1507,9 @@ fn a_colliding_file_local_symbol_of_another_component_contributes_nothing() {
     let prepared = KlibDeclarationBodies::from_libraries(vec![("demo".to_owned(), prepared)])
         .expect("one library");
     assert_eq!(
-        crate::klib_lowering::emitted_body(&prepared, &make).callables,
+        crate::klib_lowering::emitted_body(&prepared, &make)
+            .unwrap()
+            .callables,
         Vec::new()
     );
 }
@@ -1666,7 +1711,7 @@ fn reached_constructor_class_facts_keep_field_and_init_edges_separate_from_body_
         module: "demo".into(),
         declaration: crate::libraries::KlibDeclarationSignature::Public(constructor_key),
     };
-    let before = crate::klib_lowering::emitted_body(&demo.bodies, &constructor);
+    let before = crate::klib_lowering::emitted_body(&demo.bodies, &constructor).unwrap();
     let facts = demo
         .bodies
         .constructor_initializer_callables(&constructor, crate::klib_lowering::EMITTED_CALL_FORMS);
@@ -1675,7 +1720,9 @@ fn reached_constructor_class_facts_keep_field_and_init_edges_separate_from_body_
         [field_key.clone(), init_key].into_iter().collect()
     );
     assert_eq!(
-        crate::klib_lowering::derive_emitted_body(&demo.bodies, &constructor).callables,
+        crate::klib_lowering::derive_emitted_body(&demo.bodies, &constructor)
+            .unwrap()
+            .callables,
         before.callables
     );
     assert!(demo
@@ -2047,6 +2094,76 @@ fn official_klib_private_interface_is_installed_for_a_type_test_and_a_member_cal
     );
 }
 
+const PRIVATE_INTERFACE_CHAIN: &str = r#"package fixture
+
+private interface WithMembers {
+    fun accept(value: String): String
+}
+
+private interface Empty : WithMembers
+
+private interface Derived : Empty
+
+interface PublicWithMembers {
+    fun accept(value: String): String
+}
+
+private interface EmptyPublic : PublicWithMembers
+
+private interface DerivedPublic : EmptyPublic
+
+interface PublicMarker
+
+private interface EmptyMarker : PublicMarker
+
+private interface DerivedMarker : EmptyMarker
+
+fun probe(target: Any?): Boolean = target is Derived
+
+fun probePublic(target: Any?): Boolean = target is DerivedPublic
+
+fun probeMarker(target: Any?): Boolean = target is DerivedMarker
+"#;
+
+/// A non-public interface that declares nothing itself but inherits members from another (private
+/// or published) has members: one extending it would share their numbers, so the chain is declined
+/// as the direct extension is. A chain over memberless interfaces takes no number and installs.
+#[test]
+fn official_klib_private_interface_extending_one_that_inherits_members_is_declined() {
+    let Some((_, lowered)) =
+        lower_fixture_function("private-interface-chain", PRIVATE_INTERFACE_CHAIN, "probe")
+    else {
+        return;
+    };
+    assert_eq!(
+        lowered,
+        Err(super::super::KlibBodyDeclineReason::UnsupportedOperation(
+            "a non-public interface extending a non-public interface that declares members"
+        ))
+    );
+    let Some((_, lowered_public)) = lower_fixture_function(
+        "private-interface-chain-public",
+        PRIVATE_INTERFACE_CHAIN,
+        "probePublic",
+    ) else {
+        return;
+    };
+    assert_eq!(
+        lowered_public,
+        Err(super::super::KlibBodyDeclineReason::UnsupportedOperation(
+            "a non-public interface extending a non-public interface that declares members"
+        ))
+    );
+    let Some((_, lowered_marker)) = lower_fixture_function(
+        "private-interface-chain-marker",
+        PRIVATE_INTERFACE_CHAIN,
+        "probeMarker",
+    ) else {
+        return;
+    };
+    assert_eq!(lowered_marker, Ok(()));
+}
+
 mod hierarchy_publication;
 
 const PRIVATE_COMPANION: &str = "\
@@ -2186,7 +2303,7 @@ fn official_klib_calls_of_materialized_suspend_members_record_their_source_resul
             .filter_map(|(&call, &result)| {
                 let function = match ir.expr(call) {
                     crate::ir::IrExpr::Call { callee, .. } => match &**callee {
-                        crate::ir::Callee::Local(function) => *function,
+                        crate::ir::Callee::Local { function, .. } => *function,
                         _ => return None,
                     },
                     crate::ir::IrExpr::MethodCall { class, index, .. } => {
@@ -2299,7 +2416,8 @@ fn official_klib_local_class_calls_inherited_member_and_setter_fake_overrides() 
     let emitted = crate::klib_lowering::derive_emitted_body(
         libraries.declaration_bodies(),
         make_base.identity(),
-    );
+    )
+    .unwrap();
     assert!(
         emitted.callables.contains(callables[2].identity()),
         "emitted edges must include inherited member flip: {:?}",

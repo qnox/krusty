@@ -157,16 +157,25 @@ pub(crate) fn publish_checked_local_signatures(
 }
 
 pub(crate) fn publish_checked_inline_local_signatures(
-    file: &File,
-    source: crate::fir::SourceFileId,
+    source_unit: super::super::SourceFileUnit<'_>,
     table: &SymbolTable,
     info: &super::super::TypeInfo,
     index: &mut crate::fir::ResolvedModuleIndex,
     inline_owners: &[crate::fir::DeclarationId],
+    enclosing_classifiers: &[crate::fir::DeclarationId],
     active: Option<&crate::fir::ActiveSourceDeclarations>,
 ) -> Result<(), Vec<crate::fir::DeclarationId>> {
+    let source = crate::fir::SourceFileId::from_raw(source_unit.file_index);
+    let exact =
+        crate::resolve::checked_declaration_references::collect_inline_enclosing_exact_declarations(
+            source_unit.file,
+            index,
+            info,
+            inline_owners,
+            enclosing_classifiers,
+        );
     publish_checked_local_signatures_selected(
-        file,
+        source_unit.file,
         source,
         Some(table),
         table.libraries.as_ref(),
@@ -175,7 +184,7 @@ pub(crate) fn publish_checked_inline_local_signatures(
         Some(inline_owners),
         active,
         None,
-        None,
+        (!exact.is_empty()).then_some(exact.as_slice()),
     )
 }
 
@@ -449,7 +458,7 @@ fn publish_checked_local_signatures_selected(
         declaration: DeclarationId,
         transient: DeclId,
         class: &ClassDecl,
-    ) -> Option<Vec<(Ty, crate::fir::ResolvedInterfaceDelegateSource)>> {
+    ) -> Option<Vec<super::super::interface_delegation::InterfaceDelegationInput>> {
         let anonymous_construction =
             file.anonymous_object_classes
                 .iter()
@@ -510,7 +519,13 @@ fn publish_checked_local_signatures_selected(
                     }
                     None => crate::fir::ResolvedInterfaceDelegateSource::ConstructorBodyInitializer,
                 };
-                Some((interface, source))
+                Some(
+                    super::super::interface_delegation::InterfaceDelegationInput {
+                        interface,
+                        source,
+                        delegate_line: file.expr_line(delegation.value),
+                    },
+                )
             })
             .collect()
     }
@@ -688,19 +703,17 @@ fn publish_checked_local_signatures_selected(
                 }
                 false
             });
-            let selected_owner = match (inline_owners, exact_declarations) {
-                (None, None) => true,
-                (_, exact) => {
-                    let exact = exact.is_some_and(|exact| exact.contains(&declaration));
-                    exact || subtree
-                }
-            };
-            let selected_active = active_root.is_none_or(|(active, _, bodies)| {
+            let selected_owner = (inline_owners.is_none() && exact_declarations.is_none())
+                || subtree
+                || exact_declarations.is_some_and(|exact| exact.contains(&declaration));
+            let selected_active = active_root.is_none_or(|(active, root, bodies)| {
                 bodies.iter().any(|body| {
                     stable_ancestor_or_same(active, index, declaration, *body)
                         || stable_ancestor_or_same(active, index, *body, declaration)
+                        // Siblings share an owner at or below `root`, not an enclosing outer class.
                         || header.owner.is_some_and(|owner| {
-                            stable_ancestor_or_same(active, index, owner, *body)
+                            stable_ancestor_or_same(active, index, root, owner)
+                                && stable_ancestor_or_same(active, index, owner, *body)
                         })
                 })
             });
@@ -2293,7 +2306,7 @@ fn publish_checked_local_signatures_selected(
     for (declaration, classifier, delegations) in deferred_interface_delegations {
         let delegations = delegations
             .into_iter()
-            .map(|(interface, delegate_source)| {
+            .map(|delegation| {
                 let resolved = match table {
                     Some(table) => {
                         super::super::interface_delegation::resolve_interface_delegation(
@@ -2301,8 +2314,7 @@ fn publish_checked_local_signatures_selected(
                             index,
                             source.raw(),
                             classifier,
-                            interface,
-                            delegate_source,
+                            delegation,
                         )
                     }
                     None => super::super::interface_delegation::resolve_streamed_interface_delegation(
@@ -2310,13 +2322,14 @@ fn publish_checked_local_signatures_selected(
                         index,
                         source.raw(),
                         classifier,
-                        interface,
-                        delegate_source,
+                        delegation,
                     ),
                 };
                 crate::trace_compiler!(
                     "signature",
-                    "local interface delegation declaration={declaration:?} classifier={classifier} interface={interface:?} source={delegate_source:?} resolved={}",
+                    "local interface delegation declaration={declaration:?} classifier={classifier} interface={:?} source={:?} resolved={}",
+                    delegation.interface,
+                    delegation.source,
                     resolved.is_some(),
                 );
                 resolved
@@ -2334,7 +2347,7 @@ fn publish_checked_local_signatures_selected(
             index,
             platform,
             source.raw(),
-            &local_classifiers,
+            &completed_local_classifiers,
         );
         if let Err(declaration) =
             crate::resolve::operator_override_relations::publish_checked_locals(

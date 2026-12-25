@@ -41,6 +41,7 @@ mod host_imports;
 mod intrinsic_operations;
 mod js_code_functions;
 mod js_externals;
+pub(super) mod js_references;
 pub(super) mod library_members;
 mod linear_memory;
 mod local_delegates;
@@ -300,6 +301,7 @@ pub(super) fn lower_file(
     };
     let planned_tables = planned_tables(ir, plan, module_tables, module, &runtime.objects);
     let reach = std::cell::RefCell::new(FileReach::default());
+    let unprinted_values = objects::UnprintedValues::new(ir, callables);
     let delegates = local_delegates::prepare(ir, module, runtime);
     let context = FileContext {
         array_range_checks,
@@ -320,6 +322,7 @@ pub(super) fn lower_file(
         inert_singleton_bindings: &inert_singleton_bindings,
         properties: property_registry,
         reach: &reach,
+        unprinted_values: &unprinted_values,
         delegates: &delegates,
         class_initializers: &class_initializers,
     };
@@ -513,7 +516,7 @@ pub(super) fn lower_file(
             }
         }
     }
-    if objects::holds_unprinted_values(ir, callables) {
+    if unprinted_values.first().is_some() {
         reach.bodiless_value(AnyMember::ToString);
     }
     class_literals::name_type_infos(module, runtime, classifiers);
@@ -587,6 +590,7 @@ struct FileContext<'a> {
     properties: &'a PropertyRegistry,
     /// What the file's bodies record for the module about calls through `kotlin.Any`'s slots.
     reach: &'a std::cell::RefCell<FileReach>,
+    unprinted_values: &'a objects::UnprintedValues<'a>,
     /// Local delegated-property accessors and the one object each property's convention receives.
     delegates: &'a local_delegates::Prepared,
     /// The class static plan and the initializer of each class it gives statics.
@@ -649,6 +653,8 @@ pub(super) fn carrier(ty: Ty) -> Result<Option<ValType>, Unsupported> {
         {
             REFERENCE
         }
+        // A star projection stands for some value of its bound, which it is carried as.
+        TyKind::StarProjection(bound) => return carrier(bound),
         _ => return Err(format!("the type `{}`", describe(ty))),
     }))
 }
@@ -894,6 +900,7 @@ struct Body<'a> {
     properties: &'a PropertyRegistry,
     /// What this file's bodies record for the module about calls through `kotlin.Any`'s slots.
     reach: &'a std::cell::RefCell<FileReach>,
+    unprinted_values: &'a objects::UnprintedValues<'a>,
     delegates: &'a local_delegates::Prepared,
     class_initializers: &'a class_statics::ClassInitializers,
     code: Code,
@@ -971,6 +978,7 @@ impl<'a> Body<'a> {
             inert_singleton_bindings: context.inert_singleton_bindings,
             properties: context.properties,
             reach: context.reach,
+            unprinted_values: context.unprinted_values,
             delegates: context.delegates,
             class_initializers: context.class_initializers,
             code: Code::default(),
@@ -1644,7 +1652,7 @@ impl<'a> Body<'a> {
                 label,
                 inline_return_frame: _,
             } => self.while_(cond, body, update, post_test, label)?,
-            IrExpr::Break { label } => {
+            IrExpr::Break { label, .. } => {
                 let target = self.find_loop(label.as_deref())?.exit;
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
@@ -1656,7 +1664,7 @@ impl<'a> Body<'a> {
                 let target = frame.next;
                 self.control_transfer(exceptions::Transfer::Branch(target), None)?;
             }
-            IrExpr::PrimitiveBinOp { op, lhs, rhs, zero_divisor } => {
+            IrExpr::PrimitiveBinOp { op, lhs, rhs, zero_divisor, .. } => {
                 self.binary(id, op, lhs, rhs, zero_divisor)?
             },
             IrExpr::Equality { op, mode, lhs, rhs } => self.equality(op, mode, lhs, rhs)?,
@@ -1706,7 +1714,7 @@ impl<'a> Body<'a> {
                 callee: ref call_callee,
                 dispatch_receiver: None,
                 args,
-            } if let Callee::Local(function) | Callee::ClassStatic { function, .. } =
+            } if let Callee::Local { function, .. } | Callee::ClassStatic { function, .. } =
                 &**call_callee =>
             {
                 let params = self.ir.functions[*function as usize].params.clone();
@@ -2061,6 +2069,40 @@ impl<'a> Body<'a> {
                 args,
             } if let Callee::External {
                 target,
+                ret,
+                defaults,
+                extension_receiver_parameter,
+                ..
+            } = &**call_callee
+                && defaults.is_empty()
+                && let Some(conversion) = self
+                    .callables
+                    .callable(*target)
+                    .and_then(js_references::call_of) =>
+            {
+                // Source calls carry the extension in the receiver slot. Linked KLIB calls
+                // record the same operand as the declaration header's first argument.
+                let receiver = match (
+                    dispatch_receiver,
+                    args.as_slice(),
+                    *extension_receiver_parameter,
+                ) {
+                    (Some(receiver), [], None) => receiver,
+                    (None, [receiver], Some(0)) => *receiver,
+                    _ => {
+                        return Err(
+                            "a JavaScript reference conversion with malformed operands".into()
+                        )
+                    }
+                };
+                self.js_reference_conversion(conversion, receiver, *ret)?;
+            }
+            IrExpr::Call {
+                callee: ref call_callee,
+                dispatch_receiver,
+                args,
+            } if let Callee::External {
+                target,
                 params,
                 ret,
                 defaults,
@@ -2291,7 +2333,7 @@ impl<'a> Body<'a> {
                 class,
                 index,
                 receiver,
-                args,
+                args, ..
             } => self.method_call(class, index, receiver, &args)?,
             // `Unit` has no carrier: its one value is the absence of one.
             IrExpr::SingletonValue { .. } if self.carrier_of(id)?.is_none() => {}
@@ -2567,7 +2609,7 @@ impl<'a> Body<'a> {
                 callee: ref call_callee,
                 dispatch_receiver: Some(receiver),
                 args,
-            } if let Callee::Local(function) = &**call_callee => {
+            } if let Callee::Local { function, .. } = &**call_callee => {
                 self.local_member_call(*function, receiver, &args)?
             }
             IrExpr::Call {
@@ -2821,7 +2863,7 @@ impl<'a> Body<'a> {
 
 fn callee_kind(callee: &Callee) -> String {
     match callee {
-        Callee::Local(_) => "a local function with a receiver".to_string(),
+        Callee::Local { .. } => "a local function with a receiver".to_string(),
         Callee::External { .. } => "a library function".to_string(),
         Callee::Intrinsic { operation, .. } => format!("the intrinsic {operation:?}"),
         Callee::CrossFile { .. } | Callee::Module { .. } => {

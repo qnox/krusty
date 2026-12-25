@@ -13,7 +13,8 @@ use super::scope::PathRoot;
 use super::CheckerScope;
 use super::{
     AnonymousObjectCapture, AnonymousObjectCaptureSource, ExprLowering, Local,
-    ReceiverFnValueOrigin, ResolvedCall, SelectedContextSources, StmtLowering, Ty,
+    ReceiverFnValueOrigin, ResolvedCall, ResolvedContextArgument, SelectedContextSources,
+    StmtLowering, Ty,
 };
 use crate::ast::{
     ClassDecl, ClassInit, CtorDelegation, Decl, DeclId, Expr, ExprId, FunBody, FunDecl, Stmt,
@@ -21,6 +22,23 @@ use crate::ast::{
 };
 use crate::diag::Span;
 use crate::fx_hash::{HashMap, HashSet};
+
+/// Whether `delegate` is a non-contextual callable reference (`by receiver::property`).
+///
+/// Such a delegate is copied into the generated member accessors, so the captures it names cannot
+/// stay constructor-parameter-only. A contextual reference instead keeps a `$delegate` field
+/// initialized in `<init>`. The resolver's capture layout and the body checker both ask this one
+/// question so that they agree on where a captured value is read.
+pub(crate) fn is_property_reference_delegate(
+    file: &crate::ast::File,
+    context_args: &HashMap<ExprId, Vec<ResolvedContextArgument>>,
+    delegate: ExprId,
+) -> bool {
+    matches!(file.expr(delegate), Expr::CallableRef { .. })
+        && !context_args
+            .get(&delegate)
+            .is_some_and(|args| !args.is_empty())
+}
 
 /// Reconcile `selected` with the fields a previous check `established`. Returns the capture list
 /// and, for each established field, its new ordinal (`None` when the capture was dropped).
@@ -852,8 +870,8 @@ enum StorageUse {
 }
 
 fn first_use_order(captures: &[AnonymousObjectCapture], uses: &[u32]) -> Option<Box<[u32]>> {
-    // Value captures and the implicit receivers this walk actually met share one order. An
-    // enclosing instance, and a receiver the walk did not meet, stays in its field.
+    // Value captures and the receivers this walk actually met, an enclosing instance among them,
+    // share one order. A receiver the walk did not meet stays in its field.
     let movable = captures
         .iter()
         .enumerate()
@@ -862,6 +880,7 @@ fn first_use_order(captures: &[AnonymousObjectCapture], uses: &[u32]) -> Option<
                 || (matches!(
                     capture.source,
                     AnonymousObjectCaptureSource::ImplicitReceiver { .. }
+                        | AnonymousObjectCaptureSource::EnclosingInstance { .. }
                 ) && uses.iter().any(|used| *used as usize == *field))
         })
         .map(|(field, _)| field)
@@ -904,7 +923,6 @@ fn stored_captures(
             class.is_data
                 || !constructor_value
                 || capture.storage_ty.is_some()
-                || capture.shared_cell
                 || stored.contains(&field)
         })
         .collect()
@@ -1309,8 +1327,25 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             match step {
                 ClassInit::PropInit(index) => {
                     let property = &class.body_props[*index];
-                    for expression in property.init.into_iter().chain(property.delegate) {
-                        self.expression(expression, uses);
+                    if let Some(init) = property.init {
+                        self.expression(init, uses);
+                    }
+                    if let Some(delegate) = property.delegate {
+                        // Non-contextual property-reference delegates (`by x::p`) are lowered into
+                        // member accessors, so captures they name must stay stored. Contextual
+                        // property-reference delegates keep a `$delegate` field initialized in
+                        // `<init>`, so their captures stay construction-only.
+                        let callable_ref_delegate = is_property_reference_delegate(
+                            self.checker.file,
+                            &self.checker.context_args,
+                            delegate,
+                        );
+                        let previous = self.use_site;
+                        if callable_ref_delegate {
+                            self.use_site = CaptureUseSite::Body;
+                        }
+                        self.expression(delegate, uses);
+                        self.use_site = previous;
                     }
                 }
                 ClassInit::Block(body) => self.expression(*body, uses),
@@ -1841,7 +1876,16 @@ impl<'w, 'c> FirstUses<'w, 'c> {
             .get(&statement)
             .and_then(|written| self.storage_use(*written))
         {
-            self.stored_use(field, uses);
+            if self.use_site != CaptureUseSite::Body
+                && self
+                    .captures
+                    .get(field as usize)
+                    .is_some_and(|capture| capture.shared_cell && capture.storage_ty.is_none())
+            {
+                uses.direct.push(field);
+            } else {
+                self.stored_use(field, uses);
+            }
         }
         let position = checker.file.stmt_spans[statement.0 as usize].lo;
         for function in self
@@ -1875,6 +1919,30 @@ fn receiver_expression_uses(
     captures: &[AnonymousObjectCapture],
 ) -> HashMap<ExprId, Vec<u32>> {
     let mut uses: HashMap<ExprId, Vec<u32>> = HashMap::default();
+    // A class receiver has no scope-level declaration role: the enclosing instance a body reads is
+    // the capture whose role names the classifier the checker selected for that read.
+    for (&expression, selection) in &checker.implicit_receiver_selections {
+        let Some(classifier) = selection.classifier else {
+            continue;
+        };
+        let Some(field) = captures.iter().position(|capture| {
+            matches!(
+                capture.source,
+                AnonymousObjectCaptureSource::EnclosingInstance { .. }
+            ) && matches!(
+                capture.receiver_role,
+                Some(super::ReceiverDeclarationRole::EnclosingClass(owner))
+                    if checker.resolved_index.and_then(|index| index.classifier_declaration(owner))
+                        == Some(classifier)
+            )
+        }) else {
+            continue;
+        };
+        let Ok(field) = u32::try_from(field) else {
+            continue;
+        };
+        uses.entry(expression).or_default().push(field);
+    }
     for (&expression, &identity) in &checker.implicit_receiver_identities {
         let Some(role) = scope.implicit_receiver_role(identity) else {
             continue;
