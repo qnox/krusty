@@ -68,15 +68,6 @@ pub struct FirInlineDefault {
     pub value: FirInlineDefaultValue,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FirInlineRecovery {
-    pub caught: ResolvedTy,
-    pub constructor: ExternalCallableId,
-    pub classifier: crate::types::TypeName,
-    pub constructor_parameters: Box<[ResolvedTy]>,
-    pub failure: Box<FirInlineCall>,
-}
-
 /// Checked frame facts of an exact inline declaration: how its expansion's debug surface is
 /// spelled. See [`crate::libraries::InlineBodyFrame`].
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -130,7 +121,6 @@ pub enum FirInlineBodyPlan {
         cleanup: Box<[FirInlineCall]>,
         /// Nullable semantic throwable type recorded by the checked catch template.
         cause: Option<ResolvedTy>,
-        recovery: Option<Box<FirInlineRecovery>>,
         defaults: Box<[FirInlineDefault]>,
         result: Option<FirInlineValue>,
         /// Declared extension receiver when it is a type parameter. The expansion stores that

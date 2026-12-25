@@ -8,7 +8,8 @@ use super::*;
 
 impl Parser<'_> {
     pub(super) fn ident_or_error(&mut self, what: &str) -> String {
-        self.declaration_name_span = self.tok().span;
+        // A back-ticked name is positioned at its back-ticks too, as kotlinc reports it.
+        self.declaration_name_span = self.tok().syntactic_span(self.src);
         if self.at(TokenKind::Ident) {
             let n = self.text().to_string();
             if n.bytes().all(|byte| byte == b'_') && !self.escaped_ident() {

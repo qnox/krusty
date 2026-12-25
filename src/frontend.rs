@@ -27,6 +27,7 @@ pub(crate) use local_class_names::{
 };
 mod local_function_names;
 mod modifier_containing_declarations;
+mod modifier_pairs;
 mod no_expect_for_actual;
 mod plugin_declarations;
 mod published_declarations;
@@ -778,106 +779,82 @@ fn signature_default_work(
     work
 }
 
-/// Extend the Pass-1 default store across exact module override edges. The overriding callable is
-/// the semantic call target, while the nearest overridden declaration remains the expression
-/// provider. Both are stable declaration identities; no source coordinate or reparsed body crosses
-/// the pass boundary.
+/// Extend the Pass-1 default store using the resolved inherited-default provider for each module
+/// override. `override_plans` has already chosen each overriding callable's canonical default
+/// provider; this records Pass-1 default work only when one survived.
 fn inherit_override_default_work(
     headers: &mut crate::fir::StreamedHeaderModule,
     index: &crate::fir::ResolvedModuleIndex,
     work: &mut Vec<crate::fir::DefaultArgumentProvider>,
 ) {
-    let classifiers = headers
+    let mut providers = crate::fx_hash::HashMap::<_, Vec<_>>::default();
+    for item in work.iter().cloned() {
+        providers.entry(item.target).or_default().push(item);
+    }
+    let function_targets = headers
         .stubs
         .iter()
-        .filter(|stub| stub.kind == crate::fir::DeclarationKind::Classifier)
+        .filter(|stub| stub.kind == crate::fir::DeclarationKind::Function)
         .map(|stub| stub.id)
         .collect::<Vec<_>>();
-    let overrides = classifiers
-        .iter()
-        .flat_map(|classifier| index.function_overrides(*classifier))
-        .cloned()
-        .collect::<Vec<_>>();
-    loop {
-        let mut providers = crate::fx_hash::HashMap::<_, Vec<_>>::default();
-        for item in work.iter().cloned() {
-            providers.entry(item.target).or_default().push(item);
+    let mut additions = Vec::new();
+    for target in function_targets {
+        if providers.contains_key(&target) {
+            continue;
         }
-        let mut additions = Vec::new();
-        for edge in &overrides {
-            let (
-                crate::fir::ResolvedFunctionOverrideTarget::Module(implementation),
-                crate::fir::ResolvedFunctionOverrideTarget::Module(overridden),
-            ) = (edge.implementation, edge.overridden)
-            else {
-                continue;
-            };
-            let Some(target) = index
-                .callable(implementation)
-                .map(|callable| callable.declaration)
-            else {
-                continue;
-            };
-            if providers.contains_key(&target)
-                || additions
-                    .iter()
-                    .any(|item: &crate::fir::DefaultArgumentProvider| item.target == target)
-            {
-                continue;
+        let Some(callable) = index.callable_for_declaration(target) else {
+            continue;
+        };
+        let Some(crate::fir::ResolvedFunctionOverrideTarget::Module(provider_callable)) =
+            index.callable_default_provider(callable.id)
+        else {
+            continue;
+        };
+        let Some(provider_declaration) = index
+            .callable(provider_callable)
+            .map(|resolved| resolved.declaration)
+        else {
+            continue;
+        };
+        let Some(inherited) = providers.get(&provider_declaration) else {
+            continue;
+        };
+        let Some(crate::fir::HeaderDeclarationKind::Callable { parameters, .. }) = headers
+            .syntax
+            .declaration(target)
+            .map(|declaration| declaration.kind)
+        else {
+            continue;
+        };
+        let arity = headers.syntax.parameters(parameters).len();
+        if inherited
+            .iter()
+            .any(|provider| provider.parameters.len() != arity)
+        {
+            continue;
+        }
+        let mut defaults = vec![false; arity];
+        for provider in inherited {
+            for (slot, supplied) in defaults.iter_mut().zip(provider.parameters.iter()) {
+                *slot |= *supplied;
             }
-            let Some(overridden) = index
-                .callable(overridden)
-                .map(|callable| callable.declaration)
-            else {
-                continue;
-            };
-            let Some(inherited) = providers.get(&overridden) else {
-                continue;
-            };
-            let target_parameters = match headers
-                .syntax
-                .declaration(target)
-                .map(|declaration| declaration.kind)
-            {
-                Some(crate::fir::HeaderDeclarationKind::Callable { parameters, .. })
-                | Some(crate::fir::HeaderDeclarationKind::Constructor { parameters, .. }) => {
-                    parameters
-                }
-                _ => continue,
-            };
-            let arity = headers.syntax.parameters(target_parameters).len();
-            if inherited
+        }
+        if !defaults.iter().any(|default| *default) {
+            continue;
+        }
+        headers.syntax.set_parameter_defaults(parameters, &defaults);
+        additions.extend(
+            inherited
                 .iter()
-                .any(|provider| provider.parameters.len() != arity)
-            {
-                continue;
-            }
-            let mut defaults = vec![false; arity];
-            for provider in inherited {
-                for (slot, supplied) in defaults.iter_mut().zip(provider.parameters.iter()) {
-                    *slot |= *supplied;
-                }
-            }
-            if !defaults.iter().any(|default| *default) {
-                continue;
-            }
-            headers
-                .syntax
-                .set_parameter_defaults(target_parameters, &defaults);
-            additions.extend(inherited.iter().map(|provider| {
-                crate::fir::DefaultArgumentProvider {
+                .map(|provider| crate::fir::DefaultArgumentProvider {
                     target,
                     provider: provider.provider,
                     relation: crate::fir::DefaultArgumentRelation::InheritedOverride,
                     parameters: provider.parameters.clone(),
-                }
-            }));
-        }
-        if additions.is_empty() {
-            break;
-        }
-        work.extend(additions);
+                }),
+        );
     }
+    work.extend(additions);
     work.sort_by(|left, right| {
         (
             left.provider,
@@ -1569,6 +1546,7 @@ where
         let bindings =
             crate::resolve::actualization_type_bindings(&pass1_headers, platform.as_ref());
         let actualization = crate::fir::actualization(&pass1_headers, &bindings);
+        let incompatible_classifier_pairs = actualization.incompatible_classifiers.clone();
         aliased_annotation_defaults =
             type_alias_annotation_defaults::collect(&actualization.pairs, &pass1_headers, &files);
         let ActualizedHeaders {
@@ -1600,6 +1578,28 @@ where
             &files,
             &pass1_headers,
             session.reference(),
+            target,
+            &no_expect_for_actual::ModuleNames {
+                sources,
+                compilation: session.module_name(),
+            },
+            diags,
+        );
+        no_expect_for_actual::report_incompatible_classifiers(
+            &incompatible_classifier_pairs,
+            &pass1_headers,
+            session,
+            target,
+            &no_expect_for_actual::ModuleNames {
+                sources,
+                compilation: session.module_name(),
+            },
+            diags,
+        );
+        no_expect_for_actual::report_mismatched_callables(
+            &mismatches.incompatible_actuals,
+            &pass1_headers,
+            session,
             target,
             &no_expect_for_actual::ModuleNames {
                 sources,
