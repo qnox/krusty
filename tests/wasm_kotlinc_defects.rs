@@ -784,7 +784,7 @@ fn signed_long_remainder_messages_follow_the_wasm_oracle() {
 fn equal_signatures_of_two_libraries_link_to_the_first_library() {
     use krusty::kotlin_version::{environment_release, KotlinVersion, Quirk, ReleaseRecords};
 
-    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let file = std::path::Path::new(krusty::toolchain::checkout_root())
         .join("tests/kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
     let source = include_str!("kotlinc_defects/equalSignaturesOfTwoLibraries.kt");
     let stem = "wasmEqualSignaturesOfTwoLibraries";
