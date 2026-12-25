@@ -130,6 +130,7 @@ impl Checker<'_> {
             f.reified_type_params.contains(name)
         });
         let owned_type_parameters = self.publish_function_type_parameter_owner(scope, f);
+        self.check_duplicate_param_names(scope, &f.params, f.context_count);
         let suppression_depth = self.check_function_annotation_applications(
             scope,
             f,
@@ -669,7 +670,7 @@ impl Checker<'_> {
                 self.check_callable_type_parameter_bound(scope, bound);
             }
         }
-        self.check_duplicate_param_names(&f.params, f.context_count, f.span);
+        self.check_duplicate_param_names(scope, &f.params, f.context_count);
         // Duplicate type-parameter names (`fun <T, T> f()`) are illegal (conflicting declaration).
         {
             let mut seen = crate::fx_hash::HashSet::default();

@@ -541,7 +541,7 @@ fn emit_analyzed_into<B: Backend>(
                 crate::trace_compiler!("lower", "the platform serializes no inline templates");
             }
         }
-        if let Err(error) = sink.accept_inline_bodies(&index, &inline_bodies) {
+        if let Err(error) = sink.accept_initial_inline_bodies(&index, &inline_bodies) {
             diags.internal_error(
                 Span::new(0, 0),
                 format!(
@@ -781,6 +781,7 @@ fn emit_analyzed_into<B: Backend>(
                 symbols.coroutine_runtime(),
                 symbols.enum_entries_factory(),
                 &dispatched_classes,
+                symbols.number_runtime(),
             ) {
                 backend.report_common_ir_preparation_error(&error, diags);
                 return None;
@@ -1615,6 +1616,23 @@ fn consume_body_group(
                     format!(
                         "non-reified type parameters with recursive bounds are not supported yet: {parameter}"
                     ),
+                );
+            }
+            crate::fir::CheckedBodyDriverFailure::Check(crate::fir::BodyCheckFailure {
+                span,
+                kind: crate::fir::BodyCheckFailureKind::StaticCFunctionCaptures(uses),
+            }) => {
+                let message = if uses.is_empty() {
+                    "kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda"
+                } else {
+                    "kotlinx.cinterop.staticCFunction must take an unbound, non-capturing function or lambda, but captures at:"
+                };
+                diags.lowering_error(
+                    span.unwrap_or_else(|| Span::new(0, 0)),
+                    message,
+                    uses.iter()
+                        .map(|(span, name)| (*span, name.to_string()))
+                        .collect(),
                 );
             }
             _ => diags.internal_error(

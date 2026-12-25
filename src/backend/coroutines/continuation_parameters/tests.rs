@@ -271,7 +271,10 @@ fn a_non_unit_loop_completes_through_the_return_it_already_has() {
     let mut ir = IrFile::default();
     let seven = ir.add_expr(IrExpr::Const(IrConst::Int(7)));
     let returned = ir.add_expr(IrExpr::Return(Some(seven)));
-    let exit = ir.add_expr(IrExpr::Break { label: None });
+    let exit = ir.add_expr(IrExpr::Break {
+        label: None,
+        inline_return: false,
+    });
     let loop_body = ir.add_expr(IrExpr::Block {
         stmts: vec![returned, exit],
         value: None,

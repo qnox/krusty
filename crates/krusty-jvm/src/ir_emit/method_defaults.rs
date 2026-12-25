@@ -1075,6 +1075,14 @@ impl Emitter<'_> {
             match arg {
                 Some(a) => {
                     let source = self.emit_operand_at_slot(*a, stub_params[i], code);
+                    // kotlinc converts each supplied reference argument to the stub parameter's
+                    // class, so a value of a narrower class is cast to it.
+                    if !boxed.contains_key(&i)
+                        && source.is_reference()
+                        && stub_params[i].is_reference()
+                    {
+                        self.coerce_reference_on_stack(source, stub_params[i], code);
+                    }
                     if let Some(vc) = boxed.get(&i) {
                         emit_box_impl(self.ir, self.cw, vc, code);
                     }
@@ -1245,6 +1253,7 @@ mod default_store_tests {
             operand: unit,
             check: NullCheck::Named {
                 message: "v!!".to_string(),
+                kotlin_property: None,
                 site: NullCheckSite::Value,
             },
         });
