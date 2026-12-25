@@ -235,7 +235,6 @@ coroutines/inlineGenericFunCalledFromSubclass.kt
 coroutines/inlineSuspendFunction.kt
 coroutines/inlineSuspendTypealias.kt
 coroutines/inlinedTryCatchFinally.kt
-coroutines/intLikeVarSpilling/listThrowablePairInOneSlot.kt
 coroutines/intrinsicSemantics/startCoroutineUninterceptedOrReturnInterception.kt
 coroutines/intrinsicSemantics/startCoroutineWithCallerContinuation.kt
 coroutines/iterateOverArray.kt
