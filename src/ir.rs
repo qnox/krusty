@@ -19,6 +19,7 @@ use crate::types::{Ty, TypeName, TypeNameList};
 
 mod checked_klib_facts;
 mod function_facts;
+pub mod shared_cell_holders;
 pub use function_facts::{FunctionFactColumn, FunctionFacts, IrVersionWrapper};
 mod checked_klib_sam;
 pub(crate) use checked_klib_facts::{CheckedKlibDependencyFacts, CheckedKlibTypeFacts};
