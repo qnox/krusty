@@ -144,6 +144,29 @@ pub(super) enum UpperBoundDiagnostic {
     Array,
 }
 
+impl UpperBoundDiagnostic {
+    /// The factory a report of this kind carries when it is not named by its identity alone: only
+    /// an array bound has one.
+    pub(super) fn array_name(self) -> Option<crate::diag::DiagnosticName> {
+        matches!(self, Self::Array).then_some(crate::diag::names::UPPER_BOUND_CANNOT_BE_ARRAY)
+    }
+
+    /// The identity under which a signature records this report at `span`.
+    pub(super) fn identity(self, span: Span) -> crate::diag::DiagnosticIdentity {
+        match self {
+            Self::Cyclic => crate::diag::DiagnosticIdentity::CyclicUpperBound { reference: span },
+            Self::Array => crate::diag::DiagnosticIdentity::ArrayUpperBound { parameter: span },
+        }
+    }
+}
+
+/// Whether `target` rejects an array as an upper bound, which only the JVM does.
+pub(super) fn forbids_array_upper_bounds(
+    target: crate::compilation_target::CompilationTarget,
+) -> bool {
+    target == crate::compilation_target::CompilationTarget::Jvm
+}
+
 /// Report cyclic and (on JVM targets) array upper bounds among a declaration's type `parameters`,
 /// from its written bounds (`owner` name, written span and the declaring parameter's span) beside
 /// the resolved type of each bound. `identities` are the declaration's own type-parameter

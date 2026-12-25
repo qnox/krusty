@@ -172,8 +172,11 @@ impl ProductionSignatureSemantics<'_> {
                     let params = crate::symbol_resolver::specialized_function_params(
                         &selected, &kinds, &type_args,
                     );
-                    let parameters = Self::functional_parameter_shapes(resolver, &selected, params);
-                    crate::fir::postponed_call_expectations(
+                    let (parameters, inlined) =
+                        crate::resolve::signature_call_expectations::functional_parameters_and_inlined(
+                            resolver, &selected, params,
+                        );
+                    crate::resolve::signature_call_expectations::postponed_call_expectations(
                         arguments,
                         &parameters,
                         &selected.call_sig,

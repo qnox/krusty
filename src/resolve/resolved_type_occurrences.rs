@@ -79,8 +79,6 @@ impl Checker<'_> {
         callable_bounds: bool,
     ) -> Vec<bool> {
         let diags = &mut *self.diags;
-        let forbid_array_upper_bounds =
-            self.compilation_target == crate::compilation_target::CompilationTarget::Jvm;
         super::cyclic_upper_bounds::report(
             source_names,
             source_bounds.iter().map(|(owner, reference)| {
@@ -95,7 +93,7 @@ impl Checker<'_> {
             written,
             identities,
             !callable_bounds,
-            forbid_array_upper_bounds,
+            super::cyclic_upper_bounds::forbids_array_upper_bounds(self.compilation_target),
             &mut |kind, span, message| {
                 let name = match kind {
                     super::cyclic_upper_bounds::UpperBoundDiagnostic::Cyclic => {
