@@ -654,6 +654,41 @@ fn equal_file_local_signatures_stay_distinct_in_either_order() {
 }
 
 #[test]
+fn a_file_private_class_header_is_read_from_the_library_that_serializes_its_signature() {
+    let (_, _, bodies) = two_libraries(&[EMPTY_MAKE], |_, _| None);
+    let any = crate::types::type_name("kotlin/Any");
+    // Two libraries each serialize a class at the same file and slot; each name is its own
+    // library's declaration.
+    for module in ["alpha", "beta"] {
+        assert_eq!(
+            super::super::same_library_class::declared_supertypes(&bodies, classifier(module))
+                .expect("the hierarchy authenticates"),
+            Some(vec![any]),
+            "{module}"
+        );
+    }
+    // No library serializes this module's class, nor a class at another slot.
+    assert_eq!(
+        super::super::same_library_class::declared_supertypes(&bodies, classifier("gamma"))
+            .expect("an unknown library declares nothing"),
+        None
+    );
+    let other_slot = super::super::same_library_class::classifier_name(
+        "alpha",
+        &KlibIrSignature::FileLocal {
+            file: 0,
+            slot: CLASS_SLOT + 1000,
+        },
+    )
+    .expect("a file-local class has a classifier");
+    assert_eq!(
+        super::super::same_library_class::declared_supertypes(&bodies, other_slot)
+            .expect("an unserialized slot declares nothing"),
+        None
+    );
+}
+
+#[test]
 fn a_declined_library_does_not_keep_another_librarys_class() {
     let (alpha_facts, beta_facts, bodies) = two_libraries(
         &[("bad", &[], T::Any), ("good", &[], T::Any)],
