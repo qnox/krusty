@@ -31,6 +31,18 @@ pub fn type_name_from(names: &NameTree, id: NameId) -> TypeName {
     name
 }
 
+/// The public multifile facade of the part class `part` (`MapsKt__MapsKt` -> `MapsKt`), or `None`
+/// when `part` is not spelled as a part. kotlinc names the facade as the owner of a reference to a
+/// part's function, which a part that only the inliner can read (`@InlineOnly`) has no method on.
+pub fn multifile_facade_of_part(part: TypeName) -> Option<TypeName> {
+    let (facade, _) = part.segment_ref().split_once("__")?;
+    if facade.is_empty() {
+        return None;
+    }
+    let parent = part.parent().map_or(NameTree::ROOT, |parent| parent.0);
+    Some(TypeName(type_names().child_of(parent, facade)))
+}
+
 /// The public multifile facade for a part stored in `names`.
 ///
 /// `CollectionsKt__CollectionsKt` collapses to `CollectionsKt`. The part's parent path is copied
