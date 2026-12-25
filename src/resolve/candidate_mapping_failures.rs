@@ -7,6 +7,13 @@
 
 use super::*;
 
+/// The one argument-mapping failure every member candidate of a rung shares, with a candidate that
+/// carries it.
+pub(super) struct MemberMappingFailure {
+    pub(super) failure: CallArgMappingFailure,
+    pub(super) candidate: crate::libraries::FunctionInfo,
+}
+
 /// A callable family and the record its selection fills in.
 pub(super) struct RecordedFamily<'a> {
     pub(super) overloads: Vec<crate::libraries::FunctionInfo>,

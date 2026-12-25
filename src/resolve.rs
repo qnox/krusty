@@ -167,6 +167,7 @@ mod callable_reference_selection;
 mod candidate_applicability;
 mod candidate_display;
 mod candidate_mapping_failures;
+use candidate_mapping_failures::MemberMappingFailure;
 mod class_literal_array_of_nothing;
 mod class_literal_receiver;
 mod class_literal_type_arguments;
@@ -25167,11 +25168,6 @@ impl MemberCallTowerRung {
 struct ExtensionRungSelection {
     selection: Option<CallableCandidateSelection>,
     overloads: Vec<crate::libraries::FunctionInfo>,
-}
-
-struct MemberMappingFailure {
-    failure: CallArgMappingFailure,
-    candidate: crate::libraries::FunctionInfo,
 }
 
 struct SourceConstructorBindings<'a> {
