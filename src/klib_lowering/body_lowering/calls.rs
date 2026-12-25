@@ -1434,12 +1434,7 @@ impl BodyLowering<'_> {
                 "an unintercepted suspension call has another operand shape",
             ));
         };
-        let IrExpr::Lambda {
-            impl_fn,
-            inline_body,
-            ..
-        } = &mut self.ir.exprs[*block as usize]
-        else {
+        let IrExpr::Lambda { impl_fn, .. } = self.ir.exprs[*block as usize] else {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "an unintercepted suspension block that is not a KLIB closure",
             ));
@@ -1447,12 +1442,15 @@ impl BodyLowering<'_> {
         let body = self
             .ir
             .functions
-            .get(*impl_fn as usize)
+            .get(impl_fn as usize)
             .and_then(|function| function.body);
         let Some(body) = body else {
             return Err(KlibBodyDeclineReason::NoBody);
         };
-        *inline_body = Some(body);
+        let template = self.unintercepted_block_template(impl_fn, body)?;
+        if let IrExpr::Lambda { inline_body, .. } = &mut self.ir.exprs[*block as usize] {
+            *inline_body = Some(template);
+        }
         let invocation = self.ir.invoke_with_current_continuation(*block).ok_or(
             KlibBodyDeclineReason::UnsupportedOperation(
                 "an unintercepted suspension block with another invocation shape",
@@ -1461,6 +1459,40 @@ impl BodyLowering<'_> {
         self.ir
             .mark_unintercepted_suspension(invocation, logical_result, None);
         Ok(invocation)
+    }
+
+    /// The inline template of an unintercepted suspension block: a copy of the closure's body whose
+    /// own `return`s leave the block, as the template of a source block's are prepared. Left as
+    /// returns they would leave whatever inline expansion the block is spliced into, ending
+    /// `suspendCancellableCoroutine`'s caller at the block instead of continuing with its result.
+    fn unintercepted_block_template(
+        &mut self,
+        implementation: u32,
+        body: ExprId,
+    ) -> Lowered<ExprId> {
+        let result = self.ir.functions[implementation as usize].ret;
+        let (template, copies) = crate::ir::clone_expression_dag(self.ir, body);
+        // The closure numbers its own values: its parameters, then its locals.
+        let mut next_temporary = copies
+            .values()
+            .flat_map(|copy| crate::inline_expansion::value_indices(self.ir.expr(*copy)))
+            .map(|index| index.saturating_add(1))
+            .chain(Some(
+                u32::try_from(self.ir.functions[implementation as usize].params.len())
+                    .expect("a closure's parameters fit u32"),
+            ))
+            .max()
+            .unwrap_or_default();
+        crate::inline_expansion::prepare_inline_template(
+            self.ir,
+            template,
+            result,
+            true,
+            &mut next_temporary,
+        )
+        .ok_or(KlibBodyDeclineReason::UnsupportedOperation(
+            "an unintercepted suspension block whose returns cannot leave it",
+        ))
     }
 
     /// A call of Native's `getContinuation<T>()` or `returnIfSuspended<T>(argument)`, which

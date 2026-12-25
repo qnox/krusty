@@ -561,7 +561,7 @@ impl BodyLowering<'_> {
             Some(crate::ir::IrEnclosure::Lambda(function)),
             form,
         )?;
-        if super::inline_returns::reachable_checked_returns(self.ir, lowered.callable)
+        if crate::inline_expansion::reachable_checked_returns(self.ir, lowered.callable)
             .iter()
             .any(|(_, depth)| *depth > 0)
         {
@@ -2293,7 +2293,7 @@ pub(crate) fn build_inline_lambda_template(
     if implicit_return && result == Ty::Unit {
         reshape_cloned_unit_inline_block(ir, inline);
     }
-    super::inline_returns::prepare_inline_template(ir, inline, result, true, next_temporary)
+    crate::inline_expansion::prepare_inline_template(ir, inline, result, true, next_temporary)
         .ok_or(FirLoweringFailure::MissingBodyResult { origin })
 }
 
@@ -2331,7 +2331,7 @@ pub(crate) fn finalize_lambda_bodies(
         None,
         origin,
     )?;
-    if super::inline_returns::reachable_checked_returns(ir, callable_body)
+    if crate::inline_expansion::reachable_checked_returns(ir, callable_body)
         .iter()
         .any(|(_, depth)| *depth > 0)
     {
