@@ -1883,7 +1883,11 @@ impl JvmLibraries {
                         let params = marker_parameters(method)?;
                         let shape_matches = if has_defaults {
                             params.len() == outer_count + source_count + mask_count + 1
-                                && real_parameters_match(&params)
+                                && super::value_class_declarations::default_stub_parameters_match(
+                                    constructor,
+                                    &expected_real_params,
+                                    &params[real_start..real_end],
+                                )
                                 && params[real_end..real_end + mask_count]
                                     .iter()
                                     .all(|parameter| *parameter == Ty::Int)

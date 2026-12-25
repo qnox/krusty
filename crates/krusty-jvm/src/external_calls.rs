@@ -342,6 +342,8 @@ fn realize_expressions(
             }
             let IrExpr::New {
                 args,
+                ctor_params,
+                declared_params,
                 ctor_desc,
                 external_target,
                 defaults,
@@ -351,6 +353,16 @@ fn realize_expressions(
             else {
                 unreachable!()
             };
+            if let Some(default) = default {
+                let prefix = *default_prefix_count as usize;
+                // Arguments cross into the checked declaration's parameters when it has them.
+                if let Some(parameters) = declared_params.as_mut() {
+                    take_boxed_stub_parameters(&mut parameters[prefix..], &default.real_params);
+                }
+                if let Some(parameters) = ctor_params.as_mut() {
+                    take_boxed_stub_parameters(&mut parameters[prefix..], &default.real_params);
+                }
+            }
             *args = realized_arguments;
             args.extend(realization_operands);
             *ctor_desc = Some(Box::from(if let Some(default) = default {
@@ -1819,6 +1831,16 @@ fn realize_expressions(
 
 /// Which operands of a defaulted dependency construction its realization synthesized: the
 /// placeholders for the omitted parameters and the ABI `suffix` of masks and marker.
+/// A `$default` overload that takes a value-class parameter as its box receives that argument
+/// boxed, which the parameter's nullable spelling says.
+fn take_boxed_stub_parameters(declared: &mut [krusty::types::Ty], stub: &[krusty::types::Ty]) {
+    for (declared, stub) in declared.iter_mut().zip(stub) {
+        if declared.obj_internal().is_some() && declared.obj_internal() == stub.obj_internal() {
+            *declared = krusty::types::Ty::nullable(*declared);
+        }
+    }
+}
+
 fn constructor_default_plan(
     arguments: &[ExprId],
     suffix: &[ExprId],
