@@ -1008,19 +1008,6 @@ fn emit_all_with_class_meta_impl(
     emit_pass(ir, facade, env, metadata, opts, class_meta)
 }
 
-/// The functions emitted as members of a class, including the ones the lowering generated, as
-/// opposed to the file facade's own.
-fn class_member_function_ids(
-    ir: &IrFile,
-    generated: &crate::generated_members::GeneratedMembers,
-) -> krusty::fx_hash::HashSet<u32> {
-    ir.classes
-        .iter()
-        .flat_map(|c| c.methods.iter().copied())
-        .chain(generated.functions())
-        .collect()
-}
-
 fn emit_pass(
     ir: &IrFile,
     facade: &str,
@@ -1050,7 +1037,7 @@ fn emit_pass(
     // to a class — including a `static` member like the serialization plugin's `serializer()` accessor,
     // which has no dispatch receiver — is emitted on its class (below), NOT here; otherwise two classes'
     // same-signature statics (`C.serializer()`/`D.serializer()`) would collide on the facade.
-    let class_member_fids = class_member_function_ids(ir, env.generated_members);
+    let class_member_fids = access_plan::class_member_function_ids(ir, env.generated_members);
     let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
     when_mappings::seed(ir, facade, &contexts, env.run);
     static_accessors::select_for_pass(ir, env);
@@ -5815,20 +5802,8 @@ mod invariant_tests {
             crate::read_only_collection_stubs::CollectionMemberPlans::default();
         let local_delegate_access = crate::local_delegate_accessors::HelperAccess::default();
         let dependency_callables = krusty::backend::CheckedBackendCallables::default();
-        let generated_members = crate::generated_members::GeneratedMembers::default();
         let signature_symbols = super::metadata_name_tests::DeclarationNames(ir);
-        let access_plan = AccessPlan::compute(
-            ir,
-            facade,
-            Default::default(),
-            &AccessPlanFacts {
-                signature_symbols: &signature_symbols,
-                property_realizations: &property_realizations,
-                property_reference_realizations: &property_reference_realizations,
-                local_delegate_access: &local_delegate_access,
-                generated_members: &generated_members,
-            },
-        );
+        let access_plan = AccessPlan::for_tests(ir, facade, &signature_symbols);
         emit_all_with_checked_classifiers(
             ir,
             (krusty::types::type_name(facade), facade),
@@ -5854,7 +5829,7 @@ mod invariant_tests {
                 default_call_operands: &default_call_operands,
                 sam_wrapper_realizations: &sam_wrapper_realizations,
                 local_delegate_access: &local_delegate_access,
-                generated_members: &generated_members,
+                generated_members: &crate::generated_members::GeneratedMembers::default(),
                 access_plan: &access_plan,
             },
             &EmitOptions::default(),

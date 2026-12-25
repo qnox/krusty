@@ -28,7 +28,7 @@ impl AccessPlan {
         jvm_default: super::JvmDefaultMode,
         facts: &AccessPlanFacts,
     ) -> Self {
-        let class_member_fids = super::class_member_function_ids(ir, facts.generated_members);
+        let class_member_fids = class_member_function_ids(ir, facts.generated_members);
         let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
         let members = access_bridges::plan_member_bridges(
             ir,
@@ -43,5 +43,41 @@ impl AccessPlan {
             members,
             candidates,
         }
+    }
+}
+
+/// The functions emitted as members of a class, including the ones the lowering generated, as
+/// opposed to the file facade's own.
+pub(super) fn class_member_function_ids(
+    ir: &IrFile,
+    generated: &crate::generated_members::GeneratedMembers,
+) -> krusty::fx_hash::HashSet<u32> {
+    ir.classes
+        .iter()
+        .flat_map(|c| c.methods.iter().copied())
+        .chain(generated.functions())
+        .collect()
+}
+
+#[cfg(test)]
+impl AccessPlan {
+    /// The plan of a file with no realization facts, for tests that emit a hand-built IR.
+    pub(crate) fn for_tests(
+        ir: &IrFile,
+        facade: &str,
+        signature_symbols: &dyn BackendClassifierSource,
+    ) -> Self {
+        Self::compute(
+            ir,
+            facade,
+            Default::default(),
+            &AccessPlanFacts {
+                signature_symbols,
+                property_realizations: &Default::default(),
+                property_reference_realizations: &Default::default(),
+                local_delegate_access: &Default::default(),
+                generated_members: &Default::default(),
+            },
+        )
     }
 }
