@@ -290,9 +290,14 @@ impl Checker<'_> {
         {
             return;
         }
-        self.diags.error(
+        let diagnostic = crate::diag::names::SUPER_CALL_FROM_PUBLIC_INLINE;
+        if self.suppresses_diagnostic(diagnostic.as_str()) {
+            return;
+        }
+        self.diags.error_named(
             self.span(qualifier),
-            "accessing super members from public-API inline function is deprecated.".to_string(),
+            diagnostic,
+            "accessing super members from public-API inline function is deprecated.",
         );
     }
 }
