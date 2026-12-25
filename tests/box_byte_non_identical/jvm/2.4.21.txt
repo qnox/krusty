@@ -742,7 +742,6 @@ specialBuiltins/emptyMap.kt
 specialBuiltins/emptyStringMap.kt
 specialBuiltins/irrelevantRemoveAtOverride.kt
 specialBuiltins/notEmptyMap.kt
-specialBuiltins/redundantStubForSize.kt
 specialBuiltins/removeAtTwoSpecialBridges.kt
 statics/incInClassObject.kt
 strings/charSequenceGet.kt

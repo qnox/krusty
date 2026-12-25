@@ -231,8 +231,9 @@ pub use package_declarations::{
 pub use progression::{IrProgressionSource, IrRuntimeConstruction, IrRuntimeFunction};
 pub use properties::{
     IrAccessorLines, IrCheckedProperty, IrInlinePropertySplice, IrInlineTypeSubstitution,
-    IrMemberKind, IrModuleProperty, IrProperty, IrPropertyDeclarationSource, IrPropertyModality,
-    IrPropertyModifiers, IrPropertyOrigin, MemberExtProp, PrivatePropertyAccessorCall,
+    IrMemberKind, IrModuleProperty, IrOverriddenProperty, IrProperty, IrPropertyDeclarationSource,
+    IrPropertyModality, IrPropertyModifiers, IrPropertyOrigin, MemberExtProp,
+    PrivatePropertyAccessorCall,
 };
 pub use property_layouts::IrLocalPropertyLayout;
 pub use references::{

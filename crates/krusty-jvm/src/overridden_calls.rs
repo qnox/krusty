@@ -14,7 +14,7 @@ use krusty::types::TypeName;
 
 use super::member_dispatch::{CheckedDispatchClassifiers, MissingClassifier};
 use krusty::jvm::mapped_builtin_declarations::{
-    type_safe_override_realization, OverriddenSignature,
+    mapped_property_override_realization, type_safe_override_realization, OverriddenSignature,
 };
 
 fn callable_candidates(
@@ -97,6 +97,7 @@ fn function_candidates(
 fn property_getter_candidates(
     ir: &IrFile,
     callables: &CheckedBackendCallables,
+    receiver: TypeName,
     target: krusty::fir::ResolvedPropertyOverrideTarget,
 ) -> Vec<OverriddenCallRealization> {
     let mut candidates = Vec::new();
@@ -114,14 +115,44 @@ fn property_getter_candidates(
                     OverriddenCallKind::PropertyGetter,
                 ));
             }
-            krusty::fir::ResolvedPropertyOverrideTarget::Module(_) => {
-                pending.extend(
-                    ir.property_overrides
-                        .values()
-                        .flatten()
-                        .filter(|edge| edge.implementation.checked() == Some(current))
-                        .map(|edge| edge.overridden),
-                );
+            krusty::fir::ResolvedPropertyOverrideTarget::Module(property) => {
+                if let Some(record) = ir.referenced_module_properties.get(&property) {
+                    for declaration in &record.overridden_declarations {
+                        pending.push(declaration.target);
+                        candidates.extend(mapped_property_override_realization(
+                            declaration.owner,
+                            &declaration.name,
+                            declaration.receiver,
+                            declaration.context_count,
+                            declaration.ty,
+                        ));
+                    }
+                }
+            }
+        }
+        for class in std::iter::once(receiver).chain(ir.superclass_chain(receiver).iter().copied())
+        {
+            let Some(edges) = ir.property_overrides.get(&class) else {
+                continue;
+            };
+            for edge in edges {
+                if edge.implementation_owner != class {
+                    continue;
+                }
+                let Some(getter) = edge.implementation_getter else {
+                    continue;
+                };
+                if edge.implementation.checked() != Some(current) && edge.overridden != current {
+                    continue;
+                }
+                for sibling in edges {
+                    if (sibling.implementation_owner == class
+                        && sibling.implementation_getter == Some(getter))
+                        || sibling.implementation.checked() == Some(current)
+                    {
+                        pending.push(sibling.overridden);
+                    }
+                }
             }
         }
     }
@@ -886,7 +917,7 @@ pub(super) fn realize(
                         | IrVirtualTarget::DelegatedPropertySetter { .. },
                     ) => (Vec::new(), None),
                     Some(IrVirtualTarget::PropertyGetter(target)) => (
-                        property_getter_candidates(ir, callables, *target),
+                        property_getter_candidates(ir, callables, dispatch_owner, *target),
                         Some(TargetOverrideKind::PropertyGetter(*target)),
                     ),
                     Some(IrVirtualTarget::PropertySetter(target)) => (
@@ -913,9 +944,6 @@ pub(super) fn realize(
                 if ir.value_class_mangle_suffixes.contains_key(function) {
                     continue;
                 }
-                let Some(target) = source_callables.get(function) else {
-                    continue;
-                };
                 let declared_owner = declaration.fq_name_id();
                 let owner = super::member_dispatch::call_owner(
                     &dispatch,
@@ -924,11 +952,31 @@ pub(super) fn realize(
                     ir.dispatch_classes.get(&id).copied(),
                 )?
                 .0;
-                let override_target = ResolvedFunctionOverrideTarget::Module(*target);
-                let candidates = function_candidates(ir, callables, override_target);
-                let fake_override = (!ir.method_visibility(*function).is_private())
-                    .then_some(TargetOverrideKind::Function(override_target));
-                (id, owner, Some(declared_owner), candidates, fake_override)
+                if let Some(target) = source_callables.get(function) {
+                    let override_target = ResolvedFunctionOverrideTarget::Module(*target);
+                    let candidates = function_candidates(ir, callables, override_target);
+                    let fake_override = (!ir.method_visibility(*function).is_private())
+                        .then_some(TargetOverrideKind::Function(override_target));
+                    (id, owner, Some(declared_owner), candidates, fake_override)
+                } else if let Some(prop_target) = ir
+                    .property_overrides
+                    .get(&declared_owner)
+                    .and_then(|edges| {
+                        edges.iter().find_map(|edge| {
+                            (edge.implementation_owner == declared_owner
+                                && edge.implementation_getter == Some(*function))
+                            .then_some(edge.implementation.checked())
+                            .flatten()
+                        })
+                    })
+                {
+                    let candidates = property_getter_candidates(ir, callables, owner, prop_target);
+                    let fake_override = (!ir.method_visibility(*function).is_private())
+                        .then_some(TargetOverrideKind::PropertyGetter(prop_target));
+                    (id, owner, Some(declared_owner), candidates, fake_override)
+                } else {
+                    continue;
+                }
             }
             IrExpr::PropertyRead {
                 owner,
@@ -957,7 +1005,7 @@ pub(super) fn realize(
                     *operation,
                     owner,
                     Some(declared_owner),
-                    property_getter_candidates(ir, callables, override_target),
+                    property_getter_candidates(ir, callables, owner, override_target),
                     Some(TargetOverrideKind::PropertyGetter(override_target)),
                 )
             }
@@ -1224,5 +1272,359 @@ mod tests {
             fake_override_function_realization(context, reversed, foo2, target),
             Ok(None)
         );
+    }
+
+    struct GetterTable(HashMap<krusty::fir::ExternalCallableId, OverriddenCallRealization>);
+
+    impl krusty::symbol_source::SymbolSource for GetterTable {
+        fn external_callable(
+            &self,
+            identity: krusty::fir::ExternalCallableId,
+        ) -> Option<krusty::libraries::ExternalCallableRealization> {
+            let realization = self.0.get(&identity)?.clone();
+            let mut callable = krusty::libraries::LibraryCallable::library(
+                realization.declaration_owner,
+                &realization.physical_name,
+                Vec::new(),
+                krusty::types::Ty::Int,
+                krusty::types::Ty::Int,
+                &realization.descriptor,
+            );
+            callable.overridden_call_realizations = Box::from([realization]);
+            let owner = callable.owner;
+            Some(krusty::libraries::ExternalCallableRealization {
+                callable,
+                kind: krusty::libraries::ExternalCallableKind::Member,
+                declaration_owner: Some(krusty::types::SemanticCallableOwner::Classifier(owner)),
+                parameter_identities: Box::new([]),
+                declaration_signature: None,
+                dependency_callable: None,
+                direct_c_function: None,
+                struct_member: None,
+                klib_body_companion_receiver: None,
+                klib_body_type_parameters: Box::new([]),
+                klib_body_declaration_modifiers: None,
+                klib_body_class_contract: None,
+                klib_body_accessor: None,
+                klib_body_vararg_index: None,
+                klib_body_parameter_defaults: None,
+                declares_parameter_defaults: false,
+                default_parameters: Default::default(),
+                composable_parameters: Default::default(),
+                synthetic_parameters: Default::default(),
+                klib_compiled_function_parameters: None,
+                target_scheme: None,
+            })
+        }
+    }
+
+    fn module_property_with_overridden_declarations(
+        owner: TypeName,
+        overridden: &[krusty::ir::IrOverriddenProperty],
+    ) -> krusty::ir::IrModuleProperty {
+        krusty::ir::IrModuleProperty {
+            source: krusty::ir::IrModuleSource {
+                source: krusty::fir::SourceFileId::from_raw(0),
+                package: krusty::types::type_name("review"),
+            },
+            name: "size".to_owned(),
+            ty: krusty::types::Ty::Int,
+            context_parameters: Vec::new(),
+            extension_receiver: None,
+            mutable: false,
+            owner: Some(owner),
+            owner_kind: Some(krusty::ir::IrClassifierKind::Class),
+            companion_associated: false,
+            companion_owner: None,
+            visibility: krusty::types::Visibility::Public,
+            setter_visibility: krusty::types::Visibility::Public,
+            setter_parameter: None,
+            annotations: Box::new([]),
+            property_annotations: Box::new([]),
+            getter_annotations: Box::new([]),
+            setter_annotations: Box::new([]),
+            flags: Default::default(),
+            actualized_expect: false,
+            placement: krusty::ir::IrStaticPlacement::Package,
+            compile_time_constant: None,
+            overridden_types: Box::new([]),
+            overridden_declarations: overridden.into(),
+            type_parameters: Box::new([]),
+            owner_type_parameters: Box::new([]),
+        }
+    }
+
+    fn freeze_getter_realization(
+        ir: &IrFile,
+        ext_id: krusty::fir::ExternalCallableId,
+        collection: TypeName,
+    ) -> (CheckedBackendCallables, OverriddenCallRealization) {
+        let expected = OverriddenCallRealization {
+            kind: OverriddenCallKind::PropertyGetter,
+            declaration_owner: collection,
+            physical_name: "size".to_string(),
+            descriptor: "()I".to_string(),
+        };
+        let mut table = GetterTable(HashMap::default());
+        table.0.insert(ext_id, expected.clone());
+        let callables = CheckedBackendCallables::freeze(ir, &table).expect("frozen externals");
+        (callables, expected)
+    }
+
+    fn property_override_edge(
+        implementation: krusty::fir::ResolvedPropertyOverrideTarget,
+        implementation_getter: Option<krusty::ir::FunId>,
+        implementation_owner: TypeName,
+        overridden: krusty::fir::ResolvedPropertyOverrideTarget,
+        overridden_owner: TypeName,
+    ) -> krusty::ir::IrPropertyOverride {
+        krusty::ir::IrPropertyOverride {
+            implementation: implementation.into(),
+            implementation_getter,
+            implementation_setter: None,
+            implementation_owner,
+            overridden,
+            overridden_owner,
+            overridden_is_interface: true,
+            name: "size".to_owned(),
+            declared_type: krusty::types::Ty::Int,
+            applied_type: krusty::types::Ty::Int,
+            implementation_type: krusty::types::Ty::Int,
+            declared_receiver: None,
+            implementation_receiver: None,
+            declared_contexts: Vec::new(),
+            implementation_contexts: Vec::new(),
+            declared_context_identities: Vec::new(),
+            overridden_setter_value: None,
+            implementation_mutable: false,
+            has_kotlin_superclass_override: false,
+            depth: 1,
+        }
+    }
+
+    #[test]
+    fn inherited_non_collection_property_ignores_subclass_collection_bridge_edge() {
+        let a1 = krusty::types::type_name("review/A1");
+        let a2 = krusty::types::type_name("review/A2");
+        let collection = krusty::types::type_name("kotlin/collections/Collection");
+        let a1_size = krusty::fir::ResolvedPropertyOverrideTarget::Module(
+            krusty::fir::PropertyId::from_raw(1),
+        );
+        let ext_size = krusty::fir::ExternalCallableId::from_raw(10);
+        let ext_target = krusty::fir::ResolvedPropertyOverrideTarget::External(ext_size);
+
+        let mut ir = IrFile::default();
+        ir.referenced_module_properties.insert(
+            krusty::fir::PropertyId::from_raw(1),
+            module_property_with_overridden_declarations(a1, &[]),
+        );
+        ir.property_overrides.insert(
+            a2,
+            vec![property_override_edge(
+                a1_size, None, a1, ext_target, collection,
+            )],
+        );
+
+        let (callables, _) = freeze_getter_realization(&ir, ext_size, collection);
+        assert!(property_getter_candidates(&ir, &callables, a2, a1_size).is_empty());
+    }
+
+    #[test]
+    fn module_property_override_uses_own_overridden_declarations_across_files() {
+        let c1 = krusty::types::type_name("review/C1");
+        let c2 = krusty::types::type_name("review/C2");
+        let collection = krusty::types::type_name("kotlin/collections/Collection");
+        let c1_size = krusty::fir::ResolvedPropertyOverrideTarget::Module(
+            krusty::fir::PropertyId::from_raw(2),
+        );
+        let ext_size = krusty::fir::ExternalCallableId::from_raw(11);
+        let ext_target = krusty::fir::ResolvedPropertyOverrideTarget::External(ext_size);
+
+        let mut ir = IrFile::default();
+        ir.referenced_module_properties.insert(
+            krusty::fir::PropertyId::from_raw(2),
+            module_property_with_overridden_declarations(
+                c1,
+                &[krusty::ir::IrOverriddenProperty {
+                    target: ext_target,
+                    owner: collection,
+                    name: Box::from("size"),
+                    receiver: None,
+                    context_count: 0,
+                    ty: krusty::types::Ty::Int,
+                }],
+            ),
+        );
+
+        let expected = OverriddenCallRealization {
+            kind: OverriddenCallKind::PropertyGetter,
+            declaration_owner: collection,
+            physical_name: "size".to_string(),
+            descriptor: "()I".to_string(),
+        };
+        assert_eq!(
+            property_getter_candidates(&ir, &CheckedBackendCallables::default(), c2, c1_size),
+            vec![expected]
+        );
+    }
+
+    #[test]
+    fn delegated_property_forwarder_bridges_non_collection_interface_and_collection_getter() {
+        let i1 = krusty::types::type_name("review/I1");
+        let delegated = krusty::types::type_name("review/Delegated");
+        let collection = krusty::types::type_name("kotlin/collections/Collection");
+        let i1_size = krusty::fir::ResolvedPropertyOverrideTarget::Module(
+            krusty::fir::PropertyId::from_raw(3),
+        );
+        let ext_size = krusty::fir::ExternalCallableId::from_raw(12);
+        let ext_target = krusty::fir::ResolvedPropertyOverrideTarget::External(ext_size);
+
+        for edges in [
+            vec![
+                property_override_edge(i1_size, Some(0), delegated, i1_size, i1),
+                property_override_edge(i1_size, Some(0), delegated, ext_target, collection),
+            ],
+            vec![
+                property_override_edge(i1_size, Some(0), delegated, ext_target, collection),
+                property_override_edge(i1_size, Some(0), delegated, i1_size, i1),
+            ],
+            vec![
+                property_override_edge(i1_size, Some(0), delegated, i1_size, i1),
+                property_override_edge(i1_size, None, i1, ext_target, collection),
+            ],
+        ] {
+            let mut ir = IrFile::default();
+            ir.referenced_module_properties.insert(
+                krusty::fir::PropertyId::from_raw(3),
+                module_property_with_overridden_declarations(i1, &[]),
+            );
+            ir.property_overrides.insert(delegated, edges);
+
+            let (callables, expected) = freeze_getter_realization(&ir, ext_size, collection);
+            assert!(property_getter_candidates(&ir, &callables, i1, i1_size).is_empty());
+            assert_eq!(
+                property_getter_candidates(&ir, &callables, delegated, i1_size),
+                vec![expected]
+            );
+        }
+    }
+
+    #[test]
+    fn realize_populates_delegated_forwarder_getter_and_skips_inherited_delegated_base() {
+        let i1 = krusty::types::type_name("review/I1");
+        let delegated = krusty::types::type_name("review/Delegated");
+        let base = krusty::types::type_name("review/Base");
+        let sub = krusty::types::type_name("review/Sub");
+        let collection = krusty::types::type_name("kotlin/collections/Collection");
+
+        let mut facts = Facts::default();
+        facts.0.insert(i1, class(&[]));
+        facts.0.insert(collection, class(&[]));
+        facts.0.insert(delegated, class(&[i1, collection]));
+        facts.0.insert(base, class(&[i1]));
+        facts.0.insert(sub, class(&[base, collection]));
+
+        let i1_size = krusty::fir::ResolvedPropertyOverrideTarget::Module(
+            krusty::fir::PropertyId::from_raw(4),
+        );
+        let ext_size = krusty::fir::ExternalCallableId::from_raw(13);
+        let ext_target = krusty::fir::ResolvedPropertyOverrideTarget::External(ext_size);
+
+        let mut ir = IrFile::default();
+        ir.referenced_module_properties.insert(
+            krusty::fir::PropertyId::from_raw(4),
+            module_property_with_overridden_declarations(i1, &[]),
+        );
+        let make_getter = |owner| krusty::ir::IrFunction {
+            name: "getSize".to_owned(),
+            params: Vec::new(),
+            ret: krusty::types::Ty::Int,
+            body: None,
+            is_static: false,
+            dispatch_receiver: Some(owner),
+            param_checks: Vec::new(),
+        };
+        let delegated_getter = ir.add_fun(make_getter(delegated));
+        let base_getter = ir.add_fun(make_getter(base));
+
+        let mut delegated_class = krusty::ir::IrClass::synthetic(delegated);
+        delegated_class.is_source_declared = true;
+        delegated_class.methods.push(delegated_getter);
+        let delegated_class_id = ir.add_class(delegated_class);
+
+        let mut base_class = krusty::ir::IrClass::synthetic(base);
+        base_class.is_source_declared = true;
+        base_class.methods.push(base_getter);
+        let base_class_id = ir.add_class(base_class);
+
+        let mut sub_class = krusty::ir::IrClass::synthetic(sub);
+        sub_class.is_source_declared = true;
+        ir.add_class(sub_class);
+
+        ir.property_overrides.insert(
+            delegated,
+            vec![
+                property_override_edge(i1_size, Some(delegated_getter), delegated, i1_size, i1),
+                property_override_edge(
+                    i1_size,
+                    Some(delegated_getter),
+                    delegated,
+                    ext_target,
+                    collection,
+                ),
+            ],
+        );
+        ir.property_overrides.insert(
+            base,
+            vec![property_override_edge(
+                i1_size,
+                Some(base_getter),
+                base,
+                i1_size,
+                i1,
+            )],
+        );
+        ir.property_overrides.insert(
+            sub,
+            vec![
+                property_override_edge(i1_size, Some(base_getter), base, i1_size, i1),
+                property_override_edge(i1_size, None, base, ext_target, collection),
+            ],
+        );
+
+        let receiver = ir.add_expr(IrExpr::GetValue(0));
+        let delegated_call = ir.add_expr(IrExpr::MethodCall {
+            class: delegated_class_id,
+            index: 0,
+            receiver,
+            args: Vec::new(),
+            type_arguments: Box::default(),
+        });
+        let sub_call = ir.add_expr(IrExpr::MethodCall {
+            class: base_class_id,
+            index: 0,
+            receiver,
+            args: Vec::new(),
+            type_arguments: Box::default(),
+        });
+        ir.dispatch_classes.insert(sub_call, sub);
+
+        let (callables, expected) = freeze_getter_realization(&ir, ext_size, collection);
+        let property_realizations = crate::property_realizations::PropertyRealizations::default();
+        let override_results = crate::override_results::OverrideResults::default();
+        realize(
+            &mut ir,
+            &facts,
+            &callables,
+            &property_realizations,
+            &override_results,
+        )
+        .expect("realize succeeds");
+
+        assert_eq!(
+            ir.jvm_overridden_call_realizations.get(&delegated_call),
+            Some(&expected)
+        );
+        assert_eq!(ir.jvm_overridden_call_realizations.get(&sub_call), None);
     }
 }
