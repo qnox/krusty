@@ -1812,3 +1812,42 @@ fun box(): String {
 fn a_thread_started_through_the_c_library_calls_iconv_in_a_dynamic_program() {
     dynamic_program_prints_what_kotlinc_native_prints(ICONV_THREAD_SOURCE, "thread=531 main=531\n");
 }
+
+/// What `atexit` registered runs when the program ends, after `box()`'s answer. The handler writes
+/// through `write(2)`, which needs neither `printf` nor the `stdout` variable.
+#[test]
+fn an_atexit_handler_runs_when_a_dynamic_program_ends() {
+    let source = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+import kotlinx.cinterop.*
+import platform.iconv.*
+import platform.posix.*
+
+fun bye() {
+    val text = malloc(4u)!!.reinterpret<ByteVar>()
+    text[0] = 0x62
+    text[1] = 0x79
+    text[2] = 0x65
+    text[3] = 0x0a
+    write(1, text, 4u)
+}
+
+fun box(): String {
+    if (atexit(staticCFunction(::bye)) != 0) return \"atexit\"
+    return \"OK\"
+}
+";
+    let (expected, krusty) = dynamic_program_outputs(source);
+    if expected.is_empty() {
+        return;
+    }
+    assert_eq!(
+        expected, "OK\nbye\n",
+        "kotlinc-native runs the handler at exit"
+    );
+    assert_eq!(
+        krusty,
+        format!("{}OKbye\n", krusty_native::BOX_RESULT_FRAME),
+        "the C library's exit runs the handler after the answer"
+    );
+}
