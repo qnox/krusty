@@ -152,3 +152,31 @@ mod tests {
         );
     }
 }
+
+/// Bring an accessor's generic signature in line with its property after the receiver
+/// substitution: an accessor that declares the property's own formals takes the property's refreshed
+/// bounds, any other keeps its bounds substituted, and every refreshed formal is applied to its
+/// receiver, parameters and result.
+pub(super) fn sync_accessor_generic_sig(
+    signature: &mut GenericSig,
+    property_formals: &[TyParamName],
+    property_formal_bounds: &[Vec<Ty>],
+    bindings: &crate::symbol_resolver::GSigBinds,
+    refreshed: &HashMap<TyParamName, Ty>,
+) {
+    if signature.formals == property_formals {
+        signature.formal_bounds = property_formal_bounds.to_vec();
+    } else {
+        for bounds in &mut signature.formal_bounds {
+            for bound in bounds {
+                *bound = crate::symbol_resolver::ty_subst_keep_unbound(*bound, bindings);
+            }
+        }
+    }
+    if !refreshed.is_empty() {
+        let refresh = |ty: Ty| ty_with_transitive_param_bounds(ty, refreshed);
+        signature.receiver = signature.receiver.map(refresh);
+        signature.params = signature.params.iter().map(|ty| refresh(*ty)).collect();
+        signature.ret = refresh(signature.ret);
+    }
+}

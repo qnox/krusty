@@ -424,7 +424,7 @@ fn specialize_declared_callables(
         }
         property.getter.ret = property.ty;
         if let Some(signature) = &mut property.getter.generic_sig {
-            sync_accessor_generic_sig(
+            applied_formal_bounds::sync_accessor_generic_sig(
                 signature,
                 &property.formals,
                 &property.formal_bounds,
@@ -442,7 +442,7 @@ fn specialize_declared_callables(
                     .collect();
             }
             if let Some(signature) = &mut setter.generic_sig {
-                sync_accessor_generic_sig(
+                applied_formal_bounds::sync_accessor_generic_sig(
                     signature,
                     &property.formals,
                     &property.formal_bounds,
@@ -1323,30 +1323,6 @@ pub(crate) fn property_declaration_identity(
             .map(|signature| signature.ret)
             .or(getter.declared_ret)
             .unwrap_or(property.ty),
-    }
-}
-
-fn sync_accessor_generic_sig(
-    signature: &mut crate::libraries::GenericSig,
-    property_formals: &[crate::types::TyParamName],
-    property_formal_bounds: &[Vec<Ty>],
-    bindings: &super::GSigBinds,
-    refreshed: &crate::fx_hash::HashMap<crate::types::TyParamName, Ty>,
-) {
-    if signature.formals == property_formals {
-        signature.formal_bounds = property_formal_bounds.to_vec();
-    } else {
-        for bounds in &mut signature.formal_bounds {
-            for bound in bounds {
-                *bound = ty_subst_keep_unbound(*bound, bindings);
-            }
-        }
-    }
-    if !refreshed.is_empty() {
-        let refresh = |ty: Ty| crate::types::ty_with_transitive_param_bounds(ty, refreshed);
-        signature.receiver = signature.receiver.map(refresh);
-        signature.params = signature.params.iter().map(|ty| refresh(*ty)).collect();
-        signature.ret = refresh(signature.ret);
     }
 }
 
