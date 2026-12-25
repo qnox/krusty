@@ -5,6 +5,7 @@
 //! source publishes — the field's own type, a type parameter's erasure, a generic return, a suspend
 //! function's pre-CPS result, and a class's parameters with their bounds.
 
+use super::collection_canonicalization::canonicalize_jvm_collections;
 use super::java_nullability::{java_qualified_type, java_type_nullability, qualify_formal_bound};
 use super::java_nullness_scope::JavaNullnessScope;
 use super::signature_parser::{
