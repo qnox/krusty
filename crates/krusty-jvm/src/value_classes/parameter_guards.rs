@@ -12,16 +12,6 @@ use super::{erase, is_ref, jvm_tys, vc_underlying_nullable, Under};
 use krusty::ir::{IrFunction, IrSecondaryCtor};
 use krusty::types::Ty;
 
-/// Whether a lowered parameter physically holds a reference (or a flexible `T!` box whose
-/// `EnhancedNullability` guard must stay).
-pub(super) fn parameter_holds_reference(parameter: &Ty) -> bool {
-    parameter.is_platform_nullable()
-        || jvm_tys(std::slice::from_ref(parameter))
-            .into_iter()
-            .next()
-            .is_some_and(|jvm_ty| is_ref(&jvm_ty))
-}
-
 /// Whether a parameter declared as `declared` keeps its non-null contract on the JVM: it is still a
 /// reference, and no value class it unwraps admits a null carrier (`X(val v: String?)`).
 pub(super) fn carrier_keeps_guard(declared: &Ty, under: &Under) -> bool {
