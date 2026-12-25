@@ -147,6 +147,37 @@ fn workspace_root_from(start: &Path) -> Option<PathBuf> {
     find_ancestor(start, |path| path.join("kotlin-versions").is_file())
 }
 
+/// The checkout a test binary runs in, found when it runs.
+///
+/// A test binary may be built on one machine and run on another, where the checkout lives at a
+/// different path, so the path `env!("CARGO_MANIFEST_DIR")` froze into it names a directory that
+/// does not exist there. The checkout is the nearest ancestor of the working directory (cargo runs
+/// a test in its package directory, and the harness recipes run from the checkout root), else of
+/// the executable, that holds `kotlin-versions`.
+///
+/// # Panics
+///
+/// If the binary runs outside a checkout, which no test can then read its fixtures from.
+pub fn checkout_root() -> &'static str {
+    static ROOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let from_directory = std::env::current_dir()
+            .ok()
+            .and_then(|path| workspace_root_from(&path));
+        let from_executable = || {
+            std::env::current_exe()
+                .ok()
+                .and_then(|path| workspace_root_from(path.parent()?))
+        };
+        let root = from_directory.or_else(from_executable).unwrap_or_else(|| {
+            panic!("a test runs inside a krusty checkout, found by its `kotlin-versions` file")
+        });
+        root.into_os_string()
+            .into_string()
+            .unwrap_or_else(|path| panic!("the checkout path is not UTF-8: {path:?}"))
+    })
+}
+
 fn workspace_root() -> Option<PathBuf> {
     std::env::current_exe()
         .ok()
