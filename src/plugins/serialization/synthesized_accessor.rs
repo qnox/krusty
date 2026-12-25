@@ -8,6 +8,15 @@ use crate::ir::{Callee, ClassId, ExprId, FunId, IrExpr, IrFile, SynthesizedAcces
 use crate::names::property_getter_name;
 use crate::types::TypeName;
 
+/// How a generated getter call names the getter it invokes.
+pub(super) enum GetterReference {
+    /// A JVM-style target names the getter by the descriptor of its result.
+    Described(String),
+    /// A target that names a property's getter by the property it is bound to carries no
+    /// descriptor; the call's binding to its property is the whole identity.
+    BoundToProperty,
+}
+
 /// Emit a virtual property getter call. A source-declared getter is called as the checked property's
 /// getter, like a source read of it, so the JVM representation passes name it from that identity; a
 /// default getter is bound to the property that owns `field` instead.
@@ -16,14 +25,20 @@ pub(super) fn getter(
     receiver: ExprId,
     owner: TypeName,
     property_name: &str,
-    descriptor: String,
+    getter_reference: GetterReference,
     property: (ClassId, u32),
     declared_getter: Option<FunId>,
 ) -> ExprId {
     let name = property_getter_name(property_name);
     let callee = match declared_getter {
         Some(getter) => ir.declared_getter_call(owner, name, getter),
-        None => Callee::realized_virtual(owner, name, format!("(){descriptor}"), None, false),
+        None => {
+            let descriptor = match getter_reference {
+                GetterReference::Described(result) => format!("(){result}"),
+                GetterReference::BoundToProperty => String::new(),
+            };
+            Callee::realized_virtual(owner, name, descriptor, None, false)
+        }
     };
     let call = ir.add_expr(IrExpr::Call {
         callee: Box::new(callee),

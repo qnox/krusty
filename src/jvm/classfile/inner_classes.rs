@@ -511,11 +511,17 @@ impl ClassWriter {
                 .enumerate()
                 .map(|(rank, class)| (class, rank))
                 .collect();
+            // A class no constant names is met where the code first names it in a descriptor.
+            let in_descriptors = self.code_descriptor_class_order();
             let rows: Vec<_> = keys
                 .into_iter()
                 .zip(std::mem::take(&mut self.inner_class_candidates))
                 .map(|(key, spec)| {
-                    let rank = met.get(spec.inner.as_str()).copied().unwrap_or(usize::MAX);
+                    let rank = met.get(spec.inner.as_str()).copied().unwrap_or_else(|| {
+                        in_descriptors
+                            .get(spec.inner.as_str())
+                            .map_or(usize::MAX, |place| met.len() + place)
+                    });
                     (key, rank, spec)
                 })
                 .collect();
