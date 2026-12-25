@@ -1281,7 +1281,6 @@ compiler/testData/diagnostics/tests/crvDifferent/overrideDisabledWithFull.kt
 compiler/testData/diagnostics/tests/crvDifferent/overrideFullWithChecker.kt
 compiler/testData/diagnostics/tests/crvDifferent/overrideFullWithDisabledToPropagate.kt
 compiler/testData/diagnostics/tests/crvDifferent/unitOverrides.kt
-compiler/testData/diagnostics/tests/crvDisabled/contractDisabledErrorMessage.kt
 compiler/testData/diagnostics/tests/crvDisabled/oldMustUse.kt
 compiler/testData/diagnostics/tests/crvFull/anonObjects.kt
 compiler/testData/diagnostics/tests/crvFull/basic.kt

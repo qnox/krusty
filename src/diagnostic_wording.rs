@@ -222,6 +222,22 @@ pub(crate) enum InapplicableJvmField {
     MultifileTopLevelProperty,
 }
 
+/// `CONTRACT_NOT_ALLOWED`: `reason` says where a contract is not allowed.
+pub(crate) fn contract_not_allowed(reason: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::CONTRACT_NOT_ALLOWED,
+        message: reason.to_string(),
+    }
+}
+
+/// `ERROR_IN_CONTRACT_DESCRIPTION` for one finding of the description.
+pub(crate) fn error_in_contract_description(finding: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::ERROR_IN_CONTRACT_DESCRIPTION,
+        message: format!("error in contract description: {finding}"),
+    }
+}
+
 /// `NO_CONTEXT_ARGUMENT` for the context parameter written `parameter`.
 pub(crate) fn no_context_argument(parameter: &str) -> NamedMessage {
     NamedMessage {
