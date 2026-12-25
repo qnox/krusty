@@ -90,7 +90,6 @@ compiler/testData/diagnostics/tests/SupertypeListChecks.kt
 compiler/testData/diagnostics/tests/SyntaxErrorInTestHighlighting.kt
 compiler/testData/diagnostics/tests/TraitOverrideObjectMethods.kt
 compiler/testData/diagnostics/tests/TraitWithConstructor.kt
-compiler/testData/diagnostics/tests/TypeInference.kt
 compiler/testData/diagnostics/tests/TypeMismatchOnOverrideWithSyntaxErrors.kt
 compiler/testData/diagnostics/tests/Underscore.kt
 compiler/testData/diagnostics/tests/UnderscoreOld.kt
@@ -987,7 +986,6 @@ compiler/testData/diagnostics/tests/contextParameters/multiplatform/funWithConte
 compiler/testData/diagnostics/tests/contextParameters/multiplatform/overloadWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/operators/baseOperatorsWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/operators/infixOperator.kt
-compiler/testData/diagnostics/tests/contextParameters/operators/infixOperatorOnTypeWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/operators/invokeOnTypeWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/overloadAmbiguity.kt
 compiler/testData/diagnostics/tests/contextParameters/overloads/IdenticalDeclarations.kt
@@ -1009,7 +1007,6 @@ compiler/testData/diagnostics/tests/contextParameters/overrides/intersectionOver
 compiler/testData/diagnostics/tests/contextParameters/overrides/nameCanBeChangedInOverride.kt
 compiler/testData/diagnostics/tests/contextParameters/overrides/orderAndTypeOfContextsInOverride.kt
 compiler/testData/diagnostics/tests/contextParameters/receiverShadowed2.kt
-compiler/testData/diagnostics/tests/contextParameters/smartcast/onContextParameters.kt
 compiler/testData/diagnostics/tests/contextParameters/smartcast/onPropertyWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/smartcast/withCallInPlaceContract.kt
 compiler/testData/diagnostics/tests/contextParameters/smoke.kt
@@ -1018,7 +1015,6 @@ compiler/testData/diagnostics/tests/contextParameters/specificity/callableRefere
 compiler/testData/diagnostics/tests/contextParameters/specificity/generics.kt
 compiler/testData/diagnostics/tests/contextParameters/specificity/implicitInvokeCall.kt
 compiler/testData/diagnostics/tests/contextParameters/specificity/overrides.kt
-compiler/testData/diagnostics/tests/contextParameters/specificity/specificityInExpectAndActual.kt
 compiler/testData/diagnostics/tests/contextParameters/specificity/subtyping.kt
 compiler/testData/diagnostics/tests/contextParameters/specificity/transaction.kt
 compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/ambiguity/companion.kt
@@ -2913,7 +2909,6 @@ compiler/testData/diagnostics/tests/inlineClasses/reservedMembersAndConstructsIn
 compiler/testData/diagnostics/tests/inlineClasses/reservedMethodsInInterfaces.kt
 compiler/testData/diagnostics/tests/inlineClasses/synchronizedForbidden.kt
 compiler/testData/diagnostics/tests/inlineClasses/typedEqualsOperatorDeclarationCheck.kt
-compiler/testData/diagnostics/tests/inlineClasses/typedEqualsOperatorModifierInInlineClass.kt
 compiler/testData/diagnostics/tests/inlineClasses/unsignedLiteralsWithoutArtifactOnClasspath.kt
 compiler/testData/diagnostics/tests/inlineClasses/varargsOnParametersOfInlineClassType.kt
 compiler/testData/diagnostics/tests/inlineDeprecationsOnImplicitCalls.kt
@@ -3629,7 +3624,6 @@ compiler/testData/diagnostics/tests/multiplatform/expectTailrec.kt
 compiler/testData/diagnostics/tests/multiplatform/fullValueClasses/expectValueClassWithNoPrimaryConstructor.kt
 compiler/testData/diagnostics/tests/multiplatform/fullValueClasses/multiFieldWithoutFeature.kt
 compiler/testData/diagnostics/tests/multiplatform/fullValueClasses/valueClassNotFinal.kt
-compiler/testData/diagnostics/tests/multiplatform/generic/typeParameterBoundsDifferentOrderActualMissing.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/actualClassWithDefaultValuesInAnnotationViaTypealias.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/actualClassWithDifferentConstructors.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/actualMethodInExpectClass.kt
@@ -3701,7 +3695,6 @@ compiler/testData/diagnostics/tests/multiplatform/java/implicitJavaActualization
 compiler/testData/diagnostics/tests/multiplatform/java/inheritedJavaMembers.kt
 compiler/testData/diagnostics/tests/multiplatform/java/varPropertyAgainstJavaField.kt
 compiler/testData/diagnostics/tests/multiplatform/java/varPropertyAgainstJavaGetterAndNonFinalField.kt
-compiler/testData/diagnostics/tests/multiplatform/kt54827.kt
 compiler/testData/diagnostics/tests/multiplatform/kt64045.kt
 compiler/testData/diagnostics/tests/multiplatform/kt64045_2.kt
 compiler/testData/diagnostics/tests/multiplatform/lenientMode/supported.kt
@@ -5865,7 +5858,6 @@ compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBa
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldWithJvmField.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldWithNestedSubstitution.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldWithTypeParameter.kt
-compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineAccessors.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineAndEffectiveVisibility.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineInEnumEntry.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineWithAnonymousFunction.kt
@@ -5877,7 +5869,6 @@ compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBa
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineWithAnonymousType.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineWithPublishedApi.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlineWithVisibilityFromOverriddenFun.kt
-compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsInInlines.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsWithDelegates.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitBackingFieldsWithKMP.kt
 compiler/testData/diagnostics/testsWithStdLib/properties/backingField/explicitFieldAndBodylessAccessor.kt

@@ -160,7 +160,8 @@ pub use inline_body::{
 #[cfg(test)]
 pub(crate) use klib_body_class::test_fixture as klib_body_class_fixture;
 pub(crate) use klib_body_class::{
-    KlibBodyClassContract, KlibBodyClassParameters, KlibClassStorage, KlibStoredField,
+    c_struct_var_type, CStructVarType, CompiledConstructorEntry, KlibBodyClassContract,
+    KlibBodyClassParameters, KlibClassStorage, KlibStoredField, STRUCT_TYPE,
 };
 pub use linear_memory::LinearMemoryOperation;
 pub use member_flags::LmFlags;

@@ -321,7 +321,7 @@ impl WhenCondition {
 
 #[derive(Clone, Debug)]
 pub enum TemplatePart {
-    Str(KtString),
+    Str(KtString, Span, u32),
     Expr(ExprId),
 }
 
@@ -2903,7 +2903,7 @@ impl File {
                 out.push_str("(template");
                 for p in parts {
                     match p {
-                        TemplatePart::Str(s) => out.push_str(&format!(" {s:?}")),
+                        TemplatePart::Str(s, ..) => out.push_str(&format!(" {s:?}")),
                         TemplatePart::Expr(e) => {
                             out.push(' ');
                             self.write_expr(*e, out);

@@ -1179,6 +1179,7 @@ fn as_box_member(record: &mut crate::backend::BackendCallableFact) {
     record.kind = ExternalCallableKind::Member;
     record.declaration_owner = Some(crate::types::SemanticCallableOwner::Classifier(classifier));
     record.klib_body_class_contract = Some(crate::libraries::KlibBodyClassContract {
+        struct_type: None,
         module: "demo".into(),
         signature: box_classifier(),
         classifier,
@@ -1195,6 +1196,7 @@ fn as_box_member(record: &mut crate::backend::BackendCallableFact) {
         is_expect: false,
         is_external: false,
         primary_constructor: None,
+        compiled_constructors: Default::default(),
     });
 }
 
@@ -1203,6 +1205,7 @@ fn as_box_member(record: &mut crate::backend::BackendCallableFact) {
 fn other_box_contract() -> crate::libraries::KlibBodyClassContract {
     let demo_package = ["demo".to_owned()];
     crate::libraries::KlibBodyClassContract {
+        struct_type: None,
         module: "demo".into(),
         signature: metadata_class_signature(
             MetadataContainer {
@@ -1230,6 +1233,7 @@ fn other_box_contract() -> crate::libraries::KlibBodyClassContract {
         is_expect: false,
         is_external: false,
         primary_constructor: None,
+        compiled_constructors: Default::default(),
     }
 }
 

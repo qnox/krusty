@@ -1386,11 +1386,9 @@ impl Checker<'_> {
                         .filter(|ty| !ty.mentions_error() && !ty.mentions_pending())
                         .unwrap_or(prop_ty),
                 );
-                if let Some(getter) = bp
-                    .getter
-                    .as_ref()
-                    .filter(|body| checker.should_check_selected_fun_body(body))
-                {
+                if let Some(getter) = bp.getter.as_ref().filter(|body| {
+                    checker.class_property_accessor_is_selected(body, bp.getter_inline)
+                }) {
                     let result = accessor_bodies::GetterResult {
                         ty: prop_ty,
                         field: field_ty
@@ -1401,11 +1399,9 @@ impl Checker<'_> {
                     checker.check_getter_body(scope, bp, getter, result);
                 }
                 if let Some(setter) = &bp.setter {
-                    if let Some(body) = setter
-                        .body
-                        .as_ref()
-                        .filter(|body| checker.should_check_selected_fun_body(body))
-                    {
+                    if let Some(body) = setter.body.as_ref().filter(|body| {
+                        checker.class_property_accessor_is_selected(body, setter.is_inline)
+                    }) {
                         checker.check_setter_body(scope, bp, setter, body, prop_ty, field_ty);
                     }
                 }
