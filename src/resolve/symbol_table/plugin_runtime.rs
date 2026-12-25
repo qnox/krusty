@@ -256,7 +256,10 @@ fn select(
     let mut candidates = overloads.iter().filter(|overload| {
         !overload.deprecated_hidden
             && overload.params.len() == requirement.params.len()
-            && alpha_signature(&overload.params, overload.ret) == required
+            && alpha_signature(&overload.params, overload.ret)
+                .into_iter()
+                .zip(&required)
+                .all(|(declared, &required)| declares(declared, required))
     });
     let (Some(candidate), None) = (candidates.next(), candidates.next()) else {
         return Err(format!(
@@ -277,12 +280,32 @@ fn select(
             ret: requirement.ret,
         });
     }
+    let flexible_as_required = |declared: Ty, required: Ty| {
+        if required.is_platform_nullable() {
+            Ty::platform_nullable(declared)
+        } else {
+            declared
+        }
+    };
     Ok(BoundRuntimeFunction {
         target,
         type_parameters: candidate.formals.clone(),
-        params: candidate.params.clone(),
-        ret: candidate.ret,
+        params: candidate
+            .params
+            .iter()
+            .zip(&requirement.params)
+            .map(|(&declared, &required)| flexible_as_required(declared, required))
+            .collect(),
+        ret: flexible_as_required(candidate.ret, requirement.ret),
     })
+}
+
+/// Whether a declared type is the one a requirement names. A Java declaration is required at its
+/// platform type `T!`, and a nullability annotation on it, which states `T` or `T?`, does not make
+/// it another function.
+fn declares(declared: Ty, required: Ty) -> bool {
+    declared == required
+        || required.is_platform_nullable() && declared.non_null() == required.non_null()
 }
 
 #[cfg(test)]
@@ -307,6 +330,19 @@ mod tests {
             self.queries.set(self.queries.get() + 1);
             std::sync::Arc::new(self.symbols.clone())
         }
+    }
+
+    #[test]
+    fn a_platform_requirement_accepts_what_an_annotation_states_and_no_other_type() {
+        let string = Ty::obj("kotlin/String");
+        let required = Ty::platform_nullable(string);
+        for declared in [required, string, Ty::nullable(string)] {
+            assert!(declares(declared, required), "{declared:?}");
+        }
+        assert!(!declares(Ty::nullable(Ty::Int), required));
+        // A Kotlin type in a requirement is exact.
+        assert!(!declares(Ty::nullable(string), string));
+        assert!(!declares(required, string));
     }
 
     fn runtime(owner: TypeName) -> (Declarations, RuntimeFunction) {
