@@ -52,8 +52,6 @@ bridges/kt74377.kt
 bridges/special.kt
 builtinStubMethods/extendJavaClasses/overrideAbstractSetMethod.kt
 callableReference/adaptedReferences/extensionFunctionAdaptedReferences.kt
-callableReference/adaptedReferences/inlineBound.kt
-callableReference/adaptedReferences/inlineVarargAndDefault.kt
 callableReference/adaptedReferences/innerConstructorToExtensionWithTypeParam.kt
 callableReference/adaptedReferences/localFunctionWithDefault.kt
 callableReference/adaptedReferences/suspendConversion/crossInline.kt
@@ -78,7 +76,6 @@ callableReference/bound/equals/nullableReceiverInEquals.kt
 callableReference/bound/genericValOnLHS.kt
 callableReference/bound/kCallableNameIntrinsic.kt
 callableReference/bound/kt15446.kt
-callableReference/bound/kt44636_localExtension.kt
 callableReference/callableReferenceOfCompanionConst.kt
 callableReference/function/constructorFromInnerClassWithTypeParam.kt
 callableReference/function/genericCallableReferenceWithReifiedTypeParam.kt
@@ -468,8 +465,6 @@ inlineClasses/checkBoxingForComplexClassHierarchy.kt
 inlineClasses/checkBoxingForComplexClassHierarchyGeneric.kt
 inlineClasses/checkBoxingForNonLocalAndLabeledReturns.kt
 inlineClasses/checkBoxingForNonLocalAndLabeledReturnsGeneric.kt
-inlineClasses/checkBoxingOnLocalVariableAssignments.kt
-inlineClasses/checkBoxingOnLocalVariableAssignmentsGeneric.kt
 inlineClasses/checkCastToInlineClass.kt
 inlineClasses/checkCastToInlineClassGeneric.kt
 inlineClasses/constructorCallableReferenceGeneric.kt
