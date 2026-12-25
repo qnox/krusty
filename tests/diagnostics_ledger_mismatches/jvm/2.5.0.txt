@@ -1018,7 +1018,6 @@ compiler/testData/diagnostics/tests/contextParameters/multiplatform/funWithConte
 compiler/testData/diagnostics/tests/contextParameters/multiplatform/overloadWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/operators/baseOperatorsWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/operators/infixOperator.kt
-compiler/testData/diagnostics/tests/contextParameters/operators/infixOperatorOnTypeWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/operators/invokeOnTypeWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/overloadAmbiguity.kt
 compiler/testData/diagnostics/tests/contextParameters/overloads/IdenticalDeclarations.kt
@@ -1040,7 +1039,6 @@ compiler/testData/diagnostics/tests/contextParameters/overrides/intersectionOver
 compiler/testData/diagnostics/tests/contextParameters/overrides/nameCanBeChangedInOverride.kt
 compiler/testData/diagnostics/tests/contextParameters/overrides/orderAndTypeOfContextsInOverride.kt
 compiler/testData/diagnostics/tests/contextParameters/receiverShadowed2.kt
-compiler/testData/diagnostics/tests/contextParameters/smartcast/onContextParameters.kt
 compiler/testData/diagnostics/tests/contextParameters/smartcast/onPropertyWithContext.kt
 compiler/testData/diagnostics/tests/contextParameters/smartcast/withCallInPlaceContract.kt
 compiler/testData/diagnostics/tests/contextParameters/smoke.kt
@@ -1049,7 +1047,6 @@ compiler/testData/diagnostics/tests/contextParameters/specificity/callableRefere
 compiler/testData/diagnostics/tests/contextParameters/specificity/generics.kt
 compiler/testData/diagnostics/tests/contextParameters/specificity/implicitInvokeCall.kt
 compiler/testData/diagnostics/tests/contextParameters/specificity/overrides.kt
-compiler/testData/diagnostics/tests/contextParameters/specificity/specificityInExpectAndActual.kt
 compiler/testData/diagnostics/tests/contextParameters/specificity/subtyping.kt
 compiler/testData/diagnostics/tests/contextParameters/specificity/transaction.kt
 compiler/testData/diagnostics/tests/contextSensitiveResolutionUsingExpectedType/alignmentWithCollectionLiterals/boundsFromFunctionTypeAtoms.kt
@@ -3551,7 +3548,6 @@ compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpec
 compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpect/typeUsage.kt
 compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpect/typeUsageTypealiasInSuper.kt
 compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpect/typeUsageWithImplicitType.kt
-compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpect/typeUsageWithUnresolvedReference.kt
 compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpect/typealias.kt
 compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpect/typealiasToJavaLibrary.kt
 compiler/testData/diagnostics/tests/multiplatform/actualAnnotationsNotMatchExpect/typealiasToJavaWithAnnotationArgument.kt
@@ -3675,7 +3671,6 @@ compiler/testData/diagnostics/tests/multiplatform/expectTailrec.kt
 compiler/testData/diagnostics/tests/multiplatform/fullValueClasses/expectValueClassWithNoPrimaryConstructor.kt
 compiler/testData/diagnostics/tests/multiplatform/fullValueClasses/multiFieldWithoutFeature.kt
 compiler/testData/diagnostics/tests/multiplatform/fullValueClasses/valueClassNotFinal.kt
-compiler/testData/diagnostics/tests/multiplatform/generic/typeParameterBoundsDifferentOrderActualMissing.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/actualClassWithDefaultValuesInAnnotationViaTypealias.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/actualClassWithDifferentConstructors.kt
 compiler/testData/diagnostics/tests/multiplatform/headerClass/actualMethodInExpectClass.kt
@@ -3747,7 +3742,6 @@ compiler/testData/diagnostics/tests/multiplatform/java/implicitJavaActualization
 compiler/testData/diagnostics/tests/multiplatform/java/inheritedJavaMembers.kt
 compiler/testData/diagnostics/tests/multiplatform/java/varPropertyAgainstJavaField.kt
 compiler/testData/diagnostics/tests/multiplatform/java/varPropertyAgainstJavaGetterAndNonFinalField.kt
-compiler/testData/diagnostics/tests/multiplatform/kt54827.kt
 compiler/testData/diagnostics/tests/multiplatform/kt64045.kt
 compiler/testData/diagnostics/tests/multiplatform/kt64045_2.kt
 compiler/testData/diagnostics/tests/multiplatform/lenientMode/supported.kt

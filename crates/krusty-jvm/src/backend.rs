@@ -1158,11 +1158,7 @@ impl JvmBackend {
             return Vec::new();
         }
         if multifile_facade.is_some() {
-            crate::multifile_facades::suffix_private_part_members(
-                &mut ir,
-                &facade_name,
-                &mut pass_facts.continuation_metadata,
-            );
+            crate::multifile_facades::suffix_private_part_members(&mut ir, &facade_name);
         }
         if !pass_facts.default_call_operands.synchronize(&ir) {
             diags.error(
