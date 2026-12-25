@@ -820,6 +820,24 @@ val g = G::Alias
                 "InheritedNestedReference.kt:11:12: error: [UNRESOLVED_REFERENCE] Unresolved reference 'N'.",
             ],
         },
+        // A reference to a property name that two explicit imports bring in: kotlinc reports the
+        // ambiguity on the name and lists each property declaration.
+        Case {
+            file: "AmbiguousPropertyReference.kt",
+            source: "\
+import A.p
+import B.p
+object A { val p: Int = 1 }
+object B { val p: String = \"\" }
+val r = ::p
+",
+            arguments: &[],
+            diagnostics: &[
+                "AmbiguousPropertyReference.kt:5:11: error: [OVERLOAD_RESOLUTION_AMBIGUITY] Overload resolution ambiguity between candidates:",
+                "val p: Int",
+                "val p: String",
+            ],
+        },
         // A block body that can reach its end where a value is required: kotlinc reports it at the
         // body's closing brace, for functions, accessors and local functions alike.
         Case {
