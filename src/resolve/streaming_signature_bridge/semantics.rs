@@ -1907,25 +1907,23 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                 // arguments instead of rebuilding inference in the signature graph. The
                 // unique-candidate branch is only a provisional shape used when postponed
                 // arguments prevent applicability from being decided yet.
-                let beside_reference = arguments.iter().any(|argument| {
-                    matches!(argument, Probe::PostponedCallableReference { .. })
-                });
-                if let Some(parameters) = resolver.contextual_call_parameters(
-                    &selected,
-                    &kinds,
-                    &resolved_type_arguments,
-                    beside_reference,
-                ) {
+                let (contextual, integer_literal_bounds) =
+                    crate::resolve::signature_call_expectations::contextual_candidate_parameters(
+                        resolver,
+                        &selected,
+                        &kinds,
+                        &resolved_type_arguments,
+                        arguments,
+                    );
+                if let Some(parameters) = contextual {
                     specialized_parameters = parameters;
                 }
-                let integer_literal_bounds = crate::symbol_resolver::integer_literal_lower_bounds_beside(
-&selected, &kinds, beside_reference);
                 crate::trace_compiler!(
                     "signature",
                     "call expectation specialization {spelling} type_arguments={resolved_type_arguments:?} arguments={kinds:?} parameters={specialized_parameters:?}",
                 );
-                let parameters =
-                    crate::resolve::signature_call_expectations::functional_parameter_shapes(
+                let (parameters, inlined) =
+                    crate::resolve::signature_call_expectations::functional_parameters_and_inlined(
                         resolver,
                         &selected,
                         specialized_parameters,
@@ -1935,11 +1933,6 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
                     "call expectation {spelling} type_arguments={resolved_type_arguments:?} generic={:?} parameters={parameters:?}",
                     selected.generic_sig,
                 );
-                let inlined =
-                    crate::resolve::signature_call_expectations::candidate_inlined_parameters(
-                        &selected,
-                        parameters.len(),
-                    );
                 (
                     parameters,
                     slots,

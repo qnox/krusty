@@ -4,8 +4,35 @@ use crate::fir::{
     IntegerLiteralBounds, ResolvedTy, SigCallArgumentExpectation, SigCallArgumentProbe,
 };
 use crate::libraries::{map_call_args, CallSig, FunctionInfo, ParameterSlots};
-use crate::symbol_resolver::SymbolResolver;
+use crate::symbol_resolver::{CallArgKind, SymbolResolver};
 use crate::types::{InlineParameterModifier, Ty, TyKind};
+
+/// A selected candidate's parameters specialised against the call's typed arguments, and the lower
+/// bounds its integer-literal arguments give its formals. A callable-reference argument beside them
+/// makes the literals soft in the specialisation and bounds in the reference's selection. The
+/// parameters are `None` for a non-generic candidate.
+pub(crate) fn contextual_candidate_parameters(
+    resolver: &SymbolResolver<'_>,
+    selected: &FunctionInfo,
+    kinds: &[CallArgKind],
+    type_arguments: &[Ty],
+    arguments: &[SigCallArgumentProbe<'_>],
+) -> (Option<Vec<Ty>>, IntegerLiteralBounds) {
+    let beside_reference = arguments.iter().any(|argument| {
+        matches!(
+            argument,
+            SigCallArgumentProbe::PostponedCallableReference { .. }
+        )
+    });
+    (
+        resolver.contextual_call_parameters(selected, kinds, type_arguments, beside_reference),
+        crate::symbol_resolver::integer_literal_lower_bounds_beside(
+            selected,
+            kinds,
+            beside_reference,
+        ),
+    )
+}
 
 /// The name each probed source argument carries, in source order.
 pub(crate) fn probe_argument_names(arguments: &[SigCallArgumentProbe<'_>]) -> Vec<Option<String>> {
@@ -46,6 +73,18 @@ pub(crate) fn candidate_parameter_inlined(candidate: &FunctionInfo, slot: usize)
             .value_params()
             .get(slot)
             .is_some_and(|parameter| parameter.is_fun())
+}
+
+/// [`functional_parameter_shapes`] of `parameters` beside the eager-inline flag of each, the pair
+/// every postponed-argument expectation needs.
+pub(crate) fn functional_parameters_and_inlined(
+    resolver: &SymbolResolver<'_>,
+    selected: &FunctionInfo,
+    parameters: impl IntoIterator<Item = Ty>,
+) -> (Vec<Ty>, Vec<bool>) {
+    let shapes = functional_parameter_shapes(resolver, selected, parameters);
+    let inlined = candidate_inlined_parameters(selected, shapes.len());
+    (shapes, inlined)
 }
 
 /// Per-parameter eager-inline flags for `0..count` value parameters of `candidate`.
