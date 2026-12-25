@@ -5,6 +5,10 @@ fun run(block: suspend () -> Unit) {
     block.startCoroutine(Continuation(EmptyCoroutineContext) { it.getOrThrow() })
 }
 
+interface Action {
+    fun run()
+}
+
 class Response {
     private var stored: String = ""
     var content: String
@@ -23,7 +27,7 @@ class Response {
     }
 
     fun report(source: String) {
-        object : Runnable {
+        object : Action {
             override fun run() {
                 status = source
             }
@@ -40,7 +44,7 @@ class Response {
     }
 
     fun remember(source: String) {
-        object : Runnable {
+        object : Action {
             override fun run() {
                 last = source
             }

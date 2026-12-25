@@ -493,13 +493,15 @@ impl IrProperty {
         }
     }
 
-    /// Whether this mutable declaration has a compiler-default setter whose resolved visibility is
-    /// private. This is a stable Kotlin declaration fact: it does not depend on whether a backend has
-    /// materialized an accessor function.
+    /// Whether this mutable declaration's setter has resolved private visibility, default or
+    /// declared.
     pub fn has_private_setter(&self) -> bool {
         self.is_var && self.setter_visibility.is_private()
     }
 
+    /// Whether this mutable declaration has a compiler-default setter whose resolved visibility is
+    /// private. This is a stable Kotlin declaration fact: it does not depend on whether a backend has
+    /// materialized an accessor function.
     pub fn has_private_default_setter(&self) -> bool {
         self.has_private_setter() && !self.modifiers.declared_setter
     }
