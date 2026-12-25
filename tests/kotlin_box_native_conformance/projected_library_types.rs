@@ -22,3 +22,14 @@ fn native_official_dependency_reads_out_projected_holder() {
         "DependencyReadsOutProjectedHolder",
     );
 }
+
+/// A library member calls through a star whose type parameter has several upper bounds.
+#[test]
+fn native_official_dependency_calls_through_a_star_of_intersection_bounds_runs() {
+    run_native_against_official_producer(
+        include_str!(
+            "../box_regressions/multimodule/DependencyCallsThroughAStarOfIntersectionBounds.kt"
+        ),
+        "DependencyCallsThroughAStarOfIntersectionBounds",
+    );
+}
