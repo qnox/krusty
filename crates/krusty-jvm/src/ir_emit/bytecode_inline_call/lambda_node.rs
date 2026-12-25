@@ -889,11 +889,20 @@ impl Emitter<'_> {
         // where `$completion` stands, does not take its slot.
         let value_parameters = parameter_slots.len() - usize::from(suspend);
         let result = self.in_lambda_body(LambdaBody::Method, |emitter| {
-            emitter.emit_fn_body_inline(
-                inline_body,
-                &parameter_slots[..value_parameters],
-                &mut scratch,
-            )
+            if suspend || is_callable_reference {
+                emitter.emit_fn_body_inline(
+                    inline_body,
+                    &parameter_slots[..value_parameters],
+                    &mut scratch,
+                )
+            } else {
+                emitter.emit_fn_body_inline_narrowed(
+                    inline_body,
+                    &parameter_slots[..value_parameters],
+                    declared_result,
+                    &mut scratch,
+                )
+            }
         });
         self.operand_lines.omitted_evaluated_result_end = caller_omitted_end;
         self.crossinline_lambda_body = caller_crossinline;
