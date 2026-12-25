@@ -3749,3 +3749,9 @@ fn native_official_dependency_constructor_literal_reads_a_library_object_runs() 
         "DependencyConstructorLiteralReadsObject",
     );
 }
+
+#[test]
+fn native_suspension_in_the_receiver_of_a_value_try_runs() {
+    let source = include_str!("box_regressions/SuspensionInReceiverOfValueTry.kt");
+    expect_native_klib_box(source, "SuspensionInReceiverOfValueTry");
+}
