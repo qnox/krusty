@@ -446,7 +446,7 @@ pub struct IrProperty {
     pub getter: Option<FunId>,
     pub setter: Option<FunId>,
     /// Some use of a private property side reaches it from outside the declaring class — either the
-    /// whole property is private, or a write reaches a private default setter. A target records the
+    /// whole property is private, or a write reaches a private setter. A target records the
     /// representation bridge that preserves that checked access; silently changing the call or
     /// storage path instead would change what the program does.
     pub needs_access_bridge: bool,
@@ -496,8 +496,12 @@ impl IrProperty {
     /// Whether this mutable declaration has a compiler-default setter whose resolved visibility is
     /// private. This is a stable Kotlin declaration fact: it does not depend on whether a backend has
     /// materialized an accessor function.
+    pub fn has_private_setter(&self) -> bool {
+        self.is_var && self.setter_visibility.is_private()
+    }
+
     pub fn has_private_default_setter(&self) -> bool {
-        self.is_var && !self.modifiers.declared_setter && self.setter_visibility.is_private()
+        self.has_private_setter() && !self.modifiers.declared_setter
     }
 }
 
