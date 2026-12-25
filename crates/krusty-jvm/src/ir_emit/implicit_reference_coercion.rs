@@ -36,6 +36,8 @@ pub(super) fn emit(
         return false;
     }
     if let Some(line) = restored_line {
+        // kotlinc forgets its last line after an inlined body, so the cast writes the call's line
+        // even when the body's last entry was already that line.
         code.forget_line();
         code.mark_line(line);
     }
