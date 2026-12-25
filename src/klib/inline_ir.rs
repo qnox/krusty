@@ -417,16 +417,17 @@ pub(super) fn prepared_function(
         .collect::<Vec<_>>();
     // An inline function also owns a prepared copy, signed from the copy's own shape.
     let mut prepared = if inline {
-        match declarations.prepared(function) {
-            Some(signature) => Some(Box::new(PreparedCopy {
+        // A member of a generic class takes no prepared copy: its class parameters are not remapped
+        // into the synthetic root, and its body is written inside its class. That is decided from
+        // the declaration; every other inline function must have its copy.
+        if dispatch_receiver.is_some() && !enclosing.is_empty() {
+            None
+        } else {
+            let signature = declarations.prepared(function)?;
+            Some(Box::new(PreparedCopy {
                 signature: signature.clone(),
                 erasures: super::prepared_inline::erasures(&generic.type_params)?,
-            })),
-            // A member of a generic class has no prepared copy: its class parameters are not
-            // remapped into the synthetic root. Its body is still written, inside its class, as
-            // kotlinc writes every inline member.
-            None if dispatch_receiver.is_some() && !enclosing.is_empty() => None,
-            None => return None,
+            }))
         }
     } else {
         None
