@@ -242,7 +242,7 @@ pub(crate) fn error_in_contract_description(finding: &str) -> NamedMessage {
 pub(crate) fn no_context_argument(parameter: &str) -> NamedMessage {
     NamedMessage {
         name: names::NO_CONTEXT_ARGUMENT,
-        message: format!("no context argument for '{parameter}' found."),
+        message: format!("No context argument for '{parameter}' found."),
     }
 }
 
