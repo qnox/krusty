@@ -191,7 +191,7 @@ impl KlibBodyClassContract {
             ) && !self.is_expect)
     }
 
-    /// Whether the class's own declaration creates every instance of it, through its private
+    /// Whether the class's own declaration creates every instance through its
     /// primary constructor: an object its one instance, an enum class each of its entries.
     pub(crate) fn declares_instances(&self) -> bool {
         matches!(self.kind, super::TypeKind::Object | super::TypeKind::Enum)
