@@ -47,7 +47,7 @@ use crate::metadata::semantic::{
     class_is_value, class_kind, declaration_modality, declaration_visibility, KotlinModality,
 };
 use crate::types::{Ty, TyKind, TypeName, TypeVariance, Visibility};
-pub(in crate::klib_lowering) use member_override::{substitute_applied_signature, MemberOverride};
+pub(super) use member_override::{substitute_applied_signature, MemberOverride};
 
 mod constructor_delegation;
 pub(super) use constructor_delegation::{initializing_constructor, SecondaryDelegation};

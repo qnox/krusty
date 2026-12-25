@@ -12,24 +12,23 @@ use crate::types::{Ty, TypeName};
 /// `declared_*` is the declaration's signature with its own type parameters. `applied_*` is that
 /// signature after substituting the implementing type's supertype arguments. Neither is the
 /// implementation member's signature.
-pub(in crate::klib_lowering) struct MemberOverride {
-    pub(in crate::klib_lowering) identity: KlibDependencyCallable,
-    pub(in crate::klib_lowering) owner: TypeName,
-    pub(in crate::klib_lowering) declared_parameters: Vec<Ty>,
-    pub(in crate::klib_lowering) declared_parameter_identities:
-        Vec<crate::fir::ResolvedParameterIdentity>,
-    pub(in crate::klib_lowering) declared_result: Ty,
-    pub(in crate::klib_lowering) applied_parameters: Vec<Ty>,
-    pub(in crate::klib_lowering) applied_result: Ty,
-    pub(in crate::klib_lowering) semantic_role: Option<crate::types::SemanticCallRole>,
-    pub(in crate::klib_lowering) is_interface: bool,
-    pub(in crate::klib_lowering) suspend: bool,
+pub(crate) struct MemberOverride {
+    pub(crate) identity: KlibDependencyCallable,
+    pub(crate) owner: TypeName,
+    pub(crate) declared_parameters: Vec<Ty>,
+    pub(crate) declared_parameter_identities: Vec<crate::fir::ResolvedParameterIdentity>,
+    pub(crate) declared_result: Ty,
+    pub(crate) applied_parameters: Vec<Ty>,
+    pub(crate) applied_result: Ty,
+    pub(crate) semantic_role: Option<crate::types::SemanticCallRole>,
+    pub(crate) is_interface: bool,
+    pub(crate) suspend: bool,
 }
 
 /// `parameters` and `result` after substituting each declaring type parameter in `formals` with
 /// the supertype argument in the same position. A parameter the arguments do not mention stays.
 /// The two lists are one substitution: a different count is not a signature.
-pub(in crate::klib_lowering) fn substitute_applied_signature(
+pub(crate) fn substitute_applied_signature(
     parameters: &[Ty],
     result: Ty,
     formals: &[Ty],
