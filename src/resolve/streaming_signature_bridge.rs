@@ -69,6 +69,7 @@ mod value_selection;
 mod vararg_constructor_property;
 
 use super::classifier_capture_types::*;
+use crate::symbol_resolver::qualified_classifiers::ClassifierRootMode;
 use bound_local_alias_templates::BoundLocalAliasTemplates;
 use implicit_context_candidates::SignatureImplicitReceiver;
 use value_selection::{SelectedEnumEntry, SelectedValue};

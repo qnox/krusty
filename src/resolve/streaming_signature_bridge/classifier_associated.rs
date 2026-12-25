@@ -127,7 +127,7 @@ impl ProductionSignatureSemantics<'_> {
                             &selected,
                             shapes.len(),
                         );
-                    crate::resolve::signature_call_expectations::postponed_call_expectations(
+                    crate::resolve::signature_call_expectations::postponed_call_expectations_beside(
                         arguments,
                         &shapes,
                         &selected.call_sig,
