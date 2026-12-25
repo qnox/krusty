@@ -326,6 +326,13 @@ static void kt_fail_cast(KRef object, const KType *type) {
     kt_throw(kt_throwable_new(&kt_type_class_cast_exception, message));
 }
 
+/* Whether the runtime made `object`, which is to say that no class of the program stands behind
+   it: every class of the program that implements an interface records the table its members are
+   reached through, and the runtime's own types record none. */
+kt_boolean kt_has_no_interface_table(KRef object) {
+    return object != NULL && object->header.type->itable == NULL;
+}
+
 /* The types whose order the runtime defines, which `kt_compare_any` below implements: text, the
    boxed primitives and the unsigned four. A class of the program that implements `Comparable` lists
    the same descriptor as these do, so membership in it says nothing about who supplies the order. */

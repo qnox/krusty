@@ -427,6 +427,14 @@ pub(super) struct RuntimeEntry<'c> {
     pub(super) answer: Ty,
 }
 
+/// The receiver, operands and result type of a call whose member the program's classes may
+/// implement.
+pub(super) struct MemberOperands<'a> {
+    pub(super) receiver: u32,
+    pub(super) args: &'a [u32],
+    pub(super) ret: Ty,
+}
+
 impl BodyLowering<'_, '_, '_> {
     /// Realize the selected provider's storage plan, never a callable spelling or substituted
     /// physical parameter. Packed mutable storage copies the array; readonly storage wraps it.
@@ -1121,10 +1129,14 @@ impl BodyLowering<'_, '_, '_> {
         internal: krusty::types::TypeName,
         target: krusty::fir::ExternalCallableId,
         signature: super::super::super::intrinsics::FunctionSignature<'_>,
-        receiver: u32,
-        args: &[u32],
-        ret: Ty,
+        operands: MemberOperands<'_>,
+        stub: Option<(Vec<u8>, &[Ty])>,
     ) -> Option<Result<Option<Value>, Unsupported>> {
+        let MemberOperands {
+            receiver,
+            args,
+            ret,
+        } = operands;
         let name = signature.name;
         // A member Kotlin gives a SPECIAL BRIDGE is not this dispatch's to make, except the `Map` reads
         // the runtime's own thunks guard (`KType.map_members`): a call through the
@@ -1190,7 +1202,49 @@ impl BodyLowering<'_, '_, '_> {
             carried: &carried,
             answer,
         };
+        // The member's interface stub reaches every implementation record, this file's classes
+        // included, so the call costs the same however many classes implement the interface: the
+        // runtime's own objects answer through its entry point and any other through the stub.
+        if let Some((identity, params)) = stub {
+            if args.is_empty()
+                && !super::super::super::intrinsics::is_comparable_compare_to(signature)
+            {
+                return Some(
+                    self.member_by_stub(identity, params, signature, runtime, receiver, ret),
+                );
+            }
+        }
         Some(self.member_by_implementor(&implementors, runtime, receiver, args, ret))
+    }
+
+    /// A member with no operands on an object any unit may have made: see
+    /// [`BodyLowering::collection_interface_call`].
+    fn member_by_stub(
+        &mut self,
+        identity: Vec<u8>,
+        params: &[Ty],
+        signature: super::super::super::intrinsics::FunctionSignature<'_>,
+        runtime: RuntimeEntry<'_>,
+        receiver: u32,
+        ret: Ty,
+    ) -> Result<Option<Value>, Unsupported> {
+        let (number, declared) = self.interface_stub_number(identity, &signature, params)?;
+        let object = self.reference(receiver)?;
+        if self.terminated {
+            return Ok(None);
+        }
+        self.collection_interface_call(
+            "kt_has_no_interface_table",
+            runtime,
+            super::implementor_dispatch::InterfaceStub {
+                number,
+                params: &declared,
+                ret: signature.ret,
+            },
+            object,
+            &[],
+            ret,
+        )
     }
 
     /// One of those, with the runtime entry point as the last arm.

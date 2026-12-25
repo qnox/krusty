@@ -50,10 +50,10 @@ pub(super) enum DependencyInterfaceMember<'a> {
 
 /// The link stub of one dependency interface member: its number, and the parameters and result
 /// the member declares, which the stub takes and answers.
-struct InterfaceStub<'a> {
-    number: u32,
-    params: &'a [Ty],
-    ret: Ty,
+pub(super) struct InterfaceStub<'a> {
+    pub(super) number: u32,
+    pub(super) params: &'a [Ty],
+    pub(super) ret: Ty,
 }
 
 /// A class of this file that implements a dependency declaration, and the slot it does it in.
@@ -420,7 +420,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
 
     /// The number of the link stub for the dependency interface member `identity`, called with
     /// `params`, and the parameters the member declares, which the stub takes.
-    fn interface_stub_number(
+    pub(super) fn interface_stub_number(
         &mut self,
         identity: Vec<u8>,
         signature: &super::super::super::intrinsics::FunctionSignature<'_>,
@@ -847,6 +847,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     };
                     return match stub {
                         Some((number, params, declared_ret)) => body.collection_interface_call(
+                            "kt_is_runtime_collection",
                             runtime,
                             InterfaceStub {
                                 number,
@@ -923,8 +924,9 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     /// of the object: a collection the runtime made answers through the runtime entry point, and
     /// any other through the interface member's stub, which the link joins to whatever class of
     /// whichever unit implements it, as every interface call is joined.
-    fn collection_interface_call(
+    pub(super) fn collection_interface_call(
         &mut self,
+        made_by: &'static str,
         runtime: RuntimeEntry<'_>,
         stub: InterfaceStub<'_>,
         object: Value,
@@ -933,8 +935,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
     ) -> Result<Option<Value>, Unsupported> {
         self.null_check(object)?;
         let made = self
-            .runtime_call("kt_is_runtime_collection", &[any()], Ty::Boolean, &[object])?
-            .expect("`kt_is_runtime_collection` returns a Boolean");
+            .runtime_call(made_by, &[any()], Ty::Boolean, &[object])?
+            .expect("a runtime receiver test returns a Boolean");
         let merge = self.builder.create_block();
         let carried = self.carrier(ret);
         if let Some(clif) = carried.clif() {
