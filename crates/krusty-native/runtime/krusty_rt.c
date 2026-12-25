@@ -2036,15 +2036,17 @@ const KType *kt_class_type(KRef literal) { return ((const KClass *)literal)->des
    annotated class, the annotation class, and the function answering the object. The compiler
    writes rows into the `kt_associated` section of every object file and the link lays them end to
    end between these two symbols, so a lookup is a scan over exactly the rows the program declares
-   and a program with none scans nothing. A row names descriptors by address, never by name. */
+   and a program with none scans nothing: a linker defines the two bounds only when the section
+   exists, so they are weak, and both resolve to null when no object file declares a row. A row
+   names descriptors by address, never by name. */
 typedef struct KAssociatedObject {
     const KType *owner;
     const KType *key;
     KRef (*object)(void);
 } KAssociatedObject;
 
-extern const KAssociatedObject __start_kt_associated[] __attribute__((visibility("hidden")));
-extern const KAssociatedObject __stop_kt_associated[] __attribute__((visibility("hidden")));
+extern const KAssociatedObject __start_kt_associated[] __attribute__((weak, visibility("hidden")));
+extern const KAssociatedObject __stop_kt_associated[] __attribute__((weak, visibility("hidden")));
 
 KRef kt_find_associated_object(KRef klass, KRef key) {
     const KType *owner = ((const KClass *)klass)->described;
