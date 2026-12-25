@@ -1,0 +1,304 @@
+//! Turns the helpers of a decoded LLVM module into a relocatable object for a native target.
+//!
+//! Only the helpers asked for, and what they call inside the module, are translated. A helper whose
+//! body or signature uses something this translator does not read is an error that names it, never
+//! a partial object: a cinterop library carries hundreds of helpers and a program reaches a few.
+
+use super::module::{
+    ConstantValue, Function, Instruction, Module, Type, TypeId, ValueId, ValueKind,
+};
+use crate::codegen::isa_for;
+use crate::NativeTarget;
+use cranelift_codegen::ir::{types, AbiParam, InstBuilder, Signature, Type as ClifType};
+use cranelift_codegen::isa::OwnedTargetIsa;
+use cranelift_codegen::Context;
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_module::{FuncId, Linkage, Module as _};
+use cranelift_object::{ObjectBuilder, ObjectModule};
+use std::collections::HashMap;
+use std::fmt;
+
+/// Why a helper could not be translated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranslateError {
+    /// The helper the failure belongs to; empty when it belongs to the request as a whole.
+    pub helper: String,
+    pub reason: String,
+}
+
+impl fmt::Display for TranslateError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.helper.is_empty() {
+            write!(f, "cannot translate LLVM bitcode: {}", self.reason)
+        } else {
+            write!(
+                f,
+                "cannot translate the C helper `{}`: {}",
+                self.helper, self.reason
+            )
+        }
+    }
+}
+
+impl std::error::Error for TranslateError {}
+
+fn fail<T>(helper: &str, reason: impl Into<String>) -> Result<T, TranslateError> {
+    Err(TranslateError {
+        helper: helper.to_string(),
+        reason: reason.into(),
+    })
+}
+
+/// A relocatable object defining `helpers` (and what they call that the module defines), with every
+/// other function they call left as an undefined symbol for the link to resolve.
+pub fn translate(
+    module: &Module,
+    helpers: &[&str],
+    target: NativeTarget,
+) -> Result<Vec<u8>, TranslateError> {
+    let isa = isa_for(target, true).map_err(|error| TranslateError {
+        helper: String::new(),
+        reason: error.to_string(),
+    })?;
+    let builder = ObjectBuilder::new(
+        isa.clone(),
+        "bitcode_helpers.o",
+        cranelift_module::default_libcall_names(),
+    )
+    .map_err(|error| TranslateError {
+        helper: String::new(),
+        reason: format!("object builder ({error})"),
+    })?;
+    let mut translation = Translation {
+        module,
+        isa,
+        object: ObjectModule::new(builder),
+        ids: HashMap::new(),
+        queue: Vec::new(),
+    };
+    for helper in helpers {
+        let Some(index) = module
+            .functions
+            .iter()
+            .position(|function| function.name == *helper)
+        else {
+            return fail(helper, "the library has no such function");
+        };
+        translation.require(index, true)?;
+    }
+    while let Some(index) = translation.queue.pop() {
+        translation.define(index)?;
+    }
+    translation
+        .object
+        .finish()
+        .emit()
+        .map_err(|error| TranslateError {
+            helper: String::new(),
+            reason: format!("object emission ({error})"),
+        })
+}
+
+struct Translation<'a> {
+    module: &'a Module,
+    isa: OwnedTargetIsa,
+    object: ObjectModule,
+    ids: HashMap<usize, FuncId>,
+    /// Functions declared but not yet given a body.
+    queue: Vec<usize>,
+}
+
+impl Translation<'_> {
+    fn clif_type(&self, helper: &str, ty: TypeId) -> Result<Option<ClifType>, TranslateError> {
+        Ok(match self.module.type_of(ty) {
+            Type::Void => None,
+            Type::Integer(32) => Some(types::I32),
+            Type::Integer(64) => Some(types::I64),
+            Type::Pointer => Some(self.isa.pointer_type()),
+            Type::Float => Some(types::F32),
+            Type::Double => Some(types::F64),
+            other => return fail(helper, format!("the type {other:?} is not supported yet")),
+        })
+    }
+
+    fn signature(&self, helper: &str, function_type: TypeId) -> Result<Signature, TranslateError> {
+        let Type::Function {
+            vararg,
+            result,
+            parameters,
+        } = self.module.type_of(function_type)
+        else {
+            return fail(helper, "its type is not a function type");
+        };
+        if *vararg {
+            return fail(helper, "it is variadic");
+        }
+        let mut signature = Signature::new(self.isa.default_call_conv());
+        for parameter in parameters {
+            let Some(ty) = self.clif_type(helper, *parameter)? else {
+                return fail(helper, "a parameter of type void");
+            };
+            signature.params.push(AbiParam::new(ty));
+        }
+        if let Some(ty) = self.clif_type(helper, *result)? {
+            signature.returns.push(AbiParam::new(ty));
+        }
+        Ok(signature)
+    }
+
+    /// Declares function `index` (once) and queues its body when the module defines it. `export`
+    /// marks a helper the caller asked for.
+    fn require(&mut self, index: usize, export: bool) -> Result<FuncId, TranslateError> {
+        if let Some(id) = self.ids.get(&index) {
+            return Ok(*id);
+        }
+        let function = &self.module.functions[index];
+        let signature = self.signature(&function.name, function.function_type)?;
+        // A body this decoder could not read still makes it a definition: defining it reports why.
+        let defined = !matches!(function.body, Ok(None));
+        if export && !defined {
+            return fail(&function.name, "the library only declares it");
+        }
+        let linkage = if defined {
+            Linkage::Export
+        } else {
+            Linkage::Import
+        };
+        let id = self
+            .object
+            .declare_function(&function.name, linkage, &signature)
+            .map_err(|error| TranslateError {
+                helper: function.name.clone(),
+                reason: format!("declaration ({error})"),
+            })?;
+        self.ids.insert(index, id);
+        if defined {
+            self.queue.push(index);
+        }
+        Ok(id)
+    }
+
+    fn define(&mut self, index: usize) -> Result<(), TranslateError> {
+        let module = self.module;
+        let function: &Function = &module.functions[index];
+        let name = function.name.as_str();
+        let body = match &function.body {
+            Ok(Some(body)) => body,
+            Ok(None) => return fail(name, "the library only declares it"),
+            Err(reason) => return fail(name, reason.clone()),
+        };
+        let id = self.ids[&index];
+        let signature = self.signature(name, function.function_type)?;
+        let mut context = Context::new();
+        context.func.signature = signature;
+        let mut builder_context = FunctionBuilderContext::new();
+        {
+            let mut builder = FunctionBuilder::new(&mut context.func, &mut builder_context);
+            let entry = builder.create_block();
+            builder.append_block_params_for_function_params(entry);
+            builder.switch_to_block(entry);
+            let mut values: HashMap<ValueId, cranelift_codegen::ir::Value> = HashMap::new();
+            let parameters = builder.block_params(entry).to_vec();
+            for (id, value) in body.values.iter().enumerate() {
+                if let ValueKind::Argument(position) = value.kind {
+                    values.insert(id as ValueId, parameters[position]);
+                }
+            }
+            for (id, value) in body.values.iter().enumerate() {
+                let ValueKind::Constant(constant) = &value.kind else {
+                    continue;
+                };
+                let Some(ty) = self.clif_type(name, value.ty)? else {
+                    return fail(name, "a constant of type void");
+                };
+                let materialized = match constant {
+                    ConstantValue::Integer(number) if ty.is_int() => {
+                        builder.ins().iconst(ty, *number)
+                    }
+                    ConstantValue::Null | ConstantValue::Undefined if ty.is_int() => {
+                        builder.ins().iconst(ty, 0)
+                    }
+                    ConstantValue::Null | ConstantValue::Undefined if ty == types::F32 => {
+                        builder.ins().f32const(0.0)
+                    }
+                    ConstantValue::Null | ConstantValue::Undefined if ty == types::F64 => {
+                        builder.ins().f64const(0.0)
+                    }
+                    _ => return fail(name, "a constant of a kind that is not supported yet"),
+                };
+                values.insert(id as ValueId, materialized);
+            }
+            let mut terminated = false;
+            for (position, instruction) in body.instructions.iter().enumerate() {
+                match instruction {
+                    Instruction::Call {
+                        callee,
+                        function_type,
+                        arguments,
+                    } => {
+                        let ValueKind::Function(target) = body.values[*callee as usize].kind else {
+                            return fail(name, "it calls through a pointer");
+                        };
+                        let callee_id = self.require(target, false)?;
+                        let reference = self.object.declare_func_in_func(callee_id, builder.func);
+                        if module.functions[target].function_type != *function_type {
+                            return fail(name, "it calls a function with another type");
+                        }
+                        let operands = arguments
+                            .iter()
+                            .map(|argument| operand(name, &values, *argument))
+                            .collect::<Result<Vec<_>, _>>()?;
+                        let call = builder.ins().call(reference, &operands);
+                        let results = builder.inst_results(call);
+                        if let Some(result) = results.first() {
+                            let produced = body
+                                .values
+                                .iter()
+                                .position(|value| value.kind == ValueKind::Instruction(position))
+                                .ok_or_else(|| TranslateError {
+                                    helper: name.to_string(),
+                                    reason: "a call result without a value".into(),
+                                })?;
+                            values.insert(produced as ValueId, *result);
+                        }
+                    }
+                    Instruction::Return(value) => {
+                        match value {
+                            Some(value) => {
+                                let value = operand(name, &values, *value)?;
+                                builder.ins().return_(&[value]);
+                            }
+                            None => {
+                                builder.ins().return_(&[]);
+                            }
+                        }
+                        terminated = true;
+                    }
+                }
+            }
+            if !terminated {
+                return fail(name, "its body does not end in a return");
+            }
+            builder.seal_all_blocks();
+            builder.finalize(self.isa.frontend_config());
+        }
+        self.object
+            .define_function(id, &mut context)
+            .map_err(|error| TranslateError {
+                helper: name.to_string(),
+                reason: format!("code generation ({error})"),
+            })?;
+        Ok(())
+    }
+}
+
+fn operand(
+    helper: &str,
+    values: &HashMap<ValueId, cranelift_codegen::ir::Value>,
+    id: ValueId,
+) -> Result<cranelift_codegen::ir::Value, TranslateError> {
+    match values.get(&id) {
+        Some(value) => Ok(*value),
+        None => fail(helper, "it uses a global, which is not supported yet"),
+    }
+}

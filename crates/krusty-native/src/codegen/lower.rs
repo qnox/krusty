@@ -126,7 +126,7 @@ fn trusted() -> MemFlagsData {
     MemFlagsData::trusted()
 }
 
-fn isa_for(
+pub(crate) fn isa_for(
     target: NativeTarget,
     verify: bool,
 ) -> Result<cranelift_codegen::isa::OwnedTargetIsa, Unsupported> {
