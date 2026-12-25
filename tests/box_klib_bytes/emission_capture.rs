@@ -83,7 +83,7 @@ impl DependencyMetadata for MetadataObserver {
     }
     fn record_ir_file(
         &self,
-        file: &CheckedIrFile<'_>,
+        file: &mut CheckedIrFile<'_>,
         state: &mut Self::State,
         _diags: &mut DiagSink,
     ) -> DependencyExportSignatures {

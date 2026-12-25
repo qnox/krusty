@@ -1274,7 +1274,8 @@ impl Parser<'_> {
             // checker types it as a `suspend (…) -> …` function type and the lowerer builds a
             // SuspendLambda state machine for it (otherwise it misparses as a call to `suspend`).
             TokenKind::Ident
-                if self.keyword_text("suspend")
+                if self.syntax.suspend_lambda_modifier
+                    && self.keyword_text("suspend")
                     && self.at_lambda_or_labelled_lambda_at(self.i + 1) =>
             {
                 self.bump(); // 'suspend'
@@ -1457,13 +1458,14 @@ impl Parser<'_> {
         loop {
             match self.kind() {
                 TokenKind::StrChunk => {
+                    let chunk_span = self.tok().span;
                     let text = self.text();
                     let piece = if raw {
                         super::raw_string_value(text)
                     } else {
                         unescape_chunk(text)
                     };
-                    parts.push(TemplatePart::Str(piece));
+                    parts.push(TemplatePart::Str(piece, chunk_span, 0));
                     self.bump();
                 }
                 TokenKind::Dollar => {
