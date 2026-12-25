@@ -1000,12 +1000,12 @@ impl EmitRun {
         {
             class.add_inner_class(mappings);
         }
-        // A class that inlines a reified `enumEntries` of an enum without `getEntries()` declares
-        // its `$EntriesIntrinsicMappings` nested class.
-        if let Some(mappings) = self
+        // A class that reads the entries of an enum without `getEntries()` declares its
+        // `$EntriesMappings` and `$EntriesIntrinsicMappings` nested classes.
+        for mappings in self
             .entries_mappings
             .borrow()
-            .inner_class(&class.internal_name)
+            .inner_classes(&class.internal_name)
         {
             class.add_inner_class(mappings);
         }

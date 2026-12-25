@@ -79,6 +79,7 @@ impl LoweringCheckpoint {
         ir.inline_only_fns.retain(|function| *function < first);
         ir.suspend_funs.retain(|function| *function < first);
         ir.truncate_declared_parameters(first);
+        ir.truncate_lambda_type_parameters(first);
         ir.function_facts.truncate(first);
         ir.singleton_extension_unread_receivers
             .retain(|function, _| *function < first);
@@ -145,5 +146,20 @@ mod tests {
         // A retry reuses the id for an ordinary callable, which must stay emitted.
         assert!(!ir.inline_fns.contains(&declared));
         assert!(!ir.inline_only_fns.contains(&declared));
+    }
+
+    #[test]
+    fn rollback_forgets_the_type_parameters_of_a_lambda_a_declined_lowering_declared() {
+        let mut ir = IrFile::default();
+        let checkpoint = LoweringCheckpoint::of(&ir);
+        let declared = ir.functions.len() as crate::ir::FunId;
+        ir.record_lambda_type_parameters(declared, Vec::new());
+        ir.record_lambda_closure_type_parameters(declared, Vec::new());
+
+        checkpoint.restore(&mut ir);
+
+        // A retry reuses the id for another lambda, which records its own once.
+        ir.record_lambda_type_parameters(declared, Vec::new());
+        ir.record_lambda_closure_type_parameters(declared, Vec::new());
     }
 }
