@@ -1052,7 +1052,8 @@ fn record_class_function_exports(
                 .map_err(|error| format!("{name}: {error}"))?,
             );
         }
-        for (declaration, origin) in class.functions.iter().zip(&record.method_origins) {
+        let origins = record.function_origins_in_metadata_order();
+        for (declaration, origin) in class.functions.iter().zip(&origins) {
             if declaration.visibility == crate::types::Visibility::Private {
                 continue;
             }

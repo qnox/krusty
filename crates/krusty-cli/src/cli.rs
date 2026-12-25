@@ -224,6 +224,10 @@ pub struct Options {
     /// `-Xuse-inline-scopes-numbers` (kotlinc's `USE_INLINE_SCOPES_NUMBERS` configuration): name
     /// inlined locals by their inline scope's number instead of `$iv` suffixes.
     pub inline_scopes_numbers: bool,
+    /// Report IR actualization's diagnostics past frontend errors, as kotlinc's diagnostic test
+    /// pipeline does. Not a command-line argument: kotlinc's command line never reaches IR
+    /// actualization with a frontend error, so a test harness sets it.
+    pub actualizes_past_frontend_errors: bool,
     /// `-opt-in=<fq name>[,<fq name>…]` (also `-opt-in <value>`, repeatable): requirement markers
     /// accepted module-wide, applied to the language settings once they are built.
     pub opt_in: Vec<String>,
@@ -300,6 +304,7 @@ impl Default for Options {
             string_concat: StringConcatMode::default(),
             when_expressions: WhenExpressionMode::default(),
             inline_scopes_numbers: false,
+            actualizes_past_frontend_errors: false,
             opt_in: Vec::new(),
             suppress_version_warnings: false,
             report_all_warnings: false,

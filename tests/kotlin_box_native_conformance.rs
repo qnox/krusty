@@ -3676,6 +3676,9 @@ fn native_links_a_library_s_value_classes_from_its_klib() {
     );
 }
 
+#[path = "native_dependency_projected_arguments.rs"]
+mod dependency_projected_arguments;
+
 /// A library function ends in a `try` all of whose paths leave it.
 #[test]
 fn native_official_dependency_ends_in_a_try_whose_every_path_leaves_runs() {
@@ -3850,5 +3853,14 @@ fn native_official_dependency_constructor_literal_reads_a_library_object_runs() 
     run_native_against_official_producer(
         include_str!("box_regressions/multimodule/DependencyConstructorLiteralReadsObject.kt"),
         "DependencyConstructorLiteralReadsObject",
+    );
+}
+
+/// A library body declares a local suspend function that captures a variable and suspends.
+#[test]
+fn native_official_dependency_declares_a_local_suspend_function() {
+    run_native_against_official_producer(
+        include_str!("box_regressions/multimodule/DependencyBodyDeclaresALocalSuspendFunction.kt"),
+        "DependencyBodyDeclaresALocalSuspendFunction",
     );
 }

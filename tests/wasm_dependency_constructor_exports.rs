@@ -607,7 +607,7 @@ fn wasm_links_an_inherited_member_through_the_linked_owner_class() {
 /// Link `source` against the fixture archives `klibs` of `directory`, whose callers list no
 /// `depends` edge to their owner, and run it on Wasm JS.
 fn link_edgeless_fixture(directory: &str, source: &str, klibs: &[&str]) {
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    let fixtures = std::path::Path::new(krusty::toolchain::checkout_root())
         .join("tests/fixtures")
         .join(directory);
     let lane = WasmLane {
@@ -1389,6 +1389,28 @@ fn wasm_library_dependency_body_converts_a_function_value_to_suspend_runs() {
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
             "DependencyBodyConvertsAFunctionValueToSuspend on {}",
+            target.name()
+        );
+    }
+}
+
+/// A library body declares a local suspend function that captures a variable and suspends.
+#[test]
+fn wasm_library_declares_a_local_suspend_function() {
+    let source =
+        include_str!("box_regressions/multimodule/DependencyBodyDeclaresALocalSuspendFunction.kt");
+    let stem = "DependencyBodyDeclaresALocalSuspendFunction";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library body declaring a local suspend function on {}",
             target.name()
         );
     }
