@@ -120,6 +120,8 @@ struct LiteralLambda {
     parameter_coercions: Vec<InvokeCoercion>,
     /// The checked type of the body's value.
     result_semantic: Ty,
+    /// The result type of the literal's function type, which the lambda method returns.
+    declared_semantic: Ty,
     /// A suspend lambda returns its value as the `Object` of `invoke`, boxed within its own body.
     suspend: bool,
 }
@@ -206,7 +208,7 @@ impl Emitter<'_> {
         let split = captures.len().min(physical.len());
         let (capture_types, physical_parameters) = physical.split_at(split);
         let arity = usize::from(arity);
-        let (semantic, suspend) = match self
+        let (semantic, declared_semantic, suspend) = match self
             .ir
             .logical_type(argument)
             .map(|ty| ty.non_null())
@@ -226,6 +228,7 @@ impl Emitter<'_> {
                     ),
                 )
                 .ok_or("a placed lambda has no checked function type with each argument's type")?,
+                signature.ret,
                 signature.suspend,
             ),
             _ => {
@@ -252,6 +255,7 @@ impl Emitter<'_> {
                 parameter_types,
                 parameter_coercions,
                 result_semantic,
+                declared_semantic,
                 suspend,
             },
             arity,
@@ -306,6 +310,7 @@ impl Emitter<'_> {
                 parameter_types,
                 parameter_coercions,
                 result_semantic,
+                declared_semantic: signature.ret,
                 suspend: signature.suspend,
             },
             arity,
@@ -673,6 +678,7 @@ impl Emitter<'_> {
             .map(InvokeCoercion::value_class)
             .collect();
         let result_semantic = lambda.result_semantic;
+        let declared_semantic = lambda.declared_semantic;
         let LiteralLambda {
             impl_fn,
             captures,
@@ -828,6 +834,28 @@ impl Emitter<'_> {
                 self.mark_expression_line(inline_body, line, &mut scratch);
             }
         }
+        // A value class leaving as a supertype is boxed by the lambda method itself, whose
+        // return type it is; only a result declared as that value class crosses `invoke`
+        // unboxed.
+        let upcast = match self.invoke_coercion(result_semantic, result).value_class() {
+            Some(coercion)
+                if !scratch.is_dead()
+                    && !declared_semantic
+                        .non_null()
+                        .kotlin_class_internal()
+                        .is_some_and(|class| class.matches(&coercion.class)) =>
+            {
+                Some(coercion.class)
+            }
+            _ => None,
+        };
+        let (result, result_semantic) = match upcast {
+            Some(class) => {
+                self.coerce_invoke_result(result_semantic, result, &mut scratch);
+                (Ty::obj(&class), declared_semantic)
+            }
+            None => (result, result_semantic),
+        };
         // A suspend lambda's `invoke` returns `Object`: its body boxes a primitive value and returns
         // `Unit.INSTANCE` for a `Unit` one, before its frame ends.
         let result = if suspend && !scratch.is_dead() {
