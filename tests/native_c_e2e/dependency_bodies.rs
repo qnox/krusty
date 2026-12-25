@@ -1933,10 +1933,9 @@ fun box(): String {
     return \"OK\"
 }
 ";
-    let (expected, krusty) = dynamic_program_outputs(source);
-    if expected.is_empty() {
+    let Some((expected, krusty)) = dynamic_program_outputs(source) else {
         return;
-    }
+    };
     assert_eq!(
         expected, "OK\nbye\n",
         "kotlinc-native runs the handler at exit"
