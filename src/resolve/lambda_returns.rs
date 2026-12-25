@@ -1132,6 +1132,21 @@ impl Checker<'_> {
     }
 }
 
+/// The formals only the call's expected type solved: its own and the selected lambda shape's.
+pub(super) fn expected_only_formals_of(
+    own: &[crate::types::TyParamName],
+    shape: Option<&crate::symbol_resolver::LambdaCallShape>,
+) -> Vec<crate::types::TyParamName> {
+    own.iter()
+        .copied()
+        .chain(
+            shape
+                .into_iter()
+                .flat_map(|shape| shape.expected_only_formals.iter().copied()),
+        )
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1246,19 +1261,4 @@ mod tests {
         scopes.leave_lambda(outer, outer_frame);
         assert_eq!(scopes.open_body_has_only_valueless_exits(outer_body), None);
     }
-}
-
-/// The formals only the call's expected type solved: its own and the selected lambda shape's.
-pub(super) fn expected_only_formals_of(
-    own: &[crate::types::TyParamName],
-    shape: Option<&crate::symbol_resolver::LambdaCallShape>,
-) -> Vec<crate::types::TyParamName> {
-    own.iter()
-        .copied()
-        .chain(
-            shape
-                .into_iter()
-                .flat_map(|shape| shape.expected_only_formals.iter().copied()),
-        )
-        .collect()
 }
