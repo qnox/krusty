@@ -2134,15 +2134,6 @@ impl CodeBuilder {
             .push(local_variables::LocalEntryPlacement::Plain);
     }
 
-    /// Record a zero-length local from unreachable code whose slot stays reserved through slot
-    /// compaction without anchoring onto an unrelated live instruction (such as a catch handler).
-    pub fn add_dead_local_entry(&mut self, slot: u16, name: &str, desc: &str) {
-        self.local_entries
-            .push((0, Some(0), slot, name.to_string(), desc.to_string()));
-        self.local_entry_placements
-            .push(local_variables::LocalEntryPlacement::Dead);
-    }
-
     pub fn local_entries(&self) -> &[(u16, Option<u16>, u16, String, String)] {
         &self.local_entries
     }

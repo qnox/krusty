@@ -57,6 +57,14 @@ fn gap_is_only_local_loads(bytes: &[u8]) -> bool {
 }
 
 impl CodeBuilder {
+    /// Record a zero-length local from unreachable code whose slot stays reserved through slot
+    /// compaction without anchoring onto an unrelated live instruction (such as a catch handler).
+    pub fn add_dead_local_entry(&mut self, slot: u16, name: &str, desc: &str) {
+        self.local_entries
+            .push((0, Some(0), slot, name.to_string(), desc.to_string()));
+        self.local_entry_placements.push(LocalEntryPlacement::Dead);
+    }
+
     /// Record a local owned by an inline frame. Its marker may close later and insert immediately
     /// ahead of the frame's first already-recorded local.
     /// Keep inline-frame locals live across a `checkcast` of the inlined result. The cast is the
