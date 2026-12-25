@@ -175,9 +175,7 @@ impl ProductionSignatureSemantics<'_> {
                 )
                 .map(Some);
         }
-        crate::fir::ResolvedTy::new(member.ret)
-            .map(Some)
-            .map_err(|_| Self::failure())
+        Self::resolved(member.ret).map(Some)
     }
 
     /// The classifier a companion-associated declaration is associated with.
@@ -554,9 +552,7 @@ impl ProductionSignatureSemantics<'_> {
             .libraries
             .property_reference_type(0, mutable, &[value.result.get()])
             .ok_or_else(Self::failure)?;
-        crate::fir::ResolvedTy::new(reference)
-            .map(Some)
-            .map_err(|_| Self::failure())
+        Self::resolved(reference).map(Some)
     }
 
     /// The nested classifier `Outer.spelling` selects through the ordinary nested-classifier lookup.

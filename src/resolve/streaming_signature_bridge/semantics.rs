@@ -3875,10 +3875,9 @@ impl crate::fir::SignatureSemantics for ProductionSignatureSemantics<'_> {
         declaration: crate::fir::DeclarationId,
         expected: crate::fir::ResolvedTy,
     ) -> Option<crate::fir::ResolvedTy> {
-        let solved = self.scoped_frame_solution(declaration, expected.get())?;
-        (!solved.mentions_ty_param())
-            .then(|| crate::fir::ResolvedTy::new(solved).ok())
-            .flatten()
+        crate::fir::ResolvedTy::new(self.scoped_frame_solution(declaration, expected.get())?)
+            .ok()
+            .filter(|solved| !solved.get().mentions_ty_param())
     }
 
     fn make_contextual_function_type(
