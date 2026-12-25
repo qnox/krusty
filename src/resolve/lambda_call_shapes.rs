@@ -609,7 +609,7 @@ impl Checker<'_> {
             })
             .find_map(|o| {
                 let semantic = o.semantic_signature();
-                let mut binds = crate::fx_hash::HashMap::default();
+                let mut binds = crate::types::TyParamBindings::default();
                 if let Some(recv_sig) = semantic.receiver {
                     crate::symbol_resolver::unify_ty(recv_sig, receiver, &mut binds);
                 }

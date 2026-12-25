@@ -258,7 +258,7 @@ fn assert_unsupported_kotlin_gradle_plugin_reported(
         .run_output()
         .unwrap_or_else(|error| panic!("{error}"));
     let supported = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../kotlin-versions"),
+        Path::new(krusty::toolchain::checkout_root()).join("kotlin-versions"),
     )
     .expect("the kotlin-versions manifest")
     .lines()
