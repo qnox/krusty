@@ -395,11 +395,7 @@ fn resolve_box_plugins(
             classpath: &classpath_strings,
             module_name: &options.module_name,
             codegen_host: false,
-            // The Power-Assert cases are krusty's rewrite's; its plugin jar's own run under a
-            // host is `plugin_host_compiler_e2e`'s.
-            module_ir_host: !options
-                .plugins
-                .configures(krusty::plugins::cli::POWER_ASSERT_PLUGIN_ID),
+            module_ir_host: true,
             reproduced_releases: &reproduced_releases,
         },
     );
