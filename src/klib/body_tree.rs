@@ -2196,7 +2196,13 @@ impl Translation<'_> {
                 // of its own, and its result is the substituted type the expression already has.
                 substitutions: _,
             } if context_arguments.is_empty() => {
-                let ty = self.scope.ir.logical_type(expression)?;
+                // A read a conversion wraps (a smart cast of the property) carries the
+                // declaration's own result, which the conversion above it narrows.
+                let ty = self
+                    .scope
+                    .ir
+                    .logical_type(expression)
+                    .or_else(|| self.scope.ir.call_declared_ret.get(&expression).copied())?;
                 if !self.supported(ty) {
                     return None;
                 }
