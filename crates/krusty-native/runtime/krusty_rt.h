@@ -630,6 +630,10 @@ KRef kt_list_iterator_previous(KRef iterator);
 kt_int kt_list_iterator_next_index(KRef iterator);
 kt_int kt_list_iterator_previous_index(KRef iterator);
 void kt_list_iterator_set(KRef iterator, KRef element);
+void kt_iterator_remove(KRef iterator);
+kt_boolean kt_is_map_iterator(KRef value);
+void kt_map_iterator_remove(KRef iterator);
+void kt_list_iterator_add(KRef iterator, KRef element);
 
 /* Iteration through a receiver the generator could only type by the INTERFACE, where either of the
    two iterable things this runtime has may turn up. The descriptor decides which, and `next`

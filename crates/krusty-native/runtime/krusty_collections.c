@@ -395,7 +395,7 @@ kt_int kt_collection_size(KRef collection) {
 }
 
 kt_boolean kt_is_runtime_collection(KRef value) {
-    return kt_is_runtime_list(value) || kt_is_list_iterator(value) ||
+    return kt_is_runtime_list(value) || kt_is_list_iterator(value) || kt_is_map_iterator(value) ||
            kt_is_unsigned_array(value) || kt_map_collection_size(value) >= 0;
 }
 
@@ -1352,6 +1352,58 @@ void kt_list_iterator_set(KRef iterator, KRef element) {
         return;
     }
     (void)kt_mutable_list_set(self->list, self->last, element);
+}
+
+static void kt_list_iterator_remove(KRef iterator);
+
+/* `MutableIterator.remove` of one of the runtime's iterators: a map's, set's or view's, or a
+   list's. */
+void kt_iterator_remove(KRef iterator) {
+    if (kt_is_map_iterator(iterator)) {
+        kt_map_iterator_remove(iterator);
+        return;
+    }
+    kt_list_iterator_remove(iterator);
+}
+
+/* A list iterator's `remove`: removes the element the last `next()` or `previous()` answered and
+   leaves the iterator just before what followed it. As Kotlin/Native's does, it raises
+   `ConcurrentModificationException` when the list changed under the iterator and
+   `IllegalStateException` when there is no such element yet or it was already removed. */
+static void kt_list_iterator_remove(KRef iterator) {
+    KListIterator *self = kt_list_iterator_of(iterator);
+    if (kt_list_version(self->list) != self->modifications) {
+        kt_throw(kt_throwable_new(&kt_type_concurrent_modification_exception, NULL));
+        return;
+    }
+    if (self->last < 0) {
+        kt_illegal_state(kt_string_utf8("Call next() or previous() before removing element from the iterator.", 66));
+        return;
+    }
+    (void)kt_mutable_list_remove_at(self->list, self->last);
+    if (kt_pending_exception() != NULL) {
+        return;
+    }
+    self->at = self->last;
+    self->last = -1;
+    self->modifications = kt_list_version(self->list);
+}
+
+/* `MutableListIterator.add`: inserts the element before the one `next()` would answer, after the
+   one `previous()` would; the next `next()` is unaffected and the next `previous()` answers it. */
+void kt_list_iterator_add(KRef iterator, KRef element) {
+    KListIterator *self = kt_list_iterator_of(iterator);
+    if (kt_list_version(self->list) != self->modifications) {
+        kt_throw(kt_throwable_new(&kt_type_concurrent_modification_exception, NULL));
+        return;
+    }
+    kt_mutable_list_add_at(self->list, self->at, element);
+    if (kt_pending_exception() != NULL) {
+        return;
+    }
+    self->at++;
+    self->last = -1;
+    self->modifications = kt_list_version(self->list);
 }
 
 kt_int kt_list_iterator_next_index(KRef iterator) { return kt_list_iterator_of(iterator)->at; }

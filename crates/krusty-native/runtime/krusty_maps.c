@@ -942,6 +942,38 @@ static KRef kt_step(KMapIterator *iterator, const KType *type) {
     return result;
 }
 
+kt_boolean kt_is_map_iterator(KRef value) {
+    return value != NULL && (value->header.type == &kt_type_keys_iterator ||
+                             value->header.type == &kt_type_values_iterator ||
+                             value->header.type == &kt_type_entries_iterator);
+}
+
+/* `HashMap.Itr.remove`: removes the entry `next()` last answered. As Kotlin/Native's does, it
+   raises `ConcurrentModificationException` when the map changed under the iterator other than
+   through this iterator, and `IllegalStateException` when there is no such entry yet or it was
+   already removed. */
+void kt_map_iterator_remove(KRef self) {
+    KMapIterator *iterator = (KMapIterator *)self;
+    KMap *map = (KMap *)iterator->map;
+    if (!kt_map_check_mutable(map)) {
+        return;
+    }
+    if (map->modifications != iterator->expected) {
+        kt_throw(kt_throwable_new(&kt_type_concurrent_modification_exception, NULL));
+        return;
+    }
+    if (iterator->last < 0) {
+        kt_illegal_state(kt_string_utf8("Call next() before removing element from the iterator.", 55));
+        return;
+    }
+    kt_remove_entry_at(map, iterator->last);
+    if (kt_map_raised()) {
+        return;
+    }
+    iterator->last = -1;
+    iterator->expected = map->modifications;
+}
+
 static KRef kt_map_iterator_next(KRef self) {
     return kt_step((KMapIterator *)self, self->header.type);
 }
