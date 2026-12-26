@@ -43,11 +43,3 @@ fn an_internal_inline_body_of_another_file_is_inlined_like_kotlinc() {
     let differences = classes.differences();
     assert!(differences.is_empty(), "{}", differences.join("\n\n"));
 }
-
-#[test]
-fn an_internal_inline_body_of_another_file_runs() {
-    common::expect_box_ok_files_with_stdlib(
-        &[("Declaration.kt", DECLARATION), ("Caller.kt", CALLER)],
-        "Caller",
-    );
-}

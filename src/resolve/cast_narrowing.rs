@@ -52,12 +52,19 @@ impl Checker<'_> {
         let erased = self.runtime_cast_erasure(scope, target, safe_cast);
         let same_erased_upper_bound =
             crate::erased_upper_bound::same_erased_upper_bound(&self.fed_source(), operand, target);
+        let statically_satisfied = same_erased_upper_bound
+            || crate::symbol_resolver::resolution_subtype(
+                &self.fed_source(),
+                operand.non_null(),
+                target,
+            );
         self.expr_lowers.insert(
             e,
             ExprLowering::RuntimeCast {
                 erased,
                 trusts_smart_cast,
                 same_erased_upper_bound,
+                statically_satisfied,
                 parameter_names,
             },
         );

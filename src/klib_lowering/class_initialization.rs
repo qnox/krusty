@@ -245,9 +245,9 @@ impl<'a, 'b, 'c, 'f> ConstructorInitialization<'a, 'b, 'c, 'f> {
     }
 }
 
-/// The initialization of `class`, an object or an enum class, through its private primary
-/// constructor, which no provider records: the class's own declaration is the only creator of its
-/// instances, the object's one or the enum's entries.
+/// The initialization of `class`, an object or an enum class, through its exact primary
+/// constructor. The class's own declaration creates its instances, the object's one or the enum's
+/// entries.
 pub(super) fn declared_instances_plan<'a, 'b>(
     class: &'a crate::libraries::KlibBodyClassContract,
     bodies: &'b KlibDeclarationBodies,
@@ -326,8 +326,7 @@ fn admit<'a, 'b>(
                     }
                     if property.backing_field.is_some()
                         && accessor.body.is_some()
-                        && accessor.base.origin
-                            == super::function_lowering::DEFAULT_PROPERTY_ACCESSOR
+                        && accessor.base.origin == crate::klib_libraries::DEFAULT_PROPERTY_ACCESSOR
                         && accessor.overridden.is_empty()
                         && (!open
                             || crate::metadata::semantic::declaration_modality(accessor.base.flags)

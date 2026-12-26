@@ -35,6 +35,8 @@ pub(super) struct InlineReturnState {
     /// frame's returns reach it, and each of those is the return kotlinc's inliner turns into a
     /// `nop; goto`.
     exit_reached_by_returns_only: bool,
+    /// Stores of a spliced lambda's result into its frame, with the tail each one returns.
+    lambda_return_stores: HashMap<u32, u32>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,6 +63,15 @@ struct TrailingUnitReturn {
 }
 
 impl InlineReturnState {
+    pub(super) fn defer_lambda_return(&mut self, store: u32, returned: u32) {
+        self.lambda_return_stores.insert(store, returned);
+    }
+
+    /// The tail whose lambda return `store` writes, once.
+    pub(super) fn take_lambda_return(&mut self, store: u32) -> Option<u32> {
+        self.lambda_return_stores.remove(&store)
+    }
+
     pub(super) fn note_frame_exit(&mut self, reached_by_returns_only: bool) {
         self.exit_reached_by_returns_only = reached_by_returns_only;
     }
@@ -165,6 +176,9 @@ impl InlineReturnState {
         trailing.fallthrough.map(|label| (trailing.trailing, label))
     }
 }
+
+/// The length of `getstatic kotlin/Unit.INSTANCE`.
+const UNIT_INSTANCE_LOAD_LENGTH: usize = 3;
 
 impl Emitter<'_> {
     /// Record the deferred result of an inline-return frame, when `declaration` declares one.
@@ -347,6 +361,55 @@ impl Emitter<'_> {
             );
         }
         self.inline_coercions.restore_pending(enclosing);
+    }
+
+    /// Whether the assignment `store` puts the `Unit` object itself into a slot of type `ty`: the
+    /// stored value is, or an inlined block that ends in, the semantic `Unit` instance, which is one
+    /// `getstatic` right before the store.
+    fn stores_unit_instance(&self, store: ExprId, ty: Ty) -> bool {
+        let IrExpr::SetValue { mut value, .. } = self.ir.exprs[store as usize] else {
+            return false;
+        };
+        while let IrExpr::Block {
+            value: Some(result),
+            ..
+        } = self.ir.exprs[value as usize]
+        {
+            value = result;
+        }
+        ty == Ty::obj("kotlin/Unit")
+            && matches!(self.ir.exprs[value as usize], IrExpr::UnitInstance)
+    }
+
+    /// Store the value on the stack into `slot` for the assignment `store`, then write the lambda
+    /// return it carries, if any.
+    pub(super) fn store_frame_result(
+        &mut self,
+        store_expression: ExprId,
+        ty: Ty,
+        slot: u16,
+        code: &mut CodeBuilder,
+    ) {
+        // The `Unit` object a suspend callee's frame stores is materialized right after the lambda
+        // that produced it ends. kotlinc's lambda locals begin after that store, which keeps it:
+        // a store no local covers or precedes is a temporary the optimizer drops.
+        let materialized_at = self
+            .stores_unit_instance(store_expression, ty)
+            .then(|| code.bytes.len().checked_sub(UNIT_INSTANCE_LOAD_LENGTH))
+            .flatten();
+        store(ty, slot, code);
+        if let Some(start) = materialized_at {
+            let after = code.bytes.len() as u16;
+            code.repeat_inline_frame_locals(
+                (start as u16).saturating_sub(2)..=start as u16,
+                after,
+                1,
+            );
+            code.nop();
+        }
+        if let Some(returned) = self.inline_returns.take_lambda_return(store_expression) {
+            self.mark_lambda_return(returned, code);
+        }
     }
 
     /// Store `value` as the result of the enclosing inline-return frame `frame`.
