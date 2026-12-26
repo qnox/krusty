@@ -9,6 +9,9 @@ use krusty::klib_libraries::{KlibLibraries, KlibLibraryInput, KlibStdlibSemantic
 #[path = "wasm_dependency_value_construction.rs"]
 mod value_construction;
 
+#[path = "wasm_dependency_projected_class.rs"]
+mod projected_class;
+
 #[test]
 fn wasm_official_dependency_constructor_roots_allocate_and_rebind() {
     let source =
@@ -1230,6 +1233,30 @@ fn wasm_library_adapts_a_function_value_invoke() {
             lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
             Outcome::Pass,
             "a library body adapting a function value's invoke on {}",
+            target.name()
+        );
+    }
+}
+
+/// A library body leaves out arguments of an interface member with a body: the call dispatches, so an
+/// override in the library or in the program wins over the interface's own body.
+#[test]
+fn wasm_library_body_omitting_defaults_of_a_bodied_interface_member_dispatches() {
+    let source = include_str!(
+        "box_regressions/multimodule/DependencyBodyCallsInterfaceMemberLeavingDefaults.kt"
+    );
+    let stem = "DependencyBodyCallsInterfaceMemberLeavingDefaults";
+    super::super::box_reference_classes::checked_box(source, stem)
+        .expect("pinned kotlinc must run the module graph");
+    let modules = krusty::conformance::split_modules(source).expect("valid module fixture");
+    let units = krusty::conformance::module_units(&modules);
+    for target in WasmTarget::ALL {
+        let lane = WasmLane { target };
+        assert!(focused_wasm_lane_available(&lane, stem));
+        assert_eq!(
+            lane.compile_modules_and_run(&std::env::temp_dir(), stem, &units, source),
+            Outcome::Pass,
+            "a library body omitting the defaults of an interface member on {}",
             target.name()
         );
     }
