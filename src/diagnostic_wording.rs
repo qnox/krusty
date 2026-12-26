@@ -367,6 +367,16 @@ pub fn upper_bound_violated(
     }
 }
 
+/// `FUNCTION_EXPECTED`: a value that is not a function invoked with call syntax.
+pub fn function_expected(name: &str, ty: &str) -> NamedMessage {
+    NamedMessage {
+        name: names::FUNCTION_EXPECTED,
+        message: format!(
+            "Expression '{name}' of type '{ty}' cannot be invoked as a function. Function 'invoke()' is not found."
+        ),
+    }
+}
+
 /// `FUNCTION_CALL_EXPECTED`: a zero-argument function used where a value is required.
 pub fn function_invocation_expected(name: &str) -> NamedMessage {
     NamedMessage {
