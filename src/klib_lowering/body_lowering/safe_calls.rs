@@ -35,6 +35,14 @@ pub(super) enum NullProvenRead {
         accessor: crate::metadata::klib_ir::KlibIrSymbol,
         receiver: crate::metadata::klib_ir::KlibIrSymbol,
     },
+    /// A read of the element of the shared cell `receiver` (`SharedVariableBox.element`'s getter),
+    /// in the `else` of a compiler-generated `when` whose only other branch throws
+    /// `throwUninitializedPropertyAccessException` when the same read is `null`: kotlinc's read of
+    /// a captured `lateinit` local.
+    Accessor {
+        callee: crate::metadata::klib_ir::KlibIrSymbol,
+        receiver: crate::metadata::klib_ir::KlibIrSymbol,
+    },
 }
 
 impl NullProvenRead {
@@ -51,13 +59,6 @@ impl NullProvenRead {
             super_qualifier: None,
         } = &arena.expr(read).kind
         {
-            if access.origin.as_deref() != Some("GET_PROPERTY")
-                || access.symbol.kind != KlibIrSymbolKind::Function
-                || !matches!(access.symbol.signature, KlibIrSignature::Accessor(_))
-                || !access.type_arguments.is_empty()
-            {
-                return None;
-            }
             let operands = super::calls::arguments(access);
             let [Some(receiver)] = operands.as_slice() else {
                 return None;
@@ -65,6 +66,19 @@ impl NullProvenRead {
             let KlibIrExprKind::GetValue { symbol, .. } = &arena.expr(*receiver).kind else {
                 return None;
             };
+            if is_shared_box_element_getter(&access.symbol) {
+                return Some(Self::Accessor {
+                    callee: access.symbol.clone(),
+                    receiver: symbol.clone(),
+                });
+            }
+            if access.origin.as_deref() != Some("GET_PROPERTY")
+                || access.symbol.kind != KlibIrSymbolKind::Function
+                || !matches!(access.symbol.signature, KlibIrSignature::Accessor(_))
+                || !access.type_arguments.is_empty()
+            {
+                return None;
+            }
             return Some(Self::Getter {
                 accessor: access.symbol.clone(),
                 receiver: symbol.clone(),
@@ -300,7 +314,11 @@ impl BodyLowering<'_> {
 
     /// The `null` proof the first of a compiler-generated `when`'s two branches gives its `else`:
     /// `when { read == null -> …; else -> … }` over a field read on a value.
-    pub(super) fn generated_null_test(&self, condition: KlibIrExprId) -> Option<NullProvenRead> {
+    pub(super) fn generated_null_test(
+        &self,
+        condition: KlibIrExprId,
+        result: KlibIrExprId,
+    ) -> Option<NullProvenRead> {
         let (read, null) = self.elvis_null_test(condition).ok()?;
         if !matches!(
             self.arena.expr(null).kind,
@@ -309,7 +327,14 @@ impl BodyLowering<'_> {
             return None;
         }
         match NullProvenRead::from_read(self.arena, read) {
-            proof @ Some(NullProvenRead::Field { .. }) => proof,
+            proof @ Some(NullProvenRead::Field { .. } | NullProvenRead::Getter { .. }) => proof,
+            // The shared cell of a `lateinit` local: the test is kotlinc's, whose failure is the
+            // uninitialized-access exception, so the `else` reads what that check let through.
+            proof @ Some(NullProvenRead::Accessor { .. })
+                if self.is_uninitialized_access_failure(result) =>
+            {
+                proof
+            }
             _ => None,
         }
     }
@@ -339,7 +364,14 @@ impl BodyLowering<'_> {
         let Some(proof) = NullProvenRead::from_read(self.arena, read) else {
             return Ok(None);
         };
-        let proven = self.null_proven.contains(&proof)
+        // kotlinc guards every read of a `lateinit` local with an explicit null check that throws, so
+        // the value it yields is non-null whatever nullable type the KLIB serializes for it.
+        let lateinit = matches!(
+            &proof,
+            NullProvenRead::Value(symbol) if self.lateinit_locals.contains(symbol)
+        );
+        let proven = lateinit
+            || self.null_proven.contains(&proof)
             || matches!(
                 &proof,
                 NullProvenRead::Value(symbol)
@@ -387,5 +419,34 @@ impl BodyLowering<'_> {
             return Some(self.typed(coerced, expected));
         }
         self.upcast(cast, proven, expected)
+    }
+}
+
+/// Whether `symbol` is the getter of `kotlin.internal.SharedVariableBox.element`, the box kotlinc's
+/// serialized IR keeps a captured `var` in.
+fn is_shared_box_element_getter(symbol: &crate::metadata::klib_ir::KlibIrSymbol) -> bool {
+    let KlibIrSignature::Accessor(accessor) = &symbol.signature else {
+        return false;
+    };
+    symbol.kind == KlibIrSymbolKind::Function
+        && accessor.name() == "<get-element>"
+        && accessor.property().package().segments() == ["kotlin", "internal"]
+        && accessor.property().declaration().segments() == ["SharedVariableBox", "element"]
+}
+
+impl BodyLowering<'_> {
+    /// Whether `result` is kotlinc's call of `kotlin.internal.throwUninitializedPropertyAccessException`.
+    fn is_uninitialized_access_failure(&self, result: KlibIrExprId) -> bool {
+        matches!(
+            &self.arena.expr(result).kind,
+            KlibIrExprKind::Call { access, super_qualifier: None }
+                if matches!(
+                    &access.symbol.signature,
+                    KlibIrSignature::Public(callee)
+                        if callee.package().segments() == ["kotlin", "internal"]
+                            && callee.declaration().segments()
+                                == ["throwUninitializedPropertyAccessException"]
+                )
+        )
     }
 }

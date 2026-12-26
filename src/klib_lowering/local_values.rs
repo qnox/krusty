@@ -18,7 +18,7 @@ use crate::types::Ty;
 const HAS_ANNOTATIONS: u64 = 1;
 pub(crate) const IS_VAR: u64 = 1 << 1;
 const IS_CONST: u64 = 1 << 2;
-const IS_LATEINIT: u64 = 1 << 3;
+pub(crate) const IS_LATEINIT: u64 = 1 << 3;
 
 /// The origin of a variable the source declares, rather than one the compiler introduced.
 const DEFINED: &str = "DEFINED";
@@ -70,8 +70,8 @@ impl LocalValues {
 
     /// The slot and binding facts of the serialized `variable`, of semantic type `ty`, before it is
     /// declared. Only a source `val` or `var`, a `for` loop's variable and a lambda's destructured
-    /// component among them, is modelled; a compiler temporary, a `const` and a `lateinit`
-    /// variable decline by form.
+    /// component among them, is modelled, a `lateinit` one included; a compiler temporary and a
+    /// `const` variable decline by form.
     pub(super) fn slot(
         &self,
         variable: &KlibIrVariable,
@@ -86,11 +86,6 @@ impl LocalValues {
             ));
         }
         let flags = variable.base.flags;
-        if flags & IS_LATEINIT != 0 {
-            return Err(KlibBodyDeclineReason::UnsupportedOperation(
-                "a `lateinit` variable",
-            ));
-        }
         if flags & IS_CONST != 0 {
             return Err(KlibBodyDeclineReason::UnsupportedOperation(
                 "a `const` variable",
