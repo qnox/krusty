@@ -717,7 +717,6 @@ pub(crate) mod fixture {
     use super::*;
     use crate::klib::KlibArchive;
     use crate::metadata::semantic::parse_package_fragment_checked;
-    use std::path::Path;
 
     /// kotlinc-native's library for `tests/fixtures/klib_signatures`.
     pub(crate) struct Fixture(Vec<(String, KotlinPackage)>);

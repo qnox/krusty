@@ -213,3 +213,74 @@ pub(crate) fn composable_parameter_flags() -> PathBuf {
         )],
     )
 }
+
+/// `tests/fixtures/klib_compiled_inline/compileInline.klib`: Kotlin/Wasm 2.5.0 with its Compose
+/// plugin for `Inline.kt`.
+pub(crate) fn compiled_inline() -> PathBuf {
+    use krusty_test_support::fixture_klib::ComposeTarget;
+    compose(
+        "2.5.0",
+        ComposeTarget::WasmJs,
+        "1.12.1",
+        "compileInline",
+        &[],
+        &[(
+            "Inline.kt",
+            include_str!("../tests/fixtures/klib_compiled_inline/Inline.kt"),
+        )],
+    )
+}
+
+/// `tests/fixtures/klib_compiled_property/compiledProperty.klib`: Kotlin/Wasm 2.5.0 with its
+/// Compose plugin for `Slots.kt`.
+pub(crate) fn compiled_property() -> PathBuf {
+    use krusty_test_support::fixture_klib::ComposeTarget;
+    compose(
+        "2.5.0",
+        ComposeTarget::WasmJs,
+        "1.12.1",
+        "compiledProperty",
+        &[],
+        &[(
+            "Slots.kt",
+            include_str!("../tests/fixtures/klib_compiled_property/Slots.kt"),
+        )],
+    )
+}
+
+/// `tests/fixtures/klib_compose/composable_constructor.klib`: Kotlin/Wasm 2.4.21 with its Compose
+/// plugin for `ComposableConstructor.kt`, compiled as `Holder.kt`.
+pub(crate) fn composable_constructor() -> PathBuf {
+    use krusty_test_support::fixture_klib::ComposeTarget;
+    compose(
+        "2.4.21",
+        ComposeTarget::WasmJs,
+        "1.12.1",
+        "composable_constructor",
+        &[],
+        &[(
+            "Holder.kt",
+            include_str!("../tests/fixtures/klib_compose/ComposableConstructor.kt"),
+        )],
+    )
+}
+
+/// `tests/fixtures/klib_compiled_member_override/compiledMemberOverride.klib`: Kotlin/Wasm 2.5.0
+/// with its Compose plugin for `Library.kt`, a library module with an interface whose composable
+/// `render` member a class overrides. The original source was not committed with its archive;
+/// `Library.kt` is rebuilt from the archive's declarations and compiles to the same names, types,
+/// signatures and trace strings.
+pub(crate) fn compiled_member_override() -> PathBuf {
+    use krusty_test_support::fixture_klib::ComposeTarget;
+    compose(
+        "2.5.0",
+        ComposeTarget::WasmJs,
+        "1.12.1",
+        "compiledMemberOverride",
+        &[],
+        &[(
+            "Library.kt",
+            include_str!("../tests/fixtures/klib_compiled_member_override/Library.kt"),
+        )],
+    )
+}

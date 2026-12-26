@@ -142,12 +142,6 @@ mod tests {
     use super::{cache_budget, SharedTrees};
     use crate::klib::KlibArchive;
 
-    fn fixture(name: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
-            .join(name)
-    }
-
     fn scratch_path(label: &str) -> PathBuf {
         std::env::temp_dir().join(format!(
             "krusty-shared-trees-{label}-{}-{}",

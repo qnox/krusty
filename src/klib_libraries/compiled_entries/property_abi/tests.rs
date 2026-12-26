@@ -10,8 +10,7 @@ use crate::types::type_name;
 
 #[test]
 fn transformed_property_accessors_require_the_producers_identity_and_field_type() {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_compiled_property/compiledProperty.klib");
+    let path = crate::klib_fixtures::compiled_property();
     let libraries = KlibLibraries::open(&[KlibLibraryInput::dependency(path.clone())]).unwrap();
     let class = libraries
         .inventory

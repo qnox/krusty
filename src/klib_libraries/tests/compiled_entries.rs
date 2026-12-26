@@ -529,8 +529,7 @@ fn a_pre_2_4_library_publishes_the_same_pairing_and_applier_scheme() {
 /// the identity its library's IR declares, not the one its metadata mangles to.
 #[test]
 fn a_constructor_taking_a_composable_callback_is_published_under_its_ir_identity() {
-    let library = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/klib_compose/composable_constructor.klib");
+    let library = crate::klib_fixtures::composable_constructor();
     let trees = read_declaration_trees(&KlibArchive::open(&library).expect("open"))
         .expect("the fixture's IR decodes");
     let declared = trees
