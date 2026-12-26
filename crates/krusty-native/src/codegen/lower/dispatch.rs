@@ -7,6 +7,8 @@ use krusty::types::TypeName;
 
 /// The declaration a `super` call names: its class, its member, and how the frontend selected it.
 pub(super) struct SuperTarget<'c> {
+    /// The call expression, whose recorded source declaration frames a suspend member.
+    pub(super) site: u32,
     pub(super) owner: TypeName,
     pub(super) name: &'c str,
     pub(super) kind: krusty::ir::IrSuperCallKind,
@@ -758,6 +760,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
         let SuperTarget {
+            site,
             owner,
             name,
             kind,
@@ -800,6 +803,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         let Some(class) = self.file.ir.class_id_by_name(implementer) else {
             return self.laid_out_direct_call(
                 SuperTarget {
+                    site,
                     owner: implementer,
                     name,
                     kind,
@@ -952,6 +956,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
         args: &[u32],
     ) -> Result<Option<Value>, Unsupported> {
         let SuperTarget {
+            site,
             owner,
             name,
             kind,
@@ -979,6 +984,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             }) {
                 return self.interface_default_super_call(
                     SuperTarget {
+                        site,
                         owner,
                         name,
                         kind,
@@ -1025,12 +1031,44 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     })?;
                 let selected_parameters = selected_parameters.ok_or_else(outside)?;
                 let selected_result = selected_result.ok_or_else(outside)?;
+                // A suspend member's selected frame already carries its continuation, which no
+                // declaration instantiates; the source application is recorded beside the call.
+                let (source_parameters, source_result, suspend) = match self
+                    .file
+                    .ir
+                    .suspend_call_declarations
+                    .get(&site)
+                {
+                    Some(krusty::ir::Callee::Super { params, ret, .. }) => {
+                        let logical = self
+                            .file
+                            .ir
+                            .suspend_calls
+                            .get(&site)
+                            .copied()
+                            .ok_or_else(outside)?;
+                        let (physical, completed) =
+                            krusty::backend::class_tables::module_slots::carried(
+                                params, *ret, true,
+                            );
+                        if logical != *ret
+                            || physical.as_ref() != selected_parameters
+                            || completed != selected_result
+                        {
+                            return Err(declined!(
+                                    "a `super` call to `{name}` whose continuation frame disagrees with its source call"
+                                ));
+                        }
+                        (params.as_slice(), *ret, true)
+                    }
+                    _ => (selected_parameters, selected_result, false),
+                };
                 let checked = krusty::ir::Callee::External {
                     delegated_forwarder: None,
                     target,
                     default_provider: None,
-                    params: selected_parameters.to_vec(),
-                    ret: selected_result,
+                    params: source_parameters.to_vec(),
+                    ret: source_result,
                     substitutions: Vec::new(),
                     defaults: Vec::new(),
                     extension_receiver_parameter: None,
@@ -1042,8 +1080,8 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                 let instantiated =
                     krusty::backend::instantiate_dependency_signature(fact, &checked)
                         .map_err(Unsupported::from)?;
-                if instantiated.parameters.as_ref() != selected_parameters
-                    || instantiated.result != selected_result
+                if instantiated.parameters.as_ref() != source_parameters
+                    || instantiated.result != source_result
                 {
                     return Err(declined!(
                         "a `super` call to `{name}` whose checked class application disagrees with its declaration"
@@ -1053,9 +1091,11 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     .declared_params
                     .as_deref()
                     .unwrap_or(fact.params.as_slice());
-                let parameters = parameters.to_vec();
-                let physical_parameters = fact.physical_params.clone();
-                let physical_result = fact.physical_ret;
+                let carried = krusty::backend::class_tables::module_slots::carried;
+                let (parameters, _) = carried(parameters, source_result, suspend);
+                let parameters = parameters.into_vec();
+                let (physical_parameters, physical_result) =
+                    carried(&fact.physical_params, fact.physical_ret, suspend);
                 if parameters.len() != selected_parameters.len()
                     || physical_parameters.len() != parameters.len()
                 {

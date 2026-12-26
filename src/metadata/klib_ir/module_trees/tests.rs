@@ -87,6 +87,28 @@ fn a_tree_that_fails_to_decode_reports_when_asked_and_leaves_the_others_answerin
     assert!(lazy.tree(other).is_some());
 }
 
+#[test]
+fn the_structure_answers_whether_a_function_is_inline_as_its_decoded_tree_does() {
+    let archive = fixture();
+    let lazy = open_declaration_trees(&archive).expect("the fixture indexes");
+    let eager = read_declaration_trees(&archive).expect("the fixture decodes");
+    let signatures: Vec<_> = lazy.function_signatures().cloned().collect();
+    assert!(!signatures.is_empty());
+    for signature in &signatures {
+        let (_, function) = eager.function(signature).expect("the function decodes");
+        assert_eq!(
+            lazy.is_inline_function(signature),
+            Some(function.base.flags & crate::metadata::function_flags::IS_INLINE != 0),
+            "{signature:?}"
+        );
+    }
+    assert_eq!(
+        lazy.decoded_tree_count(),
+        0,
+        "the answer comes from the structure"
+    );
+}
+
 /// The library the exact Native producer builds from the body-local-function fixture, or `None`
 /// where no distribution is provisioned.
 fn body_local_function_library() -> Option<(KlibArchive, std::path::PathBuf)> {
