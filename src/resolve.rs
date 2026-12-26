@@ -16453,7 +16453,7 @@ fun use() {
     }
 
     #[test]
-    fn non_unit_lambda_still_requires_an_exhaustive_trailing_when() {
+    fn non_unit_lambda_with_a_non_exhaustive_trailing_when_is_a_result_mismatch() {
         let (errors, _) = check(
             "fun consumeInt(block: () -> Int): Int = block()\n\
              fun valueWhen(value: Int): Int =\n\
@@ -16462,12 +16462,12 @@ fun use() {
 
         assert_eq!(
             errors,
-            ["'when' expression must be exhaustive. Add an 'else' branch."]
+            ["Return type mismatch: expected 'Int', actual 'Unit'."]
         );
     }
 
     #[test]
-    fn non_unit_member_lambda_still_requires_an_exhaustive_trailing_when() {
+    fn non_unit_member_lambda_with_a_non_exhaustive_trailing_when_is_a_result_mismatch() {
         let (errors, _) = check(
             "class Consumer {\n\
                  fun consumeInt(block: () -> Int): Int = block()\n\
@@ -16478,12 +16478,12 @@ fun use() {
 
         assert_eq!(
             errors,
-            ["'when' expression must be exhaustive. Add an 'else' branch."]
+            ["Return type mismatch: expected 'Int', actual 'Unit'."]
         );
     }
 
     #[test]
-    fn non_unit_safe_call_member_lambda_still_requires_an_exhaustive_trailing_when() {
+    fn non_unit_safe_call_member_lambda_with_a_non_exhaustive_trailing_when_is_a_result_mismatch() {
         let (errors, _) = check(
             "class Consumer {\n\
                  fun consumeInt(block: () -> Int): Int = block()\n\
@@ -16494,7 +16494,7 @@ fun use() {
 
         assert_eq!(
             errors,
-            ["'when' expression must be exhaustive. Add an 'else' branch."]
+            ["Return type mismatch: expected 'Int', actual 'Unit'."]
         );
     }
 
