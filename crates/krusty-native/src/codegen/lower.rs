@@ -2501,6 +2501,12 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
                     None,
                 )
             }
+            IrExpr::PropertyRead {
+                receiver: Some(receiver),
+                owner,
+                declaration: Some(declaration),
+                ..
+            } => self.generated_property_read(owner, declaration, receiver),
             IrExpr::Checked(ref checked_op)
                 if let IrCheckedOperation::PropertyReference { .. } = &**checked_op =>
             {

@@ -624,12 +624,19 @@ fn add_lambda_composer_parameters(ir: &mut IrFile, lambda: &ComposableLambda) {
             )
         })
         .collect::<Vec<_>>();
+    let function_type = runtime::composable_function(&lambda.parameter_types());
     for copy in copies {
-        if let IrExpr::Lambda { inline_body, .. } = &mut ir.exprs[copy as usize] {
+        if let IrExpr::Lambda {
+            arity, inline_body, ..
+        } = &mut ir.exprs[copy as usize]
+        {
+            // A copy describes the same function, which now takes the composer and `$changed`.
+            *arity = composer_arity(lambda.parameters.len());
             if let Some(template) = inline_body.take() {
                 retire_library_calls(ir, template);
             }
         }
+        ir.set_logical_type(copy, function_type);
     }
 }
 
