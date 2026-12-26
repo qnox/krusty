@@ -131,8 +131,34 @@ impl Emitter<'_> {
         self.must_spill_across_with(e, &mut visited_finalizers)
     }
 
+    /// A suspend lambda spliced into a regenerated copy stands where kotlinc's `$$forInline` body
+    /// invoked it: the operands below it are held in locals across it as across any suspension.
+    pub(super) fn is_spliced_suspend_lambda_in_copy(&self, mut e: u32) -> bool {
+        if self.regenerated_inline_template().is_none() {
+            return false;
+        }
+        loop {
+            match self.ir.expr(e) {
+                IrExpr::Block {
+                    stmts,
+                    value: Some(value),
+                } if stmts.is_empty() => e = *value,
+                IrExpr::TypeOp {
+                    op: krusty::ir::IrTypeOp::ImplicitCoercion,
+                    arg,
+                    ..
+                } => e = *arg,
+                IrExpr::Block { stmts, .. } => return self.binds_inlined_suspend_lambda(stmts),
+                _ => return false,
+            }
+        }
+    }
+
     fn must_spill_across_with(&self, e: u32, visited_finalizers: &mut HashSet<u32>) -> bool {
-        if self.machine_suspensions.contains_key(&e) || self.is_inlined_invoke(e) {
+        if self.machine_suspensions.contains_key(&e)
+            || self.is_inlined_invoke(e)
+            || self.is_spliced_suspend_lambda_in_copy(e)
+        {
             return true;
         }
         match self.ir.expr(e) {
@@ -221,7 +247,9 @@ impl Emitter<'_> {
 
     /// Whether `e` is itself a suspension point of the method's machine or an inlined invoke.
     pub(super) fn is_suspension_point(&self, e: u32) -> bool {
-        self.machine_suspensions.contains_key(&e) || self.is_inlined_invoke(e)
+        self.machine_suspensions.contains_key(&e)
+            || self.is_inlined_invoke(e)
+            || self.is_spliced_suspend_lambda_in_copy(e)
     }
 
     /// Whether operands already on the stack must be moved to temporaries before `e` is emitted.

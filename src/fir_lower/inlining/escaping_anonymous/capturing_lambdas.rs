@@ -554,7 +554,7 @@ pub(super) fn splice_lifted_body(
     Ok(())
 }
 
-fn spliced_continuation_binding(
+pub(in crate::fir_lower::inlining) fn spliced_continuation_binding(
     ir: &mut crate::ir::IrFile,
     invocation: ExprId,
     slot: u32,
