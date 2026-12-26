@@ -62,6 +62,10 @@ pub(super) fn bind_synthesized_getter(ir: &mut IrFile, call: ExprId, class: Clas
                 "synthesized getter call {call} on class {class} names field {field}, which is not a property"
             )
         });
+    // The getter returns the property's declared type, so a value-class result is the carrier its
+    // mangled accessor hands back, as at a source read of the property.
+    let declared = ir.classes[class as usize].properties[property].ty;
+    ir.call_declared_ret.insert(call, declared);
     ir.synthesized_accessor_calls.insert(
         call,
         SynthesizedAccessorCall {
