@@ -934,6 +934,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             associated_access_owner: None,
             companion_associated: false,
             formals: Vec::new(),
+            formal_bounds: Vec::new(),
             ty: Ty::Error,
             context_count,
             context_param_names: self.property_context_parameter_names(declaration, context_count),
@@ -1522,7 +1523,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             {
                 let generic = GenericSig {
                     formals: formals.clone(),
-                    formal_bounds,
+                    formal_bounds: formal_bounds.clone(),
                     receiver,
                     params: context_parameters.clone(),
                     ret: public_ty,
@@ -1530,10 +1531,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 };
                 getter.generic_sig = Some(Box::new(generic.clone()));
                 if let Some(setter) = &mut setter {
-                    let mut setter_generic = generic;
-                    setter_generic.params.push(public_ty);
-                    setter_generic.ret = Ty::Unit;
-                    setter.generic_sig = Some(Box::new(setter_generic));
+                    setter.generic_sig = Some(Box::new(generic.for_property_setter(public_ty)));
                 }
             }
             let setter_visibility = self
@@ -1559,6 +1557,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 associated_access_owner: None,
                 companion_associated: false,
                 formals,
+                formal_bounds,
                 // Property lookup exposes the declared Kotlin type. A narrower explicit backing
                 // field is storage visible only while checking the declaring body's lexical
                 // `field`/own-property access and is already published separately on PropertyHeader.
@@ -1946,7 +1945,7 @@ impl<'a> StreamedModuleSymbols<'a> {
             if !formals.is_empty() {
                 let generic = GenericSig {
                     formals: formals.clone(),
-                    formal_bounds,
+                    formal_bounds: formal_bounds.clone(),
                     receiver,
                     params: context_parameters.clone(),
                     ret: public_ty,
@@ -1954,10 +1953,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                 };
                 getter.generic_sig = Some(Box::new(generic.clone()));
                 if let Some(setter) = &mut setter {
-                    let mut setter_generic = generic;
-                    setter_generic.params.push(public_ty);
-                    setter_generic.ret = Ty::Unit;
-                    setter.generic_sig = Some(Box::new(setter_generic));
+                    setter.generic_sig = Some(Box::new(generic.for_property_setter(public_ty)));
                 }
             }
             let setter_visibility = self
@@ -1976,6 +1972,7 @@ impl<'a> StreamedModuleSymbols<'a> {
                     .filter(|_| header.flags.has(DeclarationFlags::COMPANION_BLOCK_MEMBER)),
                 companion_associated: associated_classifier.is_some(),
                 formals,
+                formal_bounds,
                 ty: read_ty,
                 context_count,
                 context_param_names: self

@@ -374,25 +374,19 @@ fn specialize_declared_callables(
         // mention the declaring classifier's formals (`Parent<X>.val <T : X> T.x`), so specialize
         // only the applied copy while the declaration table retains the raw signature for
         // diagnostics. Property-owned formals were removed from `bindings` above and stay open.
-        let mut refreshed = crate::fx_hash::HashMap::default();
-        if let Some(signature) = &mut property.getter.generic_sig {
-            let declared_bounds = (0..signature.formals.len())
-                .map(|ordinal| signature.primary_formal_bound(ordinal))
-                .collect::<Vec<_>>();
-            for bounds in &mut signature.formal_bounds {
-                for bound in bounds {
-                    *bound = ty_subst_keep_unbound(*bound, &bindings);
-                }
-            }
-            refreshed = applied_formal_bounds::refreshed_formal_bounds(signature, &declared_bounds);
-            if !refreshed.is_empty() {
-                let refresh =
-                    |ty: Ty| crate::types::ty_with_transitive_param_bounds(ty, &refreshed);
-                signature.receiver = signature.receiver.map(refresh);
-                signature.params = signature.params.iter().map(|ty| refresh(*ty)).collect();
-                signature.ret = refresh(signature.ret);
+        let declared_bounds = (0..property.formals.len())
+            .map(|ordinal| property.primary_formal_bound(ordinal))
+            .collect::<Vec<_>>();
+        for bounds in &mut property.formal_bounds {
+            for bound in bounds {
+                *bound = ty_subst_keep_unbound(*bound, &bindings);
             }
         }
+        let refreshed = applied_formal_bounds::refreshed_formal_bounds_for(
+            &property.formals,
+            &mut property.formal_bounds,
+            &declared_bounds,
+        );
         if !refreshed.is_empty() {
             let refresh = |ty: Ty| crate::types::ty_with_transitive_param_bounds(ty, &refreshed);
             property.ty = refresh(property.ty);
@@ -407,21 +401,32 @@ fn specialize_declared_callables(
             }
         }
         property.getter.ret = property.ty;
+        if let Some(signature) = &mut property.getter.generic_sig {
+            applied_formal_bounds::sync_accessor_generic_sig(
+                signature,
+                &property.formals,
+                &property.formal_bounds,
+                &bindings,
+                &refreshed,
+            );
+        }
         if let Some(setter) = &mut property.setter {
             specialize_callable(source, setter, &bindings);
-            if let Some(signature) = &mut setter.generic_sig {
-                for bounds in &mut signature.formal_bounds {
-                    for bound in bounds {
-                        *bound = ty_subst_keep_unbound(*bound, &bindings);
-                    }
-                }
-            }
             if !refreshed.is_empty() {
                 setter.params = setter
                     .params
                     .iter()
                     .map(|ty| crate::types::ty_with_transitive_param_bounds(*ty, &refreshed))
                     .collect();
+            }
+            if let Some(signature) = &mut setter.generic_sig {
+                applied_formal_bounds::sync_accessor_generic_sig(
+                    signature,
+                    &property.formals,
+                    &property.formal_bounds,
+                    &bindings,
+                    &refreshed,
+                );
             }
         }
         if super::raw_member_view::is_raw_receiver(receiver) {
@@ -1302,21 +1307,14 @@ pub(crate) fn property_declaration_identity(
 fn property_override_input_shape<'a>(
     property: &'a crate::libraries::PropertyInfo,
 ) -> OverrideInputShape<'a> {
-    let (formals, formal_bounds) = match property.getter.generic_sig.as_ref() {
-        Some(signature) => (
-            property.formals.as_slice(),
-            signature.formal_bounds.as_slice(),
-        ),
-        None => (property.formals.as_slice(), &[][..]),
-    };
     let context_count = property.context_count.min(property.getter.params.len());
     OverrideInputShape {
         params: &property.getter.params[..context_count],
         receiver: (property.kind == PropKind::MemberExtension)
             .then_some(property.receiver)
             .flatten(),
-        formals,
-        formal_bounds,
+        formals: property.formals.as_slice(),
+        formal_bounds: property.formal_bounds.as_slice(),
         context_count: property.context_count,
         suspend: false,
     }
@@ -2954,6 +2952,7 @@ mod tests {
                 associated_access_owner: None,
                 companion_associated: false,
                 formals: Vec::new(),
+                formal_bounds: Vec::new(),
                 ty: Ty::String,
                 context_count: 0,
                 context_param_names: Vec::new(),

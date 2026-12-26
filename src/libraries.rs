@@ -114,6 +114,7 @@ pub(crate) use dependency_body_contract::{
 };
 pub(crate) use dependency_body_modifiers::KlibBodyDeclarationModifiers;
 pub use dependency_callable_signature::DependencyCallableSignature;
+pub(crate) use generic_signature::primary_formal_bound;
 pub use inline_kind::InlineKind;
 pub use klib_body_accessor::DependencyGetterSignature;
 pub(crate) use klib_body_accessor::{KlibAccessorRole, KlibBodyAccessor};
@@ -1850,6 +1851,9 @@ pub struct PropertyInfo {
     pub companion_associated: bool,
     /// The property's own formal type parameters (`val <T> List<T>.foo`); empty for a plain property.
     pub formals: Vec<crate::types::TyParamName>,
+    /// Declared upper bounds parallel to [`Self::formals`]. An empty slot denotes Kotlin's
+    /// implicit nullable `Any?` bound.
+    pub formal_bounds: Vec<Vec<Ty>>,
     /// The property's declared type.
     pub ty: Ty,
     /// Number of leading context parameters in each accessor's parameter list.
@@ -1936,6 +1940,11 @@ impl PropertyInfo {
             self.kind == PropKind::Extension,
             self.context_count,
         )
+    }
+
+    /// The first declared upper bound at `index`, or Kotlin's implicit `Any?` when none was written.
+    pub fn primary_formal_bound(&self, index: usize) -> Ty {
+        generic_signature::primary_formal_bound(&self.formal_bounds, index)
     }
 
     /// Whether this declaration participates in property-read selection.

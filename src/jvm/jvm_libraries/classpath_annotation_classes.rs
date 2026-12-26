@@ -145,6 +145,7 @@ pub(super) fn java_annotation_element_properties(
             associated_access_owner: None,
             companion_associated: false,
             formals: Vec::new(),
+            formal_bounds: Vec::new(),
             ty,
             context_count: 0,
             context_param_names: Vec::new(),

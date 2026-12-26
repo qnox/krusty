@@ -481,6 +481,7 @@ mod tests {
             associated_classifier: None,
             associated_access_owner: None,
             companion_associated: false,
+            formal_bounds: vec![Vec::new(); formals.len()],
             formals,
             ty,
             context_count: 0,

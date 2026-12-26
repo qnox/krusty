@@ -17407,6 +17407,7 @@ fun box(): String {
                 let parameter = Ty::ty_param("T", Ty::nullable(Ty::obj("kotlin/Any")));
                 let (supertypes, supertype_templates, declared_callables, type_parameters) =
                     if internal == foo {
+                        use crate::fir::{ExternalCallableId, ExternalPropertyId};
                         let mut getter = crate::libraries::LibraryCallable::library(
                             foo,
                             "getProp",
@@ -17415,10 +17416,8 @@ fun box(): String {
                             Ty::String,
                             "(Ljava/lang/Object;)Ljava/lang/String;",
                         );
-                        getter.external_identity =
-                            Some(crate::fir::ExternalCallableId::from_raw(1));
-                        getter.external_property_identity =
-                            Some(crate::fir::ExternalPropertyId::from_raw(1));
+                        getter.external_identity = Some(ExternalCallableId::from_raw(1));
+                        getter.external_property_identity = Some(ExternalPropertyId::from_raw(1));
                         let property = crate::libraries::PropertyInfo {
                             stores_backing_field: false,
                             return_value_status: None,
@@ -17429,6 +17428,7 @@ fun box(): String {
                             associated_access_owner: None,
                             companion_associated: false,
                             formals: Vec::new(),
+                            formal_bounds: Vec::new(),
                             ty: Ty::String,
                             context_count: 0,
                             context_param_names: Vec::new(),

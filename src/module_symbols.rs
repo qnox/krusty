@@ -912,10 +912,10 @@ impl<'a> ModuleSymbols<'a> {
             });
             getter.generic_sig = getter_generic.clone().map(Box::new);
             if let Some(setter) = &mut setter {
-                if let Some(mut setter_generic) = getter_generic {
-                    setter_generic.params.push(declaration.ret());
-                    setter_generic.ret = Ty::Unit;
-                    setter.generic_sig = Some(Box::new(setter_generic));
+                if let Some(setter_generic) = getter_generic {
+                    setter.generic_sig = Some(Box::new(
+                        setter_generic.for_property_setter(declaration.ret()),
+                    ));
                 }
             }
             PropertyInfo {
@@ -928,6 +928,7 @@ impl<'a> ModuleSymbols<'a> {
                 associated_access_owner: None,
                 companion_associated: false,
                 formals: crate::types::TyParamName::all(declaration.type_params()),
+                formal_bounds: declaration.formal_bounds().to_vec(),
                 ty: declaration.ret(),
                 context_count: declaration.context_params().len(),
                 context_param_names: declaration.context_param_names().to_vec(),
@@ -1307,6 +1308,7 @@ fn source_property(
         associated_access_owner: None,
         companion_associated: false,
         formals: Vec::new(),
+        formal_bounds: Vec::new(),
         ty: property.ty,
         context_count: property.context_params.len(),
         context_param_names: property.context_param_names.clone(),
@@ -1573,6 +1575,12 @@ impl SymbolSource for ModuleSymbols<'_> {
                 associated_access_owner: None,
                 companion_associated: false,
                 formals: crate::types::TyParamName::all(&property.formals),
+                formal_bounds: property
+                    .formal_bounds
+                    .iter()
+                    .copied()
+                    .map(|bound| vec![bound])
+                    .collect(),
                 ty: read_ty,
                 context_count: property.context_params.len(),
                 context_param_names: property.context_param_names.clone(),
