@@ -39,6 +39,7 @@ mod declaration_results;
 mod delegated_calls;
 mod delegated_properties;
 mod dependency_templates;
+mod elvis_chain;
 #[cfg(test)]
 mod entry_point_tests;
 mod equals_guards;
