@@ -182,6 +182,18 @@ static const KType *const kt_string_builder_interfaces[] = {&kt_type_char_sequen
                               .interfaces = ifaces,                                                \
                               .interface_count = (uint32_t)(sizeof(ifaces) / sizeof((ifaces)[0]))};
 
+#define KT_ORDERED_TYPE(identifier, package, simple, size, count, offsets, ifaces, order)         \
+    const KType identifier = {KT_NAMED(package, simple),                                           \
+                              .instance_size = size,                                               \
+                              .reference_count = count,                                            \
+                              .reference_offsets = offsets,                                        \
+                              .super = &kt_type_any,                                               \
+                              .vtable = kt_builtin_vtable,                                         \
+                              .vtable_length = 3,                                                  \
+                              .interfaces = ifaces,                                                \
+                              .interface_count = (uint32_t)(sizeof(ifaces) / sizeof((ifaces)[0])), \
+                              .order_kind = order};
+
 #define KT_TYPE(identifier, package, simple, size, count, offsets)                                 \
     const KType identifier = {KT_NAMED(package, simple),                                           \
                               .instance_size = size,                                               \
@@ -316,15 +328,15 @@ KByteArray *kt_bytes_new(kt_int length) {
 static const uint32_t kt_string_references[] = {offsetof(KObject, as.string.storage),
                                                 offsetof(KString, checkpoints)};
 
-KT_TYPE_WITH(kt_type_string, "kotlin.", "String", sizeof(KString), 2, kt_string_references, kt_text_interfaces)
-KT_TYPE_WITH(kt_type_byte, "kotlin.", "Byte", sizeof(KObject), 0, NULL, kt_number_interfaces)
-KT_TYPE_WITH(kt_type_short, "kotlin.", "Short", sizeof(KObject), 0, NULL, kt_number_interfaces)
-KT_TYPE_WITH(kt_type_int, "kotlin.", "Int", sizeof(KObject), 0, NULL, kt_number_interfaces)
-KT_TYPE_WITH(kt_type_long, "kotlin.", "Long", sizeof(KObject), 0, NULL, kt_number_interfaces)
-KT_TYPE_WITH(kt_type_char, "kotlin.", "Char", sizeof(KObject), 0, NULL, kt_comparable_interfaces)
-KT_TYPE_WITH(kt_type_boolean, "kotlin.", "Boolean", sizeof(KObject), 0, NULL, kt_comparable_interfaces)
-KT_TYPE_WITH(kt_type_float, "kotlin.", "Float", sizeof(KObject), 0, NULL, kt_number_interfaces)
-KT_TYPE_WITH(kt_type_double, "kotlin.", "Double", sizeof(KObject), 0, NULL, kt_number_interfaces)
+KT_ORDERED_TYPE(kt_type_string, "kotlin.", "String", sizeof(KString), 2, kt_string_references, kt_text_interfaces, KT_ORDER_STRING)
+KT_ORDERED_TYPE(kt_type_byte, "kotlin.", "Byte", sizeof(KObject), 0, NULL, kt_number_interfaces, KT_ORDER_BYTE)
+KT_ORDERED_TYPE(kt_type_short, "kotlin.", "Short", sizeof(KObject), 0, NULL, kt_number_interfaces, KT_ORDER_SHORT)
+KT_ORDERED_TYPE(kt_type_int, "kotlin.", "Int", sizeof(KObject), 0, NULL, kt_number_interfaces, KT_ORDER_INT)
+KT_ORDERED_TYPE(kt_type_long, "kotlin.", "Long", sizeof(KObject), 0, NULL, kt_number_interfaces, KT_ORDER_LONG)
+KT_ORDERED_TYPE(kt_type_char, "kotlin.", "Char", sizeof(KObject), 0, NULL, kt_comparable_interfaces, KT_ORDER_CHAR)
+KT_ORDERED_TYPE(kt_type_boolean, "kotlin.", "Boolean", sizeof(KObject), 0, NULL, kt_comparable_interfaces, KT_ORDER_BOOLEAN)
+KT_ORDERED_TYPE(kt_type_float, "kotlin.", "Float", sizeof(KObject), 0, NULL, kt_number_interfaces, KT_ORDER_FLOAT)
+KT_ORDERED_TYPE(kt_type_double, "kotlin.", "Double", sizeof(KObject), 0, NULL, kt_number_interfaces, KT_ORDER_DOUBLE)
 KT_TYPE(kt_type_unit, "kotlin.", "Unit", sizeof(KObject), 0, NULL)
 KT_TYPE(kt_type_nothing, "kotlin.", "Nothing", sizeof(KObject), 0, NULL)
 
@@ -333,10 +345,10 @@ KT_TYPE(kt_type_nothing, "kotlin.", "Nothing", sizeof(KObject), 0, NULL)
    ask questions of, since `4294967295u` is that `Int`'s bits and not its value. A descriptor of its
    own is what keeps `1u as? Int` false and makes a boxed one render its value; the bits live in the
    signed field of the matching width, and only the descriptor says how to read them. */
-KT_TYPE_WITH(kt_type_ubyte, "kotlin.", "UByte", sizeof(KObject), 0, NULL, kt_comparable_interfaces)
-KT_TYPE_WITH(kt_type_ushort, "kotlin.", "UShort", sizeof(KObject), 0, NULL, kt_comparable_interfaces)
-KT_TYPE_WITH(kt_type_uint, "kotlin.", "UInt", sizeof(KObject), 0, NULL, kt_comparable_interfaces)
-KT_TYPE_WITH(kt_type_ulong, "kotlin.", "ULong", sizeof(KObject), 0, NULL, kt_comparable_interfaces)
+KT_ORDERED_TYPE(kt_type_ubyte, "kotlin.", "UByte", sizeof(KObject), 0, NULL, kt_comparable_interfaces, KT_ORDER_UBYTE)
+KT_ORDERED_TYPE(kt_type_ushort, "kotlin.", "UShort", sizeof(KObject), 0, NULL, kt_comparable_interfaces, KT_ORDER_USHORT)
+KT_ORDERED_TYPE(kt_type_uint, "kotlin.", "UInt", sizeof(KObject), 0, NULL, kt_comparable_interfaces, KT_ORDER_UINT)
+KT_ORDERED_TYPE(kt_type_ulong, "kotlin.", "ULong", sizeof(KObject), 0, NULL, kt_comparable_interfaces, KT_ORDER_ULONG)
 
 #undef KT_TYPE
 
