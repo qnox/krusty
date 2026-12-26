@@ -30,19 +30,6 @@
 struct KObject {
     KObjectHeader header;
     union {
-        struct {
-            /* The heap byte array holding the text, or NULL when `bytes` points into static
-               storage (a literal). This is the string type's one reference field: it is what
-               keeps the text alive exactly as long as the string. */
-            KRef storage;
-            const char *bytes;
-            kt_int byte_length;
-            /* The text's length in UTF-16 units plus one, once `kt_string_length` has counted it;
-               zero until then. A string's text never changes, so it is normally counted at most
-               once. INT32_MAX units cannot be encoded with this sentinel and remain uncached. A
-               count equal to `byte_length` says every byte is ASCII: `s[i]` is then byte `i`. */
-            kt_int units_plus_one;
-        } string;
         kt_byte byte_value;
         kt_short short_value;
         kt_int int_value;
@@ -54,7 +41,17 @@ struct KObject {
     } as;
 };
 
-/* A string: the built-in object, followed by where the last `s[i]` on non-ASCII text stopped.
+/* A string: one heap object holding its text, so a string costs one allocation, one header and one
+   thing for the collector to mark however long it is.
+
+   The text follows the fixed fields (`kt_string_bytes`) and ends in a zero byte that `byte_length`
+   does not count, so it is also a C string and an end pointer into it stays inside the object. A
+   string's text never changes, so a view of a part of it would only save a copy; `substring` copies
+   as Kotlin/Native's does.
+
+   `units_plus_one` is the text's length in UTF-16 units plus one, once `kt_string_length` has counted
+   it; zero until then. INT32_MAX units cannot be encoded with this sentinel and remain uncached. A
+   count equal to `byte_length` says every byte is ASCII: `s[i]` is then byte `i`.
 
    Kotlin indexes a string by UTF-16 unit and the text is stored as UTF-8, so finding unit `i`
    walks the bytes. A scan `for (i in s.indices) s[i]` would walk from the start each time and be
@@ -63,16 +60,19 @@ struct KObject {
    read and written whole: two threads indexing the same string see one or the other position,
    never a mix. Zero is the start of the text. */
 typedef struct KString {
-    KObject object;
+    KObjectHeader header;
+    kt_int byte_length;
+    kt_int units_plus_one;
     uint64_t cursor;
     /* A table of checkpoints (see `kt_string_checkpoints`) that bounds the walk of any lookup on
        non-ASCII text, or NULL until a lookup far from every other known place builds it. It is a
        reference the collector traces, written once with release ordering when complete. */
     KRef checkpoints;
+    char text[];
 } KString;
 
 /* A `StringBuilder`: a growable UTF-8 buffer. `units_plus_one` and `cursor` serve it the way the
-   same-named facts serve a string (`KObject.as.string.units_plus_one`, `KString.cursor`), but its
+   same-named facts serve a string (`KString.units_plus_one`, `KString.cursor`), but its
    text changes, so they are kept honest by the operations that change it: an append extends the
    unit count and leaves the cursor, which lies in the old prefix, and every other change resets
    both to unknown. */
@@ -169,8 +169,13 @@ static inline char *kt_bytes_of(KByteArray *array) { return (char *)(array + 1);
 
 KByteArray *kt_bytes_new(kt_int length);
 
-/* A string naming `byte_length` bytes at `bytes`, kept alive by `storage` (NULL for static text). */
-KRef kt_string_of(KRef storage, const char *bytes, kt_int byte_length);
+/* The text of a string, which is `byte_length` bytes followed by a zero byte. */
+static inline char *kt_string_bytes(KRef string) { return ((KString *)string)->text; }
+static inline kt_int kt_string_byte_length(KRef string) { return ((KString *)string)->byte_length; }
+
+/* A string of `byte_length` bytes whose text the caller fills in through `kt_string_bytes`; the
+   zero byte after it is already written. */
+KRef kt_string_alloc(kt_int byte_length);
 
 /* The read-only list's layout, which every list shape begins with, and a reference array's
    elements. */
