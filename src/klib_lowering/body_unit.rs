@@ -1949,6 +1949,17 @@ impl<'s> CallLinker for Linker<'_, 's> {
         })
     }
 
+    fn true_after_return(
+        &self,
+        callee: &KlibPublicIdSignature,
+    ) -> Result<Vec<usize>, KlibBodyDeclineReason> {
+        let identity = self.callee_identity(callee)?;
+        Ok(match self.sources.callees.get(&identity) {
+            Some(KlibCalleeFact::Selected([selected, ..])) => selected.true_after_return(),
+            _ => Vec::new(),
+        })
+    }
+
     fn link_super(
         &mut self,
         ir: &mut IrFile,
