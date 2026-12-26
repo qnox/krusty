@@ -22578,7 +22578,7 @@ fn member_extension_function_with(
         candidates.push(member_extension_selection::candidate(&shape, instantiated));
     }
     member_extension_selection::retain_selected(&mut candidates, selection);
-    let mut maximal =
+    let maximal =
         member_extension_selection::maximal_member_extensions(oracle, &candidates, |candidate| {
             candidate.priority
         });
@@ -22593,12 +22593,10 @@ fn member_extension_function_with(
             },
         ));
     }
-    let best = maximal
-        .iter()
-        .map(|index| candidates[*index].score.rank)
-        .max()
-        .unwrap_or_default();
-    maximal.retain(|index| candidates[*index].score.rank == best);
+    let maximal =
+        member_extension_selection::retain_ranked(source, &candidates, maximal, |candidate| {
+            &candidate.ranked
+        });
     match maximal.as_slice() {
         [index] => MemberExtensionFunctionSelection::Selected(Box::new(candidates[*index].clone())),
         _ => MemberExtensionFunctionSelection::Ambiguous(
@@ -24312,7 +24310,7 @@ pub(crate) struct MemberExtensionFunctionCandidate {
     diagnostic_candidate: crate::libraries::FunctionInfo,
     priority: MemberExtensionPriority,
     dispatch_receiver: ImplicitReceiver,
-    score: member_extension_selection::CandidateScore,
+    ranked: member_extension_instantiation::RankedMemberExtension,
     physical_receiver: Ty,
     extension_receiver: Ty,
     /// Full semantic parameters (contexts first) and the source-visible subset.
