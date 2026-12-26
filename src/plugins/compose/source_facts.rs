@@ -28,6 +28,7 @@ mod composable_types;
 mod declarations;
 mod inline_library_calls;
 mod property_reads;
+mod static_values;
 pub(super) use branches::{BranchGroup, BranchGroups};
 use branches::{Branched, GroupPlacement};
 use call_values::{argument_state, capture_kind, CallValues, CaptureKind};
@@ -43,6 +44,7 @@ use declarations::{
 use inline_library_calls::{
     file_reference, has_result, unexpanded_marker_refusals, InlineCallMarker, LambdaPlacement,
 };
+use static_values::StaticValues;
 
 /// The Compose facts of one file.
 pub struct ComposeFileFacts {
@@ -586,9 +588,8 @@ pub(super) fn record(
             include_lambda_calls(ir, &lambda_arguments, &calls, &mut direct_calls);
             continue;
         }
-        // The recompose lambda is numbered after the composable lambdas the function passes, those
-        // that stay in it; a sequence that also numbers another lambda, of the function's own or of
-        // an overload's, is not placed yet.
+        // The recompose lambda is numbered after the lambdas the function keeps and the lambdas of
+        // the overloads written before it.
         let lifting = crate::ir::IrLiftingSequence {
             source: source.source,
             owner: declaration.member.as_ref().map_or_else(
@@ -597,29 +598,6 @@ pub(super) fn record(
             ),
             container: declaration.name.as_str().into(),
         };
-        let relocated = lambda_arguments
-            .iter()
-            .map(|argument| argument.implementation)
-            .chain(
-                inlined
-                    .iter()
-                    .filter_map(|&lambda| match ir.exprs[lambda as usize] {
-                        IrExpr::Lambda { impl_fn, .. } => Some(impl_fn),
-                        _ => None,
-                    }),
-            )
-            .collect::<Vec<_>>();
-        if ir.lifts_other_than(&lifting, &relocated) {
-            rejections.push(PluginRejection {
-refusal: true,
-                span,
-                message: unsupported(
-                    "a composable function whose lambda numbering another lambda or overload shares",
-                ),
-            });
-            include_lambda_calls(ir, &lambda_arguments, &calls, &mut direct_calls);
-            continue;
-        }
         if let Some(what) = unsupported_lambda_use(
             ir,
             source,
@@ -1701,7 +1679,7 @@ pub(super) fn takes_composer_frame(synthetic: &[Ty], parameters: usize, defaults
     };
     let words = super::restart_groups::changed_ints(parameters) as usize + default_words;
     matches!(synthetic, [composer, rest @ ..]
-        if composer.obj_internal().is_some_and(|name| name.matches(super::runtime::COMPOSER))
+        if composer.non_null().obj_internal().is_some_and(|name| name.matches(super::runtime::COMPOSER))
             && rest.len() == words
             && rest.iter().all(|word| *word == Ty::Int))
 }
@@ -2234,6 +2212,11 @@ impl BodyScope<'_> {
         let IrExpr::Lambda { captures, .. } = &ir.exprs[argument.lambda as usize] else {
             unreachable!("a lambda argument is a lambda");
         };
+        let static_values = StaticValues {
+            ir,
+            source: self.source,
+            runtime: self.runtime,
+        };
         let local_captures = captures
             .iter()
             .map(
@@ -2247,7 +2230,7 @@ impl BodyScope<'_> {
                         }
                     }
                     (&IrExpr::GetValue(index), Memoization::Instance { caller }) => {
-                        capture_kind(ir, caller, index)
+                        capture_kind(&static_values, caller, capture, index)
                     }
                     _ => CaptureKind::Parameter,
                 },
@@ -2828,6 +2811,15 @@ mod composer_frame_tests {
             &[composer(), Ty::Int, Ty::Int],
             3,
             true
+        ));
+    }
+
+    #[test]
+    fn a_nullable_composer_is_the_frame_a_klib_declares() {
+        assert!(takes_composer_frame(
+            &[Ty::nullable(composer()), Ty::Int],
+            3,
+            false
         ));
     }
 

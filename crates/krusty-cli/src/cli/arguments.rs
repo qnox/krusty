@@ -324,6 +324,7 @@ pub(super) fn apply(
         "-jdk-home" => opts.jdk_home = Some(PathBuf::from(text)),
         "-Xjvm-enable-preview" => opts.jvm_enable_preview = flag,
         "-Xvalhalla-value-classes" => parsed.valhalla_value_classes = flag,
+        "-Xno-new-java-annotation-targets" => opts.no_new_java_annotation_targets = flag,
         "-Xno-param-assertions" => opts.no_param_assertions = flag,
         "-Xno-call-assertions" => opts.no_call_assertions = flag,
         "-Xno-receiver-assertions" => opts.no_receiver_assertions = flag,
@@ -448,6 +449,14 @@ pub(super) fn apply(
                 "unknown `-Xwhen-expressions` mode: {text}\nSupported modes: inline, indy"
             )),
         },
+        "-Xjsr305" => {
+            for value in list {
+                if !opts.jsr305.accept(value) {
+                    opts.errors
+                        .push(format!("unknown `-Xjsr305` value: {value}"));
+                }
+            }
+        }
         "-opt-in" => opts
             .opt_in
             .extend(list.iter().filter(|marker| !marker.is_empty()).cloned()),

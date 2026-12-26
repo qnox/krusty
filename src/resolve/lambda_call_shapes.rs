@@ -464,6 +464,7 @@ impl Checker<'_> {
             candidate.call_sig.lambda_receiver_params,
         );
         let semantic = candidate.semantic_signature();
+        let mut bounded_formals = Vec::new();
         let mut binds = self.mapped_generic_call_bindings(
             candidate,
             None,
@@ -481,9 +482,10 @@ impl Checker<'_> {
                 .ok()?;
             // Result context completes open variables; explicit, receiver and ordinary-argument
             // bindings remain authoritative and final applicability checks their compatibility.
-            for (formal, actual) in inferred {
-                binds.entry(formal).or_insert(actual);
-            }
+            // A variable only this bound solved stays open to the lambdas that produce it: the
+            // expected type is an upper constraint on it, not its value.
+            bounded_formals =
+                super::lambda_returns::merge_expected_result_bindings(&mut binds, None, inferred);
         }
         let is_packed = |index: usize, parameter| {
             is_packed_vararg_argument(
@@ -539,7 +541,7 @@ impl Checker<'_> {
                 } else {
                     param
                 };
-                functional_argument_expectation(
+                let mut expectation = functional_argument_expectation(
                     self.libraries,
                     &self.fed_source(),
                     &candidate.call_sig,
@@ -547,7 +549,12 @@ impl Checker<'_> {
                     parameter_index,
                     param,
                     Some(&semantic),
-                )
+                )?;
+                expectation.result_bounded = matches!(
+                    packed_vararg_element(declared, packed).non_null().kind(),
+                    TyKind::Fun(function) if crate::types::ty_mentions_param(function.ret, &bounded_formals)
+                );
+                Some(expectation)
             })
             .collect();
         let selected_parameters = argument_parameters
@@ -602,7 +609,7 @@ impl Checker<'_> {
             })
             .find_map(|o| {
                 let semantic = o.semantic_signature();
-                let mut binds = crate::fx_hash::HashMap::default();
+                let mut binds = crate::types::TyParamBindings::default();
                 if let Some(recv_sig) = semantic.receiver {
                     crate::symbol_resolver::unify_ty(recv_sig, receiver, &mut binds);
                 }
@@ -1078,6 +1085,7 @@ impl Checker<'_> {
             !semantic.formals.iter().any(|declared| declared == formal)
                 || fixed_expectation_formals.contains(formal)
         });
+        let mut expected_only_formals = Vec::new();
         if let Some(expected) = result_constraint.expected() {
             let contextual = self
                 .contextual_lambda_result_bindings(&result_semantic, expected)
@@ -1092,11 +1100,14 @@ impl Checker<'_> {
             );
             for (formal, actual) in self.expected_result_bindings(
                 &result_semantic,
-                evidence,
+                evidence.clone(),
                 (Some(argument_map), args),
                 contextual,
             ) {
                 if !fixed_expectation_formals.contains(&formal) {
+                    if !evidence.contains_key(formal.as_str()) {
+                        expected_only_formals.push(formal);
+                    }
                     binds.insert(formal, actual);
                     expectation_binds.insert(formal, actual);
                     fixed_expectation_formals.insert(formal);
@@ -1269,6 +1280,28 @@ impl Checker<'_> {
                 })
             })
             .collect::<Vec<_>>();
+        let bounded_results = fixed_expected_types
+            .iter()
+            .enumerate()
+            .map(|(argument, fixed)| {
+                let declared_return = argument_parameters.get(argument).and_then(|parameter| {
+                    match parameter.non_null().kind() {
+                        TyKind::Fun(function) => Some(function.ret),
+                        _ => None,
+                    }
+                });
+                fixed.is_some()
+                    && declared_return.is_some_and(|declared_return| {
+                        let mentioned = semantic.formals.iter().filter(|formal| {
+                            ty_mentions_param(declared_return, std::slice::from_ref(*formal))
+                        });
+                        mentioned
+                            .clone()
+                            .all(|formal| expected_only_formals.contains(formal))
+                            && mentioned.count() > 0
+                    })
+            })
+            .collect::<Vec<_>>();
         // Presence of a function-typed parameter is the expectation. Its input list may legitimately
         // be empty (`() -> T`); using `!parameters.is_empty()` erased that distinction and caused a
         // selected zero-argument inline lambda to be checked as an unlabelled standalone closure.
@@ -1292,6 +1325,7 @@ impl Checker<'_> {
             shape.param_types = Some(param_types);
             shape.expected_types = Some(expected_types);
             shape.fixed_expected_types = Some(fixed_expected_types);
+            shape.bounded_results = Some(bounded_results);
         }
         // The parameter's own function TYPE (already substituted into `param_types`) carries the
         // receiver's type ARGUMENTS (`Config<T>.() -> Unit` with `T` bound by this call) and the
@@ -1471,7 +1505,8 @@ impl Checker<'_> {
         vararg_index: Option<usize>,
         (parameter_indices, args): (Option<&[usize]>, &[ExprId]),
     ) -> crate::symbol_resolver::GSigBinds {
-        crate::symbol_resolver::infer_generic_call_bindings(
+        crate::symbol_resolver::infer_generic_call_bindings_from_symbols(
+            &self.fed_source(),
             signature,
             partial.iter().enumerate().filter_map(|(argument, actual)| {
                 let actual = (*actual)?;
@@ -2099,6 +2134,7 @@ impl Checker<'_> {
             ),
             expected_types: None,
             fixed_expected_types: None,
+            bounded_results: None,
             receivers: None,
             context_counts: None,
             boxes_captures: None,

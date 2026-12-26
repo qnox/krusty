@@ -56,16 +56,50 @@ impl Emitter<'_> {
         }
     }
 
+    /// The `entries` of the concrete enum `classifier`: its published static accessor, otherwise
+    /// the static field of this class's `$EntriesMappings` class (a Java enum has no accessor).
+    pub(super) fn emit_enum_entries_property(
+        &mut self,
+        classifier: krusty::types::TypeName,
+        code: &mut CodeBuilder,
+    ) {
+        let internal = krusty::jvm::names::owned_classfile_internal_name(classifier);
+        let Some(read) = entries_mappings::property_entries_read(
+            self.classifiers,
+            self.run,
+            &self.owner,
+            classifier,
+            &internal,
+        ) else {
+            self.run.set_emit_error(format!(
+                "the entries of {internal} are read, but it is not an enum declaration"
+            ));
+            return;
+        };
+        match read {
+            krusty::jvm::reified_arguments::EnumEntriesRead::Accessor {
+                owner,
+                name,
+                descriptor,
+            } => {
+                let method = self.cw.methodref(&owner, &name, &descriptor);
+                code.invokestatic(method, 0, 1);
+            }
+            krusty::jvm::reified_arguments::EnumEntriesRead::Mapping { class, field } => {
+                let field = self
+                    .cw
+                    .fieldref(&class, &field, "Lkotlin/enums/EnumEntries;");
+                code.getstatic(field, 1);
+            }
+        }
+    }
+
     pub(super) fn emit_enum_entries(&mut self, classifier: Ty, code: &mut CodeBuilder) {
         {
             let classifier = classifier.non_null();
             match classifier.kind() {
                 TyKind::Obj(classifier, _) => {
-                    let owner = classifier.render();
-                    let method =
-                        self.cw
-                            .methodref(&owner, "getEntries", "()Lkotlin/enums/EnumEntries;");
-                    code.invokestatic(method, 0, 1);
+                    self.emit_enum_entries_property(classifier, code);
                 }
                 TyKind::TyParam(identity, _) => {
                     self.emit_reified_enum_marker(identity.as_str(), code);

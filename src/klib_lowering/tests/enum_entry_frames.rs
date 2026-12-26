@@ -275,6 +275,7 @@ fn mode_class() -> KlibIrDeclarationTree {
 
 fn mode_contract() -> KlibBodyClassContract {
     KlibBodyClassContract {
+        struct_type: None,
         module: "demo".into(),
         signature: KlibPublicIdSignature::classifier(mode()),
         classifier: mode(),
@@ -291,6 +292,8 @@ fn mode_contract() -> KlibBodyClassContract {
         is_expect: false,
         is_external: false,
         primary_constructor: Some(mode_constructor()),
+        hidden: false,
+        compiled_constructors: Default::default(),
     }
 }
 
@@ -478,6 +481,7 @@ fn an_enum_constant_omitting_a_defaulted_parameter_lowers_and_realizes_defaults(
         declaration: KlibIrMember::Class(class),
     };
     let flag_contract = KlibBodyClassContract {
+        struct_type: None,
         module: "demo".into(),
         signature: KlibPublicIdSignature::classifier(flag_name),
         classifier: flag_name,
@@ -494,6 +498,8 @@ fn an_enum_constant_omitting_a_defaulted_parameter_lowers_and_realizes_defaults(
         is_expect: false,
         is_external: false,
         primary_constructor: Some(flag_ctor_sig),
+        hidden: false,
+        compiled_constructors: Default::default(),
     };
 
     let demo = demo_with(
@@ -624,6 +630,7 @@ fn an_enum_constant_omitting_a_parameter_without_default_is_rejected() {
         declaration: KlibIrMember::Class(class),
     };
     let contract = KlibBodyClassContract {
+        struct_type: None,
         module: "demo".into(),
         signature: KlibPublicIdSignature::classifier(flag_name),
         classifier: flag_name,
@@ -639,7 +646,9 @@ fn an_enum_constant_omitting_a_parameter_without_default_is_rejected() {
         is_inner: false,
         is_expect: false,
         is_external: false,
+        compiled_constructors: Default::default(),
         primary_constructor: Some(flag_ctor_sig),
+        hidden: false,
     };
     let demo = demo_with(
         &[("touch", &[], T::Unit)],
