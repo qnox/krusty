@@ -321,6 +321,30 @@ impl Checker<'_> {
                 self.stmt_return_targets.get(&statement) == Some(&ReturnTarget::Function)
             }
             Stmt::Expr(expression) => self.expression_terminates_function(*expression),
+            Stmt::While { .. } | Stmt::DoWhile { .. } => self.loop_never_completes(statement),
+            _ => false,
+        }
+    }
+
+    /// A loop that control cannot fall out of: its condition leaves the function, or it is `true`
+    /// and no reachable `break` targets the loop and no `return` leaves for a lambda around it. A
+    /// `do`/`while` also never completes when its body leaves the
+    /// function, because the body runs before the condition.
+    fn loop_never_completes(&self, statement: StmtId) -> bool {
+        let endless = |cond: ExprId, body: ExprId, label: &Option<String>| {
+            let exit = self.loop_exit(body, LoopTransfer::BreakOf(label));
+            matches!(self.file.expr(cond), Expr::BoolLit(true))
+                && !self.expression_escapes_loop(body, &[], exit)
+        };
+        match self.file.stmt(statement) {
+            Stmt::While { cond, body, label } => {
+                self.expression_terminates_function(*cond) || endless(*cond, *body, label)
+            }
+            Stmt::DoWhile { body, cond, label } => {
+                self.do_while_body_exits_function(*body)
+                    || self.expression_terminates_function(*cond)
+                    || endless(*cond, *body, label)
+            }
             _ => false,
         }
     }
@@ -355,19 +379,7 @@ impl Checker<'_> {
             Stmt::CompoundAssign { target, value, .. } => {
                 self.body_terminates(*target) || self.body_terminates(*value)
             }
-            // `while (true)` never falls through (an inner `break` only under-reports here, which
-            // is safe — it can't cause a false missing-return error). A `do`/`while (true)` is the
-            // same. A `do`/`while` also leaves the function when its body does, because the body
-            // runs before the condition.
-            Stmt::While { cond, .. } => {
-                self.expression_terminates_function(*cond)
-                    || matches!(self.file.expr(*cond), Expr::BoolLit(true))
-            }
-            Stmt::DoWhile { body, cond, .. } => {
-                self.do_while_body_exits_function(*body)
-                    || self.expression_terminates_function(*cond)
-                    || matches!(self.file.expr(*cond), Expr::BoolLit(true))
-            }
+            Stmt::While { .. } | Stmt::DoWhile { .. } => self.loop_never_completes(s),
             // Loop headers are evaluated before the loop can fall through. A non-local return or
             // throw in a range bound/iterable therefore terminates the enclosing function even
             // when the iteration space itself could be empty. `break`/`continue` are explicitly
@@ -385,11 +397,12 @@ impl Checker<'_> {
     /// reaches this loop. A transfer inside a `try` whose `finally` itself leaves the function is
     /// covered by that `finally` and does not reach the loop.
     fn do_while_body_exits_function(&self, body: ExprId) -> bool {
+        let exit = self.loop_exit(body, LoopTransfer::Any);
         let Expr::Block { stmts, trailing } = self.file.expr(body) else {
-            return !self.expression_escapes_loop(body, &[]) && self.body_terminates(body);
+            return !self.expression_escapes_loop(body, &[], exit) && self.body_terminates(body);
         };
         for statement in stmts {
-            if self.statement_escapes_loop(*statement, &[]) {
+            if self.statement_escapes_loop(*statement, &[], exit) {
                 return false;
             }
             if self.stmt_terminates(*statement) {
@@ -397,34 +410,93 @@ impl Checker<'_> {
             }
         }
         trailing.is_some_and(|trailing| {
-            !self.expression_escapes_loop(trailing, &[]) && self.body_terminates(trailing)
+            !self.expression_escapes_loop(trailing, &[], exit) && self.body_terminates(trailing)
         })
     }
 
-    /// `nested` lists loops inside the `do`/`while` being asked about, innermost last. A transfer
-    /// leaves that `do`/`while` when it targets the `do`/`while` itself or a loop further out.
-    fn statement_escapes_loop(&self, statement: StmtId, nested: &[Option<String>]) -> bool {
+    fn loop_exit<'a>(&self, body: ExprId, transfer: LoopTransfer<'a>) -> LoopExit<'a> {
+        LoopExit {
+            transfer,
+            body: self.span(body),
+        }
+    }
+
+    /// Whether a `return` with this target goes to a lambda around the loop: it leaves the loop
+    /// without leaving the function.
+    fn returns_to_enclosing_lambda(&self, target: Option<&ReturnTarget>, exit: LoopExit) -> bool {
+        matches!(target, Some(ReturnTarget::Lambda(lambda))
+            if self.span(*lambda).lo < exit.body.lo || self.span(*lambda).hi > exit.body.hi)
+    }
+
+    /// Whether control never reaches what follows statement `s` in its block.
+    fn statement_never_completes(&self, s: StmtId) -> bool {
+        match self.file.stmt(s) {
+            Stmt::Break(_) | Stmt::Continue(_) => true,
+            Stmt::Expr(expression) => self.expression_never_completes(*expression),
+            _ => self.stmt_terminates(s),
+        }
+    }
+
+    fn expression_never_completes(&self, e: ExprId) -> bool {
+        self.body_terminates(e)
+            || match self.file.expr(e) {
+                Expr::Break { .. } | Expr::Continue { .. } => true,
+                Expr::Block { stmts, trailing } => {
+                    stmts.iter().any(|s| self.statement_never_completes(*s))
+                        || trailing.is_some_and(|t| self.expression_never_completes(t))
+                }
+                Expr::If {
+                    then_branch,
+                    else_branch: Some(else_branch),
+                    ..
+                } => {
+                    self.expression_never_completes(*then_branch)
+                        && self.expression_never_completes(*else_branch)
+                }
+                Expr::When { arms, .. } => {
+                    !arms.is_empty()
+                        && arms
+                            .iter()
+                            .all(|arm| self.expression_never_completes(arm.body))
+                }
+                _ => false,
+            }
+    }
+
+    /// `nested` lists loops inside the loop being asked about, innermost last. A transfer leaves
+    /// that loop when it targets the loop itself or one further out. Unreachable code is not read.
+    fn statement_escapes_loop(
+        &self,
+        statement: StmtId,
+        nested: &[Option<String>],
+        exit: LoopExit,
+    ) -> bool {
         match self.file.stmt(statement) {
-            Stmt::Break(label) | Stmt::Continue(label) => transfer_leaves_loop(label, nested),
+            Stmt::Break(label) => exit.matches(label, nested, false),
+            Stmt::Continue(label) => exit.matches(label, nested, true),
+            Stmt::Return(value, ..) => {
+                self.returns_to_enclosing_lambda(self.stmt_return_targets.get(&statement), exit)
+                    || value.is_some_and(|value| self.expression_escapes_loop(value, nested, exit))
+            }
             Stmt::While { cond, body, label } => {
                 let deeper = push_loop(nested, label);
                 // A `while` condition is outside that loop: `while (break)` leaves the enclosing one.
-                self.expression_escapes_loop(*cond, nested)
-                    || self.expression_escapes_loop(*body, &deeper)
+                self.expression_escapes_loop(*cond, nested, exit)
+                    || self.expression_escapes_loop(*body, &deeper, exit)
             }
             Stmt::DoWhile { body, cond, label } => {
                 let deeper = push_loop(nested, label);
                 // A `do`/`while` condition is inside that loop: `do { … } while (break)` leaves it.
-                self.expression_escapes_loop(*body, &deeper)
-                    || self.expression_escapes_loop(*cond, &deeper)
+                self.expression_escapes_loop(*body, &deeper, exit)
+                    || self.expression_escapes_loop(*cond, &deeper, exit)
             }
             Stmt::For {
                 range, body, label, ..
             } => {
                 let deeper = push_loop(nested, label);
-                self.expression_escapes_loop(range.start, nested)
-                    || self.expression_escapes_loop(range.end, nested)
-                    || self.expression_escapes_loop(*body, &deeper)
+                self.expression_escapes_loop(range.start, nested, exit)
+                    || self.expression_escapes_loop(range.end, nested, exit)
+                    || self.expression_escapes_loop(*body, &deeper, exit)
             }
             Stmt::ForEach {
                 iterable,
@@ -433,30 +505,48 @@ impl Checker<'_> {
                 ..
             } => {
                 let deeper = push_loop(nested, label);
-                self.expression_escapes_loop(*iterable, nested)
-                    || self.expression_escapes_loop(*body, &deeper)
+                self.expression_escapes_loop(*iterable, nested, exit)
+                    || self.expression_escapes_loop(*body, &deeper, exit)
             }
             // A local function or class is its own break scope.
             Stmt::LocalFun(_) | Stmt::LocalClass(_) | Stmt::LocalTypeAlias(_) => false,
             _ => self.file.any_child_stmt(statement, &mut |child| {
-                self.expression_escapes_loop(child, nested)
+                self.expression_escapes_loop(child, nested, exit)
             }),
         }
     }
 
-    fn expression_escapes_loop(&self, expression: ExprId, nested: &[Option<String>]) -> bool {
+    fn expression_escapes_loop(
+        &self,
+        expression: ExprId,
+        nested: &[Option<String>],
+        exit: LoopExit,
+    ) -> bool {
         match self.file.expr(expression) {
-            Expr::Break { label } | Expr::Continue { label } => transfer_leaves_loop(label, nested),
-            // `break` is not allowed in a lambda; a non-local `return` there is a function exit,
-            // which the call's contract records. The lambda body is not this loop's break scope.
-            Expr::Lambda { .. } => false,
+            Expr::Break { label } => exit.matches(label, nested, false),
+            Expr::Continue { label } => exit.matches(label, nested, true),
+            Expr::Return { value, .. } => {
+                self.returns_to_enclosing_lambda(self.expr_return_targets.get(&expression), exit)
+                    || value.is_some_and(|value| self.expression_escapes_loop(value, nested, exit))
+            }
+            Expr::Block { stmts, trailing } => {
+                for statement in stmts {
+                    if self.statement_escapes_loop(*statement, nested, exit) {
+                        return true;
+                    }
+                    if self.statement_never_completes(*statement) {
+                        return false;
+                    }
+                }
+                trailing.is_some_and(|t| self.expression_escapes_loop(t, nested, exit))
+            }
             Expr::Try {
                 body,
                 catches,
                 finally,
             } => {
                 if let Some(finally) = *finally {
-                    let escapes = self.expression_escapes_loop(finally, nested);
+                    let escapes = self.expression_escapes_loop(finally, nested, exit);
                     if escapes {
                         return true;
                     }
@@ -464,28 +554,54 @@ impl Checker<'_> {
                         return false;
                     }
                 }
-                self.expression_escapes_loop(*body, nested)
+                self.expression_escapes_loop(*body, nested, exit)
                     || catches
                         .iter()
-                        .any(|catch| self.expression_escapes_loop(catch.body, nested))
+                        .any(|catch| self.expression_escapes_loop(catch.body, nested, exit))
             }
             _ => self.file.any_child_expr(
                 expression,
-                &mut |child| self.expression_escapes_loop(child, nested),
-                &mut |child| self.statement_escapes_loop(child, nested),
+                &mut |child| self.expression_escapes_loop(child, nested, exit),
+                &mut |child| self.statement_escapes_loop(child, nested, exit),
             ),
         }
     }
 }
 
-/// An unlabeled transfer targets the innermost loop. With `nested` empty, that is the `do`/`while`
-/// under analysis. A label that names one of `nested` stays inside; any other label leaves.
-fn transfer_leaves_loop(label: &Option<String>, nested: &[Option<String>]) -> bool {
-    match label {
-        None => nested.is_empty(),
-        Some(name) => !nested
+/// What a walk over the loop under analysis looks for.
+#[derive(Clone, Copy)]
+struct LoopExit<'a> {
+    transfer: LoopTransfer<'a>,
+    /// The loop body: a lambda inside it is left without leaving the loop.
+    body: Span,
+}
+
+#[derive(Clone, Copy)]
+enum LoopTransfer<'a> {
+    /// A `break` or `continue` that targets the loop or one further out.
+    Any,
+    /// A `break` that targets the loop with this label, so control continues after it.
+    BreakOf(&'a Option<String>),
+}
+
+impl LoopExit<'_> {
+    /// `nested` lists loops inside the loop under analysis, innermost last. An unlabeled transfer
+    /// targets the innermost loop. A label that names one of `nested` stays inside it.
+    fn matches(self, label: &Option<String>, nested: &[Option<String>], continues: bool) -> bool {
+        let Some(name) = label else {
+            return nested.is_empty()
+                && !(continues && matches!(self.transfer, LoopTransfer::BreakOf(_)));
+        };
+        if nested
             .iter()
-            .any(|nested_label| nested_label.as_deref() == Some(name.as_str())),
+            .any(|inner| inner.as_deref() == Some(name.as_str()))
+        {
+            return false;
+        }
+        match self.transfer {
+            LoopTransfer::Any => true,
+            LoopTransfer::BreakOf(own) => !continues && own.as_deref() == Some(name.as_str()),
+        }
     }
 }
 
