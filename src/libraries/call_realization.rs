@@ -40,11 +40,28 @@ pub struct DirectCFunction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CStructMember {
     offset: u64,
+    array: bool,
 }
 
 impl CStructMember {
     pub(crate) fn new(offset: u64) -> Self {
-        Self { offset }
+        Self {
+            offset,
+            array: false,
+        }
+    }
+
+    /// A member that is a fixed-size array: a read yields the address of its first element.
+    pub(crate) fn array(offset: u64) -> Self {
+        Self {
+            offset,
+            array: true,
+        }
+    }
+
+    /// Whether the member is an array, whose read is the address it starts at.
+    pub fn is_array(&self) -> bool {
+        self.array
     }
 
     /// The member's distance from the start of its struct, in bytes.

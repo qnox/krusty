@@ -1298,6 +1298,43 @@ fn an_official_library_body_reads_errno_through_the_carried_posix_library() {
     );
 }
 
+const DIRECTORY_ENTRY_PRODUCER: &str = "\
+@file:OptIn(kotlinx.cinterop.ExperimentalForeignApi::class)
+package lib
+
+import kotlinx.cinterop.pointed
+import kotlinx.cinterop.toKString
+import platform.posix.closedir
+import platform.posix.opendir
+import platform.posix.readdir
+
+fun firstEntryNameLength(): Int {
+    val directory = opendir(\".\") ?: return -1
+    val entry = readdir(directory) ?: return -2
+    val length = entry.pointed.d_name.toKString().length
+    closedir(directory)
+    return length
+}
+";
+
+const DIRECTORY_ENTRY_CONSUMER: &str = "\
+import lib.firstEntryNameLength
+
+fun box(): String {
+    val length = firstEntryNameLength()
+    return if (length > 0) \"OK\" else \"no entry name: $length\"
+}
+";
+
+#[test]
+fn an_official_library_body_reads_an_array_member_of_a_c_struct() {
+    run_against_official_library_with_carried_posix(
+        DIRECTORY_ENTRY_PRODUCER,
+        DIRECTORY_ENTRY_CONSUMER,
+        "the library body reads the array member d_name of a directory entry",
+    );
+}
+
 #[test]
 fn an_official_library_body_passes_strings_to_c_functions() {
     run_against_official_library_with_carried_posix(
