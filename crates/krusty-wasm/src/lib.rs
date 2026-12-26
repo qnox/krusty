@@ -38,7 +38,6 @@ mod program_libraries;
 mod runtime;
 mod string_builders;
 mod target;
-mod type_objects;
 
 pub use codegen::WasmBackend;
 pub use program_libraries::{open_program_libraries, signature_link};

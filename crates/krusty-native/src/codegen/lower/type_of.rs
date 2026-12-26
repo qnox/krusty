@@ -48,7 +48,6 @@ const VARIANCE_OUT: i64 = 2;
 pub(super) enum KTypeMember {
     Classifier,
     IsMarkedNullable,
-    /// `arguments`, which would need `KTypeProjection` objects this target does not build.
     Arguments,
     ParameterName,
     ParameterUpperBounds,
@@ -363,18 +362,27 @@ impl BodyLowering<'_, '_, '_> {
         member: KTypeMember,
         target: krusty::fir::ExternalPropertyId,
         receiver: u32,
+        result: Ty,
     ) -> Result<Option<Value>, Unsupported> {
         let (symbol, ret) = match member {
+            // The target's rewrite hands the stdlib's projection list the two arrays of a type's
+            // arguments as reads of `arguments` typed as each array; a read typed as the list
+            // itself was not rewritten and has no realization here.
+            KTypeMember::Arguments => (
+                if result == Ty::obj("kotlin/IntArray") {
+                    "kt_ktype_argument_variances"
+                } else if result == Ty::array(Ty::nullable(Ty::obj("kotlin/reflect/KType"))) {
+                    "kt_ktype_argument_types"
+                } else {
+                    return Err(declined!("`KType.arguments` read as a list"));
+                },
+                result,
+            ),
             KTypeMember::Classifier => (
                 "kt_ktype_classifier",
                 Ty::nullable(Ty::obj("kotlin/reflect/KClassifier")),
             ),
             KTypeMember::IsMarkedNullable => ("kt_ktype_is_marked_nullable", Ty::Boolean),
-            KTypeMember::Arguments => {
-                return Err(declined!(
-                    "`KType.arguments`, whose `KTypeProjection` objects this target does not build"
-                ))
-            }
             KTypeMember::ParameterName => ("kt_ktype_parameter_name", Ty::String),
             KTypeMember::ParameterUpperBounds => (
                 "kt_ktype_parameter_upper_bounds",

@@ -22,6 +22,7 @@ mod dependency_intrinsics;
 #[cfg(feature = "test-support")]
 mod driver_entries;
 mod interop_type_of;
+mod ktype_arguments;
 #[cfg(feature = "test-support")]
 pub use driver_entries::DriverEntry;
 mod lower;
@@ -268,8 +269,8 @@ impl Backend for CraneliftBackend {
             property_reference_values: false,
             number_reads: krusty::backend::number_reads::NumberReads::NonNullAlways,
             target_calls: Some(krusty::backend::target_calls::TargetCalls {
-                realize: interop_type_of::realize,
-                bound_objects: interop_type_of::companions,
+                realize: ktype_arguments::realize_target_calls,
+                bound_objects: Some(interop_type_of::companions),
             }),
         })
     }
