@@ -6,13 +6,13 @@
 //! `KTypeProjection` from those two arrays. The constructor is found by its exact signature, once
 //! per compilation, and both the checker and the dependency prewalk read this one selection.
 
-use crate::resolve::for_loop_iteration::RuntimeConstruction;
+use crate::ir::IrRuntimeConstruction;
 use crate::symbol_source::{SymbolNamespace, SymbolSource};
 use crate::types::{type_name, Ty};
 
 /// The one constructor of `kotlin.native.internal.KTypeProjectionList` taking exactly an `IntArray`
 /// and an `Array<KType?>`, or `None` when the platform declares no single one.
-pub(crate) fn selected(source: &dyn SymbolSource) -> Option<RuntimeConstruction> {
+pub(crate) fn selected(source: &dyn SymbolSource) -> Option<IrRuntimeConstruction> {
     let (namespace, name) =
         SymbolNamespace::classifier_key(type_name("kotlin/native/internal/KTypeProjectionList"));
     let record = source.classifier_symbols(namespace, name);
@@ -26,9 +26,9 @@ pub(crate) fn selected(source: &dyn SymbolSource) -> Option<RuntimeConstruction>
     let (Some(constructor), None) = (matching.next(), matching.next()) else {
         return None;
     };
-    Some(RuntimeConstruction {
+    Some(IrRuntimeConstruction {
         classifier: classifier_name,
         constructor: constructor.external_identity?,
-        parameters: constructor.params.clone().into_boxed_slice(),
+        parameters: constructor.params.clone(),
     })
 }

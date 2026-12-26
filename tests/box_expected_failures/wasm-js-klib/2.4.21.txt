@@ -89,12 +89,7 @@ innerClass/noPrimaryConstructor.kt
 ir/recursiveGeneric.kt
 ir/serializationRegressions/anonFakeOverride.kt
 ir/serializationRegressions/useImportedMember.kt
-ktype/ktype1_inner.kt
-ktype/nonReified_class.kt
 ktype/nonReified_equality.kt
-ktype/nonReified_fun.kt
-ktype/nonReified_recursionInReified.kt
-ktype/nonReified_reifiedUpperBound.kt
 literals/strdedup1.kt
 localClass/noPrimaryConstructor.kt
 multiplatform/k2/hmpp/inheritanceFromLibraryExpectClass.kt

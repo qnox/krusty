@@ -11,8 +11,8 @@ use super::target_calls::TargetCallFacts;
 use super::CommonIrPreparationError;
 use crate::fir::ExternalCallableId;
 use crate::fx_hash::HashSet;
+use crate::ir::KTypeConstruction;
 use crate::ir::{Callee, ExprId, IrCheckedSubstitution, IrConst, IrExpr, IrFile, IrIntrinsic};
-use crate::resolve::ktype_selection::KTypeConstruction;
 use crate::types::{type_name, Ty, TyKind};
 
 /// Replace each `typeOf` call of `ir` by the construction of the `KType` it names.
@@ -24,9 +24,17 @@ pub fn realize(
         return Ok(());
     };
     let mut seen = HashSet::default();
-    let mut roots = crate::ir::emitted_body_roots(ir);
-    roots.extend(super::enums::emitted_use_roots(ir));
-    for root in roots {
+    let mut roots: Vec<(Option<crate::ir::IrEnclosure>, ExprId)> =
+        crate::ir::emitted_declaration_roots(ir)
+            .into_iter()
+            .map(|root| (declaration_scope(root.declaration), root.root))
+            .collect();
+    roots.extend(
+        super::enums::emitted_use_roots(ir)
+            .into_iter()
+            .map(|root| (None, root)),
+    );
+    for (scope, root) in roots {
         for expression in crate::ir::value_namespace_expressions(ir, root) {
             if !seen.insert(expression) {
                 continue;
@@ -34,10 +42,12 @@ pub fn realize(
             let Some(ty) = type_of_argument(ir, facts, expression) else {
                 continue;
             };
+            let template = scope.is_some_and(|scope| ir.is_reified_template_operation(scope, ty));
             let result = ir.checked_type(expression);
             let built = Builder {
                 ir,
                 construction,
+                template,
                 classifiers: facts.classifiers,
             }
             .ktype(ty)
@@ -50,6 +60,23 @@ pub fn realize(
         }
     }
     Ok(())
+}
+
+/// The scope the code of `declaration` is written in, when the declaration is a function or a
+/// class's constructor or initialization.
+fn declaration_scope(declaration: crate::ir::EmittedDeclaration) -> Option<crate::ir::IrEnclosure> {
+    use crate::ir::{EmittedDeclaration, IrEnclosure};
+    match declaration {
+        EmittedDeclaration::Function(function) => Some(IrEnclosure::Function(function)),
+        EmittedDeclaration::PrimaryConstructor(class) => Some(IrEnclosure::ClassInitializer(class)),
+        EmittedDeclaration::SecondaryConstructor { class, ordinal } => {
+            Some(IrEnclosure::Constructor {
+                class,
+                ordinal: u32::try_from(ordinal + 1).ok()?,
+            })
+        }
+        EmittedDeclaration::Static(_) | EmittedDeclaration::LocalDelegateAccessor { .. } => None,
+    }
 }
 
 /// The type argument of `expression` when it is a call of `typeOf`.
@@ -82,6 +109,8 @@ fn type_of_argument(ir: &IrFile, facts: &TargetCallFacts<'_>, expression: ExprId
 struct Builder<'a> {
     ir: &'a mut IrFile,
     construction: &'a KTypeConstruction,
+    /// The `typeOf` is written in a reified declaration's own template.
+    template: bool,
     classifiers: &'a dyn super::BackendClassifierSource,
 }
 
@@ -182,7 +211,8 @@ impl Builder<'_> {
         let Some(construction) = self.construction.type_parameter.clone() else {
             return Err("`typeOf` of a type parameter, which this library cannot describe".into());
         };
-        if self.ir.type_parameter_has_recursive_bounds(parameter) {
+        let recursive = self.ir.type_parameter_has_recursive_bounds(parameter);
+        if recursive && !self.template {
             let declared = self
                 .ir
                 .type_parameter_declaration(parameter)
@@ -198,7 +228,14 @@ impl Builder<'_> {
             .type_parameter_declaration(parameter)
             .ok_or_else(|| format!("`typeOf` of the undeclared type parameter {parameter:?}"))?;
         let name = declaration.name.to_string();
-        let mut bounds: Vec<Ty> = declaration.bounds.iter().map(|(bound, _)| *bound).collect();
+        // A reified declaration's own template never runs (kotlinc removes it once its calls are
+        // inlined), but it keeps a symbol and a well-formed body; its parameter has no bounds to
+        // describe where following them would not end.
+        let mut bounds: Vec<Ty> = if recursive {
+            Vec::new()
+        } else {
+            declaration.bounds.iter().map(|(bound, _)| *bound).collect()
+        };
         let variance = match declaration.variance {
             crate::types::TypeVariance::Invariant => "INVARIANT",
             crate::types::TypeVariance::In => "IN",
