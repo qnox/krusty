@@ -9264,6 +9264,7 @@ impl<'a> Checker<'a> {
                 // A bare call's implicit receiver is the callee. Read it before any argument:
                 // `invoke(this as String)` must keep the receiver from before that cast.
                 let callee_receivers = self.implicit_receivers(scope);
+                let unavailable_callee_receivers = self.unavailable_implicit_receivers(scope);
                 let callee_this = self.effective_this_narrow(scope);
                 // Filled when a local receiver-function value matches this call's value-argument
                 // shape but its implicit receiver or context is absent. The failure waits until no
@@ -12271,7 +12272,11 @@ impl<'a> Checker<'a> {
                     Some(CallableCandidateSelection::Selected(_))
                         | Some(CallableCandidateSelection::Ambiguous(..))
                 );
-                for implicit_receiver in callee_receivers.iter().copied() {
+                for implicit_receiver in receiver_tower::unavailable_receiver_last(
+                    &callee_receivers,
+                    &unavailable_callee_receivers,
+                    top_level_owns_the_name,
+                ) {
                     if top_level_owns_the_name
                         && context_receiver_priority::is_context_parameter_receiver(
                             scope,
@@ -12329,7 +12334,11 @@ impl<'a> Checker<'a> {
                 // Member functions on implicit receivers have already had their closer call-tower
                 // opportunity above. A non-callable property contributes no call candidate and does
                 // not shadow a function at a later rung.
-                for implicit_receiver in callee_receivers.iter().copied() {
+                for implicit_receiver in receiver_tower::unavailable_receiver_last(
+                    &callee_receivers,
+                    &unavailable_callee_receivers,
+                    top_level_owns_the_name,
+                ) {
                     if top_level_owns_the_name
                         && context_receiver_priority::is_context_parameter_receiver(
                             scope,
@@ -22961,6 +22970,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         eager_eliminated_members: HashMap::default(),
         implicit_receiver_selections: HashMap::default(),
         dsl_scope_violations: HashSet::default(),
+        unavailable_instance_uses: HashSet::default(),
         implicit_receiver_identities: HashMap::default(),
         constructor_receiver_frames: Vec::new(),
         read_flow_roots: HashMap::default(),
@@ -24313,6 +24323,10 @@ pub(crate) struct ImplicitReceiver {
     /// A nearer receiver in the tower shares a `@DslMarker` with this one, so binding it
     /// implicitly is a DSL scope violation.
     dsl_shadowed: bool,
+    /// The class under construction, while a constructor header runs before its supertype
+    /// constructor: the rung stays in the tower so a selection landing on it is reported as
+    /// `INSTANCE_ACCESS_BEFORE_SUPER_CALL` rather than resolving past it.
+    unavailable: bool,
 }
 
 /// Stable identity for a semantic receiver supplied by the checker's `this`-label stack rather
@@ -24889,6 +24903,8 @@ struct Checker<'a> {
     implicit_receiver_selections: HashMap<ExprId, ImplicitReceiverSelection>,
     /// Expressions already rejected for binding a `@DslMarker`-shadowed implicit receiver.
     dsl_scope_violations: HashSet<ExprId>,
+    /// Expressions whose selection landed on the unavailable class rung of a constructor header.
+    unavailable_instance_uses: HashSet<ExprId>,
     /// Receiver-tower coordinate of each implicit receiver selected above; checker-only, it keys
     /// the smart-cast paths of member reads through that receiver.
     implicit_receiver_identities: HashMap<ExprId, (usize, usize)>,
@@ -38025,7 +38041,12 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        if lookup.is_some_and(|binding| self.backing_field_shadows(&n, binding.origin)) {
+        // A property of the class under construction is a candidate of the tower's last rung, not
+        // a lexical binding that shadows an outer name of the same spelling.
+        if lookup.is_some_and(|binding| {
+            self.backing_field_shadows(&n, binding.origin)
+                || receiver_tower::is_unavailable_dispatch_property(self, scope, binding.origin)
+        }) {
             lookup = None;
         }
         if let Some(local) = lookup {
@@ -38193,11 +38214,6 @@ impl<'a> Checker<'a> {
                         }
                     }
                 }
-                if matches!(l.origin, ReceiverFnValueOrigin::DispatchProperty { .. })
-                    && receiver_tower::reject_unavailable_member(self, scope, e, &n)
-                {
-                    return self.set(e, Ty::Error);
-                }
                 let ty = self.local_narrowing(scope, &n).unwrap_or(l.ty);
                 self.record_flexible_local_read(e, &l, ty);
                 // No receiver in the tower answered, so the binding's own recorded type stands —
@@ -38300,6 +38316,7 @@ impl<'a> Checker<'a> {
                         .and_then(|class| class.companion_object.as_ref().map(|(_, owner)| *owner))
                 });
                 let mut deferred_receivers = Vec::new();
+                let unavailable_receivers = self.unavailable_implicit_receivers(scope);
                 let mut context_parameter_receivers = Vec::new();
                 let mut qualifier_without_value = None;
                 let implicit_receivers = self.implicit_receivers(scope);
@@ -38392,7 +38409,7 @@ impl<'a> Checker<'a> {
                     .demand_rejects
                     .is_some_and(|rejects| rejects(&n, self.span(e)))
                 {
-                    name_read_demand::rejected_name(self, scope, e, &n)
+                    name_read_demand::rejected_name(self, scope, e, &n, &unavailable_receivers)
                 } else if self.module_declares_top_level_property(&n) {
                     match self.select_top_level_property(scope, &n) {
                         // A module property is REGISTERED before its type is known, as a placeholder
@@ -38536,7 +38553,9 @@ impl<'a> Checker<'a> {
                     Ty::Error
                 } else if let Some(qualifier) = qualifier_without_value {
                     self.classifier_without_companion(e, qualifier)
-                } else if let Some(ty) = name_read_demand::unresolved_name(self, scope, e, &n) {
+                } else if let Some(ty) =
+                    name_read_demand::unresolved_name(self, scope, e, &n, &unavailable_receivers)
+                {
                     // Every ordinary rung has been tried and none knew the name. When this checker
                     // is typing one declaration for the resolution engine, that can simply mean the
                     // declaration it names has not been typed YET — ask for it rather than reporting

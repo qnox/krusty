@@ -11,6 +11,7 @@ impl Checker<'_> {
         self.check_expression_deprecation(expression);
         self.check_expression_module_export(expression);
         self.check_expression_dsl_scope(expression);
+        self.check_expression_unavailable_instance(expression);
         self.check_reserved_underscore_reference(expression);
         self.record_suspension_point(expression);
     }

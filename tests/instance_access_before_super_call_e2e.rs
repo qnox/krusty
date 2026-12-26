@@ -26,3 +26,51 @@ fn this_in_a_super_call_argument_is_an_instance_access_before_the_super_call() {
          }\n",
     );
 }
+
+#[test]
+fn a_member_call_in_a_super_call_argument_is_an_instance_access_before_the_super_call() {
+    common::assert_error_names_match_kotlinc(
+        "open class Base(x: Any)\n\
+         class A : Base {\n\
+         \x20   fun member() = 1\n\
+         \x20   constructor() : super(member())\n\
+         \x20   constructor(a: Int) : super(member() + a)\n\
+         }\n",
+    );
+}
+
+#[test]
+fn an_outer_function_wins_over_the_member_of_the_class_under_construction() {
+    common::assert_accepted_like_kotlinc(
+        "open class Base(x: Any)\n\
+         fun member() = 1\n\
+         class A : Base {\n\
+         \x20   fun member() = 2\n\
+         \x20   constructor() : super(member())\n\
+         }\n",
+    );
+}
+
+#[test]
+fn an_outer_property_wins_over_the_member_of_the_class_under_construction() {
+    common::assert_accepted_like_kotlinc(
+        "open class Base(x: Any)\n\
+         val property = 4\n\
+         class B : Base {\n\
+         \x20   val property = 5\n\
+         \x20   constructor() : super(property)\n\
+         }\n",
+    );
+}
+
+#[test]
+fn an_inapplicable_outer_function_does_not_hide_the_member_under_construction() {
+    common::assert_error_names_match_kotlinc(
+        "open class Base(x: Any)\n\
+         fun member(a: String) = 1\n\
+         class A : Base {\n\
+         \x20   fun member() = 2\n\
+         \x20   constructor() : super(member())\n\
+         }\n",
+    );
+}
