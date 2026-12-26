@@ -978,6 +978,10 @@ pub struct LibraryCallable {
     /// semantics from their physical target spelling.
     pub declaration_owner: Option<SemanticCallableOwner>,
     pub owner: TypeName,
+    /// The public multifile facade named by `owner`'s own Kotlin metadata, when `owner` is a
+    /// package-private multifile part that only an inliner can read. A reference to the function
+    /// reflects on this facade, as kotlinc does. `None` when `owner` is the owner a call names.
+    pub multifile_facade: Option<TypeName>,
     /// Kotlin/source name used for selection.
     pub name: String,
     /// Target method/field spelling when it differs from [`Self::name`]. Backends consume this only

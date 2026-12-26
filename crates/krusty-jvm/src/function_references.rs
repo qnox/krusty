@@ -162,11 +162,9 @@ fn external_reflection(
         // A Java static method is owned by its class, not by a file facade.
         ExternalCallableKind::TopLevel | ExternalCallableKind::Extension => (
             // An `@InlineOnly` function has a body on its package-private multifile part only; the
-            // reference's reflection owner is the public facade, as kotlinc names it.
-            Some(
-                krusty::types::multifile_facade_of_part(callable.physical_owner)
-                    .unwrap_or(callable.physical_owner),
-            ),
+            // reference's reflection owner is the public facade the part's own metadata names, as
+            // kotlinc names it.
+            Some(callable.multifile_facade.unwrap_or(callable.physical_owner)),
             physical_name.as_str(),
             !matches!(
                 callable.declaration_owner,

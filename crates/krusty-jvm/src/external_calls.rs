@@ -2658,6 +2658,7 @@ mod tests {
             name: "clone".into(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             physical_owner,
             visibility: krusty::types::Visibility::Public,
             declaration_owner: Some(SemanticCallableOwner::Classifier(krusty::types::type_name(

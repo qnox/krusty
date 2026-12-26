@@ -50,6 +50,8 @@ pub struct BackendCallableFact {
     /// Target owner selected by the provider. This is a physical realization fact (a facade or a
     /// mapped platform class), not the declaration's semantic Kotlin owner.
     pub physical_owner: TypeName,
+    /// The public multifile facade `physical_owner`'s own metadata names, when it is a part.
+    pub multifile_facade: Option<TypeName>,
     /// Declaration visibility. A protected member stays callable from a subclass, and a nested
     /// class of that subclass reaches it through an accessor rather than a public invoke.
     pub visibility: crate::types::Visibility,
@@ -397,6 +399,7 @@ mod tests {
             name: "sample".to_string(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             physical_owner: TypeName::ROOT,
             visibility: crate::types::Visibility::Public,
             declaration_owner: None,
@@ -866,6 +869,7 @@ mod tests {
             name: "fromBits".to_string(),
             physical_name: None,
             reflection_name: None,
+            multifile_facade: None,
             physical_owner: owner,
             visibility: crate::types::Visibility::Public,
             declaration_owner: Some(SemanticCallableOwner::Classifier(crate::types::type_name(
@@ -1845,6 +1849,7 @@ impl CheckedBackendCallables {
                     physical_name: callable.physical_name,
                     reflection_name: callable.reflection_name,
                     physical_owner: callable.owner,
+                    multifile_facade: callable.multifile_facade,
                     visibility: callable.visibility,
                     declaration_owner: realization.declaration_owner,
                     singleton_dispatch: None,

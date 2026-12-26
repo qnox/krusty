@@ -1139,6 +1139,9 @@ pub struct KotlinMeta {
     /// For a MULTI-FILE FACADE (`@Metadata(k = 4)`): the part class internal names its `d1` lists —
     /// the facade has no declarations of its own. Empty for every other kind.
     pub multifile_parts: Vec<String>,
+    /// For a MULTI-FILE CLASS PART (`@Metadata(k = 5)`): the internal name of the public facade its
+    /// `xs` names, which is the owner kotlinc reflects its functions on. `None` for every other kind.
+    pub multifile_facade: Option<String>,
     /// `@Metadata`'s `pn`, slashed: the Kotlin package these declarations belong to when
     /// `@JvmPackageName` relocated the class out of it. `None` — every unrelocated class — means the
     /// class's own JVM package is the declaring one; read it through
@@ -1333,6 +1336,7 @@ pub fn decode_metadata_within(
         serial_element_names: serialization_program_order::serial_element_names(&ctx),
         inline: inline_class::inline_class(&ctx),
         multifile_parts: Vec::new(),
+        multifile_facade: None,
         package,
     })
 }
