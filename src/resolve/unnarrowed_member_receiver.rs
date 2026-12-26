@@ -19,8 +19,21 @@ use super::scope::{NarrowPath, PathRoot};
 use super::stable_path::StablePathRead;
 use super::{Checker, CheckerScope, ExprId, MemberCallTowerRung, Ty};
 use crate::fir::ResolvedDelegatedMember;
+use crate::fx_hash::HashMap;
 use crate::symbol_source::SymbolSource;
 use crate::types::TypeName;
+
+/// What the checker recorded about reads kept at their declared type instead of the smart-cast one.
+#[derive(Default)]
+pub(super) struct UnnarrowedReads {
+    /// The declared type a read, call or access keeps as its dispatch receiver or argument.
+    pub(super) dispatch_calls: HashMap<ExprId, Ty>,
+    /// The type a conditional's branches have when each is read narrowed, for a conditional whose
+    /// branches are read at their declared type: what a variable it is assigned to is smart cast to.
+    conditional_flow_types: HashMap<ExprId, Ty>,
+    /// The narrowed type of a branch read at its declared type.
+    branch_flow_types: HashMap<ExprId, Ty>,
+}
 
 impl Checker<'_> {
     /// The receiver's declared type when it exposes exactly the member `selected` was selected
@@ -203,12 +216,14 @@ impl Checker<'_> {
             return None;
         }
         self.record_unnarrowed_argument(scope, branch, actual, expected);
-        self.unnarrowed_dispatch_calls.get(&branch).copied()
+        self.unnarrowed_reads.dispatch_calls.get(&branch).copied()
     }
 
     /// Keep `narrowed`, the type `branch` has before it is read at its declared type.
     pub(super) fn record_branch_flow_type(&mut self, branch: ExprId, narrowed: Ty) {
-        self.branch_flow_types.insert(branch, narrowed);
+        self.unnarrowed_reads
+            .branch_flow_types
+            .insert(branch, narrowed);
     }
 
     /// Record the type `conditional` has when its `branches` are read narrowed, when any of them
@@ -222,7 +237,11 @@ impl Checker<'_> {
         let mut any = false;
         let mut joined: Option<Ty> = None;
         for (branch, ty) in branches {
-            let flow = self.branch_flow_types.get(&branch).copied();
+            let flow = self
+                .unnarrowed_reads
+                .branch_flow_types
+                .get(&branch)
+                .copied();
             any |= flow.is_some();
             let flow = flow.unwrap_or(ty);
             joined = match joined {
@@ -236,13 +255,27 @@ impl Checker<'_> {
             }
         }
         if let (true, Some(joined)) = (any, joined) {
-            self.conditional_flow_types.insert(conditional, joined);
+            self.unnarrowed_reads
+                .conditional_flow_types
+                .insert(conditional, joined);
         }
     }
 
-    /// The type `value` is smart cast to when it is a conditional that [`Self::record_conditional_flow_type`] kept.
-    pub(super) fn conditional_flow_type(&self, value: ExprId) -> Option<Ty> {
-        self.conditional_flow_types.get(&value).copied()
+    /// The type a variable assigned `value` is smart cast to: the conditional's own flow type where
+    /// [`Self::record_conditional_flow_type`] kept one, else `value`'s recorded type for `expected`.
+    pub(super) fn recorded_assigned_value_type(
+        &mut self,
+        scope: &CheckerScope<'_>,
+        value: ExprId,
+        value_ty: Ty,
+        expected: Ty,
+    ) -> Ty {
+        let recorded = self.recorded_expression_type_for_expected(scope, value, value_ty, expected);
+        self.unnarrowed_reads
+            .conditional_flow_types
+            .get(&value)
+            .copied()
+            .unwrap_or(recorded)
     }
 
     /// The type the value a `return` hands to its function has at that boundary. A smart-cast
@@ -326,8 +359,8 @@ impl Checker<'_> {
     /// expression's record is its receiver's.
     fn record_unnarrowed_read(&mut self, read: ExprId, declared: Option<Ty>) {
         match declared {
-            Some(declared) => self.unnarrowed_dispatch_calls.insert(read, declared),
-            None => self.unnarrowed_dispatch_calls.remove(&read),
+            Some(declared) => self.unnarrowed_reads.dispatch_calls.insert(read, declared),
+            None => self.unnarrowed_reads.dispatch_calls.remove(&read),
         };
     }
 
@@ -385,8 +418,11 @@ impl Checker<'_> {
                 self.unnarrowed_property_receiver(declared, narrowed, name, write)
             });
         match declared {
-            Some(declared) => self.unnarrowed_dispatch_calls.insert(access, declared),
-            None => self.unnarrowed_dispatch_calls.remove(&access),
+            Some(declared) => self
+                .unnarrowed_reads
+                .dispatch_calls
+                .insert(access, declared),
+            None => self.unnarrowed_reads.dispatch_calls.remove(&access),
         };
         declared
     }

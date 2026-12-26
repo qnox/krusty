@@ -270,8 +270,8 @@ impl Checker<'_> {
 
         let unnarrowed = self.unnarrowed_member_receiver(scope, &tower_rung, rt, &selected);
         match unnarrowed {
-            Some(declared) => self.unnarrowed_dispatch_calls.insert(call, declared),
-            None => self.unnarrowed_dispatch_calls.remove(&call),
+            Some(declared) => self.unnarrowed_reads.dispatch_calls.insert(call, declared),
+            None => self.unnarrowed_reads.dispatch_calls.remove(&call),
         };
         let selected_receiver = unnarrowed
             // A type parameter's lookup receiver is its complete declared bound intersection;

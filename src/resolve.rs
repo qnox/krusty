@@ -13565,9 +13565,7 @@ impl<'a> Checker<'a> {
         let vt = match assignment_expected {
             Some(expected) => {
                 let value_ty = self.expr_declared(scope, value, expected);
-                let recorded =
-                    self.recorded_expression_type_for_expected(scope, value, value_ty, expected);
-                self.conditional_flow_type(value).unwrap_or(recorded)
+                self.recorded_assigned_value_type(scope, value, value_ty, expected)
             }
             None => self.expr(scope, value),
         };
@@ -22924,9 +22922,7 @@ fn make_checker_with_index<'a, S: CheckerSymbolEnvironment>(
         intersection_override_calls: Default::default(),
         selected_value_smartcasts: HashMap::default(),
         selected_bound_receivers: HashMap::default(),
-        unnarrowed_dispatch_calls: Default::default(),
-        conditional_flow_types: Default::default(),
-        branch_flow_types: Default::default(),
+        unnarrowed_reads: Default::default(),
         equality_operand_types: Default::default(),
         selected_numeric_conversions: HashMap::default(),
         selected_numeric_class_conversions: HashMap::default(),
@@ -23865,7 +23861,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         selected_generic_calls,
         selected_value_smartcasts,
         selected_bound_receivers,
-        unnarrowed_dispatch_calls,
+        unnarrowed_reads,
         equality_operand_types,
         selected_numeric_conversions,
         selected_numeric_class_conversions,
@@ -24043,7 +24039,7 @@ fn check_file_at_impl_mode_with_index<S: CheckerSymbolEnvironment>(
         intersection_override_results,
         selected_value_smartcasts,
         selected_bound_receivers,
-        unnarrowed_dispatch_calls,
+        unnarrowed_dispatch_calls: unnarrowed_reads.dispatch_calls,
         equality_operand_types,
         selected_numeric_conversions,
         selected_numeric_class_conversions,
@@ -24824,12 +24820,7 @@ struct Checker<'a> {
     checked_read_intersections: HashMap<ExprId, Ty>,
     selected_value_smartcasts: HashMap<ExprId, Ty>,
     selected_bound_receivers: HashMap<ExprId, Ty>,
-    unnarrowed_dispatch_calls: HashMap<ExprId, Ty>,
-    /// The type a conditional's branches have when each is read narrowed, for a conditional whose
-    /// branches are read at their declared type: what a variable it is assigned to is smart cast to.
-    conditional_flow_types: HashMap<ExprId, Ty>,
-    /// The narrowed type of a branch read at its declared type.
-    branch_flow_types: HashMap<ExprId, Ty>,
+    unnarrowed_reads: unnarrowed_member_receiver::UnnarrowedReads,
     equality_operand_types: HashMap<ExprId, [Ty; 2]>,
     selected_numeric_conversions: HashMap<ExprId, Ty>,
     selected_numeric_class_conversions: HashMap<ExprId, Ty>,
