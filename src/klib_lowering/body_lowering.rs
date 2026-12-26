@@ -578,6 +578,16 @@ pub(super) trait CallLinker {
         Ok(None)
     }
 
+    /// The getter of the class property whose backing field is `field`, for a body that reads the
+    /// field of a class this unit does not materialize. A linker that knows none says so.
+    fn field_getter(
+        &mut self,
+        _function: &KlibIrSymbol,
+        _field: &KlibIrSymbol,
+    ) -> Option<KlibIrSymbol> {
+        None
+    }
+
     /// Proves that `classifier` is a dependency object, whose value a body may read, and
     /// materializes it in `ir` when its instance is the linker's to create.
     fn singleton(&mut self, ir: &mut IrFile, classifier: TypeName) -> Lowered<()>;

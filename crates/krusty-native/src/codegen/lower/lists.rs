@@ -140,6 +140,38 @@ pub(in super::super) fn realizes_dependency_getter(
     pair_symbol(signature).is_some() || indexed_value_symbol(signature).is_some()
 }
 
+/// Whether the runtime leaves a member of `Pair` or `IndexedValue` to the library's own body: the
+/// runtime answers exactly the members `pair_symbol` and `indexed_value_symbol` name and the
+/// members of `kotlin.Any`, so `copy` and every other member run their serialized bodies.
+pub(in super::super) fn leaves_represented_member_to_library(
+    declaration: krusty::backend::DependencyCallableSignature<'_>,
+) -> bool {
+    let krusty::types::SemanticCallableOwner::Classifier(owner) = declaration.owner else {
+        return false;
+    };
+    if declaration.kind != krusty::libraries::ExternalCallableKind::Member {
+        return false;
+    }
+    let signature = super::super::super::intrinsics::FunctionSignature::new(
+        super::super::super::intrinsics::DeclarationOwner::callable(owner, Some(declaration.owner)),
+        declaration.name,
+        declaration.parameters,
+        declaration.result,
+    );
+    let is_pair = super::super::super::intrinsics::classifier_matches(owner, "kotlin/Pair");
+    let is_indexed_value = super::super::super::intrinsics::classifier_matches(
+        owner,
+        "kotlin/collections/IndexedValue",
+    );
+    let answered = pair_symbol(signature).is_some()
+        || indexed_value_symbol(signature).is_some()
+        || matches!(
+            (declaration.name, declaration.parameters.len()),
+            ("equals", 1) | ("hashCode" | "toString", 0)
+        );
+    (is_pair || is_indexed_value) && !answered
+}
+
 /// The type one of those reads answers with: the index is an `Int`, the value a reference.
 pub(super) fn indexed_value_getter_ty(name: &str) -> Ty {
     match name {

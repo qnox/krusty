@@ -19,7 +19,7 @@ use crate::metadata::klib_ir::semantic_types::{
     function_classifier_supertypes, is_function_classifier_member,
 };
 use crate::metadata::klib_ir::tree::{KlibIrArena, KlibIrClass, KlibIrMember, KlibIrType};
-use crate::metadata::klib_ir::{ClassAt, KlibIrModuleTrees, KlibIrSignature};
+use crate::metadata::klib_ir::{ClassAt, KlibIrModuleTrees, KlibIrSignature, KlibIrSymbol};
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(super) enum ClassScope {
@@ -723,6 +723,34 @@ impl KlibDeclarationBodies {
                 })
             },
         )
+    }
+
+    /// The getter of the property of `function`'s own class whose backing field is `field`, for a
+    /// body of `module` that reads the field of a class the unit does not materialize. The
+    /// serialized field names no owner, so the class is the one declaring the body's function.
+    pub(crate) fn module_property_getter_of_field(
+        &self,
+        module: &str,
+        function: &KlibIrSymbol,
+        field: &KlibIrSymbol,
+    ) -> Option<KlibIrSymbol> {
+        let KlibIrSignature::Public(member) = &function.signature else {
+            return None;
+        };
+        let (arena, class) = self.declaring_class(module, member).ok()??;
+        class.members.iter().find_map(|member| match member {
+            KlibIrMember::Property(declared)
+                if declared
+                    .backing_field
+                    .as_ref()
+                    .is_some_and(|backing| backing.base.symbol == *field) =>
+            {
+                let getter = arena.function(declared.getter?);
+                matches!(getter.base.symbol.signature, KlibIrSignature::Accessor(_))
+                    .then(|| getter.base.symbol.clone())
+            }
+            _ => None,
+        })
     }
 
     /// The class a member `declaration` of a body in `body_module` belongs to, with the arena

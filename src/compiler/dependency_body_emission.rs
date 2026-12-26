@@ -239,6 +239,9 @@ pub(super) fn emit_dependency_roots<B: Backend>(
     }
     let target_represents_classifier =
         |classifier| backend.represents_dependency_classifier(classifier);
+    let target_leaves_member = |signature: crate::backend::DependencyCallableSignature<'_>| {
+        backend.leaves_represented_member_to_library(signature)
+    };
     let dispatched_classes = backend.dispatched_dependency_classes();
     // The compilation's checked graph answers for the classes every file reaches; a program of
     // several files, or with runtime exports no file selects, extends it with every selected
@@ -280,7 +283,8 @@ pub(super) fn emit_dependency_roots<B: Backend>(
     let callees = KlibCalleeFacts::new(selected.iter().copied())
         .with_checked_dependency_facts(checked_facts)
         .with_enum_entries_factory(entries_factory.clone())
-        .with_target_classifiers(&target_represents_classifier);
+        .with_target_classifiers(&target_represents_classifier)
+        .with_target_left_members(&target_leaves_member);
     let mut roots: Vec<crate::libraries::KlibBodyCallable<'_>> = Vec::new();
     for callable in selected.iter().copied().filter(|callable| {
         emitted_dependency_callables.contains(callable.identity())
@@ -699,6 +703,7 @@ pub(super) fn emit_dependency_roots<B: Backend>(
         .with_object_defaults(object_defaults)
         .with_enum_entries_factory(entries_factory.clone())
         .with_target_classifiers(&target_represents_classifier)
+        .with_target_left_members(&target_leaves_member)
         .with_expansion_copies(facts.inline_bodies());
         let callees = emitted_roots::with_realized_declarations(callees, &delegation_chains);
         let capabilities = DependencyLeafCapabilities {
