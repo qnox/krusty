@@ -268,6 +268,9 @@ pub struct DependencyBodyUnit {
     /// Private members of value classes and file-private functions, which only this unit's bodies
     /// call, each with its own formals and their bounds: no provider records them.
     private_members: HashMap<KlibDependencyCallable, OwnFormals>,
+    /// The functions that call a `js(…)` import on behalf of a library function whose whole body
+    /// is that call.
+    js_code_wrappers: HashSet<FunId>,
     /// The static function standing for each dependency member this unit's calls leave arguments
     /// of to their defaults, which fills them and calls the member.
     default_forwarders: HashMap<KlibDependencyCallable, FunId>,
@@ -337,6 +340,7 @@ impl Default for DependencyBodyUnit {
             authenticated_singleton_dispatches: HashMap::default(),
             authenticated_singleton_classifiers: HashMap::default(),
             private_members: HashMap::default(),
+            js_code_wrappers: HashSet::default(),
             default_forwarders: HashMap::default(),
             file_private_identities: HashMap::default(),
             member_receivers: HashMap::default(),
@@ -766,6 +770,12 @@ impl DependencyBodyUnit {
     /// Every exact dependency identity realized by this closed unit that a caller outside it can
     /// name, including functions reached transitively from its selected root. A private member
     /// of a value class is called only by its class's members in this unit.
+    /// Whether `function` calls a `js(…)` import on behalf of a library function whose whole body
+    /// is that call.
+    pub fn is_js_code_wrapper(&self, function: FunId) -> bool {
+        self.js_code_wrappers.contains(&function)
+    }
+
     pub fn callable_functions(
         &self,
     ) -> impl Iterator<Item = (&KlibDependencyCallable, FunId)> + '_ {
@@ -879,6 +889,11 @@ impl DependencyBodyUnit {
             callable.identity(),
             sources,
             |linker, ir| {
+                // A root the host realizes as JavaScript is declared as that import and has no
+                // body to lower.
+                if linker.js_external(ir, callable.identity()).is_some() {
+                    return Ok(linker.functions[callable.identity()]);
+                }
                 let (arena, function) = linker
                     .sources
                     .bodies
@@ -975,6 +990,7 @@ impl DependencyBodyUnit {
             authenticated_singleton_dispatches: &mut self.authenticated_singleton_dispatches,
             authenticated_singleton_classifiers: &mut self.authenticated_singleton_classifiers,
             private_members: &mut self.private_members,
+            js_code_wrappers: &mut self.js_code_wrappers,
             default_forwarders: &mut self.default_forwarders,
             file_private_identities: &mut self.file_private_identities,
             member_receivers: &mut self.member_receivers,
@@ -1031,6 +1047,7 @@ struct Linker<'u, 's> {
     authenticated_singleton_dispatches: &'u mut HashMap<KlibDependencyCallable, Ty>,
     authenticated_singleton_classifiers: &'u mut HashMap<KlibDependencyCallable, TypeName>,
     private_members: &'u mut HashMap<KlibDependencyCallable, OwnFormals>,
+    js_code_wrappers: &'u mut HashSet<FunId>,
     default_forwarders: &'u mut HashMap<KlibDependencyCallable, FunId>,
     file_private_identities: &'u mut HashMap<FunId, KlibDependencyCallable>,
     member_receivers: &'u mut HashMap<KlibDependencyCallable, Ty>,

@@ -89,6 +89,14 @@ pub enum IrJsExternalOperation {
     Method {
         name: String,
     },
+    /// A function whose whole body is `js(code)`, which kotlinc's `JsCodeCallsLowering` turns into
+    /// the JavaScript function `code` spells over the function's own parameters, named as the
+    /// source names them. `returns` tells whether the body returned the call.
+    Code {
+        parameters: Vec<String>,
+        code: String,
+        returns: bool,
+    },
 }
 
 /// The JavaScript operation implemented by a generated static function. A member's receiver

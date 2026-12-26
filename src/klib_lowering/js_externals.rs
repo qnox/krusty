@@ -1,16 +1,16 @@
 //! Authentication of exact Kotlin/Wasm external JavaScript declarations.
 
 use crate::ir::{IrJsExternal, IrJsExternalCallback, IrJsExternalOperation, IrJsExternalType};
-use crate::klib_libraries::KlibDeclarationBodies;
+use crate::klib_libraries::{KlibCalleeOrigin, KlibDeclarationBodies};
 use crate::libraries::{
     ExternalCallableKind, KlibAccessorRole, KlibBodyCallable, KlibDependencyCallable,
 };
 use crate::metadata::id_signature::KlibDeclarationSignature;
 use crate::metadata::klib_ir::tree::{
-    KlibIrAnnotation, KlibIrArena, KlibIrFunction, KlibIrMember, KlibIrNullability, KlibIrType,
-    KlibIrTypeArgument, KlibIrTypeId,
+    KlibIrAnnotation, KlibIrArena, KlibIrArguments, KlibIrBody, KlibIrExprKind, KlibIrFunction,
+    KlibIrMember, KlibIrNullability, KlibIrStatement, KlibIrType, KlibIrTypeArgument, KlibIrTypeId,
 };
-use crate::metadata::klib_ir::{KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
+use crate::metadata::klib_ir::{KlibIrConstant, KlibIrSignature, KlibIrSymbol, KlibIrSymbolKind};
 use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind, TypeName};
 
@@ -44,7 +44,11 @@ pub(crate) fn authenticate_file_private_global(
         return Ok(None);
     };
     if function.base.flags & crate::metadata::function_flags::IS_EXTERNAL == 0 {
-        return Ok(None);
+        // A function private to its file whose whole body is `js(…)`.
+        let Ok(header) = raw_function_header(None, HeaderPurpose::External, arena, function) else {
+            return Ok(None);
+        };
+        return js_code_declaration(source, bodies, identity, (arena, function), &header);
     }
     if crate::metadata::semantic::declaration_visibility(function.base.flags)
         != crate::types::Visibility::Private
@@ -330,7 +334,7 @@ pub(crate) fn authenticate(
             header,
         )
     } else {
-        return Ok(None);
+        return authenticate_js_code(source, bodies, selected);
     };
 
     let mut declaration = external_declaration(
@@ -344,6 +348,139 @@ pub(crate) fn authenticate(
     )?;
     declaration.operation.package = declaring_package(bodies, identity)?;
     Ok(Some(declaration))
+}
+
+/// A top-level function whose whole body is `js("…")`, which kotlinc's `JsCodeCallsLowering` turns
+/// into a JavaScript function over the function's own parameters, crossing as an external
+/// declaration's operands do. A function whose operands all cross by value stays with the
+/// backend's own realization of such a body, which also covers the file initializer a library
+/// prologue runs first.
+fn authenticate_js_code(
+    source: &dyn SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    selected: KlibBodyCallable<'_>,
+) -> Result<Option<JsExternalDeclaration>, KlibBodyDeclineReason> {
+    let identity = selected.identity();
+    if selected.kind() != ExternalCallableKind::TopLevel || selected.accessor().is_some() {
+        return Ok(None);
+    }
+    let Some((arena, function)) = bodies.function(identity) else {
+        return Ok(None);
+    };
+    // Any operand this contract cannot carry is left to the backend, which declines it by name.
+    let Ok(header) = raw_function_header(Some(selected), HeaderPurpose::External, arena, function)
+    else {
+        return Ok(None);
+    };
+    js_code_declaration(source, bodies, identity, (arena, function), &header)
+}
+
+/// The external declaration `function` is when its whole body is `js(code)` and an operand of it
+/// crosses as a reference or a function value.
+fn js_code_declaration(
+    source: &dyn SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    identity: &KlibDependencyCallable,
+    (arena, function): (&KlibIrArena, &KlibIrFunction),
+    header: &FunctionHeader,
+) -> Result<Option<JsExternalDeclaration>, KlibBodyDeclineReason> {
+    let Some((code, returns)) = js_code_body(source, bodies, &identity.module, arena, function)
+    else {
+        return Ok(None);
+    };
+    if function.extension_receiver.is_some() || function.dispatch_receiver.is_some() {
+        return Ok(None);
+    }
+    let parameters = function
+        .regular_parameters
+        .iter()
+        .map(|parameter| parameter.name.clone())
+        .collect();
+    let Ok(shape) = Shape::of(header) else {
+        return Ok(None);
+    };
+    let Ok(mut declaration) = external_declaration(
+        source,
+        bodies,
+        arena,
+        function,
+        IrJsExternalOperation::Code {
+            parameters,
+            code,
+            returns,
+        },
+        shape,
+        &function.name,
+    ) else {
+        return Ok(None);
+    };
+    let by_value = declaration
+        .operation
+        .parameters
+        .iter()
+        .chain([&declaration.operation.result])
+        .all(|crossing| matches!(crossing, IrJsExternalType::Kotlin(_)));
+    if by_value {
+        return Ok(None);
+    }
+    declaration.operation.package = declaring_package(bodies, identity)?;
+    Ok(Some(declaration))
+}
+
+/// The code of a body that is exactly `return js(code)` or `js(code)`, with a constant `code`,
+/// and whether it returns the call.
+/// The call is authenticated as the wasm-js `JsCode` intrinsic by the exact declaration the
+/// producer graph links its symbol to, not by its spelling.
+fn js_code_body(
+    source: &dyn SymbolSource,
+    bodies: &KlibDeclarationBodies,
+    module: &str,
+    arena: &KlibIrArena,
+    function: &KlibIrFunction,
+) -> Option<(String, bool)> {
+    let Some(KlibIrBody::Block(statements)) = &function.body else {
+        return None;
+    };
+    let [KlibIrStatement::Expression(statement)] = statements.as_slice() else {
+        return None;
+    };
+    let (call, returns) = match &arena.expr(*statement).kind {
+        KlibIrExprKind::Return { value, .. } => (*value, true),
+        _ => (*statement, false),
+    };
+    let KlibIrExprKind::Call { access, .. } = &arena.expr(call).kind else {
+        return None;
+    };
+    let KlibIrSignature::Public(signature) = &access.symbol.signature else {
+        return None;
+    };
+    let KlibCalleeOrigin::Exact(callee) =
+        bodies.linked_origin(module, &KlibDeclarationSignature::Public(signature.clone()))
+    else {
+        return None;
+    };
+    let (_, realization) = source.external_callable_by_dependency(&callee)?;
+    if realization.klib_body_callable()?.compiler_intrinsic()
+        != Some(crate::libraries::CompilerIntrinsic::JsCode)
+    {
+        return None;
+    }
+    let values = match &access.arguments {
+        KlibIrArguments::Flat(values) => values,
+        KlibIrArguments::Split {
+            dispatch_receiver: None,
+            extension_receiver: None,
+            values,
+        } => values,
+        KlibIrArguments::Split { .. } => return None,
+    };
+    let [Some(code)] = values.as_slice() else {
+        return None;
+    };
+    let KlibIrExprKind::Const(KlibIrConstant::String(code)) = &arena.expr(*code).kind else {
+        return None;
+    };
+    Some((code.clone(), returns))
 }
 
 /// The package `identity` is declared in: a public signature's own, or the package of the file a
@@ -415,9 +552,9 @@ fn external_declaration(
         })
         || match &operation {
             IrJsExternalOperation::GlobalGet { .. } => !params.is_empty() || receiver.is_some(),
-            IrJsExternalOperation::GlobalCall { .. } | IrJsExternalOperation::Construct { .. } => {
-                receiver.is_some()
-            }
+            IrJsExternalOperation::GlobalCall { .. }
+            | IrJsExternalOperation::Construct { .. }
+            | IrJsExternalOperation::Code { .. } => receiver.is_some(),
             IrJsExternalOperation::Method { .. } => receiver.is_none(),
         }
     {

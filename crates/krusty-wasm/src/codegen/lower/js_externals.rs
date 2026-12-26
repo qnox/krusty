@@ -783,6 +783,13 @@ fn source(
                 "(receiver, ...args) => receiver[\"{name}\"](...args)"
             )))
         }
+        IrJsExternalOperation::Code {
+            parameters: names,
+            code,
+            returns,
+        } if names.len() == parameters.len() => Ok(JsSource::Inline(
+            super::super::super::js_code::arrow_function(names, code, *returns),
+        )),
         _ => Err("a JavaScript external with invalid operation operands".into()),
     }
 }
