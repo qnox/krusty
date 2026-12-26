@@ -36786,7 +36786,7 @@ impl<'a> Checker<'a> {
                     }
                 }
                 self.mark_source_call(e, selected.source_key);
-                self.resolved_calls.insert(e, target);
+                self.record_indexed_get(e, array, target);
                 return self.set(e, ret);
             }
             self.diags.error(
