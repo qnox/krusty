@@ -201,6 +201,7 @@ impl BodyFirChecker<'_> {
         };
         let substitutions = self.operator_substitutions(span, &selected.target, &target)?;
         let mut call = FirCall {
+            operator: None,
             target: selected.target,
             dispatch_receiver: (!selected.extension).then_some(bound),
             extension_receiver: selected.extension.then_some(bound),

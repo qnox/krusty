@@ -419,6 +419,7 @@ impl BodyLowering<'_> {
                         } => Some(physical_result.get()),
                     }
                 };
+                self.tag_operator_origin(call, lowered);
                 let result = self.declaration_result(
                     lowered,
                     declared_result,

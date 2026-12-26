@@ -630,22 +630,6 @@ impl BodyFirChecker<'_> {
         })
     }
 
-    pub(super) fn selected_enum_entry_property(
-        &self,
-        selected: crate::resolve::EnumEntryProperty,
-    ) -> Option<PropertyId> {
-        let owner = selected.owner?;
-        if self.index.declaration_anchor(owner)?.kind != crate::fir::DeclarationKind::EnumEntry {
-            return None;
-        }
-        let declaration = self.index.owned_declaration(
-            owner,
-            crate::fir::DeclarationKind::Property,
-            selected.sibling,
-        )?;
-        self.index.property_for_declaration(declaration)
-    }
-
     pub(super) fn implicit_receiver(
         &mut self,
         cause_expression: ExprId,
@@ -1176,6 +1160,7 @@ impl BodyFirChecker<'_> {
                         )
                     })?;
                     return Ok(Some(FirExprKind::Call(FirCall {
+                        operator: None,
                         target: FirCallTarget::Intrinsic {
                             operation: FirIntrinsic::CoroutineContext,
                             receiver: None,
@@ -3099,6 +3084,7 @@ impl BodyFirChecker<'_> {
         };
         let parameter_types = selected.parameter_types();
         Ok(FirExprKind::Call(FirCall {
+            operator: None,
             target: selected.target,
             dispatch_receiver: (!selected.extension).then_some(bound),
             extension_receiver: selected.extension.then_some(bound),

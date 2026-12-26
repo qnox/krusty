@@ -321,6 +321,7 @@ fn disabled_assertion_drops_its_unlowered_operand_graph() {
         origin,
         ty: resolved(Ty::Unit),
         kind: FirExprKind::Call(FirCall {
+            operator: None,
             target: FirCallTarget::Intrinsic {
                 operation: FirIntrinsic::Assert {
                     mode: crate::types::AssertionMode::AlwaysDisabled,
@@ -509,6 +510,7 @@ fn checked_call_keeps_stable_target_and_final_argument_mapping() {
         origin,
         ty: resolved(Ty::Long),
         kind: FirExprKind::Call(FirCall {
+            operator: None,
             target: callable.into(),
             dispatch_receiver: None,
             extension_receiver: None,
@@ -592,6 +594,7 @@ fn external_default_call_keeps_only_supplied_common_operands() {
         origin,
         ty: resolved(Ty::String),
         kind: FirExprKind::Call(FirCall {
+            operator: None,
             target: FirCallTarget::External {
                 declaration,
                 singleton_dispatch: None,

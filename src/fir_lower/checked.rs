@@ -776,6 +776,31 @@ impl BodyLowering<'_> {
         }))
     }
 
+    /// kotlinc's IR gives an arithmetic operator's convention call that operator as its
+    /// statement origin; an explicit call of the same declaration has none.
+    pub(super) fn tag_operator_origin(&mut self, call: &FirCall, lowered: ExprId) {
+        let Some(operator) = call.operator else {
+            return;
+        };
+        let IrExpr::Call { callee, .. } = &mut self.ir.exprs[lowered as usize] else {
+            return;
+        };
+        let crate::ir::Callee::External {
+            operator: lowered_operator,
+            ..
+        } = &mut **callee
+        else {
+            return;
+        };
+        *lowered_operator = Some(match operator {
+            crate::fir::FirArithmeticOperator::Plus => crate::ir::IrCallOperator::Plus,
+            crate::fir::FirArithmeticOperator::Minus => crate::ir::IrCallOperator::Minus,
+            crate::fir::FirArithmeticOperator::Times => crate::ir::IrCallOperator::Times,
+            crate::fir::FirArithmeticOperator::Div => crate::ir::IrCallOperator::Div,
+            crate::fir::FirArithmeticOperator::Rem => crate::ir::IrCallOperator::Rem,
+        });
+    }
+
     pub(super) fn checked_call(
         &mut self,
         call: &FirCall,

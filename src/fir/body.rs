@@ -507,6 +507,19 @@ pub struct FirCall {
     pub arguments: Box<[FirCallArgument]>,
     pub substitutions: Box<[FirTypeSubstitution]>,
     pub delegated_forwarder: Option<super::ResolvedDelegatedMemberId>,
+    /// The arithmetic operator this convention call was written as (`a + b`); `None` for a call
+    /// written as one and for the operators that have a checked expression of their own.
+    pub operator: Option<FirArithmeticOperator>,
+}
+
+/// The arithmetic source operators whose selected convention call keeps its operator form.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FirArithmeticOperator {
+    Plus,
+    Minus,
+    Times,
+    Div,
+    Rem,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

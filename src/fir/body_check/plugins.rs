@@ -133,6 +133,7 @@ impl BodyFirChecker<'_> {
                     origin,
                     ty: result,
                     kind: FirExprKind::Call(FirCall {
+                        operator: None,
                         target,
                         dispatch_receiver: Some(FirReceiver {
                             value: receiver_value,

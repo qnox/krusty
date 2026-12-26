@@ -2008,6 +2008,7 @@ fn fir_nodes_can_only_embed_publishable_types_and_stable_targets() {
         origin,
         ty: ResolvedTy::new(Ty::String).unwrap(),
         kind: FirExprKind::Call(FirCall {
+            operator: None,
             target: CallableId::from_raw(9).into(),
             dispatch_receiver: None,
             extension_receiver: None,

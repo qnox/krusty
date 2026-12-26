@@ -1313,6 +1313,16 @@ fn compose_member_functions_are_byte_identical_to_kotlinc() {
 }
 
 #[test]
+fn compose_general_defaults_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("generalDefaults");
+}
+
+#[test]
+fn compose_operator_defaults_are_byte_identical_to_kotlinc() {
+    assert_compose_fixture_matches_kotlinc("operatorDefaults");
+}
+
+#[test]
 fn compose_abstract_members_are_byte_identical_to_kotlinc() {
     assert_compose_fixture_matches_kotlinc("abstractMembers");
 }

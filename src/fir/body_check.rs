@@ -137,8 +137,8 @@ use super::{
     ClassCaptureIdentity, ClassReceiverCaptureSource, ControlTargetId, DeclarationId,
     DeclarationKind, DefaultArgumentProvider, DelegateStorage, ExternalCallableId,
     FirAdaptedReferenceArgument, FirAnnotationConstruction, FirAnnotationDefaultValue,
-    FirAnonymousObject, FirArrayElement, FirBinaryOperation, FirBody, FirBuiltinIterableKind,
-    FirCall, FirCallArgument, FirCallTarget, FirCallableReferenceBinding,
+    FirAnonymousObject, FirArithmeticOperator, FirArrayElement, FirBinaryOperation, FirBody,
+    FirBuiltinIterableKind, FirCall, FirCallArgument, FirCallTarget, FirCallableReferenceBinding,
     FirCallableReferenceTarget, FirCapture, FirCaptureSource, FirCapturedReceiver, FirCastPlan,
     FirClassifierProperty, FirConstant, FirConstructorCall, FirConstructorCaptureArgument,
     FirConstructorTarget, FirControlTarget, FirControlTargetKind, FirConversion, FirConversionKind,
@@ -1586,6 +1586,7 @@ impl BodyFirChecker<'_> {
                                         origin,
                                         ty: string_ty,
                                         kind: FirExprKind::Call(FirCall {
+                                            operator: None,
                                             target: FirCallTarget::Intrinsic {
                                                 operation: FirIntrinsic::UnsignedToString {
                                                     source: value_type,
