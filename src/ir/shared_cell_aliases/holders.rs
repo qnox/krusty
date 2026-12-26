@@ -243,12 +243,13 @@ fn retarget_capture_parameter(
     else {
         return;
     };
-    if (holders.holder)(parameter) == (holders.holder)(&erased) {
-        return;
-    }
-    *parameter = erased;
-    if let Some(element) = ir.shared_capture_parameters.get_mut(&(function, ordinal)) {
-        *element = erased;
+    // A parameter that already has the erased holder can still be read through a specialized
+    // access: the copy of a lambda keeps the declaration's capture parameter.
+    if (holders.holder)(parameter) != (holders.holder)(&erased) {
+        *parameter = erased;
+        if let Some(element) = ir.shared_capture_parameters.get_mut(&(function, ordinal)) {
+            *element = erased;
+        }
     }
     let Some(body) = ir
         .functions
@@ -446,11 +447,22 @@ fn collect_body(
                         .shared_capture_parameters
                         .contains_key(&(function, ordinal))
                     {
-                        let required = ir
+                        let parameter = ir
                             .functions
                             .get(function as usize)
                             .and_then(|function| function.params.get(ordinal as usize))
                             .copied();
+                        // A copy of a lambda that consumed an inline capture keeps the
+                        // declaration's contract while its own parameter may already be
+                        // specialized; the contract is what the copy's class field holds. Any
+                        // other implementation's parameter is the holder its edge requires.
+                        let contract = ir
+                            .specialized_functions
+                            .get(&function)
+                            .filter(|specialization| specialization.consumed_inline_capture)
+                            .and_then(|_| ir.shared_capture_parameters.get(&(function, ordinal)))
+                            .copied();
+                        let required = contract.or(parameter);
                         if let (Some(slot), Some(required)) = (value_slot(ir, capture), required) {
                             captured.push((slot, Some((function, ordinal)), required));
                         }

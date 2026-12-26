@@ -97,6 +97,9 @@ pub(super) fn route(
     if eligible_points(ir, fid, body, &route, Subject::SuspendLambda).is_none() {
         return Routed::NotEligible;
     }
+    // The class's capture fields take the exact holders their contracts name, so the body's
+    // accesses are adapted to them first.
+    crate::shared_captures::realize_lambda_capture_parameters(ir, fid, site.captures.len());
     let Some((captures, parameters, member_parameters)) = layout(ir, fid, body, &site) else {
         krusty::trace_compiler!("suspend", "suspend lambda fid={fid}: no field layout");
         return Routed::NotEligible;
