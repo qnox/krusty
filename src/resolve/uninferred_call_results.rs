@@ -18,9 +18,8 @@ impl Checker<'_> {
         // call whose result is its own open formal infers it (`coerceToUnit { builder {} }`)
         // unless the formal's bound excludes `Unit` (`T : Number` stays uninferred).
         if self.lambda_returns.unit_coerced_tails.contains(&e)
-            && self.unbound_call_result_signature(e).is_some()
-            && ty
-                .ty_param_bound()
+            && self
+                .unit_coerced_open_result_bound(e, ty)
                 .is_some_and(|bound| self.receiver_is_assignable(Ty::Unit, bound))
         {
             return self.expr_expected(scope, e, Ty::Unit);
@@ -32,6 +31,39 @@ impl Checker<'_> {
         } else {
             ty
         }
+    }
+
+    /// The bound of the result formal a unit-coerced tail call leaves open: the formal its type
+    /// still is, or the bare result formal its lambda arguments only completed from an
+    /// unconstrained producer (`run { run { m() } }`, whose inner result is the `Nothing`
+    /// completion of `m()`'s variable).
+    fn unit_coerced_open_result_bound(&self, call: ExprId, ty: Ty) -> Option<Ty> {
+        if self.unbound_call_result_signature(call).is_some() {
+            return ty.ty_param_bound();
+        }
+        let Expr::Call { args, .. } = self.file.expr(call) else {
+            return None;
+        };
+        let signature = self.selected_result_signature(call)?;
+        let formal = signature.ret.non_null().ty_param_name()?;
+        let index = signature
+            .formals
+            .iter()
+            .position(|candidate| candidate.as_str() == formal)?;
+        let solution = self
+            .selected_call_type_arguments(call)?
+            .get(index)
+            .copied()
+            .flatten()?;
+        self.lambda_result_completes_unconstrained_producer(args, solution)
+            .then(|| {
+                signature
+                    .formal_bounds
+                    .get(index)
+                    .and_then(|bounds| bounds.first())
+                    .copied()
+                    .unwrap_or_else(|| Ty::nullable(Ty::obj("kotlin/Any")))
+            })
     }
 
     /// Record a source constructor call's inferred declaration-order `bindings`, where a type

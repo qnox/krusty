@@ -184,6 +184,11 @@ kt_int kt_builtin_hash_code(KRef self) {
         const unsigned char *bytes = (const unsigned char *)self->as.string.bytes;
         kt_int length = self->as.string.byte_length;
         kt_int at = 0;
+        /* ASCII is one unit per byte, so the leading run needs no decoding. */
+        while (at < length && bytes[at] < 0x80) {
+            hash = 31u * hash + bytes[at];
+            at++;
+        }
         while (at < length) {
             uint32_t lead = bytes[at];
             uint32_t code_point;
