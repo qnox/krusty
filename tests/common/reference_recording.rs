@@ -5,7 +5,6 @@ use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use krusty::compilation_target::CompilationTarget;
@@ -32,13 +31,9 @@ pub(crate) fn recorded(
         // and the runner runs out of memory. Only Native is charged: the JVM, JS and Wasm
         // references are far lighter and must not queue behind native compiles.
         let _permit = (target == CompilationTarget::Native).then(|| {
-            LIVE_REFERENCES.acquire(
-                live_reference_cap(
-                    super::common::server_pool::server_pool_cap(),
-                    memory_total_kib(),
-                ),
+            krusty_test_support::live_reference::acquire_live_reference(
                 &slot,
-                permit_wait_deadline(),
+                super::common::server_pool::server_pool_cap(),
             )
         });
         live(&work)
@@ -70,70 +65,6 @@ fn fingerprint(
         field(argument.as_bytes());
     }
     fingerprint_parts(&[&blob])
-}
-
-/// Gate over the live Native reference compiles in flight. It remembers who holds a permit, so a
-/// waiter that gives up can say which references it was queued behind.
-struct LiveReferences {
-    holders: Mutex<Vec<String>>,
-    freed: Condvar,
-}
-
-struct Permit(&'static LiveReferences, String);
-
-static LIVE_REFERENCES: LiveReferences = LiveReferences {
-    holders: Mutex::new(Vec::new()),
-    freed: Condvar::new(),
-};
-
-fn held(mutex: &Mutex<Vec<String>>) -> MutexGuard<'_, Vec<String>> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-}
-
-/// How long a test waits for a permit before it fails naming the holders: `KRUSTY_LIVE_REFERENCE_WAIT_MS`,
-/// 20 minutes by default.
-fn permit_wait_deadline() -> Duration {
-    Duration::from_millis(super::common::timeout_ms_from(
-        "KRUSTY_LIVE_REFERENCE_WAIT_MS",
-        std::env::var("KRUSTY_LIVE_REFERENCE_WAIT_MS")
-            .ok()
-            .as_deref(),
-        20 * 60 * 1000,
-    ))
-}
-
-impl LiveReferences {
-    fn acquire(&'static self, cap: usize, label: &str, wait: Duration) -> Permit {
-        let deadline = Instant::now() + wait;
-        let mut holders = held(&self.holders);
-        while holders.len() >= cap {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            assert!(
-                !remaining.is_zero(),
-                "live reference {label} waited {wait:?} for a permit held by {holders:?}"
-            );
-            holders = self
-                .freed
-                .wait_timeout(holders, remaining)
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .0;
-        }
-        holders.push(label.to_owned());
-        Permit(self, label.to_owned())
-    }
-}
-
-impl Drop for Permit {
-    fn drop(&mut self) {
-        let mut holders = held(&self.0.holders);
-        if let Some(at) = holders.iter().position(|holder| *holder == self.1) {
-            holders.swap_remove(at);
-        }
-        drop(holders);
-        self.0.freed.notify_one();
-    }
 }
 
 /// How long a recorded program may run: `KRUSTY_REFERENCE_PROGRAM_TIMEOUT_MS`, five minutes by
@@ -191,32 +122,6 @@ fn run_bounded(mut command: Command, deadline: Duration) -> Output {
     }
 }
 
-/// Memory one live reference compile may take: kotlinc-native starts a JVM whose default heap
-/// reaches 3 GiB and then runs the native linker.
-const LIVE_REFERENCE_KIB: u64 = 4 * 1024 * 1024;
-
-/// Total memory of this host in KiB, where the platform reports it.
-fn memory_total_kib() -> Option<u64> {
-    let meminfo = std::fs::read_to_string("/proc/meminfo").ok()?;
-    meminfo
-        .lines()
-        .find_map(|line| line.strip_prefix("MemTotal:"))?
-        .split_whitespace()
-        .next()?
-        .parse()
-        .ok()
-}
-
-/// How many live reference compiles may run at once: the compiler pool's width, or fewer where
-/// the host's memory cannot hold that many. A 7.6 GiB hosted runner killed the lane with exit 137
-/// when four of them started together.
-fn live_reference_cap(pool_cap: usize, memory_kib: Option<u64>) -> usize {
-    let by_memory = memory_kib.map_or(usize::MAX, |kib| {
-        usize::try_from(kib / LIVE_REFERENCE_KIB).unwrap_or(usize::MAX)
-    });
-    pool_cap.min(by_memory).max(1)
-}
-
 /// The Kotlin/Native distribution root, when provisioned.
 pub(crate) fn kotlin_native_root() -> Option<PathBuf> {
     let root = std::env::var_os("KRUSTY_KOTLIN_NATIVE")
@@ -247,61 +152,9 @@ pub(crate) fn kotlin_native_program_arguments(root: &Path) -> Vec<OsString> {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use super::*;
-
-    #[test]
-    fn a_small_host_runs_one_live_reference_at_a_time() {
-        const GIB: u64 = 1024 * 1024;
-        assert_eq!(live_reference_cap(2, Some(7 * GIB + GIB * 6 / 10)), 1);
-        assert_eq!(live_reference_cap(2, Some(15 * GIB + GIB * 6 / 10)), 2);
-        assert_eq!(live_reference_cap(6, Some(15 * GIB + GIB * 6 / 10)), 3);
-        assert_eq!(live_reference_cap(2, Some(1)), 1);
-        assert_eq!(live_reference_cap(3, None), 3);
-    }
-
-    #[test]
-    fn live_references_never_exceed_the_cap() {
-        static GATE: LiveReferences = LiveReferences {
-            holders: Mutex::new(Vec::new()),
-            freed: Condvar::new(),
-        };
-        static PEAK: AtomicUsize = AtomicUsize::new(0);
-        let workers: Vec<_> = (0..8)
-            .map(|n| {
-                std::thread::spawn(move || {
-                    let _permit = GATE.acquire(2, &format!("w{n}"), Duration::from_secs(60));
-                    PEAK.fetch_max(held(&GATE.holders).len(), Ordering::SeqCst);
-                    std::thread::sleep(Duration::from_millis(20));
-                })
-            })
-            .collect();
-        for worker in workers {
-            worker.join().expect("worker");
-        }
-        assert!(PEAK.load(Ordering::SeqCst) <= 2);
-        assert!(held(&GATE.holders).is_empty());
-    }
-
-    #[test]
-    fn a_waiter_that_times_out_names_the_holder() {
-        static GATE: LiveReferences = LiveReferences {
-            holders: Mutex::new(Vec::new()),
-            freed: Condvar::new(),
-        };
-        let _holder = GATE.acquire(1, "slot-a", Duration::from_secs(1));
-        let message = std::panic::catch_unwind(|| {
-            GATE.acquire(1, "slot-b", Duration::from_millis(50));
-        })
-        .expect_err("the second reference cannot get a permit");
-        let message = message.downcast_ref::<String>().expect("assert message");
-        assert_eq!(
-            message,
-            "live reference slot-b waited 50ms for a permit held by [\"slot-a\"]"
-        );
-    }
 
     #[test]
     fn a_program_that_outlives_its_deadline_is_killed() {
@@ -327,8 +180,7 @@ mod tests {
     }
 
     #[test]
-    fn the_wait_and_program_deadlines_default_to_twenty_and_five_minutes() {
-        assert_eq!(permit_wait_deadline(), Duration::from_secs(20 * 60));
+    fn the_program_deadline_defaults_to_five_minutes() {
         assert_eq!(program_deadline(), Duration::from_secs(5 * 60));
     }
 }
