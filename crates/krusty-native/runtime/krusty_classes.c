@@ -184,6 +184,25 @@ kt_int kt_builtin_hash_code(KRef self) {
         const unsigned char *bytes = (const unsigned char *)self->as.string.bytes;
         kt_int length = self->as.string.byte_length;
         kt_int at = 0;
+        /* ASCII is one unit per byte, so the leading run needs no decoding. Eight bytes at a time
+           the hash is `h * 31^8 + sum(b[k] * 31^(7 - k))`, whose eight products do not wait for
+           one another the way a byte-by-byte `31 * h + b` chain does. */
+        while (at + 8 <= length) {
+            uint64_t word;
+            memcpy(&word, bytes + at, sizeof word);
+            if ((word & 0x8080808080808080ULL) != 0) {
+                break;
+            }
+            hash = hash * 0x94446f01u + bytes[at] * 0x67e12cdfu + bytes[at + 1] * 0x34e63b41u +
+                   bytes[at + 2] * 0x1b4d89fu + bytes[at + 3] * 0xe1781u +
+                   bytes[at + 4] * 0x745fu + bytes[at + 5] * 0x3c1u + bytes[at + 6] * 31u +
+                   bytes[at + 7];
+            at += 8;
+        }
+        while (at < length && bytes[at] < 0x80) {
+            hash = 31u * hash + bytes[at];
+            at++;
+        }
         while (at < length) {
             uint32_t lead = bytes[at];
             uint32_t code_point;
