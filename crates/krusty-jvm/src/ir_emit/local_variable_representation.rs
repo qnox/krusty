@@ -593,6 +593,19 @@ impl Emitter<'_> {
         }
         let mut stored = Vec::with_capacity(operands.len());
         for &(declaration, index, semantic_ty, initializer, named) in &operands {
+            // The body's own table restates a line before this operand, and the inliner copies it.
+            if !stored.is_empty() {
+                if let Some(frame) = self
+                    .ir
+                    .external_frame_lines
+                    .get(&declaration)
+                    .filter(|frame| frame.restate)
+                    .cloned()
+                {
+                    let line = self.map_external_frame_line(&frame);
+                    code.inlined_line(u16::try_from(line).unwrap_or(u16::MAX));
+                }
+            }
             let slot_ty = slot_type(self.ir, declaration, semantic_ty);
             let pending =
                 self.emit_initializer_value(declaration, initializer, named, slot_ty, false, code);

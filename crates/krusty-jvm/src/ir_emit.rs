@@ -1062,7 +1062,7 @@ fn emit_pass(
         .chain(env.generated_members.functions())
         .collect();
     let contexts = static_accessors::emission_contexts(ir, &class_member_fids);
-    when_mappings::seed(ir, facade, &contexts, env.run);
+    entries_mappings::seed_class_mappings(ir, facade, &contexts, env.signature_symbols, env.run);
     if matches!(pass, EmissionPass::Discovery) {
         access_bridges::plan_member_bridges(ir, facade, env, opts, &contexts);
     }
@@ -4374,10 +4374,10 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// Whether code emitted by this source owner reaches a private member of another source class.
-    /// Generated holders have no source owner and therefore always use the declaring class's bridge.
+    /// Whether a private member is reached through its class's bridge: from another source class or
+    /// a generated holder (which has no source owner), or from an inline body other classes copy.
     fn reaches_through_bridge(&self, owner: TypeName, function: u32) -> bool {
-        self.static_owner != Some(StaticOwner::Class(owner))
+        (self.static_owner != Some(StaticOwner::Class(owner)) || self.export_private_calls)
             && self
                 .run
                 .private_member_access_bridges
@@ -4695,7 +4695,7 @@ impl<'a> Emitter<'a> {
                         // An inlined `return` stores on the return's line, after the value.
                         self.mark_expression_start(e, code);
                         let slot = self.activate_inline_return_frame_result(var, jt);
-                        store(jt, slot, code);
+                        self.store_frame_result(e, jt, slot, code);
                     }
                 }
                 self.unassigned_values.remove(&var);
