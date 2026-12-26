@@ -333,25 +333,39 @@ pub(crate) fn specialize_dependency_lambdas(
             pending.push((copy, *impl_fn, true));
         }
     }
-    let mut visited = HashSet::<crate::ir::FunId>::default();
+    // Every copied node is a root, even one that shares its implementation with another: each is
+    // retargeted to the specialized function. An implementation's body and nested lambdas are
+    // planned once.
+    let mut visited = HashMap::<crate::ir::FunId, bool>::default();
     while let Some((copy, implementation, root)) = pending.pop() {
-        if !visited.insert(implementation) {
+        let first_visit = !visited.contains_key(&implementation);
+        if !first_visit && !root {
             continue;
         }
-        let uses = function_uses_binding(
-            ir,
-            implementation,
-            reified_bindings,
-            &mut decisions,
-            &mut HashSet::default(),
-            &mut HashSet::default(),
-        );
+        let uses = match visited.get(&implementation) {
+            Some(&uses) => uses,
+            None => {
+                let uses = function_uses_binding(
+                    ir,
+                    implementation,
+                    reified_bindings,
+                    &mut decisions,
+                    &mut HashSet::default(),
+                    &mut HashSet::default(),
+                );
+                visited.insert(implementation, uses);
+                uses
+            }
+        };
         if !uses {
             continue;
         }
         planned.insert(implementation);
         if root {
             roots.push((copy, implementation));
+        }
+        if !first_visit {
+            continue;
         }
         if let Some(body) = ir
             .functions

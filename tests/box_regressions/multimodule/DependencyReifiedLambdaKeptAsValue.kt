@@ -48,12 +48,26 @@ class Channel {
     }
 }
 
+inline fun twice(block: () -> Unit) {
+    block()
+    block()
+}
+
+// An inline function that calls the block twice copies its lambda twice, and both copies name the
+// declaration's type parameter until each one is specialized.
+inline fun <reified T> countTwice(value: Any): Int {
+    val hits = StringBuilder()
+    twice { later { if (value is T) hits.append('x') } }
+    return hits.length
+}
+
 // MODULE: main(lib)
 import lib.*
 
 fun box(): String {
     val channel = Channel()
     channel.run()
-    return if (channel.seen == "r=replaced w=replaced w=same " && channel.marks == "mmm") "OK"
-    else "FAIL " + channel.seen + channel.marks
+    val counts = "${countTwice<String>("a")}${countTwice<Int>("a")}"
+    return if (channel.seen == "r=replaced w=replaced w=same " && channel.marks == "mmm" && counts == "20") "OK"
+    else "FAIL " + channel.seen + channel.marks + counts
 }
