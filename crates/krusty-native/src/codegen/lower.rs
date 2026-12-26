@@ -34,6 +34,7 @@ mod equality;
 mod exceptions;
 mod expression_types;
 mod frame_objects;
+mod generated_property_reads;
 mod intrinsic_operations;
 use arithmetic::scalar_bound;
 use carrier::{box_suffix, machine_carrier, scalar_suffix, Carrier};
