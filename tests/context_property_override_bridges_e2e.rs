@@ -3,183 +3,33 @@
 
 use super::common;
 
-const SAME_MODULE_SRC: &str = "// LANGUAGE: +ContextParameters\n\
-    abstract class Base<T, R, V> {\n\
-    \x20   context(_: T)\n\
-    \x20   abstract val plainVal: Int?\n\
-    \n\
-    \x20   context(c: T)\n\
-    \x20   abstract var plainVar: V\n\
-    \n\
-    \x20   context(_: T)\n\
-    \x20   abstract val R.extVal: Int?\n\
-    \n\
-    \x20   context(ctx: T)\n\
-    \x20   abstract var R.extVar: V\n\
-    \n\
-    \x20   context(_: T)\n\
-    \x20   abstract var String.sameExtVar: Int\n\
-    }\n\
-    \n\
-    class Child : Base<String, CharSequence, Int>() {\n\
-    \x20   private var plainBacking: Int = 2\n\
-    \x20   private var extBacking: Int = 4\n\
-    \x20   private var sameBacking: Int = 5\n\
-    \n\
-    \x20   context(_: String)\n\
-    \x20   override val plainVal: Int?\n\
-    \x20       get() = 1\n\
-    \n\
-    \x20   context(c: String)\n\
-    \x20   override var plainVar: Int\n\
-    \x20       get() = plainBacking\n\
-    \x20       set(v) {\n\
-    \x20           plainBacking = v\n\
-    \x20       }\n\
-    \n\
-    \x20   context(_: String)\n\
-    \x20   override val CharSequence.extVal: Int?\n\
-    \x20       get() = 3\n\
-    \n\
-    \x20   context(ctx: String)\n\
-    \x20   override var CharSequence.extVar: Int\n\
-    \x20       get() = extBacking\n\
-    \x20       set(v) {\n\
-    \x20           extBacking = v\n\
-    \x20       }\n\
-    \n\
-    \x20   context(_: String)\n\
-    \x20   override var String.sameExtVar: Int\n\
-    \x20       get() = sameBacking\n\
-    \x20       set(v) {\n\
-    \x20           sameBacking = v\n\
-    \x20       }\n\
-    }\n\
-    \n\
-    context(_: String)\n\
-    fun Base<String, CharSequence, Int>.readExt(s: String): Int? = s.extVal\n\
-    \n\
-    context(_: String)\n\
-    fun Base<String, CharSequence, Int>.writeAndReadExt(s: String, next: Int): Int {\n\
-    \x20   s.extVar = next\n\
-    \x20   return s.extVar\n\
-    }\n\
-    \n\
-    context(_: String)\n\
-    fun Base<String, CharSequence, Int>.writeAndReadSameExt(s: String, next: Int): Int {\n\
-    \x20   val initial = s.sameExtVar\n\
-    \x20   s.sameExtVar = next\n\
-    \x20   return if (initial == 5) s.sameExtVar else -1\n\
-    }\n\
-    \n\
-    context(_: String)\n\
-    fun runChecks(base: Base<String, CharSequence, Int>): String {\n\
-    \x20   if (base.plainVal != 1) return \"plainVal\"\n\
-    \x20   if (base.plainVar != 2) return \"plainVarGet\"\n\
-    \x20   base.plainVar = 12\n\
-    \x20   if (base.plainVar != 12) return \"plainVarSet\"\n\
-    \x20   if (base.readExt(\"x\") != 3) return \"extVal\"\n\
-    \x20   if (base.writeAndReadExt(\"x\", 14) != 14) return \"extVar\"\n\
-    \x20   if (base.writeAndReadSameExt(\"x\", 15) != 15) return \"sameExtVar\"\n\
-    \x20   return \"OK\"\n\
-    }\n\
-    \n\
-    fun box(): String = context(\"c\") { runChecks(Child()) }\n";
+const SAME_MODULE_SRC: &str = include_str!("box_regressions/contextPropertyOverrideBridges.kt");
+const CROSS_MODULE_SRC: &str =
+    include_str!("box_regressions/multimodule/contextPropertyOverrideBridgesCrossModule.kt");
+const CROSS_MODULE_VALUE_CLASS_SRC: &str = include_str!(
+    "box_regressions/multimodule/contextPropertyOverrideBridgesValueClassCrossModule.kt"
+);
 
-const CROSS_MODULE_LIB: &str = "// LANGUAGE: +ContextParameters\n\
-    abstract class Base<T, R, V> {\n\
-    \x20   context(_: T)\n\
-    \x20   abstract val String.foo: Int?\n\
-    \n\
-    \x20   context(_: T)\n\
-    \x20   abstract fun foo(): Int?\n\
-    \n\
-    \x20   context(_: T, _: V)\n\
-    \x20   abstract fun two(): Int?\n\
-    \n\
-    \x20   context(c: T)\n\
-    \x20   abstract var R.extVar: V\n\
-    }\n";
-
-const CROSS_MODULE_MAIN: &str = "// LANGUAGE: +ContextParameters\n\
-    class Child : Base<String, CharSequence, Int>() {\n\
-    \x20   private var held: Int = 10\n\
-    \n\
-    \x20   context(_: String)\n\
-    \x20   override val String.foo: Int?\n\
-    \x20       get() = 1\n\
-    \n\
-    \x20   context(_: String)\n\
-    \x20   override fun foo(): Int? = 2\n\
-    \n\
-    \x20   context(_: String, _: Int)\n\
-    \x20   override fun two(): Int? = 3\n\
-    \n\
-    \x20   context(c: String)\n\
-    \x20   override var CharSequence.extVar: Int\n\
-    \x20       get() = held\n\
-    \x20       set(v) {\n\
-    \x20           held = v\n\
-    \x20       }\n\
-    }\n\
-    \n\
-    context(_: String)\n\
-    fun Base<String, CharSequence, Int>.readFoo(s: String): Int? = s.foo\n\
-    \n\
-    context(_: String)\n\
-    fun Base<String, CharSequence, Int>.writeAndReadExtVar(s: String, next: Int): Int {\n\
-    \x20   val initial = s.extVar\n\
-    \x20   s.extVar = next\n\
-    \x20   return if (initial == 10) s.extVar else -1\n\
-    }\n\
-    \n\
-    context(_: String)\n\
-    fun runSingleContext(base: Base<String, CharSequence, Int>): String {\n\
-    \x20   if (base.readFoo(\"s\") != 1) return \"extVal\"\n\
-    \x20   if (base.foo() != 2) return \"fun\"\n\
-    \x20   if (base.writeAndReadExtVar(\"s\", 20) != 20) return \"extVar\"\n\
-    \x20   return \"OK\"\n\
-    }\n\
-    \n\
-    fun box(): String {\n\
-    \x20   val base: Base<String, CharSequence, Int> = Child()\n\
-    \x20   if (context(\"a\", 1) { base.two() } != 3) return \"two\"\n\
-    \x20   return context(\"c\") { runSingleContext(base) }\n\
-    }\n";
-
-const CROSS_MODULE_VALUE_CLASS_LIB: &str = "// LANGUAGE: +ContextParameters\n\
-    @JvmInline\n\
-    value class Id(val raw: Int)\n\
-    \n\
-    abstract class Slots {\n\
-    \x20   context(unit: Int)\n\
-    \x20   abstract var slot: Id\n\
-    }\n";
-
-const CROSS_MODULE_VALUE_CLASS_MAIN: &str = "// LANGUAGE: +ContextParameters\n\
-    class IdSlots : Slots() {\n\
-    \x20   private var stored: Id = Id(1)\n\
-    \n\
-    \x20   context(unit: Int)\n\
-    \x20   override var slot: Id\n\
-    \x20       get() = Id(stored.raw + unit)\n\
-    \x20       set(value) {\n\
-    \x20           stored = Id(value.raw + unit)\n\
-    \x20       }\n\
-    }\n\
-    \n\
-    context(unit: Int)\n\
-    fun Slots.writeAndRead(next: Id): Id {\n\
-    \x20   val first = slot\n\
-    \x20   slot = next\n\
-    \x20   return Id(first.raw + slot.raw)\n\
-    }\n\
-    \n\
-    fun box(): String {\n\
-    \x20   val slots: Slots = IdSlots()\n\
-    \x20   val sum = context(4) { slots.writeAndRead(Id(10)) }\n\
-    \x20   return if (sum.raw == 23) \"OK\" else \"fail:${sum.raw}\"\n\
-    }\n";
+/// The library and consumer sources of a two-module shared program, each carrying the program's
+/// language directive the way `kotlinc` is given it.
+fn library_and_main(program: &str) -> (String, String) {
+    let program = program.replace("OPTIONAL_JVM_INLINE_ANNOTATION", "@JvmInline");
+    let modules = krusty::conformance::split_modules(&program).expect("a library and its consumer");
+    let [library, main] = modules.as_slice() else {
+        panic!("one library and its consumer")
+    };
+    let [(_, library)] = library.files.as_slice() else {
+        panic!("the library file")
+    };
+    let [(_, main)] = main.files.as_slice() else {
+        panic!("the consumer file")
+    };
+    let directive = "// LANGUAGE: +ContextParameters\n";
+    (
+        format!("{directive}{library}"),
+        format!("{directive}{main}"),
+    )
+}
 
 fn assert_identical_classes(
     stem: &str,
@@ -213,35 +63,32 @@ fn same_module_context_property_override_bridges_match_kotlinc() {
 
 #[test]
 fn cross_module_context_property_override_bridges_match_kotlinc() {
-    let library =
-        common::kotlinc_library(CROSS_MODULE_LIB).expect("reference kotlinc is provisioned");
+    let (cross_lib, cross_main) = library_and_main(CROSS_MODULE_SRC);
+    let library = common::kotlinc_library(&cross_lib).expect("reference kotlinc is provisioned");
     assert_identical_classes(
         "ContextPropertyOverrideCross",
-        CROSS_MODULE_MAIN,
+        &cross_main,
         &["Child"],
         &[common::stdlib_jar(), library],
     );
     assert_eq!(
-        common::expect_box_run_against_kotlinc(CROSS_MODULE_LIB, CROSS_MODULE_MAIN),
+        common::expect_box_run_against_kotlinc(&cross_lib, &cross_main),
         Some("OK".to_string())
     );
 }
 
 #[test]
 fn cross_module_value_class_context_property_override_matches_kotlinc() {
-    let library = common::kotlinc_library(CROSS_MODULE_VALUE_CLASS_LIB)
-        .expect("reference kotlinc is provisioned");
+    let (value_lib, value_main) = library_and_main(CROSS_MODULE_VALUE_CLASS_SRC);
+    let library = common::kotlinc_library(&value_lib).expect("reference kotlinc is provisioned");
     assert_identical_classes(
         "ContextPropertyOverrideValueClass",
-        CROSS_MODULE_VALUE_CLASS_MAIN,
+        &value_main,
         &["IdSlots"],
         &[common::stdlib_jar(), library],
     );
     assert_eq!(
-        common::expect_box_run_against_kotlinc(
-            CROSS_MODULE_VALUE_CLASS_LIB,
-            CROSS_MODULE_VALUE_CLASS_MAIN,
-        ),
+        common::expect_box_run_against_kotlinc(&value_lib, &value_main),
         Some("OK".to_string())
     );
 }
