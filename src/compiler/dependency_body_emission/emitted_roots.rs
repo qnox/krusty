@@ -1213,6 +1213,15 @@ fn walk_declared_instances(
     if !walk.objects.insert(class.classifier) {
         return Ok(());
     }
+    if let Some(initialization) = struct_companion_initialization(&class) {
+        walk.pending.extend(
+            initialization
+                .callees
+                .into_iter()
+                .map(|callee| (callee, Some(class.clone()))),
+        );
+        return Ok(());
+    }
     // The class is admitted against its superclass's constructor declaration, which the walk's own
     // facts do not select; every fact read of the admitted class below shares that admission.
     let superclasses = object_superclasses(platform, bodies, &class);
@@ -1453,8 +1462,9 @@ pub(super) fn ordinary_roots<'a>(
         .chain(source.ir.external_secondary_super_constructors.values())
         .map(|target| target.declaration)
         .collect::<Vec<_>>();
-    delegations.sort_unstable_by_key(|target| target.raw());
-    delegations.dedup();
+    let mut distinct = std::collections::HashSet::new();
+    delegations.retain(|&target| distinct.insert(target));
+    delegations.sort_by_cached_key(|&target| source.callables.declaration_order_of(target));
     for target in delegations {
         let Some(selected) = source
             .callables
@@ -1496,8 +1506,9 @@ pub(super) fn ordinary_roots<'a>(
     let mut defaults = emitted_inherited_default_targets(&source.ir)
         .chain(emitted_super_default_targets(&source.ir))
         .collect::<Vec<_>>();
-    defaults.sort_unstable_by_key(|target| target.raw());
-    defaults.dedup();
+    let mut distinct = std::collections::HashSet::new();
+    defaults.retain(|&target| distinct.insert(target));
+    defaults.sort_by_cached_key(|&target| source.callables.declaration_order_of(target));
     for target in defaults {
         let frozen = source
             .callables
@@ -1566,10 +1577,26 @@ fn declared_instances_initialization(
     callees
         .object_initializations()
         .get_or_derive(class.classifier, callees, |frozen| {
+            if let Some(initialization) = struct_companion_initialization(class) {
+                return Ok(Some(initialization));
+            }
             let superclasses = object_superclasses(platform, bodies, class);
             let facts = with_realized_declarations(frozen.clone(), &superclasses);
             admitted_initialization(bodies, &facts, class)
         })
+}
+
+/// The initialization of an interop struct's generated companion: the `CStructVar.Type`
+/// constructor it delegates to with its size and alignment, which the unit builder synthesizes the
+/// object around, as Kotlin/Native does at link time.
+fn struct_companion_initialization(
+    class: &crate::libraries::KlibBodyClassContract,
+) -> Option<DeclaredInstancesInitialization> {
+    let struct_type = class.struct_type.as_ref()?;
+    Some(DeclaredInstancesInitialization {
+        callees: vec![struct_type.super_constructor.clone()],
+        objects: Vec::new(),
+    })
 }
 
 /// The declarations of the superclass constructors the object `class` delegates to, which its
