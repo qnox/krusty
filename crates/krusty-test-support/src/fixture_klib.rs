@@ -185,6 +185,11 @@ pub fn program_libraries(
     producer: Producer<'_>,
     libraries: &[ProgramLibrary<'_>],
 ) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    // A kotlinc-native compile is a whole JVM plus the native linker: it takes the permit that
+    // bounds the live Native references of the test binaries too. The permit comes before the
+    // producer lock, the order a recorded reference already holds them in.
+    let _permit = matches!(producer, Producer::Native { .. })
+        .then(|| live_reference::acquire_live_reference("fixture-program"));
     let _one_at_a_time = PRODUCERS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
