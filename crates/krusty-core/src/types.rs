@@ -1601,7 +1601,16 @@ impl Ty {
                     .filter(|(_, projection)| *projection == bounds.projection)
                     .map(|(known, _)| *known)
                     .collect::<Vec<_>>();
-                let name = format!("CapturedType({})", render(bounds.projection));
+                // The projection names a parameter as written, without its owner.
+                let name = format!(
+                    "CapturedType({})",
+                    bounds.projection.source_name_with_classifier_in(
+                        context,
+                        &|name| type_parameter_source_name(name).to_string(),
+                        classifier,
+                        platform_upper_bound,
+                    )
+                );
                 match same.iter().position(|known| *known == id) {
                     Some(position) if same.len() > 1 => format!("{name}#{}", position + 1),
                     _ => name,
