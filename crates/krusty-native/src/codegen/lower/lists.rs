@@ -249,6 +249,10 @@ fn list_symbol(
             vec![any(), Ty::Int],
             Ty::Unit,
         ),
+        // `ArrayList.trimToSize`: drops the spare capacity, which is still a modification.
+        ("trimToSize", [], Ty::Unit) if mutates => {
+            ("kt_mutable_list_trim_to_size", vec![any()], Ty::Unit)
+        }
         ("removeAt", [Ty::Int], ret) if mutates && ret.is_reference() => {
             ("kt_mutable_list_remove_at", vec![any(), Ty::Int], any())
         }

@@ -785,6 +785,21 @@ void kt_mutable_list_ensure_capacity(KRef self, kt_int minimum) {
     list->modifications++;
 }
 
+/* `ArrayList.trimToSize()`: storage for exactly the elements held. As in the standard library it
+   is always a modification, even when the storage already fits, so an iterator taken before it
+   fails afterwards. */
+void kt_mutable_list_trim_to_size(KRef self) {
+    KMutableList *list = (KMutableList *)self;
+    if (list->size < kt_length_of(list->elements)) {
+        /* The allocation can collect, and `self` is a root in the caller's frame, so the old array
+           stays reachable through it until the new one is stored. */
+        KRef replacement = kt_array_new(&kt_type_array, list->size);
+        kt_array_copy_range(list->elements, 0, replacement, 0, list->size);
+        list->elements = replacement;
+    }
+    list->modifications++;
+}
+
 /* `list += elements` and `addAll(elements)`, where the right-hand side is something to walk. Kotlin
    has one `plusAssign` per shape of that — an `Iterable`, an `Array`, a `Sequence` — and each
    appends every element in order.
