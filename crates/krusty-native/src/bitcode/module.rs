@@ -36,7 +36,14 @@ const CST_CODE_INTEGER: u32 = 4;
 const CST_CODE_POISON: u32 = 26;
 
 const FUNC_CODE_DECLAREBLOCKS: u32 = 1;
+const FUNC_CODE_INST_BINOP: u32 = 2;
+const FUNC_CODE_INST_CAST: u32 = 3;
 const FUNC_CODE_INST_RET: u32 = 10;
+const FUNC_CODE_INST_LOAD: u32 = 20;
+const FUNC_CODE_INST_VSELECT: u32 = 29;
+const FUNC_CODE_INST_CMP2: u32 = 28;
+const FUNC_CODE_INST_GEP: u32 = 43;
+const FUNC_CODE_INST_STORE: u32 = 44;
 const FUNC_CODE_DEBUG_LOC_AGAIN: u32 = 33;
 const FUNC_CODE_INST_CALL: u32 = 34;
 const FUNC_CODE_DEBUG_LOC: u32 = 35;
@@ -149,14 +156,121 @@ pub struct Global {
     pub initializer: Option<ValueId>,
 }
 
+/// A binary operation of the function block's BINOP record, in LLVM's numbering of the operation
+/// (the floating-point forms share the numbers of the integer ones they parallel).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BinaryOp {
+    Add,
+    Sub,
+    Mul,
+    UDiv,
+    SDiv,
+    URem,
+    SRem,
+    Shl,
+    LShr,
+    AShr,
+    And,
+    Or,
+    Xor,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CastOp {
+    Trunc,
+    ZExt,
+    SExt,
+    FpToUi,
+    FpToSi,
+    UiToFp,
+    SiToFp,
+    FpTrunc,
+    FpExt,
+    PtrToInt,
+    IntToPtr,
+    Bitcast,
+}
+
+/// The predicate of a comparison.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Predicate {
+    /// Integer predicates.
+    Eq,
+    Ne,
+    Ugt,
+    Uge,
+    Ult,
+    Ule,
+    Sgt,
+    Sge,
+    Slt,
+    Sle,
+    /// Ordered or unordered floating-point predicates, by LLVM's names.
+    FOeq,
+    FOgt,
+    FOge,
+    FOlt,
+    FOle,
+    FOne,
+    FOrd,
+    FUno,
+    FUeq,
+    FUgt,
+    FUge,
+    FUlt,
+    FUle,
+    FUne,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Instruction {
     Call {
         callee: ValueId,
         function_type: TypeId,
         arguments: Vec<ValueId>,
+        /// The value of the call, absent for a void one.
+        result: Option<ValueId>,
     },
     Return(Option<ValueId>),
+    Binary {
+        op: BinaryOp,
+        left: ValueId,
+        right: ValueId,
+        result: ValueId,
+    },
+    Cast {
+        op: CastOp,
+        value: ValueId,
+        to: TypeId,
+        result: ValueId,
+    },
+    Compare {
+        predicate: Predicate,
+        left: ValueId,
+        right: ValueId,
+        result: ValueId,
+    },
+    Select {
+        condition: ValueId,
+        if_true: ValueId,
+        if_false: ValueId,
+        result: ValueId,
+    },
+    GetElementPtr {
+        source_type: TypeId,
+        base: ValueId,
+        indices: Vec<ValueId>,
+        result: ValueId,
+    },
+    Load {
+        ty: TypeId,
+        pointer: ValueId,
+        result: ValueId,
+    },
+    Store {
+        pointer: ValueId,
+        value: ValueId,
+    },
 }
 
 /// A function body: values by id, then instructions in order. Only straight-line bodies are read.
@@ -473,15 +587,151 @@ impl Decoder {
                     instructions.push(Instruction::Return(value));
                 }
                 FUNC_CODE_INST_CALL => {
-                    let call = self.call(&values, record)?;
-                    let result = self.call_result(&call)?;
-                    if let Some(ty) = result {
-                        values.push(Value {
-                            ty,
-                            kind: ValueKind::Instruction(instructions.len()),
-                        });
+                    let mut call = self.call(&values, record)?;
+                    if let Some(ty) = self.call_result(&call)? {
+                        let id = push_result(&mut values, ty, instructions.len());
+                        if let Instruction::Call { result, .. } = &mut call {
+                            *result = Some(id);
+                        }
                     }
                     instructions.push(call);
+                }
+                FUNC_CODE_INST_BINOP => {
+                    let (left, right, op) = {
+                        let operands = &record.operands;
+                        let word = |index: usize| {
+                            operands
+                                .get(index)
+                                .copied()
+                                .ok_or_else(|| "a short binary operation record".to_string())
+                        };
+                        let left = self.operand(&values, word(0)?)?;
+                        let right = self.operand(&values, word(1)?)?;
+                        let floating = self.is_floating(values[left as usize].ty);
+                        (left, right, binary_op(word(2)?, floating)?)
+                    };
+                    let ty = values[left as usize].ty;
+                    let result = push_result(&mut values, ty, instructions.len());
+                    instructions.push(Instruction::Binary {
+                        op,
+                        left,
+                        right,
+                        result,
+                    });
+                }
+                FUNC_CODE_INST_CAST => {
+                    let word = |index: usize| {
+                        record
+                            .operands
+                            .get(index)
+                            .copied()
+                            .ok_or_else(|| "a short cast record".to_string())
+                    };
+                    let value = self.operand(&values, word(0)?)?;
+                    let to = TypeId(word(1)? as u32);
+                    let op = cast_op(word(2)?)?;
+                    let result = push_result(&mut values, to, instructions.len());
+                    instructions.push(Instruction::Cast {
+                        op,
+                        value,
+                        to,
+                        result,
+                    });
+                }
+                FUNC_CODE_INST_CMP2 => {
+                    let word = |index: usize| {
+                        record
+                            .operands
+                            .get(index)
+                            .copied()
+                            .ok_or_else(|| "a short comparison record".to_string())
+                    };
+                    let left = self.operand(&values, word(0)?)?;
+                    let right = self.operand(&values, word(1)?)?;
+                    let predicate = predicate(word(2)?)?;
+                    let Some(boolean) = self.types.iter().position(|ty| *ty == Type::Integer(1))
+                    else {
+                        return Err("it compares, but the module has no i1 type".into());
+                    };
+                    let result =
+                        push_result(&mut values, TypeId(boolean as u32), instructions.len());
+                    instructions.push(Instruction::Compare {
+                        predicate,
+                        left,
+                        right,
+                        result,
+                    });
+                }
+                FUNC_CODE_INST_VSELECT => {
+                    let word = |index: usize| {
+                        record
+                            .operands
+                            .get(index)
+                            .copied()
+                            .ok_or_else(|| "a short select record".to_string())
+                    };
+                    let if_true = self.operand(&values, word(0)?)?;
+                    let if_false = self.operand(&values, word(1)?)?;
+                    let condition = self.operand(&values, word(2)?)?;
+                    let ty = values[if_true as usize].ty;
+                    let result = push_result(&mut values, ty, instructions.len());
+                    instructions.push(Instruction::Select {
+                        condition,
+                        if_true,
+                        if_false,
+                        result,
+                    });
+                }
+                FUNC_CODE_INST_GEP => {
+                    let word = |index: usize| {
+                        record
+                            .operands
+                            .get(index)
+                            .copied()
+                            .ok_or_else(|| "a short getelementptr record".to_string())
+                    };
+                    let source_type = TypeId(word(1)? as u32);
+                    let base = self.operand(&values, word(2)?)?;
+                    let indices = (3..record.operands.len())
+                        .map(|index| self.operand(&values, word(index)?))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let ty = values[base as usize].ty;
+                    let result = push_result(&mut values, ty, instructions.len());
+                    instructions.push(Instruction::GetElementPtr {
+                        source_type,
+                        base,
+                        indices,
+                        result,
+                    });
+                }
+                FUNC_CODE_INST_LOAD => {
+                    let word = |index: usize| {
+                        record
+                            .operands
+                            .get(index)
+                            .copied()
+                            .ok_or_else(|| "a short load record".to_string())
+                    };
+                    let pointer = self.operand(&values, word(0)?)?;
+                    let ty = TypeId(word(1)? as u32);
+                    let result = push_result(&mut values, ty, instructions.len());
+                    instructions.push(Instruction::Load {
+                        ty,
+                        pointer,
+                        result,
+                    });
+                }
+                FUNC_CODE_INST_STORE => {
+                    let word = |index: usize| {
+                        record
+                            .operands
+                            .get(index)
+                            .copied()
+                            .ok_or_else(|| "a short store record".to_string())
+                    };
+                    let pointer = self.operand(&values, word(0)?)?;
+                    let value = self.operand(&values, word(1)?)?;
+                    instructions.push(Instruction::Store { pointer, value });
                 }
                 other => {
                     return Err(format!(
@@ -498,6 +748,10 @@ impl Decoder {
             values,
             instructions,
         })
+    }
+
+    fn is_floating(&self, ty: TypeId) -> bool {
+        matches!(self.types[ty.0 as usize], Type::Float | Type::Double)
     }
 
     /// The value a relative operand names. A forward reference carries no meaning in a
@@ -551,6 +805,7 @@ impl Decoder {
             callee,
             function_type,
             arguments,
+            result: None,
         })
     }
 
@@ -585,24 +840,107 @@ pub fn mentions_any(
     }))
 }
 
+fn push_result(values: &mut Vec<Value>, ty: TypeId, instruction: usize) -> ValueId {
+    values.push(Value {
+        ty,
+        kind: ValueKind::Instruction(instruction),
+    });
+    (values.len() - 1) as ValueId
+}
+
+fn binary_op(code: u64, floating: bool) -> Result<BinaryOp, String> {
+    if floating {
+        // A floating-point operation shares the number of the integer one it parallels: fadd 0,
+        // fsub 1, fmul 2, fdiv 4. Remainder (6) has no machine instruction.
+        return Ok(match code {
+            0 => BinaryOp::Add,
+            1 => BinaryOp::Sub,
+            2 => BinaryOp::Mul,
+            4 => BinaryOp::SDiv,
+            _ => return Err("its floating-point remainder is not supported yet".into()),
+        });
+    }
+    Ok(match code {
+        0 => BinaryOp::Add,
+        1 => BinaryOp::Sub,
+        2 => BinaryOp::Mul,
+        3 => BinaryOp::UDiv,
+        4 => BinaryOp::SDiv,
+        5 => BinaryOp::URem,
+        6 => BinaryOp::SRem,
+        7 => BinaryOp::Shl,
+        8 => BinaryOp::LShr,
+        9 => BinaryOp::AShr,
+        10 => BinaryOp::And,
+        11 => BinaryOp::Or,
+        12 => BinaryOp::Xor,
+        other => return Err(format!("its binary operation {other} is not supported yet")),
+    })
+}
+
+fn cast_op(code: u64) -> Result<CastOp, String> {
+    Ok(match code {
+        0 => CastOp::Trunc,
+        1 => CastOp::ZExt,
+        2 => CastOp::SExt,
+        3 => CastOp::FpToUi,
+        4 => CastOp::FpToSi,
+        5 => CastOp::UiToFp,
+        6 => CastOp::SiToFp,
+        7 => CastOp::FpTrunc,
+        8 => CastOp::FpExt,
+        9 => CastOp::PtrToInt,
+        10 => CastOp::IntToPtr,
+        11 => CastOp::Bitcast,
+        other => return Err(format!("its cast {other} is not supported yet")),
+    })
+}
+
+fn predicate(code: u64) -> Result<Predicate, String> {
+    Ok(match code {
+        1 => Predicate::FOeq,
+        2 => Predicate::FOgt,
+        3 => Predicate::FOge,
+        4 => Predicate::FOlt,
+        5 => Predicate::FOle,
+        6 => Predicate::FOne,
+        7 => Predicate::FOrd,
+        8 => Predicate::FUno,
+        9 => Predicate::FUeq,
+        10 => Predicate::FUgt,
+        11 => Predicate::FUge,
+        12 => Predicate::FUlt,
+        13 => Predicate::FUle,
+        14 => Predicate::FUne,
+        32 => Predicate::Eq,
+        33 => Predicate::Ne,
+        34 => Predicate::Ugt,
+        35 => Predicate::Uge,
+        36 => Predicate::Ult,
+        37 => Predicate::Ule,
+        38 => Predicate::Sgt,
+        39 => Predicate::Sge,
+        40 => Predicate::Slt,
+        41 => Predicate::Sle,
+        other => {
+            return Err(format!(
+                "its comparison predicate {other} is not supported yet"
+            ))
+        }
+    })
+}
+
 /// How a function-block record that is not read is named in an error: the instruction when it is
 /// a common one, its record code otherwise.
 fn instruction_name(code: u32) -> String {
     let name = match code {
-        2 => "binary operation",
-        3 => "cast",
         11 => "branch",
         12 => "switch",
         15 => "unreachable",
         16 => "phi",
         19 => "alloca",
-        20 => "load",
         26 => "extractvalue",
-        28 => "integer or float comparison",
-        29 => "select",
         36 => "fence",
-        43 => "getelementptr",
-        44 => "store",
         59 => "atomicrmw",
         other => return format!("instruction record {other}"),
     };
