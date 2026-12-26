@@ -1,6 +1,7 @@
 // A library's private reified inline function hands a lambda to a function that is not inline; the
 // lambda calls another reified inline function, so it checks the type each call names. Each call
-// of the outer function runs with its own type argument.
+// of the outer function runs with its own type argument. The lambda also calls a reified inline
+// function that checks nothing, which the copy of the lambda expands too.
 // MODULE: lib
 package lib
 
@@ -17,6 +18,7 @@ fun later(block: () -> Unit) {
 class Channel {
     private var current: Slot = Slot.Empty
     var seen = ""
+    var marks = ""
 
     private inline fun <reified T : Slot> trySuspend(slot: T, report: (String) -> Unit) {
         val previous = current
@@ -27,11 +29,16 @@ class Channel {
         }
     }
 
+    private inline fun <reified T : Slot> mark(): String = "m"
+
     private inline fun <reified T : Slot> sleepWhile(
         noinline create: () -> T,
         noinline report: (String) -> Unit,
     ) {
-        later { trySuspend(create(), report) }
+        later {
+            trySuspend(create(), report)
+            marks += mark<T>()
+        }
     }
 
     fun run() {
@@ -47,5 +54,6 @@ import lib.*
 fun box(): String {
     val channel = Channel()
     channel.run()
-    return if (channel.seen == "r=replaced w=replaced w=same ") "OK" else "FAIL " + channel.seen
+    return if (channel.seen == "r=replaced w=replaced w=same " && channel.marks == "mmm") "OK"
+    else "FAIL " + channel.seen + channel.marks
 }
