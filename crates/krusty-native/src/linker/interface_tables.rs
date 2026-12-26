@@ -6,6 +6,10 @@
 //! a table of any type implementing it: two members no type implements both share an index. Each
 //! type's table then ends after the highest index it implements, and its `KType.itable` field is
 //! pointed at it.
+//!
+//! A type that implements any interface member of the program gets a table even when none of its
+//! members reads one (its stub answers directly or by one comparison), so that a type with no
+//! table is exactly a type no class of the program stands behind: the runtime's own.
 
 use krusty::fx_hash::{HashMap, HashSet};
 
@@ -36,6 +40,7 @@ impl InterfaceTables {
     /// deterministic.
     pub(super) fn number<'r>(
         members: impl IntoIterator<Item = &'r [(Target, Target)]>,
+        implementors: impl IntoIterator<Item = &'r Target>,
     ) -> Result<(Self, Vec<u32>), ProgramLinkError> {
         let mut taken: HashMap<&Target, HashSet<u32>> = HashMap::default();
         let mut tables: Vec<Table> = Vec::new();
@@ -73,6 +78,16 @@ impl InterfaceTables {
                 }
             }
             indices.push(index);
+        }
+        for ty in implementors {
+            table_of.entry(ty).or_insert_with(|| {
+                tables.push(Table {
+                    ty: ty.clone(),
+                    offset: 0,
+                    entries: vec![None],
+                });
+                tables.len() - 1
+            });
         }
         let mut size = 0;
         for table in &mut tables {
@@ -148,7 +163,7 @@ mod tests {
         let first = pairs(&[("A", "a1"), ("B", "b1"), ("C", "c1")]);
         let second = pairs(&[("D", "d1"), ("E", "e1"), ("F", "f1")]);
         let (tables, indices) =
-            InterfaceTables::number([first.as_slice(), second.as_slice()]).unwrap();
+            InterfaceTables::number([first.as_slice(), second.as_slice()], []).unwrap();
         assert_eq!(indices, [0, 0]);
         assert_eq!(tables.size(), 6 * 8);
     }
@@ -159,7 +174,7 @@ mod tests {
         let second = pairs(&[("A", "a2"), ("D", "d2"), ("E", "e2")]);
         let third = pairs(&[("D", "d3"), ("F", "f3"), ("G", "g3")]);
         let (tables, indices) =
-            InterfaceTables::number([first.as_slice(), second.as_slice(), third.as_slice()])
+            InterfaceTables::number([first.as_slice(), second.as_slice(), third.as_slice()], [])
                 .unwrap();
         // The second member meets A's 0 and takes 1; the third meets only D's 1 and takes 0.
         assert_eq!(indices, [0, 1, 0]);
@@ -168,9 +183,19 @@ mod tests {
     }
 
     #[test]
+    fn a_type_implementing_only_direct_members_still_has_a_table() {
+        let member = pairs(&[("A", "a1"), ("B", "b1"), ("B", "b2")]);
+        let direct = pairs(&[("C", "c1")]);
+        let (tables, _) =
+            InterfaceTables::number([member.as_slice()], direct.iter().map(|(ty, _)| ty)).unwrap();
+        // A and B hold one entry each; C, whose only member is not a table member, one empty one.
+        assert_eq!(tables.size(), 3 * 8);
+    }
+
+    #[test]
     fn duplicate_type_records_wait_for_relocated_function_validation() {
         let member = pairs(&[("A", "a1"), ("A", "a2"), ("B", "b1")]);
-        let (tables, indices) = InterfaceTables::number([member.as_slice()]).unwrap();
+        let (tables, indices) = InterfaceTables::number([member.as_slice()], []).unwrap();
         assert_eq!(indices, [0]);
         assert_eq!(tables.size(), 2 * 8);
     }
