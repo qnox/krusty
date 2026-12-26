@@ -245,6 +245,13 @@ pub(super) fn declared_conditional_result(
     let Some(expected) = fixed_expected else {
         return joined;
     };
+    if checker
+        .lambda_returns
+        .fixed_result_tails
+        .contains(&expression)
+    {
+        return joined;
+    }
     if matches!(joined, Ty::Nothing | Ty::Error)
         || matches!(expected, Ty::Unit | Ty::Nothing | Ty::Error)
         || joined == expected

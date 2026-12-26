@@ -123,13 +123,21 @@ impl Checker<'_> {
                 CompletedFlow::publish_common(self, scope, &flows);
                 let joined =
                     conditional_branch::join_types(self, scope, conditional_expected, lt, rt, e);
-                let result = conditional_branch::declared_conditional_result(
+                // kotlinc completes the elvis at a wider declared type (`x = a ?: B()` with `x: I`),
+                // but a declared type that only adds nullability to the join leaves the elvis typed
+                // as its join, converted where it is used.
+                let completed = conditional_branch::declared_conditional_result(
                     self,
                     e,
                     fixed,
                     joined,
-                    conditional_branch::ConditionalAssignmentFlow::DeclaredOnly,
+                    conditional_branch::ConditionalAssignmentFlow::PreserveJoined,
                 );
+                let result = if completed == Ty::nullable(joined) {
+                    joined
+                } else {
+                    completed
+                };
                 self.record_flexible_join(e, [lhs, rhs], result, true);
                 self.publish_conditional_intersection(e, [(lhs, lt), (rhs, rt)], result);
                 result
