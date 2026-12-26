@@ -601,6 +601,7 @@ pub fn native_library(
     arguments: &[&str],
     sources: &[(&str, &str)],
 ) -> Result<Vec<u8>, String> {
+    let _permit = live_reference::acquire_live_reference("fixture-native-library");
     let _one_at_a_time = PRODUCERS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
