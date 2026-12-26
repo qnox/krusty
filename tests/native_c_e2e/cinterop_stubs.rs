@@ -109,6 +109,8 @@ package = section
 headers = limits.h
 ---
 int counter;
+extern int *__h_errno_location(void);
+static int resolver_code(void) { return *__h_errno_location(); }
 static int largest(void) { return INT_MAX; }
 static int add_ints(int a, int b) { return a + b; }
 static int bump(int by) { counter += by; return counter; }
