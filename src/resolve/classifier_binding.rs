@@ -17,6 +17,14 @@ pub(super) struct SelectedTypeAlias {
     pub(super) expansion_spelling: crate::spelling::Spelled,
 }
 
+/// What the classifier rungs above the file's imports answer for one root name.
+enum LexicalRung<T> {
+    Bound(T),
+    InvalidAlias,
+    Ambiguous,
+    Absent,
+}
+
 /// The classifier header being checked, and which part of it.
 #[derive(Clone, Copy)]
 pub(super) struct ClassifierHeader {
@@ -160,6 +168,63 @@ impl Checker<'_> {
         }
     }
 
+    /// Whether a rung above the file's imports binds `name` as a classifier. Such a binding also
+    /// commits an expression's bare name, so no imported or same-package singleton of that name can
+    /// supply its value.
+    pub(super) fn binds_lexical_classifier(&self, scope: &CheckerScope<'_>, name: &str) -> bool {
+        let source = self.fed_source();
+        !matches!(
+            self.walk_lexical_classifier_rungs(scope, &source, name, |_, _| Some(())),
+            LexicalRung::Absent
+        )
+    }
+
+    /// The scope tower's classifier rungs above the file's imports, nearest first. `offer` may
+    /// decline a root, which leaves the next rung to supply one.
+    fn walk_lexical_classifier_rungs<T>(
+        &self,
+        scope: &CheckerScope<'_>,
+        source: &CachedCompositeSource<'_>,
+        name: &str,
+        offer: impl Fn(TypeName, Option<SelectedTypeAlias>) -> Option<T>,
+    ) -> LexicalRung<T> {
+        let scoped = scope.symbols(name, source);
+        if let Some(internal) = scoped.classifier_name {
+            if let Some(bound) = offer(internal, None) {
+                return LexicalRung::Bound(bound);
+            }
+        }
+        if let Some(alias) = self.selected_lexical_type_alias(scope, name) {
+            let Ok((internal, alias)) = alias else {
+                return LexicalRung::InvalidAlias;
+            };
+            if let Some(bound) = offer(internal, Some(alias)) {
+                return LexicalRung::Bound(bound);
+            }
+        }
+        if let Some(internal) = self.classifier_header_lexical_type_name(name) {
+            if let Some(bound) = offer(internal, None) {
+                return LexicalRung::Bound(bound);
+            }
+        }
+        if let Some(internal) = self.enclosing_nested_type_name(name) {
+            if let Some(bound) = offer(internal, None) {
+                return LexicalRung::Bound(bound);
+            }
+        }
+        let inherited = match self.inherited_nested_type_name(name) {
+            InheritedNestedClassifier::NotFound => self.classifier_header_inherited_type(name),
+            inherited => inherited,
+        };
+        match inherited {
+            InheritedNestedClassifier::Found(internal) => {
+                offer(internal, None).map_or(LexicalRung::Absent, LexicalRung::Bound)
+            }
+            InheritedNestedClassifier::Ambiguous => LexicalRung::Ambiguous,
+            InheritedNestedClassifier::NotFound => LexicalRung::Absent,
+        }
+    }
+
     /// Select the classifier root from the scope tower, then commit every remaining segment through
     /// the shared qualifier loop. The third result is the alias binding from the same winning root
     /// rung. The fourth result is the zero-based written segment that first bound as a classifier.
@@ -224,41 +289,10 @@ impl Checker<'_> {
                 Some(binding)
             }
         };
-        let scoped = scope.symbols(root_name, &source);
-        if let Some(internal) = scoped.classifier_name {
-            if let Some(binding) = offer(internal, None) {
-                return binding;
-            }
-        }
-        if let Some(alias) = self.selected_lexical_type_alias(scope, root_name) {
-            let Ok((internal, alias)) = alias else {
-                return Self::invalid_alias_selection(root_name);
-            };
-            if let Some(binding) = offer(internal, Some(alias)) {
-                return binding;
-            }
-        }
-        if let Some(internal) = self.classifier_header_lexical_type_name(root_name) {
-            if let Some(binding) = offer(internal, None) {
-                return binding;
-            }
-        }
-        if let Some(internal) = self.enclosing_nested_type_name(root_name) {
-            if let Some(binding) = offer(internal, None) {
-                return binding;
-            }
-        }
-        let inherited = match self.inherited_nested_type_name(root_name) {
-            InheritedNestedClassifier::NotFound => self.classifier_header_inherited_type(root_name),
-            inherited => inherited,
-        };
-        match inherited {
-            InheritedNestedClassifier::Found(internal) => {
-                if let Some(binding) = offer(internal, None) {
-                    return binding;
-                }
-            }
-            InheritedNestedClassifier::Ambiguous => {
+        match self.walk_lexical_classifier_rungs(scope, &source, root_name, offer) {
+            LexicalRung::Bound(binding) => return binding,
+            LexicalRung::InvalidAlias => return Self::invalid_alias_selection(root_name),
+            LexicalRung::Ambiguous => {
                 return nearest_miss.take().unwrap_or((
                     InheritedNestedClassifier::Ambiguous,
                     Some(ClassifierMiss::Unresolved(UnresolvedSegment::new(
@@ -269,7 +303,7 @@ impl Checker<'_> {
                     None,
                 ));
             }
-            InheritedNestedClassifier::NotFound => {}
+            LexicalRung::Absent => {}
         }
         // Explicit imports rank above the current package. Every explicit import under the root is
         // one rung; conflicting imports are reported on the import list and stay candidates here.
