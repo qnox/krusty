@@ -829,6 +829,78 @@ fn a_library_is_produced_packed_or_unpacked_and_a_program_runs_against_it() {
     std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
 }
 
+/// A library inline function that passes its own lambda parameter through another inline function
+/// is expanded from the KLIB krusty wrote, a form the box lane (a kotlinc-native-written library)
+/// does not reach.
+const NESTED_INLINE_SPLICE: &str =
+    include_str!("box_regressions/multimodule/DependencyInlinePassesItsLambdaToAnotherInline.kt");
+
+#[test]
+fn a_program_expands_an_inline_library_function_that_splices_its_lambda_into_another_inline() {
+    if !native_compiler_available() {
+        return;
+    }
+    let modules = krusty::conformance::split_modules(NESTED_INLINE_SPLICE)
+        .expect("the program is a valid // MODULE: graph");
+    let [library, user] = modules.as_slice() else {
+        panic!("the program is a library and its user");
+    };
+    let text = |module: &krusty::conformance::ModuleBlock| {
+        module
+            .files
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<String>()
+    };
+    let scratch = common::scratch_dir().expect("allocate the compiler command's directory");
+    std::fs::write(scratch.join("lib.kt"), text(library)).expect("write lib.kt");
+    std::fs::write(
+        scratch.join("main.kt"),
+        format!(
+            "{}\nfun main() {{\n    val result = box()\n    if (result != \"OK\") throw \
+             IllegalStateException(result)\n}}\n",
+            text(user)
+        ),
+    )
+    .expect("write main.kt");
+    let produced = Command::new(common::krusty_binary())
+        .args([
+            "kotlinc-native",
+            "-p",
+            "library",
+            "-module-name",
+            "lib",
+            "-o",
+        ])
+        .arg(scratch.join("lib"))
+        .arg(scratch.join("lib.kt"))
+        .output()
+        .expect("run krusty kotlinc-native -p library");
+    assert_eq!(
+        completed(produced),
+        (Some(0), String::new(), String::new()),
+        "the library compiles silently"
+    );
+    let app = scratch.join("app");
+    let compiled = Command::new(common::krusty_binary())
+        .args(["kotlinc-native", "-l"])
+        .arg(scratch.join("lib.klib"))
+        .arg("-o")
+        .arg(&app)
+        .arg(scratch.join("main.kt"))
+        .output()
+        .expect("run krusty kotlinc-native against the library");
+    assert_eq!(
+        completed(compiled),
+        (Some(0), String::new(), String::new()),
+        "the program compiles against the library"
+    );
+    let run = common::run_freshly_written(&mut Command::new(app.with_extension("kexe")))
+        .expect("run the Native program");
+    assert_eq!(completed(run), (Some(0), String::new(), String::new()));
+    std::fs::remove_dir_all(&scratch).expect("remove the compiler command's directory");
+}
+
 /// A library compiled against another records it in its manifest's `depends`, so a consumer
 /// resolves the chain.
 #[test]
