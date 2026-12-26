@@ -21,6 +21,8 @@ use krusty_native::{CraneliftBackend, Entry, NativeTarget};
 use super::box_lane::{self, Lane, ModuleCase, Outcome};
 use super::box_ratchet::Platform;
 
+#[path = "kotlin_box_native_conformance/object_literal_delegation.rs"]
+mod object_literal_delegation;
 #[path = "kotlin_box_native_conformance/overrides.rs"]
 mod overrides;
 #[path = "kotlin_box_native_conformance/projected_library_types.rs"]
