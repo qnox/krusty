@@ -18,7 +18,7 @@ pub(super) type Facts = crate::fx_hash::HashMap<ExternalCallableId, Box<[Builtin
 pub(super) fn for_checked_unit(checker: &Checker<'_>) -> Result<Facts, ExternalCallableId> {
     let source = checker.libraries;
     let mut facts = Facts::default();
-    for selected in checker.selected_external_members.snapshot() {
+    for selected in checker.selected_external_members.snapshot(source) {
         match selected {
             SelectedExternal::Callable(identity) => record_member(&mut facts, source, identity)?,
             SelectedExternal::DefaultProvider(identity) => {

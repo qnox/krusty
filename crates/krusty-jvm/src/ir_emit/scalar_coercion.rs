@@ -125,6 +125,18 @@ fn required_unbox_accessor(ty: Ty) -> ScalarUnboxAccessor {
 
 /// Unbox a reference with static JVM type `from` to scalar `target`.
 pub(super) fn unbox_prim_from(cw: &mut ClassWriter, code: &mut CodeBuilder, from: Ty, target: Ty) {
+    if from == Ty::Null {
+        let accessor = required_unbox_accessor(target);
+        let owner = match target {
+            Ty::Boolean | Ty::Char | Ty::UByte | Ty::UShort | Ty::UInt | Ty::ULong => {
+                accessor.owner
+            }
+            _ => "java/lang/Number",
+        };
+        let method = cw.methodref(owner, accessor.method, accessor.descriptor);
+        code.invokevirtual(method, 0, slot_words(target) as i32);
+        return;
+    }
     unbox_prim_from_descriptor(cw, code, &type_descriptor(from), target);
 }
 
@@ -242,4 +254,31 @@ pub(super) fn wrapper_owner_primitive(owner: &str) -> Option<Ty> {
         "java/lang/Short" | "kotlin/Short" => Ty::Short,
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unbox_prim_from;
+    use krusty::jvm::classfile::{ClassWriter, CodeBuilder};
+    use krusty::types::Ty;
+
+    #[test]
+    fn null_source_unboxes_without_checkcast_while_void_keeps_checkcast() {
+        for scalar in [Ty::Boolean, Ty::Char, Ty::Int, Ty::UInt] {
+            let mut cw = ClassWriter::new("Test", "java/lang/Object");
+
+            let mut null_code = CodeBuilder::new(0);
+            unbox_prim_from(&mut cw, &mut null_code, Ty::Null, scalar);
+            // invokevirtual (0xb6) + u2 methodref, no leading checkcast (0xc0)
+            assert_eq!(null_code.bytes.first().copied(), Some(0xb6), "{scalar:?}");
+            assert_eq!(null_code.bytes.len(), 3, "{scalar:?}");
+
+            let mut void_code = CodeBuilder::new(0);
+            unbox_prim_from(&mut cw, &mut void_code, Ty::obj("java/lang/Void"), scalar);
+            // checkcast (0xc0) + u2 + invokevirtual (0xb6) + u2
+            assert_eq!(void_code.bytes.first().copied(), Some(0xc0), "{scalar:?}");
+            assert_eq!(void_code.bytes.get(3).copied(), Some(0xb6), "{scalar:?}");
+            assert_eq!(void_code.bytes.len(), 6, "{scalar:?}");
+        }
+    }
 }
