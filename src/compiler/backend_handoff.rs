@@ -383,7 +383,7 @@ pub(super) fn prepare_common_ir(
     // lambda still takes the erased cell. The suspend state machine below stores the cell in its
     // frame by that element, so the two have to agree first.
     {
-        use crate::ir::shared_cell_holders::{
+        use crate::ir::shared_cell_aliases::holders::{
             restore_erased_escaping_capture_holders, CellHolders, ElementCell,
         };
         restore_erased_escaping_capture_holders(
