@@ -7,6 +7,7 @@
 //! keeps the compiler free of any LLVM.
 
 mod bitstream;
+mod layout;
 mod module;
 mod translate;
 
