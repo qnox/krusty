@@ -98,9 +98,6 @@ pub(in super::super) fn plan(
             .filter(|(_, capture)| {
                 substituted_inline_lambdas.contains(capture)
                     && !anonymous_owned_substitution_edges.contains(&(copy, **capture))
-                // Direct capture splicing does not own a suspend lambda's continuation-carrying
-                // invoke shape; retain it as an ordinary closure capture for both source and
-                // dependency template closures.
             })
             .map(|(parameter, &lambda)| InlineCapture { parameter, lambda })
             .collect::<Vec<_>>();
@@ -1442,7 +1439,9 @@ fn splice_captured_lambda_invocation(
     // A suspend lambda's method returns `Any?`: the spliced body's result is converted to it
     // inside the frame, before the lambda's locals end.
     let result = match ir.logical_type(spliced) {
-        Some(body_ty) if continuation == 1 && body_ty.is_jvm_scalar() => {
+        // Every result type is recorded as converted to `Any?`; boxing a primitive is the
+        // backend's decision.
+        Some(_) if continuation == 1 => {
             let any = Ty::nullable(Ty::obj("kotlin/Any"));
             let converted = ir.add_expr(IrExpr::type_op(
                 crate::ir::IrTypeOp::ImplicitCoercion,
