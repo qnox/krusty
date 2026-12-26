@@ -19,6 +19,8 @@ impl IrFile {
     /// locals holding those fields. Returns how many allocations it replaced.
     pub fn replace_allocations_by_fields(&mut self) -> usize {
         let suspend: HashSet<u32> = self.suspend_funs.iter().copied().collect();
+        // A slot no parameter, declaration, catch parameter or loop variable of the file uses.
+        let mut next_slot = self.next_value_slot();
         let mut replaced = 0;
         for function in 0..self.functions.len() {
             let Some(body) = self.functions[function].body else {
@@ -27,16 +29,13 @@ impl IrFile {
             if suspend.contains(&(function as u32)) {
                 continue;
             }
-            let arity = self.functions[function].params.len()
-                + usize::from(self.functions[function].dispatch_receiver.is_some());
-            replaced += self.replace_allocations_in(body, arity);
+            replaced += self.replace_allocations_in(body, &mut next_slot);
         }
         replaced
     }
 
-    fn replace_allocations_in(&mut self, body: ExprId, arity: usize) -> usize {
+    fn replace_allocations_in(&mut self, body: ExprId, next_slot: &mut u32) -> usize {
         let uses = BodyUses::of(self, body);
-        let mut next_slot = uses.next_slot(arity);
         let mut plans = Vec::new();
         for (&slot, declaration) in &uses.declarations {
             let Some((variable, allocation)) = *declaration else {
@@ -54,8 +53,8 @@ impl IrFile {
             let Some(zeroes) = self.field_zeroes(*class) else {
                 continue;
             };
-            plans.push((variable, *class, zeroes, accesses, next_slot));
-            next_slot += self.classes[*class as usize].fields.len() as u32;
+            plans.push((variable, *class, zeroes, accesses, *next_slot));
+            *next_slot += self.classes[*class as usize].fields.len() as u32;
         }
         let replaced = plans.len();
         for (variable, class, zeroes, accesses, first_slot) in plans {
@@ -203,13 +202,6 @@ impl BodyUses {
         }
         uses
     }
-
-    /// A slot no parameter or declared local uses.
-    fn next_slot(&self, arity: usize) -> u32 {
-        let declared = self.declarations.keys().max().map_or(0, |slot| slot + 1);
-        let read = self.reads.keys().max().map_or(0, |slot| slot + 1);
-        declared.max(read).max(arity as u32)
-    }
 }
 
 #[cfg(test)]
@@ -320,5 +312,53 @@ mod tests {
             (vec![assign], None)
         });
         assert_eq!(file.replace_allocations_by_fields(), 0);
+    }
+
+    #[test]
+    fn a_field_local_never_takes_the_slot_of_an_unread_catch_parameter() {
+        let mut caught = 0;
+        let (mut file, counter) = counter_function(|file, class, _| {
+            let object = file.add_expr(IrExpr::GetValue(0));
+            let five = file.add_expr(IrExpr::Const(IrConst::Int(5)));
+            let stored = file.add_expr(IrExpr::SetField {
+                receiver: object,
+                class,
+                index: 0,
+                value: five,
+            });
+            let nothing = file.add_expr(IrExpr::Block {
+                stmts: vec![],
+                value: None,
+            });
+            let handler = file.add_expr(IrExpr::Block {
+                stmts: vec![],
+                value: None,
+            });
+            caught = file.add_expr(IrExpr::Try {
+                body: nothing,
+                catches: vec![crate::ir::IrCatch {
+                    var: 1,
+                    binding: None,
+                    ty: Ty::obj("kotlin/Throwable"),
+                    body: handler,
+                    line: None,
+                }],
+                finally: None,
+                result: Ty::Unit,
+            });
+            (vec![stored, caught], None)
+        });
+        assert_eq!(file.replace_allocations_by_fields(), 1);
+        let IrExpr::Block { stmts, .. } = file.expr(counter) else {
+            panic!("the field declarations");
+        };
+        let slots = stmts
+            .iter()
+            .map(|&statement| match file.expr(statement) {
+                IrExpr::Variable { index, .. } => *index,
+                other => panic!("a field declaration, got {other:?}"),
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(slots, [2, 3]);
     }
 }
