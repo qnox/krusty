@@ -36043,7 +36043,7 @@ impl<'a> Checker<'a> {
                 return self.expr_inner_lambda(scope, e, expected, params, body, None)
             }
             Expr::Index { array, indices } => {
-                return self.expr_inner_index(scope, e, array, indices, None)
+                return self.expr_inner_index(scope, e, array, indices, None, expected)
             }
             Expr::SafeIndex {
                 receiver,
@@ -36564,6 +36564,7 @@ impl<'a> Checker<'a> {
         array: ExprId,
         indices: Vec<ExprId>,
         selected_receiver: Option<Ty>,
+        expected: Option<Ty>,
     ) -> Ty {
         let t = {
             // `a[i]` / `recv[i, j, …]` — a subscript. A SINGLE index over an array is element access
@@ -36599,10 +36600,10 @@ impl<'a> Checker<'a> {
                 .resolver()
                 .select_receiver_indexed_get_function_with_params(
                     at,
-                    "get",
                     &index_kinds,
                     &[],
                     &members,
+                    expected,
                 ) {
                 crate::symbol_resolver::CandidateSelection::Selected(selected) => Some(selected),
                 crate::symbol_resolver::CandidateSelection::Ambiguous => {
@@ -36683,10 +36684,9 @@ impl<'a> Checker<'a> {
                         kinds: MemberExtensionSelection::Operators,
                         receivers: None,
                         rejections: RejectedMemberExtensions::Report,
-                        // A subscript's expectation describes the ELEMENT the `get` yields, which
-                        // is this selection's result; it is threadable, but `get` seeding is its
-                        // own change with its own fixtures.
-                        result: CallResultConstraint::direct(None),
+                        // A subscript's expectation describes the element the `get` yields, which
+                        // is this selection's result.
+                        result: CallResultConstraint::direct(expected),
                         inference_bindings: None,
                     },
                 ) {
@@ -36698,10 +36698,10 @@ impl<'a> Checker<'a> {
                     .resolver()
                     .select_receiver_indexed_get_function_with_params(
                         at,
-                        "get",
                         &index_kinds,
                         &[],
                         &callables,
+                        expected,
                     ) {
                     crate::symbol_resolver::CandidateSelection::Selected(selected) => {
                         Some(selected)
