@@ -1606,7 +1606,7 @@ impl Checker<'_> {
                     && tower_receiver_rank(candidate) == nearest_receiver
             })
             .collect::<Vec<_>>();
-        let retained = crate::symbol_resolver::retain_not_outranked(
+        let retained = crate::symbol_resolver::declaration_specificity::retain_not_outranked(
             &source,
             &in_scope,
             |(rank, ..)| rank.0,

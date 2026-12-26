@@ -31,7 +31,7 @@ pub(crate) use classifier_scope::{
     explicit_classifier_candidates, scoped_classifier_candidates_at_import_level,
     ClassifierImportLevel, ScopedClassifier,
 };
-mod declaration_specificity;
+pub(crate) mod declaration_specificity;
 mod default_call_shape;
 use default_call_shape::{default_literal_ty, record_default_vararg_slot};
 mod extension_specialization;
@@ -101,7 +101,6 @@ pub(crate) use callable_shapes::{
 pub(crate) use declaration_specificity::{
     declaration_dominance_maxima, declarations_equally_specific, declarations_incomparable,
     fixed_arity_then_fewer_omitted_defaults, mapped_call_shape, retain_most_specific_declarations,
-    retain_not_outranked,
 };
 use extension_specialization::{
     bind_defaulted_ext_ret, bind_defaulted_ext_ret_slots, bind_ext_ret, bind_ext_ret_tracking,
