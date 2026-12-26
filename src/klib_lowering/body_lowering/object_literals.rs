@@ -8,6 +8,7 @@
 //! construction of it passes the values it captures and its constructor's arguments.
 
 use super::super::class_initialization::record_initializer;
+use super::super::function_type_invoke::InvokeImplementation;
 use super::{mismatch, unsupported, BodyLowering, KlibBodyDeclineReason, Lowered};
 use crate::fx_hash::{HashMap, HashSet};
 use crate::ir::{
@@ -1464,6 +1465,23 @@ impl<'a> BodyLowering<'a> {
                     records.push(record);
                 }
             }
+        }
+        let suspend = self.ir.suspend_funs.contains(&fun);
+        for symbol in &function.overridden {
+            self.linker.publish_function_type_invoke(
+                self.ir,
+                symbol,
+                InvokeImplementation {
+                    implementation: None,
+                    function: Some(fun),
+                    owner,
+                    name: &function.name,
+                    parameters: params,
+                    parameter_identities: &[],
+                    result: ret,
+                    suspend,
+                },
+            )?;
         }
         for record in records {
             let target = ResolvedFunctionOverrideTarget::External(
