@@ -69,6 +69,7 @@ mod ranges;
 mod references;
 mod reified_templates;
 mod representation;
+mod safepoints;
 mod scope;
 mod static_c_function;
 mod statics;
@@ -1821,6 +1822,7 @@ impl<'a, 'b, 'c> BodyLowering<'a, 'b, 'c> {
             broken: false,
         });
         self.continue_in(body_block);
+        self.safepoint_poll()?;
         self.statement(body)?;
         if !self.terminated {
             self.builder.ins().jump(update_block.unwrap_or(header), &[]);
