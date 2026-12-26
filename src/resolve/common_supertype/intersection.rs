@@ -5,11 +5,33 @@ use crate::symbol_source::SymbolSource;
 use crate::types::{Ty, TyKind};
 
 /// The intersection of `parts`, or the single part when only one remains.
-pub(super) fn intersect_parts(parts: &[Ty]) -> Option<Ty> {
+///
+/// Parts that share one classifier below `Any` approximate to it where a supertype is wanted, as
+/// kotlinc's common supertype of an intersection does.
+pub(super) fn intersect_parts(
+    source: &dyn SymbolSource,
+    oracle: &dyn TypeOracle,
+    parts: &[Ty],
+    visiting: &mut crate::fx_hash::HashSet<(Ty, Ty)>,
+) -> Option<Ty> {
     match parts {
         [] => None,
         [single] => Some(*single),
-        parts => Some(Ty::intersection(parts)),
+        [first, rest @ ..] => {
+            let upper = rest.iter().try_fold(first.non_null(), |upper, part| {
+                super::applied_common_supertype_inner(
+                    source,
+                    oracle,
+                    upper,
+                    part.non_null(),
+                    visiting,
+                )
+            });
+            let upper = upper.filter(|upper| {
+                !matches!(upper.kind(), TyKind::Intersection(_)) && *upper != Ty::obj("kotlin/Any")
+            });
+            Some(Ty::intersection_approximated_to(parts, upper))
+        }
     }
 }
 
@@ -45,7 +67,7 @@ pub(super) fn join_intersection_operand(
             joined.retain(|part| *part != any);
         }
         return Some(
-            intersect_parts(&joined)
+            intersect_parts(source, oracle, &joined, visiting)
                 .map(|joined| super::common_result_nullability(left, right, joined)),
         );
     }
@@ -75,5 +97,5 @@ pub(super) fn join_most_specific(
             super::join_applied_classifier(source, oracle, owner, left, right, visiting)
         })
         .collect::<Option<Vec<_>>>()?;
-    intersect_parts(&joined)
+    intersect_parts(source, oracle, &joined, visiting)
 }
