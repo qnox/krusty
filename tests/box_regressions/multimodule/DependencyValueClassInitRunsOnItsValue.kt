@@ -14,6 +14,8 @@ value class Bounded(val raw: Int) {
     fun isNegative() = raw < 0
 }
 
+fun made(raw: Int): Bounded = Bounded(raw).apply { log += "made$raw;" }
+
 // MODULE: main(lib)
 // FILE: main.kt
 import fixtures.*
@@ -29,5 +31,7 @@ fun box(): String {
     } catch (e: IllegalStateException) {
         if (e.message != "negative -4" || log != "b-4;") return "thrown: ${e.message} $log"
     }
+    log = ""
+    if (made(5).raw != 5 || log != "b5;made5;") return "apply: $log"
     return "OK"
 }
