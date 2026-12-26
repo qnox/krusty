@@ -300,9 +300,10 @@ impl Backend for WasmBackend {
         let Some(started) = state.started.as_mut() else {
             return false;
         };
-        let Ok(Some((owner, _, signature))) = started
-            .classes
-            .published_initializer(&declaration.constructor, &started.module)
+        let Ok(Some((owner, _, signature))) =
+            started
+                .classes
+                .published_initializer(&declaration.constructor, false, &started.module)
         else {
             return false;
         };
@@ -652,6 +653,7 @@ mod tests {
     mod companion_declarations;
     mod dependency_js_externals;
     mod laid_out_superclasses;
+    mod library_state_sharing;
     mod reference_array_size;
 
     use super::{WasmBackend, WasmTarget};

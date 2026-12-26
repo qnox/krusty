@@ -231,6 +231,7 @@ impl Classpath {
                         return_value_status: Some(m.return_value_status),
                         default_values: Vec::new(),
                         default_realization: None,
+                        defaults_from_declaration: false,
                         nonvirtual_realization: None,
                         declared_ret: builtin_declared_return(m.ret_nullable, m.generic_sig.ret),
                         result_alias: None,

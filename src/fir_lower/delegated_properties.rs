@@ -95,6 +95,9 @@ pub(super) fn materialize_top_level_delegate(
     let delegate_line = ir
         .initializer_store_line(initializer)
         .unwrap_or(property.decl_line);
+    // kotlinc maps a delegated accessor's convention call to where the delegate expression
+    // starts, not to the line its last call is on.
+    let accessor_line = ir.start_line(initializer).unwrap_or(delegate_line);
     let reference =
         move |ir: &mut IrFile| delegated_property_reference(ir, property_id, flags, metadata);
     let storage_initializer = if let Some(provide) = &plan.provide_delegate {
@@ -156,7 +159,7 @@ pub(super) fn materialize_top_level_delegate(
         ],
     )?;
     let read = checked_platform_result(ir, read, plan.get_value_is_platform);
-    at_property_line(ir, getter_body, read, delegate_line);
+    at_property_line(ir, getter_body, read, accessor_line);
     let getter = add_accessor_function(
         ir,
         AccessorFunctionInput::getter(
@@ -197,7 +200,7 @@ pub(super) fn materialize_top_level_delegate(
                     (value, property.ty),
                 ],
             )?;
-            at_property_line(ir, setter_body, write, delegate_line);
+            at_property_line(ir, setter_body, write, accessor_line);
             Ok(add_accessor_function(
                 ir,
                 AccessorFunctionInput::delegated_setter(
@@ -310,6 +313,9 @@ pub(super) fn materialize_member_delegate(
     let delegate_line = ir
         .initializer_store_line(initializer)
         .unwrap_or(property.decl_line);
+    // kotlinc maps a delegated accessor's convention call to where the delegate expression
+    // starts, not to the line its last call is on.
+    let accessor_line = ir.start_line(initializer).unwrap_or(delegate_line);
     let mut storage = IrField::new(
         format!("{}$delegate", property.name),
         plan.storage_type.get(),
@@ -399,7 +405,7 @@ pub(super) fn materialize_member_delegate(
         vec![this_ref, (property_reference, property_reference_ty)],
     )?;
     let read = checked_platform_result(ir, read, plan.get_value_is_platform);
-    at_property_line(ir, getter_body, read, delegate_line);
+    at_property_line(ir, getter_body, read, accessor_line);
     let getter = add_accessor_function(
         ir,
         AccessorFunctionInput::getter(
@@ -442,7 +448,7 @@ pub(super) fn materialize_member_delegate(
                     (value, property.ty),
                 ],
             )?;
-            at_property_line(ir, setter_body, write, delegate_line);
+            at_property_line(ir, setter_body, write, accessor_line);
             Ok(add_accessor_function(
                 ir,
                 AccessorFunctionInput::delegated_setter(
@@ -605,6 +611,9 @@ pub(super) fn materialize_member_extension_delegate(
     let delegate_line = ir
         .initializer_store_line(initializer)
         .unwrap_or(property.decl_line);
+    // kotlinc maps a delegated accessor's convention call to where the delegate expression
+    // starts, not to the line its last call is on.
+    let accessor_line = ir.start_line(initializer).unwrap_or(delegate_line);
     let mut storage = IrField::new(
         format!("{}$delegate", property.name),
         plan.storage_type.get(),
@@ -690,7 +699,7 @@ pub(super) fn materialize_member_extension_delegate(
         ],
     )?;
     let read = checked_platform_result(ir, read, plan.get_value_is_platform);
-    at_property_line(ir, getter_body, read, delegate_line);
+    at_property_line(ir, getter_body, read, accessor_line);
     let getter = add_accessor_function(
         ir,
         AccessorFunctionInput::getter(
@@ -733,7 +742,7 @@ pub(super) fn materialize_member_extension_delegate(
                     (value, property.ty),
                 ],
             )?;
-            at_property_line(ir, setter_body, write, delegate_line);
+            at_property_line(ir, setter_body, write, accessor_line);
             Ok(add_accessor_function(
                 ir,
                 AccessorFunctionInput::delegated_setter(

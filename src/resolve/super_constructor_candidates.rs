@@ -119,10 +119,12 @@ impl Checker<'_> {
                 call_sig.param_defaults,
                 call_sig.vararg_index,
             );
-            let supports_default_abi = realized
-                .map_or(constructor, |(_, paired)| paired)
-                .default_realization
-                .is_some();
+            let realized_constructor = realized.map_or(constructor, |(_, paired)| paired);
+            let supports_default_abi = realized_constructor.default_realization.is_some()
+                // An inner superclass's constructor takes its enclosing instance ahead of the
+                // source parameters; the default entry's frame is not built for that prefix.
+                || (realized_constructor.defaults_from_declaration
+                    && base.outer_instance.is_none());
             let (owner, selected) = realized.unwrap_or((owner, constructor));
             candidates.push(CtorDelegationCandidate {
                 target: ResolvedCtorDelegationTarget::Super {
