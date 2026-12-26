@@ -2124,16 +2124,8 @@ fn rebase_initializer_values(
     if offset == 0 {
         return Ok(());
     }
-    let mut seen = crate::fx_hash::HashSet::default();
-    let mut pending = vec![root];
-    let mut expressions = Vec::new();
-    while let Some(expression) = pending.pop() {
-        if !seen.insert(expression) {
-            continue;
-        }
-        crate::ir::for_each_child(&ir.exprs, expression, &mut |child| pending.push(child));
-        expressions.push(expression);
-    }
+    // A nested lambda's captures read this namespace; its `inline_body` numbers its own slots.
+    let expressions = crate::ir::value_namespace_expressions(ir, root);
     let rebase = |value: &mut u32| -> Result<(), FirFileLoweringFailure> {
         if *value > prefix {
             *value = value
