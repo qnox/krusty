@@ -26,3 +26,38 @@ fn incomparable_declarations_are_ambiguous_however_many_arguments_fit_exactly() 
     assert_eq!(krusty, expected);
     assert_eq!(errors(&result.reference_stderr), expected);
 }
+
+/// A bare name that only the expected type resolves picks the overload whose parameter supplies it,
+/// and one that no overload supplies stays an unresolved reference.
+#[test]
+fn a_context_sensitive_name_picks_the_overload_whose_parameter_supplies_it() {
+    let source = "// LANGUAGE: +ContextSensitiveResolutionUsingExpectedType\n\
+                  enum class MyEnum { EnumValue1 }\n\
+                  open class MyClass { object InheritorObject : MyClass() }\n\
+                  fun overload(arg: MyEnum): MyEnum = arg\n\
+                  fun overload(arg: MyClass): MyClass = arg\n\
+                  fun resolved(): MyEnum = overload(EnumValue1)\n\
+                  fun resolvedInObject(): MyClass = overload(InheritorObject)\n\
+                  fun unresolved(): MyEnum = overload(Missing)\n";
+    common::assert_error_blocks_match_kotlinc(
+        &[("Main.kt", source)],
+        &["-XXLanguage:+ContextSensitiveResolutionUsingExpectedType".to_string()],
+    );
+}
+
+/// A SAM-converted argument is compared as the function type it converts to, so `Fn<Any, Any>`
+/// beats `Fn<String, Any>` and the call is not ambiguous.
+#[test]
+fn sam_converted_parameters_are_compared_as_function_types() {
+    let java = "public interface Fn<T, R> { R apply(T t); }\n";
+    let host = "public interface J {\n\
+                \x20   String foo(Fn<String, Object> f, Object o);\n\
+                \x20   int foo(Fn<Object, Object> f, String s);\n\
+                }\n";
+    let kotlin = "fun test(j: J): Int = j.foo({ \"\" }, \"\")\n\
+                  val bad: Int = \"x\"\n";
+    common::assert_error_blocks_match_kotlinc(
+        &[("Fn.java", java), ("J.java", host), ("Main.kt", kotlin)],
+        &[],
+    );
+}
