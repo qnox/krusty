@@ -457,8 +457,8 @@ impl<'a, 'b> Extraction<'a, 'b> {
         })
     }
 
-    /// Extract the receiver of the member access at `expression`, if the source writes one. An
-    /// implicit receiver is not drawn.
+    /// Extract the receiver of the member access at `expression`. An implicit receiver value is
+    /// stored like a written one, and not drawn.
     fn receiver(&mut self, expression: ExprId, receiver: ExprId) -> Result<(), &'static str> {
         let selector = self.selector(expression)?;
         let written = self
@@ -467,6 +467,8 @@ impl<'a, 'b> Extraction<'a, 'b> {
             .is_some_and(|span| span.lo < selector);
         if written {
             self.extract(receiver)?;
+        } else if matches!(self.ir.exprs[receiver as usize], IrExpr::GetValue(_)) {
+            self.store(receiver, Draw::Ordered)?;
         }
         Ok(())
     }
