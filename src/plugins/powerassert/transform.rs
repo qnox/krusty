@@ -536,19 +536,13 @@ impl<'a, 'b> Extraction<'a, 'b> {
 
     /// A written cast keeps the smart cast of its operand on itself. kotlinc's plugin sees that
     /// smart cast as an operand of its own and stores it first.
-    fn store_narrowed_operand(
-        &mut self,
-        cast: ExprId,
-        narrowed: Ty,
-    ) -> Result<(), &'static str> {
+    fn store_narrowed_operand(&mut self, cast: ExprId, narrowed: Ty) -> Result<(), &'static str> {
         let IrExpr::TypeOp { arg, .. } = self.ir.exprs[cast as usize] else {
             return Err("this cast");
         };
-        let implicit = self.ir.add_expr(IrExpr::type_op(
-            IrTypeOp::cast_to(narrowed),
-            arg,
-            narrowed,
-        ));
+        let implicit =
+            self.ir
+                .add_expr(IrExpr::type_op(IrTypeOp::cast_to(narrowed), arg, narrowed));
         self.ir.copy_position(arg, implicit);
         self.store(implicit, Draw::Ordered)?;
         if let IrExpr::TypeOp {
